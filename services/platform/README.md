@@ -1,0 +1,38 @@
+# 平台后端（#601）
+
+该目录是 Phase 2 的 Supabase 后端。开发版使用独立测试项目。桌面端通过 Rust 后台访问，后端只存账号资料和用户明确发布的内容。
+
+## 数据与权限
+
+- Supabase Auth 管理邮箱、会话和登录记录。公开资料表只包含账号 ID 和昵称，头像和帖子图片用独立的图片 ID。封禁状态和同意记录只对本人和管理员可读。
+- 访客可读取公开资料、已发布内容及公开汇总。收藏、关注名单、拉黑和提醒按所属账号授权。投票和点赞的原始记录在未暴露给 Data API 的 `platform_private`，投过票或到截止时间才返回票数汇总。
+- 客户端角色没有平台表写权限。需要内容过滤或权限判断的写操作由对应的云函数承接。管理员名单在 `platform_private.admins`，审核权限查询当前名单和封禁状态。
+- 私有图片桶为 `platform-avatars` 和 `platform-post-images`，对象名使用图片 ID。客户端用 `GET /functions/v1/platform-media?id=<图片 ID>` 取一个 60 秒的签名路径，并把返回的 `path` 拼到同一个 Supabase Project URL。隐藏或删除内容后停止签发新链接，已发出的链接到期失效。
+- 云函数从环境读取 `SUPABASE_PUBLISHABLE_KEYS` / `SUPABASE_SECRET_KEYS`，兼容本地旧版的 `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY`。管理员密钥只传给云函数。仓库的 Test 工作流会检查桌面端、扩展和管理网页路径中的管理员密钥。如果 #604 增加管理网页目录，构建前把该目录加入检查范围。
+
+## 云函数入口
+
+| 入口 | #601 行为 |
+| --- | --- |
+| `POST platform-publish` | 校验用户会话，授权后的业务操作由发布功能实现 |
+| `GET platform-media` | 校验图片可见性并签发临时路径 |
+| `POST platform-media` | 校验用户会话，上传验证由图片发布功能实现 |
+| `POST platform-moderation` | 校验用户会话和管理员权限，管理操作由 #604 实现 |
+| `POST platform-delete-account` | 校验用户会话，注销与二次验证码核验由 #556 实现 |
+
+需要登录的入口通过 Supabase Auth 实时核验 Bearer token。业务操作尚未接入时统一返回 `501`。资料的外键规定了账号删除后保留帖子、评论、投票和点赞汇总，同时移除原账号关联。#556 的注销流程还需在 Auth 删除前通过 Storage API 清理头像文件。
+
+## 本地验证
+
+在本目录运行以下命令。数据库验证使用 Docker 上的本地 Supabase 项目。
+
+```sh
+node --test check-client-keys.test.mjs
+node check-client-keys.mjs
+npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts
+npx --yes supabase@3.4.0 start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/access.sql
+npx --yes supabase@3.4.0 stop
+```
+
+数据库权限测试在事务中创建合成账号和内容，验证后回滚。验证通过后再在维护者指定的测试项目检查部署结果。

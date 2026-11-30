@@ -129,6 +129,11 @@ jobs:
           node --check extension/resume-utils.js
           node --check extension/profile-fields.js
 
+      - name: Reject privileged Supabase credentials in client files
+        run: |
+          node --test services/platform/check-client-keys.test.mjs
+          node services/platform/check-client-keys.mjs
+
       - name: Verify manifest
         run: |
           node -e "JSON.parse(require('node:fs').readFileSync('extension/manifest.json', 'utf8'))"
