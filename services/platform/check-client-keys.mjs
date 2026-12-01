@@ -15,6 +15,28 @@ export function hasPrivilegedKey(source) {
   return false;
 }
 
+const utf16Encodings = [
+  { encoding: 'utf-16le', bom: Buffer.from([0xff, 0xfe]), littleEndian: true },
+  { encoding: 'utf-16be', bom: Buffer.from([0xfe, 0xff]), littleEndian: false },
+].map(({ encoding, bom, littleEndian }) => ({
+  decoder: new TextDecoder(encoding),
+  bom,
+  // Both supported key formats start with ASCII, even in UTF-16 files without a BOM.
+  prefixes: ['sb_secret_', 'eyJ'].map((prefix) => {
+    const bytes = Buffer.from(prefix, 'utf16le');
+    return littleEndian ? bytes : bytes.swap16();
+  }),
+}));
+
+export function hasPrivilegedKeyInFile(bytes) {
+  for (const { decoder, bom, prefixes } of utf16Encodings) {
+    if (bytes.subarray(0, bom.length).equals(bom) || prefixes.some(prefix => bytes.includes(prefix))) {
+      if (hasPrivilegedKey(decoder.decode(bytes))) return true;
+    }
+  }
+  return !bytes.includes(0) && hasPrivilegedKey(bytes.toString('utf8'));
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const files = execFileSync('git', [
@@ -32,7 +54,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (error.code === 'ENOENT') continue;
       throw error;
     }
-    if (!bytes.includes(0) && hasPrivilegedKey(bytes.toString('utf8'))) {
+    if (hasPrivilegedKeyInFile(bytes)) {
       console.error(`Privileged Supabase key in client file: ${file}`);
       failed = true;
     }
