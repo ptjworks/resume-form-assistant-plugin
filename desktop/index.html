@@ -17,6 +17,7 @@
         </div>
         <nav class="nav" aria-label="主导航">
           <button type="button" data-route="applications" class="active" aria-current="page">投递</button>
+          <button type="button" data-route="discovery">发现岗位</button>
           <button type="button" data-route="todos">日历</button>
           <button type="button" data-route="inbox">通知<span class="nav-dot" data-inbox-dot aria-hidden="true" hidden></span></button>
           <button type="button" data-route="resume">简历</button>
@@ -47,6 +48,21 @@
         <div id="cloud-auto-notice" class="settings-callout" role="status" hidden><p id="cloud-auto-notice-text"></p><button id="cloud-auto-open" type="button">查看云备份计划</button></div>
         <div id="banner" class="banner hidden"></div>
 
+        <section id="view-discovery" class="view hidden" aria-label="发现岗位">
+          <div class="apps-shell">
+            <header class="apps-head"><div class="apps-title"><h1>发现岗位</h1></div></header>
+            <form id="discovery-filter" class="discovery-filter">
+              <label>关键词<input type="search" name="keyword" placeholder="公司或岗位" maxlength="100"></label>
+              <label>城市<input type="search" name="city" placeholder="全部城市" maxlength="50"></label>
+              <label>招聘类型<select name="category"><option value="">校招和实习</option><option value="campus">校招</option><option value="intern">实习</option></select></label>
+              <label>来源状态<select name="availability"><option value="recent">近期观察到</option><option value="unconfirmed">近期未确认</option></select></label>
+              <button class="primary" type="submit">搜索</button>
+            </form>
+            <p id="discovery-status" class="muted" role="status"></p>
+            <ul id="discovery-list" class="discovery-list"></ul>
+            <button type="button" id="discovery-more" hidden>加载更多</button>
+          </div>
+        </section>
         <section id="view-applications" class="view">
           <div id="apps-shell" class="apps-shell">
             <header class="apps-head">

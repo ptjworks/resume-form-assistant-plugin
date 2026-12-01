@@ -34,6 +34,7 @@ import {
   updateNotice,
 } from "./update-check.ts";
 import type { DownloadedUpdate, UpdateDownloadProgress, UpdateInfo, UpdatePreference } from "./update-check.ts";
+import { mountDiscovery } from "./discovery-ui.ts";
 import { mountApplications } from "./applications-ui.ts";
 import { mountInbox } from "./inbox-ui.ts";
 import { followInboxChanges } from "./inbox-refresh.ts";
@@ -82,6 +83,7 @@ function leaveBackup() {
 
 const views: Record<string, HTMLElement> = {
   applications: must("view-applications"),
+  discovery: must("view-discovery"),
   resume: must("view-resume"),
   inbox: must("view-inbox"),
   todos: must("view-todos"),
@@ -155,6 +157,7 @@ async function navigate(route: string | undefined, refreshApplications = true): 
   if (leavingApplications) void applications.flushPending();
   showRoute(route);
   if (route !== "settings") leaveBackup();
+  if (route === "discovery") void showDiscovery();
   if (enteringResume) resumeView.refresh();
   if (enteringApplications && refreshApplications) void applications.refreshView();
   return true;
@@ -547,6 +550,12 @@ const applications = mountApplications(command, {
   listen: events?.listen
     ? (name, handler) => events.listen?.(name, (event) => handler({ payload: event?.payload }))
     : undefined,
+});
+
+const showDiscovery = mountDiscovery(command, async (job) => {
+  if (await navigate("applications")) {
+    applications.prefillNewApplication(job.company, job.title, job.cities.join("、"), job.url);
+  }
 });
 
 const RESUME_FILE_FILTERS: Record<ResumeFileKind, { name: string; extensions: string[] }> = {

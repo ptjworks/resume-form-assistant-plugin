@@ -20,6 +20,7 @@ mod metrics_acceptance;
 #[cfg(test)]
 mod nm_register_tests;
 mod cli;
+mod discovery;
 mod commands;
 mod evidence_commands;
 mod evidence_purge;
@@ -2441,6 +2442,7 @@ pub fn run() {
             quit_app,
             list_applications_cmd,
             create_application_cmd,
+            discovery::search_discovery_cmd,
             get_application_cmd,
             get_snapshot_cmd,
             import_evidence_cmd,
