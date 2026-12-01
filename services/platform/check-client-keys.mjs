@@ -34,7 +34,7 @@ export function hasPrivilegedKeyInFile(bytes) {
       if (hasPrivilegedKey(decoder.decode(bytes))) return true;
     }
   }
-  return !bytes.includes(0) && hasPrivilegedKey(bytes.toString('utf8'));
+  return hasPrivilegedKey(bytes.toString('utf8'));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

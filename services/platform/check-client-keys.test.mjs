@@ -34,7 +34,10 @@ test('scans little- and big-endian UTF-16 files with and without a BOM', () => {
   }
 });
 
-test('continues scanning UTF-8 and ignores unrelated binary data', () => {
-  assert.equal(hasPrivilegedKeyInFile(Buffer.from('sb_secret_' + 'x'.repeat(24))), true);
+test('scans UTF-8 text containing NUL bytes and accepts unrelated binary data', () => {
+  const secret = 'sb_secret_' + 'x'.repeat(24);
+  assert.equal(hasPrivilegedKeyInFile(Buffer.from(secret)), true);
+  assert.equal(hasPrivilegedKeyInFile(Buffer.from(`\0"${secret}"\0`)), true);
+  assert.equal(hasPrivilegedKeyInFile(Buffer.from(`\0"${jwt('service_role')}"\0`)), true);
   assert.equal(hasPrivilegedKeyInFile(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff])), false);
 });
