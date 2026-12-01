@@ -1,0 +1,23 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "resume-platform",
+  "api": {
+    "enabled": true,
+    "schemas": ["public", "graphql_public"],
+    "auto_expose_new_tables": false
+  },
+  "db": {
+    "major_version": 17,
+    "seed": { "enabled": false }
+  },
+  "auth": {
+    "enable_anonymous_sign_ins": false,
+    "email": { "otp_length": 6, "otp_expiry": 600 }
+  },
+  "functions": {
+    "platform-publish": { "verify_jwt": false },
+    "platform-media": { "verify_jwt": false },
+    "platform-moderation": { "verify_jwt": false },
+    "platform-delete-account": { "verify_jwt": false }
+  }
+}

@@ -1,0 +1,41 @@
+name: Platform backend
+
+on:
+  pull_request:
+    paths:
+      - 'services/platform/**'
+      - '.github/workflows/platform.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'services/platform/**'
+      - '.github/workflows/platform.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  platform-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: services/platform
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Check Edge Functions
+        run: |
+          npx --yes deno@2.9.6 check supabase/functions/*/index.ts
+          npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts
+      - name: Start isolated Supabase services
+        run: npx --yes supabase@3.4.0 start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+      - name: Verify database and storage access rules
+        run: docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/access.sql
