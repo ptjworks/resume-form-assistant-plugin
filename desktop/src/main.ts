@@ -55,6 +55,8 @@ import {
   describeCapability,
 } from "./todos.ts";
 import { bootPlatform } from "./platform/boot.ts";
+import { mountPlatformAccount } from "./platform/account-ui.ts";
+import "./platform/account.css";
 import { describeDialogError, factList, fragment, openSettingsDialog, paragraph } from "./settings-dialog.ts";
 
 const invoke: Invoke | undefined = window.__TAURI__?.core?.invoke;
@@ -723,6 +725,10 @@ void renderReminderSettings().catch(() => {});
 
 /** 启动：先过平台步骤（显示开关、启动闸门），再走原有的启动流程。不用顶层 await。 */
 async function boot() {
+  const accountListen = events?.listen;
+  await mountPlatformAccount(document, invoke, accountListen
+    ? (dismiss) => { void accountListen("platform-account-dismiss", dismiss).catch(() => {}); }
+    : undefined).catch(() => {});
   await bootPlatform(document);
   showRoute("applications");
   // 插件要打开的页面由桌面记着，这里取。冷启动时请求比页面先到，光靠事件会丢（#183）。

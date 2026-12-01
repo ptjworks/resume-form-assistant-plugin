@@ -36,6 +36,11 @@ jobs:
           npx --yes deno@2.9.6 check supabase/functions/*/index.ts
           npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts
       - name: Start isolated Supabase services
-        run: npx --yes supabase@3.4.0 start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+        run: npx --yes supabase@3.4.0 start -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
       - name: Verify database and storage access rules
         run: docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/access.sql
+      - name: Verify account registration, login and deletion
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost tests/account-integration.ts "$status_file" --check-login-mail

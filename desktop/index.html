@@ -26,12 +26,23 @@
         </nav>
         <div class="topbar-status">
           <button type="button" id="runtime-pill" class="status-pill" data-tone="pending">正在读取浏览器注册…</button>
+          <button type="button" id="platform-account-open" class="topbar-gear platform-account-trigger" aria-label="账号" title="账号" data-platform="auth" data-platform-off>
+            <span id="platform-account-top-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
+          </button>
           <button type="button" class="topbar-gear" data-route="settings" aria-label="设置" title="设置">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
             <span class="update-dot" data-update-dot aria-hidden="true" hidden></span>
           </button>
         </div>
       </header>
+      <dialog id="platform-account-drawer" class="platform-account-drawer" aria-labelledby="platform-account-title" data-platform="auth" data-platform-off>
+        <header class="platform-account-head">
+          <h2 id="platform-account-title">账号</h2>
+          <button id="platform-account-close" type="button" aria-label="关闭账号">×</button>
+        </header>
+        <div id="platform-account-content"></div>
+        <p id="platform-account-message" class="platform-account-message" role="status" aria-live="polite"></p>
+      </dialog>
       <div id="update-notice" class="update-notice" role="status" hidden>
         <div class="update-notice-body">
           <p id="update-notice-text"></p>
@@ -335,7 +346,7 @@
           <div class="settings-layout">
             <nav class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
               <button type="button" role="tab" id="settings-tab-ai" data-settings-tab="ai" aria-controls="settings-ai" aria-selected="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg><span>AI 服务商</span></button>
-              <button type="button" role="tab" id="settings-tab-cloud-sync" data-settings-tab="cloud-sync" aria-controls="settings-cloud-sync" aria-selected="false" tabindex="-1" data-platform="cloud-sync" data-platform-off><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4.75 4.75 0 0 1-.5 9.5z"/></svg><span>账号与云同步</span></button>
+              <button type="button" role="tab" id="settings-tab-account" data-settings-tab="account" aria-controls="settings-account" aria-selected="false" tabindex="-1" data-platform="auth" data-platform-off><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4.75 4.75 0 0 1-.5 9.5z"/></svg><span>账号</span></button>
               <button type="button" role="tab" id="settings-tab-browser" data-settings-tab="browser" aria-controls="settings-browser" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span>浏览器连接</span></button>
               <button type="button" role="tab" id="settings-tab-mailbox" data-settings-tab="mailbox" aria-controls="settings-mailbox" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg><span>邮箱</span></button>
               <button type="button" role="tab" id="settings-tab-data" data-settings-tab="data" aria-controls="settings-data" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="2.5"/><path d="M4 5.5v13c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-13M4 12c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5"/></svg><span>数据与备份</span></button>
@@ -346,18 +357,13 @@
               <section id="settings-ai" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-ai" tabindex="0" data-settings-panel="ai">
                 <div id="ai-settings"></div>
               </section>
-              <section id="settings-cloud-sync" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-cloud-sync" tabindex="0" data-settings-panel="cloud-sync" data-platform="cloud-sync" data-platform-off hidden>
+              <section id="settings-account" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-account" tabindex="0" data-settings-panel="account" data-platform="auth" data-platform-off hidden>
                 <div class="settings-card">
-                  <header class="settings-card-head"><h2>账号与云同步</h2><p>登录后可以在多台电脑之间同步你的设置和求职记录。不登录也能完整使用，数据默认只留在本机。</p></header>
-                  <div class="account-card">
-                    <span class="account-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
-                    <div><p class="account-name" id="cloud-sync-account">本机使用</p><p class="account-sub">尚未登录</p></div>
+                  <header class="settings-card-head"><h2>账号</h2></header>
+                  <div class="setting-row">
+                    <p id="platform-account-settings-state" class="setting-label">本机离线模式</p>
+                    <button id="platform-account-settings-open" type="button">管理账号</button>
                   </div>
-                </div>
-                <div class="settings-card">
-                  <header class="settings-card-head"><h2>端到端加密同步</h2><p>同步内容在本机加密后才会上传。以下开关默认全部关闭。</p></header>
-                  <div class="setting-row"><div><p class="setting-label">同步 AI 接口与密钥</p><p>在你的设备之间共享服务商配置和 API Key。</p></div><input id="cloud-sync-ai" class="setting-toggle" type="checkbox" role="switch" aria-label="同步 AI 接口与密钥" disabled /></div>
-                  <div class="setting-row"><div><p class="setting-label">同步简历模板与投递记录</p><p>在你的设备之间共享简历模板、我的信息和投递记录。</p></div><input id="cloud-sync-resume" class="setting-toggle" type="checkbox" role="switch" aria-label="同步简历模板与投递记录" disabled /></div>
                 </div>
               </section>
               <section id="settings-browser" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-browser" tabindex="0" data-settings-panel="browser" hidden>
