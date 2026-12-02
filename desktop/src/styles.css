@@ -138,7 +138,7 @@ label.button-like.disabled { cursor: default; opacity: .45; }
 .update-notice .update-notice-close:hover:not(:disabled) { background: #d4ece5; border-color: transparent; }
 .update-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: #d9a53c; vertical-align: 2px; }
 main { min-width: 0; min-height: 0; overflow: auto; }
-.view:not(#view-applications):not(#view-resume):not(#view-inbox):not(#view-todos):not(#view-notes):not(#view-settings) { padding: 28px 32px 40px; max-width: 1160px; margin: auto; }
+.view:not(#view-applications):not(#view-resume):not(#view-inbox):not(#view-todos):not(#view-notes):not(#view-settings):not(#view-community) { padding: 28px 32px 40px; max-width: 1160px; margin: auto; }
 h1 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 650; letter-spacing: -.025em; }
 h2 { margin: 28px 0 8px; font-size: 18px; }
 h3 { font-size: 14px; font-weight: 600; }

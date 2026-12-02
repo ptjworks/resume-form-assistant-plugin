@@ -18,10 +18,11 @@ test("index.html 与样式表不引入远程脚本、字体或样式（#545 第 
   assert.doesNotMatch(css, /@import|url\(\s*["']?https?:/);
 });
 
-test("顶栏中间是 5 个文字 Tab，第 5 个前有分隔线，route 名不变", () => {
+test("顶栏正式版保留 5 个入口，社区入口默认关闭", () => {
   const nav = html.slice(html.indexOf('<nav class="nav"'), html.indexOf("</nav>"));
   const routes = [...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1]);
   assert.deepEqual(routes, ["applications", "todos", "inbox", "resume", "notes"]);
+  assert.match(html, /data-route="community" aria-label="社区"[^>]*data-platform="community-remote" data-platform-off/);
   assert.ok(nav.indexOf('class="nav-sep"') < nav.indexOf('data-route="notes"'));
   assert.ok(nav.indexOf('class="nav-sep"') > nav.indexOf('data-route="resume"'));
 });

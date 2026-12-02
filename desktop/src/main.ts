@@ -1,6 +1,7 @@
 import "./attachments.css";
 import "./mailbox.css";
 import "./notes/notes.css";
+import { getPlatformServices } from "./platform/registry.ts";
 import { mountNotes, type NotesApplication } from "./notes/view.ts";
 import { countCompanyNotes, type CompanyFolder, type CompanyNote } from "./notes/company.ts";
 import { installFrontendErrors } from "./feedback.ts";
@@ -88,6 +89,7 @@ const views: Record<string, HTMLElement> = {
   inbox: must("view-inbox"),
   todos: must("view-todos"),
   notes: must("view-notes"),
+  community: must("view-community"),
   settings: must("view-settings"),
 };
 const routeButtons = document.querySelectorAll<HTMLButtonElement>(".topbar button[data-route]");
@@ -135,9 +137,10 @@ function showRoute(name: string | undefined) {
  * 已经在「简历」页时再切过去不刷新，免得把正在填的「我的信息」冲掉。返回是否真的切了。
  */
 let routeChange: Promise<boolean> | null = null;
+let community: ReturnType<typeof import("./community/view.ts").mountCommunity> | undefined;
 async function navigate(route: string | undefined, refreshApplications = true): Promise<boolean> {
   // 上一次切页还在等用户回答离开确认：这次不叠加第二个确认。
-  if (routeChange) return false;
+  if (routeChange || (route === "community" && !community)) return false;
   const onResume = !views.resume.classList.contains("hidden");
   const onNotes = !views.notes.classList.contains("hidden");
   const gate = onResume && route !== "resume" ? resumeView.confirmLeave
@@ -155,6 +158,7 @@ async function navigate(route: string | undefined, refreshApplications = true): 
   const enteringApplications = route === "applications" && views.applications.classList.contains("hidden");
   // 投递页里「往后改阶段」的那一条在提示条里等着撤销：切走就算确认，写进库，不能丢。
   if (leavingApplications) void applications.flushPending();
+  if (route !== "community" && !views.community.classList.contains("hidden")) community?.leave();
   showRoute(route);
   if (route !== "settings") leaveBackup();
   if (enteringResume) resumeView.refresh();
@@ -170,9 +174,11 @@ must("cloud-auto-open").addEventListener("click", async () => {
 
 routeButtons.forEach((btn) => {
   btn.addEventListener("click", async () => {
+    const enteringCommunity = btn.dataset.route === "community" && views.community.classList.contains("hidden");
     const enteringNotes = btn.dataset.route === "notes" && views.notes.classList.contains("hidden");
     if (!(await navigate(btn.dataset.route))) return;
     if (enteringNotes) void notes.activate();
+    if (enteringCommunity) void community?.activate();
     // 待办的逾期汇总要在进入视图时算一次，不能在启动时就把它消费掉。
     if (btn.dataset.route === "todos") void showTodos().catch(() => {});
     if (btn.dataset.route === "settings" && !must("settings-data").hidden) void showBackup().catch(() => {});
@@ -524,7 +530,7 @@ const notes = mountNotes(views.notes, command, (id, recycled) => {
   void navigate("applications", false).then(moved => {
     if (moved) return applications.openFromNotes(id, recycled);
   });
-});
+}, id => void community?.openFromNote(id));
 if (events?.listen) void events.listen("note-quit-requested", async () => {
   if (routeChange) return;
   routeChange = notes.confirmLeave();
@@ -726,9 +732,19 @@ void renderReminderSettings().catch(() => {});
 /** 启动：先过平台步骤（显示开关、启动闸门），再走原有的启动流程。不用顶层 await。 */
 async function boot() {
   const accountListen = events?.listen;
-  await mountPlatformAccount(document, invoke, accountListen
+  const account = await mountPlatformAccount(document, invoke, accountListen
     ? (dismiss) => { void accountListen("platform-account-dismiss", dismiss).catch(() => {}); }
     : undefined).catch(() => {});
+  const services = getPlatformServices();
+  if (account && invoke && services.capabilities.communityRemoteEnabled) {
+    const { mountCommunity } = await import("./community/view.ts");
+    community = mountCommunity(views.community, {
+      invoke, services, requestLogin: account.requestLogin,
+      enterFromNotes: () => views.notes.classList.contains("hidden") ? Promise.resolve(false) : navigate("community"),
+      returnToNotes: () => void navigate("notes"),
+      editLocalNote: id => void navigate("notes").then(moved => { if (moved) notes.editFromCommunity(id); }),
+    });
+  }
   await bootPlatform(document);
   showRoute("applications");
   // 插件要打开的页面由桌面记着，这里取。冷启动时请求比页面先到，光靠事件会丢（#183）。

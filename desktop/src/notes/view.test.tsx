@@ -206,7 +206,7 @@ const library = () => ({
   ],
 });
 
-async function mountLibrary() {
+async function mountLibrary(openCommunityNote?: (id: string) => void) {
   const invoke = vi.fn<Invoke>().mockImplementation(async <T,>(command: string) => {
     if (command === "note_index_cmd") return library() as T;
     if (command === "note_body_cmd") return "<p>正文</p>" as T;
@@ -214,7 +214,7 @@ async function mountLibrary() {
   });
   const root = document.createElement("div");
   document.body.append(root);
-  const notes = mountNotes(root, invoke as Invoke, () => {});
+  const notes = mountNotes(root, invoke as Invoke, () => {}, openCommunityNote);
   await notes.activate();
   return { root, notes, invoke };
 }
@@ -297,10 +297,9 @@ test("the temporary company filter is dropped when the notes page is opened agai
 test("the publish-to-square slot exists but stays hidden and never calls the platform in phase 1", async () => {
   const { configurePlatformServices, getPlatformServices } = await import("../platform/registry.ts");
   const original = getPlatformServices();
-  const preview = vi.fn(async () => { throw new Error("不该被调用"); });
-  configurePlatformServices({ ...original, community: { ...original.community, previewDesensitizedNote: preview } });
+  const preview = vi.fn();
   try {
-    const { root } = await mountLibrary();
+    const { root } = await mountLibrary(preview);
     root.querySelector<HTMLButtonElement>('[data-folder-id="xh-fe"] .notes-folder-header > button')!.click();
     root.querySelector<HTMLButtonElement>(".notes-item")!.click();
     const slot = await vi.waitFor(() => {
@@ -309,14 +308,12 @@ test("the publish-to-square slot exists but stays hidden and never calls the pla
       return node!;
     });
     expect(slot.hasAttribute("data-platform-off")).toBe(true);
-    expect(slot.textContent).toContain("脱敏发布到广场");
+    expect(slot.textContent).toContain("写成帖子");
     slot.click();
     expect(preview).not.toHaveBeenCalled();
-    // 开关打开后才会走 previewDesensitizedNote（预览窗口留给社区实现）。
     configurePlatformServices({
       ...original,
       capabilities: { ...original.capabilities, communityRemoteEnabled: true },
-      community: { ...original.community, previewDesensitizedNote: preview },
     });
     slot.click();
     await vi.waitFor(() => expect(preview).toHaveBeenCalledWith("n1"));
@@ -346,7 +343,7 @@ test("the reader has 编辑 and a plain 删除 button, no ⋯ menu and no 移动
   await openFirstNote(root);
   const actions = root.querySelector<HTMLElement>(".notes-read-header .notes-actions")!;
   expect(actions.querySelector("details")).toBeNull();
-  expect([...actions.querySelectorAll("button")].map(node => node.textContent?.trim()).filter(Boolean)).toEqual(["脱敏发布到广场", "编辑", "删除"]);
+  expect([...actions.querySelectorAll("button")].map(node => node.textContent?.trim()).filter(Boolean)).toEqual(["写成帖子", "编辑", "删除"]);
   expect(root.textContent).not.toContain("移动到");
 
   button("删除", actions).click();

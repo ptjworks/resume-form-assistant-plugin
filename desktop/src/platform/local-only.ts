@@ -41,16 +41,13 @@ function localCloudSync(): CloudSyncService {
 
 function localCommunity(): CommunityService {
   return {
-    listFeed: () => unavailable("社区广场"),
-    createPost: () => unavailable("发布帖子"),
-    castPollVote: () => unavailable("投票"),
-    toggleReaction: () => unavailable("互动"),
-    listComments: () => unavailable("查看评论"),
-    createComment: () => unavailable("发表评论"),
-    getHotTopics: () => unavailable("热门话题"),
-    getDailyTeaPoll: () => unavailable("每日投票"),
-    previewDesensitizedNote: () => unavailable("脱敏发布"),
-    publishDesensitizedNote: () => unavailable("脱敏发布"),
+    preview: () => unavailable("社区预览"),
+    feed: () => unavailable("社区列表"),
+    detail: () => unavailable("帖子详情"),
+    image: () => unavailable("查看图片"),
+    rules: () => unavailable("社区规范"),
+    save: () => unavailable("保存帖子"),
+    delete: () => unavailable("删除帖子"),
   };
 }
 

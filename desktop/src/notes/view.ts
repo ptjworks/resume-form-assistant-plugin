@@ -11,7 +11,6 @@ import type { FileContents, PendingFile, StoredFile } from "./content.ts";
 import { folderBelongsToCompany, normalizeCompany } from "./company.ts";
 import { getPlatformServices } from "../platform/registry.ts";
 import { applyPlatformVisibility } from "../platform/visibility.ts";
-import { PLATFORM_UNAVAILABLE } from "../platform/types.ts";
 
 interface Folder {
   id: string;
@@ -225,7 +224,10 @@ function highlight(node: HTMLElement, query: string) {
   }
 }
 
-export function mountNotes(root: HTMLElement, invoke: Invoke, openApplication: (id: string, recycled: boolean) => void) {
+export function mountNotes(
+  root: HTMLElement, invoke: Invoke, openApplication: (id: string, recycled: boolean) => void,
+  openCommunityNote?: (id: string) => void,
+) {
   root.innerHTML = `
     <div class="notes-shell">
       <aside class="notes-sidebar" aria-label="心得文件夹">
@@ -663,29 +665,14 @@ export function mountNotes(root: HTMLElement, invoke: Invoke, openApplication: (
     }
   }
 
-  /**
-   * 「脱敏发布到广场」的位置与接入点（#545 Phase 2 的社区才会用）。Phase 1 里按钮带
-   * data-platform="community-remote" 和 data-platform-off，看不见；就算被点到，
-   * 开关没开也不会调任何平台接口。
-   */
   function publishSlot(item: Note) {
-    const publish = button("脱敏发布到广场", () => void previewPublish(item));
+    const publish = button("写成帖子", () => {
+      if (getPlatformServices().capabilities.communityRemoteEnabled) openCommunityNote?.(item.id);
+    });
     publish.dataset.platform = "community-remote";
     publish.toggleAttribute("data-platform-off", true);
     publish.prepend(notesIcon("share"));
     return publish;
-  }
-
-  async function previewPublish(item: Note) {
-    const platform = getPlatformServices();
-    if (!platform.capabilities.communityRemoteEnabled) return;
-    try {
-      // 预览窗口由 #558 的社区实现接上；这里只留调用点：先在本机脱敏出预览，用户确认后才发布。
-      await platform.community.previewDesensitizedNote(item.id);
-    } catch (error) {
-      if ((error as { code?: string } | undefined)?.code === PLATFORM_UNAVAILABLE) notify("平台服务暂未开放。", true);
-      else fail(error);
-    }
   }
 
   function renderRead(item: Note, body: string, find: boolean) {
@@ -1976,6 +1963,42 @@ export function mountNotes(root: HTMLElement, invoke: Invoke, openApplication: (
     finally { transitioning = false; }
   }
 
+  function editFromCommunity(id?: string) {
+    withTransition(async () => {
+      if (!(await finishEdit())) return;
+      companyFilter = null;
+      mode = "tree";
+      search.value = "";
+      await refreshIndex();
+      if (id) {
+        const item = note(id);
+        const parent = folder(item?.folderId);
+        if (!item || !parent || item.recycled || parent.recycled) { renderEmpty(); return; }
+        await readNote(id);
+        if (currentBody !== undefined) showEditor(parent, item, currentBody);
+        return;
+      }
+      const folders = index.folders.filter(parent => !parent.recycled);
+      if (!folders.length) {
+        renderEmpty();
+        await showFolderForm(undefined, undefined, "");
+        return;
+      }
+      const picker = element("select");
+      for (const parent of folders) {
+        const option = element("option", parent.name);
+        option.value = parent.id;
+        option.selected = parent.id === selectedFolder;
+        picker.append(option);
+      }
+      if (!(await openSettingsDialog({
+        title: "新建心得", body: field("选择文件夹", picker), confirmLabel: "继续",
+      }))) return;
+      const parent = folder(picker.value);
+      if (parent) showEditor(parent);
+    });
+  }
+
   /** 从投递页点「该公司心得」：只显示这家公司各岗位的文件夹，点 × 看全部。 */
   async function showCompany(company: string) {
     // 别的切换（比如刚进心得页的读取）还没完成时，等它做完再筛，不能把这次点击悄悄丢掉。
@@ -2102,5 +2125,5 @@ export function mountNotes(root: HTMLElement, invoke: Invoke, openApplication: (
   }
 
   renderEmpty();
-  return { activate, showCompany, confirmLeave, runArchiveReplacement, archiveReplaced, nativeDrop, nativeDrag, fail };
+  return { activate, showCompany, editFromCommunity, confirmLeave, runArchiveReplacement, archiveReplaced, nativeDrop, nativeDrag, fail };
 }

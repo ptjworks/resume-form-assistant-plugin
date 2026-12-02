@@ -1,4 +1,5 @@
 import type { Invoke } from "../api.ts";
+import { createRemoteCommunity } from "./community.ts";
 import { configurePlatformServices, getPlatformServices } from "./registry.ts";
 import type { AuthSession } from "./types.ts";
 
@@ -17,7 +18,7 @@ type Profile = {
   banned: boolean;
   deleting: boolean;
 };
-type AccountConfig = { enabled: boolean; region: string | null };
+type AccountConfig = { enabled: boolean; region: string | null; community_enabled?: boolean };
 type View = "overview" | "login" | "consent" | "register" | "code" | "nickname" |
   "edit-nickname" | "delete-warning" | "delete-code";
 type Flow = "register" | "login" | "delete";
@@ -99,12 +100,16 @@ export async function mountPlatformAccount(
   let busy = false;
   let epoch = 0;
   let restoring: Promise<void> | null = null;
+  let pendingLogin: ((user: AuthSession["user"]) => void) | undefined;
   const listeners = new Set<(value: AuthSession) => void>();
 
   const existing = getPlatformServices();
   configurePlatformServices({
     ...existing,
-    capabilities: { ...existing.capabilities, accountEnabled: true },
+    capabilities: {
+      ...existing.capabilities, accountEnabled: true, communityRemoteEnabled: config.community_enabled === true,
+    },
+    community: config.community_enabled ? createRemoteCommunity(invoke) : existing.community,
     auth: {
       ...existing.auth,
       getSession: async () => {
@@ -360,9 +365,33 @@ export async function mountPlatformAccount(
   }
 
   function close() {
+    const canceled = pendingLogin;
+    pendingLogin = undefined;
+    canceled?.(null);
     reset();
     view = "overview";
     dialog!.close();
+  }
+
+  function finishAuthentication(expected: number) {
+    ifOpen(expected, () => {
+      if (!pendingLogin || !session.user) {
+        show("overview");
+        return;
+      }
+      const resume = pendingLogin;
+      pendingLogin = undefined;
+      close();
+      resume(session.user);
+    });
+  }
+
+  function requestLogin(): Promise<AuthSession["user"]> {
+    if (dialog!.open) return Promise.resolve(null);
+    reset();
+    show(profile ? "login" : "overview", false);
+    dialog!.showModal();
+    return new Promise(resolve => { pendingLogin = resolve; });
   }
 
   root.getElementById("platform-account-open")?.addEventListener("click", open);
@@ -393,7 +422,7 @@ export async function mountPlatformAccount(
           } else {
             const next = await operate<Profile>("login_verify", { email, code });
             setProfile(next);
-            ifOpen(expected, () => show("overview"));
+            finishAuthentication(expected);
           }
           break;
         }
@@ -401,11 +430,13 @@ export async function mountPlatformAccount(
         case "edit-nickname": {
           const nickname = String(fields.get("nickname") ?? "");
           if (!validNickname(nickname)) throw { code: "invalid_nickname" };
-          const next = view === "nickname"
+          const registering = view === "nickname";
+          const next = registering
             ? await operate<Profile>("register_finish", { flow: currentFlow(), nickname })
             : await operate<Profile>("nickname", { nickname });
           setProfile(next);
-          ifOpen(expected, () => show("overview"));
+          if (registering) finishAuthentication(expected);
+          else ifOpen(expected, () => show("overview"));
           break;
         }
         case "delete-code": {
@@ -473,4 +504,5 @@ export async function mountPlatformAccount(
     if (profile) void restore().catch(() => {});
   }, 45_000);
   void restore().catch(() => {});
+  return { requestLogin };
 }

@@ -855,10 +855,10 @@ test("the page text never says 简历快照 / 冻结字段 / 下载配方, and h
 });
 
 test("the top bar shows the five tabs, the status button and the settings gear", () => {
-  const routes = Array.from(document.querySelectorAll<HTMLElement>(".topbar [data-route]"), (node) => node.getAttribute("aria-label") ?? node.textContent?.trim());
+  const routes = Array.from(document.querySelectorAll<HTMLElement>(".topbar [data-route]:not([data-platform-off])"), (node) => node.getAttribute("aria-label") ?? node.textContent?.trim());
   expect(routes).toEqual(["投递", "日历", "通知", "简历", "心得", "设置"]);
-  // 内部 route 名不变，只换界面文字。
-  expect(Array.from(document.querySelectorAll<HTMLElement>(".topbar [data-route]"), (node) => node.dataset.route))
+  expect(document.querySelector('.topbar [data-route="community"]')?.hasAttribute("data-platform-off")).toBe(true);
+  expect(Array.from(document.querySelectorAll<HTMLElement>(".topbar [data-route]:not([data-platform-off])"), (node) => node.dataset.route))
     .toEqual(["applications", "todos", "inbox", "resume", "notes", "settings"]);
   expect(document.getElementById("nav-support")).toBeNull();
   expect(document.getElementById("view-support")).toBeNull();

@@ -106,3 +106,38 @@ test("an unconfigured build keeps the account capability off", async () => {
   expect(getPlatformServices().capabilities.accountEnabled).toBe(false);
   expect(invoke.mock.calls.flat()).toEqual(["platform_account_config"]);
 });
+
+test("a community login resumes once and cancellation drops a delayed response", async () => {
+  let verification: (value: typeof profile) => void = () => {};
+  const invoke = (async (name: string, args?: { action: Call }) => {
+    if (name === "platform_account_config") return { enabled: true, region: "本机测试", community_enabled: true };
+    if (args?.action.kind === "login_verify") return new Promise<typeof profile>(resolve => { verification = resolve; });
+    return null;
+  }) as unknown as Invoke;
+  const mounted = await mountPlatformAccount(document, invoke);
+  expect(getPlatformServices().capabilities.communityRemoteEnabled).toBe(true);
+
+  async function enterCode() {
+    if (!screen.queryByRole("textbox", { name: "邮箱" })) {
+      fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    }
+    fireEvent.change(screen.getByRole("textbox", { name: "邮箱" }), { target: { value: profile.email } });
+    fireEvent.submit(document.querySelector("form")!);
+    const code = await screen.findByRole("textbox", { name: "六位验证码" });
+    fireEvent.change(code, { target: { value: "123456" } });
+    fireEvent.submit(document.querySelector("form")!);
+  }
+
+  const pending = mounted!.requestLogin();
+  await enterCode();
+  fireEvent.click(screen.getByRole("button", { name: "关闭账号" }));
+  verification(profile);
+  expect(await pending).toBe(null);
+  await waitFor(() => expect(document.querySelector("dialog")!.open).toBe(false));
+
+  const next = mounted!.requestLogin();
+  await enterCode();
+  verification(profile);
+  expect((await next)?.id).toBe(profile.id);
+  expect(document.querySelector("dialog")!.open).toBe(false);
+});

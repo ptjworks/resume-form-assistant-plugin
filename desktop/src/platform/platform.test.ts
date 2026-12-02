@@ -45,16 +45,16 @@ test("everything that needs a server rejects with PlatformUnavailableError", asy
     () => cloudSync.updatePreferences({ syncAiConfig: true }),
     () => cloudSync.unlockVault("x"),
     () => cloudSync.triggerSyncNow(),
-    () => community.listFeed({ channel: "all" }),
-    () => community.createPost({ content: "x", visibility: "public" }),
-    () => community.castPollVote("p", "o"),
-    () => community.toggleReaction("p", "like"),
-    () => community.listComments("p"),
-    () => community.createComment("p", "x"),
-    () => community.getHotTopics(),
-    () => community.getDailyTeaPoll(),
-    () => community.previewDesensitizedNote("n"),
-    () => community.publishDesensitizedNote({ originalNoteId: "n", maskedTitle: "", maskedBody: "", redactedItems: [] }),
+    () => community.preview(),
+    () => community.feed({}),
+    () => community.detail("p"),
+    () => community.image("image", "guest"),
+    () => community.rules("owner"),
+    () => community.save("owner", {
+      request_id: "request", post_id: null, previous_edit: null, title: "", body: "x",
+      tags: [], images: [], agreed_version: null,
+    }),
+    () => community.delete("owner", "p"),
   ];
   for (const call of calls) {
     await assert.rejects(call, (error: unknown) => {

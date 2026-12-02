@@ -1,49 +1,13 @@
+import { publishCommunity } from "./community.ts";
+import {
+  call,
+  type Dependencies,
+  key,
+  response,
+  uuid,
+} from "./supabase-http.ts";
+
 export type Handler = "publish" | "media" | "moderation";
-
-export type Dependencies = {
-  env: (name: string) => string | undefined;
-  fetch: typeof fetch;
-};
-
-export const uuid =
-  /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
-export const response = (status: number, body: Record<string, unknown>) =>
-  Response.json(body, { status, headers: { "cache-control": "no-store" } });
-
-export function key(
-  env: Dependencies["env"],
-  current: string,
-  legacy: string,
-): string {
-  const keys = env(current);
-  const value = keys ? JSON.parse(keys).default : env(legacy);
-  if (typeof value !== "string" || !value) {
-    throw new Error("Missing platform key");
-  }
-  return value;
-}
-
-async function call(
-  deps: Dependencies,
-  path: string,
-  apiKey: string,
-  auth?: string,
-  body?: object,
-) {
-  const url = deps.env("SUPABASE_URL");
-  if (!url) throw new Error("Missing project URL");
-
-  const headers = new Headers({ apikey: apiKey });
-  if (auth) headers.set("authorization", auth);
-  if (body) headers.set("content-type", "application/json");
-  return await deps.fetch(url.replace(/\/$/, "") + path, {
-    method: body ? "POST" : "GET",
-    headers,
-    body: body && JSON.stringify(body),
-    redirect: "error",
-    signal: AbortSignal.timeout(5000),
-  });
-}
 
 type MediaTarget = {
   bucket: "platform-post-images" | "platform-avatars";
@@ -125,8 +89,12 @@ export function createHandler(
       return response(405, { error: "method_not_allowed" });
     }
     try {
-      if (isMediaRead) return await signMedia(deps, request);
-
+      if (
+        isMediaRead &&
+        !uuid.test(new URL(request.url).searchParams.get("id") ?? "")
+      ) {
+        return response(400, { error: "invalid_media_id" });
+      }
       const auth = request.headers.get("authorization");
       if (!auth || !/^Bearer [\w.-]+$/i.test(auth)) {
         return response(401, { error: "login_required" });
@@ -147,6 +115,11 @@ export function createHandler(
         return response(401, { error: "login_required" });
       }
 
+      if (isMediaRead) return await signMedia(deps, request);
+      if (handler === "publish") {
+        return await publishCommunity(deps, request, user.id);
+      }
+
       if (handler === "moderation") {
         const permission = await call(
           deps,
@@ -160,7 +133,7 @@ export function createHandler(
           return response(403, { error: "admin_required" });
         }
       }
-      // Later issues implement validation and transactional mutations behind these entry points.
+      // These write operations are reserved for later issues.
       return response(501, { error: "not_implemented" });
     } catch {
       return response(503, { error: "platform_unavailable" });

@@ -1,0 +1,45 @@
+main[data-view="community"] { display: flex; flex-direction: column; overflow: hidden; }
+#view-community { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0; max-width: none; width: 100%; }
+.community-surface { width: min(100% - 44px, 960px); margin: 24px auto 52px; display: grid; gap: 14px; }
+.community-surface > button { justify-self: start; }
+.community-surface h1, .community-surface h2 { margin: 0; overflow-wrap: anywhere; }
+.community-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.community-actions > p { flex: 1; margin: 0; }
+.community-search { flex: 1; display: flex; gap: 6px; align-items: stretch; max-width: 620px; }
+.community-search input { flex: 1; min-width: 100px; }
+.community-tab[aria-pressed="true"] { background: var(--accent-pale); border-color: var(--accent); color: var(--accent); }
+.community-write { margin-left: auto; }
+.community-list { display: grid; gap: 10px; }
+.community-post { display: grid; gap: 8px; border: 1px solid var(--card-line); border-radius: 12px; background: var(--panel); padding: 15px 16px; min-width: 0; }
+.community-post-link { justify-self: start; border: 0; padding: 0; min-height: 24px; background: transparent; font-size: 16px; text-align: left; font-weight: 650; overflow-wrap: anywhere; }
+.community-post-link:hover:not(:disabled) { color: var(--accent); background: transparent; text-decoration: underline; }
+.community-byline { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.community-copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin: 0; }
+.community-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.community-tags:empty, .community-thumbnails:empty, .community-editor-pictures:empty { display: none; }
+.community-tags span { border-radius: 5px; background: var(--accent-pale); color: var(--accent); padding: 2px 7px; font-size: 12px; overflow-wrap: anywhere; }
+.community-thumbnails, .community-editor-pictures { display: flex; gap: 8px; flex-wrap: wrap; }
+.community-thumbnails button { width: 88px; height: 72px; padding: 0; overflow: hidden; }
+.community-thumbnails img, .community-picture-item img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.community-thumbnails img:not([src]), .community-picture-item img:not([src]) { visibility: hidden; }
+.community-end, .community-status { color: var(--muted); margin: 6px 0; overflow-wrap: anywhere; }
+.community-end { text-align: center; padding: 8px 0; }
+.community-status:empty { display: none; }
+.community-composer { display: grid; gap: 14px; }
+.community-composer > button { justify-self: start; }
+.community-composer textarea { min-height: 210px; resize: vertical; }
+.community-picture-item { display: grid; align-content: start; gap: 6px; width: min(100%, 204px); }
+.community-picture-item img { height: 116px; background: var(--ui-canvas); border-radius: 6px; }
+.community-source-images { border: 1px solid var(--card-line); border-radius: 8px; padding: 10px; }
+.community-source-images button { margin: 5px; }
+.community-rules { border: 1px solid var(--card-line); border-radius: 8px; }
+.community-picture-dialog { max-width: min(900px, 96vw); max-height: 92vh; overflow: auto; border-radius: 11px; border: 1px solid var(--card-line); background: var(--panel); color: inherit; }
+.community-picture-dialog::backdrop { background: #0008; }
+.community-picture-dialog img { display: block; max-width: 100%; max-height: 77vh; object-fit: contain; margin-top: 8px; }
+.community-mask-surface { position: relative; width: fit-content; max-width: 100%; }
+.community-mask-surface img { cursor: crosshair; touch-action: none; user-select: none; }
+.community-mask-selection { position: absolute; background: #0009; border: 1px solid #fff; pointer-events: none; }
+
+.community-local-copy { overflow-wrap: anywhere; line-height: 1.7; }
+.community-local-copy > :first-child { margin-top: 0; }
+.community-local-copy > :last-child { margin-bottom: 0; }

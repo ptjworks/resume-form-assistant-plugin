@@ -1,38 +1,74 @@
-import type { CommunityChannel, CommunityComment, CommunityPost, HotTopicItem } from "./types.ts";
+import type { Invoke } from "../api.ts";
 
-export interface DesensitizedDraftPreview {
-  originalNoteId: string;
-  maskedTitle: string;
-  maskedBody: string;
-  redactedItems: Array<{ kind: "phone" | "email" | "name" | "id"; sample: string }>;
+export type CommunitySort = "related" | "latest";
+
+interface PostHeading {
+  id: string;
+  author_name: string;
+  title: string | null;
+  company_tags: string[];
+  created_at: string;
+  edited_at: string | null;
+  images: string[];
+}
+
+export interface CommunityPreview extends PostHeading {
+  excerpt: string;
+  truncated: boolean;
+}
+
+export interface CommunityPost extends PostHeading {
+  body: string;
+  can_edit: boolean;
+}
+
+export interface CommunityCursor {
+  rank: number;
+  time: string;
+  id: string;
+}
+
+export interface CommunityPage {
+  items: CommunityPreview[];
+  next_cursor: CommunityCursor | null;
+}
+
+export type PublicImage = { image: string; thumbnail: string } | { keep: string };
+
+export interface CommunitySubmission {
+  request_id: string;
+  post_id: string | null;
+  previous_edit: string | null;
+  title: string;
+  body: string;
+  tags: string[];
+  images: PublicImage[];
+  agreed_version: string | null;
 }
 
 export interface CommunityService {
-  listFeed(query: {
-    channel: CommunityChannel;
-    search?: string;
-    company?: string;
-    cursor?: string;
-  }): Promise<{ items: CommunityPost[]; nextCursor?: string | null }>;
-  createPost(input: {
-    content: string;
-    visibility: "public" | "private_local";
-    kind?: CommunityPost["kind"];
-    companyName?: string;
-    imageFiles?: File[];
-    pollOptions?: [string, string];
-  }): Promise<CommunityPost>;
-  castPollVote(pollId: string, optionId: string): Promise<CommunityPost["poll"]>;
-  toggleReaction(postId: string, kind: "like" | "bless" | "empathy" | "save"): Promise<CommunityPost["stats"]>;
-  listComments(postId: string): Promise<CommunityComment[]>;
-  createComment(postId: string, content: string): Promise<CommunityComment>;
-  getHotTopics(): Promise<{ onlineCount: number; topics: HotTopicItem[] }>;
-  getDailyTeaPoll(): Promise<CommunityPost["poll"]>;
-  /** 将本地 #490 心得先脱敏预览，经用户确认后再发布到广场 */
-  previewDesensitizedNote(noteId: string): Promise<DesensitizedDraftPreview>;
-  /**
-   * 实现方不得信任调用方传来的 preview 里的脱敏文本：发布前要按 originalNoteId 从本机原文重新脱敏，
-   * 再与 preview 比对。签名留给 #558 社区实现时再定。
-   */
-  publishDesensitizedNote(preview: DesensitizedDraftPreview): Promise<CommunityPost>;
+  preview(): Promise<{ items: CommunityPreview[]; has_more: boolean }>;
+  feed(query: { keyword?: string; sort?: CommunitySort; own?: boolean; cursor?: CommunityCursor }): Promise<CommunityPage>;
+  detail(id: string): Promise<CommunityPost | null>;
+  image(id: string, mode: "guest" | "thumb" | "full"): Promise<string | null>;
+  rules(owner: string): Promise<{ version: string; agreed: boolean }>;
+  save(owner: string, submission: CommunitySubmission): Promise<{ id: string }>;
+  delete(owner: string, id: string): Promise<void>;
+}
+
+export function createRemoteCommunity(invoke: Invoke): CommunityService {
+  const operate = <T>(kind: string, parameters: Record<string, unknown> = {}) =>
+    invoke<T>("platform_community_action", { action: { kind, ...parameters } });
+  return {
+    preview: () => operate("preview"),
+    feed: ({ keyword = "", sort = "latest", own = false, cursor = null }) =>
+      operate("feed", { keyword, related: sort === "related", own, cursor }),
+    detail: id => operate("detail", { id }),
+    image: (id, mode) => mode === "guest"
+      ? operate("preview_image", { id })
+      : operate("image", { id, full: mode === "full" }),
+    rules: owner => operate("rules", { owner }),
+    save: (owner, submission) => operate("save", { owner, submission }),
+    delete: (owner, id) => operate("delete", { owner, id }),
+  };
 }
