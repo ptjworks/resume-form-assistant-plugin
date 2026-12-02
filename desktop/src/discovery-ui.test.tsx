@@ -11,6 +11,7 @@ test("discovery opens the source and passes the selected job through the existin
     url:"https://talent.baidu.com/jobs/detail/INTERN/0016a3f3-f5d4-4930-b23b-a58b5dc093a8",
     linkKind:"source_page", lastSeen:"2026-12-01T08:57:29Z", deadline:null };
   const invoke = vi.fn(async (name: string) => {
+    if (name === "refresh_discovery_cmd") return {status:"disabled"};
     if (name === "search_discovery_cmd") return {items:[job, {...job, linkKind:"source_notice"}], hasMore:false};
     if (name === "create_application_cmd") return {created:true};
     return {items:[], total:0};

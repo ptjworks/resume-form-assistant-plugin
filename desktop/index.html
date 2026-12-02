@@ -50,7 +50,13 @@
 
         <section id="view-discovery" class="view hidden" aria-label="发现岗位">
           <div class="apps-shell">
-            <header class="apps-head"><div class="apps-title"><h1>发现岗位</h1></div></header>
+            <header class="apps-head">
+              <div class="apps-title"><h1>发现岗位</h1></div>
+              <div class="apps-tools">
+                <span id="discovery-update-status" class="muted" role="status"></span>
+                <button id="discovery-update" type="button" hidden>检查更新</button>
+              </div>
+            </header>
             <form id="discovery-filter" class="discovery-filter">
               <label>关键词<input type="search" name="keyword" placeholder="如 百度 产品实习（空格分隔）" maxlength="100"></label>
               <label>城市<input type="search" name="city" placeholder="全部城市" maxlength="50"></label>

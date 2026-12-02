@@ -24,6 +24,7 @@ archive-store = { path = "../crates/archive-store" }
 backup = { path = "../crates/backup" }
 backup-crypt = { path = "../crates/backup-crypt" }
 webdav-client = { path = "../crates/webdav-client" }
+flate2 = "1"
 fs2 = "0.4"
 tempfile = "3"
 data-service = { path = "../crates/data-service" }

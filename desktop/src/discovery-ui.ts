@@ -18,13 +18,21 @@ interface DiscoveryPage {
   hasMore: boolean;
 }
 
+type DiscoveryUpdate =
+  | { status: "disabled" }
+  | { status: "current" | "installed"; version: string };
+
 export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Promise<void>) {
   const form = must<HTMLFormElement>("discovery-filter");
   const list = must("discovery-list");
   const status = must("discovery-status");
   const more = must<HTMLButtonElement>("discovery-more");
+  const update = must<HTMLButtonElement>("discovery-update");
+  const updateStatus = must("discovery-update-status");
   let generation = 0;
   let offset = 0;
+  let lastCheck = 0;
+  let checking = false;
 
   function append(job: DiscoveryJob) {
     const li = document.createElement("li");
@@ -99,5 +107,34 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   form.addEventListener("submit", event => { event.preventDefault(); void load(true); });
   form.addEventListener("change", event => { if (event.target instanceof HTMLSelectElement) void load(true); });
   more.addEventListener("click", () => void load(false));
-  return () => load(true);
+
+  async function checkForUpdate() {
+    if (checking) return;
+    checking = true;
+    lastCheck = Date.now();
+    update.disabled = true;
+    updateStatus.textContent = "正在检查岗位库…";
+    try {
+      const result = await invoke<DiscoveryUpdate>("refresh_discovery_cmd");
+      update.hidden = result.status === "disabled";
+      if (result.status === "disabled") {
+        updateStatus.textContent = "";
+      } else {
+        updateStatus.textContent = `岗位库 ${result.version} · ${result.status === "installed" ? "已更新" : "已是最新版"}`;
+        if (result.status === "installed") await load(true);
+      }
+    } catch (error) {
+      update.hidden = false;
+      updateStatus.textContent = `更新失败：${String(error)}`;
+    } finally {
+      update.disabled = false;
+      checking = false;
+    }
+  }
+
+  update.addEventListener("click", () => void checkForUpdate());
+  return () => {
+    if (Date.now() - lastCheck >= 24 * 60 * 60 * 1000) void checkForUpdate();
+    return load(true);
+  };
 }

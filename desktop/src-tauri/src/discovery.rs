@@ -1,6 +1,7 @@
 use crate::AppState;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 #[derive(Serialize)]
@@ -23,20 +24,7 @@ pub(crate) struct Page {
     has_more: bool,
 }
 
-fn search(
-    db: &Connection,
-    keyword: &str,
-    city: &str,
-    category: &str,
-    unconfirmed: bool,
-    offset: u32,
-) -> Result<Page, String> {
-    let keywords: Vec<&str> = keyword
-        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let keywords = serde_json::to_string(&keywords).map_err(|e| e.to_string())?;
-    let mut stmt = db.prepare("
+const SEARCH: &str = "
         WITH keywords AS MATERIALIZED (SELECT value FROM json_each(?1)),
         candidates AS (
           SELECT j.*, coalesce(s.enabled=1 AND j.miss_count=0
@@ -55,7 +43,43 @@ fn search(
         )
         SELECT company,title,cities,recruit_type,url,link_kind,last_seen,deadline FROM candidates
         WHERE recent=?4 ORDER BY (source_kind='official') DESC,last_seen DESC,id LIMIT 21 OFFSET ?5
-    ").map_err(|e| e.to_string())?;
+    ";
+
+pub(crate) fn is_compatible(db: &Connection) -> bool {
+    db.prepare(SEARCH).is_ok()
+}
+
+pub(crate) fn catalog_directory(state: &AppState) -> Result<PathBuf, String> {
+    Ok(state
+        .paths
+        .lock()
+        .map_err(|_| "无法读取岗位库路径")?
+        .as_ref()
+        .ok_or("无法定位缓存目录")?
+        .cache_dir
+        .join("discovery"))
+}
+
+pub(crate) fn open_catalog(path: &Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF")?;
+    Ok(db)
+}
+
+fn search(
+    db: &Connection,
+    keyword: &str,
+    city: &str,
+    category: &str,
+    unconfirmed: bool,
+    offset: u32,
+) -> Result<Page, String> {
+    let keywords: Vec<&str> = keyword
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let keywords = serde_json::to_string(&keywords).map_err(|e| e.to_string())?;
+    let mut stmt = db.prepare(SEARCH).map_err(|e| e.to_string())?;
     let mut items = stmt
         .query_map(
             params![keywords, city.trim(), category, !unconfirmed, offset],
@@ -97,23 +121,12 @@ pub(crate) async fn search_discovery_cmd(
     unconfirmed: bool,
     offset: u32,
 ) -> Result<Page, String> {
-    let path = state
-        .paths
-        .lock()
-        .map_err(|_| "无法读取岗位库路径")?
-        .as_ref()
-        .ok_or("无法定位缓存目录")?
-        .cache_dir
-        .join("discovery")
-        .join("jobs.db");
+    let path = catalog_directory(&state)?.join("jobs.db");
     tauri::async_runtime::spawn_blocking(move || {
         if !path.is_file() {
             return Err("本机还没有岗位数据包。".to_owned());
         }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| e.to_string())?;
-        db.execute_batch("PRAGMA trusted_schema=OFF")
-            .map_err(|e| e.to_string())?;
+        let db = open_catalog(&path).map_err(|e| e.to_string())?;
         search(&db, &keyword, &city, &category, unconfirmed, offset)
     })
     .await
