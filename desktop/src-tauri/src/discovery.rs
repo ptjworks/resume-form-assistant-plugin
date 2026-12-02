@@ -227,13 +227,13 @@ fn city_names(label: &str) -> Vec<String> {
                 || (separate_spaces && ch.is_whitespace())
         })
         .map(str::trim)
-        .filter(|name| !name.is_empty())
         .map(|name| {
             name.strip_suffix('市')
                 .filter(|name| !name.is_empty())
                 .unwrap_or(name)
-                .to_owned()
         })
+        .filter(|name| name.chars().any(char::is_alphabetic))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -308,11 +308,12 @@ mod tests {
                CREATE TABLE jobs(company,title,cities,recruit_type,published_on,deadline,last_seen,url);
                WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<21)
                INSERT INTO jobs
-                 SELECT '公司','岗位 '||id,CASE WHEN id%2=0 THEN '["北京市&nbsp&nbsp"]' ELSE '["北京 上海市"]' END,
+                 SELECT '公司','岗位 '||id,CASE WHEN id%2=0 THEN '["北京市&nbsp&nbsp"]' ELSE '["北京 上海市","16"]' END,
                         'intern',NULL,NULL,date('now','+8 hours'),'https://example.com/'||id FROM ids;
                INSERT INTO jobs VALUES
                 ('公司','较早','["上海"]','intern',NULL,NULL,date('now','+8 hours','-8 days'),'https://example.com/older'),
                 ('公司','异地','["南京"]','intern',NULL,NULL,date('now','+8 hours'),'https://example.com/other'),
+                ('公司','待填城市','["1","２","12-4"]','intern',NULL,NULL,date('now','+8 hours'),'https://example.com/unknown'),
                 ('公司','过期','["广州"]','intern',NULL,'2020-01-01',date('now','+8 hours'),'https://example.com/expired');"#,
         ).unwrap();
         assert_eq!(list_cities(&db).unwrap(), ["上海", "北京", "南京"]);
@@ -331,7 +332,12 @@ mod tests {
         assert_eq!(search(&db, "", &["北京".into()], "", 1).unwrap().total, 21);
         assert_eq!(search(&db, "", &["上海".into()], "", 1).unwrap().total, 12);
         assert_eq!(search(&db, "", &["广州".into()], "", 1).unwrap().total, 0);
+        let unknown = search(&db, "待填城市", &[], "", 1).unwrap();
+        assert_eq!(unknown.total, 1);
+        assert!(unknown.items[0].cities.is_empty());
+        assert_eq!(search(&db, "", &["16".into()], "", 1).unwrap().total, 0);
         assert_eq!(city_names("Le Trait"), ["Le Trait"]);
+        assert_eq!(city_names("9 de Julio"), ["9 de Julio"]);
     }
 
     #[test]
