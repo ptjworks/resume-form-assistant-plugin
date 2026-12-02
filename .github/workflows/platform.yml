@@ -19,6 +19,8 @@ jobs:
   platform-backend:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SUPABASE_LOCAL_SMTP_PORT: "15424"
     defaults:
       run:
         working-directory: services/platform
