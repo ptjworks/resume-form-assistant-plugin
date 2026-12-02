@@ -79,7 +79,7 @@
       if (ctx.kind === 'checkbox' && ctx.el.type !== 'checkbox') return 'unsupported_control';
       if (ctx.kind === 'radio' && ctx.nodes.some(el => ctx.customRadio ? isInput(el) : el.type !== 'radio')) return 'unsupported_control';
       if (ctx.kind !== 'radio' && ctx.nodes.some(el => el.disabled)) return 'control_disabled';
-      if (ctx.el.ownerDocument?.location?.hostname === 'xiaoyuan.zhipin.com'
+      if (scope.ResumeProIsBossCampus(ctx.el.ownerDocument?.location?.hostname)
         && ctx.el.closest('form.ui-form .form-item.lock')) return 'control_disabled';
       if (['custom-select', 'cascader'].includes(ctx.kind)) {
         const info = scope.ResumeProCustomControls?.describe(ctx.entry);

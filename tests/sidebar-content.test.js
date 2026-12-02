@@ -191,6 +191,7 @@ function loadContentScript({ width = 1200, height = 900, desktopReply = null } =
 
   const root = path.join(__dirname, "..", "extension");
   vm.runInNewContext(fs.readFileSync(path.join(root, "sidebar-state.js"), "utf8"), context);
+  vm.runInNewContext(fs.readFileSync(path.join(root, "boss-campus.js"), "utf8"), context);
   vm.runInNewContext(fs.readFileSync(path.join(root, "control-adapters.js"), "utf8"), context);
   vm.runInNewContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), context);
 

@@ -162,7 +162,7 @@
   function describe(target) {
     const el = target?.element || target;
     if (yuiBox(el)) return { el, root: target?.root || el, combo: el, library: 'yui', cascade: false, multiple: false };
-    const cascadeRoot = isBossCampus(el?.ownerDocument) ? el.closest?.('form.ui-form .form-item .ui-cascader2') : null;
+    const cascadeRoot = scope.ResumeProIsBossCampus(el?.ownerDocument?.location?.hostname) ? el.closest?.('form.ui-form .form-item .ui-cascader2') : null;
     if (cascadeRoot) return { el, root: cascadeRoot, combo: el, library: 'boss', cascade: true,
       multiple: Boolean(cascadeRoot.querySelector('.ui-cascader2__tags')) };
     const rootCandidate = target?.root || el?.closest?.('.ui-select');
@@ -187,9 +187,6 @@
       || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple'))
       || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag')));
     return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
-  }
-  function isBossCampus(doc) {
-    return doc?.location?.hostname === 'xiaoyuan.zhipin.com';
   }
 
   function bossValueInput(info) {
@@ -374,7 +371,7 @@
     const View = doc.defaultView;
     const floating = node => ['absolute', 'fixed'].includes(View?.getComputedStyle(node).position);
     const shells = new Set([...popups(doc, visible), ...Array.from(doc.querySelectorAll(antd(doc, FLOATING))).filter(visible)]);
-    if (structuredSelect || isBossCampus(doc)) doc.querySelectorAll(`${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE}`).forEach(node => { if (visible(node)) shells.add(node); });
+    if (structuredSelect || scope.ResumeProIsBossCampus(doc?.location?.hostname)) doc.querySelectorAll(`${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE}`).forEach(node => { if (visible(node)) shells.add(node); });
     const worded = Array.from(doc.querySelectorAll(FLOATING_WORDS)).filter(node => !shells.has(node) && trim(node.textContent) && visible(node) && floating(node));
     // 组件库的弹层外壳一块只装一个弹层，里面重画了也还是旧的；只按类名里的词认出的可能是网页放弹层的常驻外壳，记下里面原有的元素。
     for (const layer of worded) {
@@ -1054,7 +1051,7 @@
 
   async function pickBossDate(ctx, raw, h) {
     const el = ctx.el;
-    const root = isBossCampus(el.ownerDocument) ? el.closest('.ui-date-editor-date, .ui-date-editor-month') : null;
+    const root = scope.ResumeProIsBossCampus(el.ownerDocument?.location?.hostname) ? el.closest('.ui-date-editor-date, .ui-date-editor-month') : null;
     if (!root) return { reason: 'unsupported_control' };
     const info = { el, root, library: 'boss-date', before: ctx.popupsBeforeFocus || shownLayers(el.ownerDocument, h.visible) };
     if (!bossCalendar(info, h)) {

@@ -12,7 +12,7 @@ function picker(t, { transfer = false, label = '毕业时间', editable = false 
   t.after(() => dom.window.close());
   const { window } = dom;
   const { document } = window;
-  for (const file of ['ai-helpers.js', 'custom-controls.js', 'control-adapters.js']) {
+  for (const file of ['ai-helpers.js', 'boss-campus.js', 'custom-controls.js', 'control-adapters.js']) {
     window.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
   }
   const visible = el => !el.closest('[hidden]');

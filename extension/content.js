@@ -604,7 +604,7 @@
     // once kept one from loading (#275), and the page then must not show as connected.
     // Upload boxes (ResumeProUploadSlots, #429) are not on the list: without them only uploading
     // is off (see prepareUpload) and filling works as before.
-    const helpers = ["ResumeProFeedback", "ResumeProAIClient", "ResumeProAIHelpers", "ResumeProAntdPrefix", "ResumeProRegions", "ResumeProCustomControls",
+    const helpers = ["ResumeProFeedback", "ResumeProAIClient", "ResumeProAIHelpers", "ResumeProAntdPrefix", "ResumeProIsBossCampus", "ResumeProRegions", "ResumeProCustomControls",
       "ResumeProControls", "ResumeProProfile", "ResumeProResumeData", "ResumeProFormAgent", "ResumeProFillProbe",
       "ResumeProFieldScan", "ResumeProPageOutline", "ResumeProDeepAnalysis", "ResumeProPageActions",
       "ResumeProPageRecipe", "ResumeProSiteKnowledge", "ResumeProSidebarState"];
@@ -2094,7 +2094,7 @@
       cancelRequest: requestId => { self.ResumeProAIClient.cancel(requestId).catch(() => {}); },
       toFillInput: (fields, nodes) => {
         const prepared = api.toFillInput(fields, nodes, { optionText: getRadioOptionLabel, pickerInputType: inferPickerInputType });
-        if (location.hostname !== "xiaoyuan.zhipin.com") return fields.length ? withScanBindings(prepared) : prepared;
+        if (!self.ResumeProIsBossCampus(location.hostname)) return fields.length ? withScanBindings(prepared) : prepared;
         let scanned;
         try {
           scanned = scanFillableFields();
@@ -2176,7 +2176,7 @@
   function isBossScanField(field, entry) {
     return Boolean(field && (field.bossEducation || field.educationRange || field.bossWork || field.bossCet
       || entry?.pickerType === "boss" || (entry?.root?.matches?.(".ui-cascader2")
-        && entry.root.ownerDocument?.location?.hostname === "xiaoyuan.zhipin.com")));
+        && self.ResumeProIsBossCampus(entry.root.ownerDocument?.location?.hostname))));
   }
 
   function withScanBindings(prepared, scanned = null) {
@@ -4805,7 +4805,7 @@
         return isFieldBindingCurrent(entry) || Boolean(rebindFieldEntry(entry));
       });
       const agent = self.ResumeProFormAgent;
-      if (plain && location.hostname === "xiaoyuan.zhipin.com" && agent?.campusGroups) {
+      if (plain && self.ResumeProIsBossCampus(location.hostname) && agent?.campusGroups) {
         const { candidates } = agent.collectSpec(agent.campusGroups(document), templateFields, { isVisible: isVisibleInOwnDocument });
         missingWorkRows = candidates.reduce((sum, candidate) => sum + candidate.target - candidate.current, 0);
       }
@@ -5486,7 +5486,7 @@
   function addScannedControls(scan, fields, fieldMap, prefix) {
     const educationPairs = new Map();
     const educationRows = new Map();
-    const educationRow = el => el.ownerDocument?.location?.hostname === "xiaoyuan.zhipin.com"
+    const educationRow = el => self.ResumeProIsBossCampus(el.ownerDocument?.location?.hostname)
       && el.closest('.group-part-item[data-group-id="EDUCATION"]');
     const schools = new Map();
     const workGroups = new Map();
@@ -5502,7 +5502,7 @@
         workGroups.set(workScope, { rows, inputs, companies: inputs.map(input => input?.value?.trim() || ""),
           kind: agent.campusWorkKind?.(workScope), id: workGroups.size });
       }
-      if (el.ownerDocument?.location?.hostname === "xiaoyuan.zhipin.com"
+      if (self.ResumeProIsBossCampus(el.ownerDocument?.location?.hostname)
         && (BOSS_CET_LEVEL_LABEL.test(control.label) || BOSS_CET_SCORE_LABEL.test(control.label))) {
         const row = el.closest(".group-part-item");
         if (row && !cetRows.has(row)) cetRows.set(row, { ...bossCetSelection(row), index: cetRows.size });
@@ -5630,7 +5630,7 @@
       const type = isInputElement(element) ? String(element.type || "").toLowerCase() : "";
       if (type === "hidden") typeHidden += 1;
       else if (["file", "button", "submit", "reset", "image"].includes(type)) nonFillable += 1;
-      else if (element.disabled || (element.ownerDocument?.location?.hostname === "xiaoyuan.zhipin.com"
+      else if (element.disabled || (self.ResumeProIsBossCampus(element.ownerDocument?.location?.hostname)
         && (element.closest?.("form.ui-form .form-item.lock") || element.matches?.(".ui-select.ui-select-disabled, .ui-select[aria-disabled='true']")))) disabled += 1;
       else if (isVisible(element)) visible += 1;
     }
@@ -7058,13 +7058,6 @@
     return (control && textFillFailures.get(control)) || "";
   }
 
-  function textFillFailureLabel(element) {
-    const control = element?.kind === "element" ? element.element : element;
-    const code = textFillFailureCode(element);
-    if (code === "too_long" && textLimits.has(control)) return limitText(textLimits.get(control));
-    return TEXT_FILL_FAILURE_LABELS[code] || "";
-  }
-
   function normalizeExpectedTextValue(element, value) {
     const text = String(value ?? "");
     if (isTextAreaElement(element)) {
@@ -8028,7 +8021,7 @@
   }
 
   function inferPickerInputType(container, inner) {
-    if (inner.ownerDocument?.location?.hostname === "xiaoyuan.zhipin.com") {
+    if (self.ResumeProIsBossCampus(inner.ownerDocument?.location?.hostname)) {
       if (inner.closest(".ui-date-editor-month")) return "month";
       if (inner.closest(".ui-date-editor-date")) return "date";
     }
