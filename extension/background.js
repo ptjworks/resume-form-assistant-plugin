@@ -1,6 +1,8 @@
 import { installDesktopLink } from "./link/worker.mjs";
 import { installFeedback } from "./link/feedback.mjs";
 // #226 站点配方的存储规则（和内容脚本是同一份文件）：这些脚本只把接口挂到 self 上。
+// page-outline.js 用到 boss-campus.js 的站点判断，要先加载。
+import "./boss-campus.js";
 import "./page-outline.js";
 import "./deep-analysis.js";
 import "./page-recipe.js";

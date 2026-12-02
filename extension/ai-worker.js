@@ -1,4 +1,4 @@
-importScripts("feedback-core.js", "ai-helpers.js", "profile-fields.js", "region-data.js", "resume-utils.js", "form-agent.js", "deep-analysis.js");
+importScripts("feedback-core.js", "ai-helpers.js", "profile-fields.js", "region-data.js", "resume-utils.js", "boss-campus.js", "form-agent.js", "deep-analysis.js");
 // Uncaught worker errors are reported by ai-host worker.onerror, which also fails
 // pending calls. Here report only rejections, avoiding two reports for one crash.
 self.ResumeProFeedback?.install(report => self.postMessage({ kind: "feedback-error", report }), { captureErrors: false, origin: self.location.href.slice(0, self.location.href.lastIndexOf("/") + 1) });
