@@ -1,6 +1,7 @@
 // DOM-only custom controls. No model-provided selectors, framework internals or
 // page code are executed. The host owns write guards, events, waits and verification.
 (function attachCustomControls(scope) {
+  const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   const ROOTS = '.ant-select, .ant-cascader, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select';
   const SHELLS = '.ant-select-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup';
   const POPUPS = `${SHELLS}, [role="listbox"], [role="tree"]`;
@@ -162,7 +163,7 @@
   function describe(target) {
     const el = target?.element || target;
     if (yuiBox(el)) return { el, root: target?.root || el, combo: el, library: 'yui', cascade: false, multiple: false };
-    const cascadeRoot = scope.ResumeProIsBossCampus(el?.ownerDocument?.location?.hostname) ? el.closest?.('form.ui-form .form-item .ui-cascader2') : null;
+    const cascadeRoot = isBossCampus(el?.ownerDocument?.location?.hostname) ? el.closest?.('form.ui-form .form-item .ui-cascader2') : null;
     if (cascadeRoot) return { el, root: cascadeRoot, combo: el, library: 'boss', cascade: true,
       multiple: Boolean(cascadeRoot.querySelector('.ui-cascader2__tags')) };
     const rootCandidate = target?.root || el?.closest?.('.ui-select');
@@ -371,7 +372,7 @@
     const View = doc.defaultView;
     const floating = node => ['absolute', 'fixed'].includes(View?.getComputedStyle(node).position);
     const shells = new Set([...popups(doc, visible), ...Array.from(doc.querySelectorAll(antd(doc, FLOATING))).filter(visible)]);
-    if (structuredSelect || scope.ResumeProIsBossCampus(doc?.location?.hostname)) doc.querySelectorAll(`${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE}`).forEach(node => { if (visible(node)) shells.add(node); });
+    if (structuredSelect || isBossCampus(doc?.location?.hostname)) doc.querySelectorAll(`${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE}`).forEach(node => { if (visible(node)) shells.add(node); });
     const worded = Array.from(doc.querySelectorAll(FLOATING_WORDS)).filter(node => !shells.has(node) && trim(node.textContent) && visible(node) && floating(node));
     // 组件库的弹层外壳一块只装一个弹层，里面重画了也还是旧的；只按类名里的词认出的可能是网页放弹层的常驻外壳，记下里面原有的元素。
     for (const layer of worded) {
@@ -1051,7 +1052,7 @@
 
   async function pickBossDate(ctx, raw, h) {
     const el = ctx.el;
-    const root = scope.ResumeProIsBossCampus(el.ownerDocument?.location?.hostname) ? el.closest('.ui-date-editor-date, .ui-date-editor-month') : null;
+    const root = isBossCampus(el.ownerDocument?.location?.hostname) ? el.closest('.ui-date-editor-date, .ui-date-editor-month') : null;
     if (!root) return { reason: 'unsupported_control' };
     const info = { el, root, library: 'boss-date', before: ctx.popupsBeforeFocus || shownLayers(el.ownerDocument, h.visible) };
     if (!bossCalendar(info, h)) {
