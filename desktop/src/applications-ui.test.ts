@@ -130,7 +130,8 @@ test('highlight style uses theme variables, not glaring hard-coded colours', () 
   assert.match(body, /font-weight:\s*650/);
   assert.doesNotMatch(body, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(yellow|red|lime|magenta)\b/i);
   const root = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
-  assert.match(root, /--accent:\s*#36756b/);
+  assert.match(root, /--accent:\s*var\(--ui-brand\)/);
+  assert.match(root, /--ui-brand:\s*#2f7a6c/);
   for (const name of ['--accent-strong', '--accent-mark']) assert.match(root, new RegExp(`${name}:\\s*#[0-9a-f]{6}`), name);
   assert.doesNotMatch(css, /list-no-results/);
 });

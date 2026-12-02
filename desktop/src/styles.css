@@ -483,7 +483,7 @@ button.linkish {
 .notes-filters button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ui-brand); }
 .resume-switch button:focus-visible,
 .inbox-state-tabs button:focus-visible,
-.notes-filters button:focus-visible { outline: 2px solid var(--ui-brand); outline-offset: 2px; border-radius: 4px; }
+.notes-filters button:focus-visible { outline-offset: 2px; border-radius: 4px; }
 
 /* 简历页（#257 → #545/#553）：纯白底、细线、深青绿主色。 */
 #view-resume { --shadow: none; height: 100%; min-height: 0; padding: 12px 24px 16px; background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); }
