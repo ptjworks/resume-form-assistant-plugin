@@ -108,6 +108,7 @@ begin
     exception when insufficient_privilege then null;
     end;
     if has_function_privilege(current_user, 'public.platform_media_target(uuid)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_deletion_avatars(uuid,text)', 'execute')
         or has_table_privilege(current_user, 'public.platform_reports', 'select')
         or has_table_privilege(current_user, 'auth.users', 'select')
         or has_table_privilege(current_user, 'platform_private.likes', 'select') then
@@ -212,6 +213,65 @@ begin
 end
 $$;
 reset role;
+
+do $$
+declare
+    alice constant uuid := '00000000-0000-4000-8000-000000000001';
+    banned constant uuid := '00000000-0000-4000-8000-000000000004';
+    quota_user constant uuid := gen_random_uuid();
+begin
+    insert into auth.users (id, email) values (quota_user, 'quota-fixture@example.test');
+    for i in 1..8 loop
+        if not public.platform_issue_challenge(gen_random_uuid(), 'register', 'fixture-' || i,
+            null, 'digest', 'test', 10) then raise exception 'Registration share too small'; end if;
+    end loop;
+    if public.platform_issue_challenge(gen_random_uuid(), 'register', 'fixture-9', null, 'digest', 'test', 10)
+        then raise exception 'Registration used reserved deletion capacity'; end if;
+    if not public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-alice', alice, 'digest', null, 10)
+        then raise exception 'Deletion could not use reserved capacity'; end if;
+    if public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-alice', alice, 'digest', null, 10)
+        then raise exception 'Deletion recipient cooldown failed'; end if;
+    if not public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-quota', quota_user, 'digest', null, 10)
+        then raise exception 'Second reserved deletion slot unavailable'; end if;
+    delete from auth.users where id = quota_user;
+    if public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-banned', banned, 'digest', null, 10)
+        then raise exception 'Total mail budget exceeded'; end if;
+end
+$$;
+
+do $$
+declare
+    banned constant uuid := '00000000-0000-4000-8000-000000000004';
+    fingerprint constant text := repeat('ab', 32);
+    challenge constant uuid := gen_random_uuid();
+    operation constant uuid := gen_random_uuid();
+    metadata jsonb;
+begin
+    if public.platform_registration_blocked(fingerprint) then raise exception 'Unexpected prior ban'; end if;
+    insert into platform_private.account_challenges (id, purpose, recipient_key, consent_version, ticket_hash, claim)
+    values (challenge, 'register', 'ban-fixture', 'test', 'ticket', operation);
+    metadata := jsonb_build_object('resume_registration', jsonb_build_object('id', challenge,
+        'operation', operation, 'recipient', 'ban-fixture', 'nickname', 'Restored', 'email_fingerprint', fingerprint));
+
+    update public.platform_account_details set banned_at = null where user_id = banned;
+    perform public.platform_begin_deletion(banned, fingerprint);
+    update public.platform_account_details set banned_at = clock_timestamp() where user_id = banned;
+    delete from auth.users where id = banned;
+    if not public.platform_registration_blocked(fingerprint) then raise exception 'Deletion did not preserve ban'; end if;
+    begin
+        insert into auth.users (id, email, raw_app_meta_data)
+        values (gen_random_uuid(), 'returning-banned@example.test', metadata);
+        raise exception 'Banned registration committed';
+    exception when raise_exception then
+        if sqlerrm <> 'registration blocked' then raise; end if;
+    end;
+    insert into auth.users (id, email, raw_app_meta_data)
+    values (gen_random_uuid(), 'allowed@example.test', jsonb_set(metadata,
+        '{resume_registration,email_fingerprint}', to_jsonb(repeat('cd', 32))));
+    if not exists (select 1 from public.platform_profiles where nickname = 'Restored')
+        then raise exception 'Ordinary registration did not commit'; end if;
+end
+$$;
 
 delete from auth.users where id = '00000000-0000-4000-8000-000000000002';
 do $$

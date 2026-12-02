@@ -85,6 +85,7 @@ struct State {
     profile: Option<Profile>,
     registration: Option<Draft>,
     deletion: Option<Draft>,
+    credential_cleanup_pending: bool,
 }
 
 impl State {
@@ -232,15 +233,16 @@ impl Remote {
             let body = response.json::<Value>().await.unwrap_or(Value::Null);
             let code = body
                 .get("error_code")
-                .or_else(|| body.get("error"))
-                .and_then(Value::as_str);
+                .and_then(Value::as_str)
+                .or_else(|| body.get("code").and_then(Value::as_str))
+                .or_else(|| body.get("error").and_then(Value::as_str));
             return Err(AccountError::new(match code {
                 _ if status.as_u16() == 429 => "rate_limited",
                 _ if status.is_client_error() && path.starts_with("/auth/v1/token") => {
                     "login_required"
                 }
                 Some("otp_expired" | "invalid_code") => "invalid_code",
-                Some("user_not_found" | "signup_disabled") => "account_missing",
+                Some("user_not_found" | "signup_disabled" | "otp_disabled") => "account_missing",
                 Some("email_registered") => "email_registered",
                 Some("invalid_email") => "invalid_email",
                 Some("invalid_nickname") => "invalid_nickname",
@@ -271,12 +273,25 @@ impl Remote {
         self.clear()
     }
 
+    async fn finish_deletion(&self, state: &mut State, body: Value) -> Result<Value> {
+        if let Err(error) = self
+            .request::<Value>(DELETE, body, state.session.as_ref())
+            .await
+        {
+            state.profile = None;
+            return Err(error);
+        }
+        state.credential_cleanup_pending = self.expire(state).await.is_err();
+        Ok(json!({"credential_cleanup_pending": state.credential_cleanup_pending}))
+    }
+
     async fn accept_session(&self, state: &mut State, mut session: Session) -> Result<Profile> {
         if session.expires_at == 0 {
             session.expires_at = time_now() + session.expires_in;
         }
         let profile = self.profile(&session).await?;
         self.save(&session)?;
+        state.credential_cleanup_pending = false;
         state.session = Some(session);
         state.profile = Some(profile.clone());
         state.registration = None;
@@ -284,6 +299,10 @@ impl Remote {
     }
 
     async fn restore(&self, state: &mut State) -> Result<Option<Profile>> {
+        if state.credential_cleanup_pending {
+            state.credential_cleanup_pending = self.clear().is_err();
+            return Ok(None);
+        }
         if state.session.is_none() {
             state.session = self.load()?;
         }
@@ -472,6 +491,7 @@ pub enum AccountAction {
         flow: uuid::Uuid,
         code: String,
     },
+    DeleteResume,
 }
 
 fn find_draft(draft: Option<&mut Draft>, flow: uuid::Uuid) -> Result<&mut Draft> {
@@ -681,17 +701,15 @@ pub async fn platform_account_action(
                     .await?;
                 draft.proof = Some(verified.proof);
             }
+            let body = json!({
+                "action":"delete","challenge_id":draft.challenge,"proof":draft.proof,
+            });
+            remote.finish_deletion(state, body).await
+        }
+        AccountAction::DeleteResume => {
             remote
-                .request::<Value>(
-                    DELETE,
-                    json!({
-                        "action":"delete","challenge_id":draft.challenge,"proof":draft.proof,
-                    }),
-                    state.session.as_ref(),
-                )
-                .await?;
-            remote.expire(state).await?;
-            Ok(Value::Null)
+                .finish_deletion(&mut state, json!({"action":"resume"}))
+                .await
         }
         _ => unreachable!("public account action was handled above"),
     }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Invoke } from "../api.ts";
 import { mountPlatformAccount } from "./account-ui.ts";
 import { createLocalOnlyPlatform } from "./local-only.ts";
@@ -98,6 +98,48 @@ test("closing the main window also discards a verified registration", async () =
   dismissal.run();
   expect(calls.at(-1)).toEqual({ kind: "cancel", flow: verified.flow });
   expect(document.querySelector("dialog")!.open).toBe(false);
+});
+
+test("clicking inside the drawer keeps the draft until the backdrop is clicked", async () => {
+  const calls = await mount();
+  await reachNickname();
+  const drawer = document.querySelector("dialog")!;
+  vi.spyOn(drawer, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 200, 400));
+
+  fireEvent.click(drawer, { clientX: 105, clientY: 390 });
+  expect(drawer.open).toBe(true);
+  expect(calls.some(({ kind }) => kind === "cancel")).toBe(false);
+
+  fireEvent.click(drawer, { clientX: 95, clientY: 390 });
+  expect(drawer.open).toBe(false);
+  expect(calls.at(-1)?.kind).toBe("cancel");
+});
+
+test("an interrupted deletion can resume and clears the UI even if credential cleanup is pending", async () => {
+  let saved = { ...profile, banned: true };
+  const invoke = vi.fn(async (name: string, input?: { action: Call }) => {
+    if (name === "platform_account_config") return { enabled: true };
+    switch (input!.action.kind) {
+      case "restore": return saved;
+      case "delete_finish":
+        saved = { ...saved, deleting: true };
+        throw { code: "account_pending" };
+      case "delete_resume": return { credential_cleanup_pending: true };
+      default: return null;
+    }
+  });
+  await mountPlatformAccount(document, invoke as unknown as Invoke);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "账号" })); });
+  fireEvent.click(screen.getByRole("button", { name: "注销账号" }));
+  expect(screen.getByText(/仍会保留用于识别该邮箱的记号/)).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "发送注销验证码" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "六位验证码" }), { target: { value: "012345" } });
+  fireEvent.submit(document.querySelector("form")!);
+
+  fireEvent.click(await screen.findByRole("button", { name: "继续注销" }));
+  await screen.findByRole("button", { name: "创建账号" });
+  expect(screen.getByRole("status").textContent).toContain("账号已注销。本机凭证暂未清除");
+  expect(screen.queryByText(saved.email)).toBeNull();
 });
 
 test("an unconfigured build keeps the account capability off", async () => {

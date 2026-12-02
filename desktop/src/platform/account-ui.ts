@@ -21,6 +21,7 @@ type AccountConfig = { enabled: boolean; region: string | null };
 type View = "overview" | "login" | "consent" | "register" | "code" | "nickname" |
   "edit-nickname" | "delete-warning" | "delete-code";
 type Flow = "register" | "login" | "delete";
+type DeletionResult = { credential_cleanup_pending: boolean };
 
 const titles: Record<View, string> = {
   overview: "账号",
@@ -206,9 +207,12 @@ export async function mountPlatformAccount(
               <button type="button" data-account-action="choose-avatar">上传照片</button>
               <input type="file" data-account-photo accept="image/png,image/jpeg" hidden>
             </fieldset>
+            ${profile.deleting ? '<p class="muted">注销已确认，账号仍在清理中。</p>' : ""}
             <div class="platform-account-actions">
               <button type="button" data-account-action="logout">退出登录</button>
-              <button type="button" data-account-action="delete-warning">注销账号</button>
+              ${profile.deleting
+                ? '<button type="button" data-account-action="delete-resume">继续注销</button>'
+                : '<button type="button" data-account-action="delete-warning">注销账号</button>'}
             </div>`;
           content!.querySelector("[data-profile-email]")!.textContent = profile.email;
           content!.querySelector("[data-profile-nickname]")!.textContent = profile.nickname;
@@ -251,6 +255,7 @@ export async function mountPlatformAccount(
         content!.innerHTML = `<p>注销会删除邮箱、账号资料和上传的头像，并清除关注、拉黑、收藏和提醒。</p>
           <p>已公开的帖子、评论、帖子图片和投票会保留，发布者显示为「已删除用户」。点赞和票数会去掉与你的关联。</p>
           <p>注销后无法再自行删除这些内容。想删除的内容请先处理。</p>
+          ${profile?.banned ? '<p>被封账号注销后仍会保留用于识别该邮箱的记号。</p>' : ""}
           <div class="platform-account-actions"><button type="button" data-account-action="back">取消</button>
           <button type="button" data-account-action="delete-send" class="primary">发送注销验证码</button></div>`;
         break;
@@ -322,6 +327,26 @@ export async function mountPlatformAccount(
     if (expected === epoch && dialog!.open) work();
   }
 
+  async function finishDeletion(kind: "delete_finish" | "delete_resume", params?: Record<string, unknown>) {
+    const expected = epoch;
+    let result: DeletionResult;
+    try {
+      result = await operate<DeletionResult>(kind, params);
+    } catch (error) {
+      await restore().catch(() => {});
+      if (profile?.deleting) ifOpen(expected, () => show("overview", false));
+      throw error;
+    }
+    setProfile(null);
+    ifOpen(expected, () => {
+      reset();
+      show("overview");
+      message!.textContent = result.credential_cleanup_pending
+        ? "账号已注销。本机凭证暂未清除，应用会在读取账号状态时重试。"
+        : "账号已注销。";
+    });
+  }
+
   async function send() {
     const expected = epoch;
     if (method === "login") await operate("login_send", { email });
@@ -369,7 +394,11 @@ export async function mountPlatformAccount(
   root.getElementById("platform-account-settings-open")?.addEventListener("click", open);
   root.getElementById("platform-account-close")?.addEventListener("click", close);
   dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
-  dialog.addEventListener("click", (event) => { if (event.target === dialog) close(); });
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) close();
+  });
   onWindowDismiss?.(() => { if (dialog.open) close(); });
 
   content.addEventListener("submit", (event) => {
@@ -409,9 +438,7 @@ export async function mountPlatformAccount(
           break;
         }
         case "delete-code": {
-          await operate("delete_finish", { flow: currentFlow(), code: String(fields.get("code") ?? "") });
-          setProfile(null);
-          ifOpen(expected, () => { reset(); show("overview"); message.textContent = "账号已注销。"; });
+          await finishDeletion("delete_finish", { flow: currentFlow(), code: String(fields.get("code") ?? "") });
           break;
         }
       }
@@ -429,6 +456,7 @@ export async function mountPlatformAccount(
       case "agree": show("register"); break;
       case "edit-nickname": show("edit-nickname"); break;
       case "delete-warning": show("delete-warning"); break;
+      case "delete-resume": void during(() => finishDeletion("delete_resume")); break;
       case "back": reset(); show("overview"); break;
       case "resend": if (Date.now() >= resendAt) void during(send); break;
       case "delete-send":

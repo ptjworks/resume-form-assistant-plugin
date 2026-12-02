@@ -35,14 +35,49 @@ const env: Record<string, string> = {
   PLATFORM_ACCOUNT_MAIL_PER_MINUTE: "100",
 };
 const messages = new Map<string, string>();
+const avatarPath = "/storage/v1/object/platform-avatars/";
+let failRemoval = false;
+let failAuthDeletion = false;
+let lateUploadStatus: number | undefined;
+let pauseUpload:
+  | { started: (id: string) => void; resume: Promise<void> }
+  | undefined;
 const localFetch: typeof fetch = async (url, options) => {
   if (url === "https://api.resend.com/emails") {
     const payload = JSON.parse(String(options?.body));
     messages.set(payload.to[0], payload.text.match(/\b[0-9]{6}\b/)[0]);
     return Response.json({ id: "fixture-message" });
   }
-  if (new URL(String(url)).origin !== new URL(base).origin) {
+  const destination = new URL(String(url));
+  if (destination.origin !== new URL(base).origin) {
     throw new Error("Unexpected network target");
+  }
+  if (
+    options?.method === "POST" && pauseUpload &&
+    destination.pathname.startsWith(avatarPath)
+  ) {
+    const paused = pauseUpload;
+    pauseUpload = undefined;
+    paused.started(destination.pathname.slice(avatarPath.length));
+    await paused.resume;
+    options.signal?.throwIfAborted();
+    const response = await fetch(url, options);
+    lateUploadStatus = response.status;
+    return response;
+  }
+  if (
+    options?.method === "DELETE" && failRemoval &&
+    destination.pathname.startsWith(avatarPath)
+  ) {
+    failRemoval = false;
+    return Response.json({ message: "Gateway route missing" }, { status: 404 });
+  }
+  if (
+    options?.method === "DELETE" && failAuthDeletion &&
+    destination.pathname.startsWith("/auth/v1/admin/users/")
+  ) {
+    failAuthDeletion = false;
+    return new Response(null, { status: 503 });
   }
   return await fetch(url, options);
 };
@@ -90,6 +125,30 @@ async function exists(address: string) {
   equal(response.status, 200, "Admin user lookup");
   return (await response.json()).users.some((user: { email: string }) =>
     user.email === address
+  );
+}
+
+async function checkAvatar(objectId: string, present: boolean) {
+  const response = await fetch(
+    base + "/storage/v1/object/info/platform-avatars/" + objectId,
+    { headers: { apikey: secret } },
+  );
+  if (present) {
+    equal(response.status, 200, "Avatar is readable");
+    return;
+  }
+  const error = await response.json();
+  equal(
+    [400, 404].includes(response.status),
+    true,
+    "Storage returned a missing-object status",
+  );
+  equal(Number(error.statusCode ?? response.status), 404, "Avatar is missing");
+  equal(
+    error.code === "NoSuchKey" ||
+      (error.error === "not_found" && error.message === "Object not found"),
+    true,
+    "Storage confirmed the object is missing",
   );
 }
 
@@ -183,7 +242,7 @@ equal(
   false,
   "Nickname collision rolls back the Auth user",
 );
-await call(account, {
+const secondAccount = await call(account, {
   action: "register_finish",
   ...secondStage,
   email: second,
@@ -206,17 +265,14 @@ equal(
   "Optional built-in avatar",
 );
 const earlier = await call(account, { action: "avatar", png }, 200, auth);
+await checkAvatar(earlier.avatar_id, true);
 const image = await call(account, { action: "avatar", png }, 200, auth);
 if (!image.avatar_id) {
   throw new Error("Photo upload did not register the image");
 }
-const replaced = await fetch(
-  base + "/storage/v1/object/info/platform-avatars/" + earlier.avatar_id,
-  {
-    headers: { apikey: secret },
-  },
-);
-if (replaced.ok) throw new Error("Replaced avatar still exists");
+await checkAvatar(image.avatar_id, true);
+await checkAvatar(earlier.avatar_id, false);
+await call(remove, { action: "resume" }, 403, auth);
 
 const { challenge_id } = await call(remove, { action: "send" }, 200, auth);
 const { proof } = await call(
@@ -229,15 +285,62 @@ const { proof } = await call(
   200,
   auth,
 );
-await call(remove, { action: "delete", challenge_id, proof }, 200, auth);
-equal(await exists(address), false, "Deletion removes the Auth user");
-const picture = await fetch(
-  base + "/storage/v1/object/info/platform-avatars/" + image.avatar_id,
-  {
-    headers: { apikey: secret },
-  },
+const reserved = Promise.withResolvers<string>();
+const resumeUpload = Promise.withResolvers<void>();
+pauseUpload = { started: reserved.resolve, resume: resumeUpload.promise };
+const uploading = call(account, { action: "avatar", png }, 503, auth);
+const lateAvatar = await Promise.race([
+  reserved.promise,
+  uploading.then(() => {
+    throw new Error("Upload never reached Storage");
+  }),
+]);
+try {
+  failRemoval = true;
+  const interrupted = await call(
+    remove,
+    { action: "delete", challenge_id, proof },
+    409,
+    auth,
+  );
+  equal(
+    interrupted.error,
+    "account_pending",
+    "Deletion survives a Storage failure",
+  );
+  equal(
+    (await call(account, { action: "profile" }, 200, auth)).deleting,
+    true,
+    "Deletion progress is saved",
+  );
+  await call(remove, { action: "resume" }, 401);
+  await call(
+    remove,
+    { action: "resume" },
+    403,
+    secondAccount.session.access_token,
+  );
+} finally {
+  resumeUpload.resolve();
+}
+await uploading;
+equal(
+  lateUploadStatus !== undefined && lateUploadStatus >= 400 &&
+    lateUploadStatus < 500,
+  true,
+  "Storage rejected the late write",
 );
-if (picture.ok) throw new Error("Deleted user's avatar still exists");
+await checkAvatar(lateAvatar, false);
+failAuthDeletion = true;
+await call(remove, { action: "resume" }, 409, auth);
+equal(
+  await exists(address),
+  true,
+  "Auth outage leaves the account available to resume deletion",
+);
+await call(remove, { action: "resume" }, 200, auth);
+equal(await exists(address), false, "Deletion removes the Auth user");
+await checkAvatar(image.avatar_id, false);
 
 if (Deno.args.includes("--check-login-mail")) {
   if (!loopback(MAILPIT_URL)) throw new Error("Use local Mailpit.");
