@@ -29,8 +29,7 @@ function textFromHtml(html: string): string {
 }
 
 // 插件版的提示是「请在扩展管理页重新加载后重试」，桌面没有扩展管理页，改成重启应用。
-// getPdfExtractionErrorMessage 是与插件一字不差锁死的副本，不能改；只在这里把这一条
-// 换成桌面的话术，其余错误原样透传。
+// getPdfExtractionErrorMessage 直接复用插件实现，只在这里换成桌面的话术，其余错误原样透传。
 const PLUGIN_PDF_COMPONENT_ERROR = "PDF 解析组件加载失败，请在扩展管理页重新加载后重试。";
 const DESKTOP_PDF_COMPONENT_ERROR = "PDF 解析组件加载失败，请重启应用后重试。";
 
