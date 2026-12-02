@@ -671,7 +671,7 @@ fn is_allowed_initial_download_url(installer_url: &str, checksum_url: &str) -> b
     false
 }
 
-fn is_allowed_download_redirect(url: &Url) -> bool {
+pub(crate) fn is_allowed_download_redirect(url: &Url) -> bool {
     match url.scheme() {
         "https" => matches!(
             url.host_str(),

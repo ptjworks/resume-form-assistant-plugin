@@ -1,4 +1,4 @@
-//! The internal preview uses a loopback-only manifest before the public feed is configured.
+//! Catalog update from the official manifest, with a loopback feed for local previews.
 use flate2::read::GzDecoder;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,9 @@ use crate::{discovery, AppState};
 const MAX_MANIFEST_BYTES: usize = 16 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
+const PUBLIC_MANIFEST: &str = "https://19991107.xyz/tools/wangshen-kuaitian/jobs/latest.json";
+const RELEASE_PREFIX: &str = "https://github.com/ptjworks/resume-jobs-data/releases/download/";
+const DOWNLOAD_MIRROR: &str = "https://jobs.19991107.xyz/";
 static UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Deserialize)]
@@ -59,8 +62,19 @@ impl Manifest {
             return Err("岗位库版本清单格式不兼容。".into());
         }
         let url = Url::parse(&self.download_url).map_err(|_| "岗位包下载地址无效。")?;
-        if !local_url(&url) || url.origin() != origin.origin() {
-            return Err("内测岗位包需要由同一个本地服务提供。".into());
+        if local_url(origin) {
+            if !local_url(&url) || url.origin() != origin.origin() {
+                return Err("内测岗位包需要由同一个本地服务提供。".into());
+            }
+        } else {
+            let expected = format!("{RELEASE_PREFIX}jobs-{}/jobs.db.gz", self.version);
+            let mirror = format!("{DOWNLOAD_MIRROR}jobs-{}/jobs.db.gz", self.version);
+            if !self.sha256.starts_with(&self.version)
+                || self.version.len() != 20
+                || (url.as_str() != expected && url.as_str() != mirror)
+            {
+                return Err("岗位包地址或版本与发布清单不符。".into());
+            }
         }
         Ok(url)
     }
@@ -137,13 +151,15 @@ async fn response(client: &reqwest::Client, url: Url) -> Result<reqwest::Respons
 
 async fn sync(directory: PathBuf, manifest_url: Url) -> Result<Update, String> {
     let _update = UPDATE.lock().await;
-    let client = reqwest::Client::builder()
-        .no_proxy()
+    let local = local_url(&manifest_url);
+    let mut manifest_client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut body = response(&client, manifest_url.clone()).await?;
+        .timeout(Duration::from_secs(30));
+    if local {
+        manifest_client = manifest_client.no_proxy();
+    }
+    let manifest_client = manifest_client.build().map_err(|e| e.to_string())?;
+    let mut body = response(&manifest_client, manifest_url.clone()).await?;
     let mut json = Vec::new();
     while let Some(chunk) = body.chunk().await.map_err(|_| "读取岗位版本清单失败。")? {
         if chunk.len() > MAX_MANIFEST_BYTES - json.len() {
@@ -163,7 +179,28 @@ async fn sync(directory: PathBuf, manifest_url: Url) -> Result<Update, String> {
 
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let mut archive = tempfile::tempfile_in(&directory).map_err(|e| e.to_string())?;
-    let mut file = response(&client, download).await?;
+    let download_client = if local || download.as_str().starts_with(DOWNLOAD_MIRROR) {
+        manifest_client
+    } else {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let url = attempt.url();
+                if attempt.previous().len() >= 4
+                    || !crate::update_check::is_allowed_download_redirect(url)
+                    || url.scheme() != "https"
+                    || url.port().is_some()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                {
+                    return attempt.error("invalid job catalog download redirect");
+                }
+                attempt.follow()
+            }))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| e.to_string())?
+    };
+    let mut file = response(&download_client, download).await?;
     let mut bytes = 0;
     let mut digest = Sha256::new();
     while let Some(chunk) = file.chunk().await.map_err(|_| "岗位包下载中断。")? {
@@ -191,16 +228,18 @@ async fn sync(directory: PathBuf, manifest_url: Url) -> Result<Update, String> {
 
 #[tauri::command]
 pub(crate) async fn refresh_discovery_cmd(state: State<'_, AppState>) -> Result<Update, String> {
-    if !cfg!(debug_assertions) {
-        return Ok(Update::Disabled);
-    }
-    let Ok(value) = std::env::var("RESUMEPRO_DISCOVERY_PREVIEW_MANIFEST") else {
-        return Ok(Update::Disabled);
+    let url = if cfg!(debug_assertions) {
+        let Ok(value) = std::env::var("RESUMEPRO_DISCOVERY_PREVIEW_MANIFEST") else {
+            return Ok(Update::Disabled);
+        };
+        let url = Url::parse(&value).map_err(|_| "内测版本清单地址无效。")?;
+        if !local_url(&url) {
+            return Err("内测版本清单只支持本机地址 127.0.0.1。".into());
+        }
+        url
+    } else {
+        Url::parse(PUBLIC_MANIFEST).expect("valid official jobs feed")
     };
-    let url = Url::parse(&value).map_err(|_| "内测版本清单地址无效。")?;
-    if !local_url(&url) {
-        return Err("内测版本清单只支持本机地址 127.0.0.1。".into());
-    }
     sync(discovery::catalog_directory(&state)?, url).await
 }
 
@@ -209,6 +248,29 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
+
+    #[test]
+    fn official_manifest_limits_assets_to_versioned_publisher_urls() {
+        let origin = Url::parse(PUBLIC_MANIFEST).unwrap();
+        let sha256 = "a".repeat(64);
+        let version = sha256[..20].to_owned();
+        let mut manifest = Manifest {
+            schema_version: 1,
+            size_bytes: 100,
+            sha256,
+            version: version.clone(),
+            download_url: format!("{RELEASE_PREFIX}jobs-{version}/jobs.db.gz"),
+        };
+        assert!(manifest.download(&origin).is_ok());
+        manifest.download_url = format!("{DOWNLOAD_MIRROR}jobs-{version}/jobs.db.gz");
+        assert!(manifest.download(&origin).is_ok());
+        manifest.download_url = format!("{RELEASE_PREFIX}jobs-test-{version}/jobs.db.gz");
+        assert!(manifest.download(&origin).is_err());
+        manifest.download_url = "http://127.0.0.1:620/jobs.db.gz".into();
+        assert!(manifest.download(&origin).is_err());
+        manifest.download_url = "https://example.com/jobs.db.gz".into();
+        assert!(manifest.download(&origin).is_err());
+    }
 
     fn fixture(directory: &Path, title: &str) -> Vec<u8> {
         let path = directory.join(format!("{title}.db"));
