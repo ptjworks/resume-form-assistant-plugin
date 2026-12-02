@@ -47,7 +47,7 @@ fn local_url(url: &Url) -> bool {
 
 impl Manifest {
     fn download(&self, origin: &Url) -> Result<Url, String> {
-        if self.schema_version != 1
+        if !matches!(self.schema_version, 1 | discovery::PUBLIC_SCHEMA_VERSION)
             || self.size_bytes == 0
             || self.size_bytes > MAX_PACKAGE_BYTES
             || self.version.is_empty()
@@ -69,7 +69,8 @@ impl Manifest {
         } else {
             let expected = format!("{RELEASE_PREFIX}jobs-{}/jobs.db.gz", self.version);
             let mirror = format!("{DOWNLOAD_MIRROR}jobs-{}/jobs.db.gz", self.version);
-            if !self.sha256.starts_with(&self.version)
+            if self.schema_version != discovery::PUBLIC_SCHEMA_VERSION
+                || !self.sha256.starts_with(&self.version)
                 || self.version.len() != 20
                 || (url.as_str() != expected && url.as_str() != mirror)
             {
@@ -117,7 +118,7 @@ fn install(mut archive: File, destination: &Path, manifest: &Manifest) -> Result
         let check: String = db
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             .map_err(|_| "岗位数据库完整性检查失败。")?;
-        if check != "ok" || !discovery::is_compatible(&db) {
+        if check != "ok" || !discovery::is_compatible(&db, manifest.schema_version) {
             return Err("岗位数据库完整性检查失败或格式不兼容。".into());
         }
         db.execute_batch(
@@ -255,7 +256,7 @@ mod tests {
         let sha256 = "a".repeat(64);
         let version = sha256[..20].to_owned();
         let mut manifest = Manifest {
-            schema_version: 1,
+            schema_version: discovery::PUBLIC_SCHEMA_VERSION,
             size_bytes: 100,
             sha256,
             version: version.clone(),
