@@ -5,14 +5,16 @@ import { mountApplications } from "./applications-ui";
 import { mountDiscovery } from "./discovery-ui";
 import type { Invoke } from "./api";
 
+const job = { company:"百度", title:"AIGC产品实习生（J107208）", category:"intern", cities:["北京"],
+  url:"https://talent.baidu.com/jobs/detail/INTERN/0016a3f3-f5d4-4930-b23b-a58b5dc093a8",
+  linkKind:"source_page", lastSeen:"2026-12-01T08:57:29Z", deadline:null, unconfirmed:false };
+
 test("discovery opens the source and passes the selected job through the existing save form", async () => {
   document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
-  const job = { company:"百度", title:"AIGC产品实习生（J107208）", category:"intern", cities:["北京"],
-    url:"https://talent.baidu.com/jobs/detail/INTERN/0016a3f3-f5d4-4930-b23b-a58b5dc093a8",
-    linkKind:"source_page", lastSeen:"2026-12-01T08:57:29Z", deadline:null };
   const invoke = vi.fn(async (name: string) => {
     if (name === "refresh_discovery_cmd") return {status:"disabled"};
-    if (name === "search_discovery_cmd") return {items:[job, {...job, linkKind:"source_notice"}], hasMore:false};
+    if (name === "discovery_cities_cmd") return ["北京"];
+    if (name === "search_discovery_cmd") return {items:[job, {...job, linkKind:"source_notice"}], total:2, page:1, pageSize:20, dataAsOf:job.lastSeen};
     if (name === "create_application_cmd") return {created:true};
     return {items:[], total:0};
   });
@@ -30,4 +32,39 @@ test("discovery opens the source and passes the selected job through the existin
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_application_cmd",{args:{
     company:job.company, title:job.title,location:"北京",sourceUrl:job.url,notes:null,confirmDuplicate:false,
   }}));
+});
+
+test("discovery combines city selections with keywords and paginates across observation groups", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  const invoke = vi.fn(async (name: string, args?: {page:number}) => {
+    if (name === "refresh_discovery_cmd") return {status:"disabled"};
+    if (name === "discovery_cities_cmd") return ["北京", "上海", "南京"];
+    if (args?.page === 2) return {
+      items:[{...job, title:"近期实习"}, {...job, title:"较早实习", unconfirmed:true}],
+      total:22, page:2, pageSize:20, dataAsOf:job.lastSeen,
+    };
+    return {items:Array.from({length:20}, (_, i) => ({...job, title:`实习 ${i + 1}`})),
+      total:22, page:1, pageSize:20, dataAsOf:job.lastSeen};
+  });
+  await mountDiscovery(invoke as Invoke, async () => {})();
+  const section = document.getElementById("view-discovery")!;
+  section.classList.remove("hidden");
+  const view = within(section);
+  fireEvent.input(view.getByRole("searchbox", {name:"公司或岗位关键词"}), {target:{value:"百度 产品"}});
+  fireEvent.click(document.getElementById("discovery-city-trigger")!);
+  const cityPanel = within(document.getElementById("discovery-city-panel")!);
+  fireEvent.click(await cityPanel.findByLabelText("北京"));
+  fireEvent.input(document.getElementById("discovery-city-query")!, {target:{value:"上海"}});
+  fireEvent.click(cityPanel.getByLabelText("上海"));
+  fireEvent.click(document.getElementById("discovery-city-done")!);
+  fireEvent.click(document.querySelector('[data-discovery-category="intern"]')!);
+  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {keyword:"百度 产品", cities:["北京","上海"], category:"intern", page:1});
+  expect(document.getElementById("discovery-city-caption")!.textContent).toBe("北京、上海");
+  await waitFor(() => expect(document.getElementById("discovery-status")!.textContent).toBe("共 22 个岗位 · 本页 1–20"));
+
+  fireEvent.click(view.getByRole("button", {name:"第 2 页"}));
+  await waitFor(() => expect(document.getElementById("discovery-status")!.textContent).toBe("共 22 个岗位 · 本页 21–22"));
+  expect(within(document.getElementById("discovery-list")!).getByText("近期实习")).toBeTruthy();
+  expect(within(document.getElementById("discovery-unconfirmed-list")!).getByText("较早实习")).toBeTruthy();
+  expect(section.querySelector('[aria-current="page"]')?.textContent).toBe("2");
 });

@@ -2444,6 +2444,7 @@ pub fn run() {
             list_applications_cmd,
             create_application_cmd,
             discovery::search_discovery_cmd,
+            discovery::discovery_cities_cmd,
             discovery_update::refresh_discovery_cmd,
             get_application_cmd,
             get_snapshot_cmd,

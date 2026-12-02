@@ -1,6 +1,7 @@
 use crate::AppState;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tauri::State;
 
@@ -15,28 +16,38 @@ pub(crate) struct Job {
     link_kind: String,
     last_seen: Option<String>,
     deadline: Option<String>,
+    unconfirmed: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Page {
     items: Vec<Job>,
-    has_more: bool,
+    total: u32,
+    page: u32,
+    page_size: u32,
+    data_as_of: Option<String>,
 }
 
 const INTERNAL_RECORDS: &str = "
     SELECT j.*, coalesce(s.enabled=1 AND j.miss_count=0
         AND julianday(j.last_seen)>=julianday(s.last_success)
-        AND julianday(j.last_seen) BETWEEN julianday('now')-7 AND julianday('now'),0) AS recent,
+        AND julianday(j.last_seen) BETWEEN julianday(?4)-7 AND julianday(?4),0) AS recent,
         s.kind='official' AS official
     FROM jobs j JOIN sources s USING(source_id)
 ";
 const PUBLIC_RECORDS: &str = "
     SELECT j.*, rowid AS id, 'source_page' AS link_kind, 1 AS official,
-        coalesce(j.last_seen BETWEEN date('now','+8 hours','-7 days') AND date('now','+8 hours'),0) AS recent
+        coalesce(j.last_seen BETWEEN date(?4,'+8 hours','-7 days') AND date(?4,'+8 hours'),0) AS recent
     FROM jobs j
 ";
 pub(crate) const PUBLIC_SCHEMA_VERSION: u32 = 2;
+const PAGE_SIZE: u32 = 20;
+const SELECT_PAGE: &str = "
+    SELECT company,title,cities,recruit_type,url,link_kind,last_seen,deadline,recent
+    FROM matched
+    ORDER BY recent DESC,official DESC,last_seen DESC,id LIMIT ?6 OFFSET ?7
+";
 
 fn schema_version(db: &Connection) -> rusqlite::Result<u32> {
     let version = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -55,26 +66,28 @@ fn query_for(db: &Connection) -> Result<String, String> {
     Ok(format!(
         "
         WITH keywords AS MATERIALIZED (SELECT value FROM json_each(?1)),
-        records AS ({records})
-        SELECT company,title,cities,recruit_type,url,link_kind,last_seen,deadline
-        FROM records j
-        WHERE recent=?4
-          AND (j.deadline IS NULL OR j.deadline>=date('now','+8 hours'))
-          AND (?3='' OR j.recruit_type=?3)
-          AND NOT EXISTS (
-              SELECT 1 FROM keywords k
-              WHERE instr(lower(j.company),lower(k.value))=0
-                AND instr(lower(j.title),lower(k.value))=0
-          )
-          AND (?2='' OR EXISTS (SELECT 1 FROM json_each(j.cities) WHERE instr(value,?2)>0))
-        ORDER BY official DESC,last_seen DESC,id LIMIT 21 OFFSET ?5
+        selected_cities AS MATERIALIZED (SELECT value FROM json_each(?2)),
+        records AS ({records}),
+        matched AS (
+          SELECT j.* FROM records j
+          WHERE (j.deadline IS NULL OR j.deadline>=date(?4,'+8 hours'))
+            AND (?3='' OR j.recruit_type=?3)
+            AND NOT EXISTS (
+                SELECT 1 FROM keywords k
+                WHERE instr(lower(j.company),lower(k.value))=0
+                  AND instr(lower(j.title),lower(k.value))=0
+            )
+            AND (NOT ?5
+                OR EXISTS (SELECT 1 FROM json_each(j.cities)
+                           WHERE value IN (SELECT value FROM selected_cities)))
+        )
     "
     ))
 }
 
 pub(crate) fn is_compatible(db: &Connection, expected_version: u32) -> bool {
     schema_version(db).ok() == Some(expected_version)
-        && query_for(db).is_ok_and(|query| db.prepare(&query).is_ok())
+        && query_for(db).is_ok_and(|query| db.prepare(&(query + SELECT_PAGE)).is_ok())
 }
 
 pub(crate) fn catalog_directory(state: &AppState) -> Result<PathBuf, String> {
@@ -97,29 +110,67 @@ pub(crate) fn open_catalog(path: &Path) -> rusqlite::Result<Connection> {
 fn search(
     db: &Connection,
     keyword: &str,
-    city: &str,
+    cities: &[String],
     category: &str,
-    unconfirmed: bool,
-    offset: u32,
+    requested_page: u32,
 ) -> Result<Page, String> {
     let keywords: Vec<&str> = keyword
         .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))
         .filter(|word| !word.is_empty())
         .collect();
     let keywords = serde_json::to_string(&keywords).map_err(|e| e.to_string())?;
-    let mut stmt = db.prepare(&query_for(db)?).map_err(|e| e.to_string())?;
-    let mut items = stmt
+    let now: String = db
+        .query_row("SELECT datetime('now')", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    let raw_cities = if cities.is_empty() {
+        Vec::new()
+    } else {
+        catalog_city_labels(db, &now)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|label| city_names(label).iter().any(|name| cities.contains(name)))
+            .collect()
+    };
+    let raw_cities = serde_json::to_string(&raw_cities).map_err(|e| e.to_string())?;
+    let query = query_for(db)?;
+    let (total, data_as_of): (u32, Option<String>) = db
+        .query_row(
+            &format!("{query} SELECT count(*), (SELECT MAX(last_seen) FROM jobs) FROM matched"),
+            params![keywords, raw_cities, category, now, !cities.is_empty()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let page = requested_page.clamp(1, total.div_ceil(PAGE_SIZE).max(1));
+    let offset = (page - 1) * PAGE_SIZE;
+    let mut stmt = db
+        .prepare(&(query + SELECT_PAGE))
+        .map_err(|e| e.to_string())?;
+    let items = stmt
         .query_map(
-            params![keywords, city.trim(), category, !unconfirmed, offset],
+            params![
+                keywords,
+                raw_cities,
+                category,
+                now,
+                !cities.is_empty(),
+                PAGE_SIZE,
+                offset
+            ],
             |r| {
                 let raw: String = r.get(2)?;
-                let cities = serde_json::from_str(&raw).map_err(|e| {
+                let labels: Vec<String> = serde_json::from_str(&raw).map_err(|e| {
                     rusqlite::Error::FromSqlConversionFailure(
                         2,
                         rusqlite::types::Type::Text,
                         Box::new(e),
                     )
                 })?;
+                let mut cities = Vec::new();
+                for name in labels.iter().flat_map(|label| city_names(label)) {
+                    if !cities.contains(&name) {
+                        cities.push(name);
+                    }
+                }
                 Ok(Job {
                     company: r.get(0)?,
                     title: r.get(1)?,
@@ -129,25 +180,29 @@ fn search(
                     link_kind: r.get(5)?,
                     last_seen: r.get(6)?,
                     deadline: r.get(7)?,
+                    unconfirmed: !r.get::<_, bool>(8)?,
                 })
             },
         )
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    let has_more = items.len() > 20;
-    items.truncate(20);
-    Ok(Page { items, has_more })
+    Ok(Page {
+        items,
+        total,
+        page,
+        page_size: PAGE_SIZE,
+        data_as_of,
+    })
 }
 
 #[tauri::command]
 pub(crate) async fn search_discovery_cmd(
     state: State<'_, AppState>,
     keyword: String,
-    city: String,
+    cities: Vec<String>,
     category: String,
-    unconfirmed: bool,
-    offset: u32,
+    page: u32,
 ) -> Result<Page, String> {
     let path = catalog_directory(&state)?.join("jobs.db");
     tauri::async_runtime::spawn_blocking(move || {
@@ -155,7 +210,64 @@ pub(crate) async fn search_discovery_cmd(
             return Err("本机还没有岗位数据包。".to_owned());
         }
         let db = open_catalog(&path).map_err(|e| e.to_string())?;
-        search(&db, &keyword, &city, &category, unconfirmed, offset)
+        search(&db, &keyword, &cities, &category, page)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn city_names(label: &str) -> Vec<String> {
+    let cleaned = label.replace("&nbsp;", " ").replace("&nbsp", " ");
+    // Some sources put several Chinese cities in a single label. Preserve spaces
+    // in Latin names like "Le Trait".
+    let separate_spaces = !cleaned.chars().any(|ch| ch.is_ascii_alphabetic());
+    cleaned
+        .split(|ch: char| {
+            matches!(ch, '/' | '／' | '、' | '，' | ',' | ';' | '；')
+                || (separate_spaces && ch.is_whitespace())
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            name.strip_suffix('市')
+                .filter(|name| !name.is_empty())
+                .unwrap_or(name)
+                .to_owned()
+        })
+        .collect()
+}
+
+fn catalog_city_labels(db: &Connection, now: &str) -> rusqlite::Result<Vec<String>> {
+    let mut query = db.prepare(
+        "SELECT DISTINCT city.value
+         FROM jobs j, json_each(j.cities) city
+         WHERE city.type='text' AND trim(city.value)!=''
+           AND (j.deadline IS NULL OR j.deadline>=date(?1,'+8 hours'))",
+    )?;
+    let rows = query.query_map([now], |row| row.get(0))?;
+    rows.collect()
+}
+
+fn list_cities(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    let now: String = db.query_row("SELECT datetime('now')", [], |row| row.get(0))?;
+    let cities: BTreeSet<_> = catalog_city_labels(db, &now)?
+        .iter()
+        .flat_map(|label| city_names(label))
+        .collect();
+    Ok(cities.into_iter().collect())
+}
+
+#[tauri::command]
+pub(crate) async fn discovery_cities_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let path = catalog_directory(&state)?.join("jobs.db");
+    tauri::async_runtime::spawn_blocking(move || {
+        if !path.is_file() {
+            return Ok(Vec::new());
+        }
+        let db = open_catalog(&path).map_err(|e| e.to_string())?;
+        list_cities(&db).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -178,12 +290,48 @@ mod tests {
         ).unwrap();
         assert!(is_compatible(&db, PUBLIC_SCHEMA_VERSION));
         assert!(!is_compatible(&db, 1));
-        let recent = search(&db, "演示 岗位", "北京", "intern", false, 0).unwrap();
+        let recent = search(&db, "演示 岗位", &["北京".into()], "intern", 1).unwrap();
         assert_eq!(recent.items.len(), 1);
         assert_eq!(recent.items[0].url, "https://example.com/1");
-        let older = search(&db, "", "", "", true, 0).unwrap();
-        assert_eq!(older.items.len(), 1);
-        assert_eq!(older.items[0].url, "https://example.com/2");
+        let both = search(&db, "", &[], "", 1).unwrap();
+        assert_eq!(both.total, 2);
+        assert!(!both.items[0].unconfirmed);
+        assert!(both.items[1].unconfirmed);
+        assert_eq!(both.items[1].url, "https://example.com/2");
+    }
+
+    #[test]
+    fn paginates_recent_jobs_first_with_either_city_selected() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"PRAGMA user_version=2;
+               CREATE TABLE jobs(company,title,cities,recruit_type,published_on,deadline,last_seen,url);
+               WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<21)
+               INSERT INTO jobs
+                 SELECT '公司','岗位 '||id,CASE WHEN id%2=0 THEN '["北京市&nbsp&nbsp"]' ELSE '["北京 上海市"]' END,
+                        'intern',NULL,NULL,date('now','+8 hours'),'https://example.com/'||id FROM ids;
+               INSERT INTO jobs VALUES
+                ('公司','较早','["上海"]','intern',NULL,NULL,date('now','+8 hours','-8 days'),'https://example.com/older'),
+                ('公司','异地','["南京"]','intern',NULL,NULL,date('now','+8 hours'),'https://example.com/other'),
+                ('公司','过期','["广州"]','intern',NULL,'2020-01-01',date('now','+8 hours'),'https://example.com/expired');"#,
+        ).unwrap();
+        assert_eq!(list_cities(&db).unwrap(), ["上海", "北京", "南京"]);
+        let cities = ["北京".into(), "上海".into()];
+        let first = search(&db, "", &cities, "", 1).unwrap();
+        let second = search(&db, "", &cities, "", 2).unwrap();
+        assert_eq!(first.total, 22);
+        assert_eq!(first.items.len(), 20);
+        assert!(first.items.iter().all(|job| !job.unconfirmed));
+        assert_eq!(second.items.len(), 2);
+        assert_eq!(second.items[0].title, "岗位 21");
+        assert_eq!(second.items[0].cities, ["北京", "上海"]);
+        assert!(!second.items[0].unconfirmed);
+        assert!(second.items[1].unconfirmed);
+        assert_eq!(search(&db, "", &cities, "", 999).unwrap().page, 2);
+        assert_eq!(search(&db, "", &["北京".into()], "", 1).unwrap().total, 21);
+        assert_eq!(search(&db, "", &["上海".into()], "", 1).unwrap().total, 12);
+        assert_eq!(search(&db, "", &["广州".into()], "", 1).unwrap().total, 0);
+        assert_eq!(city_names("Le Trait"), ["Le Trait"]);
     }
 
     #[test]
@@ -199,33 +347,38 @@ mod tests {
             (5,'b','百度','后端实习生','["北京"]','intern','https://example.com','source_page',datetime('now','-2 hours'),NULL,0);
         "#).unwrap();
         for query in ["百度 aigc 产品", "产品，百度、AIGC", "　百度, aigc   产品 "] {
-            let recent = search(&db, query, "北京", "intern", false, 0).unwrap();
+            let recent = search(&db, query, &["北京".into()], "intern", 1).unwrap();
             assert_eq!(recent.items.len(), 1);
             assert_eq!(recent.items[0].company, "百度");
             assert_eq!(recent.items[0].title, "AIGC 产品实习生");
-            assert!(!recent.has_more);
+            assert_eq!(recent.total, 1);
         }
         assert_eq!(
-            search(&db, "aigc", "北京", "intern", false, 0)
+            search(&db, "aigc", &["北京".into()], "intern", 1)
                 .unwrap()
                 .items
                 .len(),
             2
         );
-        assert!(search(&db, "百度 AIGC 产品", "北京", "campus", false, 0)
+        assert!(search(&db, "百度 AIGC 产品", &["北京".into()], "campus", 1)
             .unwrap()
             .items
             .is_empty());
-        assert!(search(&db, "百度 AIGC 产品", "上海", "intern", false, 0)
+        assert!(search(&db, "百度 AIGC 产品", &["上海".into()], "intern", 1)
             .unwrap()
             .items
             .is_empty());
-        assert!(search(&db, "", "上海", "", false, 0)
+        assert!(search(&db, "", &["上海".into()], "", 1)
             .unwrap()
             .items
             .is_empty());
         assert_eq!(
-            search(&db, "", "", "", true, 0).unwrap().items[0].title,
+            search(&db, "", &[], "", 1)
+                .unwrap()
+                .items
+                .last()
+                .unwrap()
+                .title,
             "较早"
         );
     }

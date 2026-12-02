@@ -1,4 +1,5 @@
 import "./attachments.css";
+import "./discovery.css";
 import "./mailbox.css";
 import "./notes/notes.css";
 import { mountNotes, type NotesApplication } from "./notes/view.ts";
