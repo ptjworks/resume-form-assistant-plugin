@@ -68,3 +68,44 @@ test("discovery combines city selections with keywords and paginates across obse
   expect(within(document.getElementById("discovery-unconfirmed-list")!).getByText("较早实习")).toBeTruthy();
   expect(section.querySelector('[aria-current="page"]')?.textContent).toBe("2");
 });
+
+test("discovery automatically installs the catalog on entry and checks again after a day", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  const start = Date.parse("2026-12-01T08:00:00Z");
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  let published = "首版岗位";
+  let installed = "";
+  const refresh = vi.fn(async () => {
+    installed = published;
+    return {status:"installed", version:installed};
+  });
+  const invoke = async (name: string) => {
+    if (name === "refresh_discovery_cmd") return refresh();
+    if (name === "discovery_cities_cmd") return installed ? ["北京"] : [];
+    if (!installed) throw new Error("本机还没有岗位数据包。");
+    return {items:[{...job, title:installed}], total:1, page:1, pageSize:20, dataAsOf:job.lastSeen};
+  };
+
+  try {
+    const activate = mountDiscovery(invoke as Invoke, async () => {});
+    const list = within(document.getElementById("discovery-list")!);
+    const updateStatus = document.getElementById("discovery-update-status")!;
+    await activate();
+    expect(await list.findByText("首版岗位")).toBeTruthy();
+    await waitFor(() => expect(updateStatus.textContent).toContain("已更新"));
+
+    published = "新版岗位";
+    now.mockReturnValue(start + 23 * 60 * 60 * 1000);
+    await activate();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(list.getByText("首版岗位")).toBeTruthy();
+
+    now.mockReturnValue(start + 24 * 60 * 60 * 1000);
+    await activate();
+    expect(await list.findByText("新版岗位")).toBeTruthy();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(list.queryByText("首版岗位")).toBeNull();
+  } finally {
+    now.mockRestore();
+  }
+});
