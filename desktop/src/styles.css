@@ -1,21 +1,21 @@
 :root {
-  --bg: #f5f6f8;
-  --panel: #ffffff;
-  --ink: #20242d;
-  --muted: #687080;
-  --line: #e2e6ed;
-  --accent: #36756b;
-  --accent-pale: #e9f3f0;
-  /* 搜索命中高亮：由 --accent 派生。底色比 --accent-pale 深一档，选中行（底色 --accent-pale）上也看得出来。 */
+  --bg: var(--ui-canvas);
+  --panel: var(--ui-surface);
+  --ink: var(--ui-ink);
+  --muted: var(--ui-muted);
+  --line: var(--ui-line);
+  --accent: var(--ui-brand);
+  --accent-pale: var(--ui-brand-pale);
+  /* 搜索命中高亮：深青绿文字配较深的浅青底，在选中行上也能辨认。 */
   --accent-strong: #24534b;
-  --accent-mark: #cfe3de;
+  --accent-mark: #9fd0c5;
   --danger: #b44747;
   --ok: #24785b;
-  --surface: #f5f6f8;
-  --card-line: #e2e6ed;
+  --surface: var(--ui-canvas);
+  --card-line: var(--ui-line);
   --shadow: 0 1px 2px #1c23300a, 0 4px 16px #1c23300d;
 
-  /* 极简重构（#545）的新设计变量。旧变量原样保留，各页面迁移时再逐步改用 --ui-*。 */
+  /* 极简重构（#545）的设计变量。 */
   --ui-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
   --ui-surface: #ffffff;
   --ui-canvas: #fafafa;
@@ -467,17 +467,30 @@ button.linkish {
   cursor: pointer;
 }
 .pill.warn { border: 1px solid #e7d4a8; color: #7c5a12; background: transparent; }
-/* 简历页（#257 → #545/#553）：纯白底、细线、深青绿主色。旧的 --accent / --card-line 等在这一页内改指向 --ui-*，
-   页面里其他沿用旧变量的规则（我的信息、附件、弹窗）不用逐条改就跟着换色；规则都挂在简历页自己的类名下。 */
-#view-resume { --accent: var(--ui-brand); --accent-pale: var(--ui-brand-pale); --card-line: var(--ui-line); --line: var(--ui-line); --muted: var(--ui-muted); --ink: var(--ui-ink); --bg: var(--ui-canvas); --shadow: none; height: 100%; min-height: 0; padding: 12px 24px 16px; background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); }
+
+/* 简历、通知、心得：品牌色下划线叠在整排的底线上。 */
+.resume-switch button,
+.inbox-state-tabs button,
+.notes-filters button { position: relative; min-height: 0; border: 0; border-radius: 0; background: transparent; }
+.resume-switch button:hover:not(:disabled),
+.inbox-state-tabs button:hover:not(:disabled),
+.notes-filters button:hover:not(:disabled) { background: transparent; color: var(--ui-ink); }
+.resume-switch button[aria-selected="true"],
+.inbox-state-tabs button[aria-selected="true"],
+.notes-filters button[aria-selected="true"] { color: var(--ui-ink); font-weight: 600; }
+.resume-switch button[aria-selected="true"]::after,
+.inbox-state-tabs button[aria-selected="true"]::after,
+.notes-filters button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ui-brand); }
+.resume-switch button:focus-visible,
+.inbox-state-tabs button:focus-visible,
+.notes-filters button:focus-visible { outline: 2px solid var(--ui-brand); outline-offset: 2px; border-radius: 4px; }
+
+/* 简历页（#257 → #545/#553）：纯白底、细线、深青绿主色。 */
+#view-resume { --shadow: none; height: 100%; min-height: 0; padding: 12px 24px 16px; background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); }
 #resume-root { height: 100%; min-height: 0; }
 .resume-view { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
-/* 三个细底线切换：选中的字加深、下面一条品牌色线压在整排的底线上。 */
 .resume-switch { flex: none; display: flex; gap: 24px; border-bottom: 1px solid var(--ui-line); }
-.resume-switch button { position: relative; min-height: 0; margin-bottom: -1px; padding: 8px 2px 9px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ui-sub); font-size: 14px; font-weight: 500; white-space: nowrap; }
-.resume-switch button:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ui-ink); }
-.resume-switch button[aria-selected="true"], .resume-switch button[aria-selected="true"]:hover:not(:disabled) { background: transparent; border-bottom-color: var(--ui-brand); color: var(--ui-ink); font-weight: 650; }
-.resume-switch button:focus-visible { outline-offset: 2px; border-radius: 4px; }
+.resume-switch button { padding: 8px 2px 9px; color: var(--ui-sub); font-size: 14px; font-weight: 500; white-space: nowrap; }
 .resume-switch-busy { position: absolute; top: 6px; right: -8px; width: var(--ui-dot-size); height: var(--ui-dot-size); border-radius: 50%; background: var(--ui-dot-pending); }
 .resume-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .resume-offline, .resume-placeholder { padding: 24px; }
@@ -805,25 +818,6 @@ dialog.resume-dialog.tone-danger { border-color: #edc5c5; }
   .custom-field-actions { grid-column: 1 / -1; justify-content: end; }
 }
 
-/* 待办与招聘通知（#262）：与申请页同一套工作区——中性底色、白色圆角卡片、左列表右详情，
-   列表与详情各自滚动。 */
-.workspace-shell { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 42%) minmax(0, 1fr); gap: 20px; }
-.workspace-shell.is-empty { grid-template-columns: minmax(0, 1fr); }
-.workspace-list-card, .workspace-detail-card { min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--card-line); border-radius: 16px; box-shadow: var(--shadow); }
-.workspace-list-card { display: flex; flex-direction: column; overflow: hidden; }
-.workspace-detail-card { overflow: auto; }
-.workspace-list-head { flex: none; padding: 18px 18px 14px; border-bottom: 1px solid var(--card-line); }
-.workspace-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.workspace-title-row h1 { font-size: 22px; line-height: 28px; }
-.workspace-title-row p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-.workspace-title-row > button, .workspace-header-actions > button { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 40px; padding-inline: 14px; border-radius: 10px; font-size: 13px; }
-.workspace-title-row > button.primary { padding-inline: 16px; }
-.workspace-list-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 14px 14px; }
-.workspace-list-foot { flex: none; margin: 0; padding: 10px 18px; border-top: 1px solid var(--card-line); background: #fbfcfd; color: var(--muted); font-size: 12px; line-height: 1.6; }
-.workspace-help { flex: none; padding: 10px 16px; border: 1px solid var(--card-line); border-radius: 12px; background: var(--panel); font-size: 13px; }
-.workspace-help > summary { font-weight: 600; }
-.workspace-help > summary span { margin-left: 10px; color: var(--muted); font-size: 12px; font-weight: 400; }
-.workspace-help .note { margin-top: 10px; font-size: 13px; line-height: 1.7; }
 #inbox-paste-status:empty, #inbox-associate-status:empty { display: none; }
 .todo-list-note { margin: 12px 6px; font-size: 13px; }
 .chip { padding: 0 8px; border-radius: 999px; background: #edf0f4; color: var(--muted); font-size: 11px; font-weight: 500; }
@@ -1037,10 +1031,6 @@ dialog.resume-dialog > form.dialog-form { flex: 1 1 auto; min-height: 0; display
 #inbox-paste { min-height: 200px; max-height: 50dvh; font-size: 13px; line-height: 1.7; }
 
 /* 招聘通知 */
-.workspace-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.workspace-header h1 { font-size: 23px; }
-.workspace-header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-.workspace-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .workspace-status { flex: none; margin: 0; padding: 10px 14px; border: 1px solid #c4e0d6; border-radius: 10px; background: #f3faf7; color: var(--ok); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .workspace-status:empty { display: none; }
 .workspace-status[data-tone="warn"] { border-color: #ecd9ae; background: #fdf7ea; color: #7c5a12; }
@@ -1049,7 +1039,6 @@ dialog.resume-dialog > form.dialog-form { flex: 1 1 auto; min-height: 0; display
 .pane-empty h2 { margin: 0 0 6px; font-size: 17px; color: var(--ink); }
 .pane-empty h3 { margin: 0 0 6px; color: var(--ink); }
 .pane-empty p { margin: 0; font-size: 13px; line-height: 1.8; }
-.workspace-list-scroll .pane-empty { min-height: 0; padding: 24px 12px; }
 .pane-loading { margin: 0; padding: 24px; }
 .pane-error { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 24px; }
 .pane-error .banner { margin: 0; }
@@ -1165,12 +1154,6 @@ dialog.ai-review-dialog.is-wide { max-width: 860px; }
   .ai-review-dialog .resume-dialog-actions .primary { grid-column: 2; }
 }
 
-@media (max-width: 1180px) {
-  .workspace-shell { gap: 16px; }
-}
-@media (max-width: 960px) {
-  .workspace-header { flex-wrap: wrap; }
-}
 @media (prefers-reduced-motion: reduce) {
   .ai-spinner { animation: none; }
 }
@@ -1207,11 +1190,11 @@ main:has(> #view-inbox:not(.hidden)) > #view-inbox { flex: 1; height: auto; }
 .mailbox-inbox-overview:has(span:empty):has(button[hidden]) { display: none; }
 .mailbox-inbox-overview > button { border: 0; background: transparent; color: var(--ui-brand); padding: 0; min-height: 24px; font-size: 12px; }
 .inbox-state-tabs { flex: none; display: flex; gap: 18px; padding: 8px 20px 0; border-bottom: 1px solid var(--ui-line); }
-.inbox-state-tabs button { position: relative; min-height: 0; padding: 6px 0 9px; border: 0; border-radius: 0; background: transparent; color: var(--ui-muted); font-size: 13.5px; }
-.inbox-state-tabs button:hover:not(:disabled) { background: transparent; color: var(--ui-ink); }
-.inbox-state-tabs button[aria-selected="true"] { color: var(--ui-ink); font-weight: 600; }
-.inbox-state-tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ui-brand); }
+.inbox-state-tabs button,
+.notes-filters button { padding: 6px 0 9px; color: var(--ui-muted); font-size: 13.5px; }
+.notes-filters .tab-count,
 .inbox-state-tabs .tab-count { min-width: 0; margin-left: 2px; padding: 0 6px; background: var(--ui-line-soft); color: var(--ui-sub); }
+.notes-filters .tab-count:empty,
 .inbox-state-tabs .tab-count:empty { display: none; }
 .inbox-filter { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 16px 0 20px; padding: 5px 6px 5px 10px; border: 1px solid var(--ui-brand-line); border-radius: 6px; background: var(--ui-brand-pale); color: #235d52; font-size: 12.5px; }
 .inbox-filter[hidden], .inbox-batch[hidden] { display: none; }
