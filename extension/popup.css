@@ -1,23 +1,23 @@
 :root {
   color-scheme: light;
-  --bg: #f5f6f8;
+  --bg: #fafafa;
   --panel: #ffffff;
-  --ink: #20242d;
-  --text: #20242d;
-  --muted: #687080;
-  --line: #e2e6ed;
-  --line-strong: #b7c1cd;
-  --accent: #36756b;
-  --accent-hover: #2b6058;
-  --accent-strong: #24534b;
-  --accent-pale: #e9f3f0;
-  --accent-line: #c7dcd6;
+  --ink: #18181b;
+  --text: #27272a;
+  --muted: #71717a;
+  --line: #eceef2;
+  --line-strong: #d4d4d8;
+  --accent: #2f7a6c;
+  --accent-hover: #256358;
+  --accent-strong: #256358;
+  --accent-pale: #e6f4f0;
+  --accent-line: #b8d9d1;
   --danger: #b44747;
   --danger-bg: #fcf1f1;
   --danger-line: #edc5c5;
   --ok: #24785b;
-  --soft: #f5f7fa;
-  --shadow: 0 1px 2px #1c23300a, 0 4px 16px #1c23300d;
+  --soft: #fafafa;
+  --shadow: none;
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
