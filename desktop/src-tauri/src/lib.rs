@@ -1870,9 +1870,14 @@ fn set_update_preference_cmd(
 
 /// 扩展的商店页。URL 只有这一份，前端不另抄：改成别的商店或换 ID 时只改这里。
 #[tauri::command]
-fn open_extension_store_cmd(app: AppHandle) -> Result<(), CommandError> {
+fn open_extension_store_cmd(app: AppHandle, reviews: Option<bool>) -> Result<(), CommandError> {
+    let path = if reviews.unwrap_or(false) {
+        "/reviews"
+    } else {
+        ""
+    };
     let url = format!(
-        "https://chromewebstore.google.com/detail/{}",
+        "https://chromewebstore.google.com/detail/{}{path}",
         nm_register::STORE_EXTENSION_ID
     );
     tauri_plugin_opener::OpenerExt::opener(&app)

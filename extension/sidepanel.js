@@ -3071,6 +3071,14 @@
   }
   elements.desktopConnectionAction.addEventListener("click", () => desktopAction(elements.desktopConnectionAction.dataset.kind).catch(() => toast("当前操作不可用。")));
   elements.aiConfigHintAction?.addEventListener("click", () => desktopAction("settings-ai").catch(() => toast("当前操作不可用。")));
+  document.getElementById("store-review").addEventListener("click", async () => {
+    try {
+      await chrome.tabs.create({ url: `${self.ResumeProUpdateReminder.STORE_URL}/reviews` });
+    } catch {
+      toast("打不开 Chrome 应用商店评价页，请稍后再试。");
+    }
+  });
+
   elements.updateReminderAction.addEventListener("click", async () => {
     const kind = elements.updateReminderAction.dataset.kind;
     try {
