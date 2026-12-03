@@ -5,6 +5,7 @@ mod ai_complete;
 mod ai_commands_tests;
 mod ai_credentials;
 mod cloud_credentials;
+mod platform_account;
 mod cloud_backup;
 mod cloud_backup_commands;
 mod cloud_settings;
@@ -2186,6 +2187,7 @@ pub fn run() {
                 );
             }
         }))
+        .manage(platform_account::PlatformAccount::from_env())
         .manage(note_commands::NoteEditing::default())
         .manage(note_commands::NoteDrops::default())
         .manage(AppState {
@@ -2408,6 +2410,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            platform_account::platform_account_config,
+            platform_account::platform_account_action,
             mailbox_commands::mailbox_view,
             mailbox_commands::mailbox_connect,
             mailbox_commands::mailbox_discover,
@@ -2576,6 +2580,7 @@ pub fn run() {
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                let _ = window.emit(platform_account::DISMISS_EVENT, ());
                 let _ = window.hide();
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Ok(paths) = state.paths.lock() {

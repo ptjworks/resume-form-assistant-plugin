@@ -36,3 +36,23 @@ npx --yes supabase@3.4.0 stop
 ```
 
 数据库权限测试在事务中创建合成账号和内容，验证后回滚。验证通过后再在维护者指定的测试项目检查部署结果。
+
+## 桌面端账号（#556）
+
+开发版通过桌面 Rust 进程连接独立测试项目。从仓库根目录运行 `npm --prefix desktop run desktop:dev` 时提供以下环境变量。
+
+| 环境变量 | 值 |
+| --- | --- |
+| `RESUME_PLATFORM_TEST_URL` | 专用 Supabase 测试项目的 Project URL，或本机 Supabase URL |
+| `RESUME_PLATFORM_TEST_PUBLISHABLE_KEY` | 同一项目的 publishable key |
+| `RESUME_PLATFORM_TEST_REGION` | 托管测试项目的实际区域，`singapore`、`tokyo` 或 `seoul` |
+
+1. 在独立测试项目应用账号迁移，然后部署 `platform-account` 和 `platform-delete-account` 云函数。
+2. 在 Supabase Dashboard 的 **Authentication → Email Templates → Magic Link** 中，将主题设为「ResumePro 登录验证码」，将正文替换为 [magic_link.html](supabase/templates/magic_link.html) 的内容并保存。`{{ .Token }}` 会显示六位验证码。已有账号的登录邮件使用该项目的 Supabase Auth SMTP。保持邮件登录开启、关闭公开注册，并设置验证码为 6 位、10 分钟有效、60 秒发送间隔。
+3. 用受控的真实邮箱，在开发版完成注册、重开应用确认会话、退出后用收到的六位码重新登录，再确认注销并在测试项目检查邮箱和头像已删除。
+
+新账号和注销的验证码邮件由云函数发出，配置 `PLATFORM_RESEND_API_KEY`、`PLATFORM_ACCOUNT_FROM` 和至少 32 字符的随机 `PLATFORM_ACCOUNT_OTP_KEY`。用于封禁邮箱识别的摘要也依赖最后这个密钥，测试和正式项目分别管理。轮换密钥前要保留历史封禁检查能力。验证码每分钟总投递量由 `PLATFORM_ACCOUNT_MAIL_PER_MINUTE` 控制，默认 10，最小值为 2。至少 1 个名额保留给注销，默认保留 2 个。
+
+注册先验证邮箱，最后提交时在 Auth 的同一创建事务中检查封禁并写入昵称和同意记录。中途关闭清理本次验证进度。头像照片在桌面端裁为 256×256 PNG 后上传，服务端拒绝携带元数据的 PNG。确认注销后，账号保留清理进度。遇到临时故障，可以在账号抽屉选择「继续注销」。注销删除头像对象和账号，保留已发布内容及匿名汇总。
+
+后端 CI 的账号测试使用隔离 Supabase 和 Mailpit。测试内替代 Resend 发信请求，检查取消注册、提交注册、重名、改名、上传头像、注销和真实 Supabase 邮箱验证码登录。

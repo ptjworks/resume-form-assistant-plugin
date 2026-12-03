@@ -2,7 +2,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use data_service::launch_policy::LaunchGuard;
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 /// Mark the user's intent durably before any cleanup or exit request. Keep the gate
 /// locked until process death: a manual reopen must wait for this instance to finish.
@@ -178,6 +178,7 @@ pub fn show_main_window(app: &AppHandle) {
 
 pub fn hide_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.emit(crate::platform_account::DISMISS_EVENT, ());
         let _ = win.hide();
     }
     #[cfg(target_os = "macos")]

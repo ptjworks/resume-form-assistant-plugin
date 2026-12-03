@@ -18,19 +18,19 @@ function setup() {
 
 const visibleTabs = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLButtonElement>("[data-settings-tab]")).filter((tab) => !tab.hasAttribute("data-platform-off"));
 
-test("AI providers is the default; six categories show in the agreed order and cloud sync stays off the list", () => {
+test("AI providers is the default; the account category stays hidden until account is enabled", () => {
   const { query, root, onSelect } = setup();
   expect(query.getByRole("tabpanel").id).toBe("settings-ai");
   expect(visibleTabs(root).map((tab) => [tab.dataset.settingsTab, tab.textContent])).toEqual([
     ["ai", "AI 服务商"], ["browser", "浏览器连接"], ["mailbox", "邮箱"], ["data", "数据与备份"], ["general", "通用与提醒"], ["about", "隐私与关于"],
   ]);
-  const cloud = root.querySelector<HTMLElement>("#settings-tab-cloud-sync")!;
-  expect(cloud.dataset.platform).toBe("cloud-sync");
-  expect(cloud.hasAttribute("data-platform-off")).toBe(true);
-  const cloudPanel = root.querySelector<HTMLElement>("#settings-cloud-sync")!;
-  expect(cloudPanel.dataset.platform).toBe("cloud-sync");
-  expect(cloudPanel.hasAttribute("data-platform-off")).toBe(true);
-  expect(Array.from(root.querySelectorAll<HTMLInputElement>("#settings-cloud-sync input[type=checkbox]"), (box) => box.checked)).toEqual([false, false]);
+  const account = root.querySelector<HTMLElement>("#settings-tab-account")!;
+  expect(account.dataset.platform).toBe("auth");
+  expect(account.hasAttribute("data-platform-off")).toBe(true);
+  const accountPanel = root.querySelector<HTMLElement>("#settings-account")!;
+  expect(accountPanel.dataset.platform).toBe("auth");
+  expect(accountPanel.hasAttribute("data-platform-off")).toBe(true);
+  expect(accountPanel.querySelector("#platform-account-settings-open")).toBeTruthy();
   expect(onSelect).not.toHaveBeenCalled();
 });
 
@@ -91,7 +91,7 @@ test("select() and keys skip hidden categories too, and a turned-on platform cat
   // Phase 2 打开开关后，分类自然进入循环。
   for (const el of root.querySelectorAll("[data-platform]")) el.removeAttribute("data-platform-off");
   fireEvent.keyDown(query.getByRole("tab", { name: "AI 服务商" }), { key: "ArrowDown" });
-  expect(query.getByRole("tabpanel").id).toBe("settings-cloud-sync");
+  expect(query.getByRole("tabpanel").id).toBe("settings-account");
   fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
   expect(query.getByRole("tabpanel").id).toBe("settings-browser");
 });

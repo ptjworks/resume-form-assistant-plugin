@@ -108,6 +108,9 @@ begin
     exception when insufficient_privilege then null;
     end;
     if has_function_privilege(current_user, 'public.platform_media_target(uuid)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_deletion_avatars(uuid,text)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_prepare_account_deletion(uuid,text,text,boolean)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_activate_challenge(uuid,text)', 'execute')
         or has_table_privilege(current_user, 'public.platform_reports', 'select')
         or has_table_privilege(current_user, 'auth.users', 'select')
         or has_table_privilege(current_user, 'platform_private.likes', 'select') then
@@ -213,6 +216,132 @@ end
 $$;
 reset role;
 
+do $$
+declare
+    alice constant uuid := '00000000-0000-4000-8000-000000000001';
+    banned constant uuid := '00000000-0000-4000-8000-000000000004';
+    quota_user constant uuid := gen_random_uuid();
+    recipient constant text := 'fixture-8';
+    fingerprint constant text := repeat('ef', 32);
+begin
+    -- Isolate the quota fixture from local traffic until the test rolls back.
+    perform pg_catalog.pg_advisory_xact_lock(556, 1);
+    delete from platform_private.account_mail_reservations;
+    insert into auth.users (id, email) values (quota_user, 'quota-fixture@example.test');
+    insert into public.platform_profiles (id, nickname) values (quota_user, 'QuotaFixture');
+    insert into public.platform_account_details (user_id) values (quota_user);
+    for i in 1..8 loop
+        if not public.platform_issue_challenge(gen_random_uuid(), 'register', 'fixture-' || i,
+            null, 'digest', 'test', 10) then raise exception 'Registration share too small'; end if;
+    end loop;
+    if public.platform_issue_challenge(gen_random_uuid(), 'register', 'fixture-9', null, 'digest', 'test', 10)
+        then raise exception 'Registration used reserved deletion capacity'; end if;
+    if not public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-alice', alice, 'digest', null, 10)
+        then raise exception 'Deletion could not use reserved capacity'; end if;
+    if public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-alice', alice, 'digest', null, 10)
+        then raise exception 'Deletion recipient cooldown failed'; end if;
+    if not public.platform_issue_challenge(gen_random_uuid(), 'delete', recipient, quota_user, 'digest', null, 10)
+        then raise exception 'Second reserved deletion slot unavailable'; end if;
+    if public.platform_prepare_account_deletion(quota_user, fingerprint, recipient, true) is not null
+        then raise exception 'Resuming an unconfirmed deletion was allowed'; end if;
+    if public.platform_prepare_account_deletion(quota_user, fingerprint, recipient, false) is distinct from '{}'::uuid[]
+        then raise exception 'Confirmed deletion was not prepared'; end if;
+    -- A paused deletion may resume after the original code record has expired.
+    delete from platform_private.account_challenges where subject_id = quota_user;
+    if public.platform_prepare_account_deletion(quota_user, fingerprint, recipient, true) is distinct from '{}'::uuid[]
+        then raise exception 'Confirmed deletion could not resume after code expiry'; end if;
+    delete from auth.users where id = quota_user;
+    if exists (select 1 from platform_private.account_challenges where recipient_key = recipient)
+        or exists (select 1 from platform_private.account_deletion_fingerprints where user_id = quota_user)
+        or public.platform_registration_blocked(fingerprint)
+        then raise exception 'Ordinary deletion retained a recipient identifier'; end if;
+    if exists (select 1 from information_schema.columns where table_schema = 'platform_private'
+        and table_name = 'account_mail_reservations' and column_name not in ('purpose', 'created_at'))
+        then raise exception 'Mail reservations can still be linked to individual recipients'; end if;
+    if (select count(*) from platform_private.account_mail_reservations) <> 10
+        then raise exception 'Deleting an account refunded its mail budget'; end if;
+    if public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-banned', banned, 'digest', null, 10)
+        then raise exception 'Total mail budget exceeded'; end if;
+end
+$$;
+
+do $$
+declare
+    recipient constant text := 'resend-fixture';
+    original constant uuid := gen_random_uuid();
+    failed constant uuid := gen_random_uuid();
+    stale constant uuid := gen_random_uuid();
+    replacement constant uuid := gen_random_uuid();
+begin
+    if not public.platform_issue_challenge(original, 'register', recipient, null, 'old-code', 'test', 100)
+        then raise exception 'Original send was not reserved'; end if;
+    if public.platform_issue_challenge(gen_random_uuid(), 'register', recipient, null, 'extra-code', 'test', 100)
+        then raise exception 'Registration recipient cooldown failed'; end if;
+    update platform_private.account_challenges set created_at = clock_timestamp() - interval '61 seconds'
+    where id = original;
+
+    if not public.platform_issue_challenge(failed, 'register', recipient, null, null, 'test', 100)
+        then raise exception 'Replacement send was not reserved'; end if;
+    perform public.platform_cancel_challenge(failed);
+    if not public.platform_verify_challenge(original, 'register', recipient, null, 'old-code', 'old-ticket')
+        then raise exception 'Failed resend invalidated the previous code'; end if;
+    update platform_private.account_challenges set created_at = clock_timestamp() - interval '61 seconds'
+    where id = failed;
+
+    if not public.platform_issue_challenge(stale, 'register', recipient, null, null, 'test', 100)
+        then raise exception 'Delayed send was not reserved'; end if;
+    update platform_private.account_challenges set created_at = clock_timestamp() - interval '61 seconds'
+    where id = stale;
+    if not public.platform_issue_challenge(replacement, 'register', recipient, null, null, 'test', 100)
+        then raise exception 'Latest send was not reserved'; end if;
+    if public.platform_activate_challenge(stale, 'stale-code')
+        then raise exception 'Delayed send replaced a newer reservation'; end if;
+    if public.platform_verify_challenge(replacement, 'register', recipient, null, 'new-code', 'early-ticket')
+        then raise exception 'Unsent code was usable'; end if;
+    if not public.platform_activate_challenge(replacement, 'new-code')
+        or not public.platform_activate_challenge(replacement, 'new-code')
+        then raise exception 'Successful delivery could not activate idempotently'; end if;
+    if public.platform_claim_challenge(original, 'register', recipient, null, 'old-ticket', gen_random_uuid())
+        ->> 'status' <> 'invalid_code' then raise exception 'Successful resend left the previous proof usable'; end if;
+    if not public.platform_verify_challenge(replacement, 'register', recipient, null, 'new-code', 'new-ticket')
+        then raise exception 'Delivered replacement was unusable'; end if;
+end
+$$;
+
+do $$
+declare
+    banned constant uuid := '00000000-0000-4000-8000-000000000004';
+    fingerprint constant text := repeat('ab', 32);
+    challenge constant uuid := gen_random_uuid();
+    operation constant uuid := gen_random_uuid();
+    metadata jsonb;
+begin
+    if public.platform_registration_blocked(fingerprint) then raise exception 'Unexpected prior ban'; end if;
+    insert into platform_private.account_challenges (id, purpose, recipient_key, consent_version, ticket_hash, claim)
+    values (challenge, 'register', 'ban-fixture', 'test', 'ticket', operation);
+    metadata := jsonb_build_object('resume_registration', jsonb_build_object('id', challenge,
+        'operation', operation, 'recipient', 'ban-fixture', 'nickname', 'Restored', 'email_fingerprint', fingerprint));
+
+    update public.platform_account_details set banned_at = null where user_id = banned;
+    perform public.platform_begin_deletion(banned, fingerprint);
+    update public.platform_account_details set banned_at = clock_timestamp() where user_id = banned;
+    delete from auth.users where id = banned;
+    if not public.platform_registration_blocked(fingerprint) then raise exception 'Deletion did not preserve ban'; end if;
+    begin
+        insert into auth.users (id, email, raw_app_meta_data)
+        values (gen_random_uuid(), 'returning-banned@example.test', metadata);
+        raise exception 'Banned registration committed';
+    exception when raise_exception then
+        if sqlerrm <> 'registration blocked' then raise; end if;
+    end;
+    insert into auth.users (id, email, raw_app_meta_data)
+    values (gen_random_uuid(), 'allowed@example.test', jsonb_set(metadata,
+        '{resume_registration,email_fingerprint}', to_jsonb(repeat('cd', 32))));
+    if not exists (select 1 from public.platform_profiles where nickname = 'Restored')
+        then raise exception 'Ordinary registration did not commit'; end if;
+end
+$$;
+
 delete from auth.users where id = '00000000-0000-4000-8000-000000000002';
 do $$
 begin
@@ -229,5 +358,18 @@ begin
     end if;
 end
 $$;
+
+set local role anon;
+do $$
+begin
+    if exists (select 1 from public.platform_posts where body = 'Banned author')
+        or exists (select 1 from public.platform_comments where body = 'Banned reply')
+        then raise exception 'Deleting a banned account exposed its hidden content'; end if;
+    if not exists (select 1 from public.platform_posts where body = 'Closed poll' and author_id is null)
+        or not exists (select 1 from public.platform_comments where body = 'Public reply' and author_id is null)
+        then raise exception 'Ordinary deletion hid public anonymized content'; end if;
+end
+$$;
+reset role;
 
 rollback;

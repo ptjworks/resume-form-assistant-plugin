@@ -12,9 +12,21 @@
   },
   "auth": {
     "enable_anonymous_sign_ins": false,
-    "email": { "otp_length": 6, "otp_expiry": 600 }
+    "enable_signup": false,
+    "email": {
+      "otp_length": 6,
+      "otp_expiry": 600,
+      "max_frequency": "1m",
+      "template": {
+        "magic_link": {
+          "subject": "ResumePro 登录验证码",
+          "content_path": "./supabase/templates/magic_link.html"
+        }
+      }
+    }
   },
   "functions": {
+    "platform-account": { "verify_jwt": false },
     "platform-publish": { "verify_jwt": false },
     "platform-media": { "verify_jwt": false },
     "platform-moderation": { "verify_jwt": false },

@@ -31,7 +31,7 @@ const get = () => new Request(project + "/?id=" + id);
 
 Deno.test("each write endpoint requires a real authenticated user", async () => {
   for (
-    const name of ["publish", "media", "moderation", "delete-account"] as const
+    const name of ["publish", "media", "moderation"] as const
   ) {
     const deny = handler(name, () => {
       throw new Error("Unexpected fetch");
@@ -88,7 +88,7 @@ Deno.test("moderation authorization comes from the trusted database lookup", asy
 });
 
 Deno.test("write stubs fail closed after valid sign-in", async () => {
-  for (const name of ["publish", "media", "delete-account"] as const) {
+  for (const name of ["publish", "media"] as const) {
     const request = handler(name, (url) => {
       equal(url, project + "/auth/v1/user");
       return Promise.resolve(Response.json({ id }));

@@ -1,15 +1,16 @@
-export type Handler = "publish" | "media" | "moderation" | "delete-account";
+export type Handler = "publish" | "media" | "moderation";
 
-type Dependencies = {
+export type Dependencies = {
   env: (name: string) => string | undefined;
   fetch: typeof fetch;
 };
 
-const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
-const response = (status: number, body: Record<string, unknown>) =>
+export const uuid =
+  /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+export const response = (status: number, body: Record<string, unknown>) =>
   Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
-function key(
+export function key(
   env: Dependencies["env"],
   current: string,
   legacy: string,

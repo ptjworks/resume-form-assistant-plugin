@@ -1,3 +1,3 @@
-import { createHandler } from "../_shared/handlers.ts";
+import { createAccountHandler } from "../_shared/account.ts";
 
-Deno.serve(createHandler("delete-account"));
+Deno.serve(createAccountHandler("delete"));
