@@ -195,7 +195,7 @@ pub(crate) fn catalog_directory(state: &AppState) -> Result<PathBuf, String> {
         .as_ref()
         .ok_or("无法定位缓存目录")?
         .cache_dir
-        .join("discovery-v3"))
+        .join("discovery"))
 }
 
 pub(crate) fn read_catalog<T>(
@@ -211,17 +211,6 @@ pub(crate) fn read_catalog<T>(
     db.execute_batch("PRAGMA trusted_schema=OFF")
         .map_err(|e| e.to_string())?;
     read(&db).map(Some)
-}
-
-fn read_current_catalog<T>(
-    directory: &Path,
-    read: impl Fn(&Connection) -> Result<T, String>,
-) -> Result<Option<T>, String> {
-    if let Some(result) = read_catalog(&directory.join("jobs.db"), &read)? {
-        return Ok(Some(result));
-    }
-    // An offline upgrade can still search the previous app's campus and internship cache.
-    read_catalog(&directory.with_file_name("discovery").join("jobs.db"), read)
 }
 
 pub(crate) fn replace_catalog(staged: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
@@ -338,9 +327,9 @@ pub(crate) async fn search_discovery_cmd(
     category: String,
     page: u32,
 ) -> Result<Page, String> {
-    let directory = catalog_directory(&state)?;
+    let path = catalog_directory(&state)?.join("jobs.db");
     tauri::async_runtime::spawn_blocking(move || {
-        read_current_catalog(&directory, |db| {
+        read_catalog(&path, |db| {
             search(
                 db,
                 &title_keyword,
@@ -401,9 +390,9 @@ fn list_cities(db: &Connection) -> rusqlite::Result<Vec<String>> {
 pub(crate) async fn discovery_cities_cmd(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
-    let directory = catalog_directory(&state)?;
+    let path = catalog_directory(&state)?.join("jobs.db");
     tauri::async_runtime::spawn_blocking(move || {
-        read_current_catalog(&directory, |db| list_cities(db).map_err(|e| e.to_string()))
+        read_catalog(&path, |db| list_cities(db).map_err(|e| e.to_string()))
             .map(Option::unwrap_or_default)
     })
     .await
@@ -537,32 +526,6 @@ mod tests {
         db.pragma_update(None, "user_version", LEGACY_PUBLIC_SCHEMA_VERSION)
             .unwrap();
         assert!(prepare_catalog(&mut db, LEGACY_PUBLIC_SCHEMA_VERSION).is_err());
-    }
-
-    #[test]
-    fn an_offline_upgrade_uses_the_legacy_cache_until_the_new_catalog_arrives() {
-        let temp = tempfile::tempdir().unwrap();
-        let legacy = temp.path().join("discovery");
-        let current = temp.path().join("discovery-v3");
-        for (directory, version) in [
-            (&legacy, LEGACY_PUBLIC_SCHEMA_VERSION),
-            (&current, PUBLIC_SCHEMA_VERSION),
-        ] {
-            std::fs::create_dir(directory).unwrap();
-            let db = Connection::open(directory.join("jobs.db")).unwrap();
-            db.pragma_update(None, "user_version", version).unwrap();
-            drop(db);
-            assert_eq!(
-                read_current_catalog(&current, |db| schema_version(db).map_err(|e| e.to_string()))
-                    .unwrap(),
-                Some(version)
-            );
-        }
-        let legacy_db = Connection::open(legacy.join("jobs.db")).unwrap();
-        assert_eq!(
-            schema_version(&legacy_db).unwrap(),
-            LEGACY_PUBLIC_SCHEMA_VERSION
-        );
     }
 
     #[test]
