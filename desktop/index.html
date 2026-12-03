@@ -17,6 +17,7 @@
         </div>
         <nav class="nav" aria-label="主导航">
           <button type="button" data-route="applications" class="active" aria-current="page">投递</button>
+          <button type="button" data-route="discovery">发现岗位</button>
           <button type="button" data-route="todos">日历</button>
           <button type="button" data-route="inbox">通知<span class="nav-dot" data-inbox-dot aria-hidden="true" hidden></span></button>
           <button type="button" data-route="resume">简历</button>
@@ -47,6 +48,75 @@
         <div id="cloud-auto-notice" class="settings-callout" role="status" hidden><p id="cloud-auto-notice-text"></p><button id="cloud-auto-open" type="button">查看云备份计划</button></div>
         <div id="banner" class="banner hidden"></div>
 
+        <section id="view-discovery" class="view hidden" aria-label="发现岗位">
+          <div class="discovery-shell">
+            <h1 class="sr-only">发现岗位</h1>
+            <form id="discovery-filter" class="discovery-filter">
+              <label class="search-field discovery-query">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="discovery-keyword" type="search" placeholder="搜公司或岗位，例如 百度 产品实习" aria-label="公司或岗位关键词" maxlength="100">
+              </label>
+              <div class="discovery-city" id="discovery-city">
+                <button id="discovery-city-trigger" type="button" aria-controls="discovery-city-panel" aria-expanded="false" aria-label="城市筛选，全部城市">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 10-8 10S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+                  <span id="discovery-city-caption">全部城市</span>
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                </button>
+                <section id="discovery-city-panel" class="discovery-city-panel" aria-label="选择城市" hidden>
+                  <label class="search-field">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                    <input type="search" id="discovery-city-query" aria-label="搜索城市" placeholder="输入城市名" autocomplete="off">
+                  </label>
+                  <div class="discovery-city-options" id="discovery-city-options" role="group" aria-label="城市选项"></div>
+                  <p class="discovery-city-empty" id="discovery-city-message" role="status" hidden></p>
+                  <footer class="discovery-city-footer">
+                    <span id="discovery-city-count" aria-live="polite">全部城市</span>
+                    <button id="discovery-city-clear" class="app-quiet" type="button" disabled>清空</button>
+                    <button id="discovery-city-done" type="button">完成</button>
+                  </footer>
+                </section>
+              </div>
+              <div class="discovery-segments" role="group" aria-label="招聘类型">
+                <button type="button" data-discovery-category="" aria-pressed="true">全部</button>
+                <button type="button" data-discovery-category="campus" aria-pressed="false">校招</button>
+                <button type="button" data-discovery-category="intern" aria-pressed="false">实习</button>
+              </div>
+              <button class="primary" type="submit">搜索</button>
+            </form>
+            <div class="discovery-summary">
+              <div>
+                <span id="discovery-status" role="status"></span>
+                <button id="discovery-reset" class="app-quiet" type="button" hidden>清空筛选</button>
+              </div>
+              <div>
+                <span id="discovery-update-status" role="status"></span>
+                <button id="discovery-update" class="app-quiet" type="button" hidden>
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M20 12a8 8 0 0 0-14-5m-2 5a8 8 0 0 0 14 5"/></svg>
+                  检查更新
+                </button>
+              </div>
+            </div>
+            <div class="discovery-scroll" id="discovery-scroll">
+              <ul id="discovery-list" class="discovery-list" aria-label="近期观察到的岗位" hidden></ul>
+              <section id="discovery-unconfirmed" class="discovery-unconfirmed" aria-labelledby="discovery-unconfirmed-title" hidden>
+                <header>
+                  <h2 id="discovery-unconfirmed-title">近期未确认</h2>
+                  <span>请打开原页确认是否还可投递</span>
+                </header>
+                <ul id="discovery-unconfirmed-list" class="discovery-list" aria-labelledby="discovery-unconfirmed-title"></ul>
+              </section>
+              <div class="discovery-empty" id="discovery-empty" hidden>
+                <strong>没有符合条件的岗位</strong>
+                <p>试试更短的关键词，或换一个城市。</p>
+                <button id="discovery-empty-reset" type="button">清空筛选</button>
+              </div>
+            </div>
+            <footer class="discovery-pager" id="discovery-pager" hidden>
+              <span id="discovery-page-size"></span>
+              <nav id="discovery-pages" aria-label="岗位分页"></nav>
+            </footer>
+          </div>
+        </section>
         <section id="view-applications" class="view">
           <div id="apps-shell" class="apps-shell">
             <header class="apps-head">

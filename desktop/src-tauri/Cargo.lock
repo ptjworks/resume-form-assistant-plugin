@@ -4500,6 +4500,7 @@ dependencies = [
  "backup-crypt",
  "data-service",
  "evidence-import",
+ "flate2",
  "fs2",
  "keyring",
  "local-ipc",
