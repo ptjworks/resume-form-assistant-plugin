@@ -221,11 +221,12 @@ impl Remote {
             .base
             .join(path)
             .map_err(|_| AccountError::new("platform_unavailable"))?;
-        let mut request = self
-            .client
-            .post(url)
-            .header("apikey", self.key.clone())
-            .json(&body);
+        let mut request = if body.is_null() {
+            self.client.get(url)
+        } else {
+            self.client.post(url).json(&body)
+        }
+        .header("apikey", self.key.clone());
         if let Some(session) = session {
             request = request.bearer_auth(&session.access_token);
         }
@@ -258,6 +259,23 @@ impl Remote {
                 Some("account_pending") => "account_pending",
                 Some("mail_unavailable") => "mail_unavailable",
                 Some("invalid_post") => "invalid_post",
+                Some("invalid_comment") => "invalid_comment",
+                _ if status.as_u16() == 404
+                    && path.starts_with("/functions/v1/platform-interactions") =>
+                {
+                    "interactions_unavailable"
+                }
+                _ if path.starts_with("/rest/v1/platform_comments")
+                    && status.is_client_error()
+                    && status.as_u16() != 401 =>
+                {
+                    "interactions_unavailable"
+                }
+                _ if status.as_u16() == 404
+                    && path.ends_with("/platform_community_member_state") =>
+                {
+                    "interactions_unavailable"
+                }
                 Some("blocked_word") => "blocked_word",
                 Some("personal_information") => "personal_information",
                 Some("duplicate_post") => "duplicate_post",
@@ -757,6 +775,33 @@ pub enum CommunityAction {
         own: bool,
         cursor: Option<CommunityCursor>,
     },
+    Comments {
+        id: uuid::Uuid,
+        offset: u32,
+    },
+    Notifications {
+        offset: u32,
+        unread: bool,
+    },
+    MemberState {
+        id: uuid::Uuid,
+    },
+    Interact {
+        owner: uuid::Uuid,
+        interaction: Value,
+    },
+    Bookmarks {
+        company: String,
+        cursor: Option<CommunityCursor>,
+    },
+    PostActions {
+        ids: Vec<uuid::Uuid>,
+    },
+    Favorite {
+        owner: uuid::Uuid,
+        id: uuid::Uuid,
+        active: bool,
+    },
     Detail {
         id: uuid::Uuid,
     },
@@ -800,6 +845,7 @@ pub async fn platform_community_action(
             .await
             .map(|data| json!(data));
     }
+    let lookup;
     let (path, body, needs_session, owner) = match action {
         CommunityAction::Preview => (
             "/rest/v1/rpc/platform_community_preview",
@@ -828,6 +874,49 @@ pub async fn platform_community_action(
             }),
             true,
             None,
+        ),
+        CommunityAction::Comments { id, offset } => {
+            lookup = format!("/rest/v1/platform_comments?select=id,parent_id,reply_to_comment_id,author_id,body,created_at,author:platform_profiles!platform_comments_author_id_fkey(nickname)&post_id=eq.{id}&order=created_at.asc,id.asc&limit=100&offset={offset}");
+            (lookup.as_str(), Value::Null, true, None)
+        }
+        CommunityAction::Notifications { offset, unread } => {
+            lookup = format!("/rest/v1/platform_notifications?select=id,event,post_id,comment_id,read_at,created_at,actor:platform_profiles!platform_notifications_actor_id_fkey(nickname)&order=created_at.desc,id.desc&limit=100&offset={offset}{}", if unread { "&read_at=is.null" } else { "" });
+            (lookup.as_str(), Value::Null, true, None)
+        }
+        CommunityAction::MemberState { id } => (
+            "/rest/v1/rpc/platform_community_member_state",
+            json!({"target":id}),
+            true,
+            None,
+        ),
+        CommunityAction::Interact { owner, interaction } => {
+            if !interaction.is_object() {
+                return Err(AccountError::new("invalid_comment"));
+            }
+            (
+                "/functions/v1/platform-interactions",
+                interaction,
+                true,
+                Some(owner),
+            )
+        }
+        CommunityAction::Bookmarks { company, cursor } => (
+            "/rest/v1/rpc/platform_community_bookmarks",
+            json!({"company":company, "after_time":cursor.as_ref().map(|item| &item.time), "after_id":cursor.as_ref().map(|item| item.id)}),
+            true,
+            None,
+        ),
+        CommunityAction::PostActions { ids } => (
+            "/rest/v1/rpc/platform_community_post_actions",
+            json!({"targets":ids}),
+            true,
+            None,
+        ),
+        CommunityAction::Favorite { owner, id, active } => (
+            "/functions/v1/platform-publish",
+            json!({"operation":"favorite","post_id":id,"active":active}),
+            true,
+            Some(owner),
         ),
         CommunityAction::Detail { id } => (
             "/rest/v1/rpc/platform_community_detail",

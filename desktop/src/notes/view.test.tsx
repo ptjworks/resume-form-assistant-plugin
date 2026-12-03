@@ -43,7 +43,7 @@ test("folder application results are visible, and only an explicit selection is 
   const root = document.createElement("div");
   document.body.append(root);
   await mountNotes(root, invoke as Invoke, () => {}).activate();
-  root.querySelector<HTMLButtonElement>('[aria-label="新建文件夹"]')!.click();
+  root.querySelector<HTMLButtonElement>('[aria-label="新建心得本"]')!.click();
   const dialog = await vi.waitFor(() => {
     const result = document.querySelector("dialog");
     expect(result).not.toBeNull();
@@ -224,18 +224,18 @@ const folderNames = (root: HTMLElement) =>
 const tab = (root: HTMLElement, label: string) =>
   [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(node => node.textContent?.startsWith(label))!;
 
-test("the page is 心得 with one short line, and 全部 / 收藏 / 回收站 are tabs with line-icon stars", async () => {
+test("the page is 心得 with one short line, and 全部 / 星标心得 / 回收站 are tabs with line-icon stars", async () => {
   const { root } = await mountLibrary();
   expect(root.querySelector("h1")?.textContent).toBe("心得");
   expect(root.textContent).not.toContain("笔面试心得");
   expect(root.querySelector(".notes-subtitle")?.textContent?.length).toBeLessThan(24);
   const tabs = [...root.querySelectorAll('[role="tablist"] [role="tab"]')];
-  expect(tabs.map(node => node.textContent?.replace(/\s+/g, ""))).toEqual(["全部", "收藏2", "回收站"]);
+  expect(tabs.map(node => node.textContent?.replace(/\s+/g, ""))).toEqual(["全部心得", "星标心得2", "回收站"]);
   expect(tab(root, "全部").getAttribute("aria-selected")).toBe("true");
   expect(root.textContent).not.toMatch(/[★☆]/);
 
-  tab(root, "收藏").click();
-  expect(tab(root, "收藏").getAttribute("aria-selected")).toBe("true");
+  tab(root, "星标心得").click();
+  expect(tab(root, "星标心得").getAttribute("aria-selected")).toBe("true");
   expect(tab(root, "全部").getAttribute("aria-selected")).toBe("false");
   expect([...root.querySelectorAll(".notes-item strong")].map(node => node.textContent)).toEqual(["一面", "笔试"]);
   expect(root.querySelectorAll(".notes-item .notes-favorite-star svg.notes-star.is-filled")).toHaveLength(2);
@@ -270,11 +270,11 @@ test("showCompany keeps only that company's linked folders (all positions); × s
   expect(bar.hidden).toBe(false);
   expect(bar.textContent).toContain("星河科技 的心得");
   expect(folderNames(root)).toEqual(["星河科技 · 前端", "星河科技 · 后端"]);
-  // 两个岗位的文件夹都展开着，回收的那篇不显示。
+  // 两个岗位的心得本都展开着，回收的那篇不显示。
   expect([...root.querySelectorAll(".notes-item strong")].map(node => node.textContent)).toEqual(["一面", "二面"]);
-  // 收藏页签的数字也只数这家公司的。
-  expect(tab(root, "收藏").textContent?.replace(/\s+/g, "")).toBe("收藏1");
-  tab(root, "收藏").click();
+  // 星标心得页签的数字也只数这家公司的。
+  expect(tab(root, "星标心得").textContent?.replace(/\s+/g, "")).toBe("星标心得1");
+  tab(root, "星标心得").click();
   expect([...root.querySelectorAll(".notes-item strong")].map(node => node.textContent)).toEqual(["一面"]);
   tab(root, "全部").click();
   expect(bar.hidden).toBe(false);
@@ -282,7 +282,7 @@ test("showCompany keeps only that company's linked folders (all positions); × s
   root.querySelector<HTMLButtonElement>('.notes-company-filter button[aria-label="显示全部心得"]')!.click();
   expect(bar.hidden).toBe(true);
   expect(folderNames(root)).toEqual(["星河科技 · 前端", "星河科技 · 后端", "云杉数据 · 分析", "没关联的"]);
-  expect(tab(root, "收藏").textContent?.replace(/\s+/g, "")).toBe("收藏2");
+  expect(tab(root, "星标心得").textContent?.replace(/\s+/g, "")).toBe("星标心得2");
 });
 
 test("the temporary company filter is dropped when the notes page is opened again", async () => {
@@ -413,4 +413,61 @@ test("showCompany waits for a transition that is still running instead of droppi
 test("the save status inside the editor header does not pick up the page-bottom status box style", () => {
   const css = readFileSync("src/notes/notes.css", "utf8");
   expect(css).toMatch(/\.notes-heading \.notes-status \{[^}]*padding: 0;[^}]*border-top: 0;/);
+});
+
+test("the community card opens the complete inline editor and the notebook form stays open", async () => {
+  const { root, notes } = await mountLibrary();
+  notes.setCommunityWorkspace({ write: start => start() });
+  await notes.activate();
+  const rail = root.querySelector(".notes-sidebar")!;
+  button("一面", root).click();
+  await vi.waitFor(() => expect(root.querySelector('.ProseMirror[aria-label="心得正文"]')).not.toBeNull());
+  expect(root.querySelector(".notes-sidebar")).toBe(rail);
+  expect(root.querySelector(".notes-edit-header [aria-label='字体']")).not.toBeNull();
+  const picker = root.querySelector<HTMLButtonElement>(".notes-picker-trigger")!;
+  picker.click();
+  button("新建心得本…", root).click();
+  const name = root.querySelector<HTMLInputElement>('input[aria-label="心得本名称"]')!;
+  await Promise.resolve();
+  expect(document.activeElement).toBe(name);
+  expect(name.closest("[hidden]")).toBeNull();
+  expect(root.querySelector(".picker-anchor")?.contains(name)).toBe(true);
+  button("返回列表", root).click();
+  await vi.waitFor(() => expect(root.querySelector(".notes-collection-grid")).not.toBeNull());
+});
+
+test("inline notebook changes persist the move before the next autosave", async () => {
+  const snapshots = library();
+  const invoke = vi.fn<Invoke>().mockImplementation(async <T,>(command: string, args?: Record<string, unknown>) => {
+    if (command === "note_index_cmd") return snapshots as T;
+    if (command === "note_body_cmd") return "<p>正文</p>" as T;
+    if (command === "set_note_editing_cmd" || command === "save_note_cmd") return null as T;
+    if (command === "change_note_cmd") {
+      const change = args?.change as { kind: string; id: string; folderId: string };
+      expect(change).toEqual({ kind: "move", id: "n1", folderId: "xh-be" });
+      snapshots.notes[0].folderId = change.folderId;
+      return null as T;
+    }
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const root = document.createElement("div");
+  document.body.append(root);
+  const notes = mountNotes(root, invoke as Invoke, () => {});
+  notes.setCommunityWorkspace({ write: start => start() });
+  await notes.activate();
+  button("一面", root).click();
+  await vi.waitFor(() => expect(root.querySelector(".notes-picker-trigger")).not.toBeNull());
+  root.querySelector<HTMLButtonElement>(".notes-picker-trigger")!.click();
+  button("星河科技 · 后端", root.querySelector(".notes-picker-popover")!).click();
+  await vi.waitFor(() => expect(root.querySelector(".notes-picker-trigger")?.textContent).toContain("后端"));
+  const title = root.querySelector<HTMLInputElement>(".notes-title-input")!;
+  title.value = "移入后一面";
+  title.dispatchEvent(new Event("input"));
+  button("返回列表", root).click();
+  await vi.waitFor(() => expect(root.querySelector(".notes-collection-grid")).not.toBeNull());
+  const moveIndex = invoke.mock.calls.findIndex(([command]) => command === "change_note_cmd");
+  const saveIndex = invoke.mock.calls.findIndex(([command, args]) => command === "save_note_cmd" &&
+    (args?.draft as { folderId: string }).folderId === "xh-be");
+  expect(moveIndex).toBeGreaterThanOrEqual(0);
+  expect(saveIndex).toBeGreaterThan(moveIndex);
 });

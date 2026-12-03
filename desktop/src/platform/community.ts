@@ -18,6 +18,7 @@ export interface CommunityPreview extends PostHeading {
 }
 
 export interface CommunityPost extends PostHeading {
+  author_id?: string | null;
   body: string;
   can_edit: boolean;
 }
@@ -31,6 +32,7 @@ export interface CommunityCursor {
 export interface CommunityPage {
   items: CommunityPreview[];
   next_cursor: CommunityCursor | null;
+  companies?: string[];
 }
 
 export type PublicImage = { image: string; thumbnail: string } | { keep: string };
@@ -46,9 +48,39 @@ export interface CommunitySubmission {
   agreed_version: string | null;
 }
 
+export interface CommunityComment {
+  id: string;
+  parent_id: string | null;
+  reply_to_comment_id: string | null;
+  author_id: string | null;
+  author: { nickname: string } | null;
+  body: string | null;
+  created_at: string;
+}
+export interface CommunityNotification {
+  id: string;
+  event: "post_comment" | "comment_reply" | "follow" | "post_like";
+  post_id: string | null;
+  comment_id: string | null;
+  read_at: string | null;
+  created_at: string;
+  actor: { nickname: string } | null;
+}
+export type CommunityInteraction =
+  | { operation: "like"; post_id: string; active: boolean }
+  | { operation: "notification_read"; notification_id: string }
+  | { operation: "comment_create"; post_id: string; request_id: string; content: string; reply_to: string | null };
+
 export interface CommunityService {
   preview(): Promise<{ items: CommunityPreview[]; has_more: boolean }>;
   feed(query: { keyword?: string; sort?: CommunitySort; own?: boolean; cursor?: CommunityCursor }): Promise<CommunityPage>;
+  comments(id: string, offset: number): Promise<CommunityComment[]>;
+  notifications(offset: number, unread: boolean): Promise<CommunityNotification[]>;
+  memberState(id: string): Promise<{ liked: boolean } | null>;
+  interact(owner: string, interaction: CommunityInteraction): Promise<void>;
+  bookmarks(company: string, cursor?: CommunityCursor): Promise<CommunityPage>;
+  postActions(ids: string[]): Promise<Array<{ id: string; favorited: boolean; likes: number | null; comments: number }>>;
+  favorite(owner: string, id: string, active: boolean): Promise<{ active: boolean }>;
   detail(id: string): Promise<CommunityPost | null>;
   image(id: string, mode: "guest" | "thumb" | "full"): Promise<string | null>;
   rules(owner: string): Promise<{ version: string; agreed: boolean }>;
@@ -63,6 +95,13 @@ export function createRemoteCommunity(invoke: Invoke): CommunityService {
     preview: () => operate("preview"),
     feed: ({ keyword = "", sort = "latest", own = false, cursor = null }) =>
       operate("feed", { keyword, related: sort === "related", own, cursor }),
+    comments: (id, offset) => operate("comments", { id, offset }),
+    notifications: (offset, unread) => operate("notifications", { offset, unread }),
+    memberState: id => operate("member_state", { id }),
+    interact: (owner, interaction) => operate("interact", { owner, interaction }),
+    bookmarks: (company, cursor) => operate("bookmarks", { company, cursor }),
+    postActions: ids => operate("post_actions", { ids }),
+    favorite: (owner, id, active) => operate("favorite", { owner, id, active }),
     detail: id => operate("detail", { id }),
     image: (id, mode) => mode === "guest"
       ? operate("preview_image", { id })

@@ -54,6 +54,7 @@ function fixture(
   const links = new Map<string, string>();
   const store: CommunityDrafts = {
     drafts: async owner => [...inMemory.values()].filter(draft => draft.owner === owner),
+    links: async () => new Map(),
     link: async (owner, id) => links.get(owner + "/" + id),
     write: async draft => { inMemory.set(draft.id, structuredClone(draft)); },
     discard: async (owner, id) => { if (inMemory.get(id)?.owner === owner) inMemory.delete(id); },
@@ -102,7 +103,7 @@ test("guest browsing leaves search and full content behind the login gate, then 
   resolve(member);
   await screen.findByRole("heading", { name: "“云杉”的搜索结果" });
   await waitFor(() => expect(service.feed).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "related" })));
-  fireEvent.click(screen.getByRole("button", { name: "最新" }));
+  fireEvent.click(within(screen.getByRole("banner", { name: "搜索结果" })).getByRole("button", { name: "最新" }));
   await waitFor(() => expect(service.feed).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "latest" })));
   const result = await screen.findByRole("button", { name: rows[0].title! });
   root.scrollTop = 83;
@@ -111,7 +112,7 @@ test("guest browsing leaves search and full content behind the login gate, then 
   expect(body.querySelector("b")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(root.scrollTop).toBe(83);
-  expect(screen.getByRole("button", { name: "最新" }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(screen.getByRole("banner", { name: "搜索结果" })).getByRole("button", { name: "最新" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "清空搜索词" }));
   expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("");
   expect(screen.getByRole("heading", { name: "“云杉”的搜索结果" })).toBeDefined();
@@ -163,35 +164,31 @@ test("note publication confirms a sanitized copy, retries the identical request 
   await screen.findByRole("button", { name: "查看帖子" });
 });
 
-test("My shows a private note shelf offline and opens the guarded editor only on demand", async () => {
+test("My mounts the existing workspace under local notes and guards unsaved edits on return", async () => {
   const notes = document.createElement("section");
   notes.className = "hidden";
-  notes.textContent = "原有心得工作区";
   document.body.append(notes);
   const activate = vi.fn(async () => {});
   const confirmLeave = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  const { app, root, requestLogin, resolve } = fixture({
+  const { app, root, requestLogin } = fixture({
     preview: vi.fn(async () => { throw { code: "network_unavailable" }; }),
   }, guest, { root: notes, activate, confirmLeave });
   await app.activate();
   await screen.findByText(/暂时无法连接社区服务/);
   fireEvent.click(screen.getByRole("button", { name: "我的" }));
-  await screen.findByRole("button", { name: note.title });
-  expect(root.contains(notes)).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "草稿箱" }));
-  expect(requestLogin).toHaveBeenCalledTimes(1);
-  resolve(guest);
-  await Promise.resolve();
-  fireEvent.click(screen.getByRole("button", { name: "管理心得" }));
-  expect(root.querySelector(".community-local-workspace")?.contains(notes)).toBe(true);
+  await waitFor(() => expect(root.querySelector(".notes-unified-card")?.contains(notes)).toBe(true));
   expect(notes.classList.contains("hidden")).toBe(false);
   expect(activate).toHaveBeenCalledTimes(1);
+  expect(requestLogin).not.toHaveBeenCalled();
+  const tabs = document.querySelector(".community-mine-tabs")!;
+  expect([...tabs.querySelectorAll("button")].map(tab => tab.textContent)).toEqual([
+    "本机心得", "已发布帖子", "收藏帖子", "草稿箱",
+  ]);
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   await waitFor(() => expect(confirmLeave).toHaveBeenCalledTimes(1));
   expect(root.contains(notes)).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
-  await screen.findByRole("heading", { name: "本机心得" });
-  expect(root.contains(notes)).toBe(false);
+  await waitFor(() => expect(root.contains(notes)).toBe(false));
   expect(notes.parentElement).toBe(document.body);
   expect(notes.classList.contains("hidden")).toBe(true);
 });
@@ -211,21 +208,63 @@ test("untitled posts expose their real excerpt and clicking a company uses login
   expect(service.feed).toHaveBeenCalledWith(expect.objectContaining({ keyword: "示例公司", sort: "related" }));
 });
 
-test("photo cards retain upload order and a long short-post preview can expand without login", async () => {
-  const article = { ...rows[0], excerpt: "面试之后，把关键问题记下来。".repeat(16),
-    truncated: false, images: ["picture-a", "picture-b", "picture-c"] };
+test("photo cards retain upload order and the full text action requests login", async () => {
+  const article = { ...rows[0], truncated: true, images: ["picture-a", "picture-b", "picture-c"] };
   const image = vi.fn(async () => null);
   const { app, root, requestLogin } = fixture({
     preview: async () => ({ items: [article], has_more: false }), image,
   });
   await app.activate();
-  const expand = await screen.findByRole("button", { name: "展开正文" });
+  const expand = await screen.findByRole("button", { name: "展开全文" });
   const card = root.querySelector("article")!;
   expect([...card.querySelectorAll(".community-thumbnails button")].map(item => item.getAttribute("aria-label")))
     .toEqual(["放大第 1 张图片", "放大第 2 张图片", "放大第 3 张图片"]);
   expect(image.mock.calls).toEqual(article.images.map(id => [id, "guest"]));
   fireEvent.click(expand);
-  expect(card.classList.contains("community-article-long")).toBe(false);
-  expect(expand.getAttribute("aria-expanded")).toBe("true");
-  expect(requestLogin).not.toHaveBeenCalled();
+  expect(requestLogin).toHaveBeenCalledTimes(1);
+  expect(expand.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("unread notifications disappear from the bell and highlight the exact nested reply", async () => {
+  const recipient = {
+    id: "alert-1", read_at: null as string | null, post_id: post.id, comment_id: "reply-1",
+    event: "comment_reply" as const, created_at: post.created_at, actor: { nickname: "面试者" },
+  };
+  const thread = [{
+    id: "root-1", parent_id: null, reply_to_comment_id: null, author_id: "owner", author: { nickname: "面试者" },
+    body: "面试问了什么？", created_at: post.created_at,
+  }, {
+    id: "reply-1", parent_id: "root-1", reply_to_comment_id: "root-1", author_id: "owner", author: { nickname: "面试者" },
+    body: "主要是系统设计。", created_at: post.created_at,
+  }];
+  const notifications = vi.fn(async (_offset: number, unread: boolean) =>
+    unread && recipient.read_at ? [] : [{ ...recipient }]);
+  const interact = vi.fn(async () => { recipient.read_at = post.created_at; });
+  const restoreScrolling = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  const scroll = vi.fn();
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
+  try {
+    const { app } = fixture({ notifications, interact, comments: async () => thread }, member);
+    await app.activate();
+    fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+    const popup = await screen.findByRole("region", { name: "未读提醒" });
+    fireEvent.click(await within(popup).findByRole("button", { name: /回复了你的评论/ }));
+    expect(await screen.findByRole("heading", { name: "全部评论（2）" })).toBeDefined();
+    const comment = document.getElementById("comment-reply-1")!;
+    expect(comment.closest(".reply-thread")).not.toBeNull();
+    expect(comment.classList.contains("community-comment-highlight")).toBe(true);
+    expect(scroll).toHaveBeenCalled();
+    expect(interact).toHaveBeenCalledWith(member.user?.id, {
+      operation: "notification_read", notification_id: "alert-1",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+    const empty = await screen.findByRole("region", { name: "未读提醒" });
+    await within(empty).findByText("已全部读完，暂无新的未读提醒");
+    fireEvent.click(within(empty).getByRole("button", { name: "查看历史消息记录 →" }));
+    expect(await screen.findByRole("heading", { name: "历史消息记录" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /回复了你的评论/ })).toBeDefined();
+  } finally {
+    if (restoreScrolling) Object.defineProperty(Element.prototype, "scrollIntoView", restoreScrolling);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
 });

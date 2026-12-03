@@ -233,6 +233,15 @@ export async function publishCommunity(
     }
   }
 
+  if (body.operation === "favorite") {
+    if (typeof body.post_id !== "string" || !uuid.test(body.post_id) || typeof body.active !== "boolean") {
+      return response(400, { error: "invalid_post" });
+    }
+    return reply(await rpc<Record<string, unknown>>(
+      "platform_community_set_favorite",
+      { actor, target: body.post_id, active: body.active },
+    ));
+  }
   if (body.operation === "rules") {
     const result = await call(
       deps,

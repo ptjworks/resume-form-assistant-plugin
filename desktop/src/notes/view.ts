@@ -49,6 +49,7 @@ interface Edit {
   loading: Promise<void>;
   error: string;
   insertions: Set<{ from: number; to: number }>;
+  closePicker?: () => void;
   pasteNotice: HTMLElement;
 }
 
@@ -107,7 +108,7 @@ function notesIcon(name: keyof typeof notesIcons) {
   return icon;
 }
 
-/** 收藏星：线条图标，已收藏时填满。 */
+/** 星标星：线条图标，已星标时填满。 */
 function starIcon(active: boolean) {
   const icon = notesIcon("star");
   icon.classList.add("notes-star");
@@ -230,7 +231,7 @@ export function mountNotes(
 ) {
   root.innerHTML = `
     <div class="notes-shell">
-      <aside class="notes-sidebar" aria-label="心得文件夹">
+      <aside class="notes-sidebar" aria-label="心得心得本">
         <div class="notes-tools"></div>
         <div class="notes-list"></div>
       </aside>
@@ -280,29 +281,63 @@ export function mountNotes(
   };
   const fail = (error: unknown) => notify(describeDialogError(error), true);
   let companyFilter: { company: string } | null = null;
-  // 「全部 / 收藏 / 回收站」：和通知页一样的细文字切换。
+  type NoteState = "local" | "draft" | "published";
+  let workspace: { write: (start: () => void) => void } | undefined;
+  let noteStates = new Map<string, NoteState>();
+  let statusFilter: NoteState | "" = "";
+  let notebookScope: string | undefined;
+
+  function setCommunityWorkspace(
+    options?: { write: (start: () => void) => void },
+  ) {
+    workspace = options;
+    root.classList.toggle("notes-in-community", Boolean(options));
+    if (!options) {
+      root.classList.remove("notes-rail-hidden");
+      notebookScope = undefined;
+      statusFilter = "";
+      noteStates = new Map();
+      if (!tools.contains(searchBox)) tools.append(searchBox);
+    }
+  }
+
+  function setCommunityNoteStates(states: Map<string, NoteState>) {
+    noteStates = states;
+    if (workspace && !edit) renderCommunityList();
+  }
+
+  // 「全部 / 星标 / 回收站」：和通知页一样的细文字切换。
   const stateTab = (label: string, action: () => void) => {
     const tab = button(label, action);
     tab.setAttribute("role", "tab");
     return tab;
   };
-  const allMode = stateTab("全部", () => {
-    mode = "tree";
+  function selectScope(next: typeof mode, notebook?: string) {
+    if (workspace) {
+      withTransition(async () => {
+        if (!(await finishEdit())) return;
+        mode = next;
+        notebookScope = notebook;
+        if (notebook) selectedFolder = notebook;
+        search.value = "";
+        renderList();
+      });
+      return;
+    }
+    mode = next;
     search.value = "";
-    search.dispatchEvent(new Event("input"));
-  });
-  const favoriteMode = stateTab("收藏", () => {
-    mode = "favorites";
-    search.value = "";
-    search.dispatchEvent(new Event("input"));
-  });
-  favoriteMode.setAttribute("aria-label", "收藏");
+    renderList();
+  }
+
+  const allMode = stateTab("全部心得", () => selectScope("tree"));
+  const favoriteMode = stateTab("星标心得", () => selectScope("favorites"));
+  favoriteMode.setAttribute("aria-label", "星标心得");
   const favoriteCount = element("span", undefined, "tab-count");
   favoriteMode.append(" ", favoriteCount);
-  const recycleMode = stateTab("回收站", () => { mode = "recycled"; renderList(); });
+  const recycleMode = stateTab("回收站", () => selectScope("recycled"));
   const toolsHeading = element("div", undefined, "notes-sidebar-heading");
   const newFolder = button("新建", () => void openFolderForm(), "notes-new-folder");
-  newFolder.setAttribute("aria-label", "新建文件夹");
+  newFolder.setAttribute("aria-label", "新建心得本");
   newFolder.prepend(notesIcon("plus"));
   toolsHeading.append(element("h1", "心得", "notes-workspace-title"), newFolder);
   const subtitle = element("p", "记录笔面试遇到的问题和自己的作答。", "notes-subtitle");
@@ -401,8 +436,8 @@ export function mountNotes(
       const star = element("span", undefined, "notes-favorite-star");
       star.append(starIcon(true));
       star.setAttribute("role", "img");
-      star.setAttribute("aria-label", "已收藏");
-      star.title = "已收藏";
+      star.setAttribute("aria-label", "已星标");
+      star.title = "已星标";
       title.append(star);
     }
     const icon = element("span", undefined, "notes-item-icon");
@@ -436,14 +471,14 @@ export function mountNotes(
     list.replaceChildren();
     const q = query();
     const isRecycled = (item: Note) => item.recycled || folder(item.folderId)?.recycled;
-    // 临时按公司筛：只留已关联这家公司申请的文件夹（各岗位都算）。
+    // 临时按公司筛：只留已关联这家公司申请的心得本（各岗位都算）。
     const inScope = (parent: Folder | undefined) => !companyFilter || folderBelongsToCompany(parent, companyFilter.company);
     const favorites = index.notes.filter(item => item.favorite && !isRecycled(item) && inScope(folder(item.folderId)));
     favoriteCount.textContent = favorites.length ? String(favorites.length) : "";
-    favoriteMode.title = `${favorites.length} 篇收藏`;
+    favoriteMode.title = `${favorites.length} 篇星标`;
     const notes = mode === "favorites" ? favorites
       : index.notes.filter(item => Boolean(isRecycled(item)) === (mode === "recycled") && inScope(folder(item.folderId)));
-    if (q || mode === "favorites") {
+    if (!workspace && (q || mode === "favorites")) {
       const rows = document.createDocumentFragment();
       for (const item of notes) {
         const parent = folder(item.folderId);
@@ -458,7 +493,7 @@ export function mountNotes(
       const count = rows.childElementCount;
       if (q && count) list.append(element("p", `找到 ${count} 篇心得`, "notes-result-count"));
       list.append(rows);
-      if (!count) list.append(element("p", q ? "没有匹配的心得。" : "还没有收藏。", "muted"));
+      if (!count) list.append(element("p", q ? "没有匹配的心得。" : "还没有星标。", "muted"));
       return;
     }
     for (const parent of index.folders) {
@@ -468,9 +503,13 @@ export function mountNotes(
       const group = element("section", undefined, "notes-folder");
       group.dataset.folderId = parent.id;
       const header = element("div", undefined, "notes-folder-header");
-      if (selectedFolder === parent.id) header.dataset.current = "true";
+      if ((workspace ? notebookScope : selectedFolder) === parent.id) header.dataset.current = "true";
       const isOpen = expanded.has(parent.id) || mode === "recycled";
       const title = button("", () => {
+        if (workspace && mode !== "recycled") {
+          selectScope("tree", parent.id);
+          return;
+        }
         if (mode !== "recycled") {
           if (expanded.has(parent.id)) expanded.delete(parent.id);
           else expanded.add(parent.id);
@@ -483,14 +522,15 @@ export function mountNotes(
         renderList();
       });
       title.setAttribute("aria-expanded", String(isOpen));
-      const chevron = element("span", "▸", "notes-folder-chevron");
+      const chevron = notesIcon("chevron");
+      chevron.classList.add("notes-folder-chevron");
       chevron.setAttribute("aria-hidden", "true");
       title.append(chevron, notesIcon("folder"), element("span", parent.name));
       header.append(title, element("span", String(children.length), "notes-folder-count"));
       if (!parent.recycled && mode !== "recycled") {
         const menu = element("details", undefined, "notes-menu");
         const more = element("summary", "⋯");
-        more.setAttribute("aria-label", `${parent.name}的文件夹菜单`);
+        more.setAttribute("aria-label", `${parent.name}的心得本菜单`);
         const actions = element("div");
         actions.append(
           button("写心得", () => { menu.open = false; void startNew(parent); }),
@@ -504,11 +544,12 @@ export function mountNotes(
         header.append(button("恢复", () => void recycleFolder(parent, false)));
       }
       group.append(header);
-      if (isOpen) children.forEach(item => group.append(renderNoteItem(item)));
+      if (isOpen && !workspace) children.forEach(item => group.append(renderNoteItem(item)));
       header.title = [parent.company, parent.position].filter(Boolean).join(" · ") || parent.name;
       list.append(group);
     }
-    if (!list.childElementCount) list.append(element("p", mode === "recycled" ? "回收站为空。" : "新建文件夹，开始记录笔面试心得。", "muted"));
+    if (workspace && !edit) renderCommunityList();
+    if (!list.childElementCount) list.append(element("p", mode === "recycled" ? "回收站为空。" : "新建心得本，开始记录笔面试心得。", "muted"));
   }
 
   // Tauri's native file drop owns Windows WebView2's OS drop target. A pointer gesture
@@ -604,11 +645,76 @@ export function mountNotes(
     return crumb;
   }
 
+  function renderCommunityList() {
+    const heading = element("div", undefined, "notes-collection-heading");
+    heading.append(element("h2", mode === "recycled" ? "回收站" : mode === "favorites" ? "星标心得"
+      : folder(notebookScope)?.name ?? "全部本机心得"));
+    if (mode !== "recycled") {
+      const write = button("写心得", () => workspace?.write(() => editFromCommunity()), "primary");
+      write.prepend(notesIcon("plus"));
+      heading.append(write);
+    }
+    const toolbar = element("div", undefined, "notes-collection-tools");
+    const restoreSearch = document.activeElement === search;
+    toolbar.append(searchBox);
+    if (mode !== "recycled") {
+      const filters = element("div", undefined, "notes-collection-filters");
+      for (const [value, label] of [["", "全部"], ["local", "仅本机"], ["draft", "草稿中"], ["published", "已公开"]] as const) {
+        const control = button(label, () => { statusFilter = value; renderCommunityList(); });
+        control.setAttribute("aria-pressed", String(statusFilter === value));
+        filters.append(control);
+      }
+      toolbar.append(filters);
+    }
+
+    const cards = element("div", undefined, "notes-collection-grid");
+    const term = query();
+    for (const item of index.notes) {
+      const parent = folder(item.folderId);
+      const recycled = item.recycled || Boolean(parent?.recycled);
+      if (recycled !== (mode === "recycled") || (mode === "favorites" && !item.favorite)) continue;
+      if (mode === "tree" && notebookScope && item.folderId !== notebookScope) continue;
+      if (companyFilter && !folderBelongsToCompany(parent, companyFilter.company)) continue;
+      const state = noteStates.get(item.id) ?? "local";
+      if (!recycled && statusFilter && state !== statusFilter) continue;
+      const imageMatch = term && item.files.find(file => file.ocrText?.toLowerCase().includes(term));
+      if (term && !imageMatch && ![item.title, item.plainText, parent?.name, parent?.company].some(value => value?.toLowerCase().includes(term))) continue;
+      const card = element("article", undefined, "notes-collection-card");
+      const openNote = () => recycled ? withTransition(() => readNote(item.id)) : editFromCommunity(item.id);
+      const open = button(noteTitle(item), openNote, "notes-collection-card-title");
+      card.addEventListener("click", event => {
+        if (event.target instanceof Element && !event.target.closest("button")
+          && window.getSelection()?.isCollapsed !== false) openNote();
+      });
+      const source = imageMatch ? imageMatch.ocrText : item.plainText;
+      const badge = { local: "仅本机", draft: "草稿中", published: "已公开" }[state];
+      const date = element("time", formatNoteDate(item.recordDate));
+      date.dateTime = item.recordDate;
+      const meta = element("div", undefined, "notes-collection-card-meta");
+      meta.append(element("span", parent?.name ?? "心得本"), date);
+      const stateLine = element("div", undefined, "notes-collection-card-meta");
+      stateLine.append(element("span", badge));
+      if (item.favorite) stateLine.append(element("span", "已星标"));
+      if (imageMatch) stateLine.append(element("span", "图片文字命中"));
+      card.append(meta, open, element("p", source || "暂无正文"), stateLine);
+      cards.append(card);
+    }
+    const paper = element("div", undefined, "notes-collection");
+    paper.append(heading, toolbar);
+    paper.append(cards.childElementCount ? cards : element("p", term ? "没有匹配的心得。" : mode === "recycled" ? "回收站为空。" : "暂无心得。", "notes-collection-empty"));
+    detail.replaceChildren(paper);
+    if (restoreSearch) search.focus({ preventScroll: true });
+  }
+
   function renderEmpty() {
     root.append(status);
     readerQuery = "";
     syncImageMatches = undefined;
     currentBody = undefined;
+    if (workspace) {
+      renderCommunityList();
+      return;
+    }
     const parent = folder(selectedFolder);
     const empty = element("div", undefined, "notes-empty");
     const icon = element("span", undefined, "notes-empty-icon");
@@ -624,7 +730,7 @@ export function mountNotes(
       appendImport(actions, parent);
       empty.append(actions);
     } else {
-      empty.append(element("p", "从左侧选择一篇心得，或新建文件夹开始记录。"));
+      empty.append(element("p", "从左侧选择一篇心得，或新建心得本开始记录。"));
     }
     detail.replaceChildren(empty);
   }
@@ -705,7 +811,7 @@ export function mountNotes(
       }));
       favorite.append(starIcon(item.favorite));
       favorite.classList.add("notes-favorite-button");
-      favorite.title = item.favorite ? "取消收藏" : "收藏";
+      favorite.title = item.favorite ? "取消星标" : "星标";
       favorite.setAttribute("aria-label", favorite.title);
       favorite.setAttribute("aria-pressed", String(item.favorite));
       // 移动靠拖拽；回收（删除）直接放在外面，不藏进菜单。
@@ -1465,14 +1571,16 @@ export function mountNotes(
     }));
     function updateFavorite(active: boolean) {
       favorite.replaceChildren(starIcon(active));
-      favorite.title = active ? "取消收藏" : "收藏";
+      favorite.title = active ? "取消星标" : "星标";
       favorite.setAttribute("aria-label", favorite.title);
       favorite.setAttribute("aria-pressed", String(active));
     }
     favorite.classList.add("notes-favorite-button");
     updateFavorite(Boolean(item?.favorite));
-    const done = button("完成编辑", () => withTransition(async () => {
-      if (await finishEdit()) await readNote(session.id);
+    const done = button(workspace ? "返回列表" : "完成编辑", () => withTransition(async () => {
+      if (!(await finishEdit())) return;
+      if (workspace) renderEmpty();
+      else await readNote(session.id);
     }), "primary");
     done.prepend(notesIcon("check"));
     actions.append(status, favorite, done);
@@ -1483,8 +1591,28 @@ export function mountNotes(
     title.setAttribute("aria-label", "标题");
     date.setAttribute("aria-label", "记录日期");
     const metadata = element("div", undefined, "notes-meta");
-    metadata.append(notesBreadcrumb(parent), notesIcon("calendar"), date);
-    appendApplication(metadata, parent);
+    if (workspace) {
+      const rail = button("收起目录", () => {
+        const collapsed = root.classList.toggle("notes-rail-hidden");
+        rail.textContent = collapsed ? "展开目录" : "收起目录";
+        rail.setAttribute("aria-expanded", String(!collapsed));
+      });
+      rail.setAttribute("aria-expanded", String(!root.classList.contains("notes-rail-hidden")));
+      rail.textContent = root.classList.contains("notes-rail-hidden") ? "展开目录" : "收起目录";
+      actions.prepend(rail);
+      const post = button("脱敏写成帖子", () => void withTransition(async () => {
+        if (!(await flush(session))) return;
+        openCommunityNote?.(session.id);
+      }));
+      actions.append(post);
+      metadata.append(notebookPicker(session));
+    } else metadata.append(notesBreadcrumb(parent));
+    metadata.append(notesIcon("calendar"), date);
+    const application = element("span");
+    const showApplication = () => { application.replaceChildren(); appendApplication(application, session.folder); };
+    showApplication();
+    metadata.addEventListener("notes-notebook-changed", showApplication);
+    metadata.append(application);
     context.append(title, metadata);
     heading.append(context, actions);
     header.append(heading, editorToolbar(session));
@@ -1513,9 +1641,146 @@ export function mountNotes(
       const files = Array.from(event.dataTransfer.files);
       queueFiles(session, () => loadImages(files), at);
     }, { capture: true });
-    editor.commands.focus("end");
+    editor.commands.focus("end", { scrollIntoView: !workspace });
     if (!item) changed(session);
     else notify("已保存");
+  }
+
+  function notebookPicker(session: Edit) {
+    const field = element("span", "收入心得本：", "notes-picker");
+    const anchor = element("span", undefined, "picker-anchor");
+    let outside: AbortController | undefined;
+    const trigger = button(session.folder.name, () => {
+      if (!panel.hidden) { close(); return; }
+      panel.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      outside = new AbortController();
+      document.addEventListener("pointerdown", event => {
+        if (event.target instanceof Node && !field.contains(event.target)) close();
+      }, { capture: true, signal: outside.signal });
+      document.addEventListener("keydown", event => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        close();
+        trigger.focus();
+      }, { capture: true, signal: outside.signal });
+      paint();
+      panel.querySelector("button")?.focus();
+    }, "notes-picker-trigger");
+    trigger.append(notesIcon("chevron"));
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-expanded", "false");
+    const panel = element("div", undefined, "notes-picker-popover");
+    panel.hidden = true;
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "选择心得本");
+
+    function close() {
+      outside?.abort();
+      outside = undefined;
+      trigger.setAttribute("aria-expanded", "false");
+      panel.hidden = true;
+    }
+    session.closePicker = close;
+
+    let moving = false;
+    async function pick(target: Folder) {
+      if (edit !== session || moving) return false;
+      if (session.folder.id === target.id) { close(); trigger.focus(); return true; }
+      moving = true;
+      try {
+        if (!(await flush(session)) || edit !== session) return false;
+        // The archive moves existing records explicitly. Queue later saves behind
+        // the move so they always use the current notebook ID.
+        const move = session.loading.then(async () => {
+          await change({ kind: "move", id: session.id, folderId: target.id }, session.epoch);
+          session.folder = target;
+          selectedFolder = target.id;
+          trigger.replaceChildren(target.name, notesIcon("chevron"));
+          field.dispatchEvent(new Event("notes-notebook-changed", { bubbles: true }));
+        });
+        session.loading = move.then(() => {}, () => {});
+        await move;
+        if (edit === session) {
+          close();
+          trigger.focus();
+          notify(`已收入「${target.name}」。`);
+        }
+        await refreshIndex().catch(fail);
+        return true;
+      } catch (error) {
+        notify(`无法收入心得本：${describeDialogError(error)}`, true);
+        return false;
+      } finally { moving = false; }
+    }
+
+    function paint() {
+      panel.replaceChildren();
+      for (const target of index.folders.filter(item => !item.recycled)) {
+        const selected = target.id === session.folder.id;
+        const option = button(target.name, () => void pick(target), "notes-picker-option");
+        option.prepend(notesIcon("book"));
+        option.setAttribute("aria-pressed", String(selected));
+        if (selected) option.append(notesIcon("check"));
+        panel.append(option);
+      }
+      const create = button("新建心得本…", () => {
+        create.hidden = true;
+        form.hidden = false;
+        name.focus();
+        void loadApplications();
+      }, "notes-picker-new");
+      const form = element("form", undefined, "notes-picker-create");
+      form.hidden = true;
+      const name = textInput("text");
+      name.placeholder = "心得本名称";
+      name.setAttribute("aria-label", "心得本名称");
+      name.required = true;
+      name.maxLength = MAX_NOTE_NAME;
+      const choices = element("div", undefined, "notes-picker-companies");
+      const info = element("p", undefined, "notes-picker-error");
+      info.setAttribute("role", "status");
+      let applicationId: string | null = null;
+      async function loadApplications() {
+        try {
+          const page = await invoke<{ items: NotesApplication[]; total: number }>("list_applications_cmd", { args: { limit: 100, offset: 0 } });
+          const linked = new Set(index.folders.filter(item => !item.recycled).map(item => item.applicationId));
+          for (const application of page.items.filter(item => !linked.has(item.id)).slice(0, 8)) {
+            const chip = button([application.company, application.title].filter(Boolean).join(" · "), () => {
+              applicationId = applicationId === application.id ? null : application.id;
+              for (const control of choices.querySelectorAll("button")) control.setAttribute("aria-pressed", String(control === chip && Boolean(applicationId)));
+            });
+            chip.setAttribute("aria-pressed", "false");
+            choices.append(chip);
+          }
+        } catch { /* The notebook can still be created without a linked application. */ }
+      }
+      const submit = element("button", "创建并收入", "primary");
+      submit.type = "submit";
+      form.append(name, choices, submit, info);
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (!name.value.trim() || edit !== session || submit.disabled) return;
+        submit.disabled = true;
+        void (async () => {
+          try {
+            const id = await change<string>({ kind: "folder", id: null, name: name.value.trim(), applicationId }, session.epoch);
+            await refreshIndex();
+            const target = folder(id);
+            if (target && edit === session && !await pick(target)) {
+              info.textContent = `「${target.name}」已创建。请保留当前编辑并重试选择。`;
+              name.value = "";
+            }
+          } catch (error) {
+            info.textContent = describeDialogError(error);
+          } finally { submit.disabled = false; }
+        })();
+      });
+      panel.append(create, form);
+    }
+    anchor.append(trigger, panel);
+    field.append(anchor);
+    return field;
   }
 
   function queueFiles(
@@ -1645,6 +1910,7 @@ export function mountNotes(
     }
     clearTimeout(saveTimer);
     edit = undefined;
+    session.closePicker?.();
     clearDropIndicator();
     session.editor.destroy();
     await invoke("set_note_editing_cmd", { editing: false }).catch(() => {});
@@ -1655,7 +1921,8 @@ export function mountNotes(
     if (transitioning) return false;
     const id = edit?.id;
     if (!(await finishEdit())) return false;
-    if (id) {
+    if (id && workspace) renderEmpty();
+    else if (id) {
       try { await readNote(id); }
       catch (error) { fail(error); renderEmpty(); }
     }
@@ -1833,12 +2100,12 @@ export function mountNotes(
         (event.target.parentElement?.previousElementSibling?.querySelector("button") ?? appSearch).focus();
       }
     });
-    form.append(field("文件夹名称", name), association);
+    form.append(field("心得本名称", name), association);
     renderSelection();
     if (!selected) void searchApplications();
     let id: string | null = null;
     const dialog = openSettingsDialog({
-      title: existing ? "编辑心得文件夹" : "新建心得文件夹", body: form, confirmLabel: existing ? "保存" : "创建",
+      title: existing ? "编辑心得心得本" : "新建心得心得本", body: form, confirmLabel: existing ? "保存" : "创建",
       action: async () => {
         id = await change({ kind: "folder", id: existing?.id ?? null, name: name.value, applicationId: selected?.id ?? null });
       },
@@ -1872,7 +2139,7 @@ export function mountNotes(
       if (editingId) await readNote(editingId);
       if (recycled) {
         const ok = await openSettingsDialog({
-          title: `回收「${parent.name}」`, intro: "文件夹与其中的心得会一起保留在心得回收站。",
+          title: `回收「${parent.name}」`, intro: "心得本与其中的心得会一起保留在心得回收站。",
           confirmLabel: "移到回收站",
         });
         if (!ok) return;
@@ -1885,8 +2152,8 @@ export function mountNotes(
       await refreshIndex();
       if (affectsSelection) renderEmpty();
       const restored = folder(parent.id);
-      notify(recycled ? "文件夹已移到回收站。" :
-        parent.applicationId && !restored?.applicationId ? "已恢复文件夹，原申请已有其他文件夹，关联已解除。" : "已恢复文件夹。");
+      notify(recycled ? "心得本已移到回收站。" :
+        parent.applicationId && !restored?.applicationId ? "已恢复心得本，原申请已有其他心得本，关联已解除。" : "已恢复心得本。");
     });
   }
 
@@ -1895,7 +2162,7 @@ export function mountNotes(
     const item = note(id);
     if (!item || item.recycled || folder(item.folderId)?.recycled) throw new Error("这篇心得已不可用，请重新选择。");
     const target = folder(targetId);
-    if (!target || target.recycled) throw new Error("目标文件夹已不可用，请重新选择。");
+    if (!target || target.recycled) throw new Error("目标心得本已不可用，请重新选择。");
     await change({ kind: "move", id: item.id, folderId: target.id }, epoch);
     if (epoch !== index.epoch) return;
     expanded.add(target.id);
@@ -1923,7 +2190,8 @@ export function mountNotes(
       companyFilter = null;
       await refreshIndex();
       if (!application) {
-        if (selectedNote && note(selectedNote)) await readNote(selectedNote);
+        if (workspace) renderEmpty();
+        else if (selectedNote && note(selectedNote)) await readNote(selectedNote);
         else renderEmpty();
         return;
       }
@@ -1937,13 +2205,13 @@ export function mountNotes(
         const candidates = index.folders.filter(parent => !parent.recycled && !parent.applicationId);
         if (candidates.length) {
           const picker = element("select");
-          for (const [value, label] of [["", "新建文件夹"], ...candidates.map(parent => [parent.id, parent.name])]) {
+          for (const [value, label] of [["", "新建心得本"], ...candidates.map(parent => [parent.id, parent.name])]) {
             const option = element("option", label);
             option.value = value;
             picker.append(option);
           }
           const ok = await openSettingsDialog({
-            title: "设置这条申请的心得文件夹", body: field("新建或选用已有文件夹", picker), confirmLabel: "继续",
+            title: "设置这条申请的心得心得本", body: field("新建或选用已有心得本", picker), confirmLabel: "继续",
           });
           if (!ok) return;
           await showFolderForm(folder(picker.value), application, suggested);
@@ -1966,9 +2234,11 @@ export function mountNotes(
   function editFromCommunity(id?: string) {
     withTransition(async () => {
       if (!(await finishEdit())) return;
-      companyFilter = null;
-      mode = "tree";
-      search.value = "";
+      if (!workspace) {
+        companyFilter = null;
+        mode = "tree";
+        search.value = "";
+      }
       await refreshIndex();
       if (id) {
         const item = note(id);
@@ -1979,6 +2249,18 @@ export function mountNotes(
         return;
       }
       const folders = index.folders.filter(parent => !parent.recycled);
+      if (workspace) {
+        let parent = folders.find(item => item.id === notebookScope) ?? folders.find(item => item.id === selectedFolder) ?? folders[0];
+        if (!parent) {
+          const id = await change<string>({ kind: "folder", id: null, name: "我的心得", applicationId: null });
+          await refreshIndex();
+          const created = folder(id);
+          if (!created) return;
+          parent = created;
+        }
+        showEditor(parent);
+        return;
+      }
       if (!folders.length) {
         renderEmpty();
         await showFolderForm(undefined, undefined, "");
@@ -1992,14 +2274,14 @@ export function mountNotes(
         picker.append(option);
       }
       if (!(await openSettingsDialog({
-        title: "新建心得", body: field("选择文件夹", picker), confirmLabel: "继续",
+        title: "新建心得", body: field("选择心得本", picker), confirmLabel: "继续",
       }))) return;
       const parent = folder(picker.value);
       if (parent) showEditor(parent);
     });
   }
 
-  /** 从投递页点「该公司心得」：只显示这家公司各岗位的文件夹，点 × 看全部。 */
+  /** 从投递页点「该公司心得」：只显示这家公司各岗位的心得本，点 × 看全部。 */
   async function showCompany(company: string) {
     // 别的切换（比如刚进心得页的读取）还没完成时，等它做完再筛，不能把这次点击悄悄丢掉。
     for (let waited = 0; transitioning && waited < 100; waited++) await new Promise(resolve => setTimeout(resolve, 30));
@@ -2125,5 +2407,5 @@ export function mountNotes(
   }
 
   renderEmpty();
-  return { activate, showCompany, editFromCommunity, confirmLeave, runArchiveReplacement, archiveReplaced, nativeDrop, nativeDrag, fail };
+  return { activate, showCompany, editFromCommunity, setCommunityWorkspace, setCommunityNoteStates, confirmLeave, runArchiveReplacement, archiveReplaced, nativeDrop, nativeDrag, fail };
 }

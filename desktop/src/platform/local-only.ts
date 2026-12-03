@@ -43,6 +43,13 @@ function localCommunity(): CommunityService {
   return {
     preview: () => unavailable("社区预览"),
     feed: () => unavailable("社区列表"),
+    comments: () => unavailable("评论"),
+    notifications: () => unavailable("消息"),
+    memberState: () => unavailable("互动"),
+    interact: () => unavailable("互动"),
+    bookmarks: () => unavailable("查看收藏"),
+    postActions: () => unavailable("查看收藏"),
+    favorite: () => unavailable("收藏帖子"),
     detail: () => unavailable("帖子详情"),
     image: () => unavailable("查看图片"),
     rules: () => unavailable("社区规范"),

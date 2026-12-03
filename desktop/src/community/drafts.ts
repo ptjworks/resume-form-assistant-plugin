@@ -24,6 +24,7 @@ type RecordValue = Draft | Link;
 export interface CommunityDrafts {
   drafts(owner: string): Promise<Draft[]>;
   link(owner: string, noteId: string): Promise<string | undefined>;
+  links(owner: string): Promise<Map<string, string>>;
   write(draft: Draft): Promise<void>;
   discard(owner: string, id: string): Promise<void>;
   complete(draft: Draft, postId: string): Promise<void>;
@@ -70,6 +71,9 @@ export function communityDraftStore(): CommunityDrafts {
   return {
     async drafts(owner) {
       return (await records(owner)).filter(row => row.kind === "draft").sort((a, b) => b.updated - a.updated);
+    },
+    async links(owner) {
+      return new Map((await records(owner)).flatMap(row => row.kind === "link" ? [[row.id.slice("note:".length), row.postId]] : []));
     },
     async link(owner, noteId) {
       const row = await read<Link | undefined>(store => store.get([owner, `note:${noteId}`]));

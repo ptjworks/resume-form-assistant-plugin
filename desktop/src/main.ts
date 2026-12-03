@@ -752,7 +752,10 @@ async function boot() {
       invoke, services, requestLogin: account.requestLogin,
       enterFromNotes: () => views.notes.classList.contains("hidden") ? Promise.resolve(false) : navigate("community"),
       returnToNotes: () => void navigate("notes"),
-      localNotes: { root: views.notes, activate: notes.activate, confirmLeave: notes.confirmLeave },
+      localNotes: {
+        root: views.notes, activate: notes.activate, confirmLeave: notes.confirmLeave,
+        setCommunityWorkspace: notes.setCommunityWorkspace, setCommunityNoteStates: notes.setCommunityNoteStates,
+      },
       editLocalNote: id => community?.showLocalNotes(() => notes.editFromCommunity(id)),
     });
     const formerNotesTab = document.querySelector<HTMLButtonElement>('.nav [data-route="notes"]');
