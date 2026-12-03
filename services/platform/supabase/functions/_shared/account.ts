@@ -499,6 +499,22 @@ async function setAvatar(
   }));
 }
 
+async function prepareAccountDeletion(
+  api: Client,
+  user: AccountUser,
+  recipient: string,
+  resume: boolean,
+) {
+  const avatars = await api.rpc<string[] | null>("prepare_account_deletion", {
+    target: user.id,
+    email_fingerprint: await api.digest("banned", user.email),
+    recipient,
+    resume,
+  });
+  if (avatars === null) throw new AccountError(403, "account_unavailable");
+  return avatars;
+}
+
 async function deleteAccount(
   api: Client,
   body: Record<string, unknown>,
@@ -508,16 +524,14 @@ async function deleteAccount(
   const challengeId = id(body.challenge_id);
   const operation = crypto.randomUUID();
   await claim(api, body, challenge, challengeId, operation);
-  let deleting: { avatars: string[] } | null;
+  let avatars: string[];
   try {
-    deleting = await api.rpc<typeof deleting>(
-      "begin_deletion",
-      {
-        target: user.id,
-        email_fingerprint: await api.digest("banned", user.email),
-      },
+    avatars = await prepareAccountDeletion(
+      api,
+      user,
+      challenge.recipient,
+      false,
     );
-    if (!deleting) throw new AccountError(403, "account_unavailable");
   } catch (error) {
     await api.rpc("release_challenge", {
       challenge_id: challengeId,
@@ -525,7 +539,7 @@ async function deleteAccount(
     });
     throw error;
   }
-  return await finishDeletion(api, user, deleting.avatars);
+  return await finishDeletion(api, user, avatars);
 }
 
 async function finishDeletion(
@@ -575,21 +589,20 @@ export function createAccountHandler(
       const api = client(deps);
       if (endpoint === "delete") {
         const user = await api.user(request);
-        if (body.action === "resume") {
-          const avatars = await api.rpc<string[] | null>("deletion_avatars", {
-            target: user.id,
-            email_fingerprint: await api.digest("banned", user.email),
-          });
-          if (avatars === null) {
-            throw new AccountError(403, "account_unavailable");
-          }
-          return await finishDeletion(api, user, avatars);
-        }
         const challenge: Challenge = {
           purpose: "delete",
           subject: user.id,
           recipient: await api.digest("email", user.email),
         };
+        if (body.action === "resume") {
+          const avatars = await prepareAccountDeletion(
+            api,
+            user,
+            challenge.recipient,
+            true,
+          );
+          return await finishDeletion(api, user, avatars);
+        }
         if (body.action === "send") {
           return await sendCode(api, user.email, challenge);
         }
