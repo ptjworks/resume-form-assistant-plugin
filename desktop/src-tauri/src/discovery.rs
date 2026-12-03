@@ -44,7 +44,8 @@ const PUBLIC_RECORDS: &str = "
         coalesce(j.last_seen BETWEEN date(?5,'+8 hours','-7 days') AND date(?5,'+8 hours'),0) AS recent
     FROM jobs j
 ";
-pub(crate) const PUBLIC_SCHEMA_VERSION: u32 = 2;
+const LEGACY_PUBLIC_SCHEMA_VERSION: u32 = 2;
+pub(crate) const PUBLIC_SCHEMA_VERSION: u32 = 3;
 const PAGE_SIZE: u32 = 20;
 const SELECT_PAGE: &str = "
     SELECT company,title,cities,recruit_type,url,link_kind,last_seen,deadline,recent
@@ -60,10 +61,17 @@ fn schema_version(db: &Connection) -> rusqlite::Result<u32> {
     })
 }
 
+pub(crate) fn is_public_schema(version: u32) -> bool {
+    matches!(
+        version,
+        LEGACY_PUBLIC_SCHEMA_VERSION | PUBLIC_SCHEMA_VERSION
+    )
+}
+
 fn query_for(db: &Connection) -> Result<String, String> {
     let records = match schema_version(db).map_err(|e| e.to_string())? {
         1 => INTERNAL_RECORDS,
-        PUBLIC_SCHEMA_VERSION => PUBLIC_RECORDS,
+        version if is_public_schema(version) => PUBLIC_RECORDS,
         _ => return Err("岗位库格式不兼容。".into()),
     };
     Ok(format!(
@@ -117,12 +125,20 @@ fn validate_rows(db: &Connection, version: u32) -> rusqlite::Result<()> {
     ))?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
-        for column in 0..5 {
+        for column in [0, 1, 3, 4] {
             let _: String = row.get(column)?;
         }
+        let category: String = row.get(2)?;
         read_city_labels(row, 5)?;
         let _: Option<String> = row.get(6)?;
         let _: Option<String> = row.get(7)?;
+        if is_public_schema(version) {
+            if !matches!(category.as_str(), "campus" | "intern")
+                && !(version == PUBLIC_SCHEMA_VERSION && category == "social")
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
     }
     Ok(())
 }
@@ -151,7 +167,7 @@ pub(crate) fn prepare_catalog(db: &mut Connection, expected_version: u32) -> Res
          WHERE deadline IS NOT NULL AND (typeof(deadline) != 'text' OR date(deadline) IS NULL);",
     )
     .map_err(|e| e.to_string())?;
-    if expected_version == PUBLIC_SCHEMA_VERSION {
+    if is_public_schema(expected_version) {
         tx.execute_batch(
             "UPDATE jobs SET last_seen = CASE WHEN typeof(last_seen) = 'text'
                  AND last_seen GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
@@ -179,7 +195,7 @@ pub(crate) fn catalog_directory(state: &AppState) -> Result<PathBuf, String> {
         .as_ref()
         .ok_or("无法定位缓存目录")?
         .cache_dir
-        .join("discovery"))
+        .join("discovery-v3"))
 }
 
 pub(crate) fn read_catalog<T>(
@@ -195,6 +211,17 @@ pub(crate) fn read_catalog<T>(
     db.execute_batch("PRAGMA trusted_schema=OFF")
         .map_err(|e| e.to_string())?;
     read(&db).map(Some)
+}
+
+fn read_current_catalog<T>(
+    directory: &Path,
+    read: impl Fn(&Connection) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    if let Some(result) = read_catalog(&directory.join("jobs.db"), &read)? {
+        return Ok(Some(result));
+    }
+    // An offline upgrade can still search the previous app's campus and internship cache.
+    read_catalog(&directory.with_file_name("discovery").join("jobs.db"), read)
 }
 
 pub(crate) fn replace_catalog(staged: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
@@ -311,9 +338,9 @@ pub(crate) async fn search_discovery_cmd(
     category: String,
     page: u32,
 ) -> Result<Page, String> {
-    let path = catalog_directory(&state)?.join("jobs.db");
+    let directory = catalog_directory(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        read_catalog(&path, |db| {
+        read_current_catalog(&directory, |db| {
             search(
                 db,
                 &title_keyword,
@@ -374,9 +401,9 @@ fn list_cities(db: &Connection) -> rusqlite::Result<Vec<String>> {
 pub(crate) async fn discovery_cities_cmd(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
-    let path = catalog_directory(&state)?.join("jobs.db");
+    let directory = catalog_directory(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        read_catalog(&path, |db| list_cities(db).map_err(|e| e.to_string()))
+        read_current_catalog(&directory, |db| list_cities(db).map_err(|e| e.to_string()))
             .map(Option::unwrap_or_default)
     })
     .await
@@ -451,7 +478,7 @@ mod tests {
                 ('演示公司','较早实习生','["北京"]','intern',NULL,NULL,date('now','+8 hours','-8 days'),'https://example.com/2'),
                 ('演示公司','过期实习生','["北京"]','intern',NULL,'2020-01-01',date('now','+8 hours'),'https://example.com/3');"#,
         ).unwrap();
-        assert!(is_compatible(&db, PUBLIC_SCHEMA_VERSION));
+        assert!(is_compatible(&db, LEGACY_PUBLIC_SCHEMA_VERSION));
         assert!(!is_compatible(&db, 1));
         let recent = search(&db, "岗位", "演示", &["北京".into()], "intern", 1).unwrap();
         assert_eq!(recent.items.len(), 1);
@@ -475,7 +502,7 @@ mod tests {
                 ('公司','混合城市','["北京",16,null]','intern',NULL,NULL,datetime('now'),'https://example.com/3'),
                 ('公司','缺少城市',NULL,'intern',NULL,NULL,NULL,'https://example.com/4');"#,
         ).unwrap();
-        prepare_catalog(&mut db, PUBLIC_SCHEMA_VERSION).unwrap();
+        prepare_catalog(&mut db, LEGACY_PUBLIC_SCHEMA_VERSION).unwrap();
         let page = search(&db, "", "", &[], "", 1).unwrap();
         assert_eq!(page.total, 4);
         assert_eq!(page.items[0].title, "混合城市");
@@ -488,6 +515,53 @@ mod tests {
         assert_eq!(
             search(&db, "", "", &["北京".into()], "", 1).unwrap().total,
             1
+        );
+    }
+
+    #[test]
+    fn social_jobs_require_the_current_public_schema() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"PRAGMA user_version=3;
+               CREATE TABLE jobs(company,title,cities,recruit_type,published_on,deadline,last_seen,url);
+               INSERT INTO jobs VALUES
+                ('公司','实习岗','["北京"]','intern',NULL,NULL,date('now','+8 hours'),'https://example.com/1'),
+                ('公司','开发岗','["上海"]','social',NULL,NULL,date('now','+8 hours'),'https://example.com/2');"#,
+        ).unwrap();
+        prepare_catalog(&mut db, PUBLIC_SCHEMA_VERSION).unwrap();
+        let page = search(&db, "", "", &[], "social", 1).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].category, "social");
+        assert_eq!(search(&db, "", "", &[], "", 1).unwrap().total, 2);
+
+        db.pragma_update(None, "user_version", LEGACY_PUBLIC_SCHEMA_VERSION)
+            .unwrap();
+        assert!(prepare_catalog(&mut db, LEGACY_PUBLIC_SCHEMA_VERSION).is_err());
+    }
+
+    #[test]
+    fn an_offline_upgrade_uses_the_legacy_cache_until_the_new_catalog_arrives() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy = temp.path().join("discovery");
+        let current = temp.path().join("discovery-v3");
+        for (directory, version) in [
+            (&legacy, LEGACY_PUBLIC_SCHEMA_VERSION),
+            (&current, PUBLIC_SCHEMA_VERSION),
+        ] {
+            std::fs::create_dir(directory).unwrap();
+            let db = Connection::open(directory.join("jobs.db")).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            drop(db);
+            assert_eq!(
+                read_current_catalog(&current, |db| schema_version(db).map_err(|e| e.to_string()))
+                    .unwrap(),
+                Some(version)
+            );
+        }
+        let legacy_db = Connection::open(legacy.join("jobs.db")).unwrap();
+        assert_eq!(
+            schema_version(&legacy_db).unwrap(),
+            LEGACY_PUBLIC_SCHEMA_VERSION
         );
     }
 

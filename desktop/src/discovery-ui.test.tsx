@@ -34,6 +34,30 @@ test("discovery opens the source and passes the selected job through the existin
   }}));
 });
 
+test("discovery labels social jobs and filters them independently of campus jobs", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  const invoke = vi.fn(async (name: string, args?: {category?: string}) => {
+    if (name === "refresh_discovery_cmd") return {status:"disabled"};
+    if (name === "discovery_cities_cmd") return ["北京"];
+    const social = {...job, category:"social", title:"研发工程师"};
+    const items = args?.category === "social" ? [social] : [
+      {...job, title:"校招工程师", category:"campus"},
+      social,
+      {...job, title:"未分类岗位", category:"unknown"},
+    ];
+    return {items, total:items.length, page:1, pageSize:20, dataAsOf:job.lastSeen};
+  });
+  await mountDiscovery(invoke as Invoke, async () => {})();
+  const list = within(document.getElementById("discovery-list")!);
+  const socialRow = list.getByText("研发工程师").closest("li")!;
+  expect(within(socialRow).getByText("社招")).toBeTruthy();
+  expect(within(socialRow).queryByText("校招")).toBeNull();
+  expect(list.getByText("招聘类型未注明")).toBeTruthy();
+  fireEvent.click(document.querySelector('[data-discovery-category="social"]')!);
+  await waitFor(() => expect(list.queryByText("校招工程师")).toBeNull());
+  expect(list.getByText("研发工程师")).toBeTruthy();
+});
+
 test("discovery keeps a draft if replacement is cancelled and stays put while a save is pending", async () => {
   document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
   let finishSave!: (result: {created: boolean}) => void;

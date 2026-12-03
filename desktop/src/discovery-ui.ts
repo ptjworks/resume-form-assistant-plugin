@@ -7,7 +7,7 @@ interface DiscoveryJob {
   company: string;
   title: string;
   cities: string[];
-  category: "campus" | "intern";
+  category: string;
   url: string;
   linkKind: string;
   lastSeen: string | null;
@@ -29,6 +29,7 @@ type DiscoveryUpdate =
 
 const numberFormat = new Intl.NumberFormat("zh-CN");
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", timeZone: "Asia/Shanghai" });
+const categoryLabels = new Map([["campus", "校招"], ["intern", "实习"], ["social", "社招"]]);
 
 function dateLabel(value: string | null): string | undefined {
   if (!value) return undefined;
@@ -76,7 +77,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
     title.textContent = job.title;
     const kind = document.createElement("p");
     kind.className = "discovery-kind";
-    kind.textContent = job.category === "intern" ? "实习" : "校招";
+    kind.textContent = categoryLabels.get(job.category) ?? "招聘类型未注明";
     heading.append(title, kind);
 
     const employer = document.createElement("div");

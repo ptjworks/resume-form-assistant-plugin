@@ -14,7 +14,7 @@ use crate::{discovery, AppState};
 const MAX_MANIFEST_BYTES: usize = 16 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
-const PUBLIC_MANIFEST: &str = "https://19991107.xyz/tools/wangshen-kuaitian/jobs/latest.json";
+const PUBLIC_MANIFEST: &str = "https://19991107.xyz/tools/wangshen-kuaitian/jobs/v3/latest.json";
 const RELEASE_PREFIX: &str = "https://github.com/ptjworks/resume-jobs-data/releases/download/";
 const DOWNLOAD_MIRROR: &str = "https://jobs.19991107.xyz/";
 static UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -46,7 +46,7 @@ fn local_url(url: &Url) -> bool {
 
 impl Manifest {
     fn download(&self, origin: &Url) -> Result<Url, String> {
-        if !matches!(self.schema_version, 1 | discovery::PUBLIC_SCHEMA_VERSION)
+        if (self.schema_version != 1 && !discovery::is_public_schema(self.schema_version))
             || self.size_bytes == 0
             || self.size_bytes > MAX_PACKAGE_BYTES
             || self.version.is_empty()
@@ -264,6 +264,9 @@ mod tests {
             download_url: format!("{RELEASE_PREFIX}jobs-{version}/jobs.db.gz"),
         };
         assert!(manifest.download(&origin).is_ok());
+        manifest.schema_version = 2;
+        assert!(manifest.download(&origin).is_err());
+        manifest.schema_version = discovery::PUBLIC_SCHEMA_VERSION;
         manifest.download_url = format!("{DOWNLOAD_MIRROR}jobs-{version}/jobs.db.gz");
         assert!(manifest.download(&origin).is_ok());
         manifest.download_url = format!("{RELEASE_PREFIX}jobs-test-{version}/jobs.db.gz");
