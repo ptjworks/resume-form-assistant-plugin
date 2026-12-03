@@ -27,27 +27,61 @@ test("discovery queries only the selected catalog and presents online results as
   const activate = mountDiscovery(invoke as Invoke, async () => {});
   await activate();
   expect(invoke.mock.calls.some(([name]) => name === "search_xiaozhaobao_jobs_cmd")).toBe(false);
-  fireEvent.click(document.getElementById("discovery-source-online")!);
-  expect(document.getElementById("discovery-local")!.hidden).toBe(true);
+  const section = within(document.getElementById("view-discovery")!);
+  const title = section.getByRole<HTMLInputElement>("searchbox", {name:"岗位关键词"});
+  const company = section.getByRole<HTMLInputElement>("searchbox", {name:"公司关键词"});
+  const onlineSource = section.getByRole("button", {name:"校招宝（在线）"});
+  expect(company.compareDocumentPosition(onlineSource) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.input(title, {target:{value:"产品、运营"}});
+  fireEvent.input(company, {target:{value:"国家电网有限公司西北分部"}});
+
   invoke.mockClear();
+  fireEvent.click(onlineSource);
+  expect(document.getElementById("discovery-local")!.hidden).toBe(true);
+  expect(title.value).toBe("产品、运营");
+  expect(company.value).toBe("国家电网有限公司西北分部");
   await activate();
   expect(invoke).not.toHaveBeenCalled();
 
-  fireEvent.input(document.getElementById("discovery-online-keyword")!, {target:{value:"国家电网"}});
-  fireEvent.input(document.getElementById("discovery-online-city")!, {target:{value:"北京、上海"}});
-  fireEvent.change(document.getElementById("discovery-online-company-type")!, {target:{value:"国企"}});
-  fireEvent.submit(document.getElementById("discovery-online-filter")!);
+  const form = document.getElementById("discovery-filter")!;
   const online = within(document.getElementById("discovery-online")!);
+  fireEvent.submit(form);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(online.getByText(/请选择其中一个再搜/)).toBeTruthy();
+
+  fireEvent.input(title, {target:{value:"产品"}});
+  fireEvent.click(document.getElementById("discovery-city-trigger")!);
+  const cities = within(document.getElementById("discovery-city-panel")!);
+  const cityInput = cities.getByRole("searchbox", {name:"搜索城市"});
+  for (const city of ["北京", "上海"]) {
+    fireEvent.input(cityInput, {target:{value:city}});
+    fireEvent.click(cities.getByLabelText(city));
+  }
+  fireEvent.click(document.getElementById("discovery-city-done")!);
+  fireEvent.change(document.getElementById("discovery-online-company-type")!, {target:{value:"国企"}});
+  expect(invoke).not.toHaveBeenCalled();
+  fireEvent.submit(form);
   expect(await online.findByText("供应商返回的关联岗位")).toBeTruthy();
   expect(online.getByRole("link",{name:"查看校招宝详情 ↗"}).getAttribute("href")).toBe(providerUrl);
   expect(invoke.mock.calls).toEqual([
-    ["search_xiaozhaobao_jobs_cmd", {keyword:"国家电网", city:"北京,上海", companyType:"国企", page:1}],
+    ["search_xiaozhaobao_jobs_cmd", {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"国企", page:1}],
   ]);
 
   fireEvent.click(online.getByRole("button",{name:"下一页"}));
   await waitFor(() => expect(online.getByText("第 2 页")).toBeTruthy());
   expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
-    {keyword:"国家电网", city:"北京,上海", companyType:"国企", page:2});
+    {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"国企", page:2});
+
+  fireEvent.input(title, {target:{value:""}});
+  fireEvent.input(company, {target:{value:"国家电网"}});
+  fireEvent.submit(form);
+  await waitFor(() => expect(online.getByText("第 1 页")).toBeTruthy());
+  expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
+    {keyword:"国家电网", company:"", city:"北京,上海", companyType:"国企", page:1});
+  invoke.mockClear();
+  fireEvent.click(section.getByRole("button", {name:"Job Radar（本地）"}));
+  expect(company.value).toBe("国家电网");
+  expect(invoke).not.toHaveBeenCalled();
 });
 
 test("discovery opens the source and passes the selected job through the existing save form", async () => {

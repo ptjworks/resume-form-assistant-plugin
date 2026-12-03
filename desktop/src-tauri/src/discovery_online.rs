@@ -31,6 +31,7 @@ struct OnlineJob {
 #[tauri::command]
 pub(crate) async fn search_xiaozhaobao_jobs_cmd(
     keyword: String,
+    company: String,
     city: String,
     company_type: String,
     page: u32,
@@ -38,6 +39,7 @@ pub(crate) async fn search_xiaozhaobao_jobs_cmd(
     let mut url = Url::parse(JOBS_URL).expect("valid xiaozhaobao jobs endpoint");
     url.query_pairs_mut()
         .append_pair("q", keyword.trim())
+        .append_pair("company", company.trim())
         .append_pair("city", city.trim())
         .append_pair("company_type", company_type.trim())
         .append_pair("page", &page.max(1).to_string())

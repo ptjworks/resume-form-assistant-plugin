@@ -62,12 +62,17 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   let checking = false;
   let dataDate: string | undefined;
   let updateMessage = "";
-  const cities = mountDiscoveryCities(invoke, submit);
-  mountDiscoveryOnline(invoke);
   const localSource = must<HTMLButtonElement>("discovery-source-local");
   const onlineSource = must<HTMLButtonElement>("discovery-source-online");
   const localView = must("discovery-local");
   const onlineView = must("discovery-online");
+  const localCategories = must("discovery-local-categories");
+  const onlineCompanyType = must<HTMLSelectElement>("discovery-online-company-type");
+  const onlineHint = must("discovery-online-search-hint");
+  const searchOnline = mountDiscoveryOnline(invoke);
+  const cities = mountDiscoveryCities(invoke, () => {
+    if (!localView.hidden) void submitLocal();
+  });
 
   function selectSource(online: boolean) {
     if (localView.hidden === online) return;
@@ -75,7 +80,18 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
     onlineSource.setAttribute("aria-pressed", String(online));
     localView.hidden = online;
     onlineView.hidden = !online;
-    if (!online) void activateLocal();
+    localCategories.hidden = online;
+    onlineCompanyType.hidden = !online;
+    onlineHint.hidden = !online;
+    titleKeyword.placeholder = online ? "如 产品经理" : "如 产品、运营";
+    companyKeyword.placeholder = online ? "如 国家电网" : "如 小米、美团";
+    titleKeyword.title = online ? "填写一个岗位关键词" : "多个岗位用空格、逗号或顿号分隔";
+    companyKeyword.title = online ? "和岗位一起搜索时，请填写公司完整名称" : "多个公司用空格、逗号或顿号分隔";
+    for (const input of [titleKeyword, companyKeyword]) {
+      if (online) input.setAttribute("aria-describedby", onlineHint.id);
+      else input.removeAttribute("aria-describedby");
+    }
+    cities.setAllowCustom(online);
   }
   localSource.addEventListener("click", () => selectSource(false));
   onlineSource.addEventListener("click", () => selectSource(true));
@@ -226,7 +242,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
     }
   }
 
-  function submit() {
+  function submitLocal() {
     criteria = {
       titleKeyword: titleKeyword.value.trim(),
       companyKeyword: companyKeyword.value.trim(),
@@ -246,14 +262,21 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
     selectedCategory = "";
     cities.reset();
     titleKeyword.focus();
-    void submit();
+    void submitLocal();
   }
 
-  form.addEventListener("submit", event => { event.preventDefault(); void submit(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!localView.hidden) {
+      void submitLocal();
+      return;
+    }
+    void searchOnline(titleKeyword.value.trim(), companyKeyword.value.trim(), cities.values(), onlineCompanyType.value);
+  });
   for (const button of categories) {
     button.addEventListener("click", () => {
       selectedCategory = button.dataset.discoveryCategory ?? "";
-      void submit();
+      void submitLocal();
     });
   }
   reset.addEventListener("click", clearFilters);
@@ -287,7 +310,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   function activateLocal() {
     if (Date.now() - lastCheck >= 24 * 60 * 60 * 1000) void checkForUpdate();
     void cities.refresh();
-    return submit();
+    return submitLocal();
   }
   return () => localView.hidden ? Promise.resolve() : activateLocal();
 }

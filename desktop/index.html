@@ -62,11 +62,6 @@
         <section id="view-discovery" class="view hidden" aria-label="发现岗位">
           <div class="discovery-shell">
             <h1 class="sr-only">发现岗位</h1>
-            <div class="discovery-segments discovery-source-selector" role="group" aria-label="岗位来源">
-              <button type="button" id="discovery-source-local" aria-controls="discovery-local" aria-pressed="true">Job Radar（本地）</button>
-              <button type="button" id="discovery-source-online" aria-controls="discovery-online" aria-pressed="false">校招宝（在线）</button>
-            </div>
-            <div id="discovery-local" class="discovery-source-view">
             <form id="discovery-filter" class="discovery-filter">
               <label class="search-field discovery-query">
                 <span>岗位</span>
@@ -96,63 +91,62 @@
                   </footer>
                 </section>
               </div>
-              <div class="discovery-segments" role="group" aria-label="招聘类型">
-                <button type="button" data-discovery-category="" aria-pressed="true">全部</button>
-                <button type="button" data-discovery-category="campus" aria-pressed="false">校招</button>
-                <button type="button" data-discovery-category="intern" aria-pressed="false">实习</button>
-                <button type="button" data-discovery-category="social" aria-pressed="false">社招</button>
+              <div class="discovery-search-actions">
+                <div class="discovery-segments discovery-source-selector" role="group" aria-label="岗位来源">
+                  <button type="button" id="discovery-source-local" aria-controls="discovery-local" aria-pressed="true">Job Radar（本地）</button>
+                  <button type="button" id="discovery-source-online" aria-controls="discovery-online" aria-pressed="false">校招宝（在线）</button>
+                </div>
+                <div class="discovery-search-options">
+                  <div id="discovery-local-categories" class="discovery-segments" role="group" aria-label="招聘类型">
+                    <button type="button" data-discovery-category="" aria-pressed="true">全部</button>
+                    <button type="button" data-discovery-category="campus" aria-pressed="false">校招</button>
+                    <button type="button" data-discovery-category="intern" aria-pressed="false">实习</button>
+                    <button type="button" data-discovery-category="social" aria-pressed="false">社招</button>
+                  </div>
+                  <select id="discovery-online-company-type" aria-label="校招宝公司性质" hidden>
+                    <option value="">全部公司</option>
+                    <option value="国企">国企</option>
+                  </select>
+                  <button class="primary" type="submit">搜索</button>
+                </div>
               </div>
-              <button class="primary" type="submit">搜索</button>
+              <p id="discovery-online-search-hint" class="discovery-search-hint" hidden>校招宝一次查一个岗位关键词和一个公司。两个都填时，请使用公司完整名称。</p>
             </form>
-            <div class="discovery-summary">
-              <div>
-                <span id="discovery-status" role="status"></span>
-                <button id="discovery-reset" class="app-quiet" type="button" hidden>清空筛选</button>
+            <div id="discovery-local" class="discovery-source-view">
+              <div class="discovery-summary">
+                <div>
+                  <span id="discovery-status" role="status"></span>
+                  <button id="discovery-reset" class="app-quiet" type="button" hidden>清空筛选</button>
+                </div>
+                <div>
+                  <span id="discovery-update-status" role="status"></span>
+                  <button id="discovery-update" class="app-quiet" type="button" hidden>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M20 12a8 8 0 0 0-14-5m-2 5a8 8 0 0 0 14 5"/></svg>
+                    检查更新
+                  </button>
+                </div>
               </div>
-              <div>
-                <span id="discovery-update-status" role="status"></span>
-                <button id="discovery-update" class="app-quiet" type="button" hidden>
-                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M20 12a8 8 0 0 0-14-5m-2 5a8 8 0 0 0 14 5"/></svg>
-                  检查更新
-                </button>
+              <div class="discovery-scroll" id="discovery-scroll">
+                <ul id="discovery-list" class="discovery-list" aria-label="近期观察到的岗位" hidden></ul>
+                <section id="discovery-unconfirmed" class="discovery-unconfirmed" aria-labelledby="discovery-unconfirmed-title" hidden>
+                  <header>
+                    <h2 id="discovery-unconfirmed-title">近期未确认</h2>
+                    <span>请打开原页确认是否还可投递</span>
+                  </header>
+                  <ul id="discovery-unconfirmed-list" class="discovery-list" aria-labelledby="discovery-unconfirmed-title"></ul>
+                </section>
+                <div class="discovery-empty" id="discovery-empty" hidden>
+                  <strong>没有符合条件的岗位</strong>
+                  <p>试试缩短岗位或公司关键词，或换一个城市。</p>
+                  <button id="discovery-empty-reset" type="button">清空筛选</button>
+                </div>
               </div>
-            </div>
-            <div class="discovery-scroll" id="discovery-scroll">
-              <ul id="discovery-list" class="discovery-list" aria-label="近期观察到的岗位" hidden></ul>
-              <section id="discovery-unconfirmed" class="discovery-unconfirmed" aria-labelledby="discovery-unconfirmed-title" hidden>
-                <header>
-                  <h2 id="discovery-unconfirmed-title">近期未确认</h2>
-                  <span>请打开原页确认是否还可投递</span>
-                </header>
-                <ul id="discovery-unconfirmed-list" class="discovery-list" aria-labelledby="discovery-unconfirmed-title"></ul>
-              </section>
-              <div class="discovery-empty" id="discovery-empty" hidden>
-                <strong>没有符合条件的岗位</strong>
-                <p>试试缩短岗位或公司关键词，或换一个城市。</p>
-                <button id="discovery-empty-reset" type="button">清空筛选</button>
-              </div>
-            </div>
-            <footer class="discovery-pager" id="discovery-pager" hidden>
-              <span id="discovery-page-size"></span>
-              <nav id="discovery-pages" aria-label="岗位分页"></nav>
-            </footer>
+              <footer class="discovery-pager" id="discovery-pager" hidden>
+                <span id="discovery-page-size"></span>
+                <nav id="discovery-pages" aria-label="岗位分页"></nav>
+              </footer>
             </div>
             <div id="discovery-online" class="discovery-source-view" hidden>
-              <form id="discovery-online-filter" class="discovery-filter discovery-online-filter">
-                <label class="search-field">
-                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                  <input type="search" id="discovery-online-keyword" placeholder="搜公司或岗位" aria-label="校招宝关键词" maxlength="100">
-                </label>
-                <label class="search-field discovery-query">
-                  <span>城市</span>
-                  <input type="search" id="discovery-online-city" placeholder="如 北京、上海" aria-label="校招宝城市" maxlength="100">
-                </label>
-                <select id="discovery-online-company-type" aria-label="校招宝公司性质">
-                  <option value="">全部公司</option>
-                  <option value="国企">国企</option>
-                </select>
-                <button class="primary" type="submit">搜索</button>
-              </form>
               <div class="discovery-summary">
                 <span id="discovery-online-status" role="status"></span>
                 <span>数据来源：校招宝</span>

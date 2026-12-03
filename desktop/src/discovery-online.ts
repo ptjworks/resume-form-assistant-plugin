@@ -66,10 +66,6 @@ function jobRow(job: OnlineJob) {
 }
 
 export function mountDiscoveryOnline(invoke: Invoke) {
-  const form = must<HTMLFormElement>("discovery-online-filter");
-  const keyword = must<HTMLInputElement>("discovery-online-keyword");
-  const city = must<HTMLInputElement>("discovery-online-city");
-  const companyType = must<HTMLSelectElement>("discovery-online-company-type");
   const status = must("discovery-online-status");
   const list = must("discovery-online-results");
   const scroll = must("discovery-online-scroll");
@@ -77,14 +73,12 @@ export function mountDiscoveryOnline(invoke: Invoke) {
   const pageLabel = must("discovery-online-page");
   const previous = must<HTMLButtonElement>("discovery-online-prev");
   const next = must<HTMLButtonElement>("discovery-online-next");
-  const submitButton = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  let filters = { keyword: "", city: "", companyType: "" };
+  let filters = { keyword: "", company: "", city: "", companyType: "" };
   let page = 1;
   let hasMore = false;
   let loading = false;
 
   function syncControls() {
-    submitButton.disabled = loading;
     previous.disabled = loading || page <= 1;
     next.disabled = loading || !hasMore;
     pager.hidden = page <= 1 && !hasMore;
@@ -113,19 +107,25 @@ export function mountDiscoveryOnline(invoke: Invoke) {
     }
   }
 
-  form.addEventListener("submit", event => {
-    event.preventDefault();
+  previous.addEventListener("click", () => { if (!loading && page > 1) void load(page - 1); });
+  next.addEventListener("click", () => { if (!loading && hasMore) void load(page + 1); });
+
+  return (title: string, company: string, cities: string[], companyType: string) => {
     if (loading) return;
-    filters = {
-      keyword: keyword.value.trim(),
-      city: city.value.trim().replace(/[、，]/g, ","),
-      companyType: companyType.value,
-    };
     page = 1;
     hasMore = false;
     list.hidden = true;
-    void load(1);
-  });
-  previous.addEventListener("click", () => { if (!loading && page > 1) void load(page - 1); });
-  next.addEventListener("click", () => { if (!loading && hasMore) void load(page + 1); });
+    if ([title, company].some(value => /[、，,；;]/.test(value))) {
+      status.textContent = "校招宝每个搜索框只能填一个关键词。请选择其中一个再搜。";
+      syncControls();
+      return;
+    }
+    filters = {
+      keyword: title || company,
+      company: title ? company : "",
+      city: cities.join(","),
+      companyType,
+    };
+    return load(1);
+  };
 }
