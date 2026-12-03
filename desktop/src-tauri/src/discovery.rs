@@ -35,13 +35,13 @@ pub(crate) struct Page {
 const INTERNAL_RECORDS: &str = "
     SELECT j.*, coalesce(s.enabled=1 AND j.miss_count=0
         AND julianday(j.last_seen)>=julianday(s.last_success)
-        AND julianday(j.last_seen) BETWEEN julianday(?4)-7 AND julianday(?4),0) AS recent,
+        AND julianday(j.last_seen) BETWEEN julianday(?5)-7 AND julianday(?5),0) AS recent,
         s.kind='official' AS official
     FROM jobs j JOIN sources s USING(source_id)
 ";
 const PUBLIC_RECORDS: &str = "
     SELECT j.*, rowid AS id, 'source_page' AS link_kind, 1 AS official,
-        coalesce(j.last_seen BETWEEN date(?4,'+8 hours','-7 days') AND date(?4,'+8 hours'),0) AS recent
+        coalesce(j.last_seen BETWEEN date(?5,'+8 hours','-7 days') AND date(?5,'+8 hours'),0) AS recent
     FROM jobs j
 ";
 pub(crate) const PUBLIC_SCHEMA_VERSION: u32 = 2;
@@ -49,7 +49,7 @@ const PAGE_SIZE: u32 = 20;
 const SELECT_PAGE: &str = "
     SELECT company,title,cities,recruit_type,url,link_kind,last_seen,deadline,recent
     FROM matched
-    ORDER BY recent DESC,official DESC,last_seen DESC,id LIMIT ?6 OFFSET ?7
+    ORDER BY recent DESC,official DESC,last_seen DESC,id LIMIT ?7 OFFSET ?8
 ";
 
 fn schema_version(db: &Connection) -> rusqlite::Result<u32> {
@@ -68,19 +68,21 @@ fn query_for(db: &Connection) -> Result<String, String> {
     };
     Ok(format!(
         "
-        WITH keywords AS MATERIALIZED (SELECT value FROM json_each(?1)),
-        selected_cities AS MATERIALIZED (SELECT value FROM json_each(?2)),
+        WITH title_keywords AS MATERIALIZED (SELECT value FROM json_each(?1)),
+        company_keywords AS MATERIALIZED (SELECT value FROM json_each(?2)),
+        selected_cities AS MATERIALIZED (SELECT value FROM json_each(?3)),
         records AS ({records}),
         matched AS (
           SELECT j.* FROM records j
-          WHERE (j.deadline IS NULL OR j.deadline>=date(?4,'+8 hours'))
-            AND (?3='' OR j.recruit_type=?3)
+          WHERE (j.deadline IS NULL OR j.deadline>=date(?5,'+8 hours'))
+            AND (?4='' OR j.recruit_type=?4)
             AND NOT EXISTS (
-                SELECT 1 FROM keywords k
-                WHERE instr(lower(j.company),lower(k.value))=0
-                  AND instr(lower(j.title),lower(k.value))=0
+                SELECT 1 FROM title_keywords k WHERE instr(lower(j.title),lower(k.value))=0
             )
-            AND (NOT ?5
+            AND NOT EXISTS (
+                SELECT 1 FROM company_keywords k WHERE instr(lower(j.company),lower(k.value))=0
+            )
+            AND (NOT ?6
                 OR EXISTS (SELECT 1 FROM json_each(j.cities)
                            WHERE value IN (SELECT value FROM selected_cities)))
         )
@@ -204,18 +206,24 @@ pub(crate) fn replace_catalog(staged: tempfile::NamedTempFile, path: &Path) -> R
     Ok(())
 }
 
+fn search_terms(input: &str) -> Result<String, String> {
+    let terms: Vec<&str> = input
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    serde_json::to_string(&terms).map_err(|e| e.to_string())
+}
+
 fn search(
     db: &Connection,
-    keyword: &str,
+    title_keyword: &str,
+    company_keyword: &str,
     cities: &[String],
     category: &str,
     requested_page: u32,
 ) -> Result<Page, String> {
-    let keywords: Vec<&str> = keyword
-        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let keywords = serde_json::to_string(&keywords).map_err(|e| e.to_string())?;
+    let title_keywords = search_terms(title_keyword)?;
+    let company_keywords = search_terms(company_keyword)?;
     let now: String = db
         .query_row("SELECT datetime('now')", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
@@ -233,7 +241,14 @@ fn search(
     let (total, data_as_of): (u32, Option<String>) = db
         .query_row(
             &format!("{query} SELECT count(*), (SELECT MAX(last_seen) FROM jobs) FROM matched"),
-            params![keywords, raw_cities, category, now, !cities.is_empty()],
+            params![
+                title_keywords,
+                company_keywords,
+                raw_cities,
+                category,
+                now,
+                !cities.is_empty()
+            ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
@@ -245,7 +260,8 @@ fn search(
     let items = stmt
         .query_map(
             params![
-                keywords,
+                title_keywords,
+                company_keywords,
                 raw_cities,
                 category,
                 now,
@@ -289,15 +305,25 @@ fn search(
 #[tauri::command]
 pub(crate) async fn search_discovery_cmd(
     state: State<'_, AppState>,
-    keyword: String,
+    title_keyword: String,
+    company_keyword: String,
     cities: Vec<String>,
     category: String,
     page: u32,
 ) -> Result<Page, String> {
     let path = catalog_directory(&state)?.join("jobs.db");
     tauri::async_runtime::spawn_blocking(move || {
-        read_catalog(&path, |db| search(db, &keyword, &cities, &category, page))?
-            .ok_or_else(|| "本机还没有岗位数据包。".to_owned())
+        read_catalog(&path, |db| {
+            search(
+                db,
+                &title_keyword,
+                &company_keyword,
+                &cities,
+                &category,
+                page,
+            )
+        })?
+        .ok_or_else(|| "本机还没有岗位数据包。".to_owned())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -387,7 +413,7 @@ mod tests {
         let (finished, result) = mpsc::channel();
         std::thread::scope(|scope| {
             read_catalog(&destination, |old| {
-                assert_eq!(search(old, "", &[], "", 1)?.items[0].title, "旧岗位");
+                assert_eq!(search(old, "", "", &[], "", 1)?.items[0].title, "旧岗位");
                 let target = destination.clone();
                 scope.spawn(move || {
                     starting.send(()).unwrap();
@@ -398,7 +424,7 @@ mod tests {
                     result.recv_timeout(Duration::from_millis(200)),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 );
-                assert_eq!(search(old, "", &[], "", 1)?.items[0].title, "旧岗位");
+                assert_eq!(search(old, "", "", &[], "", 1)?.items[0].title, "旧岗位");
                 Ok(())
             })
             .unwrap()
@@ -408,7 +434,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         });
-        let page = read_catalog(&destination, |new| search(new, "", &[], "", 1))
+        let page = read_catalog(&destination, |new| search(new, "", "", &[], "", 1))
             .unwrap()
             .unwrap();
         assert_eq!(page.items[0].title, "新岗位");
@@ -427,10 +453,10 @@ mod tests {
         ).unwrap();
         assert!(is_compatible(&db, PUBLIC_SCHEMA_VERSION));
         assert!(!is_compatible(&db, 1));
-        let recent = search(&db, "演示 岗位", &["北京".into()], "intern", 1).unwrap();
+        let recent = search(&db, "岗位", "演示", &["北京".into()], "intern", 1).unwrap();
         assert_eq!(recent.items.len(), 1);
         assert_eq!(recent.items[0].url, "https://example.com/1");
-        let both = search(&db, "", &[], "", 1).unwrap();
+        let both = search(&db, "", "", &[], "", 1).unwrap();
         assert_eq!(both.total, 2);
         assert!(!both.items[0].unconfirmed);
         assert!(both.items[1].unconfirmed);
@@ -450,7 +476,7 @@ mod tests {
                 ('公司','缺少城市',NULL,'intern',NULL,NULL,NULL,'https://example.com/4');"#,
         ).unwrap();
         prepare_catalog(&mut db, PUBLIC_SCHEMA_VERSION).unwrap();
-        let page = search(&db, "", &[], "", 1).unwrap();
+        let page = search(&db, "", "", &[], "", 1).unwrap();
         assert_eq!(page.total, 4);
         assert_eq!(page.items[0].title, "混合城市");
         assert!(!page.items[0].unconfirmed);
@@ -459,7 +485,10 @@ mod tests {
             .iter()
             .all(|job| job.cities.is_empty() && job.deadline.is_none() && job.unconfirmed));
         assert_eq!(list_cities(&db).unwrap(), ["北京"]);
-        assert_eq!(search(&db, "", &["北京".into()], "", 1).unwrap().total, 1);
+        assert_eq!(
+            search(&db, "", "", &["北京".into()], "", 1).unwrap().total,
+            1
+        );
     }
 
     #[test]
@@ -480,8 +509,8 @@ mod tests {
         ).unwrap();
         assert_eq!(list_cities(&db).unwrap(), ["上海", "北京", "南京"]);
         let cities = ["北京".into(), "上海".into()];
-        let first = search(&db, "", &cities, "", 1).unwrap();
-        let second = search(&db, "", &cities, "", 2).unwrap();
+        let first = search(&db, "", "", &cities, "", 1).unwrap();
+        let second = search(&db, "", "", &cities, "", 2).unwrap();
         assert_eq!(first.total, 22);
         assert_eq!(first.items.len(), 20);
         assert!(first.items.iter().all(|job| !job.unconfirmed));
@@ -490,20 +519,29 @@ mod tests {
         assert_eq!(second.items[0].cities, ["北京", "上海"]);
         assert!(!second.items[0].unconfirmed);
         assert!(second.items[1].unconfirmed);
-        assert_eq!(search(&db, "", &cities, "", 999).unwrap().page, 2);
-        assert_eq!(search(&db, "", &["北京".into()], "", 1).unwrap().total, 21);
-        assert_eq!(search(&db, "", &["上海".into()], "", 1).unwrap().total, 12);
-        assert_eq!(search(&db, "", &["广州".into()], "", 1).unwrap().total, 0);
-        let unknown = search(&db, "待填城市", &[], "", 1).unwrap();
+        assert_eq!(search(&db, "", "", &cities, "", 999).unwrap().page, 2);
+        assert_eq!(
+            search(&db, "", "", &["北京".into()], "", 1).unwrap().total,
+            21
+        );
+        assert_eq!(
+            search(&db, "", "", &["上海".into()], "", 1).unwrap().total,
+            12
+        );
+        assert_eq!(
+            search(&db, "", "", &["广州".into()], "", 1).unwrap().total,
+            0
+        );
+        let unknown = search(&db, "待填城市", "", &[], "", 1).unwrap();
         assert_eq!(unknown.total, 1);
         assert!(unknown.items[0].cities.is_empty());
-        assert_eq!(search(&db, "", &["16".into()], "", 1).unwrap().total, 0);
+        assert_eq!(search(&db, "", "", &["16".into()], "", 1).unwrap().total, 0);
         assert_eq!(city_names("Le Trait"), ["Le Trait"]);
         assert_eq!(city_names("9 de Julio"), ["9 de Julio"]);
     }
 
     #[test]
-    fn filters_recent_and_unconfirmed_and_excludes_expired_jobs() {
+    fn searches_titles_and_companies_with_separate_terms_and_excludes_expired_jobs() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(r#"CREATE TABLE sources(source_id,enabled,last_success,kind);
           CREATE TABLE jobs(id,source_id,company,title,cities,recruit_type,url,link_kind,last_seen,deadline,miss_count);
@@ -514,34 +552,41 @@ mod tests {
             (4,'b','其他公司','AIGC 产品实习生','["北京"]','intern','https://example.com','source_page',datetime('now','-2 hours'),NULL,0),
             (5,'b','百度','后端实习生','["北京"]','intern','https://example.com','source_page',datetime('now','-2 hours'),NULL,0);
         "#).unwrap();
-        for query in ["百度 aigc 产品", "产品，百度、AIGC", "　百度, aigc   产品 "] {
-            let recent = search(&db, query, &["北京".into()], "intern", 1).unwrap();
+        for query in ["aigc 产品", "产品、AIGC", "　aigc, 产品 "] {
+            let recent = search(&db, query, "百度", &["北京".into()], "intern", 1).unwrap();
             assert_eq!(recent.items.len(), 1);
             assert_eq!(recent.items[0].company, "百度");
             assert_eq!(recent.items[0].title, "AIGC 产品实习生");
             assert_eq!(recent.total, 1);
         }
         assert_eq!(
-            search(&db, "aigc", &["北京".into()], "intern", 1)
+            search(&db, "aigc", "", &["北京".into()], "intern", 1)
                 .unwrap()
                 .items
                 .len(),
             2
         );
-        assert!(search(&db, "百度 AIGC 产品", &["北京".into()], "campus", 1)
-            .unwrap()
-            .items
-            .is_empty());
-        assert!(search(&db, "百度 AIGC 产品", &["上海".into()], "intern", 1)
-            .unwrap()
-            .items
-            .is_empty());
-        assert!(search(&db, "", &["上海".into()], "", 1)
+        assert_eq!(search(&db, "", "百度", &[], "", 1).unwrap().total, 3);
+        assert_eq!(search(&db, "百度", "", &[], "", 1).unwrap().total, 0);
+        assert_eq!(search(&db, "", "AIGC", &[], "", 1).unwrap().total, 0);
+        assert!(
+            search(&db, "AIGC 产品", "百度", &["北京".into()], "campus", 1)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(
+            search(&db, "AIGC 产品", "百度", &["上海".into()], "intern", 1)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(search(&db, "", "", &["上海".into()], "", 1)
             .unwrap()
             .items
             .is_empty());
         assert_eq!(
-            search(&db, "", &[], "", 1)
+            search(&db, "", "", &[], "", 1)
                 .unwrap()
                 .items
                 .last()

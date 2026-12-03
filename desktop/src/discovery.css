@@ -1,8 +1,10 @@
 #view-discovery { height: 100%; background: var(--ui-canvas); color: var(--ui-ink); font-family: var(--ui-font); }
 .discovery-shell { height: 100%; min-height: 0; max-width: 1180px; margin: 0 auto; padding: 22px 24px 14px; display: flex; flex-direction: column; }
-.discovery-filter { flex: none; display: grid; align-items: stretch; grid-template-columns: minmax(0, 1fr) 232px auto auto; gap: 8px; padding: 12px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 10px; }
+.discovery-filter { flex: none; display: grid; align-items: stretch; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 232px auto auto; gap: 8px; padding: 12px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 10px; }
 .discovery-filter .search-field { width: 100%; }
 .discovery-filter .search-field input { min-height: 38px; }
+.discovery-query span { position: absolute; inset-inline-start: 10px; color: var(--ui-sub); font-size: 12px; pointer-events: none; }
+.discovery-query input { padding-inline-start: 44px; }
 .discovery-filter button.primary { background: var(--ui-brand); border-color: var(--ui-brand); min-height: 38px; border-radius: 8px; padding: 0 18px; font-size: 13px; }
 .discovery-filter button.primary:hover { background: var(--ui-brand-hover); border-color: var(--ui-brand-hover); }
 .discovery-city { position: relative; min-width: 0; z-index: 3; }
@@ -64,7 +66,8 @@
   .discovery-columns, .discovery-job { column-gap: 12px; }
 }
 @media (max-width: 670px) {
-  .discovery-filter { grid-template-columns: minmax(0, 1fr) min(50%, 232px); }
+  .discovery-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .discovery-city { grid-column: 1 / -1; }
   .discovery-segments { justify-self: start; }
   .discovery-filter button.primary { justify-self: end; }
   .discovery-columns { display: none; }

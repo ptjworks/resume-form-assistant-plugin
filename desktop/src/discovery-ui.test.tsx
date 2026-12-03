@@ -81,7 +81,7 @@ test("discovery keeps a draft if replacement is cancelled and stays put while a 
   }
 });
 
-test("discovery combines city selections with keywords and paginates across observation groups", async () => {
+test("discovery combines city selections with separate job and company keywords", async () => {
   document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
   const invoke = vi.fn(async (name: string, args?: {page:number}) => {
     if (name === "refresh_discovery_cmd") return {status:"disabled"};
@@ -97,7 +97,12 @@ test("discovery combines city selections with keywords and paginates across obse
   const section = document.getElementById("view-discovery")!;
   section.classList.remove("hidden");
   const view = within(section);
-  fireEvent.input(view.getByRole("searchbox", {name:"公司或岗位关键词"}), {target:{value:"百度 产品"}});
+  const titleInput = view.getByRole<HTMLInputElement>("searchbox", {name:"岗位关键词"});
+  const companyInput = view.getByRole<HTMLInputElement>("searchbox", {name:"公司关键词"});
+  fireEvent.input(titleInput, {target:{value:"产品"}});
+  fireEvent.submit(document.getElementById("discovery-filter")!);
+  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {titleKeyword:"产品", companyKeyword:"", cities:[], category:"", page:1});
+  fireEvent.input(companyInput, {target:{value:"百度"}});
   fireEvent.click(document.getElementById("discovery-city-trigger")!);
   const cityPanel = within(document.getElementById("discovery-city-panel")!);
   fireEvent.click(await cityPanel.findByLabelText("北京"));
@@ -105,7 +110,7 @@ test("discovery combines city selections with keywords and paginates across obse
   fireEvent.click(cityPanel.getByLabelText("上海"));
   fireEvent.click(document.getElementById("discovery-city-done")!);
   fireEvent.click(document.querySelector('[data-discovery-category="intern"]')!);
-  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {keyword:"百度 产品", cities:["北京","上海"], category:"intern", page:1});
+  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {titleKeyword:"产品", companyKeyword:"百度", cities:["北京","上海"], category:"intern", page:1});
   expect(document.getElementById("discovery-city-caption")!.textContent).toBe("北京、上海");
   await waitFor(() => expect(document.getElementById("discovery-status")!.textContent).toBe("共 22 个岗位 · 本页 1–20"));
 
@@ -114,6 +119,10 @@ test("discovery combines city selections with keywords and paginates across obse
   expect(within(document.getElementById("discovery-list")!).getByText("近期实习")).toBeTruthy();
   expect(within(document.getElementById("discovery-unconfirmed-list")!).getByText("较早实习")).toBeTruthy();
   expect(section.querySelector('[aria-current="page"]')?.textContent).toBe("2");
+  fireEvent.click(view.getByRole("button", {name:"清空筛选"}));
+  expect(titleInput.value).toBe("");
+  expect(companyInput.value).toBe("");
+  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {titleKeyword:"", companyKeyword:"", cities:[], category:"", page:1});
 });
 
 test("discovery automatically installs the catalog on entry and checks again after a day", async () => {
