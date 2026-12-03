@@ -38,6 +38,8 @@ const messages = new Map<string, string>();
 const avatarPath = "/storage/v1/object/platform-avatars/";
 let failRemoval = false;
 let failAuthDeletion = false;
+let loseAuthDeletionResponse = false;
+let failMailFor: string | undefined;
 let lateUploadStatus: number | undefined;
 let pauseUpload:
   | { started: (id: string) => void; resume: Promise<void> }
@@ -45,6 +47,9 @@ let pauseUpload:
 const localFetch: typeof fetch = async (url, options) => {
   if (url === "https://api.resend.com/emails") {
     const payload = JSON.parse(String(options?.body));
+    if (payload.to[0] === failMailFor) {
+      return new Response(null, { status: 503 });
+    }
     messages.set(payload.to[0], payload.text.match(/\b[0-9]{6}\b/)[0]);
     return Response.json({ id: "fixture-message" });
   }
@@ -73,11 +78,24 @@ const localFetch: typeof fetch = async (url, options) => {
     return Response.json({ message: "Gateway route missing" }, { status: 404 });
   }
   if (
-    options?.method === "DELETE" && failAuthDeletion &&
+    options?.method === "DELETE" &&
     destination.pathname.startsWith("/auth/v1/admin/users/")
   ) {
-    failAuthDeletion = false;
-    return new Response(null, { status: 503 });
+    if (failAuthDeletion) {
+      failAuthDeletion = false;
+      return new Response(null, { status: 503 });
+    }
+    if (loseAuthDeletionResponse) {
+      loseAuthDeletionResponse = false;
+      const response = await fetch(url, options);
+      if (response.ok) {
+        throw new DOMException(
+          "Fixture lost the Auth response",
+          "TimeoutError",
+        );
+      }
+      return response;
+    }
   }
   return await fetch(url, options);
 };
@@ -166,6 +184,16 @@ async function stage(address: string) {
   });
   return { challenge_id, proof };
 }
+
+const resendAddress = `resend-${crypto.randomUUID()}@example.test`;
+const sendRegistration = {
+  action: "register_send",
+  email: resendAddress,
+  consent_version: consentVersion,
+};
+const original = await call(account, sendRegistration);
+const originalCode = messages.get(resendAddress);
+const resendReady = new Promise((resolve) => setTimeout(resolve, 61_000));
 
 const abandoned = `abandoned-${crypto.randomUUID()}@example.test`;
 await call(account, { action: "register_send", email: abandoned }, 400);
@@ -338,7 +366,12 @@ equal(
   true,
   "Auth outage leaves the account available to resume deletion",
 );
-await call(remove, { action: "resume" }, 200, auth);
+loseAuthDeletionResponse = true;
+equal(
+  (await call(remove, { action: "resume" }, 200, auth)).ok,
+  true,
+  "A committed deletion is confirmed after losing the Auth response",
+);
 equal(await exists(address), false, "Deletion removes the Auth user");
 await checkAvatar(image.avatar_id, false);
 
@@ -385,6 +418,20 @@ if (Deno.args.includes("--check-login-mail")) {
   });
   equal(verified.ok, true, "Returning user completes Supabase login");
 }
+
+await resendReady;
+failMailFor = resendAddress;
+equal(
+  (await call(account, sendRegistration, 503)).error,
+  "mail_unavailable",
+  "Resend reports a mail failure",
+);
+await call(account, {
+  action: "register_verify",
+  email: resendAddress,
+  challenge_id: original.challenge_id,
+  code: originalCode,
+});
 
 console.log(
   "Account integration passed: cancelled signup, final registration, nickname uniqueness, avatar, and deletion.",

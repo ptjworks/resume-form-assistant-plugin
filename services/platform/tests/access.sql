@@ -109,6 +109,7 @@ begin
     end;
     if has_function_privilege(current_user, 'public.platform_media_target(uuid)', 'execute')
         or has_function_privilege(current_user, 'public.platform_deletion_avatars(uuid,text)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_activate_challenge(uuid,text)', 'execute')
         or has_table_privilege(current_user, 'public.platform_reports', 'select')
         or has_table_privilege(current_user, 'auth.users', 'select')
         or has_table_privilege(current_user, 'platform_private.likes', 'select') then
@@ -241,6 +242,47 @@ $$;
 
 do $$
 declare
+    recipient constant text := 'resend-fixture';
+    original constant uuid := gen_random_uuid();
+    failed constant uuid := gen_random_uuid();
+    stale constant uuid := gen_random_uuid();
+    replacement constant uuid := gen_random_uuid();
+begin
+    if not public.platform_issue_challenge(original, 'register', recipient, null, 'old-code', 'test', 100)
+        then raise exception 'Original send was not reserved'; end if;
+    update platform_private.account_mail_reservations set created_at = clock_timestamp() - interval '61 seconds'
+    where challenge_id = original;
+
+    if not public.platform_issue_challenge(failed, 'register', recipient, null, null, 'test', 100)
+        then raise exception 'Replacement send was not reserved'; end if;
+    perform public.platform_cancel_challenge(failed);
+    if not public.platform_verify_challenge(original, 'register', recipient, null, 'old-code', 'old-ticket')
+        then raise exception 'Failed resend invalidated the previous code'; end if;
+    update platform_private.account_mail_reservations set created_at = clock_timestamp() - interval '61 seconds'
+    where challenge_id = failed;
+
+    if not public.platform_issue_challenge(stale, 'register', recipient, null, null, 'test', 100)
+        then raise exception 'Delayed send was not reserved'; end if;
+    update platform_private.account_mail_reservations set created_at = clock_timestamp() - interval '61 seconds'
+    where challenge_id = stale;
+    if not public.platform_issue_challenge(replacement, 'register', recipient, null, null, 'test', 100)
+        then raise exception 'Latest send was not reserved'; end if;
+    if public.platform_activate_challenge(stale, 'stale-code')
+        then raise exception 'Delayed send replaced a newer reservation'; end if;
+    if public.platform_verify_challenge(replacement, 'register', recipient, null, 'new-code', 'early-ticket')
+        then raise exception 'Unsent code was usable'; end if;
+    if not public.platform_activate_challenge(replacement, 'new-code')
+        or not public.platform_activate_challenge(replacement, 'new-code')
+        then raise exception 'Successful delivery could not activate idempotently'; end if;
+    if public.platform_claim_challenge(original, 'register', recipient, null, 'old-ticket', gen_random_uuid())
+        ->> 'status' <> 'invalid_code' then raise exception 'Successful resend left the previous proof usable'; end if;
+    if not public.platform_verify_challenge(replacement, 'register', recipient, null, 'new-code', 'new-ticket')
+        then raise exception 'Delivered replacement was unusable'; end if;
+end
+$$;
+
+do $$
+declare
     banned constant uuid := '00000000-0000-4000-8000-000000000004';
     fingerprint constant text := repeat('ab', 32);
     challenge constant uuid := gen_random_uuid();
@@ -289,5 +331,18 @@ begin
     end if;
 end
 $$;
+
+set local role anon;
+do $$
+begin
+    if exists (select 1 from public.platform_posts where body = 'Banned author')
+        or exists (select 1 from public.platform_comments where body = 'Banned reply')
+        then raise exception 'Deleting a banned account exposed its hidden content'; end if;
+    if not exists (select 1 from public.platform_posts where body = 'Closed poll' and author_id is null)
+        or not exists (select 1 from public.platform_comments where body = 'Public reply' and author_id is null)
+        then raise exception 'Ordinary deletion hid public anonymized content'; end if;
+end
+$$;
+reset role;
 
 rollback;

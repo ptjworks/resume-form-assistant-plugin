@@ -11,6 +11,12 @@ class AccountError extends Error {
   }
 }
 
+async function isMissingAuthUser(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false;
+  const detail = await response.json().catch(() => null);
+  return (detail?.error_code ?? detail?.code) === "user_not_found";
+}
+
 function invalid(code = "invalid_request"): never {
   throw new AccountError(400, code);
 }
@@ -143,7 +149,9 @@ function client(deps: Dependencies) {
     const auth = headers(false);
     auth.set("authorization", bearer);
     const verified = await request("/auth/v1/user", { headers: auth });
-    if ([401, 403].includes(verified.status)) {
+    if (
+      [401, 403].includes(verified.status) || await isMissingAuthUser(verified)
+    ) {
       throw new AccountError(401, "login_required");
     }
     if (!verified.ok) throw new Error("Auth unavailable");
@@ -213,12 +221,13 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
   }
   const challengeId = crypto.randomUUID();
   const code = randomCode();
+  const digest = await api.digest("otp", challengeId + ":" + code);
   const accepted = await api.rpc<boolean>("issue_challenge", {
     challenge_id: challengeId,
     flow: challenge.purpose,
     recipient: challenge.recipient,
     subject: challenge.subject,
-    digest: await api.digest("otp", challengeId + ":" + code),
+    digest: null,
     policy_version: challenge.purpose === "register" ? consentVersion : null,
     per_minute: budget,
   });
@@ -246,7 +255,17 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
     });
     if (!sent.ok) throw new Error("Delivery unavailable");
   } catch {
-    await api.rpc("cancel_challenge", { challenge_id: challengeId });
+    await api.rpc("cancel_challenge", { challenge_id: challengeId }).catch(
+      () => {},
+    );
+    throw new AccountError(503, "mail_unavailable");
+  }
+  const activate = () =>
+    api.rpc<boolean>("activate_challenge", {
+      challenge_id: challengeId,
+      digest,
+    });
+  if (!await activate().catch(() => activate()).catch(() => false)) {
     throw new AccountError(503, "mail_unavailable");
   }
   return response(200, { challenge_id: challengeId, resend_after: 60 });
@@ -524,16 +543,16 @@ async function finishDeletion(
     }
     // Hard deletion removes Auth's sessions. Keep them usable until it succeeds
     // so an interrupted deletion can be resumed by the verified account owner.
-    const removed = await api.request("/auth/v1/admin/users/" + user.id, {
+    const path = "/auth/v1/admin/users/" + user.id;
+    const admin = api.headers(true);
+    const removed = await api.request(path, {
       method: "DELETE",
-      headers: api.headers(true),
-    });
-    if (!removed.ok) {
-      const detail = await removed.json().catch(() => null);
-      if (
-        removed.status !== 404 ||
-        (detail?.error_code ?? detail?.code) !== "user_not_found"
-      ) {
+      headers: admin,
+    }).catch(() => null);
+    if (!removed?.ok && !(removed && await isMissingAuthUser(removed))) {
+      // Auth may have committed the delete before the response failed.
+      const current = await api.request(path, { headers: admin });
+      if (!await isMissingAuthUser(current)) {
         throw new Error("Account deletion failed");
       }
     }

@@ -148,3 +148,24 @@ test("an unconfigured build keeps the account capability off", async () => {
   expect(getPlatformServices().capabilities.accountEnabled).toBe(false);
   expect(invoke.mock.calls.flat()).toEqual(["platform_account_config"]);
 });
+
+test("a deletion retry with no remaining session shows the guest overview", async () => {
+  let saved: typeof profile | null = { ...profile, deleting: true };
+  const invoke = (async (name: string, input?: { action: Call }) => {
+    if (name === "platform_account_config") return { enabled: true };
+    if (input!.action.kind === "restore") return saved;
+    if (input!.action.kind === "delete_resume") {
+      saved = null;
+      throw { code: "login_required" };
+    }
+    return null;
+  }) as unknown as Invoke;
+  await mountPlatformAccount(document, invoke);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "账号" })); });
+  fireEvent.click(screen.getByRole("button", { name: "继续注销" }));
+
+  await screen.findByRole("button", { name: "登录" });
+  expect(screen.getByRole("status").textContent).toContain("请重新登录");
+  expect(screen.queryByText(profile.email)).toBeNull();
+  expect(screen.queryByRole("button", { name: "继续注销" })).toBeNull();
+});

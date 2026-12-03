@@ -333,8 +333,16 @@ export async function mountPlatformAccount(
     try {
       result = await operate<DeletionResult>(kind, params);
     } catch (error) {
-      await restore().catch(() => {});
-      if (profile?.deleting) ifOpen(expected, () => show("overview", false));
+      const restored = await restore().then(() => true, () => false);
+      if (restored && !profile) {
+        ifOpen(expected, () => {
+          reset();
+          show("overview");
+          message!.textContent = errors.login_required;
+        });
+        return;
+      }
+      if (restored && profile?.deleting) ifOpen(expected, () => show("overview", false));
       throw error;
     }
     setProfile(null);
