@@ -9,6 +9,47 @@ const job = { company:"百度", title:"AIGC产品实习生（J107208）", catego
   url:"https://talent.baidu.com/jobs/detail/INTERN/0016a3f3-f5d4-4930-b23b-a58b5dc093a8",
   linkKind:"source_page", lastSeen:"2026-12-01T08:57:29Z", deadline:null, unconfirmed:false };
 
+test("discovery queries only the selected catalog and presents online results as returned", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  document.getElementById("view-discovery")!.classList.remove("hidden");
+  const providerUrl = "https://xiaozhaobao.com.cn/job/42?ref=api&utm_source=api";
+  const invoke = vi.fn(async (name: string, args?: {page?: number}) => {
+    if (name === "refresh_discovery_cmd") return {status:"disabled"};
+    if (name === "discovery_cities_cmd") return [];
+    if (name === "search_xiaozhaobao_jobs_cmd") {
+      return {
+        _meta: {total:21, page:args?.page, has_more:args?.page === 1},
+        results: [{ position:"供应商返回的关联岗位", company:"演示公司", city:"上海", batch:"校招", deadline:null, url:providerUrl }],
+      };
+    }
+    return {items:[job], total:1, page:1, pageSize:20, dataAsOf:job.lastSeen};
+  });
+  const activate = mountDiscovery(invoke as Invoke, async () => {});
+  await activate();
+  expect(invoke.mock.calls.some(([name]) => name === "search_xiaozhaobao_jobs_cmd")).toBe(false);
+  fireEvent.click(document.getElementById("discovery-source-online")!);
+  expect(document.getElementById("discovery-local")!.hidden).toBe(true);
+  invoke.mockClear();
+  await activate();
+  expect(invoke).not.toHaveBeenCalled();
+
+  fireEvent.input(document.getElementById("discovery-online-keyword")!, {target:{value:"国家电网"}});
+  fireEvent.input(document.getElementById("discovery-online-city")!, {target:{value:"北京、上海"}});
+  fireEvent.change(document.getElementById("discovery-online-company-type")!, {target:{value:"国企"}});
+  fireEvent.submit(document.getElementById("discovery-online-filter")!);
+  const online = within(document.getElementById("discovery-online")!);
+  expect(await online.findByText("供应商返回的关联岗位")).toBeTruthy();
+  expect(online.getByRole("link",{name:"查看校招宝详情 ↗"}).getAttribute("href")).toBe(providerUrl);
+  expect(invoke.mock.calls).toEqual([
+    ["search_xiaozhaobao_jobs_cmd", {keyword:"国家电网", city:"北京,上海", companyType:"国企", page:1}],
+  ]);
+
+  fireEvent.click(online.getByRole("button",{name:"下一页"}));
+  await waitFor(() => expect(online.getByText("第 2 页")).toBeTruthy());
+  expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
+    {keyword:"国家电网", city:"北京,上海", companyType:"国企", page:2});
+});
+
 test("discovery opens the source and passes the selected job through the existing save form", async () => {
   document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
   const invoke = vi.fn(async (name: string) => {

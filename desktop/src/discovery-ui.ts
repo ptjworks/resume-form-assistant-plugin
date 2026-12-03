@@ -1,6 +1,7 @@
 import type { Invoke } from "./api.ts";
 import { safeHttpUrl } from "./applications-model.ts";
 import { mountDiscoveryCities } from "./discovery-cities.ts";
+import { mountDiscoveryOnline } from "./discovery-online.ts";
 import { must } from "./dom.ts";
 
 interface DiscoveryJob {
@@ -62,6 +63,22 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   let dataDate: string | undefined;
   let updateMessage = "";
   const cities = mountDiscoveryCities(invoke, submit);
+  mountDiscoveryOnline(invoke);
+  const localSource = must<HTMLButtonElement>("discovery-source-local");
+  const onlineSource = must<HTMLButtonElement>("discovery-source-online");
+  const localView = must("discovery-local");
+  const onlineView = must("discovery-online");
+
+  function selectSource(online: boolean) {
+    if (localView.hidden === online) return;
+    localSource.setAttribute("aria-pressed", String(!online));
+    onlineSource.setAttribute("aria-pressed", String(online));
+    localView.hidden = online;
+    onlineView.hidden = !online;
+    if (!online) void activateLocal();
+  }
+  localSource.addEventListener("click", () => selectSource(false));
+  onlineSource.addEventListener("click", () => selectSource(true));
 
   function renderUpdateStatus() {
     const observation = dataDate ? `岗位观测至 ${dataDate}` : "";
@@ -267,9 +284,10 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   }
 
   update.addEventListener("click", () => void checkForUpdate());
-  return () => {
+  function activateLocal() {
     if (Date.now() - lastCheck >= 24 * 60 * 60 * 1000) void checkForUpdate();
     void cities.refresh();
     return submit();
-  };
+  }
+  return () => localView.hidden ? Promise.resolve() : activateLocal();
 }

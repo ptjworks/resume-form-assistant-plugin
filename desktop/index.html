@@ -62,6 +62,11 @@
         <section id="view-discovery" class="view hidden" aria-label="发现岗位">
           <div class="discovery-shell">
             <h1 class="sr-only">发现岗位</h1>
+            <div class="discovery-segments discovery-source-selector" role="group" aria-label="岗位来源">
+              <button type="button" id="discovery-source-local" aria-controls="discovery-local" aria-pressed="true">Job Radar（本地）</button>
+              <button type="button" id="discovery-source-online" aria-controls="discovery-online" aria-pressed="false">校招宝（在线）</button>
+            </div>
+            <div id="discovery-local" class="discovery-source-view">
             <form id="discovery-filter" class="discovery-filter">
               <label class="search-field discovery-query">
                 <span>岗位</span>
@@ -131,6 +136,38 @@
               <span id="discovery-page-size"></span>
               <nav id="discovery-pages" aria-label="岗位分页"></nav>
             </footer>
+            </div>
+            <div id="discovery-online" class="discovery-source-view" hidden>
+              <form id="discovery-online-filter" class="discovery-filter discovery-online-filter">
+                <label class="search-field">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                  <input type="search" id="discovery-online-keyword" placeholder="搜公司或岗位" aria-label="校招宝关键词" maxlength="100">
+                </label>
+                <label class="search-field discovery-query">
+                  <span>城市</span>
+                  <input type="search" id="discovery-online-city" placeholder="如 北京、上海" aria-label="校招宝城市" maxlength="100">
+                </label>
+                <select id="discovery-online-company-type" aria-label="校招宝公司性质">
+                  <option value="">全部公司</option>
+                  <option value="国企">国企</option>
+                </select>
+                <button class="primary" type="submit">搜索</button>
+              </form>
+              <div class="discovery-summary">
+                <span id="discovery-online-status" role="status"></span>
+                <span>数据来源：校招宝</span>
+              </div>
+              <div class="discovery-scroll" id="discovery-online-scroll">
+                <ul id="discovery-online-results" class="discovery-list" aria-label="校招宝岗位" hidden></ul>
+              </div>
+              <footer class="discovery-pager" id="discovery-online-pager" hidden>
+                <span id="discovery-online-page"></span>
+                <nav aria-label="校招宝岗位分页">
+                  <button type="button" id="discovery-online-prev">上一页</button>
+                  <button type="button" id="discovery-online-next">下一页</button>
+                </nav>
+              </footer>
+            </div>
           </div>
         </section>
         <section id="view-applications" class="view">

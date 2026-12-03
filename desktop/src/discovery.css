@@ -1,6 +1,10 @@
 #view-discovery { height: 100%; background: var(--ui-canvas); color: var(--ui-ink); font-family: var(--ui-font); }
 .discovery-shell { height: 100%; min-height: 0; max-width: 1180px; margin: 0 auto; padding: 22px 24px 14px; display: flex; flex-direction: column; }
+.discovery-source-selector { align-self: flex-start; flex: none; min-height: 32px; margin-bottom: 10px; }
+.discovery-source-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .discovery-filter { flex: none; display: grid; align-items: stretch; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 232px auto auto; gap: 8px; padding: 12px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 10px; }
+.discovery-online-filter { grid-template-columns: minmax(0, 1fr) 190px auto auto; }
+.discovery-online-filter select { border-color: var(--ui-line); border-radius: 8px; background: var(--ui-surface); font-size: 13px; }
 .discovery-filter .search-field { width: 100%; }
 .discovery-filter .search-field input { min-height: 38px; }
 .discovery-query span { position: absolute; inset-inline-start: 10px; color: var(--ui-sub); font-size: 12px; pointer-events: none; }
@@ -59,6 +63,7 @@
 .discovery-pager nav { display: flex; align-items: center; gap: 5px; }
 .discovery-pager button { min-width: 31px; }
 .discovery-pager button[aria-current="page"] { color: var(--ui-brand-hover); background: var(--ui-brand-pale); border-color: var(--ui-brand-line); font-weight: 650; }
+#discovery-online-pager { justify-content: flex-end; }
 
 @media (max-width: 900px) {
   .discovery-shell { padding-inline: 18px; }

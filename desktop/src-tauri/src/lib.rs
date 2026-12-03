@@ -22,6 +22,7 @@ mod metrics_acceptance;
 mod nm_register_tests;
 mod cli;
 mod discovery;
+mod discovery_online;
 mod discovery_update;
 mod commands;
 mod evidence_commands;
@@ -2449,6 +2450,7 @@ pub fn run() {
             create_application_cmd,
             discovery::search_discovery_cmd,
             discovery::discovery_cities_cmd,
+            discovery_online::search_xiaozhaobao_jobs_cmd,
             discovery_update::refresh_discovery_cmd,
             get_application_cmd,
             get_snapshot_cmd,
