@@ -36,7 +36,7 @@ function dateLabel(value: string | null): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : dateFormat.format(date);
 }
 
-export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Promise<void>) {
+export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Promise<string | void>) {
   const form = must<HTMLFormElement>("discovery-filter");
   const keyword = must<HTMLInputElement>("discovery-keyword");
   const categories = [...form.querySelectorAll<HTMLButtonElement>("[data-discovery-category]")];
@@ -114,7 +114,10 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
         button.textContent = "存到待投递";
         button.addEventListener("click", async () => {
           button.disabled = true;
-          try { await save(job); }
+          try {
+            const message = await save(job);
+            if (message) status.textContent = message;
+          }
           catch (error) { status.textContent = String(error); }
           finally { button.disabled = false; }
         });

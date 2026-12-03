@@ -19,7 +19,7 @@ test("discovery opens the source and passes the selected job through the existin
     return {items:[], total:0};
   });
   const apps = mountApplications(invoke as Invoke);
-  const activate = mountDiscovery(invoke as Invoke, async j => apps.prefillNewApplication(j.company,j.title,j.cities.join("、"),j.url));
+  const activate = mountDiscovery(invoke as Invoke, j => apps.prefillNewApplication(j.company,j.title,j.cities.join("、"),j.url,async () => true));
   await activate();
   const list = within(document.getElementById("discovery-list")!);
   expect(list.getByText("打开原页 ↗").getAttribute("href")).toBe(job.url);
@@ -27,11 +27,58 @@ test("discovery opens the source and passes the selected job through the existin
   fireEvent.click(list.getByRole("button",{name:"存到待投递"}));
   expect(invoke).not.toHaveBeenCalledWith("create_application_cmd",expect.anything());
   const form = document.getElementById("new-job-bar")!;
-  expect(form.hidden).toBe(false);
+  await waitFor(() => expect(form.hidden).toBe(false));
   fireEvent.submit(form);
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_application_cmd",{args:{
     company:job.company, title:job.title,location:"北京",sourceUrl:job.url,notes:null,confirmDuplicate:false,
   }}));
+});
+
+test("discovery keeps a draft if replacement is cancelled and stays put while a save is pending", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  let finishSave!: (result: {created: boolean}) => void;
+  const pendingSave = new Promise<{created: boolean}>(resolve => { finishSave = resolve; });
+  const invoke = vi.fn(async (name: string) => {
+    if (name === "refresh_discovery_cmd") return {status:"disabled"};
+    if (name === "discovery_cities_cmd") return ["北京"];
+    if (name === "search_discovery_cmd") return {items:[job], total:1, page:1, pageSize:20, dataAsOf:job.lastSeen};
+    if (name === "create_application_cmd") return pendingSave;
+    return {items:[], total:0};
+  });
+  const apps = mountApplications(invoke as Invoke);
+  const showApplications = vi.fn(async () => true);
+  await mountDiscovery(invoke as Invoke, j => apps.prefillNewApplication(j.company,j.title,j.cities.join("、"),j.url,showApplications))();
+
+  apps.openNewBar();
+  const form = document.getElementById("new-job-bar") as HTMLFormElement;
+  const company = document.getElementById("nb-company") as HTMLInputElement;
+  const title = document.getElementById("nb-title") as HTMLInputElement;
+  fireEvent.input(company, {target:{value:"原来的公司"}});
+  fireEvent.input(title, {target:{value:"还没保存的岗位"}});
+  const button = within(document.getElementById("discovery-list")!).getByRole("button",{name:"存到待投递"}) as HTMLButtonElement;
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  try {
+    fireEvent.click(button);
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(showApplications).not.toHaveBeenCalled();
+    expect(title.value).toBe("还没保存的岗位");
+
+    fireEvent.submit(form);
+    fireEvent.click(button);
+    await waitFor(() => expect(document.getElementById("discovery-status")!.textContent).toBe("上一条岗位正在保存，请稍后再试。"));
+    expect(showApplications).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(title.value).toBe("还没保存的岗位");
+
+    finishSave({created:true});
+    await waitFor(() => expect(title.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(title.value).toBe(job.title));
+    expect(showApplications).toHaveBeenCalledTimes(1);
+  } finally {
+    confirm.mockRestore();
+  }
 });
 
 test("discovery combines city selections with keywords and paginates across observation groups", async () => {

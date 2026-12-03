@@ -553,11 +553,9 @@ const applications = mountApplications(command, {
     : undefined,
 });
 
-const showDiscovery = mountDiscovery(command, async (job) => {
-  if (await navigate("applications")) {
-    applications.prefillNewApplication(job.company, job.title, job.cities.join("、"), job.url);
-  }
-});
+const showDiscovery = mountDiscovery(command, job => applications.prefillNewApplication(
+  job.company, job.title, job.cities.join("、"), job.url, () => navigate("applications"),
+));
 
 const RESUME_FILE_FILTERS: Record<ResumeFileKind, { name: string; extensions: string[] }> = {
   resume: { name: "简历附件", extensions: ["pdf", "doc", "docx"] },
