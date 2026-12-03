@@ -265,6 +265,7 @@ test("私有层发送前再查一遍：只收字符串，换上自己的首行�
 
 test("组件库的大版本只看类名：antd 3/4/5/6，Element UI 和 Element Plus；认不出就不报", () => {
   const w = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only" }).window;
+  w.eval(fs.readFileSync(path.join(ROOT, "boss-campus.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(ROOT, "custom-controls.js"), "utf8"));
   const version = (html) => {
     w.document.body.innerHTML = html;

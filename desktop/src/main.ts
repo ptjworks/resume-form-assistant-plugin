@@ -9,6 +9,7 @@ import { mountUsageSettings } from "./react/usage-mount.tsx";
 import { installUsageSignals } from "./usage-metrics.ts";
 import type { Invoke, ResumeFileKind, RuntimeStatus } from "./api.ts";
 import { input, must } from "./dom.ts";
+import { escapeHtml } from "./html.ts";
 import { createPairingController } from "./pairing-form.ts";
 import {
   AFTER_INSTALL_HINT,
@@ -179,13 +180,6 @@ routeButtons.forEach((btn) => {
 
 chromeInput.addEventListener("input", () => pairing.markChromeDirty());
 edgeInput.addEventListener("input", () => pairing.markEdgeDirty());
-
-function escapeHtml(value: unknown) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
 
 function applyPairingFields(result: { applied: boolean; chrome?: string; edge?: string }) {
   if (!result.applied) {

@@ -16,6 +16,10 @@
 // 带原始下标范围的“规范化字符”，在规范化空间里找命中，再映射回原文范围。展示文字始终是
 // 原文，命中范围一律落在码点边界上，不会切坏代理对。
 
+import { escapeHtml } from "./html.ts";
+
+export { escapeHtml };
+
 export type SearchField = "company" | "title" | "location";
 export interface MatchRange { start: number; end: number }
 
@@ -244,15 +248,6 @@ export function findMatchRanges(field: SearchField, raw: string | null | undefin
     else ranges.push({ start, end });
   }
   return ranges;
-}
-
-export function escapeHtml(value: string) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
 }
 
 /**

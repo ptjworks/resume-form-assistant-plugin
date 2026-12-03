@@ -1,4 +1,5 @@
 (function (root) {
+  const isBossCampus = typeof require === "function" ? require("./boss-campus.js").isBossCampus : root.ResumeProIsBossCampus;
   const domains = [
     { id: "papers", label: "论文", buttons: "论文", group: /^(论文|论文成果|学术论文)$/, prefix: /^论文(\d+)/ },
     { id: "education", label: "教育经历", buttons: "教育经历|教育背景", group: /^(教育经历|教育背景)$/, prefix: /^(?:教育经历|教育背景|教育)(\d+)/ },
@@ -135,7 +136,7 @@
     return "";
   }
   function campusWorkScope(element) {
-    if (element.ownerDocument?.location?.hostname !== "xiaoyuan.zhipin.com") return null;
+    if (!isBossCampus(element.ownerDocument?.location?.hostname)) return null;
     const scope = element.closest(CAMPUS_SCOPE);
     return scope && campusWorkKind(scope) ? scope : null;
   }
@@ -145,7 +146,7 @@
       && bare(button.textContent) === "添加" && Boolean(campusWorkKind(scope));
   }
   function campusGroups(doc) {
-    if (doc.location?.hostname !== "xiaoyuan.zhipin.com") return [];
+    if (!isBossCampus(doc.location?.hostname)) return [];
     return Array.from(doc.querySelectorAll(CAMPUS_SCOPE)).flatMap(scope => {
       const button = scope.querySelector(CAMPUS_ADD);
       const title = campusTitle(scope);

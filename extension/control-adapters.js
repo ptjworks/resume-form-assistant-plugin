@@ -1,4 +1,5 @@
 (function attachControls(scope) {
+  const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   // These are the shared #219 types. Component libraries are implementation details,
   // never new control kinds or instructions supplied by a model.
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
@@ -79,7 +80,7 @@
       if (ctx.kind === 'checkbox' && ctx.el.type !== 'checkbox') return 'unsupported_control';
       if (ctx.kind === 'radio' && ctx.nodes.some(el => ctx.customRadio ? isInput(el) : el.type !== 'radio')) return 'unsupported_control';
       if (ctx.kind !== 'radio' && ctx.nodes.some(el => el.disabled)) return 'control_disabled';
-      if (ctx.el.ownerDocument?.location?.hostname === 'xiaoyuan.zhipin.com'
+      if (isBossCampus(ctx.el.ownerDocument?.location?.hostname)
         && ctx.el.closest('form.ui-form .form-item.lock')) return 'control_disabled';
       if (['custom-select', 'cascader'].includes(ctx.kind)) {
         const info = scope.ResumeProCustomControls?.describe(ctx.entry);

@@ -21,6 +21,7 @@ import type {
   Page,
 } from "./api.ts";
 import { maybe, must, select as selectEl, textarea } from "./dom.ts";
+import { escapeHtml } from "./html.ts";
 import { showStatus } from "./status-bar.ts";
 import { stageLabel } from "./applications.ts";
 import type { InboxRow, InboxTab, MailboxInboxState, Message } from "./inbox.ts";
@@ -43,14 +44,6 @@ import {
   replyClassLabel,
   todoCount,
 } from "./inbox.ts";
-
-function escapeHtml(value: unknown) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
 
 function invokeError(error: unknown) {
   const detail = error as { message?: string; code?: string } | null;

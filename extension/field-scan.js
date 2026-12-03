@@ -3,6 +3,7 @@
 // 再找每个控件所在的最小表单项，题目只从明确关联或这一项里取，不跨到别的题目借字。
 // 占位文字、字数计数器、帮助说明、校验错误都不能当字段名；对不上题目的控件直接跳过。
 (function attachResumeProFieldScan(globalScope) {
+  const isBossCampus = typeof require === "function" ? require("./boss-campus.js").isBossCampus : globalScope.ResumeProIsBossCampus;
   const COMBO_TRIGGER = "[role='combobox'], button[aria-haspopup='listbox']";
   const STANDARD_CONTROL = `input, textarea, select, ${COMBO_TRIGGER}`;
   const STRUCTURED_SELECT = ".ui-select:has(> .ui-select-selection)";
@@ -209,7 +210,7 @@
       }
     };
     // doc 也可以是开放的 ShadowRoot（#224 页面大纲）：它没有 body，查询都在这个根里做。
-    const bossCampus = (doc.ownerDocument || doc).location?.hostname === "xiaoyuan.zhipin.com";
+    const bossCampus = isBossCampus((doc.ownerDocument || doc).location?.hostname);
     return { doc, body: doc.body || null, isVisible, excluded, boundaries: null, bossCampus };
   }
 

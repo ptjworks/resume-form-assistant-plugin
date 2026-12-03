@@ -21,6 +21,7 @@ import type {
   TodoWriteResult,
 } from "./api.ts";
 import { input, maybe, must, select as selectEl, valueOf } from "./dom.ts";
+import { escapeHtml } from "./html.ts";
 import { localInputToUtc, utcToLocalInput } from "./zoned.ts";
 import type { CalendarEntry, Message, MonthRef, RemindPreset } from "./todos.ts";
 import { closeOpenDropdown, consumeEscapeClose, enhanceSelect } from "./dropdown.ts";
@@ -57,14 +58,6 @@ import {
   summarizeOverdue,
   todoDay,
 } from "./todos.ts";
-
-function escapeHtml(value: unknown) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
 
 function invokeError(error: unknown) {
   const detail = error as { message?: string; code?: string } | null;

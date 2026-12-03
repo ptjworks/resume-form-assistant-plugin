@@ -236,6 +236,7 @@ function createSubmitHarness() {
   };
   context.globalThis = context;
   window.document = document;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "boss-campus.js"), "utf8"), context);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "control-adapters.js"), "utf8"), context);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "content.js"), "utf8"), context);
   const api = context.self.ResumeProHighlightTest;

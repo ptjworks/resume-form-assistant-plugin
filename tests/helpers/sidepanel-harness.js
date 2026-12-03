@@ -86,6 +86,7 @@ function loadPage({ extraction, desktop, userAgent, feedback = false }) {
   context.self.window = window;
   window.document = document;
   vm.runInNewContext(read('sidebar-state.js'), context);
+  vm.runInNewContext(read('boss-campus.js'), context);
   vm.runInNewContext(read('control-adapters.js'), context);
   if (feedback) vm.runInNewContext(read('feedback-core.js'), context);
   vm.runInNewContext(read('content.js'), context);

@@ -71,6 +71,7 @@
         "<all_urls>"
       ],
       "js": [
+        "boss-campus.js",
         "feedback-core.js",
         "ai-client.js",
         "ai-helpers.js",

@@ -9,6 +9,7 @@ import type {
   TodoView,
 } from "./api.ts";
 import { dialog as dialogEl, input, maybe, must } from "./dom.ts";
+import { escapeHtml } from "./html.ts";
 import {
   createApplicationsController,
   eventLabel,
@@ -73,14 +74,6 @@ function attrValue(value: string) {
 function initialOf(name: string | null | undefined) {
   const first = Array.from(String(name ?? "").trim())[0];
   return first ? first.toUpperCase() : "?";
-}
-
-function escapeHtml(value: unknown) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 function formatTime(value: string | null | undefined) {

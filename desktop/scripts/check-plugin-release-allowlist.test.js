@@ -44,6 +44,10 @@ test("parses exact git archive entries", () => {
   ]);
 });
 
+test("BOSS 校招判断脚本可随插件打包", () => {
+  assert.doesNotThrow(() => assertPluginOnlyArchive(["manifest.json", "background.js", "content.js", "content.css", "boss-campus.js", "LICENSE"]));
+});
+
 test("desktop without slash is rejected", () => {
   assert.throws(
     () => assertPluginOnlyArchive(["manifest.json", "desktop", "content.js", "content.css", "background.js", "LICENSE"]),
