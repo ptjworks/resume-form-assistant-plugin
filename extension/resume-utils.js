@@ -9,7 +9,10 @@
     root.ResumeProUtils = api;
   }
 })(typeof self !== "undefined" ? self : globalThis, function createResumeProUtils() {
-  const RELEASE_PATH_PREFIX = "/TshyGO/resume-form-assistant-plugin/releases/";
+  const RELEASE_PATH_PREFIXES = [
+    "/TshyGO/resume-form-assistant-plugin/releases/",
+    "/ptjworks/resume-form-assistant-plugin/releases/"
+  ];
 
   function normalizeWhitespace(value) {
     return String(value ?? "")
@@ -222,7 +225,10 @@
       const url = new URL(String(value ?? ""));
       return url.protocol === "https:"
         && url.hostname === "github.com"
-        && url.pathname.startsWith(RELEASE_PATH_PREFIX);
+        && !url.port
+        && !url.username
+        && !url.password
+        && RELEASE_PATH_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
     } catch {
       return false;
     }
