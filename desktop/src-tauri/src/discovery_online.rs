@@ -37,13 +37,22 @@ pub(crate) async fn search_xiaozhaobao_jobs_cmd(
     page: u32,
 ) -> Result<OnlineCatalogPage, String> {
     let mut url = Url::parse(JOBS_URL).expect("valid xiaozhaobao jobs endpoint");
-    url.query_pairs_mut()
-        .append_pair("q", keyword.trim())
-        .append_pair("company", company.trim())
-        .append_pair("city", city.trim())
-        .append_pair("company_type", company_type.trim())
-        .append_pair("page", &page.max(1).to_string())
-        .append_pair("size", "20");
+    {
+        let mut query = url.query_pairs_mut();
+        for (key, value) in [
+            ("q", keyword.trim()),
+            ("company", company.trim()),
+            ("city", city.trim()),
+            ("company_type", company_type.trim()),
+        ] {
+            if !value.is_empty() {
+                query.append_pair(key, value);
+            }
+        }
+        query
+            .append_pair("page", &page.max(1).to_string())
+            .append_pair("size", "20");
+    }
 
     let response = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))

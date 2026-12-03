@@ -73,10 +73,11 @@ export function mountDiscoveryOnline(invoke: Invoke) {
   const pageLabel = must("discovery-online-page");
   const previous = must<HTMLButtonElement>("discovery-online-prev");
   const next = must<HTMLButtonElement>("discovery-online-next");
-  let filters = { keyword: "", company: "", city: "", companyType: "" };
+  let filters: { keyword: string; company: string; city: string; companyType: string } | undefined;
   let page = 1;
   let hasMore = false;
   let loading = false;
+  let generation = 0;
 
   function syncControls() {
     previous.disabled = loading || page <= 1;
@@ -85,11 +86,14 @@ export function mountDiscoveryOnline(invoke: Invoke) {
   }
 
   async function load(target: number) {
+    if (!filters || loading) return;
+    const request = ++generation;
     loading = true;
     syncControls();
     status.textContent = "正在查询校招宝…";
     try {
       const { _meta, results } = await invoke<OnlinePage>("search_xiaozhaobao_jobs_cmd", { ...filters, page: target });
+      if (request !== generation) return;
       page = _meta.page;
       hasMore = _meta.has_more;
       list.replaceChildren(...results.map(jobRow));
@@ -100,17 +104,31 @@ export function mountDiscoveryOnline(invoke: Invoke) {
         : "校招宝没有返回符合条件的岗位";
       pageLabel.textContent = `第 ${page} 页`;
     } catch (error) {
-      status.textContent = String(error);
+      if (request === generation) status.textContent = String(error);
     } finally {
-      loading = false;
-      syncControls();
+      if (request === generation) {
+        loading = false;
+        syncControls();
+      }
     }
   }
 
   previous.addEventListener("click", () => { if (!loading && page > 1) void load(page - 1); });
   next.addEventListener("click", () => { if (!loading && hasMore) void load(page + 1); });
 
-  return (title: string, company: string, cities: string[], companyType: string) => {
+  function invalidate() {
+    if (!filters) return;
+    generation += 1;
+    filters = undefined;
+    loading = false;
+    page = 1;
+    hasMore = false;
+    list.hidden = true;
+    status.textContent = "搜索条件已更改，点击「搜索」查看结果。";
+    syncControls();
+  }
+
+  function search(title: string, company: string, cities: string[], companyType: string) {
     if (loading) return;
     page = 1;
     hasMore = false;
@@ -121,11 +139,13 @@ export function mountDiscoveryOnline(invoke: Invoke) {
       return;
     }
     filters = {
-      keyword: title || company,
-      company: title ? company : "",
+      keyword: title,
+      company,
       city: cities.join(","),
       companyType,
     };
     return load(1);
-  };
+  }
+
+  return { search, invalidate };
 }

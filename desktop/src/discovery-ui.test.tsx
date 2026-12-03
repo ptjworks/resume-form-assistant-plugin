@@ -73,15 +73,56 @@ test("discovery queries only the selected catalog and presents online results as
     {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"国企", page:2});
 
   fireEvent.input(title, {target:{value:""}});
-  fireEvent.input(company, {target:{value:"国家电网"}});
+  fireEvent.input(company, {target:{value:"华为"}});
+  expect(online.queryByRole("heading", {name:"供应商返回的关联岗位"})).toBeNull();
+  expect(online.getByText(/搜索条件已更改/)).toBeTruthy();
   fireEvent.submit(form);
   await waitFor(() => expect(online.getByText("第 1 页")).toBeTruthy());
   expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
-    {keyword:"国家电网", company:"", city:"北京,上海", companyType:"国企", page:1});
+    {keyword:"", company:"华为", city:"北京,上海", companyType:"国企", page:1});
   invoke.mockClear();
   fireEvent.click(section.getByRole("button", {name:"Job Radar（本地）"}));
-  expect(company.value).toBe("国家电网");
+  expect(company.value).toBe("华为");
   expect(invoke).not.toHaveBeenCalled();
+});
+
+test("discovery discards an online response when shared search conditions change", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  const section = document.getElementById("view-discovery")!;
+  section.classList.remove("hidden");
+  const view = within(section);
+  function pendingReply() {
+    let resolve!: (response: unknown) => void;
+    const promise = new Promise<unknown>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  const first = pendingReply();
+  const second = pendingReply();
+  const invoke = vi.fn((name: string, args?: {company?: string}) => {
+    if (name === "search_xiaozhaobao_jobs_cmd") return args?.company === "华为" ? second.promise : first.promise;
+    throw new Error(name);
+  });
+  mountDiscovery(invoke as Invoke, async () => {});
+  const company = view.getByRole("searchbox", {name:"公司关键词"});
+  const form = document.getElementById("discovery-filter")!;
+  fireEvent.click(view.getByRole("button", {name:"校招宝（在线）"}));
+  fireEvent.input(company, {target:{value:"小米"}});
+  fireEvent.submit(form);
+  fireEvent.input(company, {target:{value:"华为"}});
+  fireEvent.submit(form);
+
+  function reply(position: string, employer: string) {
+    return {
+      _meta: {total:1, page:1, has_more:false},
+      results: [{position, company:employer, city:null, batch:null, deadline:null, url:null}],
+    };
+  }
+  second.resolve(reply("华为在招岗位", "华为"));
+  expect(await view.findByText("华为在招岗位")).toBeTruthy();
+  first.resolve(reply("小米在招岗位", "小米"));
+  await first.promise;
+  expect(view.getByText("华为在招岗位")).toBeTruthy();
+  expect(view.queryByText("小米在招岗位")).toBeNull();
 });
 
 test("discovery opens the source and passes the selected job through the existing save form", async () => {

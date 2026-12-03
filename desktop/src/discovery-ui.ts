@@ -69,10 +69,14 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   const localCategories = must("discovery-local-categories");
   const onlineCompanyType = must<HTMLSelectElement>("discovery-online-company-type");
   const onlineHint = must("discovery-online-search-hint");
-  const searchOnline = mountDiscoveryOnline(invoke);
+  const online = mountDiscoveryOnline(invoke);
   const cities = mountDiscoveryCities(invoke, () => {
+    online.invalidate();
     if (!localView.hidden) void submitLocal();
   });
+  titleKeyword.addEventListener("input", online.invalidate);
+  companyKeyword.addEventListener("input", online.invalidate);
+  onlineCompanyType.addEventListener("change", online.invalidate);
 
   function selectSource(online: boolean) {
     if (localView.hidden === online) return;
@@ -86,7 +90,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
     titleKeyword.placeholder = online ? "如 产品经理" : "如 产品、运营";
     companyKeyword.placeholder = online ? "如 国家电网" : "如 小米、美团";
     titleKeyword.title = online ? "填写一个岗位关键词" : "多个岗位用空格、逗号或顿号分隔";
-    companyKeyword.title = online ? "和岗位一起搜索时，请填写公司完整名称" : "多个公司用空格、逗号或顿号分隔";
+    companyKeyword.title = online ? "按校招宝收录的公司名称精确查找" : "多个公司用空格、逗号或顿号分隔";
     for (const input of [titleKeyword, companyKeyword]) {
       if (online) input.setAttribute("aria-describedby", onlineHint.id);
       else input.removeAttribute("aria-describedby");
@@ -261,6 +265,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
     companyKeyword.value = "";
     selectedCategory = "";
     cities.reset();
+    online.invalidate();
     titleKeyword.focus();
     void submitLocal();
   }
@@ -271,7 +276,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
       void submitLocal();
       return;
     }
-    void searchOnline(titleKeyword.value.trim(), companyKeyword.value.trim(), cities.values(), onlineCompanyType.value);
+    void online.search(titleKeyword.value.trim(), companyKeyword.value.trim(), cities.values(), onlineCompanyType.value);
   });
   for (const button of categories) {
     button.addEventListener("click", () => {
