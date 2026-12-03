@@ -99,10 +99,10 @@ test("discovery combines city selections with separate job and company keywords"
   const view = within(section);
   const titleInput = view.getByRole<HTMLInputElement>("searchbox", {name:"岗位关键词"});
   const companyInput = view.getByRole<HTMLInputElement>("searchbox", {name:"公司关键词"});
-  fireEvent.input(titleInput, {target:{value:"产品"}});
+  fireEvent.input(titleInput, {target:{value:"产品、运营"}});
   fireEvent.submit(document.getElementById("discovery-filter")!);
-  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {titleKeyword:"产品", companyKeyword:"", cities:[], category:"", page:1});
-  fireEvent.input(companyInput, {target:{value:"百度"}});
+  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {titleKeyword:"产品、运营", companyKeyword:"", cities:[], category:"", page:1});
+  fireEvent.input(companyInput, {target:{value:"百度 美团"}});
   fireEvent.click(document.getElementById("discovery-city-trigger")!);
   const cityPanel = within(document.getElementById("discovery-city-panel")!);
   fireEvent.click(await cityPanel.findByLabelText("北京"));
@@ -110,7 +110,7 @@ test("discovery combines city selections with separate job and company keywords"
   fireEvent.click(cityPanel.getByLabelText("上海"));
   fireEvent.click(document.getElementById("discovery-city-done")!);
   fireEvent.click(document.querySelector('[data-discovery-category="intern"]')!);
-  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {titleKeyword:"产品", companyKeyword:"百度", cities:["北京","上海"], category:"intern", page:1});
+  expect(invoke).toHaveBeenLastCalledWith("search_discovery_cmd", {titleKeyword:"产品、运营", companyKeyword:"百度 美团", cities:["北京","上海"], category:"intern", page:1});
   expect(document.getElementById("discovery-city-caption")!.textContent).toBe("北京、上海");
   await waitFor(() => expect(document.getElementById("discovery-status")!.textContent).toBe("共 22 个岗位 · 本页 1–20"));
 

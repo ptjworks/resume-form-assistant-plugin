@@ -68,20 +68,20 @@ fn query_for(db: &Connection) -> Result<String, String> {
     };
     Ok(format!(
         "
-        WITH title_keywords AS MATERIALIZED (SELECT value FROM json_each(?1)),
-        company_keywords AS MATERIALIZED (SELECT value FROM json_each(?2)),
+        WITH title_choices AS MATERIALIZED (SELECT value FROM json_each(?1)),
+        company_choices AS MATERIALIZED (SELECT value FROM json_each(?2)),
         selected_cities AS MATERIALIZED (SELECT value FROM json_each(?3)),
         records AS ({records}),
         matched AS (
           SELECT j.* FROM records j
           WHERE (j.deadline IS NULL OR j.deadline>=date(?5,'+8 hours'))
             AND (?4='' OR j.recruit_type=?4)
-            AND NOT EXISTS (
-                SELECT 1 FROM title_keywords k WHERE instr(lower(j.title),lower(k.value))=0
-            )
-            AND NOT EXISTS (
-                SELECT 1 FROM company_keywords k WHERE instr(lower(j.company),lower(k.value))=0
-            )
+            AND (NOT EXISTS (SELECT 1 FROM company_choices) OR EXISTS (
+                SELECT 1 FROM company_choices choice WHERE instr(lower(j.company),lower(choice.value))>0
+            ))
+            AND (NOT EXISTS (SELECT 1 FROM title_choices) OR EXISTS (
+                SELECT 1 FROM title_choices choice WHERE instr(lower(j.title),lower(choice.value))>0
+            ))
             AND (NOT ?6
                 OR EXISTS (SELECT 1 FROM json_each(j.cities)
                            WHERE value IN (SELECT value FROM selected_cities)))
@@ -206,12 +206,12 @@ pub(crate) fn replace_catalog(staged: tempfile::NamedTempFile, path: &Path) -> R
     Ok(())
 }
 
-fn search_terms(input: &str) -> Result<String, String> {
-    let terms: Vec<&str> = input
+fn search_choices(input: &str) -> Result<String, String> {
+    let choices: Vec<&str> = input
         .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))
-        .filter(|word| !word.is_empty())
+        .filter(|choice| !choice.is_empty())
         .collect();
-    serde_json::to_string(&terms).map_err(|e| e.to_string())
+    serde_json::to_string(&choices).map_err(|e| e.to_string())
 }
 
 fn search(
@@ -222,8 +222,8 @@ fn search(
     category: &str,
     requested_page: u32,
 ) -> Result<Page, String> {
-    let title_keywords = search_terms(title_keyword)?;
-    let company_keywords = search_terms(company_keyword)?;
+    let title_choices = search_choices(title_keyword)?;
+    let company_choices = search_choices(company_keyword)?;
     let now: String = db
         .query_row("SELECT datetime('now')", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
@@ -242,8 +242,8 @@ fn search(
         .query_row(
             &format!("{query} SELECT count(*), (SELECT MAX(last_seen) FROM jobs) FROM matched"),
             params![
-                title_keywords,
-                company_keywords,
+                title_choices,
+                company_choices,
                 raw_cities,
                 category,
                 now,
@@ -260,8 +260,8 @@ fn search(
     let items = stmt
         .query_map(
             params![
-                title_keywords,
-                company_keywords,
+                title_choices,
+                company_choices,
                 raw_cities,
                 category,
                 now,
@@ -552,13 +552,38 @@ mod tests {
             (4,'b','其他公司','AIGC 产品实习生','["北京"]','intern','https://example.com','source_page',datetime('now','-2 hours'),NULL,0),
             (5,'b','百度','后端实习生','["北京"]','intern','https://example.com','source_page',datetime('now','-2 hours'),NULL,0);
         "#).unwrap();
-        for query in ["aigc 产品", "产品、AIGC", "　aigc, 产品 "] {
+        for query in ["aigc", "产品,AIGC", "　aigc  产品 "] {
             let recent = search(&db, query, "百度", &["北京".into()], "intern", 1).unwrap();
             assert_eq!(recent.items.len(), 1);
             assert_eq!(recent.items[0].company, "百度");
             assert_eq!(recent.items[0].title, "AIGC 产品实习生");
             assert_eq!(recent.total, 1);
         }
+        let alternatives = search(
+            &db,
+            "AIGC 产品、后端,,过期",
+            "其他公司 百度、",
+            &["北京".into()],
+            "intern",
+            1,
+        )
+        .unwrap();
+        assert_eq!(alternatives.total, 3);
+        assert!(alternatives
+            .items
+            .iter()
+            .any(|job| job.company == "其他公司"));
+        assert!(alternatives
+            .items
+            .iter()
+            .any(|job| job.title == "后端实习生"));
+        assert_eq!(
+            search(&db, "AIGC 后端、", "百度", &[], "", 1)
+                .unwrap()
+                .total,
+            2
+        );
+        assert_eq!(search(&db, "、，", ",", &[], "", 1).unwrap().total, 4);
         assert_eq!(
             search(&db, "aigc", "", &["北京".into()], "intern", 1)
                 .unwrap()
