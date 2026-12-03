@@ -125,7 +125,11 @@ test("release validation accepts organization owner URLs and rejects unsafe URLs
     "https://user@github.com/ptjworks/resume-form-assistant-plugin/releases/latest",
     "https://:pass@github.com/ptjworks/resume-form-assistant-plugin/releases/latest",
     "https://github.com:8443/ptjworks/resume-form-assistant-plugin/releases/latest",
-    "https://github.com/ptjworks/resume-form-assistant-plugin/releases/../../someone/else"
+    "https://github.com/ptjworks/resume-form-assistant-plugin/releases/../../someone/else",
+    "https://github.com/ptjworks/resume-form-assistant-plugin/releases/..%2f..%2fsomeone/else",
+    "https://github.com/ptjworks/resume-form-assistant-plugin/releases/..%5c..%5csomeone/else",
+    "https://github.com/ptjworks/resume-form-assistant-plugin/releases/%2e%2e/%2e%2e/someone/else",
+    "https://github.com/ptjworks/resume-form-assistant-plugin/releases/..%2F..%2Fsomeone/else"
   ];
   for (const htmlUrl of rejectedUrls) {
     assert.equal(utils.normalizeRelease({

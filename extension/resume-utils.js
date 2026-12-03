@@ -223,11 +223,15 @@
   function isTrustedReleaseUrl(value) {
     try {
       const url = new URL(String(value ?? ""));
+      const lowerPath = url.pathname.toLowerCase();
       return url.protocol === "https:"
         && url.hostname === "github.com"
         && !url.port
         && !url.username
         && !url.password
+        && !lowerPath.includes("%2e")
+        && !lowerPath.includes("%2f")
+        && !lowerPath.includes("%5c")
         && RELEASE_PATH_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
     } catch {
       return false;
