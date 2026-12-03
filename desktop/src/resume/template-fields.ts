@@ -1,6 +1,5 @@
-// 插件的 template-fields.js 是 IIFE：没有 CommonJS 时把 API 挂到 globalThis.ResumeProTemplateFields。
-// 与 profile.ts 一样只做一次副作用导入，再给 TS 一个有类型的入口（#273）。
-import "./template-fields.js";
+// 直接导入插件的模板字段规则，从 globalThis 取出 API 并提供类型（#273）。
+import "../../../extension/template-fields.js";
 import type { TemplateGroupView } from "../api.ts";
 
 export interface DraftField {

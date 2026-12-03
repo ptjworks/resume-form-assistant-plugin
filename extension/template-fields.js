@@ -1,6 +1,5 @@
 // 简历模板字段编辑（#273）：插件侧边栏与桌面「简历」页共用的草稿模型和校验规则。
-// 桌面的 desktop/src/resume/template-fields.js 是这份的原样拷贝（profile-sync.test.ts 锁住），
-// 改规则只改这里再复制过去。存储层（archive-store resume.rs）是最终把关，这里的校验
+// 桌面由 desktop/src/resume/template-fields.ts 直接导入这份文件。存储层（archive-store resume.rs）是最终把关，这里的校验
 // 只为让人在保存前就看到问题，口径与它一致。
 (function attachResumeProTemplateFields(globalScope) {
   const UNGROUPED = "未分类";

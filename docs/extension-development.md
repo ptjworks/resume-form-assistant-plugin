@@ -52,7 +52,9 @@ node --test tests/*.test.js
 
 待同步写入在绑定时记录 `sourceRestoreEpoch`，重试时不改写；恢复桌面备份后必须核对旧记录，不能直接把旧队列当作新档案中的有效写入。
 
-协议的源文件位于 `desktop/crates/protocol/js/`，`extension/link/protocol/` 为副本。修改源文件后重新复制，由 `tests/protocol-vendor.test.js` 校验一致性。`resume-utils.js` 的扩展与桌面副本也需保持一致。
+协议的源文件位于 `desktop/crates/protocol/js/`，`extension/link/protocol/` 为副本。修改源文件后重新复制，由 `tests/protocol-vendor.test.js` 校验一致性。
+
+桌面直接导入 `extension/` 下的 `profile-fields.js`、`resume-utils.js`、`ai-helpers.js` 和 `template-fields.js`。
 
 开发注册细节见 [DEV-NATIVE-MESSAGING.md](../desktop/DEV-NATIVE-MESSAGING.md)。更改 host 注册后重新加载扩展或重启浏览器。
 
