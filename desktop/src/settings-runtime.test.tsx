@@ -110,7 +110,7 @@ test("an older success cannot roll back the version and registration shown by a 
   expect(document.getElementById("runtime-pill")!.textContent).toBe("已注册 Chrome");
 });
 
-test("the About action opens store reviews while the browser settings action opens the listing", async () => {
+test("the main toolbar action opens store reviews while the browser settings action opens the listing", async () => {
   const host = vi.fn(async (command: string) => {
     if (command === "get_runtime_status") return status();
     if (command === "get_update_preference_cmd") return { enabled: false };
@@ -118,7 +118,7 @@ test("the About action opens store reviews while the browser settings action ope
   });
   await start(host);
   expect(host).not.toHaveBeenCalledWith("open_extension_store_cmd", { reviews: true });
-  fireEvent.click(document.querySelector("#settings-about #review-extension")!);
+  fireEvent.click(document.querySelector(".topbar #review-extension")!);
   fireEvent.click(document.getElementById("link-install")!);
   expect(host.mock.calls.filter(([command]) => command === "open_extension_store_cmd")).toEqual([
     ["open_extension_store_cmd", { reviews: true }],

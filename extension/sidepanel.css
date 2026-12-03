@@ -234,6 +234,9 @@ button:disabled { cursor: not-allowed; }
 /* 底部默认折叠：填写异常？查看诊断与反馈 */
 .store-review-link { align-self: flex-start; padding: 4px 0; border: 0; background: transparent; color: var(--accent); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 
+.store-review-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.store-review-prompt p { flex: 1 1 auto; margin: 0; color: var(--text); font-size: 12px; }
+#store-review-close { padding: 4px 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; }
 .dock-support { border-top: 1px solid var(--line); }
 .dock-support summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 8px 0; color: var(--muted); font-size: 12px; font-weight: 500; list-style: none; cursor: pointer; }
 .dock-support summary::-webkit-details-marker { display: none; }

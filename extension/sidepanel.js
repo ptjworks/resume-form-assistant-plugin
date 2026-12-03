@@ -45,6 +45,7 @@
     recipeReanalyze: document.getElementById("recipe-reanalyze"),
     recipeDelete: document.getElementById("recipe-delete"),
     fillResult: document.getElementById("fill-result"),
+    storeReviewPrompt: document.getElementById("store-review-prompt"),
     uploadSite: document.getElementById("upload-site"),
     uploadRows: document.getElementById("upload-rows"),
     uploadNotes: document.getElementById("upload-notes"),
@@ -2486,6 +2487,7 @@
       // is not this page's.
       if (jobSeen && (jobSeen.tabId !== nextTabId || jobSeen.address !== nextAddress)) jobSeen = null;
       pageHost = nextHost;
+      if (nextTabId !== currentTabId || nextAddress !== pageAddress) elements.storeReviewPrompt.hidden = true;
       pageAddress = nextAddress;
       if (nextTabId !== currentTabId) {
         elements.fillResult.hidden = true;
@@ -2510,7 +2512,10 @@
       currentTabId = nextTabId;
       const polledTabId = currentTabId;
       const polledJobOwner = jobOwner;
-      const response = await sendToPage({ type: "RESUME_PANEL_STATUS" }, polledTabId);
+      const response = await sendToPage({
+        type: "RESUME_PANEL_STATUS",
+        takeStoreReview: selectedView === "fill" && !document.hidden && elements.taskPanel.hidden
+      }, polledTabId);
       // The tab in front may have changed while the page was answering. That answer is about
       // the tab we left and must not be drawn over the new one. The epoch also catches a
       // switch away and back (A → B → A) that the front-tab check alone cannot see.
@@ -2524,6 +2529,8 @@
       const prevOpenView = lastPageStatus?.openView;
       if (!connected) currentTabId = null;
       lastPageStatus = connected ? response : null;
+      if (!connected || response.busy) elements.storeReviewPrompt.hidden = true;
+      else if (response.showStoreReview) elements.storeReviewPrompt.hidden = false;
       updateFillAvailability(lastPageStatus);
       renderJobAssist(connected ? response.jobAssist : null);
       // Applied even while a click is waiting: recognition progress only arrives this way.
@@ -3071,12 +3078,21 @@
   }
   elements.desktopConnectionAction.addEventListener("click", () => desktopAction(elements.desktopConnectionAction.dataset.kind).catch(() => toast("当前操作不可用。")));
   elements.aiConfigHintAction?.addEventListener("click", () => desktopAction("settings-ai").catch(() => toast("当前操作不可用。")));
-  document.getElementById("store-review").addEventListener("click", async () => {
+  async function openStoreReview() {
     try {
       await chrome.tabs.create({ url: `${self.ResumeProUpdateReminder.STORE_URL}/reviews` });
     } catch {
       toast("打不开 Chrome 应用商店评价页，请稍后再试。");
+      return;
     }
+    elements.storeReviewPrompt.hidden = true;
+    chrome.runtime.sendMessage({ type: "STORE_REVIEW_OPENED" }).catch(() => {});
+  }
+  document.getElementById("store-review").addEventListener("click", openStoreReview);
+  document.getElementById("store-review-go").addEventListener("click", openStoreReview);
+  document.getElementById("store-review-close").addEventListener("click", () => {
+    elements.storeReviewPrompt.hidden = true;
+    elements.fillButton.focus();
   });
 
   elements.updateReminderAction.addEventListener("click", async () => {

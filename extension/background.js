@@ -95,6 +95,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
+// 同一浏览器的多个标签可能同时填完。只存本地次数，达到十次后停止累加。
+const REVIEW_COUNT_KEY = "storeReviewCompletedFills";
+const REVIEW_THRESHOLD = 10;
+let reviewWrite = Promise.resolve();
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "STORE_REVIEW_FILL_COMPLETED" && message?.type !== "STORE_REVIEW_OPENED") return false;
+  const opened = message.type === "STORE_REVIEW_OPENED";
+  if (sender?.id !== chrome.runtime.id || (opened
+    ? sender.url !== chrome.runtime.getURL("sidepanel.html")
+    : !sender.tab || sender.frameId !== 0)) return false;
+  const update = reviewWrite.then(async () => {
+    const stored = await chrome.storage.local.get([REVIEW_COUNT_KEY]);
+    const count = stored[REVIEW_COUNT_KEY] || 0;
+    if (count >= REVIEW_THRESHOLD) return false;
+    const next = opened ? REVIEW_THRESHOLD : count + 1;
+    await chrome.storage.local.set({ [REVIEW_COUNT_KEY]: next });
+    return !opened && next === REVIEW_THRESHOLD;
+  });
+  reviewWrite = update.then(() => {}, () => {});
+  update.then(due => sendResponse({ due }), () => sendResponse({ due: false }));
+  return true;
+});
+
 // 「AI 填写时发送资料原文」（#429，插件状态页的开关，默认关）只在这里读写，存在本机的 chrome.storage.local。
 // 读：ai-client.js 每次一键填写前问一次，插件状态页显示开关时问一次。改：只认插件自己的页面（插件状态页），网页里发来的不认。
 // 没存过、读不到都按关着：AI 只收到编号、分组和字段名。

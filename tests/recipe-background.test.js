@@ -89,3 +89,14 @@ test("other messages are left to the other listeners", async () => {
   const bg = loadBackground();
   assert.equal(await bg.send({ type: "AI_FILL" }, tab(PAGE)), undefined);
 });
+
+test("评价邀请仅发给第十次填写；同时填完或主动去过商店都不会重复邀请", async () => {
+  const bg = loadBackground();
+  const complete = () => bg.send({ type: "STORE_REVIEW_FILL_COMPLETED" }, tab(PAGE));
+  for (let i = 0; i < 9; i++) assert.deepEqual(await complete(), { due: false });
+  assert.deepEqual(await Promise.all([complete(), complete()]), [{ due: true }, { due: false }]);
+  assert.equal(bg.data.storeReviewCompletedFills, 10);
+  const early = loadBackground();
+  await early.send({ type: "STORE_REVIEW_OPENED" }, { id: "ext", url: "chrome-extension://ext/sidepanel.html" });
+  assert.deepEqual(await early.send({ type: "STORE_REVIEW_FILL_COMPLETED" }, tab(PAGE)), { due: false });
+});
