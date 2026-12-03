@@ -120,7 +120,7 @@ label.button-like.disabled { cursor: default; opacity: .45; }
 .status-pill[data-tone="warn"]::before { background: var(--ui-dot-pending); }
 .status-pill[data-tone="error"]::before { background: var(--ui-dot-error); }
 .topbar-review { display: inline-flex; flex: none; align-items: center; gap: 5px; min-height: 28px; padding: 0 6px; border: 0; background: transparent; color: var(--ui-muted); font-size: 12px; white-space: nowrap; }
-.topbar-review .icon { width: 14px; height: 14px; }
+.topbar-review .icon { width: 14px; height: 14px; color: #a38651; fill: #f1d69a; }
 .topbar .topbar-review:hover { background: var(--ui-line-soft); color: var(--ui-ink); }
 .topbar-gear { position: relative; flex: none; display: grid; place-items: center; width: 30px; height: 30px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--ui-sub); }
 .topbar-gear .icon { width: 17px; height: 17px; stroke-width: 1.75; }
