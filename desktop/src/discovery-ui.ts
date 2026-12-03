@@ -7,7 +7,7 @@ interface DiscoveryJob {
   company: string;
   title: string;
   cities: string[];
-  category: "campus" | "intern";
+  category: string;
   url: string;
   linkKind: string;
   lastSeen: string | null;
@@ -29,6 +29,7 @@ type DiscoveryUpdate =
 
 const numberFormat = new Intl.NumberFormat("zh-CN");
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", timeZone: "Asia/Shanghai" });
+const categoryLabels = new Map([["campus", "校招"], ["intern", "实习"], ["social", "社招"]]);
 
 function dateLabel(value: string | null): string | undefined {
   if (!value) return undefined;
@@ -38,7 +39,8 @@ function dateLabel(value: string | null): string | undefined {
 
 export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Promise<string | void>) {
   const form = must<HTMLFormElement>("discovery-filter");
-  const keyword = must<HTMLInputElement>("discovery-keyword");
+  const titleKeyword = must<HTMLInputElement>("discovery-title-keyword");
+  const companyKeyword = must<HTMLInputElement>("discovery-company-keyword");
   const categories = [...form.querySelectorAll<HTMLButtonElement>("[data-discovery-category]")];
   const list = must("discovery-list");
   const older = must("discovery-unconfirmed");
@@ -54,7 +56,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   const updateStatus = must("discovery-update-status");
   let generation = 0;
   let selectedCategory = "";
-  let criteria = { keyword: "", cities: [] as string[], category: "" };
+  let criteria = { titleKeyword: "", companyKeyword: "", cities: [] as string[], category: "" };
   let lastCheck = 0;
   let checking = false;
   let dataDate: string | undefined;
@@ -75,7 +77,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
     title.textContent = job.title;
     const kind = document.createElement("p");
     kind.className = "discovery-kind";
-    kind.textContent = job.category === "intern" ? "实习" : "校招";
+    kind.textContent = categoryLabels.get(job.category) ?? "招聘类型未注明";
     heading.append(title, kind);
 
     const employer = document.createElement("div");
@@ -208,8 +210,13 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   }
 
   function submit() {
-    criteria = { keyword: keyword.value.trim(), cities: cities.values(), category: selectedCategory };
-    reset.hidden = !(criteria.keyword || criteria.cities.length || selectedCategory);
+    criteria = {
+      titleKeyword: titleKeyword.value.trim(),
+      companyKeyword: companyKeyword.value.trim(),
+      cities: cities.values(),
+      category: selectedCategory,
+    };
+    reset.hidden = !(criteria.titleKeyword || criteria.companyKeyword || criteria.cities.length || selectedCategory);
     for (const button of categories) {
       button.setAttribute("aria-pressed", String(button.dataset.discoveryCategory === selectedCategory));
     }
@@ -217,10 +224,11 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   }
 
   function clearFilters() {
-    keyword.value = "";
+    titleKeyword.value = "";
+    companyKeyword.value = "";
     selectedCategory = "";
     cities.reset();
-    keyword.focus();
+    titleKeyword.focus();
     void submit();
   }
 

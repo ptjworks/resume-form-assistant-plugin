@@ -64,8 +64,12 @@
             <h1 class="sr-only">发现岗位</h1>
             <form id="discovery-filter" class="discovery-filter">
               <label class="search-field discovery-query">
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                <input id="discovery-keyword" type="search" placeholder="搜公司或岗位，例如 百度 产品实习" aria-label="公司或岗位关键词" maxlength="100">
+                <span>岗位</span>
+                <input id="discovery-title-keyword" type="search" placeholder="如 产品、运营" aria-label="岗位关键词" title="多个岗位用空格、逗号或顿号分隔" maxlength="100">
+              </label>
+              <label class="search-field discovery-query">
+                <span>公司</span>
+                <input id="discovery-company-keyword" type="search" placeholder="如 小米、美团" aria-label="公司关键词" title="多个公司用空格、逗号或顿号分隔" maxlength="100">
               </label>
               <div class="discovery-city" id="discovery-city">
                 <button id="discovery-city-trigger" type="button" aria-controls="discovery-city-panel" aria-expanded="false" aria-label="城市筛选，全部城市">
@@ -91,6 +95,7 @@
                 <button type="button" data-discovery-category="" aria-pressed="true">全部</button>
                 <button type="button" data-discovery-category="campus" aria-pressed="false">校招</button>
                 <button type="button" data-discovery-category="intern" aria-pressed="false">实习</button>
+                <button type="button" data-discovery-category="social" aria-pressed="false">社招</button>
               </div>
               <button class="primary" type="submit">搜索</button>
             </form>
@@ -118,7 +123,7 @@
               </section>
               <div class="discovery-empty" id="discovery-empty" hidden>
                 <strong>没有符合条件的岗位</strong>
-                <p>试试更短的关键词，或换一个城市。</p>
+                <p>试试缩短岗位或公司关键词，或换一个城市。</p>
                 <button id="discovery-empty-reset" type="button">清空筛选</button>
               </div>
             </div>
