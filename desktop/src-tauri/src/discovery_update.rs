@@ -1,6 +1,5 @@
 //! Catalog update from the official manifest, with a loopback feed for local previews.
 use flate2::read::GzDecoder;
-use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -82,17 +81,21 @@ impl Manifest {
 }
 
 fn installed(path: &Path, manifest: &Manifest) -> bool {
-    let Ok(db) = discovery::open_catalog(path) else {
-        return false;
-    };
-    let version = db
-        .query_row(
-            "SELECT version, sha256 FROM discovery_installation",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional();
-    matches!(version, Ok(Some((version, sha))) if version == manifest.version && sha.eq_ignore_ascii_case(&manifest.sha256))
+    matches!(
+        discovery::read_catalog(path, |db| {
+            db.query_row(
+                "SELECT version, sha256 FROM discovery_installation",
+                [],
+                |row| {
+                    let version: String = row.get(0)?;
+                    let sha: String = row.get(1)?;
+                    Ok(version == manifest.version && sha.eq_ignore_ascii_case(&manifest.sha256))
+                },
+            )
+            .map_err(|e| e.to_string())
+        }),
+        Ok(Some(true))
+    )
 }
 
 fn install(mut archive: File, destination: &Path, manifest: &Manifest) -> Result<(), String> {
@@ -133,10 +136,7 @@ fn install(mut archive: File, destination: &Path, manifest: &Manifest) -> Result
         .map_err(|_| "无法写入岗位库版本。")?;
     }
     staging.as_file().sync_all().map_err(|e| e.to_string())?;
-    staging
-        .persist(destination)
-        .map_err(|_| "无法替换岗位库，可以稍后重试。")?;
-    Ok(())
+    discovery::replace_catalog(staging, destination)
 }
 
 async fn response(client: &reqwest::Client, url: Url) -> Result<reqwest::Response, String> {
@@ -377,16 +377,18 @@ mod tests {
             .await
             .unwrap_err()
             .contains("无法读取的岗位记录"));
-        let db = discovery::open_catalog(&directory.join("jobs.db")).unwrap();
-        let title: String = db
-            .query_row("SELECT title FROM jobs", [], |row| row.get(0))
+        let (title, version): (String, String) =
+            discovery::read_catalog(&directory.join("jobs.db"), |db| {
+                db.query_row(
+                    "SELECT title,version FROM jobs,discovery_installation",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap()
             .unwrap();
         assert_eq!(title, "third");
-        let version: String = db
-            .query_row("SELECT version FROM discovery_installation", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
         assert_eq!(version, "v3");
         server.join().unwrap();
     }

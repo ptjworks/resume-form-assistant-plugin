@@ -3,7 +3,10 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use tauri::State;
+
+static ACTIVE_CATALOG: RwLock<()> = RwLock::new(());
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,10 +180,28 @@ pub(crate) fn catalog_directory(state: &AppState) -> Result<PathBuf, String> {
         .join("discovery"))
 }
 
-pub(crate) fn open_catalog(path: &Path) -> rusqlite::Result<Connection> {
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.execute_batch("PRAGMA trusted_schema=OFF")?;
-    Ok(db)
+pub(crate) fn read_catalog<T>(
+    path: &Path,
+    read: impl FnOnce(&Connection) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let _guard = ACTIVE_CATALOG.read().map_err(|_| "无法读取岗位库。")?;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    db.execute_batch("PRAGMA trusted_schema=OFF")
+        .map_err(|e| e.to_string())?;
+    read(&db).map(Some)
+}
+
+pub(crate) fn replace_catalog(staged: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
+    // On Windows an open SQLite reader can prevent replacement of the file.
+    let _guard = ACTIVE_CATALOG.write().map_err(|_| "无法锁定岗位库。")?;
+    staged
+        .persist(path)
+        .map_err(|_| "无法替换岗位库，可以稍后重试。")?;
+    Ok(())
 }
 
 fn search(
@@ -275,11 +296,8 @@ pub(crate) async fn search_discovery_cmd(
 ) -> Result<Page, String> {
     let path = catalog_directory(&state)?.join("jobs.db");
     tauri::async_runtime::spawn_blocking(move || {
-        if !path.is_file() {
-            return Err("本机还没有岗位数据包。".to_owned());
-        }
-        let db = open_catalog(&path).map_err(|e| e.to_string())?;
-        search(&db, &keyword, &cities, &category, page)
+        read_catalog(&path, |db| search(db, &keyword, &cities, &category, page))?
+            .ok_or_else(|| "本机还没有岗位数据包。".to_owned())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -332,11 +350,8 @@ pub(crate) async fn discovery_cities_cmd(
 ) -> Result<Vec<String>, String> {
     let path = catalog_directory(&state)?.join("jobs.db");
     tauri::async_runtime::spawn_blocking(move || {
-        if !path.is_file() {
-            return Ok(Vec::new());
-        }
-        let db = open_catalog(&path).map_err(|e| e.to_string())?;
-        list_cities(&db).map_err(|e| e.to_string())
+        read_catalog(&path, |db| list_cities(db).map_err(|e| e.to_string()))
+            .map(Option::unwrap_or_default)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -345,6 +360,59 @@ pub(crate) async fn discovery_cities_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_replacement_waits_for_a_search_to_close_its_connection() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("jobs.db");
+        let staged = tempfile::NamedTempFile::new_in(temp.path()).unwrap();
+        for (path, title) in [(destination.as_path(), "旧岗位"), (staged.path(), "新岗位")] {
+            let db = Connection::open(path).unwrap();
+            db.execute_batch(
+                "PRAGMA user_version=2;
+                 CREATE TABLE jobs(company,title,cities,recruit_type,published_on,deadline,last_seen,url);",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO jobs VALUES('公司',?1,'[]','intern',NULL,NULL,NULL,'https://example.com')",
+                [title],
+            )
+            .unwrap();
+        }
+
+        let (starting, started) = mpsc::sync_channel(0);
+        let (finished, result) = mpsc::channel();
+        std::thread::scope(|scope| {
+            read_catalog(&destination, |old| {
+                assert_eq!(search(old, "", &[], "", 1)?.items[0].title, "旧岗位");
+                let target = destination.clone();
+                scope.spawn(move || {
+                    starting.send(()).unwrap();
+                    finished.send(replace_catalog(staged, &target)).unwrap();
+                });
+                started.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(
+                    result.recv_timeout(Duration::from_millis(200)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                );
+                assert_eq!(search(old, "", &[], "", 1)?.items[0].title, "旧岗位");
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+            result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+        });
+        let page = read_catalog(&destination, |new| search(new, "", &[], "", 1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.items[0].title, "新岗位");
+    }
 
     #[test]
     fn searches_the_public_package_without_internal_metadata() {
