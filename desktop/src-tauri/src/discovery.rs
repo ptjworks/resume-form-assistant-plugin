@@ -85,9 +85,85 @@ fn query_for(db: &Connection) -> Result<String, String> {
     ))
 }
 
-pub(crate) fn is_compatible(db: &Connection, expected_version: u32) -> bool {
+fn is_compatible(db: &Connection, expected_version: u32) -> bool {
     schema_version(db).ok() == Some(expected_version)
         && query_for(db).is_ok_and(|query| db.prepare(&(query + SELECT_PAGE)).is_ok())
+}
+
+fn read_city_labels(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Vec<String>> {
+    let raw: String = row.get(column)?;
+    serde_json::from_str(&raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+fn validate_rows(db: &Connection, version: u32) -> rusqlite::Result<()> {
+    let link_kind = if version == 1 {
+        "link_kind"
+    } else {
+        "'source_page'"
+    };
+    let mut statement = db.prepare(&format!(
+        "SELECT company, title, recruit_type, url, {link_kind}, cities, last_seen, deadline FROM jobs"
+    ))?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        for column in 0..5 {
+            let _: String = row.get(column)?;
+        }
+        read_city_labels(row, 5)?;
+        let _: Option<String> = row.get(6)?;
+        let _: Option<String> = row.get(7)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_catalog(db: &mut Connection, expected_version: u32) -> Result<(), String> {
+    if !is_compatible(db, expected_version) {
+        return Err("岗位数据库格式不兼容。".into());
+    }
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+
+    // Keep jobs with optional fields we cannot interpret. For a mixed city
+    // array, retain its text entries without guessing what other values mean.
+    tx.execute_batch(
+        "UPDATE jobs AS j
+         SET cities = CASE
+           WHEN typeof(j.cities) != 'text' OR NOT json_valid(j.cities) THEN '[]'
+           WHEN json_type(j.cities) != 'array' THEN '[]'
+           ELSE (SELECT json_group_array(value) FROM json_each(j.cities) WHERE type = 'text')
+         END
+         WHERE CASE
+           WHEN typeof(j.cities) != 'text' OR NOT json_valid(j.cities) THEN 1
+           WHEN json_type(j.cities) != 'array' THEN 1
+           ELSE EXISTS (SELECT 1 FROM json_each(j.cities) WHERE type != 'text')
+         END;
+         UPDATE jobs SET deadline = NULL
+         WHERE deadline IS NOT NULL AND (typeof(deadline) != 'text' OR date(deadline) IS NULL);",
+    )
+    .map_err(|e| e.to_string())?;
+    if expected_version == PUBLIC_SCHEMA_VERSION {
+        tx.execute_batch(
+            "UPDATE jobs SET last_seen = CASE WHEN typeof(last_seen) = 'text'
+                 AND last_seen GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+               THEN date(last_seen, '+8 hours') END
+             WHERE last_seen IS NOT NULL AND last_seen IS NOT date(last_seen, '+8 hours');",
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        tx.execute_batch(
+            "UPDATE jobs SET last_seen = NULL
+             WHERE last_seen IS NOT NULL AND (typeof(last_seen) != 'text' OR julianday(last_seen) IS NULL);",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    validate_rows(&tx, expected_version)
+        .map_err(|_| "新版岗位库包含无法读取的岗位记录。".to_owned())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 pub(crate) fn catalog_directory(state: &AppState) -> Result<PathBuf, String> {
@@ -157,14 +233,7 @@ fn search(
                 offset
             ],
             |r| {
-                let raw: String = r.get(2)?;
-                let labels: Vec<String> = serde_json::from_str(&raw).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        2,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
+                let labels = read_city_labels(r, 2)?;
                 let mut cities = Vec::new();
                 for name in labels.iter().flat_map(|label| city_names(label)) {
                     if !cities.contains(&name) {
@@ -298,6 +367,31 @@ mod tests {
         assert!(!both.items[0].unconfirmed);
         assert!(both.items[1].unconfirmed);
         assert_eq!(both.items[1].url, "https://example.com/2");
+    }
+
+    #[test]
+    fn keeps_jobs_when_optional_catalog_fields_are_unusable() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"PRAGMA user_version=2;
+               CREATE TABLE jobs(company,title,cities,recruit_type,published_on,deadline,last_seen,url);
+               INSERT INTO jobs VALUES
+                ('公司','文本城市','上海','intern',NULL,'未定',NULL,'https://example.com/1'),
+                ('公司','对象城市','{"city":"南京"}','intern',NULL,NULL,'unknown','https://example.com/2'),
+                ('公司','混合城市','["北京",16,null]','intern',NULL,NULL,datetime('now'),'https://example.com/3'),
+                ('公司','缺少城市',NULL,'intern',NULL,NULL,NULL,'https://example.com/4');"#,
+        ).unwrap();
+        prepare_catalog(&mut db, PUBLIC_SCHEMA_VERSION).unwrap();
+        let page = search(&db, "", &[], "", 1).unwrap();
+        assert_eq!(page.total, 4);
+        assert_eq!(page.items[0].title, "混合城市");
+        assert!(!page.items[0].unconfirmed);
+        assert_eq!(page.items[0].cities, ["北京"]);
+        assert!(page.items[1..]
+            .iter()
+            .all(|job| job.cities.is_empty() && job.deadline.is_none() && job.unconfirmed));
+        assert_eq!(list_cities(&db).unwrap(), ["北京"]);
+        assert_eq!(search(&db, "", &["北京".into()], "", 1).unwrap().total, 1);
     }
 
     #[test]

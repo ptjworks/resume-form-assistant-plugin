@@ -108,7 +108,7 @@ fn install(mut archive: File, destination: &Path, manifest: &Manifest) -> Result
         return Err("解压后的岗位库超出大小限制。".into());
     }
     {
-        let db = rusqlite::Connection::open_with_flags(
+        let mut db = rusqlite::Connection::open_with_flags(
             staging.path(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )
@@ -118,9 +118,10 @@ fn install(mut archive: File, destination: &Path, manifest: &Manifest) -> Result
         let check: String = db
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             .map_err(|_| "岗位数据库完整性检查失败。")?;
-        if check != "ok" || !discovery::is_compatible(&db, manifest.schema_version) {
-            return Err("岗位数据库完整性检查失败或格式不兼容。".into());
+        if check != "ok" {
+            return Err("岗位数据库完整性检查失败。".into());
         }
+        discovery::prepare_catalog(&mut db, manifest.schema_version)?;
         db.execute_batch(
             "CREATE TABLE discovery_installation (version TEXT NOT NULL, sha256 TEXT NOT NULL)",
         )
@@ -273,13 +274,13 @@ mod tests {
         assert!(manifest.download(&origin).is_err());
     }
 
-    fn fixture(directory: &Path, title: &str) -> Vec<u8> {
+    fn fixture(directory: &Path, title: &str, company: Option<&str>) -> Vec<u8> {
         let path = directory.join(format!("{title}.db"));
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch("CREATE TABLE sources(source_id, enabled, last_success, kind);
             CREATE TABLE jobs(id,source_id,company,title,cities,recruit_type,url,link_kind,last_seen,deadline,miss_count);
             INSERT INTO sources VALUES('s',1,datetime('now'),'official');").unwrap();
-        db.execute("INSERT INTO jobs VALUES(1,'s','例子公司',?1,'[]','intern','https://example.com','source_page',datetime('now'),NULL,0)", [title]).unwrap();
+        db.execute("INSERT INTO jobs VALUES(1,'s',?1,?2,'[]','intern','https://example.com','source_page',datetime('now'),NULL,0)", rusqlite::params![company, title]).unwrap();
         drop(db);
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::copy(&mut File::open(path).unwrap(), &mut gzip).unwrap();
@@ -289,8 +290,9 @@ mod tests {
     #[tokio::test]
     async fn full_update_skips_installed_version_and_preserves_database_on_failure() {
         let temp = tempfile::tempdir().unwrap();
-        let first = fixture(temp.path(), "first");
-        let third = fixture(temp.path(), "third");
+        let first = fixture(temp.path(), "first", Some("例子公司"));
+        let third = fixture(temp.path(), "third", Some("例子公司"));
+        let unreadable_rows = fixture(temp.path(), "missing-company", None);
         let directory = temp.path().join("catalog");
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -301,6 +303,7 @@ mod tests {
             ("v3", &third),
             ("broken", &first),
             ("interrupted", &first),
+            ("unreadable-rows", &unreadable_rows),
         ];
         let mut responses = Vec::new();
         for (index, (version, bytes)) in plan.into_iter().enumerate() {
@@ -366,15 +369,25 @@ mod tests {
             .await
             .unwrap_err()
             .contains("完整性"));
-        assert!(sync(directory.clone(), manifest_url)
+        assert!(sync(directory.clone(), manifest_url.clone())
             .await
             .unwrap_err()
             .contains("下载中断"));
+        assert!(sync(directory.clone(), manifest_url)
+            .await
+            .unwrap_err()
+            .contains("无法读取的岗位记录"));
         let db = discovery::open_catalog(&directory.join("jobs.db")).unwrap();
         let title: String = db
             .query_row("SELECT title FROM jobs", [], |row| row.get(0))
             .unwrap();
         assert_eq!(title, "third");
+        let version: String = db
+            .query_row("SELECT version FROM discovery_installation", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, "v3");
         server.join().unwrap();
     }
 }
