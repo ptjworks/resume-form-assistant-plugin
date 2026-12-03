@@ -121,11 +121,13 @@ function showRoute(name: string | undefined) {
   // 设置页要让出首次使用提示条占的高度，样式按这个标记切换（见 settings.css）。
   if (views.notes.parentElement) views.notes.parentElement.dataset.view = name ?? "";
   Object.entries(views).forEach(([key, el]) => {
-    el.classList.toggle("hidden", key !== name);
+    const embeddedNotes = key === "notes" && name === "community" && views.community.contains(el);
+    el.classList.toggle("hidden", key !== name && !embeddedNotes);
   });
+  const selectedRoute = name === "notes" && community ? "community" : name;
   routeButtons.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.route === name);
-    if (btn.dataset.route === name) btn.setAttribute("aria-current", "page");
+    btn.classList.toggle("active", btn.dataset.route === selectedRoute);
+    if (btn.dataset.route === selectedRoute) btn.setAttribute("aria-current", "page");
     else btn.removeAttribute("aria-current");
   });
   placeNavIndicator(true);
@@ -143,8 +145,9 @@ async function navigate(route: string | undefined, refreshApplications = true): 
   if (routeChange || (route === "community" && !community)) return false;
   const onResume = !views.resume.classList.contains("hidden");
   const onNotes = !views.notes.classList.contains("hidden");
+  const stayingInCommunity = route === "community" && !views.community.classList.contains("hidden");
   const gate = onResume && route !== "resume" ? resumeView.confirmLeave
-    : onNotes && route !== "notes" ? notes.confirmLeave : null;
+    : onNotes && route !== "notes" && !stayingInCommunity ? notes.confirmLeave : null;
   if (gate) {
     routeChange = gate();
     try {
@@ -523,8 +526,15 @@ const command: Invoke = invoke ?? notConnected;
 // 自己刚拖进来的路径，只在这一次导入里用；档案里的存储路径永远不下发到界面。
 const dialog = window.__TAURI__?.dialog;
 const events = window.__TAURI__?.event;
+async function openLocalNotes(open: () => void) {
+  if (!community) {
+    if (await navigate("notes")) open();
+    return;
+  }
+  if (await navigate("community")) community.showLocalNotes(open);
+}
 async function openNotes(application: NotesApplication, suggested?: string) {
-  if (await navigate("notes")) await notes.activate(application, suggested);
+  await openLocalNotes(() => void notes.activate(application, suggested));
 }
 const notes = mountNotes(views.notes, command, (id, recycled) => {
   void navigate("applications", false).then(moved => {
@@ -547,7 +557,7 @@ const applications = mountApplications(command, {
   // 展开一行时才读一次心得索引；读失败就抛错，投递页不显示「该公司心得」。
   companyNoteCount: async company => countCompanyNotes(
     await command<{ folders: CompanyFolder[]; notes: CompanyNote[] }>("note_index_cmd"), company),
-  openCompanyNotes: company => void navigate("notes").then(moved => { if (moved) void notes.showCompany(company); }),
+  openCompanyNotes: company => void openLocalNotes(() => void notes.showCompany(company)),
   // 跨页入口只负责切到目标页。日历页带着待办 id 进去，选中那一天那一条。
   openTodos: (target) => void navigate("todos").then((moved) => { if (moved) void showTodos(target).catch(() => {}); }),
   // 通知页切到「已处理」，只显示这一条投递的邮件。
@@ -742,8 +752,11 @@ async function boot() {
       invoke, services, requestLogin: account.requestLogin,
       enterFromNotes: () => views.notes.classList.contains("hidden") ? Promise.resolve(false) : navigate("community"),
       returnToNotes: () => void navigate("notes"),
-      editLocalNote: id => void navigate("notes").then(moved => { if (moved) notes.editFromCommunity(id); }),
+      localNotes: { root: views.notes, activate: notes.activate, confirmLeave: notes.confirmLeave },
+      editLocalNote: id => community?.showLocalNotes(() => notes.editFromCommunity(id)),
     });
+    const formerNotesTab = document.querySelector<HTMLButtonElement>('.nav [data-route="notes"]');
+    if (formerNotesTab) formerNotesTab.hidden = true;
   }
   await bootPlatform(document);
   showRoute("applications");

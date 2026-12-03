@@ -28,9 +28,10 @@ interface Detail extends Screen { kind: "post"; id: string; post?: CommunityPost
 interface MyNotes extends Screen {
   kind: "mine";
   tab: Exclude<Mine, "posts">;
+  manage?: boolean;
   archive?: SourceNotes;
+  openLocal?: () => void;
   drafts?: Draft[];
-  links?: Map<string, string>;
 }
 interface NoteScreen extends Screen {
   kind: "note";
@@ -61,12 +62,17 @@ export function mountCommunity(root: HTMLElement, options: {
   requestLogin: () => Promise<User | null>;
   enterFromNotes: () => Promise<boolean>;
   returnToNotes: () => void;
+  localNotes?: { root: HTMLElement; activate: () => Promise<void>; confirmLeave: () => Promise<boolean> };
   editLocalNote?: (id?: string) => void;
   store?: CommunityDrafts;
 }) {
   const { invoke, services } = options;
   const service = services.community;
   const store = options.store ?? communityDraftStore();
+  const localNotes = options.localNotes;
+  const notesParent = localNotes?.root.parentElement;
+  const notesNext = localNotes?.root.nextSibling ?? null;
+  let lastMountedNotes: MyNotes | undefined;
   const stack: Frame[] = [];
   const images = new Map<string, Promise<string | null>>();
   let user: User | null = null;
@@ -78,6 +84,13 @@ export function mountCommunity(root: HTMLElement, options: {
   const current = () => stack.at(-1);
   const isCurrent = (frame: Frame) => active && current() === frame;
   const atEnd = (frame: Feed) => !frame.cursor && !frame.guestMore;
+  const showingNotes = () => Boolean(localNotes && root.contains(localNotes.root));
+
+  function parkNotes() {
+    if (!localNotes || !notesParent || !showingNotes()) return;
+    localNotes.root.classList.add("hidden");
+    notesParent.insertBefore(localNotes.root, notesNext);
+  }
 
   function loadImage(id: string, mode: "guest" | "thumb") {
     const key = mode + ":" + id;
@@ -107,7 +120,8 @@ export function mountCommunity(root: HTMLElement, options: {
     render();
   }
 
-  function back() {
+  async function back() {
+    if (showingNotes() && !(await localNotes?.confirmLeave())) return;
     if (stack.length <= 1) {
       if (external) options.returnToNotes();
       return;
@@ -115,7 +129,7 @@ export function mountCommunity(root: HTMLElement, options: {
     stack.pop();
     const previous = current()!;
     render();
-    if (previous.kind === "mine") void loadMine(previous);
+    if (previous.kind === "mine" && !previous.manage) void loadMine(previous);
     if (previous.kind === "note") void refreshNote(previous);
   }
 
@@ -218,6 +232,8 @@ export function mountCommunity(root: HTMLElement, options: {
     stack.length = 0;
     images.clear();
     observer?.disconnect();
+    parkNotes();
+    lastMountedNotes = undefined;
     root.replaceChildren();
     root.scrollTop = 0;
   }
@@ -227,7 +243,7 @@ export function mountCommunity(root: HTMLElement, options: {
     const previous = user;
     user = session.user;
     images.clear();
-    if (!active || gating) return;
+    if (!active || gating || showingNotes()) return;
     const frame = current();
     if (!previous && user && frame?.kind === "home") {
       if (frame.loaded) rerender(frame);
@@ -238,43 +254,52 @@ export function mountCommunity(root: HTMLElement, options: {
     resetHome();
   });
 
+  function search(frame: Feed, term: string) {
+    if (!term) return;
+    gated(frame, () => {
+      if (frame.kind === "home") {
+        const results = feed("search", term);
+        push(results);
+        void loadFeed(results);
+      } else {
+        frame.query = frame.typed = term;
+        frame.rows = [];
+        frame.cursor = null;
+        frame.loaded = false;
+        root.scrollTop = 0;
+        void loadFeed(frame);
+      }
+    });
+  }
+
   function searchForm(frame: Feed) {
     const form = element("form", "", "community-search");
+    const field = element("div", "", "community-search-field");
     const input = element("input");
     input.type = "text";
     input.name = "keyword";
     input.maxLength = 120;
-    input.placeholder = "搜公司或关键词";
+    input.placeholder = "搜公司、面经或求职经验";
     input.setAttribute("aria-label", "搜索帖子");
     input.value = frame.typed;
-    input.addEventListener("input", () => { frame.typed = input.value; });
-    const clear = button("清空", () => {
+    const clear = button("×", () => {
       frame.typed = input.value = "";
+      clear.hidden = true;
       input.focus();
-    });
+    }, "community-clear-search");
     clear.setAttribute("aria-label", "清空搜索词");
-    const submit = button("搜索", () => {});
+    clear.hidden = !input.value;
+    input.addEventListener("input", () => {
+      frame.typed = input.value;
+      clear.hidden = !input.value;
+    });
+    const submit = button("搜索", () => {}, "community-search-submit");
     submit.type = "submit";
-    form.append(input, clear, submit);
+    field.append(icon("search"), input, clear);
+    form.append(field, submit);
     form.addEventListener("submit", event => {
       event.preventDefault();
-      const term = frame.typed.trim();
-      if (!term) return;
-      void requireUser(frame).then(session => {
-        if (!session || !isCurrent(frame)) return;
-        if (frame.kind === "home") {
-          const results = feed("search", term);
-          push(results);
-          void loadFeed(results);
-        } else {
-          frame.query = frame.typed = term;
-          frame.rows = [];
-          frame.cursor = null;
-          frame.loaded = false;
-          root.scrollTop = 0;
-          void loadFeed(frame);
-        }
-      });
+      search(frame, frame.typed.trim());
     });
     return form;
   }
@@ -341,15 +366,39 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   function metadata(post: { author_name: string; created_at: string; edited_at: string | null }) {
-    const line = element("div", "", "community-byline");
+    const line = element("div", "", "community-post-meta");
+    const avatar = element("span", Array.from(post.author_name.trim())[0] || "访", "community-avatar");
+    const color = Array.from(post.author_name).reduce((sum, char) => sum + (char.codePointAt(0) ?? 0), 0);
+    avatar.dataset.tint = String(color % 4);
+    avatar.setAttribute("aria-hidden", "true");
+    const identity = element("div", "", "community-identity");
+    const byline = element("div", "", "community-byline");
     const date = new Date(post.created_at);
     const timestamp = element("time", Number.isNaN(date.valueOf()) ? "" : date.toLocaleString("zh-CN", {
-      year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+      month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
     }));
     timestamp.dateTime = post.created_at;
-    line.append(element("span", post.author_name), timestamp);
-    if (post.edited_at) line.append(element("span", "已编辑"));
+    byline.append(timestamp);
+    if (post.edited_at) byline.append(element("span", "已编辑"));
+    identity.append(element("span", post.author_name, "community-author"), byline);
+    line.append(avatar, identity);
     return line;
+  }
+
+  const iconPaths = {
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
+    pen: '<path d="m14 5 5 5m-8 8-6 1 1-6L16 3a2.1 2.1 0 0 1 3 3L11 18Z"/>',
+    arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  };
+
+  function icon(name: keyof typeof iconPaths) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.innerHTML = iconPaths[name];
+    return svg;
   }
 
   function tab(label: string, selected: boolean, action: () => void) {
@@ -358,21 +407,30 @@ export function mountCommunity(root: HTMLElement, options: {
     return control;
   }
 
-  function homeTabs(selected: "home" | "following" | "mine", frame: Frame) {
-    return row(
-      tab("最新", selected === "home", () => {
-        const home = stack[0];
-        if (home?.kind === "home" && home !== frame) {
-          stack.splice(1);
-          render();
-        }
-      }),
-      tab("关注", selected === "following", () => gated(frame, () => push({ kind: "later", label: "关注", scroll: 0 }))),
-      tab("我的", selected === "mine", () => {
-        if (selected !== "mine") gated(frame, () => openMine("notes"));
-      }),
-      button("写帖子", () => gated(frame, account => openComposer(newDraft(account.id))), "primary community-write"),
+  function paintHomeHeader(frame: Feed, box: HTMLElement) {
+    const header = element("header", "", "community-masthead");
+    const heading = element("div", "", "community-masthead-top");
+    const tools = element("div", "", "community-masthead-tools");
+    const messages = button("", () => gated(frame, () =>
+      push({ kind: "later", label: "消息", scroll: 0 })), "community-messages");
+    messages.setAttribute("aria-label", "消息");
+    messages.title = "消息";
+    messages.append(icon("bell"));
+    tools.append(searchForm(frame), messages);
+    heading.append(element("h1", "求职社区"), tools);
+    const navigation = row(
+      tab("最新", true, () => { if (root.scrollTop) root.scrollTop = 0; }),
+      tab("关注", false, () => gated(frame, () => push({ kind: "later", label: "关注", scroll: 0 }))),
+      tab("我的", false, () => openMine("notes")),
     );
+    navigation.classList.add("community-tabs");
+    navigation.setAttribute("aria-label", "社区栏目");
+    const write = button("写帖子", () => gated(frame, account => openComposer(newDraft(account.id))),
+      "primary community-write");
+    write.prepend(icon("pen"));
+    navigation.append(write);
+    header.append(heading, navigation);
+    box.append(header);
   }
 
   function gated(frame: Frame, action: (account: User) => void) {
@@ -396,10 +454,10 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function paintFeed(frame: Feed, box: HTMLElement) {
     if (frame.kind === "home") {
-      box.append(row(searchForm(frame), button("消息", () => gated(frame, () =>
-        push({ kind: "later", label: "消息", scroll: 0 })))), homeTabs("home", frame));
+      paintHomeHeader(frame, box);
     } else if (frame.kind === "search") {
-      box.append(row(button("返回", back), searchForm(frame)),
+      const header = element("header", "", "community-results-header");
+      header.append(row(button("返回", () => void back(), "community-back"), searchForm(frame)),
         element("h1", `“${frame.query}”的搜索结果`));
       const choose = (sort: CommunitySort) => {
         if (frame.sort === sort) return;
@@ -410,50 +468,106 @@ export function mountCommunity(root: HTMLElement, options: {
         root.scrollTop = 0;
         void loadFeed(frame);
       };
-      box.append(row(tab("相关", frame.sort === "related", () => choose("related")),
-        tab("最新", frame.sort === "latest", () => choose("latest"))));
+      const sortTabs = row(tab("相关", frame.sort === "related", () => choose("related")),
+        tab("最新", frame.sort === "latest", () => choose("latest")));
+      sortTabs.classList.add("community-tabs");
+      sortTabs.setAttribute("aria-label", "搜索结果排序");
+      header.append(sortTabs);
+      box.append(header);
     } else {
-      box.append(row(button("返回", back), element("h1", "我的")), mineTabs("posts"));
+      paintMineHeader("posts", box);
     }
-    const list = element("div", "", "community-list");
+    const list = element("div", "", "community-list community-stream");
     for (const item of frame.rows) {
-      const card = element("article", "", "community-post");
-      const label = item.title || (item.truncated ? "阅读全文" : "查看详情");
-      card.append(metadata(item), button(label, () => openPost(frame, item.id), "community-post-link"),
-        element("p", item.excerpt + (item.truncated ? "…" : ""), "community-copy"), tagsOf(item.company_tags));
-      if (item.images.length) card.append(thumbnails(frame, item));
+      const card = element("article", "", "community-post community-article");
+      const excerpt = item.excerpt.trim() + (item.truncated ? "…" : "");
+      const read = () => openPost(frame, item.id);
+      const open = button(item.title?.trim() || excerpt || "查看详情", read,
+        item.title?.trim() ? "community-post-link" : "community-post-link community-excerpt-link");
+      const story = element("div", "", "community-story-text");
+      if (item.images.length) {
+        card.classList.add("community-story-illustrated");
+        const media = thumbnails(frame, item);
+        media.dataset.count = String(item.images.length);
+        card.append(media);
+      }
+      card.append(story);
+      if (item.title?.trim()) {
+        const title = element("h2", "", "community-post-title");
+        title.append(open);
+        story.append(title, element("p", excerpt, "community-excerpt"));
+      } else story.append(open);
+      const foldExcerpt = Boolean(item.title?.trim() && !item.truncated && excerpt.length > 120);
+      if (item.truncated || foldExcerpt) card.classList.add("community-article-long");
+
+      const footer = element("div", "", "community-post-footer");
+      const tags = frame.kind === "posts" ? tagsOf(item.company_tags) :
+        element("div", "", "community-tags");
+      if (frame.kind !== "posts") for (const tag of item.company_tags) {
+        const company = button(tag, () => search(frame, tag), "community-company-tag");
+        company.setAttribute("aria-label", `搜索公司 ${tag}`);
+        tags.append(company);
+      }
+      if (tags.children.length) footer.append(tags);
+      if (foldExcerpt) {
+        const expand = button("展开正文", () => {
+          const folded = card.classList.toggle("community-article-long");
+          expand.textContent = folded ? "展开正文" : "收起正文";
+          expand.setAttribute("aria-expanded", String(!folded));
+        }, "community-read-more");
+        expand.setAttribute("aria-expanded", "false");
+        footer.append(expand);
+      }
+      if (item.truncated && item.title?.trim()) {
+        const full = button("阅读全文", read, "community-read-more");
+        full.append(icon("arrow"));
+        footer.append(full);
+      }
+      if (footer.children.length) story.append(footer);
+      story.append(metadata(item));
       list.append(card);
     }
-    box.append(list);
-    announce(frame, () => void loadFeed(frame, frame.loaded && !atEnd(frame)), box);
+    if (list.children.length) box.append(list);
+    const bottom = element("div", "", "community-feed-state");
+    announce(frame, () => void loadFeed(frame, frame.loaded && !atEnd(frame)), bottom);
     if (!frame.loading && !frame.error && frame.loaded) {
       if (!frame.rows.length) {
-        box.append(element("p", frame.kind === "search" ? "没有找到相关帖子，试试其他关键词。"
+        bottom.append(element("p", frame.kind === "search" ? "没有找到相关帖子，试试其他关键词。"
           : frame.kind === "posts" ? "你还没有发布帖子。" : "暂无公开帖子。", "community-end"));
       } else if (atEnd(frame)) {
-        box.append(element("p", "已到底", "community-end"));
+        bottom.append(element("p", "已到底", "community-end"));
       } else if (user) {
-        box.append(button("加载更多", () => void loadFeed(frame, true)));
+        bottom.append(button("加载更多", () => void loadFeed(frame, true), "community-load-more"));
       } else {
-        box.append(button("登录后继续浏览", () => gated(frame, () => void loadFeed(frame, true))));
+        bottom.append(button("登录后继续浏览", () => gated(frame, () => void loadFeed(frame, true)),
+          "primary community-load-more"));
       }
     }
+    if (bottom.children.length) box.append(bottom);
   }
 
   function paintDetail(frame: Detail, box: HTMLElement) {
-    box.append(button("返回", back));
+    box.append(button("返回", () => void back(), "community-back"));
     announce(frame, () => void loadDetail(frame), box);
     if (frame.post === null) box.append(element("p", "这篇帖子已删除或不可见。", "community-end"));
     const post = frame.post;
     if (!post) return;
-    box.append(element("h1", post.title || "帖子详情"), metadata(post),
-      element("p", post.body, "community-copy"), tagsOf(post.company_tags));
-    if (post.images.length) box.append(thumbnails(frame, post));
-    if (post.can_edit) box.append(row(button("编辑", () => void edit(frame, post)),
-      button("删除", () => void openSettingsDialog({
-        title: "删除公开帖子", intro: "这篇帖子的评论和配图也会删除。", confirmLabel: "删除",
-        tone: "danger", action: () => removePost(frame, post), describeError: errorText,
-      }))));
+    const article = element("article", "", "community-reading");
+    article.append(metadata(post));
+    if (post.title?.trim()) article.append(element("h1", post.title));
+    article.append(element("p", post.body, "community-copy"));
+    if (post.images.length) article.append(thumbnails(frame, post));
+    if (post.company_tags.length) article.append(tagsOf(post.company_tags));
+    if (post.can_edit) {
+      const actions = row(button("编辑", () => void edit(frame, post)),
+        button("删除", () => void openSettingsDialog({
+          title: "删除公开帖子", intro: "这篇帖子的评论和配图也会删除。", confirmLabel: "删除",
+          tone: "danger", action: () => removePost(frame, post), describeError: errorText,
+        })));
+      actions.classList.add("community-reading-actions");
+      article.append(actions);
+    }
+    box.append(article);
   }
 
   async function edit(frame: Detail, post: CommunityPost) {
@@ -505,14 +619,21 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   function mineTabs(selected: Mine) {
-    return row(...(["notes", "drafts", "posts"] as const).map((key, index) =>
+    const controls = row(...(["notes", "drafts", "posts"] as const).map((key, index) =>
       tab(["心得", "草稿箱", "帖子"][index], selected === key, () => {
-        if (selected !== key) swapMine(key);
+        if (selected !== key) void swapMine(key);
       })));
+    controls.classList.add("community-tabs", "community-mine-tabs");
+    controls.setAttribute("aria-label", "我的社区");
+    return controls;
   }
 
-  function swapMine(tab: Mine) {
-    openMine(tab, true);
+  async function swapMine(tab: Mine) {
+    const frame = current();
+    if (!frame) return;
+    if (tab !== "notes" && !(await requireUser(frame))) return;
+    if (showingNotes() && !(await localNotes?.confirmLeave())) return;
+    if (isCurrent(frame)) openMine(tab, true);
   }
 
   function openMine(tab: Mine, replace = false) {
@@ -521,25 +642,30 @@ export function mountCommunity(root: HTMLElement, options: {
       stack[stack.length - 1] = frame;
       render();
     } else push(frame);
+    if (frame.kind === "posts") void loadFeed(frame);
     if (frame.kind === "mine") void loadMine(frame);
-    else void loadFeed(frame);
+  }
+
+  function showLocalNotes(open?: () => void) {
+    if (!active) void activate();
+    const frame = current();
+    if (frame?.kind === "mine" && frame.manage) {
+      open?.();
+      return;
+    }
+    push({ kind: "mine", tab: "notes", manage: true, scroll: 0, openLocal: open });
   }
 
   async function loadMine(frame: MyNotes) {
-    if (!user || frame.loading) return;
-    const owner = user.id;
+    if (frame.loading || frame.manage) return;
     frame.loading = true;
     frame.error = undefined;
     rerender(frame);
     try {
-      if (frame.tab === "drafts") frame.drafts = await store.drafts(owner);
-      else {
-        frame.archive = await readSourceNotes(invoke);
-        const links = await Promise.all(frame.archive.notes.map(async note => [note.id, await store.link(owner, note.id)] as const));
-        frame.links = new Map(links.filter((entry): entry is readonly [string, string] => Boolean(entry[1])));
-      }
+      if (frame.tab === "notes") frame.archive = await readSourceNotes(invoke);
+      else if (user) frame.drafts = await store.drafts(user.id);
     } catch {
-      frame.error = frame.tab === "drafts" ? "无法读取本机草稿。" : "无法读取本机心得。";
+      frame.error = frame.tab === "notes" ? "无法读取本机心得。" : "无法读取本机草稿。";
     } finally {
       frame.loading = false;
       rerender(frame);
@@ -554,44 +680,71 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   function paintMine(frame: MyNotes, box: HTMLElement) {
-    box.append(row(button("返回", back), element("h1", "我的")), mineTabs(frame.tab));
+    if (frame.manage) {
+      const bar = row(button("返回", () => void back(), "community-back"), element("h1", "管理心得"));
+      bar.classList.add("community-manage-bar");
+      box.append(bar, element("div", "", "community-local-workspace"));
+      return;
+    }
+    paintMineHeader(frame.tab, box);
+    if (frame.tab === "notes") {
+      const actions = row(element("h2", "本机心得"));
+      actions.classList.add("community-collection-heading");
+      const controls = row();
+      if (localNotes) controls.append(button("管理心得", () => showLocalNotes(), "community-back"));
+      if (options.editLocalNote) controls.append(button("写心得", () => options.editLocalNote?.(), "primary"));
+      actions.append(controls);
+      box.append(actions);
+      announce(frame, () => void loadMine(frame), box);
+      const archive = frame.archive;
+      if (!archive) return;
+      const shelf = element("div", "", "community-notebooks");
+      for (const note of archive.notes) {
+        const card = element("article", "", "community-notebook");
+        card.append(element("time", note.recordDate, "community-byline"),
+          button(note.title || "未命名心得", () => {
+            const reader: NoteScreen = { kind: "note", note, epoch: archive.epoch, scroll: 0 };
+            push(reader);
+            void refreshNote(reader);
+          }, "community-post-link"),
+          element("p", note.plainText, "community-notebook-excerpt"));
+        shelf.append(card);
+      }
+      if (!archive.notes.length) shelf.append(element("p", "还没有本机心得。", "community-end"));
+      box.append(shelf);
+      return;
+    }
     announce(frame, () => void loadMine(frame), box);
-    if (frame.tab === "notes" && options.editLocalNote) {
-      box.append(button("新建心得", () => options.editLocalNote?.()));
-    }
     const list = element("div", "", "community-list");
-    if (frame.tab === "drafts" && frame.drafts) {
-      for (const draft of frame.drafts) {
-        const card = element("article", "", "community-post");
-        card.append(button(draft.title || draft.body.slice(0, 36) || "未命名草稿", () => {
-          void draftSource(draft).catch(() => undefined).then(source => {
-            if (isCurrent(frame)) openComposer(draft, source);
-          });
-        }, "community-post-link"), element("p", draft.pending ? "待确认提交结果" : "本机草稿", "community-byline"));
-        list.append(card);
-      }
-      if (!frame.drafts.length) list.append(element("p", "草稿箱是空的。", "community-end"));
-    } else if (frame.tab === "notes" && frame.archive) {
-      const { notes, epoch } = frame.archive;
-      for (const note of notes) {
-        const card = element("article", "", "community-post");
-        card.append(button(note.title || "未命名心得", () => {
-          const screen: NoteScreen = { kind: "note", scroll: 0, note, epoch, link: frame.links?.get(note.id) };
-          push(screen);
-          void refreshNote(screen);
-        }, "community-post-link"), element("p", frame.links?.has(note.id) ? "本机心得 · 已发表" : "本机心得", "community-byline"));
-        list.append(card);
-      }
-      if (!notes.length) list.append(element("p", "暂无本机心得。", "community-end"));
+    for (const draft of frame.drafts ?? []) {
+      const card = element("article", "", "community-post");
+      card.append(button(draft.title || draft.body.slice(0, 36) || "未命名草稿", () => {
+        void draftSource(draft).catch(() => undefined).then(source => {
+          if (isCurrent(frame)) openComposer(draft, source);
+        });
+      }, "community-post-link"), element("p", draft.pending ? "待确认提交结果" : "本机草稿", "community-byline"));
+      list.append(card);
     }
+    if (frame.drafts && !frame.drafts.length) list.append(element("p", "草稿箱是空的。", "community-end"));
     box.append(list);
   }
 
+  function paintMineHeader(tab: Mine, box: HTMLElement) {
+    const header = element("header", "", "community-mine-header");
+    const backButton = button("返回", () => void back(), "community-back");
+    const identity = element("div", "", "community-profile-identity");
+    const name = user?.displayName || "我的空间";
+    const avatar = element("span", Array.from(name)[0], "community-avatar");
+    avatar.setAttribute("aria-hidden", "true");
+    identity.append(avatar, element("h1", name));
+    header.append(backButton, identity, mineTabs(tab));
+    box.append(header);
+  }
+
   async function refreshNote(frame: NoteScreen) {
-    if (!user) return;
     try {
       const [link, drafts, original] = await Promise.all([
-        store.link(user.id, frame.note.id), store.drafts(user.id),
+        user ? store.link(user.id, frame.note.id) : undefined, user ? store.drafts(user.id) : [],
         invoke<string>("note_body_cmd", { epoch: frame.epoch, id: frame.note.id }).catch(() => undefined),
       ]);
       frame.original = original;
@@ -663,24 +816,31 @@ export function mountCommunity(root: HTMLElement, options: {
   async function openFromNote(id: string) {
     try {
       const expected = visit;
+      const from = showingNotes() ? current() : undefined;
       const session = await services.auth.getSession().catch(() => ({ user: null }));
       if (expected !== visit) return;
       user = session.user;
-      const account = await requireUser();
-      if (!account || !(await options.enterFromNotes())) return;
-      active = true;
-      external = true;
-      visit++;
+      const account = await requireUser(from);
+      if (!account) return;
+      if (!from) {
+        if (!(await options.enterFromNotes())) return;
+        active = true;
+        external = true;
+        visit++;
+      }
       const local = await readSourceNotes(invoke);
-      if (!active || !external) return;
+      if (!active || (from ? !isCurrent(from) : !external)) return;
       const note = local.notes.find(item => item.id === id);
       if (!note) {
-        options.returnToNotes();
+        if (!from) options.returnToNotes();
         return;
       }
       const frame: NoteScreen = { kind: "note", note, epoch: local.epoch, scroll: 0 };
-      stack.splice(0, stack.length, frame);
-      render();
+      if (from) push(frame);
+      else {
+        stack.splice(0, stack.length, frame);
+        render();
+      }
       await openNoteDraft({ note, epoch: local.epoch }, frame);
     } catch {
       if (active && external) options.returnToNotes();
@@ -716,7 +876,11 @@ export function mountCommunity(root: HTMLElement, options: {
     if (!frame || !active) return;
     observer?.disconnect();
     pendingPictures.length = 0;
+    const embedded = frame.kind === "mine" && frame.manage && localNotes;
     const box = element("div", "", "community-surface");
+    box.dataset.screen = embedded ? "local-notes" : frame.kind;
+    root.classList.toggle("community-notes-active", Boolean(embedded));
+    if (!embedded) parkNotes();
     switch (frame.kind) {
       case "home":
       case "search":
@@ -736,7 +900,19 @@ export function mountCommunity(root: HTMLElement, options: {
           element("p", `${frame.label}将在后续版本开放。`, "community-end"));
         break;
     }
+    const workspace = box.querySelector(".community-local-workspace");
+    if (embedded && workspace) {
+      embedded.root.classList.remove("hidden");
+      workspace.append(embedded.root);
+    }
     root.replaceChildren(box);
+    if (embedded && frame !== lastMountedNotes) {
+      lastMountedNotes = frame;
+      if (frame.openLocal) {
+        frame.openLocal();
+        frame.openLocal = undefined;
+      } else void embedded.activate();
+    }
     root.scrollTop = frame.scroll;
     if (pendingPictures.length) {
       const loads = new Map(pendingPictures.map(({ target, load }) => [target, load] as const));
@@ -752,5 +928,5 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
-  return { activate, leave, openFromNote };
+  return { activate, leave, openFromNote, showLocalNotes };
 }

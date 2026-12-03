@@ -21,7 +21,11 @@ const post = { ...rows[0], body: "完整面试正文 <b>纯文本</b>", can_edit
 const note = { id: "note-1", folderId: "folder-1", title: "云杉面试心得", plainText: "去云杉一面，联系 sample@example.test。",
   recordDate: "2026-10-01", recycled: false, files: [] };
 
-function fixture(overrides: Partial<CommunityService> = {}, start = guest) {
+function fixture(
+  overrides: Partial<CommunityService> = {},
+  start = guest,
+  localNotes?: { root: HTMLElement; activate: () => Promise<void>; confirmLeave: () => Promise<boolean> },
+) {
   const local = createLocalOnlyPlatform();
   const root = document.createElement("section");
   root.id = "view-community";
@@ -63,7 +67,7 @@ function fixture(overrides: Partial<CommunityService> = {}, start = guest) {
     services: { ...local, community: service, auth: {
       ...local.auth, getSession: async () => session, subscribe: notify => { listener = notify; return () => {}; },
     } },
-    requestLogin, enterFromNotes: async () => true, returnToNotes: () => {}, store,
+    requestLogin, enterFromNotes: async () => true, returnToNotes: () => {}, store, localNotes,
     invoke: (async command => {
       if (command === "note_index_cmd") return { epoch: "test", folders: [{ id: "folder-1", recycled: false }], notes: [note] };
       if (command === "note_body_cmd") return `<p>${note.plainText}</p>`;
@@ -157,4 +161,71 @@ test("note publication confirms a sanitized copy, retries the identical request 
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(screen.getByText(note.plainText)).toBeDefined();
   await screen.findByRole("button", { name: "查看帖子" });
+});
+
+test("My shows a private note shelf offline and opens the guarded editor only on demand", async () => {
+  const notes = document.createElement("section");
+  notes.className = "hidden";
+  notes.textContent = "原有心得工作区";
+  document.body.append(notes);
+  const activate = vi.fn(async () => {});
+  const confirmLeave = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const { app, root, requestLogin, resolve } = fixture({
+    preview: vi.fn(async () => { throw { code: "network_unavailable" }; }),
+  }, guest, { root: notes, activate, confirmLeave });
+  await app.activate();
+  await screen.findByText(/暂时无法连接社区服务/);
+  fireEvent.click(screen.getByRole("button", { name: "我的" }));
+  await screen.findByRole("button", { name: note.title });
+  expect(root.contains(notes)).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "草稿箱" }));
+  expect(requestLogin).toHaveBeenCalledTimes(1);
+  resolve(guest);
+  await Promise.resolve();
+  fireEvent.click(screen.getByRole("button", { name: "管理心得" }));
+  expect(root.querySelector(".community-local-workspace")?.contains(notes)).toBe(true);
+  expect(notes.classList.contains("hidden")).toBe(false);
+  expect(activate).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  await waitFor(() => expect(confirmLeave).toHaveBeenCalledTimes(1));
+  expect(root.contains(notes)).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  await screen.findByRole("heading", { name: "本机心得" });
+  expect(root.contains(notes)).toBe(false);
+  expect(notes.parentElement).toBe(document.body);
+  expect(notes.classList.contains("hidden")).toBe(true);
+});
+
+test("untitled posts expose their real excerpt and clicking a company uses login-gated search", async () => {
+  const untitled = { ...rows[0], title: null, excerpt: "求职时先排好要练习的项目问题。", company_tags: ["示例公司"] };
+  const { app, service, requestLogin, resolve } = fixture({
+    preview: async () => ({ items: [untitled], has_more: false }),
+  });
+  await app.activate();
+  expect(await screen.findByRole("button", { name: /求职时先排好要练习的项目问题/ })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "搜索公司 示例公司" }));
+  expect(requestLogin).toHaveBeenCalledTimes(1);
+  expect(service.feed).not.toHaveBeenCalled();
+  resolve(member);
+  await screen.findByRole("heading", { name: "“示例公司”的搜索结果" });
+  expect(service.feed).toHaveBeenCalledWith(expect.objectContaining({ keyword: "示例公司", sort: "related" }));
+});
+
+test("photo cards retain upload order and a long short-post preview can expand without login", async () => {
+  const article = { ...rows[0], excerpt: "面试之后，把关键问题记下来。".repeat(16),
+    truncated: false, images: ["picture-a", "picture-b", "picture-c"] };
+  const image = vi.fn(async () => null);
+  const { app, root, requestLogin } = fixture({
+    preview: async () => ({ items: [article], has_more: false }), image,
+  });
+  await app.activate();
+  const expand = await screen.findByRole("button", { name: "展开正文" });
+  const card = root.querySelector("article")!;
+  expect([...card.querySelectorAll(".community-thumbnails button")].map(item => item.getAttribute("aria-label")))
+    .toEqual(["放大第 1 张图片", "放大第 2 张图片", "放大第 3 张图片"]);
+  expect(image.mock.calls).toEqual(article.images.map(id => [id, "guest"]));
+  fireEvent.click(expand);
+  expect(card.classList.contains("community-article-long")).toBe(false);
+  expect(expand.getAttribute("aria-expanded")).toBe("true");
+  expect(requestLogin).not.toHaveBeenCalled();
 });
