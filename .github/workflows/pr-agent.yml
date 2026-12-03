@@ -66,13 +66,13 @@ jobs:
        (github.event_name == 'issue_comment' && github.event.issue.pull_request != null &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
         startsWith(github.event.comment.body, '/review')))
-    uses: ptjworks/ci-central/.github/workflows/pr-review.yml@ba7dbe153b3fafceecbdaa11e7e28b5d5ee7ba06
+    uses: ptjworks/ci-central/.github/workflows/pr-review.yml@e0b0564167dd4bb3a768df22e5dcc4e2b1f146d7
     permissions:
       contents: read
       issues: write
       pull-requests: write
     with:
-      central_workflow_sha: ba7dbe153b3fafceecbdaa11e7e28b5d5ee7ba06
+      central_workflow_sha: e0b0564167dd4bb3a768df22e5dcc4e2b1f146d7
     secrets:
       PR_AGENT_LANE_A_KEY: ${{ secrets.PR_AGENT_LANE_A_KEY }}
       PR_AGENT_LANE_A_API_BASE: ${{ secrets.PR_AGENT_LANE_A_API_BASE }}
