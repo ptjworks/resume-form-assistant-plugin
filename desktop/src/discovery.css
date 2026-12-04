@@ -39,7 +39,8 @@
 .discovery-summary button.app-quiet { display: inline-flex; align-items: center; gap: 4px; }
 .discovery-summary .icon { width: 14px; height: 14px; }
 .discovery-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
-.discovery-list { --discovery-columns: minmax(0, 1.38fr) minmax(0, 1.02fr) minmax(110px, .65fr) 175px; list-style: none; margin: 0; padding: 0 15px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 10px; }
+.discovery-list { --discovery-columns: minmax(0, 1.38fr) minmax(0, 1.02fr) minmax(110px, .65fr) var(--discovery-actions-width, 175px); list-style: none; margin: 0; padding: 0 15px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 10px; }
+#discovery-online-results { --discovery-actions-width: 215px; }
 .discovery-columns, .discovery-job { display: grid; grid-template-columns: var(--discovery-columns); align-items: center; column-gap: 19px; }
 .discovery-columns { position: sticky; top: 0; z-index: 1; margin: 0 -15px; padding: 7px 16px; background: var(--ui-canvas); border-bottom: 1px solid var(--ui-line); border-radius: 9px 9px 0 0; color: var(--ui-muted); font-size: 12px; }
 .discovery-columns span:last-child { text-align: right; }
@@ -69,7 +70,7 @@
 
 @media (max-width: 900px) {
   .discovery-shell { padding-inline: 18px; }
-  .discovery-list { --discovery-columns: minmax(0, 1.3fr) minmax(0, 1fr) 110px 166px; }
+  .discovery-list { --discovery-columns: minmax(0, 1.3fr) minmax(0, 1fr) 110px var(--discovery-actions-width, 166px); }
   .discovery-columns, .discovery-job { column-gap: 12px; }
 }
 @media (max-width: 670px) {

@@ -550,7 +550,7 @@ const applications = mountApplications(command, {
 });
 
 const showDiscovery = mountDiscovery(command, job => applications.prefillNewApplication(
-  job.company, job.title, job.cities.join("、"), job.url, () => navigate("applications"),
+  job.company, job.title, job.location, job.url, () => navigate("applications"),
 ));
 
 const RESUME_FILE_FILTERS: Record<ResumeFileKind, { name: string; extensions: string[] }> = {

@@ -135,7 +135,7 @@ test("discovery opens the source and passes the selected job through the existin
     return {items:[], total:0};
   });
   const apps = mountApplications(invoke as Invoke);
-  const activate = mountDiscovery(invoke as Invoke, j => apps.prefillNewApplication(j.company,j.title,j.cities.join("、"),j.url,async () => true));
+  const activate = mountDiscovery(invoke as Invoke, j => apps.prefillNewApplication(j.company,j.title,j.location,j.url,async () => true));
   await activate();
   const list = within(document.getElementById("discovery-list")!);
   expect(list.getByText("打开原页 ↗").getAttribute("href")).toBe(job.url);
@@ -147,6 +147,41 @@ test("discovery opens the source and passes the selected job through the existin
   fireEvent.submit(form);
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_application_cmd",{args:{
     company:job.company, title:job.title,location:"北京",sourceUrl:job.url,notes:null,confirmDuplicate:false,
+  }}));
+});
+
+test("discovery saves a selected online job to applications with its original provider link", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  const url = "https://xiaozhaobao.com.cn/job/42?ref=api&utm_source=api&utm_medium=ai_agent";
+  const onlineJob = { company:"华为", position:"软件开发工程师", city:"东莞,深圳", batch:"校招", deadline:null, url };
+  const invoke = vi.fn(async (name: string) => {
+    if (name === "search_xiaozhaobao_jobs_cmd") {
+      return { _meta:{total:2,page:1,has_more:false}, results:[
+        onlineJob, {...onlineJob, position:"其他岗位", url:"https://other.example/job/42"},
+      ] };
+    }
+    if (name === "create_application_cmd") return {created:true};
+    return {items:[], total:0};
+  });
+  const apps = mountApplications(invoke as Invoke);
+  const showApplications = vi.fn(async () => true);
+  mountDiscovery(invoke as Invoke, j => apps.prefillNewApplication(j.company,j.title,j.location,j.url,showApplications));
+  const discovery = document.getElementById("view-discovery")!;
+  discovery.classList.remove("hidden");
+  fireEvent.click(within(discovery).getByRole("button", {name:"校招宝（在线）"}));
+  fireEvent.submit(document.getElementById("discovery-filter")!);
+  const results = within(document.getElementById("discovery-online-results")!);
+  await results.findByRole("heading", {name:onlineJob.position});
+  fireEvent.click(results.getByRole("button", {name:"存到待投递"}));
+
+  const form = document.getElementById("new-job-bar") as HTMLFormElement;
+  await waitFor(() => expect(form.hidden).toBe(false));
+  expect(showApplications).toHaveBeenCalledTimes(1);
+  expect((document.getElementById("nb-url") as HTMLInputElement).value).toBe(url);
+  expect(invoke).not.toHaveBeenCalledWith("create_application_cmd",expect.anything());
+  fireEvent.submit(form);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_application_cmd", {args:{
+    company:onlineJob.company, title:onlineJob.position, location:onlineJob.city, sourceUrl:url, notes:null, confirmDuplicate:false,
   }}));
 });
 
@@ -187,7 +222,7 @@ test("discovery keeps a draft if replacement is cancelled and stays put while a 
   });
   const apps = mountApplications(invoke as Invoke);
   const showApplications = vi.fn(async () => true);
-  await mountDiscovery(invoke as Invoke, j => apps.prefillNewApplication(j.company,j.title,j.cities.join("、"),j.url,showApplications))();
+  await mountDiscovery(invoke as Invoke, j => apps.prefillNewApplication(j.company,j.title,j.location,j.url,showApplications))();
 
   apps.openNewBar();
   const form = document.getElementById("new-job-bar") as HTMLFormElement;

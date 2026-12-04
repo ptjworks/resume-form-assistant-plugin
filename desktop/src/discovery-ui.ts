@@ -2,6 +2,7 @@ import type { Invoke } from "./api.ts";
 import { safeHttpUrl } from "./applications-model.ts";
 import { mountDiscoveryCities } from "./discovery-cities.ts";
 import { mountDiscoveryOnline } from "./discovery-online.ts";
+import { discoverySaveButton, type SaveDiscoveryJob } from "./discovery-save.ts";
 import { must } from "./dom.ts";
 
 interface DiscoveryJob {
@@ -38,7 +39,7 @@ function dateLabel(value: string | null): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : dateFormat.format(date);
 }
 
-export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Promise<string | void>) {
+export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
   const form = must<HTMLFormElement>("discovery-filter");
   const titleKeyword = must<HTMLInputElement>("discovery-title-keyword");
   const companyKeyword = must<HTMLInputElement>("discovery-company-keyword");
@@ -69,7 +70,7 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
   const localCategories = must("discovery-local-categories");
   const onlineCompanyType = must<HTMLSelectElement>("discovery-online-company-type");
   const onlineHint = must("discovery-online-search-hint");
-  const online = mountDiscoveryOnline(invoke);
+  const online = mountDiscoveryOnline(invoke, save);
   const cities = mountDiscoveryCities(invoke, () => {
     online.invalidate();
     if (!localView.hidden) void submitLocal();
@@ -148,19 +149,9 @@ export function mountDiscovery(invoke: Invoke, save: (job: DiscoveryJob) => Prom
       link.textContent = job.linkKind === "source_notice" ? "查看公告 ↗" : job.linkKind === "project_listing" ? "查看项目列表 ↗" : "打开原页 ↗";
       actions.append(link);
       if (job.linkKind === "source_page") {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = "存到待投递";
-        button.addEventListener("click", async () => {
-          button.disabled = true;
-          try {
-            const message = await save(job);
-            if (message) status.textContent = message;
-          }
-          catch (error) { status.textContent = String(error); }
-          finally { button.disabled = false; }
-        });
-        actions.append(button);
+        actions.append(discoverySaveButton(save, {
+          company: job.company, title: job.title, location: job.cities.join("、"), url: job.url,
+        }, status));
       }
     }
     li.append(heading, employer, dates, actions);

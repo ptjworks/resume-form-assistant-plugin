@@ -1,5 +1,6 @@
 import type { Invoke } from "./api.ts";
 import { must } from "./dom.ts";
+import { discoverySaveButton, type SaveDiscoveryJob } from "./discovery-save.ts";
 
 interface OnlineJob {
   position: string | null;
@@ -33,7 +34,7 @@ function jobDetailsLink(url: string | null) {
   return link;
 }
 
-function jobRow(job: OnlineJob) {
+function jobRow(job: OnlineJob, save: SaveDiscoveryJob, status: HTMLElement) {
   const row = document.createElement("li");
   row.className = "discovery-job";
   const heading = document.createElement("div");
@@ -59,13 +60,21 @@ function jobRow(job: OnlineJob) {
   deadline.textContent = job.deadline ? job.deadline + " 截止" : "截止日未注明";
   const action = document.createElement("div");
   action.className = "discovery-actions";
-  const link = jobDetailsLink(job.url);
-  if (link) action.append(link);
+  const url = job.url;
+  const link = jobDetailsLink(url);
+  if (url && link) {
+    action.append(link, discoverySaveButton(save, {
+      company: job.company ?? "",
+      title: job.position ?? "",
+      location: job.city ?? "",
+      url,
+    }, status));
+  }
   row.append(heading, employer, deadline, action);
   return row;
 }
 
-export function mountDiscoveryOnline(invoke: Invoke) {
+export function mountDiscoveryOnline(invoke: Invoke, save: SaveDiscoveryJob) {
   const status = must("discovery-online-status");
   const list = must("discovery-online-results");
   const scroll = must("discovery-online-scroll");
@@ -96,7 +105,7 @@ export function mountDiscoveryOnline(invoke: Invoke) {
       if (request !== generation) return;
       page = _meta.page;
       hasMore = _meta.has_more;
-      list.replaceChildren(...results.map(jobRow));
+      list.replaceChildren(...results.map(job => jobRow(job, save, status)));
       list.hidden = results.length === 0;
       scroll.scrollTop = 0;
       status.textContent = results.length
