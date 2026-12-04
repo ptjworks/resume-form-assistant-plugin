@@ -25,6 +25,7 @@ const round = (value, digits = 3) => (Number.isFinite(value) ? Math.round(value 
 const finite = (list) => list.filter((value) => typeof value === "number" && Number.isFinite(value));
 const mean = (list) => { const xs = finite(list); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; };
 const sum = (list) => finite(list).reduce((a, b) => a + b, 0);
+const total = (list) => (finite(list).length ? sum(list) : null);
 export function percentile(list, p) {
   const xs = finite(list).sort((a, b) => a - b);
   if (!xs.length) return null;
@@ -39,7 +40,8 @@ const readLines = (file) => (existsSync(file) ? readFileSync(file, "utf8").split
 export function loadResults(dir) {
   const results = [];
   for (const name of readdirSync(dir)) {
-    if (name.startsWith("_") || !/__r\d+\.json$/.test(name)) continue;
+    // 默认模型的文件名也以下划线开头（__DEFAULT____…），按结尾认结果文件，_models.json 这些不会对上。
+    if (!/__r\d+\.json$/.test(name)) continue;
     const result = readJson(join(dir, name));
     if (result?.task && result?.model) results.push(result);
   }
@@ -84,7 +86,7 @@ export function summarizeTask(results) {
     errors,
     tokens: { input: round(mean(ok.map((r) => r.input)), 0), output: round(mean(ok.map((r) => r.output)), 0), reasoning: round(mean(ok.map((r) => r.reasoning)), 0),
       cached: round(mean(ok.map((r) => r.cached)), 0), withUsage: ok.filter((r) => Number.isFinite(r.input)).length },
-    totals: { input: sum(requests.map((r) => r.input)), output: sum(requests.map((r) => r.output)), reasoning: sum(requests.map((r) => r.reasoning)) },
+    totals: { input: total(requests.map((r) => r.input)), output: total(requests.map((r) => r.output)), reasoning: total(requests.map((r) => r.reasoning)) },
     latency: { p50: percentile(ok.map((r) => r.totalMs), 50), p90: percentile(ok.map((r) => r.totalMs), 90),
       ttfbP50: STREAM_TASKS.has(task) ? percentile(ok.map((r) => r.ttfbMs), 50) : null }
   };
@@ -113,17 +115,21 @@ export function buildReport({ results, models = [], quota = [], usage = [], stat
     const allTasks = Object.values(perTask);
     const errors = {};
     for (const task of allTasks) for (const [code, count] of Object.entries(task.errors)) errors[code] = (errors[code] || 0) + count;
+    const monthlyUsage = info.monthlyUsage ?? price.monthlyUsage ?? null;
+    // 按标价估算：所有带用量的请求按 OpenCode 标价算出的美元 ÷ 额度权重（一个月能用多少美元的这个模型）。
+    const spent = sum([...(byModel.get(model)?.values() || [])].flat().flatMap((result) => result.requests || []).map((request) => requestCost(request, price.opencode)));
     return {
       model, name: info.name ?? price.name ?? null, protocol, productUsable: protocol ? protocol === "chat-completions" && !info.errorCode : null,
-      training: info.training ?? price.training ?? null, monthlyUsage: info.monthlyUsage ?? price.monthlyUsage ?? null, describeError: info.errorCode || null,
+      training: info.training ?? price.training ?? null, monthlyUsage, describeError: info.errorCode || null,
       average: finite(primaries).length ? round(mean(primaries)) : null, tasks: perTask,
       costPerPage: { opencode: round(costPerPage(fill, price.opencode), 6), official: round(costPerPage(fill, price.official), 6),
         officialMissing: !Number.isFinite(price.official?.input) },
       quota: { weekly: quotaEntries.length ? round(sum(quotaEntries.map((entry) => entry.weekly)), 2) : null,
-        monthly: quotaEntries.length ? round(sum(quotaEntries.map((entry) => entry.monthly)), 2) : null, runs: quotaEntries.length },
+        monthly: quotaEntries.length ? round(sum(quotaEntries.map((entry) => entry.monthly)), 2) : null, runs: quotaEntries.length,
+        spentUsd: round(spent, 4), estimatedMonthly: monthlyUsage ? round((spent / monthlyUsage) * 100, 3) : null },
       requests: sum(allTasks.map((task) => task.requests)), failed: sum(allTasks.map((task) => task.failed)), errors,
-      totals: { input: sum(allTasks.map((task) => task.totals.input)), output: sum(allTasks.map((task) => task.totals.output)),
-        reasoning: sum(allTasks.map((task) => task.totals.reasoning)) },
+      totals: { input: total(allTasks.map((task) => task.totals.input)), output: total(allTasks.map((task) => task.totals.output)),
+        reasoning: total(allTasks.map((task) => task.totals.reasoning)) },
       exhausted: status?.exhausted?.[model] || null
     };
   });
@@ -142,6 +148,8 @@ const pct = (value) => (Number.isFinite(value) ? `${Math.round(value * 1000) / 1
 const int = (value) => (Number.isFinite(value) ? String(Math.round(value)) : "—");
 const seconds = (ms) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s` : "—");
 const usd = (value) => (Number.isFinite(value) ? (value === 0 ? "$0" : `$${value < 0.001 ? value.toPrecision(2) : value.toFixed(4)}`) : "—");
+// 模型名放进代码格式：__DEFAULT__ 不会被当成粗体。
+const code = (text) => `\`${text}\``;
 const yes = (value) => (value === true ? "能" : value === false ? "不能" : "—");
 const range = (task) => (task.runs > 1 && Number.isFinite(task.min) ? `（${pct(task.min)}–${pct(task.max)}）` : "");
 const table = (head, lines) => [`| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...lines.map((line) => `| ${line.join(" | ")} |`)].join("\n");
@@ -160,7 +168,7 @@ export function renderMarkdown(report) {
   out.push("", "## 总榜", "");
   out.push(table(["模型", "协议", "产品能直接用", ...report.tasks.map((task) => TASK_LABELS[task] || task), "平均", "请求失败", "填一页（OpenCode 价）", "填一页（官方价）", "实测周额度"],
     report.models.map((row) => [
-      `${row.model}${row.training ? "〔训练〕" : ""}`, row.protocol || "—", yes(row.productUsable),
+      `${code(row.model)}${row.training ? "〔训练〕" : ""}`, row.protocol || "—", yes(row.productUsable),
       ...report.tasks.map((task) => (row.tasks[task] ? pct(row.tasks[task].primary) : "—")), pct(row.average),
       row.requests ? `${row.failed}/${row.requests}` : "—", usd(row.costPerPage.opencode),
       row.costPerPage.officialMissing ? "待补" : usd(row.costPerPage.official), Number.isFinite(row.quota.weekly) ? `${row.quota.weekly}%` : "—"
@@ -179,7 +187,7 @@ export function renderMarkdown(report) {
     out.push(table(head, sorted.map((row) => {
       const t = row.tasks[task];
       const tokens = (value) => (t.tokens.withUsage ? int(value) : "无用量");
-      return [row.model, String(t.runs), `${pct(t.primary)}${range(t)}`, pct(t.wrongRate), pct(t.badFormatRate),
+      return [code(row.model), String(t.runs), `${pct(t.primary)}${range(t)}`, pct(t.wrongRate), pct(t.badFormatRate),
         ...(task === "control-recognition" ? [pct(t.falseGiveUpRate), String(t.forbiddenPicks)] : []),
         `${pct(t.failRate)}（${t.failed}/${t.requests}）`, tokens(t.tokens.input), tokens(t.tokens.output), tokens(t.tokens.reasoning),
         seconds(t.latency.p50), seconds(t.latency.p90), ...(stream ? [seconds(t.latency.ttfbP50)] : [])];
@@ -187,13 +195,16 @@ export function renderMarkdown(report) {
   }
 
   out.push("", "## 请求和额度", "");
-  out.push(table(["模型", "额度权重", "请求数", "失败", "输入 token 合计", "输出 token 合计", "推理 token 合计", "实测周额度", "实测月额度", "撞限额", "错误"],
-    report.models.map((row) => [row.model, row.monthlyUsage ?? "—", String(row.requests), String(row.failed), int(row.totals.input), int(row.totals.output),
-      int(row.totals.reasoning), Number.isFinite(row.quota.weekly) ? `${row.quota.weekly}%（${row.quota.runs} 遍）` : "—",
+  out.push(table(["模型", "额度权重", "请求数", "失败", "输入 token 合计", "输出 token 合计", "推理 token 合计", "按标价合计", "估算月额度", "实测周额度", "实测月额度", "撞限额", "错误"],
+    report.models.map((row) => [code(row.model), row.monthlyUsage ?? "—", String(row.requests), String(row.failed), int(row.totals.input), int(row.totals.output),
+      int(row.totals.reasoning), usd(row.quota.spentUsd), Number.isFinite(row.quota.estimatedMonthly) ? `${row.quota.estimatedMonthly}%` : "—",
+      Number.isFinite(row.quota.weekly) ? `${row.quota.weekly}%（${row.quota.runs} 遍）` : "—",
       Number.isFinite(row.quota.monthly) ? `${row.quota.monthly}%` : "—", row.exhausted ? `是（${row.exhausted.limitName || "未说明"}）` : "",
       Object.entries(row.errors).map(([code, count]) => `${code} ×${count}`).join("、") || ""])));
-  out.push("", "额度权重是 OpenCode 目录的 go.monthly_usage.go（数越小，同样的 token 占的额度越多）。实测额度是每个模型跑前跑后查的周 / 月用量之差，"
-    + "用量接口只给整数或粗粒度的百分比时会有误差；同时跑几个模型（--parallel-models > 1）的那几遍不算。"
+  out.push("", "额度权重是 OpenCode 目录的 go.monthly_usage.go（一个月能用多少美元的这个模型；数越小，同样的 token 占的额度越多）。"
+    + "估算月额度 = 按标价合计 ÷ 额度权重。实测额度是每个模型跑前跑后查的周 / 月用量之差，"
+    + "用量接口只给整数百分比，单个模型用得少时多半是 0 或 1，只能看个大概；同时跑几个模型（--parallel-models > 1）的那几遍不算。"
+    + "首字是第一段可见内容（正文或思考过程）出来的时间，不把思考过程发出来的模型，首字要等想完。"
     + "填一页的成本按基础价算，DeepSeek 在工作日 UTC 01–04、06–10 点按目录要 ×2。缓存命中的 token 按缓存价，没有缓存价按输入价。");
   return `${out.join("\n")}\n`;
 }

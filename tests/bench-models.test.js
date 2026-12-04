@@ -212,7 +212,7 @@ test("the report averages the passes and works out failures, tokens, latency, co
       requests: [req(1, true, null, null, 9000, { ttfbMs: 800 }), req(1, true, null, null, 11000, { ttfbMs: 1200 })] }
   ];
   const prices = { models: {
-    a: { training: false, opencode: { input: 1, output: 2, cacheRead: 0.1 }, official: { input: null, output: null, cached: null } },
+    a: { training: false, monthlyUsage: 50, opencode: { input: 1, output: 2, cacheRead: 0.1 }, official: { input: null, output: null, cached: null } },
     b: { training: true, opencode: { input: 1, output: 2, cacheRead: 0.1 }, official: { input: 2, output: 4, cached: null } }
   } };
   const quota = [{ model: "a", run: 1, weekly: 1.5, monthly: 0.75, parallelModels: 1 }, { model: "a", run: 2, weekly: 0.5, monthly: 0.25, parallelModels: 1 },
@@ -242,6 +242,8 @@ test("the report averages the passes and works out failures, tokens, latency, co
   assert.equal(b.costPerPage.official, Math.round(((500 * 2 + 50 * 4) / 1e6) * 1e6) / 1e6);
   assert.equal(a.quota.weekly, 2);
   assert.equal(a.quota.monthly, 1);
+  assert.equal(a.quota.spentUsd, 0.0066, "all requests with usage at the OpenCode price");
+  assert.equal(a.quota.estimatedMonthly, 0.013, "spent ÷ the model's monthly allowance");
   assert.equal(b.quota.weekly, null, "passes run side by side with other models are not counted");
   assert.equal(b.training, true);
   assert.equal(a.requests, 4);
@@ -254,11 +256,25 @@ test("the report averages the passes and works out failures, tokens, latency, co
   assert.match(markdown, /填表·字段名/);
   assert.match(markdown, /待补/);
   assert.match(markdown, /70%（60%–80%）/);
-  assert.match(markdown, /b〔训练〕/);
+  assert.match(markdown, /`b`〔训练〕/);
   assert.match(markdown, /首字 p50/);
   assert.match(markdown, /timeout ×1/);
   assert.match(markdown, /周 50% \/ 月 53%/);
+  assert.match(markdown, /0\.013%/);
   assert.equal(summarizeTask([results[0]]).runs, 1);
+  assert.equal(b.totals.reasoning, null, "no reasoning count reported is not zero");
+  // 结果目录里默认模型的文件名以下划线开头，也要读进来。
+  const { loadResults } = await loadReport();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-report-test-"));
+  try {
+    fs.writeFileSync(path.join(dir, "__DEFAULT____fill-keys__r1.json"), JSON.stringify(fill("__DEFAULT__", 1, 0.9, [])));
+    fs.writeFileSync(path.join(dir, "_models.json"), JSON.stringify({ models: [{ model: "__DEFAULT__", protocol: "chat-completions" }] }));
+    const loaded = loadResults(dir);
+    assert.deepEqual(loaded.results.map((result) => result.model), ["__DEFAULT__"]);
+    assert.equal(loaded.models.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the command line asks before spending quota and keeps the raw text outside the repository", () => {
