@@ -77,7 +77,6 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
   const onlineSource = must<HTMLButtonElement>("discovery-source-online");
   const localView = must("discovery-local");
   const onlineView = must("discovery-online");
-  const localCategories = must("discovery-local-categories");
   const onlineCompanyType = must<HTMLSelectElement>("discovery-online-company-type");
   const onlineHint = must("discovery-online-search-hint");
   const online = mountDiscoveryOnline(invoke, save);
@@ -95,7 +94,6 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
     onlineSource.setAttribute("aria-pressed", String(online));
     localView.hidden = online;
     onlineView.hidden = !online;
-    localCategories.hidden = online;
     onlineCompanyType.hidden = !online;
     onlineHint.hidden = !online;
     titleKeyword.placeholder = online ? "如 产品经理" : "如 产品、运营";
@@ -107,6 +105,7 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
       else input.removeAttribute("aria-describedby");
     }
     cities.setAllowCustom(online);
+    if (!online && criteria.category !== selectedCategory) void submitLocal();
   }
   localSource.addEventListener("click", () => selectSource(false));
   onlineSource.addEventListener("click", () => selectSource(true));
@@ -189,16 +188,22 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
       category: selectedCategory,
     };
     reset.hidden = !(criteria.titleKeyword || criteria.companyKeyword || criteria.cities.length || selectedCategory);
+    return load(1);
+  }
+
+  function setCategory(category: string) {
+    if (selectedCategory === category) return;
+    selectedCategory = category;
     for (const button of categories) {
       button.setAttribute("aria-pressed", String(button.dataset.discoveryCategory === selectedCategory));
     }
-    return load(1);
+    online.setRecruitmentCategory(category);
   }
 
   function clearFilters() {
     titleKeyword.value = "";
     companyKeyword.value = "";
-    selectedCategory = "";
+    setCategory("");
     cities.reset();
     online.invalidate();
     titleKeyword.focus();
@@ -215,8 +220,8 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
   });
   for (const button of categories) {
     button.addEventListener("click", () => {
-      selectedCategory = button.dataset.discoveryCategory ?? "";
-      void submitLocal();
+      setCategory(button.dataset.discoveryCategory ?? "");
+      if (!localView.hidden) void submitLocal();
     });
   }
   reset.addEventListener("click", clearFilters);

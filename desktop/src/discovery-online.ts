@@ -18,6 +18,8 @@ interface OnlinePage {
 
 const onlineOrigin = "https://xiaozhaobao.com.cn";
 const number = new Intl.NumberFormat("zh-CN");
+const recruitmentBatches = new Map([["campus", "校招"], ["intern", "实习"]]);
+const socialUnavailable = "校招宝提供校招和实习岗位。查社招请切换到 Job Radar（本地）。";
 
 function providerJobUrl(url: string | null) {
   if (!url) return;
@@ -49,7 +51,8 @@ export function mountDiscoveryOnline(invoke: Invoke, save: SaveDiscoveryJob) {
   const pageLabel = must("discovery-online-page");
   const previous = must<HTMLButtonElement>("discovery-online-prev");
   const next = must<HTMLButtonElement>("discovery-online-next");
-  let filters: { keyword: string; company: string; city: string; companyType: string } | undefined;
+  let filters: { keyword: string; company: string; city: string; companyType: string; batch: string } | undefined;
+  let recruitmentCategory = "";
   let page = 1;
   let hasMore = false;
   let loading = false;
@@ -92,20 +95,30 @@ export function mountDiscoveryOnline(invoke: Invoke, save: SaveDiscoveryJob) {
   previous.addEventListener("click", () => { if (!loading && page > 1) void load(page - 1); });
   next.addEventListener("click", () => { if (!loading && hasMore) void load(page + 1); });
 
-  function invalidate() {
-    if (!filters) return;
+  function invalidate(message?: string) {
+    if (!filters && !message) return;
     generation += 1;
     filters = undefined;
     loading = false;
     page = 1;
     hasMore = false;
     list.hidden = true;
-    status.textContent = "搜索条件已更改，点击「搜索」查看结果。";
+    status.textContent = message ?? "搜索条件已更改，点击「搜索」查看结果。";
     syncControls();
   }
 
+  function setRecruitmentCategory(category: string) {
+    recruitmentCategory = category;
+    if (category === "social") {
+      invalidate(socialUnavailable);
+      return;
+    }
+    if (status.textContent === socialUnavailable) status.textContent = "";
+    invalidate();
+  }
+
   function search(title: string, company: string, cities: string[], companyType: string) {
-    if (loading) return;
+    if (loading || recruitmentCategory === "social") return;
     page = 1;
     hasMore = false;
     list.hidden = true;
@@ -119,9 +132,10 @@ export function mountDiscoveryOnline(invoke: Invoke, save: SaveDiscoveryJob) {
       company,
       city: cities.join(","),
       companyType,
+      batch: recruitmentBatches.get(recruitmentCategory) ?? "",
     };
     return load(1);
   }
 
-  return { search, invalidate };
+  return { search, invalidate: () => invalidate(), setRecruitmentCategory };
 }

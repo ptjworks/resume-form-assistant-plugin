@@ -75,13 +75,13 @@ test("discovery queries only the selected catalog and presents online results as
     Array.from(localList.children[1].children, cell => cell.className),
   );
   expect(invoke.mock.calls).toEqual([
-    ["search_xiaozhaobao_jobs_cmd", {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"事业单位", page:1}],
+    ["search_xiaozhaobao_jobs_cmd", {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"事业单位", batch:"", page:1}],
   ]);
 
   fireEvent.click(online.getByRole("button",{name:"下一页"}));
   await waitFor(() => expect(online.getByText("第 2 页")).toBeTruthy());
   expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
-    {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"事业单位", page:2});
+    {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"事业单位", batch:"", page:2});
 
   fireEvent.input(title, {target:{value:""}});
   fireEvent.input(company, {target:{value:"华为"}});
@@ -90,11 +90,41 @@ test("discovery queries only the selected catalog and presents online results as
   fireEvent.submit(form);
   await waitFor(() => expect(online.getByText("第 1 页")).toBeTruthy());
   expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
-    {keyword:"", company:"华为", city:"北京,上海", companyType:"事业单位", page:1});
+    {keyword:"", company:"华为", city:"北京,上海", companyType:"事业单位", batch:"", page:1});
   invoke.mockClear();
   fireEvent.click(section.getByRole("button", {name:"Job Radar（本地）"}));
   expect(company.value).toBe("华为");
   expect(invoke).not.toHaveBeenCalled();
+});
+
+test("the same recruitment controls map to source-specific queries", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  const section = document.getElementById("view-discovery")!;
+  section.classList.remove("hidden");
+  const view = within(section);
+  const invoke = vi.fn(async (name: string) => {
+    if (name === "search_xiaozhaobao_jobs_cmd") return {_meta:{total:0,page:1,has_more:false}, results:[]};
+    return {items:[], total:0, page:1, pageSize:20, dataAsOf:null};
+  });
+  mountDiscovery(invoke as Invoke, async () => {});
+  fireEvent.click(view.getByRole("button", {name:"校招宝（在线）"}));
+  const categories = within(view.getByRole("group", {name:"招聘类型"}));
+  const form = document.getElementById("discovery-filter")!;
+  for (const batch of ["校招", "实习"]) {
+    fireEvent.click(categories.getByRole("button", {name:batch}));
+    fireEvent.submit(form);
+    await waitFor(() => expect(view.getByText("校招宝没有返回符合条件的岗位")).toBeTruthy());
+    expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd", expect.objectContaining({batch,page:1}));
+  }
+
+  invoke.mockClear();
+  fireEvent.click(categories.getByRole("button", {name:"社招"}));
+  expect(view.getByText(/查社招请切换到 Job Radar/)).toBeTruthy();
+  fireEvent.submit(form);
+  expect(invoke).not.toHaveBeenCalled();
+  fireEvent.click(view.getByRole("button", {name:"Job Radar（本地）"}));
+  expect(categories.getByRole("button", {name:"社招"}).getAttribute("aria-pressed")).toBe("true");
+  expect(invoke).toHaveBeenCalledWith("search_discovery_cmd", expect.objectContaining({category:"social",page:1}));
 });
 
 test("discovery discards an online response when shared search conditions change", async () => {
