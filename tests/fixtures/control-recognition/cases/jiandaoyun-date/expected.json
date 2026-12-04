@@ -1,0 +1,45 @@
+{
+  "source": "简道云外链表单日期（x-datetime，日历挂在 body 下；框里打字日历会跳到那天，点格子才交给表单）：照 tests/jiandaoyun-form.test.js 写的页面，在 Chromium 里点开、打 2026-10-15、点标出的 15 日后保存",
+  "family": "generic",
+  "anchor": ".fx-form-datetime input",
+  "kind": [
+    "date"
+  ],
+  "trigger": [
+    "~.fx-form-datetime .x-datetime"
+  ],
+  "input": [
+    null,
+    ".fx-form-datetime input"
+  ],
+  "options": ".x-datetime-content .date-body-row > .day",
+  "display": [
+    ".fx-form-datetime input",
+    ".fx-form-datetime .x-input",
+    ".fx-form-datetime .datetime-label"
+  ],
+  "dateMethod": [
+    "grid"
+  ],
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "2026-10-15",
+    "steps": [
+      {
+        "on": "click",
+        "within": "~.fx-form-datetime .datetime-label"
+      },
+      {
+        "on": "input",
+        "within": ".fx-form-datetime input"
+      },
+      {
+        "on": "click",
+        "within": "~.day.selected"
+      }
+    ]
+  }
+}

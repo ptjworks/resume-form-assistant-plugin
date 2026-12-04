@@ -1,0 +1,40 @@
+{
+  "source": "智联 iView 日期（ivu-date-picker，只读输入框，日历画在组件根里、点开才显示）：照 tests/iview-date.test.js 写的页面，在 Chromium 里点开、点 15 日后保存",
+  "family": "iview",
+  "anchor": "#graduation",
+  "kind": [
+    "date"
+  ],
+  "trigger": [
+    "~.ivu-date-picker-rel"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".ivu-date-picker-cells > .ivu-date-picker-cells-cell",
+  "display": [
+    "#graduation",
+    ".ivu-date-picker-editor",
+    ".ivu-date-picker-rel"
+  ],
+  "dateMethod": [
+    "grid"
+  ],
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "2026-06-15",
+    "steps": [
+      {
+        "on": "click",
+        "within": "#graduation"
+      },
+      {
+        "on": "click",
+        "within": "~.ivu-date-picker-cells-cell[data-action='day-15']"
+      }
+    ]
+  }
+}

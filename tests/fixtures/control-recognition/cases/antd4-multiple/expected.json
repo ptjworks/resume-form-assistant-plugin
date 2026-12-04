@@ -1,0 +1,40 @@
+{
+  "source": "真实组件库 antd 4.24.16 Select mode=multiple，挂在 Form.Item 里（scratch 页面，用同一份 antd UMD），点开、选「深圳」后保存",
+  "family": "antd",
+  "anchor": "#cities",
+  "kind": [
+    "multi-select"
+  ],
+  "trigger": [
+    "~.ant-select:has(#cities)"
+  ],
+  "input": [
+    null,
+    "#cities"
+  ],
+  "options": ".ant-select-dropdown .ant-select-item-option",
+  "display": [
+    ".ant-select:has(#cities)",
+    ".ant-select:has(#cities) > .ant-select-selector",
+    ".ant-select:has(#cities) .ant-select-selection-overflow",
+    ".ant-select:has(#cities) .ant-select-selection-placeholder"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "深圳",
+    "steps": [
+      {
+        "on": "mousedown click",
+        "within": "~.ant-select:has(#cities)"
+      },
+      {
+        "on": "click",
+        "within": "~.ant-select-item-option[title='深圳']"
+      }
+    ]
+  }
+}

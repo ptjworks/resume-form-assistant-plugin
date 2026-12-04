@@ -1,0 +1,48 @@
+{
+  "source": "真实组件库 Element Plus 2.14.6 el-date-picker type=date（可以打字），挂在 el-form-item 里（scratch 页面，用同一份 Element Plus），点开、点 15 日后保存",
+  "family": "element",
+  "anchor": "#birthday",
+  "kind": [
+    "date"
+  ],
+  "trigger": [
+    "~.el-date-editor:has(#birthday)"
+  ],
+  "input": [
+    null,
+    "#birthday"
+  ],
+  "options": ".el-picker__popper:not([data-vis]) .el-date-table td",
+  "display": [
+    "#birthday",
+    ".el-date-editor:has(#birthday) .el-input__wrapper",
+    ".el-date-editor:has(#birthday)"
+  ],
+  "dateMethod": [
+    "type",
+    "grid"
+  ],
+  "variant": {
+    "style": "rename",
+    "map": [
+      [
+        "el-",
+        "vk-"
+      ]
+    ],
+    "note": "类名前缀 el- 换成 vk-"
+  },
+  "sim": {
+    "value": "2026-12-15",
+    "steps": [
+      {
+        "on": "mousedown click focusin",
+        "within": "~.el-date-editor:has(#birthday)"
+      },
+      {
+        "on": "click",
+        "within": "~.el-date-table td.available:has(.el-date-table-cell__text)"
+      }
+    ]
+  }
+}

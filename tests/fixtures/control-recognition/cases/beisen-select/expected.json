@@ -1,0 +1,42 @@
+{
+  "source": "北森 2022 版常量选择器（民族）：照 tests/helpers/beisen-form.js 写的页面，在 Chromium 里点开、点「回族」的单选圈、点「确定」后保存。弹层左边列表、右边「已选」栏、底部取消 / 确定",
+  "family": "beisen",
+  "anchor": "#nation input",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~#nation .phoenix-select"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".list-data-container > div",
+  "display": [
+    "#nation .phoenix-select__selected",
+    "#nation .phoenix-select__content",
+    "#nation .phoenix-select"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "回族",
+    "steps": [
+      {
+        "on": "click",
+        "within": "~#nation .phoenix-select"
+      },
+      {
+        "on": "click",
+        "within": "~.list-data-container > div:nth-child(3)"
+      },
+      {
+        "on": "click",
+        "within": "~.selector-footer-button .ok"
+      }
+    ]
+  }
+}

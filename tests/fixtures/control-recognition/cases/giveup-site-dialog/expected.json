@@ -1,0 +1,20 @@
+{
+  "source": "合成：只读的「期望工作城市」框，点开是网站自己的选择城市对话框（role=dialog，搜索、热门、已选、确定），#424 那种",
+  "giveUp": true,
+  "giveUpBy": "after",
+  "family": "generic",
+  "anchor": "#city",
+  "kind": [
+    "site-dialog"
+  ],
+  "trigger": [
+    "#city"
+  ],
+  "input": [
+    null
+  ],
+  "display": [
+    "#city"
+  ],
+  "dateMethod": null
+}

@@ -1,0 +1,45 @@
+{
+  "source": "真实组件库 Arco Design React 2.66.16 Select（showSearch），tests/fixtures/control-adapters/custom-arco.html 点开、选「硕士」后保存",
+  "family": "arco",
+  "anchor": "#degree input",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~#degree"
+  ],
+  "input": [
+    null,
+    "#degree input"
+  ],
+  "options": ".arco-select-popup .arco-select-option",
+  "display": [
+    "#degree",
+    "#degree .arco-select-view",
+    "#degree .arco-select-view-selector"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "rename",
+    "map": [
+      [
+        "arco-",
+        "zr-"
+      ]
+    ],
+    "note": "类名前缀 arco- 换成 zr-"
+  },
+  "sim": {
+    "value": "硕士",
+    "steps": [
+      {
+        "on": "mousedown click",
+        "within": "~#degree"
+      },
+      {
+        "on": "click",
+        "within": "~.arco-select-option"
+      }
+    ]
+  }
+}

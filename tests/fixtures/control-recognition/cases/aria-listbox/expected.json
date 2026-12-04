@@ -1,0 +1,36 @@
+{
+  "source": "ARIA 下拉（button role=combobox + aria-controls，弹层 300ms 后才挂到 body），tests/fixtures/control-adapters/custom-aria.html 点开、选「硕士」后保存",
+  "family": "aria",
+  "anchor": "#portal",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "#portal"
+  ],
+  "input": [
+    null
+  ],
+  "options": "#portal-list > div",
+  "display": [
+    "#portal"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "strip-aria",
+    "note": "去掉所有 role 和 aria-* 属性（本来就没有类名）"
+  },
+  "sim": {
+    "value": "硕士",
+    "steps": [
+      {
+        "on": "mousedown click",
+        "within": "#portal"
+      },
+      {
+        "on": "click",
+        "within": "#portal-list > div:first-child"
+      }
+    ]
+  }
+}

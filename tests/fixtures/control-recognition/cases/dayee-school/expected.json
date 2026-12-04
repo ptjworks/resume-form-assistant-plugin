@@ -1,0 +1,37 @@
+{
+  "source": "大易 hotjob 学校库：antd 输入框加网站自己的建议框（挂在 body 下，没有 ARIA），照 tests/autocomplete-type-first.test.js 写的页面，在 Chromium 里输入「北京」、点「北京大学」后保存",
+  "family": "generic",
+  "anchor": "#school",
+  "kind": [
+    "autocomplete"
+  ],
+  "trigger": [
+    "#school"
+  ],
+  "input": [
+    "#school"
+  ],
+  "options": ".school-suggest .school-suggest-row",
+  "display": [
+    "#school"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "北京大学",
+    "revertOnBlur": "#school",
+    "steps": [
+      {
+        "on": "input",
+        "within": "#school"
+      },
+      {
+        "on": "mousedown",
+        "within": "~.school-suggest-row:first-child"
+      }
+    ]
+  }
+}
