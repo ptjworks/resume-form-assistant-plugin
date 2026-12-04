@@ -385,6 +385,23 @@ test("the report averages the passes and works out failures, tokens, latency, co
   const section = renderMarkdown(withParse).split("## 简历解析")[1];
   assert.match(section, /\| 模型 \| 遍数 \| 主指标 \| 编造率 \| 条数全对 \| 格式错 \| 空结果 \|/);
   assert.match(section, /\| `a` \| 2 \| 85%（80%–90%） \| 3% \| 70% \| 6\.3% \| 0\/16 \|/);
+  // 强模型只跑了一部分任务、一遍：没跑的写「—」，遍数少的标出来，平均只算跑过的任务；没有标准价时用标了的参考价。
+  const strong = { task: "fill-keys", model: "s", protocol: "chat-completions", runs: 1, at: "",
+    score: { primary: 1, label: "填对率", details: { wrongRate: 0, pageRuns: 1, badFormatRate: 0 } }, requests: [req(1, true, 1000, 100, 5000)] };
+  const mixedPrices = { models: { ...prices.models, s: { opencode: { input: 2, output: 10 }, official: { input: 2, output: 10, cached: null, kind: "参考价" } } } };
+  const history = [{ startedAt: "t0", at: "t1", models: ["a", "b"], tasks: ["fill-keys"], runs: 2, stopWeekly: 65, completed: 4, skipped: 0, incomplete: [], pauses: [], exhausted: {}, stopped: null },
+    { startedAt: "t2", at: "t3", models: ["s"], tasks: ["fill-keys"], runs: 1, stopWeekly: 80, completed: 1, skipped: 0, incomplete: 0,
+      pauses: [{ from: "t2", to: "t3" }], exhausted: {}, stopped: "周用量 80% 到了 80% 的线" }];
+  const mixed = buildReport({ results: [...results, strong], prices: mixedPrices, quota, status, history });
+  const s = mixed.models.find((row) => row.model === "s");
+  assert.deepEqual([s.average, s.taskCount, mixed.models.find((row) => row.model === "b").taskCount], [1, 1, 2]);
+  assert.equal(mixed.fullRuns["fill-keys"], 2);
+  const board = renderMarkdown(mixed).split("## 总榜")[1].split("\n## ")[0];
+  assert.match(board, /\| `s` \| chat-completions \| 能 \| 100%（1 遍） \| — \| 100% \| 1 \| 0\/1 \| \$0\.0030 \| \$0\.0030（参考价） \|/);
+  assert.match(board, /\| `a` \| [^|]+ \| [^|]+ \| 70% \| — \| 70% \| 1 \|/, "a ran both passes: no pass count shown");
+  assert.match(board, /待补/);
+  const log = renderMarkdown(mixed).split("## 跑分记录")[1];
+  assert.match(log, /\| t2 \| t3 \| `s` \| fill-keys \| 1 \| 80% \| 1 \| 0 \| 0 \| 1 \|  \| 周用量 80% 到了 80% 的线 \|/);
   // 结果目录里默认模型的文件名以下划线开头，也要读进来。
   const { loadResults } = await loadReport();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-report-test-"));
