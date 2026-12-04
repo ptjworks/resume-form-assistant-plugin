@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { JSDOM } = require("jsdom");
+const { env, fakeOpenCode, chatReply, KEY } = require("./helpers/fake-opencode.js");
 
 const load = () => import("../scripts/eval-control-recognition.mjs");
 const SCRIPT = path.join(__dirname, "..", "scripts", "eval-control-recognition.mjs");
@@ -288,41 +289,39 @@ test("the simulated page lets the current code fill the original antd select", a
   assert.deepEqual(result, { scan: "custom-select", library: "antd", ok: true, reason: "" });
 });
 
-test("the real-model client keeps the key in the header, records tokens and stops at a redirect", async () => {
+test("the real-model client goes through the model client non-streaming and the result has the bench format", async () => {
   const api = await load();
-  assert.equal(api.baseUrlAllowed("https://llm.example.test/v1"), true);
-  assert.equal(api.baseUrlAllowed("http://llm.example.test/v1", true), false);
-  assert.equal(api.baseUrlAllowed("http://127.0.0.1:8080/v1"), false);
-  assert.equal(api.baseUrlAllowed("http://127.0.0.1:8080/v1", true), true);
-  const requests = [];
-  const fetchImpl = async (url, init) => {
-    requests.push({ url, init });
-    return { ok: true, status: 200, json: async () => ({ usage: { prompt_tokens: 800, completion_tokens: 60, completion_tokens_details: { reasoning_tokens: 20 } },
-      choices: [{ message: { content: answer({}) } }] }) };
-  };
-  const complete = api.realModel({ baseUrl: "https://llm.example.test/v1/", model: "m", apiKey: "sk-test-not-real", fetchImpl });
-  const reply = await complete({ system: "s", user: "u" });
-  assert.equal(requests[0].url, "https://llm.example.test/v1/chat/completions");
-  assert.equal(requests[0].init.headers.authorization, "Bearer sk-test-not-real");
-  assert.equal(requests[0].init.redirect, "manual");
-  assert.doesNotMatch(requests[0].init.body, /sk-test/);
-  assert.equal(JSON.parse(requests[0].init.body).temperature, 0);
-  assert.deepEqual(reply.tokens, { prompt: 800, completion: 60, reasoning: 20 });
-  const moved = api.realModel({ baseUrl: "https://llm.example.test/v1", model: "m", apiKey: "k",
-    fetchImpl: async () => ({ ok: false, status: 307, type: "basic", json: async () => ({}) }) });
-  assert.equal((await moved({ system: "s", user: "u" })).reason, "redirect");
-  assert.equal((await moved({ system: "s", user: "u" })).reason, "redirect", "no second request after a redirect");
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const fake = fakeOpenCode({ reply: () => chatReply(answer({}), { prompt_tokens: 800, completion_tokens: 60, completion_tokens_details: { reasoning_tokens: 20 } }) });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const items = api.buildItems(api.loadCases()).filter((item) => ["antd4-select", "giveup-submit-button"].includes(item.id));
+  const result = await api.evaluate(items, api.clientModel({ client, model: "chat-model" }), { runs: 1 });
+  const post = fake.posts()[0];
+  assert.deepEqual(Object.keys(post.body), ["model", "temperature", "messages"]);
+  assert.equal(post.headers.authorization, `Bearer ${KEY}`);
+  assert.doesNotMatch(post.rawBody, /sk-test/);
+  assert.equal(post.body.messages[0].content, api.SYSTEM_PROMPT);
+  assert.equal(result.total.avgPromptTokens, 800);
+  assert.equal(result.total.avgReasoningTokens, 20);
+  const output = api.benchOutput("chat-model", result, { runs: 1, protocol: "chat-completions" });
+  assert.equal(output.task, "control-recognition");
+  assert.equal(output.score.label.startsWith("整条对"), true);
+  assert.equal(output.requests.length, fake.posts().length);
+  assert.match(output.requests[0].item, /#1$/);
+  assert.deepEqual([output.requests[0].input, output.requests[0].output, output.requests[0].reasoning], [800, 60, 20]);
+  assert.ok(!JSON.stringify(output).includes(KEY));
 });
 
 test("the command line asks before spending money and keeps raw model output out of the repository", () => {
-  const run = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8",
-    env: { ...process.env, RESUME_PRO_EVAL_API_KEY: "", ...env } });
-  const noKey = run(["--base-url", "https://llm.example.test/v1", "--model", "m", "--confirm-paid"]);
+  const withKey = { OPENCODE_API_KEY: "sk-test-not-real", OPENCODE_BASE_URL: "https://opencode.example.test/v1" };
+  const run = (args, extra = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8",
+    env: { ...process.env, OPENCODE_API_KEY: "", OPENCODE_BASE_URL: "", ...extra } });
+  const noKey = run(["--model", "m", "--confirm-paid"]);
   assert.equal(noKey.status, 2);
-  const unconfirmed = run(["--base-url", "https://llm.example.test/v1", "--model", "m"], { RESUME_PRO_EVAL_API_KEY: "sk-test-not-real" });
+  const unconfirmed = run(["--model", "m"], withKey);
   assert.equal(unconfirmed.status, 2);
   assert.match(unconfirmed.stderr, /--confirm-paid/);
-  const tooMany = run(["--base-url", "https://llm.example.test/v1", "--model", "m", "--confirm-paid", "--runs", "10", "--max-requests", "50"], { RESUME_PRO_EVAL_API_KEY: "sk-test-not-real" });
+  const tooMany = run(["--model", "m", "--confirm-paid", "--runs", "10", "--max-requests", "50"], withKey);
   assert.equal(tooMany.status, 2);
   assert.match(tooMany.stderr, /--max-requests/);
   const inRepo = run(["--mock", "expected", "--raw-dir", path.join(__dirname, "fixtures", "control-recognition", "raw")]);

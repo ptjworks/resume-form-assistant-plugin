@@ -15,10 +15,13 @@
 node scripts/eval-fill.mjs --mock empty
 ```
 
-真实模型**会产生费用**，只在改提示词或推荐模型时手动运行，不进 CI。Key 只从环境变量 `RESUME_PRO_EVAL_API_KEY` 读，用 1Password 注入：
+真实模型**计入 OpenCode Go 额度**，只在改提示词或推荐模型时手动运行，不进 CI。请求走 `scripts/lib/model-client.mjs`
+（只接 OpenCode Go，和桌面的默认档一样非流式、120 秒），Key 和地址只从环境变量 `OPENCODE_API_KEY`、`OPENCODE_BASE_URL` 读，用 1Password 注入：
 
 ```bash
-op-dev run --env-file <只写 RESUME_PRO_EVAL_API_KEY=op://… 的文件> -- node scripts/eval-fill.mjs --base-url https://api.example.com/v1 --model some-model --confirm-paid --runs 3 --out eval-fill.json
+op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（用 __DEFAULT__ 时再加 OPENCODE_DEFAULT_MODEL）op:// 引用的仓库外文件> -- node scripts/eval-fill.mjs --model <id 或 __DEFAULT__> --confirm-paid --runs 3 --out eval-fill.json
 ```
 
-输出每种写法的填对、填错、没填、该空着、开放题被现写的题数，发出的字节数和平均耗时，再列出两种写法结论不同的题。加 `--verbose` 在控制台看这些题各填了什么；结果文件里没有填的值，也没有模型原文。
+输出每种写法的填对、填错、没填、该空着、开放题被现写的题数，发出的字节数和平均耗时，再列出两种写法结论不同的题。加 `--verbose` 在控制台看这些题各填了什么。
+`--out` 是跑分的统一格式（task 为 fill-keys / fill-values，两种都跑时分两个文件），主指标是填对率（该填的题里填对的比例）；
+结果文件里没有填的值，也没有模型原文，原文只写到 `--raw-dir`（必须在仓库外）。多个模型一起比用 `scripts/bench-models.mjs`。

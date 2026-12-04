@@ -20,17 +20,21 @@
 // 模拟模型（不联网，CI 里也跑）：node scripts/eval-control-recognition.mjs --mock expected|empty|forbidden
 // 现有代码的核对：node scripts/eval-control-recognition.mjs --check-code [--write]
 // 看某个用例发给模型的大纲：node scripts/eval-control-recognition.mjs --show <用例>[~v] [--step 1|2]
-// 真实模型（会产生费用，不进 CI）：Key 只从环境变量读，用 1Password 注入：
-//   op-dev run --env-file <只写 RESUME_PRO_EVAL_API_KEY=op://… 的文件> -- node scripts/eval-control-recognition.mjs \
-//     --base-url https://host/v1 --model name --confirm-paid [--runs 3] [--concurrency 2] [--out result.json] [--raw-dir <仓库外的目录>]
+// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs，和桌面的默认档一样非流式、120 秒。
+// Key 和地址只从环境变量读，用 1Password 注入：
+//   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-control-recognition.mjs \
+//     --model <id 或 __DEFAULT__> --confirm-paid [--runs 3] [--concurrency 3] [--out result.json] [--raw-dir <仓库外的目录>]
 //   --raw-dir 把模型原文逐条写进仓库外的目录，同一个目录再跑会跳过已经有回答的请求（断了可以接着跑）。
 //   --max-requests N 计划的请求数超过 N 就不发（默认 400）。
-// 结果文件（--out）只有计数、耗时和 token 数，不含模型原文。
-import { readFileSync, readdirSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from "node:fs";
+// --out 是统一格式（scripts/lib/bench-common.mjs，task 是 control-recognition），只有计数、耗时和 token 数，不含模型原文。
+// 主指标是「整条对」：不该放弃的条目上，触发器、打字框、弹层、选项、确定按钮都对。
+import { readFileSync, readdirSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, dirname, resolve, relative, isAbsolute } from "node:path";
+import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
+import { defaultModelClient, NON_STREAM_TIMEOUT_MS } from "./lib/model-client.mjs";
+import { benchResult, requestRow, rawWriter, insideRepo, checkRealModel, safeName } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
 const { JSDOM } = require("jsdom");
@@ -541,53 +545,26 @@ export function mockModel(kind) {
   };
 }
 
-// http 只在 --allow-http 时、而且只发到本机：Key 在请求头里。
-export function baseUrlAllowed(baseUrl, allowHttp = false) {
-  let url;
-  try { url = new URL(baseUrl); } catch { return false; }
-  const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(url.hostname);
-  return url.protocol === "https:" || (allowHttp && url.protocol === "http:" && local);
-}
-
-// OpenAI 兼容接口：system + user，temperature 0，非流式。服务商要求跳转时不跟过去，之后也不再发。
-export function realModel({ baseUrl, model, apiKey, maxTokens = 0, timeoutMs = 180000, fetchImpl = fetch }) {
-  const complete = async ({ system, user }) => {
-    if (complete.redirected) return { ok: false, reason: "redirect" };
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await fetchImpl(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
-        method: "POST", redirect: "manual", signal: controller.signal,
-        headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}`, "user-agent": "control-recognition-eval/0.1" },
-        body: JSON.stringify({ model, temperature: 0, stream: false, ...(maxTokens ? { max_tokens: maxTokens } : {}),
-          messages: [{ role: "system", content: system }, { role: "user", content: user }] })
-      });
-      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) { complete.redirected = true; return { ok: false, reason: "redirect" }; }
-      if (!response.ok) return { ok: false, reason: `http_${response.status}` };
-      const body = await response.json();
-      const usage = body.usage || {};
-      const tokens = { prompt: usage.prompt_tokens || 0, completion: usage.completion_tokens || 0,
-        reasoning: usage.completion_tokens_details?.reasoning_tokens || 0 };
-      return { ok: true, text: body.choices?.[0]?.message?.content || "", tokens };
-    } catch (error) {
-      return { ok: false, reason: error?.name === "AbortError" ? "timeout" : "request_failed" };
-    } finally { clearTimeout(timer); }
+// 用 model-client 问真实模型：和桌面的默认档一样非流式、120 秒。
+export function clientModel({ client = defaultModelClient, model, seen = {} }) {
+  return async ({ system, user }) => {
+    const result = await client.complete({ model, system, user, stream: false, timeoutMs: NON_STREAM_TIMEOUT_MS });
+    seen.protocol ||= result.protocol;
+    return result;
   };
-  complete.redirected = false;
-  return complete;
 }
 
 // ---------- 评测 ----------
 
-// 模型的回复统一成一个形状：模拟模型只给 text；真实模型带 usage（输入、输出、推理、缓存命中）和耗时。
+// 模型的回复统一成一个形状：模拟模型只给 text；真实模型（model-client）带 usage（输入、输出、推理、缓存命中）和耗时。
+// errorDetail、finishReason 只进原文目录，不进结果文件。
 function normalizeReply(reply, ms) {
-  const tokens = reply.tokens;
-  const usage = reply.usage || (tokens ? { input: tokens.prompt ?? null, output: tokens.completion ?? null, reasoning: tokens.reasoning ?? null, cached: null } : null);
-  return { ok: reply.ok !== false, text: reply.text || "", reason: reply.ok === false ? reply.reason || reply.errorCode || "request_failed" : "",
-    usage, httpStatus: reply.httpStatus ?? null, ttfbMs: reply.timing?.ttfbMs ?? null, ms: reply.timing?.totalMs ?? ms };
+  return { ok: reply.ok !== false, text: reply.text || "", reason: reply.ok === false ? reply.errorCode || reply.reason || "request_failed" : "",
+    usage: reply.usage || null, httpStatus: reply.httpStatus ?? null, ttfbMs: reply.timing?.ttfbMs ?? null, ms: reply.timing?.totalMs ?? ms,
+    errorDetail: reply.errorDetail || "", finishReason: reply.finishReason ?? null };
 }
 
-// model({ item, step, outline, outlines, system, user }) → { text, tokens? } 或 { ok:false, reason }。
+// model({ item, step, outline, outlines, system, user }) → { text } 或 model-client 的结果（失败时 ok 为 false）。
 // cache：已经有的回答（--raw-dir 接着跑），键是「条目|第几次|第几问」。onReply 每拿到一条回答调用一次。
 export async function evaluate(items, model, { runs = 1, concurrency = 1, cache = new Map(), onReply = () => {}, now = () => performance.now() } = {}) {
   const prepared = items.map((item) => ({ item, outlines: outlinesFor(item) }));
@@ -630,6 +607,38 @@ export async function evaluate(items, model, { runs = 1, concurrency = 1, cache 
     byItem: Object.fromEntries(items.map((item) => [item.id, summarize(rows.filter((row) => row.item === item.id))])),
     total: summarize(rows), rows
   };
+}
+
+// 统一格式里的得分。主指标「整条对」只算不该放弃的条目；填错率是肯定但错的比例（所有条目，含该放弃的）。
+export function benchScore(result) {
+  const t = result.total, g = result.byGroup;
+  const requests = t.requests;
+  return {
+    primary: t.operable, label: "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+    details: { wrongRate: t.confidentWrongRate, confidentWrong: t.confidentWrong, triggerAndPopup: t.triggerAndPopup, trigger: t.trigger,
+      popup: t.popup, option: t.option, confirm: t.confirm, wrongConfirm: t.wrongConfirm, input: t.input, display: t.display, kind: t.kind,
+      dateMethod: t.dateMethod, falseGiveUp: t.falseGiveUp, falseGiveUpRate: ratio(t.falseGiveUp, t.runs - (g.giveup?.runs || 0)),
+      giveUpRight: t.giveUpRight, forbiddenPicks: t.forbiddenPicks, invalid: t.invalid, badFormatRate: ratio(t.invalid, t.runs),
+      byGroup: Object.fromEntries(Object.entries(g).filter(([, s]) => s.runs).map(([name, s]) => [name, { runs: s.runs, operable: s.operable,
+        triggerAndPopup: s.triggerAndPopup, falseGiveUp: s.falseGiveUp, giveUpRight: s.giveUpRight, confidentWrong: s.confidentWrong,
+        forbiddenPicks: s.forbiddenPicks }])),
+      itemRuns: t.runs, requests, failedRequests: t.failedRequests, failRate: ratio(t.failedRequests, requests) }
+  };
+}
+
+export function benchOutput(model, result, { runs, protocol }) {
+  return benchResult({ task: "control-recognition", model, protocol, runs, score: benchScore(result),
+    requests: result.rows.flatMap((row) => row.requests.map((request) => requestRow(`${row.item}#${request.step}`, row.run + 1, request))) });
+}
+
+// 跑分（scripts/bench-models.mjs）调用：全部条目跑 runs 遍，交回统一格式。原文追加到 rawDir。
+export async function runBenchTask({ task = "control-recognition", model, runs = 1, client = defaultModelClient, rawDir = "", concurrency = 3 }) {
+  if (task !== "control-recognition") throw new Error(`eval-control-recognition 不认识这个任务：${task}`);
+  const seen = {};
+  const raw = rawWriter(rawDir, model, task);
+  const onReply = (key, reply, meta) => raw?.({ key, ...meta, run: meta.run + 1, reply });
+  const result = await evaluate(buildItems(loadCases()), clientModel({ client, model, seen }), { runs, concurrency, onReply });
+  return benchOutput(model, result, { runs, protocol: seen.protocol || null });
 }
 
 // ---------- 现有代码的核对（jsdom 模拟页面） ----------
@@ -803,11 +812,6 @@ export async function codeCheck(cases, options = {}) {
 
 // ---------- 命令行 ----------
 
-function insideRepo(path) {
-  const rel = relative(ROOT, resolve(path));
-  return !rel.startsWith("..") && !isAbsolute(rel);
-}
-
 async function main(argv) {
   const option = (name) => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : ""; };
   const cases = loadCases(option("--corpus") || undefined);
@@ -831,52 +835,37 @@ async function main(argv) {
     return;
   }
   const runs = Math.max(1, Math.min(10, Number(option("--runs")) || 1));
-  const concurrency = Math.max(1, Math.min(8, Number(option("--concurrency")) || 1));
+  const concurrency = Math.max(1, Math.min(3, Number(option("--concurrency")) || 1));
   let model, label;
+  const seen = {};
   if (option("--mock")) {
     model = mockModel(option("--mock"));
     label = `mock:${option("--mock")}`;
+    seen.protocol = "mock";
   } else {
-    const baseUrl = option("--base-url"), name = option("--model"), apiKey = process.env.RESUME_PRO_EVAL_API_KEY || "";
-    if (!baseUrl || !name || !apiKey) {
-      console.error("真实模型评测需要 --base-url、--model 和环境变量 RESUME_PRO_EVAL_API_KEY；只想检查流程请用 --mock expected。");
-      process.exit(2);
-    }
-    if (!baseUrlAllowed(baseUrl, argv.includes("--allow-http"))) {
-      console.error("--base-url 要用 https（本机 localhost、127.0.0.1、::1 上的 http 服务加 --allow-http）。");
-      process.exit(2);
-    }
     const planned = items.length * runs * 2;
     const limit = Number(option("--max-requests")) || 400;
     if (planned > limit) { console.error(`计划最多 ${planned} 次请求，超过 --max-requests ${limit}。`); process.exit(2); }
-    if (!argv.includes("--confirm-paid")) {
-      console.error(`这会向 ${new URL(baseUrl).host} 发送最多 ${planned} 次请求并产生费用。确认后加上 --confirm-paid 再运行。`);
-      process.exit(2);
-    }
-    model = realModel({ baseUrl, model: name, apiKey, maxTokens: Number(option("--max-tokens")) || 0 });
-    model.label = `${new URL(baseUrl).host} / ${name}`;
-    const call = model;
-    model = ({ system, user }) => call({ system, user });
-    label = call.label;
-    model.redirected = () => call.redirected;
+    label = checkRealModel(argv, { planned, script: "eval-control-recognition.mjs" });
+    defaultModelClient.newSession();
+    model = clientModel({ client: defaultModelClient, model: label, seen });
   }
   // 原文只写到仓库外的目录；同一个目录再跑时跳过已经拿到回答的请求。
   const cache = new Map();
   let rawFile = "";
   if (option("--raw-dir")) {
     if (insideRepo(option("--raw-dir"))) { console.error("--raw-dir 要放在仓库外面：模型原文不进仓库。"); process.exit(2); }
-    mkdirSync(option("--raw-dir"), { recursive: true });
-    rawFile = join(option("--raw-dir"), `${label.replace(/[^\w.-]+/g, "_")}.jsonl`);
+    rawWriter(option("--raw-dir"), label, "control-recognition");
+    rawFile = join(option("--raw-dir"), `${safeName(label)}__control-recognition.jsonl`);
     if (existsSync(rawFile)) {
       for (const line of readFileSync(rawFile, "utf8").split(/\r?\n/).filter(Boolean)) {
         const entry = JSON.parse(line);
-        if (entry.reply.ok) cache.set(entry.key, entry.reply);
+        if (entry.key && entry.reply?.ok) cache.set(entry.key, entry.reply);
       }
     }
   }
-  const onReply = (key, reply, meta) => { if (rawFile) appendFileSync(rawFile, `${JSON.stringify({ key, ...meta, reply })}\n`); };
+  const onReply = (key, reply, meta) => { if (rawFile) appendFileSync(rawFile, `${JSON.stringify({ at: new Date().toISOString(), key, ...meta, run: meta.run + 1, reply })}\n`); };
   const result = await evaluate(items, model, { runs, concurrency, cache, onReply });
-  if (model.redirected?.()) { console.error("服务商要求跳转到别的地址，评测停下了：没有跟过去。"); process.exit(3); }
   const sent = result.rows.flatMap((row) => row.requests).filter((request) => !request.cached).length;
   console.log(`模型：${label}；${items.length} 个条目 × ${runs} 次；这次实际发出 ${sent} 次请求`);
   const table = (entries) => Object.fromEntries(entries.map(([name, s]) => [name, {
@@ -887,12 +876,7 @@ async function main(argv) {
   }]));
   console.table(table(Object.entries(result.byGroup).filter(([, s]) => s.runs)));
   if (argv.includes("--by-item")) console.table(table(Object.entries(result.byItem)));
-  if (option("--out")) {
-    const output = { model: label, at: new Date().toISOString(), runs, items: items.map((item) => ({ id: item.id, group: item.group })),
-      byGroup: result.byGroup, byItem: result.byItem,
-      rows: result.rows.map(({ requests, ...row }) => ({ ...row, requests: requests.map(({ step, ok, ms, usage, reason }) => ({ step, ok, ms, usage, reason })) })) };
-    writeFileSync(option("--out"), `${JSON.stringify(output, null, 2)}\n`);
-  }
+  if (option("--out")) writeFileSync(option("--out"), `${JSON.stringify(benchOutput(label, result, { runs, protocol: seen.protocol || null }), null, 2)}\n`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {

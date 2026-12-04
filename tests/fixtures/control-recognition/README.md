@@ -73,9 +73,12 @@ node scripts/eval-control-recognition.mjs --mock expected        # 模拟模型�
 node scripts/eval-control-recognition.mjs --show moka-select~v --step 2   # 看发给模型的大纲
 ```
 
-真实模型会产生费用，只手动运行。Key 只从环境变量 `RESUME_PRO_EVAL_API_KEY` 读，用 1Password 注入；`--raw-dir` 必须在仓库外：
+真实模型计入 OpenCode Go 额度，只手动运行。请求走 `scripts/lib/model-client.mjs`（只接 OpenCode Go，和桌面的默认档一样非流式），
+Key 和地址只从环境变量 `OPENCODE_API_KEY`、`OPENCODE_BASE_URL` 读，用 1Password 注入；`--raw-dir` 必须在仓库外：
 
 ```bash
-op-dev run --env-file <只写 RESUME_PRO_EVAL_API_KEY=op://… 的文件> -- node scripts/eval-control-recognition.mjs \
-  --base-url https://host/v1 --model name --confirm-paid --runs 3 --concurrency 2 --raw-dir <仓库外的目录> --out <仓库外的文件>
+op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（用 __DEFAULT__ 时再加 OPENCODE_DEFAULT_MODEL）op:// 引用的仓库外文件> -- node scripts/eval-control-recognition.mjs \
+  --model <id 或 __DEFAULT__> --confirm-paid --runs 3 --concurrency 3 --raw-dir <仓库外的目录> --out <结果文件>
 ```
+
+`--out` 是跑分的统一格式（见 `scripts/bench-models.mjs`），主指标是「整条对」。多个模型一起比用 `scripts/bench-models.mjs`。
