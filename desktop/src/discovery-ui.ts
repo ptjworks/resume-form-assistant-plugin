@@ -2,7 +2,7 @@ import type { Invoke } from "./api.ts";
 import { safeHttpUrl } from "./applications-model.ts";
 import { mountDiscoveryCities } from "./discovery-cities.ts";
 import { mountDiscoveryOnline } from "./discovery-online.ts";
-import { discoverySaveButton, type SaveDiscoveryJob } from "./discovery-save.ts";
+import { dateLabel, renderDiscoveryList, type DiscoveryListJob, type SaveDiscoveryJob } from "./discovery-list.ts";
 import { must } from "./dom.ts";
 
 interface DiscoveryJob {
@@ -30,13 +30,23 @@ type DiscoveryUpdate =
   | { status: "current" | "installed"; version: string };
 
 const numberFormat = new Intl.NumberFormat("zh-CN");
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", timeZone: "Asia/Shanghai" });
 const categoryLabels = new Map([["campus", "校招"], ["intern", "实习"], ["social", "社招"]]);
 
-function dateLabel(value: string | null): string | undefined {
-  if (!value) return undefined;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? undefined : dateFormat.format(date);
+function localListJob(job: DiscoveryJob): DiscoveryListJob {
+  const url = safeHttpUrl(job.url);
+  return {
+    title: job.title,
+    company: job.company,
+    location: job.cities.join("、"),
+    category: categoryLabels.get(job.category),
+    deadline: job.deadline,
+    lastSeen: job.lastSeen,
+    source: url ? {
+      url,
+      label: job.linkKind === "source_notice" ? "查看公告 ↗" : job.linkKind === "project_listing" ? "查看项目列表 ↗" : undefined,
+      saveUrl: job.linkKind === "source_page" ? job.url : undefined,
+    } : undefined,
+  };
 }
 
 export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
@@ -106,72 +116,6 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
     updateStatus.textContent = [observation, updateMessage].filter(Boolean).join(" · ");
   }
 
-  function jobRow(job: DiscoveryJob) {
-    const li = document.createElement("li");
-    li.className = "discovery-job";
-    const heading = document.createElement("div");
-    heading.className = "discovery-job-title";
-    const title = document.createElement("h3");
-    title.textContent = job.title;
-    const kind = document.createElement("p");
-    kind.className = "discovery-kind";
-    kind.textContent = categoryLabels.get(job.category) ?? "招聘类型未注明";
-    heading.append(title, kind);
-
-    const employer = document.createElement("div");
-    employer.className = "discovery-employer";
-    const name = document.createElement("strong");
-    name.textContent = job.company;
-    const locations = document.createElement("p");
-    locations.textContent = job.cities.join("、") || "城市未注明";
-    employer.append(name, locations);
-
-    const dates = document.createElement("div");
-    dates.className = "discovery-dates";
-    const deadline = document.createElement("span");
-    const end = dateLabel(job.deadline);
-    deadline.textContent = end ? end + "截止" : "截止日未注明";
-    const observed = document.createElement("p");
-    observed.className = "discovery-observed";
-    const seen = dateLabel(job.lastSeen);
-    observed.textContent = seen ? "上次看到 " + seen : "上次观测时间未知";
-    dates.append(deadline, observed);
-
-    const actions = document.createElement("div");
-    actions.className = "discovery-actions";
-    const url = safeHttpUrl(job.url);
-    if (url) {
-      const link = document.createElement("a");
-      link.className = "app-quiet";
-      link.href = url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = job.linkKind === "source_notice" ? "查看公告 ↗" : job.linkKind === "project_listing" ? "查看项目列表 ↗" : "打开原页 ↗";
-      actions.append(link);
-      if (job.linkKind === "source_page") {
-        actions.append(discoverySaveButton(save, {
-          company: job.company, title: job.title, location: job.cities.join("、"), url: job.url,
-        }, status));
-      }
-    }
-    li.append(heading, employer, dates, actions);
-    return li;
-  }
-
-  function renderRows(target: HTMLElement, jobs: DiscoveryJob[]) {
-    target.replaceChildren();
-    if (!jobs.length) return;
-    const columns = document.createElement("li");
-    columns.className = "discovery-columns";
-    columns.setAttribute("aria-hidden", "true");
-    for (const heading of ["岗位", "公司 · 城市", "截止日期", "操作"]) {
-      const label = document.createElement("span");
-      label.textContent = heading;
-      columns.append(label);
-    }
-    target.append(columns, ...jobs.map(jobRow));
-  }
-
   function renderPager(page: DiscoveryPage, focus: boolean) {
     pages.replaceChildren();
     const last = Math.ceil(page.total / page.pageSize);
@@ -214,8 +158,8 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
       if (request !== generation) return;
       const recent = page.items.filter(job => !job.unconfirmed);
       const unconfirmed = page.items.filter(job => job.unconfirmed);
-      renderRows(list, recent);
-      renderRows(olderList, unconfirmed);
+      renderDiscoveryList(list, recent.map(localListJob), save, status);
+      renderDiscoveryList(olderList, unconfirmed.map(localListJob), save, status);
       list.hidden = recent.length === 0;
       older.hidden = unconfirmed.length === 0;
       empty.hidden = page.total !== 0;

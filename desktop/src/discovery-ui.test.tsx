@@ -62,7 +62,16 @@ test("discovery queries only the selected catalog and presents online results as
   expect(invoke).not.toHaveBeenCalled();
   fireEvent.submit(form);
   expect(await online.findByText("供应商返回的关联岗位")).toBeTruthy();
-  expect(online.getByRole("link",{name:"查看校招宝详情 ↗"}).getAttribute("href")).toBe(providerUrl);
+  expect(online.getByRole("link",{name:"打开原页 ↗"}).getAttribute("href")).toBe(providerUrl);
+  const localList = document.getElementById("discovery-list")!;
+  const onlineList = document.getElementById("discovery-online-results")!;
+  expect(onlineList.firstElementChild?.outerHTML).toBe(localList.firstElementChild?.outerHTML);
+  expect(Array.from(onlineList.firstElementChild!.children, cell => cell.textContent)).toEqual([
+    "岗位", "公司 · 城市", "截止日期", "操作",
+  ]);
+  expect(Array.from(onlineList.children[1].children, cell => cell.className)).toEqual(
+    Array.from(localList.children[1].children, cell => cell.className),
+  );
   expect(invoke.mock.calls).toEqual([
     ["search_xiaozhaobao_jobs_cmd", {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"国企", page:1}],
   ]);
