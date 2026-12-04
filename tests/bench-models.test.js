@@ -1,0 +1,282 @@
+// 多模型跑分（scripts/bench-models.mjs）和榜单（scripts/bench-report.mjs）：用假的 model-client 和假的评测，
+// 检查跳过已有结果、按遍数一轮一轮跑、并发上限、撞限额停模型 / 全部停、周用量到线就停、额度前后差、汇总的算法。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { env, fakeOpenCode, chatReply, KEY } = require("./helpers/fake-opencode.js");
+
+const loadBench = () => import("../scripts/bench-models.mjs");
+const loadReport = () => import("../scripts/bench-report.mjs");
+const loadCommon = () => import("../scripts/lib/bench-common.mjs");
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-models-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const okReply = (model) => ({ ok: true, text: "[]", errorCode: null, httpStatus: 200, protocol: "chat-completions",
+  usage: { input: 1000, output: 50, reasoning: null, cached: null }, timing: { ttfbMs: null, totalMs: 40 }, model });
+const quotaReply = (limitName = null, errorDetail = "insufficient balance") => ({ ok: false, text: "", errorCode: "quota_exhausted", httpStatus: 429,
+  protocol: "chat-completions", usage: { input: null, output: null, reasoning: null, cached: null }, timing: { ttfbMs: null, totalMs: 5 }, limitName, errorDetail });
+const meter = (weekly, monthly = 53) => ({ ok: true, rolling: { percent: 0, status: "ok" }, weekly: { percent: weekly, status: "ok" }, monthly: { percent: monthly, status: "ok" } });
+
+// 假的 model-client：reply(model, args) 决定回什么；delayMs 让请求在路上停一会儿（测并发）。
+function fakeClient({ reply = (model) => okReply(model), usage = () => meter(50), delayMs = 0 } = {}) {
+  const calls = [];
+  const inFlight = { total: 0, maxTotal: 0, per: new Map(), maxPer: 0 };
+  return {
+    calls, inFlight,
+    async complete(args) {
+      calls.push({ model: args.model, user: args.user, signal: args.signal });
+      inFlight.total += 1;
+      inFlight.per.set(args.model, (inFlight.per.get(args.model) || 0) + 1);
+      inFlight.maxTotal = Math.max(inFlight.maxTotal, inFlight.total);
+      inFlight.maxPer = Math.max(inFlight.maxPer, inFlight.per.get(args.model));
+      try {
+        if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return reply(args.model, args);
+      } finally {
+        inFlight.total -= 1;
+        inFlight.per.set(args.model, inFlight.per.get(args.model) - 1);
+      }
+    },
+    usage: async () => usage(),
+    describe: async (model) => ({ model, errorCode: null, protocol: "chat-completions", productUsable: true, name: null, training: false, monthlyUsage: 60 })
+  };
+}
+
+// 假的评测：每个任务同时发 perTask 个请求，主指标是成功的比例。invocations 记下谁在第几轮被叫。
+async function fakeRunners(tasks, { perTask = 2, invocations = [] } = {}) {
+  const { requestRow, benchResult } = await loadCommon();
+  const runner = async ({ task, model, client }) => {
+    invocations.push({ task, model });
+    const replies = await Promise.all(Array.from({ length: perTask }, (_, index) => client.complete({ system: "s", user: `${task}#${index}` })));
+    return benchResult({ task, model, protocol: "chat-completions", runs: 1,
+      score: { primary: replies.filter((reply) => reply.ok).length / replies.length, label: "成功比例", details: { pageRuns: perTask } },
+      requests: replies.map((reply, index) => requestRow(`${task}#${index}`, 1, reply)) });
+  };
+  return Object.fromEntries(tasks.map((task) => [task, async () => runner]));
+}
+
+const quiet = () => {};
+
+test("every model, task and pass gets its own result file; passes go breadth-first; existing files are skipped", async (t) => {
+  const { runBench, resultFile } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys", "deep-analysis"];
+  // a 的 fill-keys 第 1 遍已经有了（上次跑到一半）。
+  fs.writeFileSync(resultFile(dir, "a", "fill-keys", 1), JSON.stringify({ task: "fill-keys", model: "a", marker: "old" }));
+  const client = fakeClient();
+  const invocations = [];
+  const status = await runBench({ models: ["a", "b"], tasks, runs: 2, client, resultsDir: dir, runners: await fakeRunners(tasks, { invocations }), log: quiet, pollMs: 0 });
+  assert.equal(status.stopped, null);
+  assert.equal(status.skipped, 1);
+  assert.equal(status.completed, 7);
+  assert.deepEqual(status.incomplete, []);
+  assert.equal(JSON.parse(fs.readFileSync(resultFile(dir, "a", "fill-keys", 1), "utf8")).marker, "old", "an existing result is not overwritten");
+  for (const model of ["a", "b"]) for (const task of tasks) for (const run of [1, 2]) assert.ok(fs.existsSync(resultFile(dir, model, task, run)));
+  const second = JSON.parse(fs.readFileSync(resultFile(dir, "b", "deep-analysis", 2), "utf8"));
+  assert.equal(second.runs, 1);
+  assert.ok(second.requests.every((request) => request.run === 2), "requests carry the pass number");
+  // 先每个模型跑第 1 遍，再第 2 遍。
+  const modelsInOrder = invocations.map((call) => call.model);
+  assert.deepEqual(modelsInOrder, ["a", "b", "b", "a", "a", "b", "b"]);
+  const models = JSON.parse(fs.readFileSync(path.join(dir, "_models.json"), "utf8"));
+  assert.deepEqual(models.models.map((model) => model.model), ["a", "b"]);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, "_status.json"), "utf8"));
+  assert.equal(saved.completed, 7);
+});
+
+test("no more than 8 requests in flight in all and no more than 3 per model", async (t) => {
+  const { runBench } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys", "fill-values", "deep-analysis", "control-recognition"];
+  const client = fakeClient({ delayMs: 5 });
+  await runBench({ models: ["a", "b", "c"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks, { perTask: 6 }),
+    concurrency: 20, perModel: 9, parallelModels: 3, log: quiet, pollMs: 0 });
+  assert.equal(client.calls.length, 3 * 4 * 6);
+  assert.ok(client.inFlight.maxPer <= 3, `per model ${client.inFlight.maxPer}`);
+  assert.ok(client.inFlight.maxTotal <= 8, `in all ${client.inFlight.maxTotal}`);
+  assert.ok(client.inFlight.maxTotal > 3, "models do run side by side");
+});
+
+test("a model that runs out of quota stops its remaining tasks while the others go on", async (t) => {
+  const { runBench, resultFile } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys", "deep-analysis"];
+  const client = fakeClient({ reply: (model) => (model === "b" ? quotaReply() : okReply(model)) });
+  const status = await runBench({ models: ["a", "b", "c"], tasks, runs: 2, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+  assert.equal(status.stopped, null, "one model's quota does not stop the bench");
+  assert.deepEqual(Object.keys(status.exhausted), ["b"]);
+  assert.ok(client.calls.filter((call) => call.model === "b").length <= 3, "b gets no new requests once it is out of quota");
+  for (const model of ["a", "c"]) for (const task of tasks) for (const run of [1, 2]) assert.ok(fs.existsSync(resultFile(dir, model, task, run)));
+  for (const task of tasks) for (const run of [1, 2]) assert.ok(!fs.existsSync(resultFile(dir, "b", task, run)), "a half-run task writes no result");
+  assert.equal(status.incomplete.filter((entry) => entry.model === "b").length, 4);
+  assert.ok(status.incomplete.every((entry) => entry.why === "quota_exhausted"));
+});
+
+test("three models out of quota stop everything", async (t) => {
+  const { runBench } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys"];
+  const client = fakeClient({ reply: (model) => (model === "e" ? okReply(model) : quotaReply()) });
+  const status = await runBench({ models: ["a", "b", "c", "d", "e"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+  assert.match(status.stopped, /3 个模型撞限额/);
+  assert.deepEqual(Object.keys(status.exhausted), ["a", "b", "c"]);
+  assert.equal(client.calls.filter((call) => ["d", "e"].includes(call.model)).length, 0);
+});
+
+test("the OpenCode Go weekly or monthly limit stops every real call at once and cancels the ones in flight", async (t) => {
+  const { runBench } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys", "deep-analysis"];
+  const client = fakeClient({ reply: (model) => (model === "b" ? quotaReply("weekly", '{"type":"GoUsageLimitError","limitName":"weekly"}') : okReply(model)) });
+  const status = await runBench({ models: ["a", "b", "c"], tasks, runs: 3, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+  assert.match(status.stopped, /weekly/);
+  assert.equal(client.calls.filter((call) => call.model === "c").length, 0, "no model after it is asked");
+  assert.ok(client.calls.filter((call) => call.model === "b").every((call) => call.signal.aborted), "in-flight requests are cancelled");
+  assert.ok(status.incomplete.some((entry) => entry.model === "c" && entry.run === 1));
+  assert.ok(status.incomplete.some((entry) => entry.model === "a" && entry.run === 3), "later passes are listed as not run");
+  // 没有标明是哪一档、但说是 GoUsageLimitError 的，也是整个账号的额度。
+  const other = tempDir(t);
+  const plain = fakeClient({ reply: (model) => (model === "a" ? quotaReply(null, "GoUsageLimitError: rolling usage limit reached") : okReply(model)) });
+  const stopped = await runBench({ models: ["a", "b"], tasks, runs: 1, client: plain, resultsDir: other, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+  assert.ok(stopped.stopped);
+  assert.equal(plain.calls.filter((call) => call.model === "b").length, 0);
+});
+
+test("usage is checked before and after each model; the weekly line stops the bench and the per-model difference is kept", async (t) => {
+  const { runBench } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys"];
+  const readings = [50, 60, 66];
+  let index = 0;
+  const client = fakeClient({ usage: () => meter(readings[Math.min(index++, readings.length - 1)], 53 + index) });
+  const status = await runBench({ models: ["a", "b"], tasks, runs: 2, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0, stopWeekly: 65 });
+  assert.match(status.stopped, /66% 到了 65%/);
+  assert.equal(client.calls.filter((call) => call.model === "b").length, 0, "b never starts");
+  const usage = fs.readFileSync(path.join(dir, "_usage.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(usage.slice(0, 3).map((entry) => [entry.phase, entry.model, entry.weekly.percent]), [["before", "a", 50], ["after", "a", 60], ["before", "b", 66]]);
+  const quota = fs.readFileSync(path.join(dir, "_quota.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(quota.length, 1);
+  assert.equal(quota[0].model, "a");
+  assert.equal(quota[0].weekly, 10);
+  assert.equal(quota[0].monthly, 1);
+  // 用量连续查不到就不跑：没有额度保护。
+  const other = tempDir(t);
+  const blind = fakeClient({ usage: () => ({ ok: false, errorCode: "http_500" }) });
+  const blindStatus = await runBench({ models: ["a", "b", "c"], tasks, runs: 1, client: blind, resultsDir: other, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+  assert.match(blindStatus.stopped, /查不到用量/);
+  assert.ok(blind.calls.length <= 2);
+});
+
+test("the real evaluations plug in: fill-keys through a model client against a fake OpenCode, raw text only in the raw dir", async (t) => {
+  const { runBench, resultFile } = await loadBench();
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const dir = tempDir(t);
+  const raw = tempDir(t);
+  const fake = fakeOpenCode({ reply: () => chatReply("[]", { prompt_tokens: 3000, completion_tokens: 20 }) });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const status = await runBench({ models: ["__DEFAULT__"], tasks: ["fill-keys"], runs: 2, client, resultsDir: dir, rawDir: raw, log: quiet, pollMs: 0 });
+  assert.equal(status.completed, 2);
+  const result = JSON.parse(fs.readFileSync(resultFile(dir, "__DEFAULT__", "fill-keys", 2), "utf8"));
+  assert.equal(result.task, "fill-keys");
+  assert.equal(result.model, "__DEFAULT__");
+  assert.equal(result.protocol, "chat-completions");
+  assert.ok(result.requests.length >= 5 && result.requests.every((request) => request.run === 2 && request.input === 3000));
+  assert.equal(fake.posts()[0].body.model, "real-default-id");
+  const written = fs.readdirSync(dir).map((name) => fs.readFileSync(path.join(dir, name), "utf8")).join("\n");
+  assert.ok(!written.includes("real-default-id"), "the default model is only named by its alias");
+  assert.ok(!written.includes(KEY));
+  assert.ok(fs.existsSync(path.join(raw, "r1", "__DEFAULT____fill-keys.jsonl")) && fs.existsSync(path.join(raw, "r2", "__DEFAULT____fill-keys.jsonl")));
+  assert.equal(fake.calls.filter((call) => call.url.endsWith("/usage")).length, 4 + 1, "before and after each model in each pass, and once at the end");
+});
+
+test("the report averages the passes and works out failures, tokens, latency, cost per page and measured quota", async () => {
+  const { buildReport, renderMarkdown, summarizeTask, percentile, requestCost } = await loadReport();
+  const req = (run, ok, input, output, totalMs, extra = {}) => ({ item: "p", run, ok, errorCode: ok ? null : "timeout", httpStatus: ok ? 200 : null,
+    input, output, reasoning: null, cached: null, ttfbMs: null, totalMs, ...extra });
+  const fill = (model, run, primary, requests) => ({ task: "fill-keys", model, protocol: "chat-completions", runs: 1, at: "",
+    score: { primary, label: "填对率（该填的题里填对的比例）", details: { wrongRate: 0.1, pageRuns: 2, badFormatRate: 0 } }, requests });
+  const results = [
+    fill("a", 1, 0.8, [req(1, true, 1000, 100, 1000), req(1, true, 3000, 100, 3000)]),
+    fill("a", 2, 0.6, [req(2, true, 2000, 100, 2000), req(2, false, null, null, 120000)]),
+    fill("b", 1, 0.9, [req(1, true, 500, 50, 500, { cached: 400 }), req(1, true, 500, 50, 700, { cached: 400 })]),
+    { task: "deep-analysis", model: "b", protocol: "chat-completions", runs: 1, at: "", score: { primary: 0.5, label: "字段 F1", details: { wrongRate: 0.2, badFormatRate: 0.25 } },
+      requests: [req(1, true, null, null, 9000, { ttfbMs: 800 }), req(1, true, null, null, 11000, { ttfbMs: 1200 })] }
+  ];
+  const prices = { models: {
+    a: { training: false, opencode: { input: 1, output: 2, cacheRead: 0.1 }, official: { input: null, output: null, cached: null } },
+    b: { training: true, opencode: { input: 1, output: 2, cacheRead: 0.1 }, official: { input: 2, output: 4, cached: null } }
+  } };
+  const quota = [{ model: "a", run: 1, weekly: 1.5, monthly: 0.75, parallelModels: 1 }, { model: "a", run: 2, weekly: 0.5, monthly: 0.25, parallelModels: 1 },
+    { model: "b", run: 1, weekly: 9, monthly: 4, parallelModels: 2 }];
+  const status = { stopped: null, exhausted: {}, incomplete: [], models: ["a", "b"], runs: 2 };
+  const report = buildReport({ results, prices, quota, status, usage: [{ ok: true, at: "t0", weekly: { percent: 50 }, monthly: { percent: 53 } }, { ok: true, at: "t1", weekly: { percent: 57 }, monthly: { percent: 56 } }] });
+
+  assert.equal(percentile([5, 1, 3, 2, 4], 50), 3);
+  assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90), 9);
+  assert.equal(requestCost({ input: 1000, output: 100, cached: 400 }, { input: 1, output: 2, cacheRead: 0.1 }), (600 * 1 + 400 * 0.1 + 100 * 2) / 1e6);
+  assert.equal(requestCost({ input: 1000, output: 100, cached: 400 }, { input: 2, output: 4, cached: null }), (1000 * 2 + 100 * 4) / 1e6, "no cache price: cached tokens at the input price");
+
+  const a = report.models.find((row) => row.model === "a");
+  const b = report.models.find((row) => row.model === "b");
+  assert.equal(a.tasks["fill-keys"].primary, 0.7);
+  assert.deepEqual([a.tasks["fill-keys"].min, a.tasks["fill-keys"].max], [0.6, 0.8]);
+  assert.equal(a.tasks["fill-keys"].failRate, 0.25);
+  assert.deepEqual(a.tasks["fill-keys"].errors, { timeout: 1 });
+  assert.equal(a.tasks["fill-keys"].tokens.input, 2000, "token averages are over successful requests");
+  assert.equal(a.tasks["fill-keys"].latency.p50, 2000, "latency only over successful requests");
+  assert.equal(a.tasks["fill-keys"].latency.ttfbP50, null, "first-output time only for the streamed task");
+  assert.equal(b.tasks["deep-analysis"].latency.ttfbP50, 800);
+  assert.equal(b.tasks["deep-analysis"].tokens.withUsage, 0);
+  // a：有用量的 3 个请求平均 (1000+200 + 3000+200 + 2000+200)/3/1e6 美元，4 个请求填了 4 页。
+  assert.equal(a.costPerPage.opencode, Math.round(((1200 + 3200 + 2200) / 3 / 1e6) * 1e6) / 1e6);
+  assert.equal(a.costPerPage.officialMissing, true);
+  assert.equal(b.costPerPage.official, Math.round(((500 * 2 + 50 * 4) / 1e6) * 1e6) / 1e6);
+  assert.equal(a.quota.weekly, 2);
+  assert.equal(a.quota.monthly, 1);
+  assert.equal(b.quota.weekly, null, "passes run side by side with other models are not counted");
+  assert.equal(b.training, true);
+  assert.equal(a.requests, 4);
+  assert.equal(a.failed, 1);
+  assert.equal(b.average, 0.7);
+  assert.deepEqual(report.usage.first, { at: "t0", rolling: null, weekly: 50, monthly: 53 });
+
+  const markdown = renderMarkdown(report);
+  assert.match(markdown, /## 总榜/);
+  assert.match(markdown, /填表·字段名/);
+  assert.match(markdown, /待补/);
+  assert.match(markdown, /70%（60%–80%）/);
+  assert.match(markdown, /b〔训练〕/);
+  assert.match(markdown, /首字 p50/);
+  assert.match(markdown, /timeout ×1/);
+  assert.match(markdown, /周 50% \/ 月 53%/);
+  assert.equal(summarizeTask([results[0]]).runs, 1);
+});
+
+test("the command line asks before spending quota and keeps the raw text outside the repository", () => {
+  const { spawnSync } = require("node:child_process");
+  const script = path.join(__dirname, "..", "scripts", "bench-models.mjs");
+  const withKey = { OPENCODE_API_KEY: "sk-test-not-real", OPENCODE_BASE_URL: "https://opencode.example.test/v1" };
+  const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8",
+    env: { ...process.env, OPENCODE_API_KEY: "", OPENCODE_BASE_URL: "", ...extra } });
+  const base = ["--models", "a,b", "--tasks", "fill-keys", "--results-dir", path.join(os.tmpdir(), "bench-cli-never-written"), "--raw-dir", path.join(os.tmpdir(), "bench-cli-raw")];
+  const noKey = run([...base, "--confirm-paid"]);
+  assert.equal(noKey.status, 2);
+  assert.match(noKey.stderr, /OPENCODE_API_KEY/);
+  const unconfirmed = run(base, withKey);
+  assert.equal(unconfirmed.status, 2);
+  assert.match(unconfirmed.stderr, /--confirm-paid/);
+  const badTask = run(["--models", "a", "--tasks", "nope", "--results-dir", "x", "--raw-dir", "y"], withKey);
+  assert.equal(badTask.status, 2);
+  assert.match(badTask.stderr, /nope/);
+  const inRepo = run(["--models", "a", "--tasks", "fill-keys", "--results-dir", "x", "--raw-dir", path.join(__dirname, "raw"), "--confirm-paid"], withKey);
+  assert.equal(inRepo.status, 2);
+  assert.match(inRepo.stderr, /仓库外/);
+  for (const result of [noKey, unconfirmed, badTask, inRepo]) assert.doesNotMatch(result.stdout + result.stderr, /sk-test-not-real/);
+  assert.ok(!fs.existsSync(path.join(os.tmpdir(), "bench-cli-never-written")));
+});

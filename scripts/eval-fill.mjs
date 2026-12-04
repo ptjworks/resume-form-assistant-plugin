@@ -225,6 +225,8 @@ export function benchScore(rows, pages) {
   const t = tally(rows);
   const byName = new Map(pages.map((page) => [page.name, page]));
   let answerable = 0, scored = 0;
+  // 请求成功、但回的不是插件读得懂的 JSON（ai-worker 记 bad_response）。
+  const badFormat = rows.filter((row) => row.errorCode === "bad_response").length;
   for (const row of rows) {
     const fields = byName.get(row.page)?.fields || [];
     answerable += fields.filter((field) => field.expect !== null).length;
@@ -235,7 +237,7 @@ export function benchScore(rows, pages) {
     details: { correct: t.correct, wrong: t.wrong, missed: t.missed, empty: t.empty, written: t.written, answerable, scored,
       wrongRate: ratio(t.wrong, scored), missedRate: ratio(t.missed, answerable), pageRuns: rows.length,
       requests: t.requests, failedRequests: t.failedRequests, failRate: ratio(t.failedRequests, t.requests), promptBytes: t.promptBytes,
-      aiSilentPages: rows.filter((row) => row.aiFields > 0 && row.aiMatches === 0).length }
+      aiSilentPages: rows.filter((row) => row.aiFields > 0 && row.aiMatches === 0).length, badFormat, badFormatRate: ratio(badFormat, rows.length) }
   };
 }
 

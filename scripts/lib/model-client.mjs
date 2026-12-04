@@ -384,8 +384,9 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
   async function describe(model) {
     const route = await resolve(model);
     const info = route.info || null;
+    // 默认模型只记别名，不写它的真名。
     return { model, errorCode: route.errorCode || null, protocol: route.protocol || null, productUsable: route.protocol === PRODUCT_PROTOCOL && !route.errorCode,
-      name: info?.name || null, training: info?.go?.training ?? null, monthlyUsage: info?.go?.monthly_usage?.go ?? null };
+      name: model === DEFAULT_ALIAS ? null : info?.name || null, training: info?.go?.training ?? null, monthlyUsage: info?.go?.monthly_usage?.go ?? null };
   }
 
   return { complete, newSession, usage, describe };
