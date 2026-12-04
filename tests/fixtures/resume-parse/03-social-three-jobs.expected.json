@@ -1,0 +1,327 @@
+{
+  "id": "03-social-three-jobs",
+  "description": "社招：四段工作（三段正职加一段早年实习），技能栏插在工作经历中间，页眉页脚，至今",
+  "facts": [
+    {
+      "id": "basic.姓名",
+      "group": "基本信息",
+      "key": "姓名",
+      "value": "王五",
+      "exactKeys": [
+        "姓名",
+        "名字",
+        "name",
+        "fullname"
+      ]
+    },
+    {
+      "id": "basic.手机",
+      "group": "基本信息",
+      "key": "手机",
+      "value": "138 0000 0003",
+      "exactKeys": [
+        "手机",
+        "电话",
+        "手机号",
+        "手机号码",
+        "联系电话",
+        "phone",
+        "mobile",
+        "tel"
+      ]
+    },
+    {
+      "id": "basic.邮箱",
+      "group": "基本信息",
+      "key": "邮箱",
+      "value": "wangwu@example.com",
+      "exactKeys": [
+        "邮箱",
+        "电子邮箱",
+        "邮件",
+        "email",
+        "e-mail"
+      ]
+    },
+    {
+      "id": "basic.现居地",
+      "group": "基本信息",
+      "key": "现居地",
+      "value": "示例市示例区"
+    },
+    {
+      "id": "basic.期望城市",
+      "group": "基本信息",
+      "key": "期望城市",
+      "value": "示例市"
+    },
+    {
+      "id": "basic.工作年限",
+      "group": "基本信息",
+      "key": "工作年限",
+      "value": "10年",
+      "alt": [
+        "10 年"
+      ]
+    },
+    {
+      "id": "basic.期望职位",
+      "group": "基本信息",
+      "key": "期望职位",
+      "value": "后端架构师"
+    },
+    {
+      "id": "work0.公司",
+      "group": "工作经历",
+      "key": "工作1公司",
+      "value": "测试咨询（示例）有限公司",
+      "entry": "work:0",
+      "anchor": true
+    },
+    {
+      "id": "work0.职位",
+      "group": "工作经历",
+      "key": "工作1职位",
+      "value": "高级后端工程师 / 技术负责人",
+      "entry": "work:0",
+      "alt": [
+        "高级后端工程师"
+      ]
+    },
+    {
+      "id": "work0.开始时间",
+      "group": "工作经历",
+      "key": "工作1开始时间",
+      "value": "2019.03",
+      "entry": "work:0",
+      "date": "2019-03"
+    },
+    {
+      "id": "work0.结束时间",
+      "group": "工作经历",
+      "key": "工作1结束时间",
+      "value": "至今",
+      "entry": "work:0",
+      "date": "present"
+    },
+    {
+      "id": "work0.工作内容1",
+      "group": "工作经历",
+      "key": "工作1工作内容1",
+      "value": "日均处理订单 80 万笔",
+      "entry": "work:0"
+    },
+    {
+      "id": "work0.工作内容2",
+      "group": "工作经历",
+      "key": "工作1工作内容2",
+      "value": "P99 由 450ms 降至 120ms",
+      "entry": "work:0"
+    },
+    {
+      "id": "work0.工作内容3",
+      "group": "工作经历",
+      "key": "工作1工作内容3",
+      "value": "带领 7 人团队",
+      "entry": "work:0"
+    },
+    {
+      "id": "work1.公司",
+      "group": "工作经历",
+      "key": "工作2公司",
+      "value": "虚构网络有限公司",
+      "entry": "work:1",
+      "anchor": true
+    },
+    {
+      "id": "work1.职位",
+      "group": "工作经历",
+      "key": "工作2职位",
+      "value": "后端工程师",
+      "entry": "work:1"
+    },
+    {
+      "id": "work1.开始时间",
+      "group": "工作经历",
+      "key": "工作2开始时间",
+      "value": "2016.07",
+      "entry": "work:1",
+      "date": "2016-07"
+    },
+    {
+      "id": "work1.结束时间",
+      "group": "工作经历",
+      "key": "工作2结束时间",
+      "value": "2019.02",
+      "entry": "work:1",
+      "date": "2019-02"
+    },
+    {
+      "id": "work1.工作内容1",
+      "group": "工作经历",
+      "key": "工作2工作内容1",
+      "value": "计算耗时由 3 小时缩短到 40 分钟",
+      "entry": "work:1"
+    },
+    {
+      "id": "work2.公司",
+      "group": "工作经历",
+      "key": "工作3公司",
+      "value": "样本信息技术有限公司",
+      "entry": "work:2",
+      "anchor": true
+    },
+    {
+      "id": "work2.职位",
+      "group": "工作经历",
+      "key": "工作3职位",
+      "value": "初级开发工程师",
+      "entry": "work:2"
+    },
+    {
+      "id": "work2.开始时间",
+      "group": "工作经历",
+      "key": "工作3开始时间",
+      "value": "2013.07",
+      "entry": "work:2",
+      "date": "2013-07"
+    },
+    {
+      "id": "work2.结束时间",
+      "group": "工作经历",
+      "key": "工作3结束时间",
+      "value": "2016.06",
+      "entry": "work:2",
+      "date": "2016-06"
+    },
+    {
+      "id": "work2.工作内容1",
+      "group": "工作经历",
+      "key": "工作3工作内容1",
+      "value": "独立完成考勤模块重构",
+      "entry": "work:2"
+    },
+    {
+      "id": "work3.公司",
+      "group": "工作经历",
+      "key": "工作4公司",
+      "value": "示例软件（外包）有限公司",
+      "entry": "work:3",
+      "anchor": true
+    },
+    {
+      "id": "work3.职位",
+      "group": "工作经历",
+      "key": "工作4职位",
+      "value": "实习生",
+      "entry": "work:3"
+    },
+    {
+      "id": "work3.开始时间",
+      "group": "工作经历",
+      "key": "工作4开始时间",
+      "value": "2012.06",
+      "entry": "work:3",
+      "date": "2012-06"
+    },
+    {
+      "id": "work3.结束时间",
+      "group": "工作经历",
+      "key": "工作4结束时间",
+      "value": "2012.08",
+      "entry": "work:3",
+      "date": "2012-08"
+    },
+    {
+      "id": "education0.学校",
+      "group": "教育背景",
+      "key": "教育1学校",
+      "value": "示例大学",
+      "entry": "education:0",
+      "anchor": true
+    },
+    {
+      "id": "education0.专业",
+      "group": "教育背景",
+      "key": "教育1专业",
+      "value": "软件工程",
+      "entry": "education:0"
+    },
+    {
+      "id": "education0.学历",
+      "group": "教育背景",
+      "key": "教育1学历",
+      "value": "本科",
+      "entry": "education:0",
+      "alt": [
+        "学士"
+      ]
+    },
+    {
+      "id": "education0.开始时间",
+      "group": "教育背景",
+      "key": "教育1开始时间",
+      "value": "2009.09",
+      "entry": "education:0",
+      "date": "2009-09"
+    },
+    {
+      "id": "education0.结束时间",
+      "group": "教育背景",
+      "key": "教育1结束时间",
+      "value": "2013.06",
+      "entry": "education:0",
+      "date": "2013-06"
+    },
+    {
+      "id": "技能.语言",
+      "group": "技能",
+      "key": "语言",
+      "value": "Java、Go、Kotlin"
+    },
+    {
+      "id": "技能.中间件",
+      "group": "技能",
+      "key": "中间件",
+      "value": "MySQL、Kafka、Redis"
+    },
+    {
+      "id": "技能.运维",
+      "group": "技能",
+      "key": "运维",
+      "value": "Kubernetes、Terraform"
+    },
+    {
+      "id": "证书.证书1",
+      "group": "证书",
+      "key": "证书1",
+      "value": "PMP 项目管理专业人士认证"
+    },
+    {
+      "id": "奖励.奖励1",
+      "group": "奖励",
+      "key": "奖励1",
+      "value": "公司年度优秀员工"
+    },
+    {
+      "id": "奖励.奖励2",
+      "group": "奖励",
+      "key": "奖励2",
+      "value": "季度之星"
+    },
+    {
+      "id": "奖励.奖励3",
+      "group": "奖励",
+      "key": "奖励3",
+      "value": "校级优秀学生"
+    }
+  ],
+  "entries": {
+    "education": 1,
+    "work": 4,
+    "project": 0,
+    "research": 0,
+    "campus": 0,
+    "paper": 0
+  }
+}

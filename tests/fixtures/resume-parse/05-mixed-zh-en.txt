@@ -1,0 +1,30 @@
+赵六 Liu Zhao                                       Resume 简历 - 第1页
+Mobile 手机：+86 １３８　００００　０００５
+E-mail 邮箱：zhaoliu@example.com    GitHub：github.com/example-zhaoliu
+Target Position 求职意向：Frontend Engineer 前端开发工程师
+
+Education 教育背景
+2018年9月–2022年7月  Sample University 样本大学  Information Management 信息管理与信息系统  Bachelor 本科
+2022 Sep - 2024 Jun   Example University 示例大学  Software Engineering 软件工程  Master 硕士
+Thesis 毕业论文：基于 React 的低代码表单引擎设计与实现
+
+Work Experience 工作经历
+Example Tech Co., Ltd. 示例科技有限公司          2024.07 – 至今
+Frontend Engineer 前端开发工程师
+• Led the migration from Vue 2 to Vue 3 for 6 internal apps 主导 6 个内部系统从
+Vue 2 迁移到 Vue 3；
+• 搭建组件库，覆盖 38 个组件，被 4 个团队使用（Storybook + Jest）
+Resume 简历 - 第2页
+Virtual Studio 虚构工作室                        Jul 2021 – Sep 2021
+Intern 前端实习生
+• 用 TypeScript 重写活动页，首屏时间 1.9s → 1.1s
+
+Projects 项目经历
+2023年3月 - 2023年12月   Low-code Form Engine 低代码表单引擎（毕业设计）
+Role 角色：独立开发
+React + TypeScript 实现拖拽式表单设计器，支持 25 种控件、JSON schema 导出。
+
+Skills 技能
+JavaScript / TypeScript, React, Vue, Webpack/Vite
+英语 English：IELTS 7.0（2022年10月）
+Awards 奖项：2020 年 国家奖学金（National Scholarship）
