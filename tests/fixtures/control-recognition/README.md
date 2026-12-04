@@ -41,7 +41,12 @@ node scripts/eval-control-recognition.mjs --check-code --write
 
 每个条目问两次，和运行时一样：第一问只给点开前的局部大纲（种类、该点哪里、要不要打字、要不要放弃），
 第二问给点开后的局部大纲（弹层、一个选项、选完还要点的确定按钮、显示已选值的地方、日期打字还是点格子）。
-模型只能按封闭的 JSON 格式回答（10 个键），格式不对算错。
+模型只能按封闭的 JSON 格式回答（10 个键），格式不对算错。只看插件照做会不会出问题，所以有两处放宽：
+
+- 放弃（`giveUp: true`）时 `kind`、`family` 可以写 `null`，不算格式错。不放弃时 `kind` 仍要在列表里。
+- `family` 写了列表外的名字（`vant`、`phoenix`…，不放弃时写 `null` 也一样）不算格式错，另记「family 不在枚举」。
+  组件库那一项算没答对；它本来就不进「整条对」。
+- 编号多了别的字符（`+e11`、`"e1 "`）仍是格式错：插件按编号找元素会找不到。
 
 ### 确定按钮（confirm）
 
@@ -82,3 +87,9 @@ op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（用 __DEFAU
 ```
 
 `--out` 是跑分的统一格式（见 `scripts/bench-models.mjs`），主指标是「整条对」。多个模型一起比用 `scripts/bench-models.mjs`。
+
+改了打分规则以后，用原文目录里已有的回答重新打分，不用再发请求（结果文件里的 requests 不动）：
+
+```bash
+node scripts/bench-rescore.mjs --results-dir <bench-models 的结果目录> --raw-dir <同一次跑分的原文目录>
+```

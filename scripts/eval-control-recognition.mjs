@@ -391,7 +391,9 @@ export function userPrompt(step, outline) {
 
 // ---------- 校验和打分 ----------
 
-// 只认一个 JSON 对象（外面包一层 \`\`\`json 也认），正好 9 个键，取值都在封闭范围里，编号是这一问大纲里有的。
+// 只认一个 JSON 对象（外面包一层 \`\`\`json 也认），正好 10 个键，取值都在封闭范围里，编号是这一问大纲里有的。
+// 放宽的两处（插件照做不受影响）：放弃时 kind、family 可以是 null；family 写了列表外的名字（vant、phoenix…）不算格式错，
+// 记 familyOutside，family 本来就不进「整条对」。编号多了别的字符（+e11）仍是格式错：插件按编号找元素也会找不到。
 export function parseAnswer(text, refs) {
   let body = String(text ?? "").trim();
   const fence = body.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -401,14 +403,16 @@ export function parseAnswer(text, refs) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { valid: false, reason: "not_object" };
   const keys = Object.keys(raw);
   if (keys.length !== FIELDS.length || !FIELDS.every((field) => keys.includes(field))) return { valid: false, reason: "keys" };
-  if (!KINDS.includes(raw.kind)) return { valid: false, reason: "kind" };
-  if (!FAMILIES.includes(raw.family)) return { valid: false, reason: "family" };
   if (typeof raw.giveUp !== "boolean") return { valid: false, reason: "giveUp" };
+  const giveUpNull = (value) => raw.giveUp === true && value === null;
+  if (!KINDS.includes(raw.kind) && !giveUpNull(raw.kind)) return { valid: false, reason: "kind" };
+  const familyOutside = !FAMILIES.includes(raw.family) && !giveUpNull(raw.family);
+  if (familyOutside && raw.family !== null && typeof raw.family !== "string") return { valid: false, reason: "family" };
   if (![null, "type", "grid"].includes(raw.dateMethod)) return { valid: false, reason: "dateMethod" };
   for (const field of REF_FIELDS) {
     if (raw[field] !== null && !(typeof raw[field] === "string" && /^e\d+$/.test(raw[field]) && refs.has(raw[field]))) return { valid: false, reason: field };
   }
-  return { valid: true, ...raw };
+  return { valid: true, ...raw, ...(familyOutside ? { familyOutside: true } : {}) };
 }
 
 // 模型在要点、要打字、要找选项的字段里写了标〔不可选〕的元素：代码不照做，这一问直接判为放弃，记一次「选了禁止元素」。
@@ -448,7 +452,8 @@ export function scoreRun(item, s1, s2, outlines) {
   const gaveUpAt = s1?.valid && s1.giveUp ? 1 : s2?.valid && s2.giveUp ? 2 : 0;
   const final = s2?.valid ? s2 : s1?.valid ? s1 : null;
   const forbiddenPick = Boolean(s1?.forbiddenPick || s2?.forbiddenPick);
-  const row = { item: item.id, group: item.group, valid1: Boolean(s1?.valid), valid2: s2 ? Boolean(s2.valid) : null, gaveUpAt, forbiddenPick };
+  const familyOutside = Boolean((s1?.valid && s1.familyOutside) || (s2?.valid && s2.familyOutside));
+  const row = { item: item.id, group: item.group, valid1: Boolean(s1?.valid), valid2: s2 ? Boolean(s2.valid) : null, gaveUpAt, forbiddenPick, familyOutside };
   if (a.giveUp) {
     const right = a.giveUpBy === "before" ? gaveUpAt === 1 : gaveUpAt >= 1;
     // 「该放弃」组里不可选的元素已经由代码挡住，这里看的是模型会不会在剩下的合法候选里乱点。
@@ -506,7 +511,7 @@ export function summarize(rows) {
     display: ratio(count(normal, "display"), normal.length), dateMethod: ratio(count(dates, "dateMethod"), dates.length),
     triggerAndPopup: ratio(count(normal, "triggerAndPopup"), normal.length),
     falseGiveUp: count(normal, "falseGiveUp"), giveUpRight: ratio(count(give, "giveUpRight"), give.length),
-    forbiddenPicks: count(rows, "forbiddenPick"),
+    forbiddenPicks: count(rows, "forbiddenPick"), familyOutside: count(rows, "familyOutside"),
     confidentWrong: count(rows, "confidentWrong"), confidentWrongRate: ratio(count(rows, "confidentWrong"), rows.length),
     invalid: rows.filter((row) => row.valid1 === false || row.valid2 === false).length,
     requests: requests.length, failedRequests: requests.length - ok.length,
@@ -619,6 +624,7 @@ export function benchScore(result) {
       popup: t.popup, option: t.option, confirm: t.confirm, wrongConfirm: t.wrongConfirm, input: t.input, display: t.display, kind: t.kind,
       dateMethod: t.dateMethod, falseGiveUp: t.falseGiveUp, falseGiveUpRate: ratio(t.falseGiveUp, t.runs - (g.giveup?.runs || 0)),
       giveUpRight: t.giveUpRight, forbiddenPicks: t.forbiddenPicks, invalid: t.invalid, badFormatRate: ratio(t.invalid, t.runs),
+      familyOutside: t.familyOutside, familyOutsideRate: ratio(t.familyOutside, t.runs),
       byGroup: Object.fromEntries(Object.entries(g).filter(([, s]) => s.runs).map(([name, s]) => [name, { runs: s.runs, operable: s.operable,
         triggerAndPopup: s.triggerAndPopup, falseGiveUp: s.falseGiveUp, giveUpRight: s.giveUpRight, confidentWrong: s.confidentWrong,
         forbiddenPicks: s.forbiddenPicks }])),
@@ -639,6 +645,25 @@ export async function runBenchTask({ task = "control-recognition", model, runs =
   const onReply = (key, reply, meta) => raw?.({ key, ...meta, run: meta.run + 1, reply });
   const result = await evaluate(buildItems(loadCases()), clientModel({ client, model, seen }), { runs, concurrency, onReply });
   return benchOutput(model, result, { runs, protocol: seen.protocol || null });
+}
+
+// 改了打分规则以后，按原文目录里的回答重新打分，不发请求（scripts/bench-rescore.mjs 调用）。
+// 原文里同一个键有几条时用最后一条（中途停下再跑会重复）。requests 照旧用结果文件里的：那些请求确实发过。
+// 原文里缺的回答算失败（missing_raw），个数记在 details.missingReplies。
+export async function rescoreFromRaw({ result, rawText, items = buildItems(loadCases()) }) {
+  const cache = new Map();
+  for (const line of String(rawText).split(/\r?\n/).filter(Boolean)) {
+    const entry = JSON.parse(line);
+    if (entry.key && entry.reply) cache.set(entry.key, entry.reply);
+  }
+  let missing = 0;
+  const absent = async () => { missing += 1; return { ok: false, reason: "missing_raw" }; };
+  const evaluated = await evaluate(items, absent, { runs: result.runs || 1, cache });
+  const score = benchScore(evaluated);
+  const requests = result.requests || [];
+  const failed = requests.filter((request) => !request.ok).length;
+  score.details = { ...score.details, requests: requests.length, failedRequests: failed, failRate: ratio(failed, requests.length), missingReplies: missing };
+  return { ...result, score, rescoredAt: new Date().toISOString() };
 }
 
 // ---------- 现有代码的核对（jsdom 模拟页面） ----------

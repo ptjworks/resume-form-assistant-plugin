@@ -91,7 +91,7 @@ test("answers must be one JSON object with exactly the ten keys, closed values a
   const missing = JSON.parse(answer({})); delete missing.display;
   assert.equal(api.parseAnswer(JSON.stringify(missing), refs).reason, "keys");
   assert.equal(api.parseAnswer(answer({ kind: "dropdown" }), refs).reason, "kind");
-  assert.equal(api.parseAnswer(answer({ family: "vant" }), refs).reason, "family");
+  assert.equal(api.parseAnswer(answer({ family: 7 }), refs).reason, "family");
   assert.equal(api.parseAnswer(answer({ giveUp: "false" }), refs).reason, "giveUp");
   assert.equal(api.parseAnswer(answer({ dateMethod: "click" }), refs).reason, "dateMethod");
   assert.equal(api.parseAnswer(answer({ trigger: "e9" }), refs).reason, "trigger", "a ref not in this outline");
@@ -99,6 +99,71 @@ test("answers must be one JSON object with exactly the ten keys, closed values a
   assert.equal(api.parseAnswer(answer({ confirm: "e9" }), refs).reason, "confirm");
   const noConfirm = JSON.parse(answer({})); delete noConfirm.confirm;
   assert.equal(api.parseAnswer(JSON.stringify(noConfirm), refs).reason, "keys", "the old nine-key answer is not accepted");
+});
+
+test("relaxed rules: a give-up may leave kind and family null, an unlisted family is counted apart, a decorated ref is still a format error", async () => {
+  const api = await load();
+  const refs = new Map([["e1", "1"], ["e2", "2"]]);
+  // 1. 放弃时 kind、family 写 null 不算格式错；不放弃时 kind 写 null 仍是格式错。
+  const gaveUp = api.parseAnswer(answer({ kind: null, family: null, giveUp: true }), refs);
+  assert.equal(gaveUp.valid, true);
+  assert.equal(gaveUp.familyOutside, undefined);
+  assert.equal(api.parseAnswer(answer({ kind: "site-dialog", family: null, giveUp: true }), refs).valid, true);
+  assert.equal(api.parseAnswer(answer({ kind: null, giveUp: false }), refs).reason, "kind");
+  assert.equal(api.parseAnswer(answer({ kind: "dropdown", giveUp: true }), refs).reason, "kind", "only null is let through, not any word");
+  // 2. family 写了列表外的名字：照常算有效回答，另记 familyOutside；family 那一项算错，整条对不受影响。
+  const vant = api.parseAnswer(answer({ family: "vant", trigger: "e1" }), refs);
+  assert.equal(vant.valid, true);
+  assert.equal(vant.familyOutside, true);
+  assert.equal(api.parseAnswer(answer({ family: null }), refs).familyOutside, true, "no family on a normal answer is counted the same way");
+  // 3. 编号带了别的字符，插件找不到元素，仍是格式错。
+  assert.equal(api.parseAnswer(answer({ popup: "+e2" }), refs).reason, "popup");
+  assert.equal(api.parseAnswer(answer({ trigger: "e1 " }), refs).reason, "trigger");
+  // 打分：用标准答案、只把 family 换成列表外的名字，整条对照旧，family 不在枚举记下来。
+  const items = api.buildItems(api.loadCases()).filter((item) => ["antd4-select", "giveup-site-dialog"].includes(item.id));
+  const expected = api.mockModel("expected");
+  const renamed = async (args) => {
+    const reply = await expected(args);
+    const body = JSON.parse(reply.text);
+    if (args.item.answer.giveUp) return { text: JSON.stringify(body.giveUp ? { ...body, kind: null, family: null } : body) };
+    return { text: JSON.stringify({ ...body, family: "vant" }) };
+  };
+  const result = await api.evaluate(items, renamed, { runs: 1 });
+  assert.equal(result.total.invalid, 0);
+  assert.equal(result.total.operable, 1);
+  assert.equal(result.total.family, 0);
+  assert.equal(result.total.familyOutside, 1, "the give-up item's null family is not counted");
+  assert.equal(result.total.giveUpRight, 1);
+  const score = api.benchScore(result);
+  assert.equal(score.details.familyOutside, 1);
+  assert.equal(score.details.badFormatRate, 0);
+});
+
+test("rescoring from the raw directory reuses the stored replies, keeps the requests and sends nothing", async () => {
+  const api = await load();
+  const items = api.buildItems(api.loadCases()).filter((item) => ["antd4-select", "giveup-site-dialog"].includes(item.id));
+  const lines = [];
+  const expected = api.mockModel("expected");
+  // 当时的规则下这是格式错：放弃时 kind、family 写了 null。
+  const old = async (args) => {
+    const reply = await expected(args);
+    const body = JSON.parse(reply.text);
+    return { text: JSON.stringify(body.giveUp ? { ...body, kind: null, family: null } : body), usage: { input: 10, output: 2 } };
+  };
+  const first = await api.evaluate(items, old, { runs: 1, onReply: (key, reply, meta) => lines.push(JSON.stringify({ key, ...meta, reply })) });
+  const result = api.benchOutput("m", first, { runs: 1, protocol: "chat-completions" });
+  // 中途停下再跑，同一个键有两条：用后面那条。
+  lines.unshift(JSON.stringify({ key: lines.length ? JSON.parse(lines[0]).key : "", reply: { ok: false, reason: "timeout" } }));
+  const rescored = await api.rescoreFromRaw({ result, rawText: lines.join("\n"), items });
+  assert.equal(rescored.score.details.missingReplies, 0);
+  assert.equal(rescored.score.details.badFormatRate, 0);
+  assert.equal(rescored.score.primary, 1);
+  assert.deepEqual(rescored.requests, result.requests, "the requests that were really sent stay as they were");
+  assert.equal(rescored.score.details.requests, result.requests.length);
+  assert.ok(rescored.rescoredAt);
+  // 原文里缺的回答算失败并记个数。
+  const partial = await api.rescoreFromRaw({ result, rawText: lines.slice(0, 2).join("\n"), items });
+  assert.ok(partial.score.details.missingReplies > 0);
 });
 
 test("mock models: the annotations score perfectly, an empty model scores zero and gives up nowhere", async () => {

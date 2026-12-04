@@ -82,6 +82,7 @@ export function summarizeTask(results) {
     primary: round(mean(primaries)), min: round(Math.min(...finite(primaries))), max: round(Math.max(...finite(primaries))),
     wrongRate: round(mean(details.map((d) => d.wrongRate))), badFormatRate: round(mean(details.map((d) => d.badFormatRate))),
     falseGiveUpRate: round(mean(details.map((d) => d.falseGiveUpRate))), forbiddenPicks: sum(details.map((d) => d.forbiddenPicks)) || 0,
+    familyOutsideRate: round(mean(details.map((d) => d.familyOutsideRate))),
     requests: requests.length, failed: requests.length - ok.length, failRate: round(requests.length ? (requests.length - ok.length) / requests.length : null),
     errors,
     tokens: { input: round(mean(ok.map((r) => r.input)), 0), output: round(mean(ok.map((r) => r.output)), 0), reasoning: round(mean(ok.map((r) => r.reasoning)), 0),
@@ -189,14 +190,14 @@ export function renderMarkdown(report) {
     const first = rows[0]?.tasks[task];
     out.push("", `## ${TASK_LABELS[task] || task}`, "", `主指标：${first?.label || ""}`, "");
     const stream = STREAM_TASKS.has(task);
-    const head = ["模型", "遍数", "主指标", WRONG_LABELS[task] || "错误率", "格式错", ...(task === "control-recognition" ? ["错放弃", "选了禁止元素"] : []),
+    const head = ["模型", "遍数", "主指标", WRONG_LABELS[task] || "错误率", "格式错", ...(task === "control-recognition" ? ["错放弃", "选了禁止元素", "family 不在枚举"] : []),
       "请求失败率", "平均输入 token", "平均输出 token", "平均推理 token", "耗时 p50", "耗时 p90", ...(stream ? ["首字 p50"] : [])];
     const sorted = rows.slice().sort((a, b) => (b.tasks[task].primary ?? -1) - (a.tasks[task].primary ?? -1));
     out.push(table(head, sorted.map((row) => {
       const t = row.tasks[task];
       const tokens = (value) => (t.tokens.withUsage ? int(value) : "无用量");
       return [code(row.model), String(t.runs), `${pct(t.primary)}${range(t)}`, pct(t.wrongRate), pct(t.badFormatRate),
-        ...(task === "control-recognition" ? [pct(t.falseGiveUpRate), String(t.forbiddenPicks)] : []),
+        ...(task === "control-recognition" ? [pct(t.falseGiveUpRate), String(t.forbiddenPicks), pct(t.familyOutsideRate)] : []),
         `${pct(t.failRate)}（${t.failed}/${t.requests}）`, tokens(t.tokens.input), tokens(t.tokens.output), tokens(t.tokens.reasoning),
         seconds(t.latency.p50), seconds(t.latency.p90), ...(stream ? [seconds(t.latency.ttfbP50)] : [])];
     })));
