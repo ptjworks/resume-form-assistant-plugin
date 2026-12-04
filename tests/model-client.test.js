@@ -212,3 +212,18 @@ test("usage() reads the rolling, weekly and monthly meters", async () => {
   assert.deepEqual(described, { model: "resp-model", errorCode: null, protocol: "responses", productUsable: false, name: "Resp Model", training: true, monthlyUsage: 60 });
   assert.equal((await c.describe("__DEFAULT__")).productUsable, true);
 });
+
+test("an adapted model that rejects temperature is asked once more without it; the product's chat-completions is never changed", async () => {
+  const unsupported = () => json(400, { error: { type: "invalid_request_error", message: "Unsupported parameter: 'temperature' is not supported with this model." } });
+  const { fake, client: c } = await client((kind, body) => ("temperature" in body ? unsupported()
+    : json(200, { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: { input_tokens: 10, output_tokens: 2 } })));
+  const result = await c.complete({ model: "resp-model", system: SYSTEM, user: USER });
+  assert.equal(result.ok, true);
+  assert.equal(result.droppedTemperature, true);
+  assert.deepEqual(fake.posts().map((post) => "temperature" in post.body), [true, false]);
+  const chat = await client(() => unsupported());
+  const failed = await chat.client.complete({ model: "chat-model", system: SYSTEM, user: USER });
+  assert.equal(failed.errorCode, "http_400");
+  assert.equal(chat.fake.posts().length, 1, "the desktop would fail the same way, so the bench does too");
+  assert.equal(failed.droppedTemperature, undefined);
+});

@@ -7,6 +7,7 @@
 //     流式时另加 stream:true；地址是 OPENCODE_BASE_URL + /chat/completions。只有这种协议产品现在能用。
 //   responses、messages：纯文本适配，地址用模型 api 里给的 base_url。产品当前不能用，结果里 protocol 写明。
 //     messages 带 max_tokens，system 单独放；模型标了支持 temperature 才发 temperature:0。
+//     目录标了支持、上游却回 400 说不支持 temperature 的（GPT Luna），去掉 temperature 再试一次，结果里 droppedTemperature 为 true。
 //   generate-content、interactions（Gemini）不做，返回 unsupported_protocol。
 // 不发 reasoning / effort 参数，用模型默认设置，和产品一样。
 // 请求头：user-agent wangshen-kuaitian-bench/0.1、x-opencode-session（一次运行一个，newSession）、Authorization: Bearer。
@@ -255,8 +256,8 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
     return { cfg, id, info, protocol, url };
   }
 
-  function requestOf({ cfg, id, info, protocol }, { system, user, stream }) {
-    const temperature = info.capabilities?.temperature === true ? { temperature: 0 } : {};
+  function requestOf({ cfg, id, info, protocol }, { system, user, stream, noTemperature = false }) {
+    const temperature = info.capabilities?.temperature === true && !noTemperature ? { temperature: 0 } : {};
     if (protocol === "chat-completions") {
       // 和 ai_complete.rs 一样：temperature 永远是 0（产品不看模型支不支持）。
       return { headers: headers(cfg, { "content-type": "application/json" }),
@@ -286,7 +287,7 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
     return { text, tooLarge: false };
   }
 
-  async function attempt(route, { system, user, stream, timeoutMs, idleMs, signal }) {
+  async function attempt(route, { system, user, stream, timeoutMs, idleMs, signal, noTemperature }) {
     const { protocol } = route;
     const controller = new AbortController();
     let why = "";
@@ -304,7 +305,7 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
     const base = { protocol, usage: emptyUsage(), text: "", httpStatus: null, errorCode: null, errorDetail: "", limitName: null, finishReason: null };
     const done = (fields) => ({ ...base, ...fields, timing: { ttfbMs: stream ? ttfbMs : null, totalMs: elapsed() } });
     try {
-      const request = requestOf(route, { system, user, stream });
+      const request = requestOf(route, { system, user, stream, noTemperature });
       const response = await fetchImpl(route.url, { method: "POST", headers: request.headers, body: JSON.stringify(request.body), redirect: "manual", signal: controller.signal });
       touch();
       const httpStatus = response.status;
@@ -357,11 +358,18 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
     const options = { system: String(system ?? ""), user: String(user ?? ""), stream, timeoutMs, idleMs, signal };
     let result = await attempt(route, options);
     let retried = false;
+    // 只对适配的协议：产品的 chat-completions 照桌面原样发，失败就是失败。
+    const droppedTemperature = route.protocol !== PRODUCT_PROTOCOL && route.info.capabilities?.temperature === true
+      && result.httpStatus === 400 && /temperature/i.test(result.errorDetail || "") && !signal?.aborted;
+    if (droppedTemperature) {
+      options.noTemperature = true;
+      result = await attempt(route, options);
+    }
     if (result.errorCode === "rate_limited" && !signal?.aborted) {
       await sleep(retryAfterMs, signal);
       if (!signal?.aborted) { result = await attempt(route, options); retried = true; }
     }
-    return { ...result, retried };
+    return { ...result, retried, ...(droppedTemperature ? { droppedTemperature: true } : {}) };
   }
 
   // OpenCode Go 的用量：rolling（5 小时）、weekly、monthly，各有 percent（0-100）、status、resetsAt。
