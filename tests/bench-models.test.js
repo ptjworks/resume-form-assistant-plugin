@@ -88,6 +88,9 @@ test("every model, task and pass gets its own result file; passes go breadth-fir
   assert.deepEqual(models.models.map((model) => model.model), ["a", "b"]);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, "_status.json"), "utf8"));
   assert.equal(saved.completed, 7);
+  // 同一个目录再跑别的模型，之前记下的模型还在。
+  await runBench({ models: ["c"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "_models.json"), "utf8")).models.map((model) => model.model), ["a", "b", "c"]);
 });
 
 test("no more than 8 requests in flight in all and no more than 3 per model", async (t) => {

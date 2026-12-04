@@ -23,7 +23,7 @@
 // control-recognition（eval-control-recognition.mjs）、resume-parse（eval-resume-parse.mjs，合进来以后）。
 // 接进来的评测要导出 runBenchTask({ task, model, runs, client, rawDir, concurrency })，用传进来的 client.complete 发请求，
 // 交回统一格式（scripts/lib/bench-common.mjs）。
-import { existsSync, mkdirSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ROOT, TASKS, safeName, insideRepo } from "./lib/bench-common.mjs";
@@ -135,9 +135,11 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
   };
 
   if (client.describe) {
-    const described = [];
-    for (const model of models) described.push(await client.describe(model));
-    writeJson(join(resultsDir, "_models.json"), { at: stamp(), models: described });
+    // 同一个结果目录分几次跑（先冒烟、再全量）时，合并之前记下的模型。
+    const file = join(resultsDir, "_models.json");
+    const known = new Map((existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).models || [] : []).map((entry) => [entry.model, entry]));
+    for (const model of models) known.set(model, await client.describe(model));
+    writeJson(file, { at: stamp(), models: [...known.values()] });
   }
 
   const timer = client.usage && pollMs > 0 ? setInterval(() => { checkUsage({ phase: "poll" }).catch(() => {}); }, pollMs) : null;
