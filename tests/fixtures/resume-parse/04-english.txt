@@ -1,0 +1,39 @@
+ALEX EXAMPLE
+Software Engineer
+Phone: +86 138 0000 0004 | Email: alex.example@example.com | Location: Sampletown, Exampleland
+Alex Example - Resume - 1/2
+
+PROFESSIONAL EXPERIENCE
+
+Example Cloud Systems Ltd., Backend Engineer                         Jul 2020 – Present
+- Built and maintained a payments gateway handling 2.5 million
+requests per day with 99.95% availability.
+- Reduced average deployment time from 45 minutes to 8 minutes by
+introducing a containerized CI/CD pipeline.
+- Mentored 3 junior engineers and led weekly design reviews.
+
+Sample Data Labs, Software Engineering Intern                        Jun 2019 – Sep 2019
+- Wrote data validation scripts in Python that removed 12% of
+duplicate records from a 40 GB dataset.
+
+EDUCATION
+
+Fictional Institute of Technology                                   Sep 2016 – Jun 2020
+Bachelor of Science in Computer Science, GPA 3.6/4.0
+Relevant coursework: Algorithms, Distributed Systems, Databases.
+Alex Example - Resume - 2/2
+
+PROJECTS
+
+Open-source log viewer (Maintainer)                                 Jan 2021 – Dec 2021
+A command-line log viewer written in Go with 900+ GitHub stars (fictional);
+added filtering and JSON output.
+
+SKILLS
+Languages: Go, Python, Java, SQL
+Tools: Docker, Kubernetes, PostgreSQL, Terraform
+Languages (spoken): English (native), Mandarin (fluent)
+
+AWARDS
+Dean's List, Fictional Institute of Technology, 2018 and 2019
+Best Intern Award, Sample Data Labs, Sep 2019
