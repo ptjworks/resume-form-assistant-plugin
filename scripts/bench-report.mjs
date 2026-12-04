@@ -135,8 +135,15 @@ export function buildReport({ results, models = [], quota = [], usage = [], stat
   });
   rows.sort((a, b) => (b.average ?? -1) - (a.average ?? -1));
   const readings = usage.filter((entry) => entry.ok);
+  const first = readings[0] ? pickUsage(readings[0]) : null;
+  const last = readings.at(-1) ? pickUsage(readings.at(-1)) : null;
+  const estimated = finite(rows.map((row) => row.quota.estimatedMonthly));
   return { at: new Date().toISOString(), tasks, models: rows,
-    usage: { first: readings[0] ? pickUsage(readings[0]) : null, last: readings.at(-1) ? pickUsage(readings.at(-1)) : null, checks: usage.length },
+    usage: { first, last, checks: usage.length,
+      // 整个结果目录的估算和实测对一下：估算差得多，「估算月额度」那列只能看相对大小。
+      estimatedMonthly: estimated.length ? round(sum(estimated), 2) : null,
+      measuredMonthly: Number.isFinite(first?.monthly) && Number.isFinite(last?.monthly) ? last.monthly - first.monthly : null,
+      measuredWeekly: Number.isFinite(first?.weekly) && Number.isFinite(last?.weekly) ? last.weekly - first.weekly : null },
     status: status ? { stopped: status.stopped, exhausted: Object.keys(status.exhausted || {}), incomplete: (status.incomplete || []).length, runs: status.runs } : null };
 }
 
@@ -163,7 +170,8 @@ export function renderMarkdown(report) {
   }
   if (report.usage.first) {
     out.push("", `OpenCode Go 用量：开始 周 ${report.usage.first.weekly}% / 月 ${report.usage.first.monthly}%，`
-      + `最后一次 周 ${report.usage.last.weekly}% / 月 ${report.usage.last.monthly}%（共查 ${report.usage.checks} 次）。`);
+      + `最后一次 周 ${report.usage.last.weekly}% / 月 ${report.usage.last.monthly}%（共查 ${report.usage.checks} 次）。`
+      + (Number.isFinite(report.usage.estimatedMonthly) ? `按标价估算一共用掉月额度 ${report.usage.estimatedMonthly}%，实测月 +${report.usage.measuredMonthly}%、周 +${report.usage.measuredWeekly}%。` : ""));
   }
   out.push("", "## 总榜", "");
   out.push(table(["模型", "协议", "产品能直接用", ...report.tasks.map((task) => TASK_LABELS[task] || task), "平均", "请求失败", "填一页（OpenCode 价）", "填一页（官方价）", "实测周额度"],

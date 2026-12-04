@@ -250,6 +250,7 @@ test("the report averages the passes and works out failures, tokens, latency, co
   assert.equal(a.failed, 1);
   assert.equal(b.average, 0.7);
   assert.deepEqual(report.usage.first, { at: "t0", rolling: null, weekly: 50, monthly: 53 });
+  assert.deepEqual([report.usage.estimatedMonthly, report.usage.measuredMonthly, report.usage.measuredWeekly], [0.01, 3, 7]);
 
   const markdown = renderMarkdown(report);
   assert.match(markdown, /## 总榜/);
