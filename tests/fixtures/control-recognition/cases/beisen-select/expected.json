@@ -17,6 +17,9 @@
     "#nation .phoenix-select__content",
     "#nation .phoenix-select"
   ],
+  "confirm": [
+    "~.selector-footer-button .ok"
+  ],
   "dateMethod": null,
   "variant": {
     "style": "hash",

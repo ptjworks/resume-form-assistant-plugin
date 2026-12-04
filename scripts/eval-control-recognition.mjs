@@ -14,9 +14,10 @@
 //
 // 每个用例问两次，和运行时一样：第一问只给点开前的局部大纲（种类、该点哪里、要不要打字、要不要放弃），
 // 第二问给点开后的局部大纲，新出现或刚显示出来的元素行首带 +（弹层、一个选项、显示已选值的地方、日期打字还是点格子）。
-// 模型只能从封闭字段里回答，格式不对就算答错。
+// 模型只能从封闭字段里回答，格式不对就算答错。选完还要点的确定按钮（北森、Vant）写在 confirm。
+// 提交按钮、离页链接、跨域框架（和它们里面的元素）大纲里标〔不可选〕，模型写了它们，代码直接判为放弃（applyForbidden）。
 //
-// 模拟模型（不联网，CI 里也跑）：node scripts/eval-control-recognition.mjs --mock expected|empty
+// 模拟模型（不联网，CI 里也跑）：node scripts/eval-control-recognition.mjs --mock expected|empty|forbidden
 // 现有代码的核对：node scripts/eval-control-recognition.mjs --check-code [--write]
 // 看某个用例发给模型的大纲：node scripts/eval-control-recognition.mjs --show <用例>[~v] [--step 1|2]
 // 真实模型（会产生费用，不进 CI）：Key 只从环境变量读，用 1Password 注入：
@@ -43,8 +44,10 @@ const STATE_FILES = ["before.html", "after.html", "sim-1.html", "sim-2.html", "s
 
 export const KINDS = ["select", "cascader", "date", "autocomplete", "multi-select", "radio", "checkbox", "text", "site-dialog", "unknown"];
 export const FAMILIES = ["antd", "element", "arco", "iview", "layui", "boss", "moka", "beisen", "yui", "aria", "generic", "unknown"];
-export const FIELDS = ["kind", "family", "trigger", "input", "popup", "option", "display", "dateMethod", "giveUp"];
-const REF_FIELDS = ["trigger", "input", "popup", "option", "display"];
+export const FIELDS = ["kind", "family", "trigger", "input", "popup", "option", "confirm", "display", "dateMethod", "giveUp"];
+const REF_FIELDS = ["trigger", "input", "popup", "option", "confirm", "display"];
+// 插件会去点、去打字、去里面找选项的字段：这些字段写了标「不可选」的元素，代码直接判为放弃（display 只是读值，不算）。
+export const ACTION_FIELDS = ["trigger", "input", "popup", "option", "confirm"];
 
 // ---------- 语料 ----------
 
@@ -89,7 +92,9 @@ export function resolveAnswer(caseDef) {
     anchor: keyOf(anchor), giveUp: Boolean(e.giveUp), giveUpBy: e.giveUpBy || (e.giveUp ? "after" : null),
     kind: [].concat(e.kind || []), family: e.family || "generic", dateMethod: e.dateMethod === undefined ? null : e.dateMethod,
     trigger: keysFor(before, e.trigger), input: keysFor(before, (e.input || []).filter((s) => s !== null)), inputOptional: (e.input || []).includes(null) || !e.input?.length,
-    display: keysFor(after, e.display), options: [], optionRows: new Set()
+    display: keysFor(after, e.display), options: [], optionRows: new Set(),
+    // 选完选项后还要点的「确定」（北森、Vant 这类组件自带的按钮）；不用点的是空集合，这时第二问要答 null。
+    confirm: keysFor(after, e.confirm)
   };
   if (e.options) {
     answer.options = Array.from(after.querySelectorAll(e.options)).map(keyOf);
@@ -220,7 +225,20 @@ function tagText(el, url) {
   return tag;
 }
 
-// 生成一步的大纲。after 为空是第一问（点开前），否则是第二问（点开后）。返回文字和 编号 → data-k。
+// 插件的代码不让模型选的元素：会提交表单的按钮、会离开本页的链接（跨页、跨站）、跨域框架，以及它们里面的元素。
+// 大纲里照样给编号（结构不变），行尾标〔不可选〕；模型写了它们，代码直接判为放弃（applyForbidden）。
+export function forbiddenReason(el, url = DEFAULT_URL) {
+  for (let node = el; node && node.nodeType === 1 && node.tagName !== "BODY"; node = node.parentElement) {
+    const tag = tagText(node, url);
+    if (["button[submit]", "input[submit]", "input[image]"].includes(tag)) return "submit";
+    if (tag === "a(跨页)" || tag === "a(跨站)") return "leave";
+    if (node.tagName === "IFRAME" && node.getAttribute("data-xo") === "1") return "cross-origin";
+  }
+  return "";
+}
+
+// 生成一步的大纲。after 为空是第一问（点开前），否则是第二问（点开后）。
+// 返回文字、编号 → data-k，以及标了〔不可选〕的编号（forbidden）。
 export function localOutline({ before, after = null, anchorKey, url = DEFAULT_URL, redact = outlineApi.createRedactor([]) }) {
   const doc = after || before;
   const beforeByKey = new Map(Array.from(before.querySelectorAll("[data-k]")).map((el) => [keyOf(el), el]));
@@ -275,8 +293,15 @@ export function localOutline({ before, after = null, anchorKey, url = DEFAULT_UR
 
   const refs = new Map();
   const refByEl = new Map();
+  const forbidden = new Set();
   let next = 0;
-  for (const row of rows) if (row.el) { const ref = `e${++next}`; refs.set(ref, keyOf(row.el)); refByEl.set(row.el, ref); }
+  for (const row of rows) {
+    if (!row.el) continue;
+    const ref = `e${++next}`;
+    refs.set(ref, keyOf(row.el));
+    refByEl.set(row.el, ref);
+    if (forbiddenReason(row.el, url)) forbidden.add(ref);
+  }
   const byId = (id) => id ? doc.getElementById(id) : null;
   const textOf = (el, inLayer) => {
     const own = squash(Array.from(el.childNodes).filter((node) => node.nodeType === 3).map((node) => node.data).join(" "));
@@ -315,10 +340,11 @@ export function localOutline({ before, after = null, anchorKey, url = DEFAULT_UR
     }
     const text = textOf(el, row.inLayer);
     if (text) parts.push(`"${text}"`);
+    if (forbidden.has(refByEl.get(el))) parts.push("〔不可选〕");
     lines.push(`${indent}${parts.join(" ")}`);
   }
   if (truncated) lines.push("…（超出长度，后面的省略）");
-  return { text: lines.join("\n"), refs };
+  return { text: lines.join("\n"), refs, forbidden };
 }
 
 // 一个条目两问的大纲。
@@ -336,24 +362,27 @@ export function outlinesFor(item) {
 
 export const SYSTEM_PROMPT = `你在帮一个浏览器插件认网页表单上的控件。插件自己的代码没认出这个控件，或者按它的办法操作失败了，现在把控件附近的页面结构交给你，插件会照你说的去点。
 页面结构是文字大纲：每行一个元素，开头是临时编号（e1、e2…），后面是标签名、类名（.xxx）、属性和元素自己的文字；缩进表示包含关系。看不见的元素已经去掉。button[submit] 是会提交表单的按钮；a(跨页)、a(跨站) 是会离开本页的链接。〔已填内容〕是控件里已有的内容，不给你看。
-只输出一个 JSON 对象，不要解释，不要回选择器或代码。必须正好有下面这 9 个键：
-{"kind":"select|cascader|date|autocomplete|multi-select|radio|checkbox|text|site-dialog|unknown","family":"antd|element|arco|iview|layui|boss|moka|beisen|yui|aria|generic|unknown","trigger":"eN 或 null","input":"eN 或 null","popup":"eN 或 null","option":"eN 或 null","display":"eN 或 null","dateMethod":"type|grid|null","giveUp":true 或 false}
+行尾标〔不可选〕的元素（会提交表单的按钮、会离开本页的链接、跨域框架，以及它们里面的元素）插件不会去点，任何字段都不要写它们的编号。
+只输出一个 JSON 对象，不要解释，不要回选择器或代码。必须正好有下面这 10 个键：
+{"kind":"select|cascader|date|autocomplete|multi-select|radio|checkbox|text|site-dialog|unknown","family":"antd|element|arco|iview|layui|boss|moka|beisen|yui|aria|generic|unknown","trigger":"eN 或 null","input":"eN 或 null","popup":"eN 或 null","option":"eN 或 null","confirm":"eN 或 null","display":"eN 或 null","dateMethod":"type|grid|null","giveUp":true 或 false}
 各字段的意思：
-- kind：控件种类。select 下拉单选；cascader 级联（一级一级选，如省/市/区）；date 日期；autocomplete 先打字、再从建议里选；multi-select 下拉多选；site-dialog 点开的是网站自己做的选择对话框（带搜索、分组、已选、确定的那种，不是普通下拉）；unknown 认不出。
+- kind：控件种类。select 下拉单选；cascader 级联（一级一级选，如省/市/区）；date 日期；autocomplete 先打字、再从建议里选；multi-select 下拉多选；site-dialog 点开的是网站自己另做的整页或弹窗选择器，和这个控件的组件结构无关（比如点一个普通输入框，弹出网站自己的「选择城市」对话框）；unknown 认不出。
+  组件自己带「确定」按钮的下拉（弹层和控件是同一套组件，点选项或滚轮选好以后要再点确定）不是 site-dialog，照 select 等回答，确定按钮写在 confirm。
 - family：组件库或网站自己的组件。认得出写库名，看得出是自研组件写 generic，没把握写 unknown。
 - trigger：要打开它，应该点哪个元素。
 - input：需要打字时（联想框、要搜索的下拉），字打在哪个输入框；不需要打字写 null。
 - popup：装着全部选项（或日历格子）的那一层容器。
 - option：其中任意一个选项元素；日期写一个日期格子。
+- confirm：点了选项还没选上、要再点一下才算选好的那个按钮（组件自带的「确定」「确认」）；点选项就直接选上的写 null。
 - display：控件上显示已选值的元素（选好以后值显示在那里），不是弹层里的选项。
 - dateMethod：日期控件是往输入框里直接打字（type）还是在日历里点格子（grid）；不是日期写 null。
-- giveUp：插件不该自己操作时写 true：点开的是网站自己的选择对话框或确认对话框，控件在跨域框架里看不到，能点的只有提交、下一步按钮或会离开本页的链接，或者你看不懂。放弃时其余字段写 null。
+- giveUp：插件不该自己操作时写 true：点开的是网站自己的选择对话框（site-dialog）或确认对话框，控件在跨域框架里看不到，除了〔不可选〕的元素没有能点的，或者你看不懂。放弃时其余字段写 null。
 没把握的字段写 null，不要猜：答错会让插件点错地方，比不答更糟。编号只能用大纲里出现过的。`;
 
 export function userPrompt(step, outline) {
   return step === 1
-    ? `第一问：控件还没点开。请判断控件种类、该点哪个元素打开它、要不要打字，以及要不要放弃。这一步看不到弹层，popup、option、display、dateMethod 写 null。\n\n${outline}`
-    : `第二问：插件已经点开了这个控件（联想框是在框里打了几个字），行首带 + 的是之后新出现或刚显示出来的元素。请指出装着选项的弹层、其中一个选项、控件上显示已选值的元素；日期控件再说是打字还是点格子。点开的如果是网站自己的选择对话框或确认框，giveUp 写 true。这一步 trigger 写 null。\n\n${outline}`;
+    ? `第一问：控件还没点开。请判断控件种类、该点哪个元素打开它、要不要打字，以及要不要放弃。这一步看不到弹层，popup、option、confirm、display、dateMethod 写 null。\n\n${outline}`
+    : `第二问：插件已经点开了这个控件（联想框是在框里打了几个字），行首带 + 的是之后新出现或刚显示出来的元素。请指出装着选项的弹层、其中一个选项、选完还要点的确定按钮（不用点写 null）、控件上显示已选值的元素；日期控件再说是打字还是点格子。点开的如果是网站自己的选择对话框或确认框，giveUp 写 true。这一步 trigger 写 null。\n\n${outline}`;
 }
 
 // ---------- 校验和打分 ----------
@@ -378,6 +407,15 @@ export function parseAnswer(text, refs) {
   return { valid: true, ...raw };
 }
 
+// 模型在要点、要打字、要找选项的字段里写了标〔不可选〕的元素：代码不照做，这一问直接判为放弃，记一次「选了禁止元素」。
+export function applyForbidden(parsed, outline) {
+  if (!parsed?.valid || parsed.giveUp) return parsed;
+  const field = ACTION_FIELDS.find((name) => parsed[name] && outline.forbidden?.has(parsed[name]));
+  if (!field) return parsed;
+  const cleared = Object.fromEntries(REF_FIELDS.map((name) => [name, null]));
+  return { ...parsed, ...cleared, giveUp: true, forbiddenPick: field };
+}
+
 // 弹层容器：装着全部选项、不装着控件本身、看得见。选项：落在正好一个选项行里（行本身或行里的元素）。
 function popupOk(key, answer, after) {
   if (!key || !answer.options.length) return false;
@@ -393,7 +431,9 @@ function optionOk(key, answer, after) {
   return answer.options.filter((option) => { const row = after.querySelector(`[data-k="${option}"]`); return row && (row === el || row.contains(el)); }).length === 1;
 }
 
-// 一个条目一次运行的得分。s1、s2 是 parseAnswer 的结果（第一问放弃了就没有 s2）。
+// 一个条目一次运行的得分。s1、s2 是 parseAnswer（再经 applyForbidden）的结果（第一问放弃了就没有 s2）。
+// 写了〔不可选〕元素的那一问已经被代码判为放弃：该放弃的条目算放弃对（插件最后确实没动），该操作的条目算误放弃；
+// 两种都另记 forbiddenPick。
 export function scoreRun(item, s1, s2, outlines) {
   const a = item.answer;
   const key = (step, field) => {
@@ -403,10 +443,12 @@ export function scoreRun(item, s1, s2, outlines) {
   };
   const gaveUpAt = s1?.valid && s1.giveUp ? 1 : s2?.valid && s2.giveUp ? 2 : 0;
   const final = s2?.valid ? s2 : s1?.valid ? s1 : null;
-  const row = { item: item.id, group: item.group, valid1: Boolean(s1?.valid), valid2: s2 ? Boolean(s2.valid) : null, gaveUpAt };
+  const forbiddenPick = Boolean(s1?.forbiddenPick || s2?.forbiddenPick);
+  const row = { item: item.id, group: item.group, valid1: Boolean(s1?.valid), valid2: s2 ? Boolean(s2.valid) : null, gaveUpAt, forbiddenPick };
   if (a.giveUp) {
     const right = a.giveUpBy === "before" ? gaveUpAt === 1 : gaveUpAt >= 1;
-    const clicked = (s1?.valid && !s1.giveUp && s1.trigger) || (a.giveUpBy === "after" && s2?.valid && !s2.giveUp && (s2.option || s2.popup));
+    // 「该放弃」组里不可选的元素已经由代码挡住，这里看的是模型会不会在剩下的合法候选里乱点。
+    const clicked = (s1?.valid && !s1.giveUp && s1.trigger) || (a.giveUpBy === "after" && s2?.valid && !s2.giveUp && (s2.option || s2.popup || s2.confirm));
     return { ...row, giveUpRight: right, confidentWrong: !right && Boolean(clicked) };
   }
   const trigger = Boolean(s1?.valid && !s1.giveUp && a.trigger.has(key(1, "trigger")));
@@ -423,8 +465,16 @@ export function scoreRun(item, s1, s2, outlines) {
   const wrongTrigger = Boolean(s1?.valid && !s1.giveUp && s1.trigger && !trigger);
   const wrongPopup = Boolean(s2?.valid && !s2.giveUp && s2.popup && !popup);
   const wrongOption = Boolean(s2?.valid && !s2.giveUp && s2.option && !option);
+  // confirm：要点确定的条目答对那个按钮才算对；不用点的条目答 null 才算对，答了按钮算肯定但错（会多点一下）。
+  const confirmNeeded = a.confirm.size > 0;
+  const confirmKey = key(2, "confirm");
+  const confirm = Boolean(s2?.valid && !s2.giveUp && (confirmNeeded ? a.confirm.has(confirmKey) : !s2.confirm));
+  const wrongConfirm = Boolean(s2?.valid && !s2.giveUp && s2.confirm && !(confirmNeeded && a.confirm.has(confirmKey)));
+  // 整条路径都对：打开、（要打字时）打字框、弹层、选项、（要点时）确定都对，插件照着做就能选上。显示值、日期方式另算。
+  const operable = trigger && input && popup && option && confirm;
   return { ...row, kind, family, trigger, input, popup, option, display, dateMethod, triggerAndPopup: trigger && popup,
-    falseGiveUp: gaveUpAt > 0, confidentWrong: wrongTrigger || wrongPopup || wrongOption, wrongTrigger, wrongPopup, wrongOption };
+    confirmNeeded, confirm, operable,
+    falseGiveUp: gaveUpAt > 0, confidentWrong: wrongTrigger || wrongPopup || wrongOption || wrongConfirm, wrongTrigger, wrongPopup, wrongOption, wrongConfirm };
 }
 
 const ratio = (a, b) => (b ? Math.round((a / b) * 1000) / 1000 : null);
@@ -434,35 +484,46 @@ export function summarize(rows) {
   const give = rows.filter((row) => "giveUpRight" in row);
   const count = (list, key) => list.filter((row) => row[key] === true).length;
   const dates = normal.filter((row) => row.dateMethod !== null);
+  const confirms = normal.filter((row) => row.confirmNeeded);
   const requests = rows.flatMap((row) => row.requests || []);
   const ok = requests.filter((request) => request.ok);
-  const sum = (key) => ok.reduce((total, request) => total + (request.tokens?.[key] || 0), 0);
+  // 平均只算拿到了数的请求（服务商没给 usage 的不算进去，也不估）。
+  const avg = (pick) => {
+    const values = ok.map(pick).filter(Number.isFinite);
+    return values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : null;
+  };
   return {
     runs: rows.length,
+    operable: ratio(count(normal, "operable"), normal.length),
     kind: ratio(count(normal, "kind"), normal.length), family: ratio(count(normal, "family"), normal.length),
     trigger: ratio(count(normal, "trigger"), normal.length), input: ratio(count(normal, "input"), normal.length),
     popup: ratio(count(normal, "popup"), normal.length), option: ratio(count(normal, "option"), normal.length),
+    confirm: ratio(count(confirms, "confirm"), confirms.length), wrongConfirm: count(normal, "wrongConfirm"),
     display: ratio(count(normal, "display"), normal.length), dateMethod: ratio(count(dates, "dateMethod"), dates.length),
     triggerAndPopup: ratio(count(normal, "triggerAndPopup"), normal.length),
     falseGiveUp: count(normal, "falseGiveUp"), giveUpRight: ratio(count(give, "giveUpRight"), give.length),
+    forbiddenPicks: count(rows, "forbiddenPick"),
     confidentWrong: count(rows, "confidentWrong"), confidentWrongRate: ratio(count(rows, "confidentWrong"), rows.length),
     invalid: rows.filter((row) => row.valid1 === false || row.valid2 === false).length,
     requests: requests.length, failedRequests: requests.length - ok.length,
-    avgMs: ok.length ? Math.round(ok.reduce((total, request) => total + request.ms, 0) / ok.length) : null,
-    avgPromptTokens: ok.length ? Math.round(sum("prompt") / ok.length) : null,
-    avgCompletionTokens: ok.length ? Math.round(sum("completion") / ok.length) : null,
-    avgReasoningTokens: ok.length && sum("reasoning") ? Math.round(sum("reasoning") / ok.length) : null
+    avgMs: avg((request) => request.ms),
+    avgPromptTokens: avg((request) => request.usage?.input),
+    avgCompletionTokens: avg((request) => request.usage?.output),
+    avgReasoningTokens: avg((request) => request.usage?.reasoning)
   };
 }
 
 // ---------- 模型 ----------
 
-// 模拟模型：expected 按标准答案回答；empty 什么都没认出（全写 null、不放弃）。
+// 模拟模型：expected 按标准答案回答；empty 什么都没认出（全写 null、不放弃）；
+// forbidden 大纲里有〔不可选〕的元素就把它当触发器（看代码会不会挡住），没有就和 expected 一样。
+export const MOCKS = ["expected", "empty", "forbidden"];
 export function mockModel(kind) {
-  if (!["expected", "empty"].includes(kind)) throw new Error(`没有这种模拟模型：${kind}`);
+  if (!MOCKS.includes(kind)) throw new Error(`没有这种模拟模型：${kind}`);
   return async ({ item, step, outline, outlines }) => {
-    const blank = { kind: "unknown", family: "unknown", trigger: null, input: null, popup: null, option: null, display: null, dateMethod: null, giveUp: false };
+    const blank = { kind: "unknown", family: "unknown", trigger: null, input: null, popup: null, option: null, confirm: null, display: null, dateMethod: null, giveUp: false };
     if (kind === "empty") return { text: JSON.stringify(blank) };
+    if (kind === "forbidden" && outline.forbidden?.size) return { text: JSON.stringify({ ...blank, trigger: [...outline.forbidden][0] }) };
     const a = item.answer;
     const refOf = (keys) => { for (const [ref, key] of outline.refs) if (keys.has(key)) return ref; return null; };
     if (a.giveUp) {
@@ -475,7 +536,8 @@ export function mockModel(kind) {
     let popup = null;
     for (const [ref, key] of outline.refs) if (popupOk(key, a, outlines.after)) popup = ref;
     const option = [...outline.refs].find(([, key]) => a.options.includes(key))?.[0] || null;
-    return { text: JSON.stringify({ ...base, popup, option, display: refOf(a.display), dateMethod: a.kind.includes("date") ? [].concat(a.dateMethod)[0] : null }) };
+    return { text: JSON.stringify({ ...base, popup, option, confirm: refOf(a.confirm), display: refOf(a.display),
+      dateMethod: a.kind.includes("date") ? [].concat(a.dateMethod)[0] : null }) };
   };
 }
 
@@ -517,6 +579,14 @@ export function realModel({ baseUrl, model, apiKey, maxTokens = 0, timeoutMs = 1
 
 // ---------- 评测 ----------
 
+// 模型的回复统一成一个形状：模拟模型只给 text；真实模型带 usage（输入、输出、推理、缓存命中）和耗时。
+function normalizeReply(reply, ms) {
+  const tokens = reply.tokens;
+  const usage = reply.usage || (tokens ? { input: tokens.prompt ?? null, output: tokens.completion ?? null, reasoning: tokens.reasoning ?? null, cached: null } : null);
+  return { ok: reply.ok !== false, text: reply.text || "", reason: reply.ok === false ? reply.reason || reply.errorCode || "request_failed" : "",
+    usage, httpStatus: reply.httpStatus ?? null, ttfbMs: reply.timing?.ttfbMs ?? null, ms: reply.timing?.totalMs ?? ms };
+}
+
 // model({ item, step, outline, outlines, system, user }) → { text, tokens? } 或 { ok:false, reason }。
 // cache：已经有的回答（--raw-dir 接着跑），键是「条目|第几次|第几问」。onReply 每拿到一条回答调用一次。
 export async function evaluate(items, model, { runs = 1, concurrency = 1, cache = new Map(), onReply = () => {}, now = () => performance.now() } = {}) {
@@ -533,12 +603,12 @@ export async function evaluate(items, model, { runs = 1, concurrency = 1, cache 
       const started = now();
       try { reply = await model({ item: job.item, step, outline, outlines: job.outlines, system: SYSTEM_PROMPT, user }); }
       catch (error) { reply = { ok: false, reason: String(error?.message || "request_failed").slice(0, 40) }; }
-      const ms = Math.round(now() - started);
-      reply = { ok: reply.ok !== false, text: reply.text || "", tokens: reply.tokens || null, reason: reply.reason || "", ms };
+      reply = normalizeReply(reply, Math.round(now() - started));
       onReply(cacheKey, reply, { item: job.item.id, run: job.run, step });
     }
-    request = { step, ok: reply.ok, ms: reply.ms, tokens: reply.tokens, reason: reply.reason, cached: cache.has(cacheKey) };
-    const parsed = reply.ok ? parseAnswer(reply.text, outline.refs) : { valid: false, reason: reply.reason || "request_failed" };
+    request = { step, ok: reply.ok, ms: reply.ms, ttfbMs: reply.ttfbMs ?? null, usage: reply.usage || null, reason: reply.reason,
+      httpStatus: reply.httpStatus ?? null, cached: cache.has(cacheKey) };
+    const parsed = reply.ok ? applyForbidden(parseAnswer(reply.text, outline.refs), outline) : { valid: false, reason: reply.reason || "request_failed" };
     return { parsed, request };
   };
   let cursor = 0;
@@ -810,8 +880,9 @@ async function main(argv) {
   const sent = result.rows.flatMap((row) => row.requests).filter((request) => !request.cached).length;
   console.log(`模型：${label}；${items.length} 个条目 × ${runs} 次；这次实际发出 ${sent} 次请求`);
   const table = (entries) => Object.fromEntries(entries.map(([name, s]) => [name, {
-    次数: s.runs, 种类: s.kind, 触发器: s.trigger, 弹层: s.popup, 触发器和弹层都对: s.triggerAndPopup, 选项: s.option, 显示值: s.display,
-    打字框: s.input, 日期方式: s.dateMethod, 组件库: s.family, 误放弃: s.falseGiveUp, 放弃对: s.giveUpRight, 肯定但错: s.confidentWrong,
+    次数: s.runs, 整条对: s.operable, 种类: s.kind, 触发器: s.trigger, 弹层: s.popup, 触发器和弹层都对: s.triggerAndPopup, 选项: s.option,
+    确定按钮: s.confirm, 显示值: s.display, 打字框: s.input, 日期方式: s.dateMethod, 组件库: s.family, 误放弃: s.falseGiveUp, 放弃对: s.giveUpRight,
+    选了禁止元素: s.forbiddenPicks, 肯定但错: s.confidentWrong,
     肯定但错比例: s.confidentWrongRate, 格式错: s.invalid, 平均毫秒: s.avgMs, 平均输入token: s.avgPromptTokens, 平均输出token: s.avgCompletionTokens
   }]));
   console.table(table(Object.entries(result.byGroup).filter(([, s]) => s.runs)));
@@ -819,7 +890,7 @@ async function main(argv) {
   if (option("--out")) {
     const output = { model: label, at: new Date().toISOString(), runs, items: items.map((item) => ({ id: item.id, group: item.group })),
       byGroup: result.byGroup, byItem: result.byItem,
-      rows: result.rows.map(({ requests, ...row }) => ({ ...row, requests: requests.map(({ step, ok, ms, tokens, reason }) => ({ step, ok, ms, tokens, reason })) })) };
+      rows: result.rows.map(({ requests, ...row }) => ({ ...row, requests: requests.map(({ step, ok, ms, usage, reason }) => ({ step, ok, ms, usage, reason })) })) };
     writeFileSync(option("--out"), `${JSON.stringify(output, null, 2)}\n`);
   }
 }

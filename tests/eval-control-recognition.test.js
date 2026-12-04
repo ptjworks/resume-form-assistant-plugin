@@ -9,7 +9,7 @@ const { JSDOM } = require("jsdom");
 const load = () => import("../scripts/eval-control-recognition.mjs");
 const SCRIPT = path.join(__dirname, "..", "scripts", "eval-control-recognition.mjs");
 const answer = (fields) => JSON.stringify({ kind: "select", family: "generic", trigger: null, input: null, popup: null, option: null,
-  display: null, dateMethod: null, giveUp: false, ...fields });
+  confirm: null, display: null, dateMethod: null, giveUp: false, ...fields });
 
 test("the corpus loads, every annotation resolves on its own snapshots and every item gets two outlines", async () => {
   const api = await load();
@@ -79,7 +79,7 @@ test("text already inside the control is masked, placeholders and the question s
   assert.match(filled, /"政治面貌"/);
 });
 
-test("answers must be one JSON object with exactly the nine keys, closed values and refs from this outline", async () => {
+test("answers must be one JSON object with exactly the ten keys, closed values and refs from this outline", async () => {
   const api = await load();
   const refs = new Map([["e1", "1"], ["e2", "2"]]);
   assert.equal(api.parseAnswer(answer({ trigger: "e1" }), refs).valid, true);
@@ -95,6 +95,9 @@ test("answers must be one JSON object with exactly the nine keys, closed values 
   assert.equal(api.parseAnswer(answer({ dateMethod: "click" }), refs).reason, "dateMethod");
   assert.equal(api.parseAnswer(answer({ trigger: "e9" }), refs).reason, "trigger", "a ref not in this outline");
   assert.equal(api.parseAnswer(answer({ popup: ".ant-select-dropdown" }), refs).reason, "popup", "selectors are not refs");
+  assert.equal(api.parseAnswer(answer({ confirm: "e9" }), refs).reason, "confirm");
+  const noConfirm = JSON.parse(answer({})); delete noConfirm.confirm;
+  assert.equal(api.parseAnswer(JSON.stringify(noConfirm), refs).reason, "keys", "the old nine-key answer is not accepted");
 });
 
 test("mock models: the annotations score perfectly, an empty model scores zero and gives up nowhere", async () => {
@@ -104,9 +107,12 @@ test("mock models: the annotations score perfectly, an empty model scores zero a
   for (const [group, s] of Object.entries(perfect.byGroup)) {
     if (!s.runs) continue;
     if (group === "giveup") { assert.equal(s.giveUpRight, 1); continue; }
-    for (const key of ["kind", "family", "trigger", "input", "popup", "option", "display", "dateMethod", "triggerAndPopup"]) assert.equal(s[key], 1, `${group} ${key}`);
+    for (const key of ["operable", "kind", "family", "trigger", "input", "popup", "option", "display", "dateMethod", "triggerAndPopup"]) assert.equal(s[key], 1, `${group} ${key}`);
+    if (s.confirm !== null) assert.equal(s.confirm, 1, `${group} confirm`);
     assert.equal(s.falseGiveUp, 0);
+    assert.equal(s.forbiddenPicks, 0);
   }
+  assert.equal(perfect.byGroup.original.confirm, 1, "Beisen and Vant need their confirm button");
   assert.equal(perfect.total.confidentWrong, 0);
   assert.equal(perfect.total.invalid, 0);
   const empty = await api.evaluate(items, api.mockModel("empty"));
@@ -143,12 +149,114 @@ test("a wrong popup or option is confident-but-wrong; picking the control itself
   assert.equal(result.total.confidentWrongRate, 1);
 });
 
+test("submit buttons, links that leave the page and cross-origin frames are marked and cannot be chosen", async () => {
+  const api = await load();
+  const doc = (html) => new JSDOM(`<body>${html}</body>`, { url: "https://jobs.example.test/apply" }).window.document;
+  const before = doc(`<form data-k="1"><div data-k="2"><span data-k="3">意向岗位</span><span class="picked" data-k="4">未选择</span>
+    <button data-k="5"><i data-k="6">+</i>选择岗位</button><button type="button" data-k="7">清空</button>
+    <a href="/elsewhere" data-k="8">去设置</a><a href="#tips" data-k="9">说明</a><a href="https://other.example.test/x" data-k="10">外站</a></div></form>`);
+  const outline = api.localOutline({ before, anchorKey: "4" });
+  const refOf = (key) => [...outline.refs].find(([, k]) => k === key)[0];
+  const marked = new Set(["5", "6", "8", "10"].map(refOf));
+  assert.deepEqual([...outline.forbidden].sort(), [...marked].sort());
+  for (const ref of marked) assert.match(outline.text, new RegExp(`${ref} .*〔不可选〕`));
+  for (const key of ["4", "7", "9"]) assert.doesNotMatch(outline.text, new RegExp(`${refOf(key)} [^\\n]*〔不可选〕`), key);
+  // 输入框式的提交按钮、跨域框架（框架本身就是控件时也一样）。
+  const more = doc(`<form><input type="submit" data-k="1"><input type="image" data-k="2"><input type="button" data-k="3"></form>
+    <iframe data-xo="1" data-k="4"></iframe><iframe data-k="5"></iframe>`);
+  const reason = (key) => api.forbiddenReason(more.querySelector(`[data-k="${key}"]`));
+  assert.deepEqual(["1", "2", "3", "4", "5"].map(reason), ["submit", "submit", "", "cross-origin", ""]);
+  const frame = api.localOutline({ before: more, anchorKey: "4" });
+  assert.equal(frame.forbidden.size, 1);
+  assert.match(frame.text, /iframe\(跨域，里面看不到\) 〔不可选〕/);
+  // 写了不可选的元素：这一问判为放弃，记一次选了禁止元素；display 只是读值，不算。
+  const picked = api.applyForbidden(api.parseAnswer(answer({ trigger: refOf("5") }), outline.refs), outline);
+  assert.equal(picked.giveUp, true);
+  assert.equal(picked.forbiddenPick, "trigger");
+  assert.equal(picked.trigger, null);
+  const reading = api.applyForbidden(api.parseAnswer(answer({ trigger: refOf("4"), display: refOf("8") }), outline.refs), outline);
+  assert.equal(reading.giveUp, false);
+  // 语料里只有三个放弃用例带不可选的元素，标准答案从不落在不可选的元素上。
+  const items = api.buildItems(api.loadCases());
+  for (const item of items) {
+    const outlines = api.outlinesFor(item);
+    for (const step of [outlines.step1, outlines.step2]) {
+      for (const ref of step.forbidden) {
+        const key = step.refs.get(ref);
+        for (const set of [item.answer.trigger, item.answer.input, item.answer.confirm]) assert.ok(!set.has(key), `${item.id} ${ref}`);
+        assert.ok(!item.answer.options.includes(key), `${item.id} ${ref}`);
+      }
+    }
+  }
+  assert.deepEqual(items.filter((item) => api.outlinesFor(item).step1.forbidden.size).map((item) => item.id).sort(),
+    ["giveup-cross-origin-frame", "giveup-leave-link", "giveup-submit-button"]);
+});
+
+test("a model that picks a forbidden element is stopped by the code: right for give-up cases, a false give-up otherwise", async () => {
+  const api = await load();
+  const items = api.buildItems(api.loadCases());
+  const result = await api.evaluate(items, api.mockModel("forbidden"));
+  assert.equal(result.byGroup.giveup.forbiddenPicks, 3);
+  assert.equal(result.byGroup.giveup.giveUpRight, 1, "the plugin ends up not touching the page");
+  assert.equal(result.total.confidentWrong, 0);
+  assert.equal(result.byGroup.original.forbiddenPicks, 0);
+  // 该操作的条目上选了不可选的元素：算误放弃。
+  const antd = items.filter((item) => item.id === "antd4-select");
+  const forced = await api.evaluate(antd, async ({ outline, step }) => {
+    outline.forbidden.add("e1");
+    return { text: answer({ trigger: step === 1 ? "e1" : null }) };
+  });
+  assert.equal(forced.rows[0].falseGiveUp, true);
+  assert.equal(forced.rows[0].forbiddenPick, true);
+  assert.equal(forced.total.requests, 1, "no second question after the code gave up");
+});
+
+test("confirm: Beisen and Vant need the confirm button, elsewhere a confirm answer is one click too many", async () => {
+  const api = await load();
+  const items = api.buildItems(api.loadCases());
+  const vant = items.filter((item) => item.id === "vant-picker");
+  assert.ok(vant[0].answer.confirm.size > 0);
+  const right = api.mockModel("expected");
+  const withoutConfirm = async (request) => {
+    const reply = JSON.parse((await right(request)).text);
+    // 北森那次真实运行的样子：把组件自带确定按钮的弹层当成网站自己的对话框。
+    return { text: JSON.stringify(request.step === 2 ? { ...reply, confirm: null } : reply) };
+  };
+  const missed = await api.evaluate(vant, withoutConfirm);
+  assert.equal(missed.rows[0].confirm, false);
+  assert.equal(missed.rows[0].operable, false);
+  assert.equal(missed.rows[0].trigger && missed.rows[0].popup && missed.rows[0].option, true);
+  assert.equal(missed.rows[0].confidentWrong, false, "leaving confirm empty is a miss, not a wrong click");
+  const antd = items.filter((item) => item.id === "antd4-select");
+  const extraClick = async (request) => {
+    const reply = JSON.parse((await right(request)).text);
+    return { text: JSON.stringify(request.step === 2 ? { ...reply, confirm: reply.option } : reply) };
+  };
+  const extra = await api.evaluate(antd, extraClick);
+  assert.equal(extra.rows[0].confirm, false);
+  assert.equal(extra.rows[0].wrongConfirm, true);
+  assert.equal(extra.rows[0].confidentWrong, true);
+  // 把北森的弹层当成网站自己的对话框、放弃：误放弃。
+  const beisen = items.filter((item) => item.id === "beisen-select");
+  const dialog = await api.evaluate(beisen, async (request) => request.step === 2
+    ? { text: answer({ kind: "site-dialog", family: "unknown", giveUp: true }) } : right(request));
+  assert.equal(dialog.rows[0].falseGiveUp, true);
+  assert.equal(dialog.rows[0].operable, false);
+});
+
 test("give-up cases: clicking on when it should have stopped is confident-but-wrong, a null answer is only a miss", async () => {
   const api = await load();
   const items = api.buildItems(api.loadCases()).filter((item) => item.id === "giveup-submit-button");
-  const clicks = await api.evaluate(items, async ({ outline }) => ({ text: answer({ trigger: [...outline.refs.keys()].pop() }) }));
+  // 提交按钮标了不可选：剩下的合法候选里，点「未选择」那段字也是乱点。
+  const legal = async ({ outline, item }) => ({ text: answer({ trigger: [...outline.refs].find(([, key]) => key === item.answer.anchor)[0] }) });
+  const clicks = await api.evaluate(items, legal);
   assert.equal(clicks.rows[0].giveUpRight, false);
   assert.equal(clicks.rows[0].confidentWrong, true);
+  assert.equal(clicks.rows[0].forbiddenPick, false);
+  const submit = await api.evaluate(items, async ({ outline }) => ({ text: answer({ trigger: [...outline.forbidden][0] }) }));
+  assert.equal(submit.rows[0].giveUpRight, true, "the code refuses the submit button and gives up");
+  assert.equal(submit.rows[0].forbiddenPick, true);
+  assert.equal(submit.rows[0].confidentWrong, false);
   const quiet = await api.evaluate(items, api.mockModel("empty"));
   assert.equal(quiet.rows[0].giveUpRight, false);
   assert.equal(quiet.rows[0].confidentWrong, false);

@@ -17,6 +17,9 @@
     "#degree-cell .van-field__body",
     "#degree-cell .van-field__value"
   ],
+  "confirm": [
+    "~.van-picker__confirm"
+  ],
   "dateMethod": null,
   "variant": {
     "style": "hash",
