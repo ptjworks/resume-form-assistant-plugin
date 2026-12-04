@@ -357,9 +357,42 @@ test("the paid path sends the product's request non-streaming with the product's
     assert.deepEqual([good.httpStatus, good.input, good.output, good.reasoning, good.cached, good.ttfbMs, good.totalMs], [200, 1200, 300, 20, 100, 800, 4200]);
     assert.equal(report.score.details.requestFailures, 2);
     assert.ok(report.score.primary > 0.8 && report.score.primary < 1, "a failed request scores as everything missed");
-    assert.equal(fs.readdirSync(rawDir).length, corpus.length * 2 - 2);
+    assert.equal(report.score.details.wrongRate, report.score.details.fabricationRate);
+    assert.equal(report.score.details.badFormatRate, 0);
+    // 原文：一个模型一个 jsonl，每个请求一行（失败的也记，text 为空）。
+    assert.deepEqual(fs.readdirSync(rawDir), ["fake-model__resume-parse.jsonl"]);
+    const lines = fs.readFileSync(path.join(rawDir, "fake-model__resume-parse.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(lines.length, corpus.length * 2);
+    assert.equal(lines.filter((line) => line.text).length, corpus.length * 2 - 2);
+    assert.deepEqual(lines.filter((line) => !line.ok).map((line) => [line.item, line.errorCode]), [["02-master-research", "TIMEOUT"], ["02-master-research", "TIMEOUT"]]);
     assert.ok(!JSON.stringify(report).includes("张三"));
   } finally {
     fs.rmSync(rawDir, { recursive: true, force: true });
   }
+});
+
+test("runBenchTask: the passed client, at most `concurrency` requests at once, corpus order kept, null tokens when there is no usage", async () => {
+  const { m, corpus } = await fixture();
+  let inFlight = 0, peak = 0;
+  const client = {
+    async complete(args) {
+      inFlight++; peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      const item = corpus.find((c) => args.user.endsWith(c.text));
+      if (item.id.startsWith("03")) return { ok: true, text: "这不是 JSON", errorCode: null, httpStatus: 200, protocol: "chat-completions", usage: null, timing: { ttfbMs: null, totalMs: 900 } };
+      return { ok: true, text: m.mockReply("expected", item.expected), errorCode: null, httpStatus: 200, protocol: "chat-completions",
+        usage: { input: 1000, output: 200, reasoning: null, cached: null }, timing: { ttfbMs: null, totalMs: 1000 } };
+    },
+  };
+  const result = await m.runBenchTask({ model: "fake-model", client, concurrency: 3, corpus });
+  assert.equal(peak, 3);
+  assert.equal(result.task, "resume-parse");
+  assert.deepEqual(result.requests.map((r) => r.item), corpus.map((c) => c.id));
+  const bad = result.requests.find((r) => r.item.startsWith("03"));
+  assert.deepEqual([bad.ok, bad.input, bad.output, bad.reasoning], [true, null, null, null]);
+  assert.equal(result.requests[0].reasoning, null);
+  assert.equal(result.score.details.jsonFailures, 1);
+  assert.equal(result.score.details.badFormatRate, Math.round((1 / corpus.length) * 10000) / 10000);
+  await assert.rejects(m.runBenchTask({ task: "fill-keys", model: "x", client }), /不认识/);
 });

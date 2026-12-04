@@ -20,7 +20,7 @@
 // - 结果目录另有 _status.json（停在哪、为什么、哪些模型撞了限额、哪些任务没跑完）和 _models.json（协议、产品能不能用等）。
 //
 // 任务：fill-keys、fill-values（scripts/eval-fill.mjs）、deep-analysis（eval-deep-analysis.mjs）、
-// control-recognition（eval-control-recognition.mjs）、resume-parse（eval-resume-parse.mjs，合进来以后）。
+// control-recognition（eval-control-recognition.mjs）、resume-parse（eval-resume-parse.mjs）。
 // 接进来的评测要导出 runBenchTask({ task, model, runs, client, rawDir, concurrency })，用传进来的 client.complete 发请求，
 // 交回统一格式（scripts/lib/bench-common.mjs）。
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync } from "node:fs";

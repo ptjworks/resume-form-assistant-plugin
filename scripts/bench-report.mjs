@@ -17,7 +17,7 @@ import { ROOT, TASKS } from "./lib/bench-common.mjs";
 export const TASK_LABELS = {
   "fill-keys": "填表·字段名", "fill-values": "填表·资料值", "deep-analysis": "深度分析", "control-recognition": "控件识别", "resume-parse": "简历解析"
 };
-const WRONG_LABELS = { "fill-keys": "填错率", "fill-values": "填错率", "deep-analysis": "多报（1−准确）", "control-recognition": "肯定但错", "resume-parse": "错误率" };
+const WRONG_LABELS = { "fill-keys": "填错率", "fill-values": "填错率", "deep-analysis": "多报（1−准确）", "control-recognition": "肯定但错", "resume-parse": "编造率" };
 const STREAM_TASKS = new Set(["deep-analysis"]);
 const COST_TASK = "fill-keys";
 
@@ -83,6 +83,10 @@ export function summarizeTask(results) {
     wrongRate: round(mean(details.map((d) => d.wrongRate))), badFormatRate: round(mean(details.map((d) => d.badFormatRate))),
     falseGiveUpRate: round(mean(details.map((d) => d.falseGiveUpRate))), forbiddenPicks: sum(details.map((d) => d.forbiddenPicks)) || 0,
     familyOutsideRate: round(mean(details.map((d) => d.familyOutsideRate))),
+    // 简历解析另有的几项（别的任务是 null）。
+    entryAccuracy: round(mean(details.map((d) => d.entryAccuracy))), precision: round(mean(details.map((d) => d.precision))),
+    recall: round(mean(details.map((d) => d.recall))), dateFormatRate: round(mean(details.map((d) => d.dateFormatRate))),
+    emptyResults: total(details.map((d) => d.emptyResults)), answers: total(details.map((d) => d.runsScored)),
     requests: requests.length, failed: requests.length - ok.length, failRate: round(requests.length ? (requests.length - ok.length) / requests.length : null),
     errors,
     tokens: { input: round(mean(ok.map((r) => r.input)), 0), output: round(mean(ok.map((r) => r.output)), 0), reasoning: round(mean(ok.map((r) => r.reasoning)), 0),
@@ -160,6 +164,19 @@ const usd = (value) => (Number.isFinite(value) ? (value === 0 ? "$0" : `$${value
 const code = (text) => `\`${text}\``;
 const yes = (value) => (value === true ? "能" : value === false ? "不能" : "—");
 const range = (task) => (task.runs > 1 && Number.isFinite(task.min) ? `（${pct(task.min)}–${pct(task.max)}）` : "");
+const TASK_NOTES = {
+  "resume-parse": "字段F1 按标准答案里的事实算召回，编造、错填、混入干扰文字都算多报。编造率 = （原文里没有的值 + 填错了键的值）÷ 返回的有值字段。"
+    + "条数全对：按「一份简历 × 一类经历」（教育、实习 / 工作、项目、科研、校园、论文）算，模型分出的条数和标准答案一样、而且一一对得上的比例。"
+    + "格式错是产品报「格式异常」的回答（不是 JSON），空结果是产品报「未能提取到有效信息」的回答（空数组、没有有效字段）。"
+    + "日期产品认得：带年月的日期字段里，产品填表时的日期解析器读得懂的比例，只作参考。请求按产品的发法：非流式，整次 120 秒。"
+};
+// 各任务自己的列：near 放在错误率后面、格式错前面，after 放在格式错后面。
+const EXTRA_COLUMNS = {
+  "control-recognition": { near: [], after: [["错放弃", (t) => pct(t.falseGiveUpRate)], ["选了禁止元素", (t) => String(t.forbiddenPicks)], ["family 不在枚举", (t) => pct(t.familyOutsideRate)]] },
+  "resume-parse": { near: [["条数全对", (t) => pct(t.entryAccuracy)]],
+    after: [["空结果", (t) => (Number.isFinite(t.emptyResults) ? `${t.emptyResults}/${t.answers}` : "—")], ["精确", (t) => pct(t.precision)], ["召回", (t) => pct(t.recall)],
+      ["日期产品认得", (t) => pct(t.dateFormatRate)]] }
+};
 const table = (head, lines) => [`| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...lines.map((line) => `| ${line.join(" | ")} |`)].join("\n");
 
 export function renderMarkdown(report) {
@@ -190,17 +207,19 @@ export function renderMarkdown(report) {
     const first = rows[0]?.tasks[task];
     out.push("", `## ${TASK_LABELS[task] || task}`, "", `主指标：${first?.label || ""}`, "");
     const stream = STREAM_TASKS.has(task);
-    const head = ["模型", "遍数", "主指标", WRONG_LABELS[task] || "错误率", "格式错", ...(task === "control-recognition" ? ["错放弃", "选了禁止元素", "family 不在枚举"] : []),
+    const extra = EXTRA_COLUMNS[task] || { near: [], after: [] };
+    const head = ["模型", "遍数", "主指标", WRONG_LABELS[task] || "错误率", ...extra.near.map(([name]) => name), "格式错", ...extra.after.map(([name]) => name),
       "请求失败率", "平均输入 token", "平均输出 token", "平均推理 token", "耗时 p50", "耗时 p90", ...(stream ? ["首字 p50"] : [])];
     const sorted = rows.slice().sort((a, b) => (b.tasks[task].primary ?? -1) - (a.tasks[task].primary ?? -1));
     out.push(table(head, sorted.map((row) => {
       const t = row.tasks[task];
       const tokens = (value) => (t.tokens.withUsage ? int(value) : "无用量");
-      return [code(row.model), String(t.runs), `${pct(t.primary)}${range(t)}`, pct(t.wrongRate), pct(t.badFormatRate),
-        ...(task === "control-recognition" ? [pct(t.falseGiveUpRate), String(t.forbiddenPicks), pct(t.familyOutsideRate)] : []),
+      return [code(row.model), String(t.runs), `${pct(t.primary)}${range(t)}`, pct(t.wrongRate), ...extra.near.map(([, cell]) => cell(t)), pct(t.badFormatRate),
+        ...extra.after.map(([, cell]) => cell(t)),
         `${pct(t.failRate)}（${t.failed}/${t.requests}）`, tokens(t.tokens.input), tokens(t.tokens.output), tokens(t.tokens.reasoning),
         seconds(t.latency.p50), seconds(t.latency.p90), ...(stream ? [seconds(t.latency.ttfbP50)] : [])];
     })));
+    if (TASK_NOTES[task]) out.push("", TASK_NOTES[task]);
   }
 
   out.push("", "## 请求和额度", "");

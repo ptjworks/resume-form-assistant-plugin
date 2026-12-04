@@ -198,6 +198,34 @@ test("the real evaluations plug in: fill-keys through a model client against a f
   assert.equal(fake.calls.filter((call) => call.url.endsWith("/usage")).length, 4 + 1, "before and after each model in each pass, and once at the end");
 });
 
+test("resume-parse plugs in: the product's non-streamed request through the bench client, scored, raw text in the pass's raw dir", async (t) => {
+  const { runBench, resultFile } = await loadBench();
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const { loadCorpus, mockReply } = await import("../scripts/eval-resume-parse.mjs");
+  const corpus = loadCorpus();
+  const dir = tempDir(t);
+  const raw = tempDir(t);
+  const fake = fakeOpenCode({ reply: (kind, body) => {
+    const item = corpus.find((c) => body.messages.at(-1).content.endsWith(c.text));
+    return chatReply(mockReply("expected", item.expected), { prompt_tokens: 2500, completion_tokens: 900 });
+  } });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const status = await runBench({ models: ["chat-model"], tasks: ["resume-parse"], runs: 1, client, resultsDir: dir, rawDir: raw, log: quiet, pollMs: 0 });
+  assert.equal(status.completed, 1);
+  const result = JSON.parse(fs.readFileSync(resultFile(dir, "chat-model", "resume-parse", 1), "utf8"));
+  assert.equal(result.task, "resume-parse");
+  assert.equal(result.score.primary, 1);
+  assert.equal(result.score.details.wrongRate, 0);
+  assert.equal(result.requests.length, corpus.length);
+  assert.ok(result.requests.every((request) => request.ok && request.input === 2500 && request.output === 900));
+  const posts = fake.posts();
+  assert.equal(posts.length, corpus.length);
+  assert.ok(posts.every((post) => post.body.stream !== true && post.body.temperature === 0), "non-streamed with temperature 0, like the product");
+  const lines = fs.readFileSync(path.join(raw, "r1", "chat-model__resume-parse.jsonl"), "utf8").trim().split("\n");
+  assert.equal(lines.length, corpus.length);
+  assert.ok(!fs.readFileSync(resultFile(dir, "chat-model", "resume-parse", 1), "utf8").includes(corpus[0].expected.facts[0].value), "no resume text in the result");
+});
+
 test("the report averages the passes and works out failures, tokens, latency, cost per page and measured quota", async () => {
   const { buildReport, renderMarkdown, summarizeTask, percentile, requestCost } = await loadReport();
   const req = (run, ok, input, output, totalMs, extra = {}) => ({ item: "p", run, ok, errorCode: ok ? null : "timeout", httpStatus: ok ? 200 : null,
@@ -264,6 +292,17 @@ test("the report averages the passes and works out failures, tokens, latency, co
   assert.match(markdown, /0\.013%/);
   assert.equal(summarizeTask([results[0]]).runs, 1);
   assert.equal(b.totals.reasoning, null, "no reasoning count reported is not zero");
+  // 简历解析一节：编造率、条数全对紧挨着字段 F1。
+  const parse = (run, primary, details) => ({ task: "resume-parse", model: "a", protocol: "chat-completions", runs: 1, at: "",
+    score: { primary, label: "字段F1", details: { wrongRate: details.fabricationRate, badFormatRate: details.jsonFailures / 8, runsScored: 8, emptyResults: 0, ...details } },
+    requests: [req(run, true, 2000, 800, 30000)] });
+  const withParse = buildReport({ results: [...results, parse(1, 0.9, { fabricationRate: 0.02, entryAccuracy: 0.8, jsonFailures: 0 }),
+    parse(2, 0.8, { fabricationRate: 0.04, entryAccuracy: 0.6, jsonFailures: 1 })], prices, quota, status });
+  const parsed = withParse.models.find((row) => row.model === "a").tasks["resume-parse"];
+  assert.deepEqual([parsed.primary, parsed.wrongRate, parsed.entryAccuracy, parsed.badFormatRate, parsed.answers], [0.85, 0.03, 0.7, 0.063, 16]);
+  const section = renderMarkdown(withParse).split("## 简历解析")[1];
+  assert.match(section, /\| 模型 \| 遍数 \| 主指标 \| 编造率 \| 条数全对 \| 格式错 \| 空结果 \|/);
+  assert.match(section, /\| `a` \| 2 \| 85%（80%–90%） \| 3% \| 70% \| 6\.3% \| 0\/16 \|/);
   // 结果目录里默认模型的文件名以下划线开头，也要读进来。
   const { loadResults } = await loadReport();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-report-test-"));

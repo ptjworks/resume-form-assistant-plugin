@@ -79,7 +79,11 @@ node scripts/eval-resume-parse.mjs --model <id> --confirm-paid --runs 3 \
   --out result.json --raw-dir <仓库外的目录>           # 真实模型，会花钱
 ```
 
-`--item 03` 只跑名字里带 03 的用例。`--raw-dir` 必须在仓库外，模型原文只写到那里；`--out` 里只有计数、比例和耗时。真实模式用 `scripts/lib/model-client.mjs`（另一位同事写的），模拟模式和测试不依赖它。
+`--item 03` 只跑名字里带 03 的用例，`--concurrency`（1 到 3）是同时发几份。`--raw-dir` 必须在仓库外，模型原文只写到那里
+（`<模型>__resume-parse.jsonl`，每个请求一行，失败的也记）；`--out` 是跑分的统一格式（`scripts/lib/bench-common.mjs`），
+只有计数、比例和耗时，没有用量的请求 token 记 `null`。真实模式用 `scripts/lib/model-client.mjs`（只接 OpenCode Go，Key 用 1Password 注入），
+模拟模式和测试不依赖它。多个模型一起比用 `scripts/bench-models.mjs --tasks resume-parse`；榜单里简历解析一节的「编造率」是编造 + 错填占返回字段的比例，
+「格式错」是 JSON 解析失败的回答占比。
 
 ## 这套语料测不出来的
 
@@ -91,4 +95,4 @@ node scripts/eval-resume-parse.mjs --model <id> --confirm-paid --runs 3 \
 - 提示词没有要求统一日期，所以「日期格式」只反映模型的习惯，不是对错。
 - 没有测：简历里完全没有的字段模型会不会补默认值（除了「编造」能间接看出来）、多语言（日语、繁体）、证件照里的文字、一份文件里混了多个人的简历。
 - 不测产品之后的步骤：字段改名（`semanticizeParsedFields`）、保存、一键填写的匹配，只测「模型回了什么」。
-- 请求参数：产品发的是 `temperature: 0`、不设 `max_tokens`；`model-client` 的接口没有这两个参数，真实评测时由它决定，可能和产品不完全一致。
+- 请求参数：产品发的是 `temperature: 0`、不设 `max_tokens`；`model-client` 走 chat-completions 时发的是同样的请求体。只支持 responses / messages 的模型由它另做适配，和产品不完全一致（产品现在也接不了这些模型）。

@@ -13,13 +13,15 @@
 //   node scripts/eval-resume-parse.mjs --mock expected     标准答案当作模型回答，应满分
 //   node scripts/eval-resume-parse.mjs --mock empty        回一个空数组，应 0 分
 // 真实模型（会产生费用，不进 CI；Key 由 ./lib/model-client.mjs 自己取，这里不碰）：
-//   node scripts/eval-resume-parse.mjs --model <id> --confirm-paid --runs 3 --out result.json --raw-dir <仓库外目录>
-// 结果文件只有计数、比例和耗时；模型原文只写进 --raw-dir（必须在仓库外）。
+//   node scripts/eval-resume-parse.mjs --model <id> --confirm-paid --runs 3 [--concurrency 3] --out result.json --raw-dir <仓库外目录>
+// --out 是跑分的统一格式（scripts/lib/bench-common.mjs），只有计数、比例和耗时；模型原文只写进 --raw-dir（必须在仓库外），
+// 一个模型一个文件 <模型>__resume-parse.jsonl。多个模型一起比用 scripts/bench-models.mjs（任务名 resume-parse）。
 // 打分规则见 tests/fixtures/resume-parse/README.md。
-import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { benchResult, pool, rawWriter, requestRow } from "./lib/bench-common.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const FIXTURE_DIR = join(ROOT, "tests", "fixtures", "resume-parse");
@@ -304,15 +306,19 @@ function summarize(rows) {
   };
 }
 
-/** results: [{ item, run, row（scoreReply 的结果）}] → 统一格式里的 score。 */
+/** results: [{ item, run, row（scoreReply 的结果）}] → 统一格式里的 score。
+ *  跑分榜单通用的两列：wrongRate 是编造率（编造 + 错填，占返回字段），badFormatRate 是产品报「格式异常」的回答占比。 */
 export function buildScore(results) {
   const items = {};
   for (const { item, row } of results) (items[item] ||= []).push(row);
+  const overall = summarize(results.map((r) => r.row));
   return {
-    primary: summarize(results.map((r) => r.row)).f1,
+    primary: overall.f1,
     label: "字段F1",
     details: {
-      ...summarize(results.map((r) => r.row)),
+      ...overall,
+      wrongRate: overall.fabricationRate,
+      badFormatRate: round(ratio(overall.jsonFailures, overall.runsScored)),
       items: Object.fromEntries(Object.entries(items).map(([id, rows]) => {
         const s = summarize(rows);
         return [id, { f1: s.f1, recall: s.recall, fabricationRate: s.fabricationRate, entryAccuracy: s.entryAccuracy, jsonFailures: s.jsonFailures,
@@ -329,46 +335,47 @@ export function mockReply(kind, expected) {
   throw new Error(`--mock 只认 expected 或 empty，收到 ${kind}`);
 }
 
-const zeroRequest = (item, run, ok = true, errorCode = null) => ({ item, run, ok, errorCode, httpStatus: null, input: 0, output: 0, reasoning: 0, cached: 0, ttfbMs: null, totalMs: 0 });
-
-export async function runEval({ corpus = loadCorpus(), mock = null, model = null, runs = 1, rawDir = null, signal, log = () => {}, client: injected = null } = {}) {
+/**
+ * 跑一遍或几遍语料，交回统一格式。client 是 model-client（或 bench-models 包过限流的那份）；不传就用 model-client 的默认实例。
+ * 同一遍里最多 concurrency 份简历同时发；结果按语料顺序排。没有用量的请求，token 记 null（不是 0）。
+ * 模型原文（含失败的请求）逐条追加到 rawDir/<模型>__resume-parse.jsonl。
+ */
+export async function runEval({ corpus = loadCorpus(), mock = null, model = null, runs = 1, rawDir = null, signal, log = () => {}, client: injected = null, concurrency = 1 } = {}) {
   const results = [];
   const requests = [];
-  let protocol = mock ? "mock" : "chat-completions";
-  let client = injected; // 测试塞假客户端用；命令行不传
-  if (!mock && !client) client = await import("./lib/model-client.mjs"); // 只有真实模型才需要，文件还没合进来时模拟模式照样能跑
-  if (rawDir) mkdirSync(rawDir, { recursive: true });
-  for (let run = 1; run <= runs; run++) {
+  let protocol = mock ? "mock" : null;
+  let client = injected; // bench-models 和测试传进来；命令行不传
+  if (!mock && !client) client = await import("./lib/model-client.mjs"); // 只有真实模型才需要
+  const onRaw = mock ? null : rawWriter(rawDir || "", model, "resume-parse");
+  for (let run = 1; run <= runs && !signal?.aborted; run++) {
     client?.newSession?.();
-    for (const item of corpus) {
-      if (signal?.aborted) break;
+    const done = await pool(corpus, concurrency, async (item) => {
+      if (signal?.aborted) return null;
       const req = requestFor(item.text);
-      if (req.blocked) {
-        results.push({ item: item.id, run, row: failed(item.expected, FAILURES.BLOCKED) });
-        requests.push(zeroRequest(item.id, run, false, req.blocked));
-        continue;
-      }
-      if (mock) {
-        results.push({ item: item.id, run, row: scoreReply(item, mockReply(mock, item.expected)) });
-        requests.push(zeroRequest(item.id, run));
-        continue;
-      }
+      if (req.blocked) return { row: failed(item.expected, FAILURES.BLOCKED), request: requestRow(item.id, run, { ok: false, errorCode: req.blocked }) };
+      if (mock) return { row: scoreReply(item, mockReply(mock, item.expected)), request: requestRow(item.id, run, { ok: true }) };
       // 产品：非流式，整次 120 秒（ai_complete.rs 的 Wait::Whole(COMPLETE_TIMEOUT)）。
       const res = await client.complete({ model, system: req.system, user: req.user, stream: false, timeoutMs: COMPLETE_TIMEOUT_MS, signal });
-      if (res.protocol) protocol = res.protocol;
-      requests.push({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, httpStatus: res.httpStatus ?? null,
-        input: res.usage?.input ?? 0, output: res.usage?.output ?? 0, reasoning: res.usage?.reasoning ?? 0, cached: res.usage?.cached ?? 0,
-        ttfbMs: res.timing?.ttfbMs ?? null, totalMs: res.timing?.totalMs ?? 0 });
-      if (rawDir && typeof res.text === "string" && res.text)writeFileSync(join(rawDir, `${item.id}.run${run}.txt`), res.text, "utf8");
+      protocol ||= res.protocol || null;
+      onRaw?.({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
+        usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
       const row = res.ok ? scoreReply(item, res.text) : failed(item.expected, FAILURES.REQUEST);
-      results.push({ item: item.id, run, row });
-      log(`${item.id} run${run}: ${row.ok ? `召回 ${row.tp}/${row.facts}，编造 ${row.fabricated}，错填 ${row.wrong}` : `失败 ${row.failure}`}`);
-    }
+      log(`${item.id} run${run}: ${row.ok ? `召回 ${row.tp}/${row.facts}，编造 ${row.fabricated}，错填 ${row.wrong}` : `失败 ${row.failure}（${res.errorCode ?? ""}）`}`);
+      return { row, request: requestRow(item.id, run, res) };
+    });
+    done.forEach((entry, index) => {
+      if (!entry) return;
+      results.push({ item: corpus[index].id, run, row: entry.row });
+      requests.push(entry.request);
+    });
   }
-  return {
-    task: "resume-parse", model: mock ? `mock:${mock}` : model, protocol, runs, at: new Date().toISOString(),
-    score: buildScore(results), requests,
-  };
+  return benchResult({ task: "resume-parse", model: mock ? `mock:${mock}` : model, protocol, runs, score: buildScore(results), requests });
+}
+
+// 跑分（scripts/bench-models.mjs）调用：用传进来的 client 发请求，原文写到 rawDir。
+export async function runBenchTask({ task = "resume-parse", model, runs = 1, client, rawDir = "", concurrency = 3, corpus = loadCorpus() }) {
+  if (task !== "resume-parse") throw new Error(`eval-resume-parse 不认识这个任务：${task}`);
+  return runEval({ corpus, model, runs, rawDir, client, concurrency });
 }
 
 // ---- 命令行 ----
@@ -393,10 +400,13 @@ async function main() {
     options: {
       mock: { type: "string" }, model: { type: "string" }, "confirm-paid": { type: "boolean", default: false },
       runs: { type: "string", default: "1" }, out: { type: "string" }, "raw-dir": { type: "string" }, item: { type: "string" },
+      concurrency: { type: "string", default: "1" },
     },
   });
   const runs = Number(values.runs);
   if (!Number.isInteger(runs) || runs < 1 || runs > 20) throw new Error("--runs 要是 1 到 20 的整数。");
+  const concurrency = Number(values.concurrency);
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 3) throw new Error("--concurrency 要是 1 到 3 的整数。");
   if (!values.mock && !values.model) throw new Error("用 --mock expected|empty，或 --model <id> --confirm-paid。");
   if (values.mock && values.model) throw new Error("--mock 和 --model 不能同时用。");
   if (values.model && !values["confirm-paid"]) throw new Error("真实模型会产生费用，确认后加 --confirm-paid。");
@@ -406,7 +416,7 @@ async function main() {
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());
   const report = await runEval({ corpus, mock: values.mock ?? null, model: values.model ?? null, runs, rawDir: values["raw-dir"] ?? null,
-    signal: abort.signal, log: (line) => console.error(line) });
+    signal: abort.signal, log: (line) => console.error(line), concurrency });
   if (values.out) writeFileSync(values.out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   printSummary(report);
 }
