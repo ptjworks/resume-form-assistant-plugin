@@ -145,10 +145,92 @@ test("the OpenCode Go weekly or monthly limit stops every real call at once and 
   assert.ok(status.incomplete.some((entry) => entry.model === "a" && entry.run === 3), "later passes are listed as not run");
   // 没有标明是哪一档、但说是 GoUsageLimitError 的，也是整个账号的额度。
   const other = tempDir(t);
-  const plain = fakeClient({ reply: (model) => (model === "a" ? quotaReply(null, "GoUsageLimitError: rolling usage limit reached") : okReply(model)) });
+  const plain = fakeClient({ reply: (model) => (model === "a" ? quotaReply(null, "GoUsageLimitError: usage limit reached") : okReply(model)) });
   const stopped = await runBench({ models: ["a", "b"], tasks, runs: 1, client: plain, resultsDir: other, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
   assert.ok(stopped.stopped);
   assert.equal(plain.calls.filter((call) => call.model === "b").length, 0);
+  // 说是周额度的，就算说明里也提到 rolling，也是周额度：停下。
+  const third = tempDir(t);
+  const weekly = fakeClient({ reply: (model) => (model === "a" ? quotaReply("weekly", "GoUsageLimitError: weekly limit (rolling 5h fine)") : okReply(model)) });
+  const weeklyStop = await runBench({ models: ["a", "b"], tasks, runs: 1, client: weekly, resultsDir: third, runners: await fakeRunners(tasks), log: quiet, pollMs: 0,
+    sleep: async () => { throw new Error("no pause for a weekly limit"); } });
+  assert.match(weeklyStop.stopped, /weekly/);
+  assert.deepEqual(weeklyStop.pauses, []);
+});
+
+// 假的时钟：sleep 不真的等，让出一轮事件循环（别的模型先走到暂停门口）再把时钟往前拨。
+function fakeClock(startIso = "2026-12-05T08:00:00Z") {
+  let ms = Date.parse(startIso);
+  const sleeps = [];
+  return { sleeps, now: () => new Date(ms), sleep: async (wait) => { sleeps.push(wait); await new Promise((resolve) => setImmediate(resolve)); ms += wait; }, at: () => ms };
+}
+const rollingMeter = (rolling, resetsAt, weekly = 60) => ({ ok: true, rolling: { percent: rolling, status: "ok", resetsAt },
+  weekly: { percent: weekly, status: "ok", resetsAt: "2026-12-07T00:00:00Z" }, monthly: { percent: 60, status: "ok", resetsAt: "2026-12-31T00:00:00Z" } });
+
+test("the 5-hour rolling window pauses the bench until it resets, then the bench carries on", async (t) => {
+  const { runBench, resultFile, PAUSE_MARGIN_MS, isRollingLimit } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys"];
+  const clock = fakeClock();
+  const resetsAt = "2026-12-05T09:30:00Z";
+  // a 跑完以后 rolling 到了 92%；重置以后降到 5%。
+  const client = fakeClient({ usage: () => (clock.at() < Date.parse(resetsAt) && client.calls.length >= 2 ? rollingMeter(92, resetsAt) : rollingMeter(5, "2026-12-05T14:30:00Z")) });
+  const logs = [];
+  const status = await runBench({ models: ["a", "b"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks), log: (line) => logs.push(line),
+    pollMs: 0, now: clock.now, sleep: clock.sleep, stopWeekly: 80 });
+  assert.equal(status.stopped, null);
+  assert.equal(status.pauses.length, 1);
+  assert.match(status.pauses[0].reason, /rolling 用量 92%/);
+  assert.deepEqual(clock.sleeps, [Date.parse(resetsAt) - Date.parse("2026-12-05T08:00:00Z") + PAUSE_MARGIN_MS], "waits until the reset plus a margin");
+  assert.ok(fs.existsSync(resultFile(dir, "b", "fill-keys", 1)), "b runs after the pause");
+  const usage = fs.readFileSync(path.join(dir, "_usage.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(usage.map((entry) => entry.phase), ["before", "after", "before", "pause", "before", "after", "end"]);
+  const quota = fs.readFileSync(path.join(dir, "_quota.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(quota.map((entry) => entry.model), ["a", "b"], "per-model deltas are still kept");
+  const history = fs.readFileSync(path.join(dir, "_runs.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(history.length, 1);
+  assert.equal(history[0].pauses.length, 1);
+  assert.equal(history[0].stopWeekly, 80);
+
+  assert.equal(isRollingLimit({ limitName: "rolling" }), true);
+  assert.equal(isRollingLimit({ limitName: null, errorDetail: '{"type":"GoUsageLimitError","message":"5h usage limit reached"}' }), true);
+  assert.equal(isRollingLimit({ limitName: null, errorDetail: "GoUsageLimitError: five-hour window" }), true);
+  assert.equal(isRollingLimit({ limitName: "monthly", errorDetail: "rolling" }), false);
+  assert.equal(isRollingLimit({ limitName: null, errorDetail: "GoUsageLimitError: usage limit reached" }), false);
+});
+
+test("a request that hits the rolling limit pauses everything, is sent again after the reset, and does not count as the model's quota", async (t) => {
+  const { runBench, resultFile } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys", "deep-analysis"];
+  const clock = fakeClock();
+  let rollingHits = 0;
+  const client = fakeClient({
+    reply: (model) => {
+      if (model === "a" && rollingHits === 0) { rollingHits++; return quotaReply(null, '{"type":"GoUsageLimitError","limitName":"rolling"}'); }
+      return okReply(model);
+    },
+    usage: () => rollingMeter(rollingHits && clock.at() < Date.parse("2026-12-05T10:00:00Z") ? 100 : 40, "2026-12-05T10:00:00Z")
+  });
+  const status = await runBench({ models: ["a", "b"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0,
+    now: clock.now, sleep: clock.sleep });
+  assert.equal(status.stopped, null);
+  assert.deepEqual(status.exhausted, {}, "the rolling window is not this model's quota");
+  assert.equal(status.pauses.length, 1);
+  assert.equal(status.completed, 4);
+  const a = JSON.parse(fs.readFileSync(resultFile(dir, "a", "fill-keys", 1), "utf8"));
+  const deep = JSON.parse(fs.readFileSync(resultFile(dir, "a", "deep-analysis", 1), "utf8"));
+  assert.ok([...a.requests, ...deep.requests].every((request) => request.ok), "the request is sent again, not recorded as a failure");
+  assert.equal(client.calls.filter((call) => call.model === "a").length, 5);
+
+  // 重置以后还是撞：暂停 3 次后全部停下，不无限等。
+  const other = tempDir(t);
+  const stuckClock = fakeClock();
+  const stuck = fakeClient({ reply: () => quotaReply("rolling", "GoUsageLimitError"), usage: () => rollingMeter(10, null) });
+  const stuckStatus = await runBench({ models: ["a"], tasks: ["fill-keys"], runs: 1, client: stuck, resultsDir: other, runners: await fakeRunners(["fill-keys"], { perTask: 1 }),
+    log: quiet, pollMs: 0, now: stuckClock.now, sleep: stuckClock.sleep });
+  assert.match(stuckStatus.stopped, /rolling 限额暂停 3 次/);
+  assert.equal(stuck.calls.length, 4);
 });
 
 test("usage is checked before and after each model; the weekly line stops the bench and the per-model difference is kept", async (t) => {

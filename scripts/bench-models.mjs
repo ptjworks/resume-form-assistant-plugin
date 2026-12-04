@@ -5,7 +5,7 @@
 //   op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL、OPENCODE_DEFAULT_MODEL 的 op:// 引用的仓库外文件> -- \
 //     node scripts/bench-models.mjs --models __DEFAULT__,hy3 --tasks fill-keys,fill-values,deep-analysis,control-recognition \
 //     --runs 3 --results-dir <目录> --raw-dir <仓库外的目录> --confirm-paid \
-//     [--concurrency 8] [--per-model 3] [--parallel-models 1] [--stop-weekly 65] [--max-quota-models 3]
+//     [--concurrency 8] [--per-model 3] [--parallel-models 1] [--stop-weekly 65] [--pause-rolling 90] [--max-quota-models 3]
 //
 // 怎么跑：
 // - 按遍数一轮一轮来（先每个模型跑第 1 遍，再第 2 遍……），一轮里按 --models 的顺序一个模型一个模型跑
@@ -14,10 +14,15 @@
 // - 已有结果文件（<模型>__<任务>__r<遍>.json）就跳过：中途停了，再跑同一条命令接着跑。没跑完的任务不写结果。
 // - 额度保护：每个模型开跑前、跑完后各查一次 OpenCode Go 用量（GET {base}/usage），记进 _usage.jsonl，
 //   前后的差记进 _quota.jsonl（实测这个模型用了多少额度）；跑的时候每分钟也查一次。
-//   周用量到 --stop-weekly（默认 65%）、或者遇到周 / 月额度用完（GoUsageLimitError，limitName 是 weekly / monthly），
-//   马上全部停下（在路上的请求也取消），不重试、不等。别的额度用完（quota_exhausted）只停这个模型剩下的任务，继续别的模型；
+//   周用量到 --stop-weekly（默认 65%）、或者遇到周 / 月额度用完（GoUsageLimitError，limitName 是 weekly / monthly，
+//   或者没说是哪一档），马上全部停下（在路上的请求也取消），不重试、不等。
+//   5 小时滚动额度（rolling）不一样：用量里 rolling 到 --pause-rolling（默认 90%）或者状态不是 ok、或者请求撞了说明是
+//   rolling / 5 小时的限额，就暂停：不再发新请求，等到 rolling 的 resetsAt（再多等 1 分钟）查一次用量，降下来了接着跑；
+//   撞了 rolling 限额的那个请求暂停后重发（最多 3 次），不算这个模型撞限额。暂停期间照样每分钟查用量，周用量到线照样停。
+//   别的额度用完（quota_exhausted）只停这个模型剩下的任务，继续别的模型；
 //   累计 --max-quota-models（默认 3）个模型撞限额就全部停下。用量连续 3 次查不到也停下（没有保护就不跑）。
-// - 结果目录另有 _status.json（停在哪、为什么、哪些模型撞了限额、哪些任务没跑完）和 _models.json（协议、产品能不能用等）。
+// - 结果目录另有 _status.json（这一次停在哪、为什么、暂停过几次、哪些模型撞了限额、哪些任务没跑完）、
+//   _runs.jsonl（每次运行一行，同一个目录分几步跑时留下每一步的记录）和 _models.json（协议、产品能不能用等）。
 //
 // 任务：fill-keys、fill-values（scripts/eval-fill.mjs）、deep-analysis（eval-deep-analysis.mjs）、
 // control-recognition（eval-control-recognition.mjs）、resume-parse（eval-resume-parse.mjs）。
@@ -31,6 +36,17 @@ import { ROOT, TASKS, safeName, insideRepo } from "./lib/bench-common.mjs";
 export const MAX_CONCURRENCY = 8;
 export const MAX_PER_MODEL = 3;
 const HARD_LIMITS = new Set(["weekly", "monthly"]);
+// 5 小时滚动额度：limitName 或错误说明里提到 rolling / 5h / five hour。周、月优先（说是周额度的就是周额度）。
+const ROLLING = /rolling|\b5\s*-?\s*h(?:(?:ou)?rs?)?\b|five[ -]?hours?/i;
+export const isRollingLimit = (result) => !HARD_LIMITS.has(result?.limitName) && (ROLLING.test(result?.limitName || "") || ROLLING.test(result?.errorDetail || ""));
+export const PAUSE_MARGIN_MS = 60_000;
+export const PAUSE_RECHECK_MS = 5 * 60_000;
+const MAX_ROLLING_RETRIES = 3;
+const defaultSleep = (ms, signal) => new Promise((resolve) => {
+  if (signal?.aborted) { resolve(); return; }
+  const timer = setTimeout(resolve, Math.max(0, ms));
+  signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+});
 
 const evalModule = (file) => async () => {
   const path = join(ROOT, "scripts", file);
@@ -69,14 +85,17 @@ function writeJson(file, data) {
 
 // client：{ complete, usage?, describe? }（model-client 的实例）。runners：任务 → 取 runBenchTask 的函数（测试里换成假的）。
 export async function runBench({ models, tasks, runs = 3, client, resultsDir, rawDir = "", concurrency = MAX_CONCURRENCY, perModel = MAX_PER_MODEL,
-  parallelModels = 1, stopWeekly = 65, maxQuotaModels = 3, runners = RUNNERS, log = console.log, pollMs = 60_000, now = () => new Date() }) {
+  parallelModels = 1, stopWeekly = 65, pauseRolling = 90, maxQuotaModels = 3, runners = RUNNERS, log = console.log, pollMs = 60_000, now = () => new Date(),
+  sleep = defaultSleep }) {
   mkdirSync(resultsDir, { recursive: true });
   concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, concurrency));
   perModel = Math.max(1, Math.min(MAX_PER_MODEL, perModel));
-  const state = { stopped: null, exhausted: new Map(), incomplete: [], completed: [], skipped: [], failedChecks: 0, usageBy: new Map() };
+  const startedAt = now().toISOString();
+  const state = { stopped: null, exhausted: new Map(), incomplete: [], completed: [], skipped: [], failedChecks: 0, pausing: null, pauses: [], lastUsage: null };
   const global = createLimiter(concurrency);
   const limiters = new Map();
   const abort = new AbortController();
+  const finished = new AbortController(); // 跑完了：还在等的暂停直接结束
   const usageLog = join(resultsDir, "_usage.jsonl");
   const quotaLog = join(resultsDir, "_quota.jsonl");
   const stamp = () => now().toISOString();
@@ -97,25 +116,63 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
     else if (state.exhausted.size >= maxQuotaModels) stopAll(`已有 ${state.exhausted.size} 个模型撞限额`);
   };
 
+  // 5 小时滚动额度满了：暂停到 resetsAt 之后，查用量确认降下来再放行。几处同时触发时共用一次暂停。
+  const rollingFull = (usage) => (Number.isFinite(usage?.rolling?.percent) && usage.rolling.percent >= pauseRolling)
+    || Boolean(usage?.rolling?.status && usage.rolling.status !== "ok");
+  const pauseForRolling = (reason) => {
+    if (state.pausing || state.stopped) return state.pausing || Promise.resolve();
+    const entry = { from: stamp(), to: null, reason, waitsSec: [] };
+    state.pauses.push(entry);
+    log(`暂停：${reason}`);
+    state.pausing = (async () => {
+      let usage = state.lastUsage;
+      while (!state.stopped) {
+        const resetsAt = Date.parse(usage?.rolling?.resetsAt || "");
+        const left = Number.isFinite(resetsAt) ? resetsAt - now().getTime() : NaN;
+        const wait = Number.isFinite(left) && left > 0 ? left + PAUSE_MARGIN_MS : PAUSE_RECHECK_MS;
+        entry.waitsSec.push(Math.round(wait / 1000));
+        log(`  等 ${Math.round(wait / 60_000)} 分钟${Number.isFinite(resetsAt) ? `（rolling 在 ${usage.rolling.resetsAt} 重置）` : ""}`);
+        await sleep(wait, AbortSignal.any([abort.signal, finished.signal]));
+        if (state.stopped || finished.signal.aborted) break;
+        usage = await checkUsage({ phase: "pause" }, { noPause: true });
+        if (usage && !rollingFull(usage)) break;
+      }
+      entry.to = stamp();
+      log(state.stopped ? "暂停中全部停下" : finished.signal.aborted ? "跑完了，暂停结束" : `rolling 降到 ${usage?.rolling?.percent}%，接着跑`);
+    })().finally(() => { state.pausing = null; });
+    return state.pausing;
+  };
+  const waitWhilePaused = async () => { while (state.pausing && !state.stopped) await state.pausing; };
+
   // 每个模型、每个任务一份包了限流和停车的 client。
   const clientFor = (model, where) => ({
     complete: async (args) => {
-      if (state.stopped) return stoppedReply("bench_stopped");
-      if (state.exhausted.has(model)) return stoppedReply("quota_exhausted");
       if (!limiters.has(model)) limiters.set(model, createLimiter(perModel));
-      return limiters.get(model)(() => global(async () => {
+      for (let attempt = 0; ; attempt++) {
+        await waitWhilePaused();
         if (state.stopped) return stoppedReply("bench_stopped");
         if (state.exhausted.has(model)) return stoppedReply("quota_exhausted");
-        const signal = args.signal ? AbortSignal.any([args.signal, abort.signal]) : abort.signal;
-        const result = await client.complete({ ...args, model, signal });
-        if (result.errorCode === "quota_exhausted") onQuota(model, result, where);
+        const result = await limiters.get(model)(() => global(async () => {
+          await waitWhilePaused();
+          if (state.stopped) return stoppedReply("bench_stopped");
+          if (state.exhausted.has(model)) return stoppedReply("quota_exhausted");
+          const signal = args.signal ? AbortSignal.any([args.signal, abort.signal]) : abort.signal;
+          return client.complete({ ...args, model, signal });
+        }));
+        if (result.errorCode === "quota_exhausted" && !result.skipped && isRollingLimit(result) && !state.stopped) {
+          if (attempt >= MAX_ROLLING_RETRIES) { stopAll(`rolling 限额暂停 ${MAX_ROLLING_RETRIES} 次后还是撞限额（${model}）`); return result; }
+          // 这个请求不算数：暂停到 rolling 重置后重发。
+          pauseForRolling(`${model} 撞了 5 小时滚动额度（${result.limitName || "rolling"}）`);
+          continue;
+        }
+        if (result.errorCode === "quota_exhausted" && !result.skipped) onQuota(model, result, where);
         return result;
-      }));
+      }
     }
   });
 
-  // 查一次用量，记下来；周用量到线就全部停下。
-  const checkUsage = async (meta) => {
+  // 查一次用量，记下来；周用量到线就全部停下，rolling 到线就暂停。
+  const checkUsage = async (meta, { noPause = false } = {}) => {
     if (!client.usage) return null;
     const usage = await client.usage();
     appendFileSync(usageLog, `${JSON.stringify({ at: stamp(), ...meta, ...usage })}\n`);
@@ -126,10 +183,14 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
       return null;
     }
     state.failedChecks = 0;
+    state.lastUsage = usage;
     const weekly = usage.weekly?.percent;
     if (Number.isFinite(weekly) && weekly >= stopWeekly) stopAll(`周用量 ${weekly}% 到了 ${stopWeekly}% 的线`);
     for (const [name, meter] of [["weekly", usage.weekly], ["monthly", usage.monthly]]) {
       if (meter?.status && meter.status !== "ok") stopAll(`${name} 用量状态是 ${meter.status}`);
+    }
+    if (!state.stopped && !noPause && rollingFull(usage)) {
+      pauseForRolling(`rolling 用量 ${usage.rolling?.percent}%（状态 ${usage.rolling?.status || "—"}），到了 ${pauseRolling}% 的线`);
     }
     return usage;
   };
@@ -159,7 +220,12 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
           return false;
         });
         if (!pending.length) return;
-        const before = await checkUsage({ phase: "before", model, run });
+        let before = await checkUsage({ phase: "before", model, run });
+        // rolling 满了：等暂停结束再开这个模型，开跑前的读数重新取。
+        while (state.pausing && !state.stopped) {
+          await waitWhilePaused();
+          if (!state.stopped) before = await checkUsage({ phase: "before", model, run });
+        }
         if (state.stopped) { for (const task of pending) state.incomplete.push({ model, task, run, why: "stopped" }); return; }
         log(`第 ${run} 遍 · ${model} · ${pending.join("、")}${before ? `（周 ${before.weekly?.percent}%，月 ${before.monthly?.percent}%）` : ""}`);
         await Promise.all(pending.map(async (task) => {
@@ -200,13 +266,18 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
         if (!existsSync(resultFile(resultsDir, model, task, later))) state.incomplete.push({ model, task, run: later, why: "stopped" });
       }
     }
-    await checkUsage({ phase: "end" });
+    if (timer) clearInterval(timer);
+    finished.abort();
+    await checkUsage({ phase: "end" }, { noPause: true });
   } finally {
     if (timer) clearInterval(timer);
+    finished.abort();
   }
-  const status = { at: stamp(), stopped: state.stopped, exhausted: Object.fromEntries(state.exhausted), completed: state.completed.length,
-    skipped: state.skipped.length, incomplete: state.incomplete, models, tasks, runs };
+  const status = { at: stamp(), startedAt, stopped: state.stopped, exhausted: Object.fromEntries(state.exhausted), completed: state.completed.length,
+    skipped: state.skipped.length, incomplete: state.incomplete, pauses: state.pauses, models, tasks, runs, stopWeekly, pauseRolling };
   writeJson(join(resultsDir, "_status.json"), status);
+  // 每次运行留一行：同一个目录分几步跑时，_status.json 只剩最后一步。
+  appendFileSync(join(resultsDir, "_runs.jsonl"), `${JSON.stringify({ ...status, incomplete: status.incomplete.length })}\n`);
   return status;
 }
 
@@ -237,7 +308,7 @@ async function main(argv) {
   const status = await runBench({ models, tasks, runs, client: defaultModelClient, resultsDir, rawDir,
     concurrency: Number(option("--concurrency")) || MAX_CONCURRENCY, perModel: Number(option("--per-model")) || MAX_PER_MODEL,
     parallelModels: Math.max(1, Number(option("--parallel-models")) || 1), stopWeekly: Number(option("--stop-weekly")) || 65,
-    maxQuotaModels: Number(option("--max-quota-models")) || 3,
+    pauseRolling: Number(option("--pause-rolling")) || 90, maxQuotaModels: Number(option("--max-quota-models")) || 3,
     log: (line) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${line}`) });
   console.log(`完成 ${status.completed} 个，跳过已有 ${status.skipped} 个，没跑完 ${status.incomplete.length} 个${status.stopped ? `；停下的原因：${status.stopped}` : ""}`);
   if (Object.keys(status.exhausted).length) console.log(`撞限额的模型：${Object.keys(status.exhausted).join("、")}`);
