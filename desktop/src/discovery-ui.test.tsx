@@ -58,9 +58,7 @@ test("discovery queries only the selected catalog and presents online results as
     fireEvent.click(cities.getByLabelText(city));
   }
   fireEvent.click(document.getElementById("discovery-city-done")!);
-  const companyType = section.getByRole<HTMLSelectElement>("combobox", {name:"校招宝公司性质"});
-  expect(Array.from(companyType.options, option => option.value)).toEqual(["", "国企", "民企", "外企", "事业单位"]);
-  fireEvent.change(companyType, {target:{value:"事业单位"}});
+  expect(section.queryByRole("combobox", {name:/公司性质/})).toBeNull();
   expect(invoke).not.toHaveBeenCalled();
   fireEvent.submit(form);
   expect(await online.findByText("供应商返回的关联岗位")).toBeTruthy();
@@ -75,13 +73,13 @@ test("discovery queries only the selected catalog and presents online results as
     Array.from(localList.children[1].children, cell => cell.className),
   );
   expect(invoke.mock.calls).toEqual([
-    ["search_xiaozhaobao_jobs_cmd", {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"事业单位", batch:"", page:1}],
+    ["search_xiaozhaobao_jobs_cmd", {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", batch:"", page:1}],
   ]);
 
   fireEvent.click(online.getByRole("button",{name:"下一页"}));
   await waitFor(() => expect(online.getByText("第 2 页")).toBeTruthy());
   expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
-    {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", companyType:"事业单位", batch:"", page:2});
+    {keyword:"产品", company:"国家电网有限公司西北分部", city:"北京,上海", batch:"", page:2});
 
   fireEvent.input(title, {target:{value:""}});
   fireEvent.input(company, {target:{value:"华为"}});
@@ -90,7 +88,7 @@ test("discovery queries only the selected catalog and presents online results as
   fireEvent.submit(form);
   await waitFor(() => expect(online.getByText("第 1 页")).toBeTruthy());
   expect(invoke).toHaveBeenLastCalledWith("search_xiaozhaobao_jobs_cmd",
-    {keyword:"", company:"华为", city:"北京,上海", companyType:"事业单位", batch:"", page:1});
+    {keyword:"", company:"华为", city:"北京,上海", batch:"", page:1});
   invoke.mockClear();
   fireEvent.click(section.getByRole("button", {name:"Job Radar（本地）"}));
   expect(company.value).toBe("华为");

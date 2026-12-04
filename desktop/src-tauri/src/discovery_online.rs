@@ -33,7 +33,6 @@ pub(crate) async fn search_xiaozhaobao_jobs_cmd(
     keyword: String,
     company: String,
     city: String,
-    company_type: String,
     batch: String,
     page: u32,
 ) -> Result<OnlineCatalogPage, String> {
@@ -44,7 +43,6 @@ pub(crate) async fn search_xiaozhaobao_jobs_cmd(
             ("q", keyword.trim()),
             ("company", company.trim()),
             ("city", city.trim()),
-            ("company_type", company_type.trim()),
             ("batch", batch.trim()),
         ] {
             if !value.is_empty() {

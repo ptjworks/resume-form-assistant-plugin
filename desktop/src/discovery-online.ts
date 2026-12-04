@@ -51,7 +51,7 @@ export function mountDiscoveryOnline(invoke: Invoke, save: SaveDiscoveryJob) {
   const pageLabel = must("discovery-online-page");
   const previous = must<HTMLButtonElement>("discovery-online-prev");
   const next = must<HTMLButtonElement>("discovery-online-next");
-  let filters: { keyword: string; company: string; city: string; companyType: string; batch: string } | undefined;
+  let filters: { keyword: string; company: string; city: string; batch: string } | undefined;
   let recruitmentCategory = "";
   let page = 1;
   let hasMore = false;
@@ -117,7 +117,7 @@ export function mountDiscoveryOnline(invoke: Invoke, save: SaveDiscoveryJob) {
     invalidate();
   }
 
-  function search(title: string, company: string, cities: string[], companyType: string) {
+  function search(title: string, company: string, cities: string[]) {
     if (loading || recruitmentCategory === "social") return;
     page = 1;
     hasMore = false;
@@ -131,7 +131,6 @@ export function mountDiscoveryOnline(invoke: Invoke, save: SaveDiscoveryJob) {
       keyword: title,
       company,
       city: cities.join(","),
-      companyType,
       batch: recruitmentBatches.get(recruitmentCategory) ?? "",
     };
     return load(1);

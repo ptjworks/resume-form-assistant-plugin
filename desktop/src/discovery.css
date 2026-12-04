@@ -5,7 +5,6 @@
 .discovery-search-actions { grid-column: 1 / -1; display: flex; align-items: stretch; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .discovery-source-selector { min-height: 38px; }
 .discovery-search-options { display: flex; align-items: stretch; gap: 8px; margin-inline-start: auto; }
-.discovery-search-options select { border-color: var(--ui-line); border-radius: 8px; background: var(--ui-surface); font-size: 13px; }
 .discovery-search-hint { grid-column: 1 / -1; margin: 0; color: var(--ui-muted); font-size: 12px; }
 .discovery-filter .search-field { width: 100%; min-width: 0; }
 .discovery-filter .search-field input { min-height: 38px; }

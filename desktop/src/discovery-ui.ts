@@ -77,7 +77,6 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
   const onlineSource = must<HTMLButtonElement>("discovery-source-online");
   const localView = must("discovery-local");
   const onlineView = must("discovery-online");
-  const onlineCompanyType = must<HTMLSelectElement>("discovery-online-company-type");
   const onlineHint = must("discovery-online-search-hint");
   const online = mountDiscoveryOnline(invoke, save);
   const cities = mountDiscoveryCities(invoke, () => {
@@ -86,7 +85,6 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
   });
   titleKeyword.addEventListener("input", online.invalidate);
   companyKeyword.addEventListener("input", online.invalidate);
-  onlineCompanyType.addEventListener("change", online.invalidate);
 
   function selectSource(online: boolean) {
     if (localView.hidden === online) return;
@@ -94,7 +92,6 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
     onlineSource.setAttribute("aria-pressed", String(online));
     localView.hidden = online;
     onlineView.hidden = !online;
-    onlineCompanyType.hidden = !online;
     onlineHint.hidden = !online;
     titleKeyword.placeholder = online ? "如 产品经理" : "如 产品、运营";
     companyKeyword.placeholder = online ? "如 国家电网" : "如 小米、美团";
@@ -216,7 +213,7 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
       void submitLocal();
       return;
     }
-    void online.search(titleKeyword.value.trim(), companyKeyword.value.trim(), cities.values(), onlineCompanyType.value);
+    void online.search(titleKeyword.value.trim(), companyKeyword.value.trim(), cities.values());
   });
   for (const button of categories) {
     button.addEventListener("click", () => {
