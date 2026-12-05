@@ -22,7 +22,7 @@ const store = () => ({
 });
 
 function deepPage({ consent = true, analyze, fill, confirm = () => true, existing = ["", ""], staleButton = false, labels = [], fillProbe,
-  buttons = [], pageActions, formAgent, fieldScan, url = "https://jobs.example.test/apply" } = {}) {
+  buttons = [], pageActions, formAgent, fieldScan, url = "https://jobs.example.test/apply", outlineStats = {} } = {}) {
   const location = new URL(url);
   const inputs = [];
   const sent = [];
@@ -51,7 +51,7 @@ function deepPage({ consent = true, analyze, fill, confirm = () => true, existin
         // #225：按钮候选（编辑、添加），编号接在输入框后面。
         buttons.forEach((button, index) => nodes.set(`e${inputs.length + index + 1}`, { type: "button", submit: false, leaves: false, ...button }));
         return { parts: [{ text: inputs.map((_, i) => `e${i + 1} input[text]`).join("\n"), refs: [...nodes.keys()] }], nodes,
-          redact: outlineApi.createRedactor(options.resumeValues), stats: { chars: 40, parts: 1, controls: inputs.length, truncated: false } };
+          redact: outlineApi.createRedactor(options.resumeValues), stats: { chars: 40, parts: 1, controls: inputs.length, truncated: false, ...outlineStats } };
       }
     },
     sendMessage: async (message) => {
@@ -140,6 +140,8 @@ test("analyse → strong-tier fill through the normal flow: spec fields go out w
   // The resume values were handed to the outline for redaction, not sent anywhere.
   assert.ok(page.outlineCalls[0].resumeValues.includes("测试用户"));
   assert.ok(!JSON.stringify(analysis).includes("测试用户"));
+  // #653 评审 A2：只有发给模型的这份大纲才要宽松规则；build 不传就是严格规则。
+  assert.equal(page.outlineCalls[0].modelOutline, true);
 });
 
 test("BOSS deep analysis supplies locally recognized dates and cascaders even when the model omits them", async () => {
@@ -207,12 +209,28 @@ test("a failed BOSS supplement scan leaves independent fields available and with
   assert.match(page.diagnosticsText.value, /BOSS 补充扫描失败/);
 });
 
+test("#653 B6 inputs cut short but still sent are counted apart from inputs left out; only the left-out ones are called not analysed", async () => {
+  const page = deepPage({ outlineStats: { truncated: true, truncatedControls: 2, clippedControls: 1 } });
+  await page.ask({ action: "start" });
+  const done = await page.settle(finished);
+  assert.match(page.diagnosticsText.value, /；截断 2 个输入框、截短 1 个输入框（仍发送）\n/);
+  assert.ok(done.notes.includes("页面太长，后面 2 个输入框这次没有分析，不会填写。"), JSON.stringify(done.notes));
+  // 只截短、没丢份：不说「没有分析」，诊断里只有截短。
+  const clipped = deepPage({ outlineStats: { clippedControls: 1 } });
+  await clipped.ask({ action: "start" });
+  const settled = await clipped.settle(finished);
+  assert.match(clipped.diagnosticsText.value, /分 1 次分析；截短 1 个输入框（仍发送）\n/);
+  assert.ok(!settled.notes.some((note) => note.startsWith("页面太长")), JSON.stringify(settled.notes));
+});
+
 test("the deep fill's diagnostics carry outline size, validation, calls and tier, never field values or labels from the model", async () => {
   const page = deepPage();
   await page.ask({ action: "start" });
   await page.settle(finished);
   const text = page.diagnosticsText.value;
-  assert.match(text, /深度分析：大纲 40 字，分 1 次分析/);
+  // #653 评审 A1：没折叠、没截断、没沿用时，这一行后面什么都不加。
+  assert.match(text, /深度分析：大纲 40 字，分 1 次分析\n/);
+  assert.ok(!/折叠 0|截断 0|沿用/.test(text), text);
   assert.match(text, /页面说明书：字段 2，可填写 2；校验：通过/);
   assert.match(text, /深度分析模型调用：2\/6；分析档位：强/);
   assert.match(text, /模型档位：强/);
@@ -430,6 +448,7 @@ test("#225 the preview reaches the side panel; the page acts only on 确认 with
   assert.equal(page.aiCalls("AI_FILL")[0].maxCalls, 4);
   assert.match(page.diagnosticsText.value, /前置动作：计划 编辑 1、展开 0、新增 0；已完成 编辑 1、展开 0、新增 0/);
   assert.match(page.diagnosticsText.value, /分析轮数：2/);
+  assert.match(page.diagnosticsText.value, /分 2 次分析/, "both rounds' sends are counted (#653 B2)");
 });
 
 test("#225 hover asks the page to outline the target; cancel clears it and nothing is clicked", async () => {
