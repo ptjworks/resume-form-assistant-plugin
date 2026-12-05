@@ -345,7 +345,9 @@ test("#649 in the model's outline Cookie wording passes, but any Cookie text tha
     "Cookie sessionid=FAKE", "Cookie 值：FAKE", "Cookie 值 FAKE; path=/", '{"cookie":"FAKEvalue"}', "'cookie': 'FAKE'", "cookie “FAKE”",
     "Cookie FAKEs3ss10n", "Cookie FAKEsessionvaluelong", "Cookies JSESSIONID FAKE1234",
     // #653 评审 C4：值以 cookie 开头、总长 16 个字符以上，不能因为去掉 cookie 子串就够不上长串。
-    "Cookie cookieabcdefghijklmno", "cookies COOKIEFAKEsessionabc", "Cookie fakecookiesvaluelong"]) {
+    "Cookie cookieabcdefghijklmno", "cookies COOKIEFAKEsessionabc", "Cookie fakecookiesvaluelong",
+    // #653 评审 A5：全角的等号和引号也算分隔符。
+    "Cookie＝sessionid", "cookie ＂FAKE＂", "Cookie ＇FAKE＇"]) {
     assert.equal(outline.sensitiveShape(hidden, model), true, hidden);
   }
 });
@@ -544,6 +546,12 @@ test("#649 hand-made checkboxes, switches and options keep their aria-label on t
     assert.match(all, /暂不支持 ← 〔内容〕/, html);
     assert.doesNotMatch(all, /本科|硕士/, html);
   }
+  // #653 评审 C10：菜单项（menuitem / menuitemradio / menuitemcheckbox）的 aria-label 也是选项文字。
+  for (const role of ["menuitem", "menuitemradio", "menuitemcheckbox"]) {
+    const all = text(build(load(`<input role="${role}" aria-label="本科">`), { resumeValues: values, modelOutline: true }));
+    assert.match(all, /input\[text\] ← 〔内容〕$/m, role);
+    assert.doesNotMatch(all, /本科/, role);
+  }
   // 题目照常：自制单选组的整组题目、列表框的题目、可编辑区域的题目。
   const all = text(build(load(`<div class="phoenix-radio-group" role="radiogroup" aria-label="是否同意背景调查"><div role="radio">同意</div><div role="radio">不同意</div></div>
     <div role="listbox" aria-label="英语"><div role="option">四级</div></div>
@@ -591,7 +599,7 @@ test("#653 C9 a radio group's question that is only an option written another wa
   assert.match(text(build(load(html), { resumeValues: values, modelOutline: true })), /radio-group 选项="[^"]*" ← 是否同意背景调查$/m);
 });
 
-test("#653 C5 a line longer than a whole part is cut to fit, sits in a part of its own and counts as truncated", () => {
+test("#653 C5 a line longer than a whole part is cut to fit, sits in a part of its own and is counted as clipped, not truncated", () => {
   // 网页写的 type 不进大纲：只写常见写法，再长也不会撑破一份。
   const huge = build(load(`<label for="t">题目</label><input id="t" type="${"x".repeat(50000)}">`));
   assert.match(text(huge), /input\[text\] ← 题目/);
@@ -607,7 +615,10 @@ test("#653 C5 a line longer than a whole part is cut to fit, sits in a part of i
   const own = result.parts.find((part) => part.refs.includes(ref));
   assert.deepEqual(own.refs, [ref], "the long line sits alone");
   assert.match(own.text, new RegExp(`^  ${ref} input\\[text\\] .*…$`, "m"));
-  assert.equal(result.stats.truncatedControls, 1);
+  // #653 评审 B6：截短了还会发出去，单独计数；truncatedControls 只算丢掉的份。
+  assert.equal(result.stats.clippedControls, 1);
+  assert.equal(result.stats.truncatedControls, 0);
+  assert.equal(result.stats.truncated, false);
   assert.equal(result.parts.flatMap((part) => part.refs).length, 3, "every control is still in the outline");
 });
 

@@ -44,9 +44,9 @@
   const CREDENTIAL_TEXT = /(?:^|[^a-z0-9])(?:sk-[a-z0-9_-]{8,}|bearer\s|apikey|api[_-]key|authorization|set-cookie|password|passwd|pwd|otp|token|secret)\b/i;
   // Cookie：原来的规则是单独一个 Cookie 词就整段藏，错误报告私有层和站点配方仍这样（cookieWording 不开）。
   // #649 发给模型的大纲（cookieWording 开）：「Cookie 设置」「分析类 Cookie」这类设置文案照常发送；
-  // 带 Cookie 的文字里有 = : ； 引号，或者有像会话编号的长串（16 位以上，或 8 位以上夹着数字）的，整段藏。
+  // 带 Cookie 的文字里有 = : ； 引号（全角的＝、＂、＇也算，#653 评审 A5），或者有像会话编号的长串（16 位以上，或 8 位以上夹着数字）的，整段藏。
   const COOKIE_WORD = /(?:^|[^a-z0-9])cookie\b/i;
-  const COOKIE_VALUE = /[=:：;；"'`“”‘’]|[a-z0-9_%.+/-]{16,}|(?=[a-z_%.+/-]*\d)[a-z0-9_%.+/-]{8,}/i;
+  const COOKIE_VALUE = /[=＝:：;；"'`“”‘’＂＇]|[a-z0-9_%.+/-]{16,}|(?=[a-z_%.+/-]*\d)[a-z0-9_%.+/-]{8,}/i;
   function cookieCredential(value, wording) {
     if (!/cookie/i.test(value)) return false;
     // 只去掉单独成词的 Cookie / Cookies：值里夹着的 cookie 子串要留着算长度（#653 评审 C4）。
@@ -438,7 +438,7 @@
   // 自制的勾选框、开关、单个选项（role=checkbox / switch / option 这些，field-scan 记成「暂不支持」）同理，
   // aria-label 就是选项文字（#653 评审，CodeRabbit）。
   const CONFIRMED_LABEL_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
-  const OPTION_ROLES = new Set(["checkbox", "switch", "radio", "option", "menuitemcheckbox", "menuitemradio"]);
+  const OPTION_ROLES = new Set(["checkbox", "switch", "radio", "option", "menuitem", "menuitemcheckbox", "menuitemradio"]);
   const optionRole = el => attr(el, "role").toLowerCase().split(/\s+/).some(role => OPTION_ROLES.has(role));
   // 单选组的题目和选项比较时（#653 评审 C9）：按 normalizeForOverlap 比（空白、全半角、大小写不算），
   // 也像 field-scan 的 cleanLabel 一样不算首尾的星号和末尾的冒号。
@@ -611,7 +611,8 @@
 
   const partOf = list => ({ text: list.map(blockText).join("\n"), refs: list.flatMap(block => block.refs) });
 
-  // 一行就比一份的上限还长（#653 评审 C5）：截到一份正好放得下，装份时它就单独占一份；截过的控件计进 truncatedControls。
+  // 一行就比一份的上限还长（#653 评审 C5）：截到一份正好放得下，装份时它就单独占一份。截过的控件还会发出去，
+  // 单独计进 clippedControls（#653 评审 B6）；truncatedControls 只算丢掉的份里没发出去的。
   // 现在每一行里网页写的文字都截过（每段 40 字、选项最多 6 个），这里只是兜底。
   function clipLongLines(blocks, maxChars, stats) {
     for (const block of blocks) {
@@ -620,7 +621,7 @@
       for (const line of block.lines) {
         if (line.text.length <= room) continue;
         line.text = `${line.text.slice(0, Math.max(0, room - 1)).replace(/[\uD800-\uDBFF]$/, "")}…`;
-        if (line.control) stats.truncatedControls += 1;
+        if (line.control) stats.clippedControls += 1;
       }
     }
   }
@@ -687,7 +688,7 @@
       const dropped = packed.parts.slice(maxParts);
       stats.truncated = true;
       stats.droppedParts = dropped.length;
-      stats.truncatedControls += dropped.flat().reduce((sum, block) => sum + block.lines.filter(line => line.control).length, 0);
+      stats.truncatedControls = dropped.flat().reduce((sum, block) => sum + block.lines.filter(line => line.control).length, 0);
     }
     return packed.parts.slice(0, maxParts).map(partOf);
   }
@@ -772,7 +773,7 @@
     const redact = createRedactor(options.resumeValues || [], { labelWords: model, cookieWording: model });
     const labelRedact = model ? (text, max) => redact(text, max, LABEL) : null;
     const stats = { candidates: 0, controls: 0, buttons: 0, frames: 0, crossOriginFrames: 0, shadowRoots: 0,
-      skippedSecret: 0, skippedFile: 0, droppedText: 0, collapsed: 0, droppedParts: 0, truncated: false, truncatedControls: 0,
+      skippedSecret: 0, skippedFile: 0, droppedText: 0, collapsed: 0, droppedParts: 0, truncated: false, truncatedControls: 0, clippedControls: 0,
       splitBlocks: 0, reusedParts: 0, elementCapped: false, chars: 0, parts: 0 };
     const isVisible = el => {
       try { return Boolean((options.isVisible || defaultVisible)(el)); } catch { return false; }

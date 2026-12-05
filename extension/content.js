@@ -5310,8 +5310,10 @@
     const tier = ({ strong: "强", default: "日常（未设置强模型）" })[report.tierUsed] || "未取得";
     const validation = /^(?:通过|analyze_invalid（[a-z_]{1,32}）)$/.test(report.validation || "") ? report.validation : "未执行";
     // #649 分析次数按轮累计实际发出的份（第二轮沿用的份不算）；折叠和截断按输入框计数。
+    // #653 评审 B6：截断 = 丢掉的份里没发出去的输入框；截短 = 一行太长被截短、仍然发出去的输入框，分开记。
     const analysed = count(report.analysedParts);
-    const lost = [count(report.collapsed) ? `折叠 ${count(report.collapsed)} 行` : "", count(report.truncatedControls) ? `截断 ${count(report.truncatedControls)} 个输入框` : ""]
+    const lost = [count(report.collapsed) ? `折叠 ${count(report.collapsed)} 行` : "", count(report.truncatedControls) ? `截断 ${count(report.truncatedControls)} 个输入框` : "",
+      count(report.clippedControls) ? `截短 ${count(report.clippedControls)} 个输入框（仍发送）` : ""]
       .filter(Boolean).join("、");
     return [
       `深度分析：大纲 ${count(report.outlineChars)} 字，分 ${analysed} 次分析${count(report.reusedParts) ? `（另 ${count(report.reusedParts)} 份沿用动作前的分析）` : ""}${report.truncated ? "（页面过长，后面的部分没有分析）" : ""}${lost ? `；${lost}` : ""}`,

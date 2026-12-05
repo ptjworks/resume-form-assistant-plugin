@@ -481,7 +481,7 @@
       state.notes = [];
       state.progress = null;
       state.result = null;
-      state.report = { mode, outlineChars: 0, parts: 0, analysedParts: 0, truncated: false, truncatedControls: 0, collapsed: 0, reusedParts: 0,
+      state.report = { mode, outlineChars: 0, parts: 0, analysedParts: 0, truncated: false, truncatedControls: 0, clippedControls: 0, collapsed: 0, reusedParts: 0,
         specFields: 0, usedFields: 0, overridden: 0, validation: "", tierUsed: "", calls: 0, analysisCalls: 0, limit: MAX_CALLS,
         budgetExhausted: false, budgetShort: false, errorCode: "", rounds: 0, actions: null, recipe: null };
       deps.acquire?.();
@@ -626,6 +626,7 @@
       report.parts = outline.stats.parts;
       report.truncated = Boolean(outline.stats.truncated);
       report.truncatedControls = count(outline.stats.truncatedControls);
+      report.clippedControls = count(outline.stats.clippedControls);
       report.collapsed = count(outline.stats.collapsed);
       // 查看态的页面常常一个输入框都没有，只有「编辑」「展开」：这种页面也要交给模型给出前置动作（只限第一轮）。
       const actionable = round === 1 && [...outline.nodes.values()].some(node => node.type === "button"
