@@ -1,4 +1,5 @@
 import { DocxLimitError, extractDocxHtml } from "./docx-extract.ts";
+import { normalizeRadicals } from "./normalize-radicals.ts";
 import { parseHelpers } from "./parse-helpers.ts";
 import {
   ExtractCancelledError,
@@ -139,7 +140,7 @@ export async function extractText(
     try {
       const buffer = await file.arrayBuffer();
       if (options.signal?.aborted) throw new ExtractCancelledError();
-      text = textFromHtml(await deps.docxToHtml(buffer));
+      text = normalizeRadicals(textFromHtml(await deps.docxToHtml(buffer)));
     } catch (error) {
       if (error instanceof ExtractCancelledError) throw error;
       throw new Error(docxErrorMessageFor(error));
@@ -148,13 +149,14 @@ export async function extractText(
     try {
       const buffer = await file.arrayBuffer();
       if (options.signal?.aborted) throw new ExtractCancelledError();
-      text = (
+      text = normalizeRadicals(
         await deps.pdfToText(buffer, {
           signal: options.signal,
           onProgress: options.onProgress,
           ocr: options.ocr,
           ocrLimits: options.ocrLimits,
-        })
+          normalizeText: normalizeRadicals,
+        }),
       ).trim();
     } catch (error) {
       if (error instanceof ExtractCancelledError) throw error;

@@ -20,15 +20,15 @@ if (typeof File.prototype.arrayBuffer !== "function") {
 }
 
 describe("extractText docx（jsdom）", () => {
-  it("docx 走注入的抽取器，HTML 转成纯文字", async () => {
+  it("docx 走注入的抽取器，HTML 转成纯文字并归一混入的部首码位", async () => {
     const deps = {
-      docxToHtml: async () => "<p>张三</p>\n<p>某大学</p>",
+      docxToHtml: async () => "<p>⻢⻓⻘（⽤⼾研究）</p>\n<p>某大学</p>",
       pdfToText: async () => {
         throw new Error("not used");
       },
     };
     const file = new File(["x"], "r.docx");
-    await expect(extractText(file, deps)).resolves.toMatch(/张三[\s\S]*某大学/);
+    await expect(extractText(file, deps)).resolves.toBe("马长青（用户研究）\n某大学");
   });
 
   // mammoth 出的真实 HTML 块级标签之间没有换行（"<p>张三</p><p>某大学</p>"），

@@ -23,14 +23,14 @@ test("不支持的类型、空文件、超大文件都说清楚", async () => {
 
 // docx 的分支要走 DOMParser（见 textFromHtml），node --test 下没有全局 DOMParser；
 // 这个用例移到 extract-text.dom.test.tsx，用 Vitest + jsdom 跑（同一份 extractText 实现）。
-test("pdf 走注入的抽取器", async () => {
+test("pdf 走注入的抽取器并把部首码位换回正常汉字，同时保留全角标点", async () => {
   const deps = {
     docxToHtml: async () => {
       throw new Error("not used");
     },
-    pdfToText: async () => "第一页\n第二页",
+    pdfToText: async () => "⻢⻓⻘（⽤⼾研究）\n第二页",
   };
-  assert.equal(await extractText(file("r.pdf", "x"), deps), "第一页\n第二页");
+  assert.equal(await extractText(file("r.pdf", "x"), deps), "马长青（用户研究）\n第二页");
 });
 
 test("pdf 解析组件加载失败时说桌面版的重启话术，不是插件的扩展管理页话术", async () => {
