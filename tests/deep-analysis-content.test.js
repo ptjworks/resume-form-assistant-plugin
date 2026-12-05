@@ -212,7 +212,9 @@ test("the deep fill's diagnostics carry outline size, validation, calls and tier
   await page.ask({ action: "start" });
   await page.settle(finished);
   const text = page.diagnosticsText.value;
-  assert.match(text, /深度分析：大纲 40 字，分 1 次分析/);
+  // #653 评审 A1：没折叠、没截断、没沿用时，这一行后面什么都不加。
+  assert.match(text, /深度分析：大纲 40 字，分 1 次分析\n/);
+  assert.ok(!/折叠 0|截断 0|沿用/.test(text), text);
   assert.match(text, /页面说明书：字段 2，可填写 2；校验：通过/);
   assert.match(text, /深度分析模型调用：2\/6；分析档位：强/);
   assert.match(text, /模型档位：强/);

@@ -2080,11 +2080,13 @@
         // 新增条目的数量只按桌面模板的记录数算（和「AI 辅助新增条目」一样），「我的信息」不参与。
         return { ok: true, resumeValues: deepResumeValues(resumeFields), templateFields };
       },
-      buildOutline: resumeValues => self.ResumeProPageOutline.build(document, {
+      // #649 previous：动作之前那一轮的大纲，没变的份标出来，第二轮沿用不再发。
+      buildOutline: (resumeValues, extra = {}) => self.ResumeProPageOutline.build(document, {
         isVisible: isVisibleInOwnDocument,
         exclude: element => Boolean(element.closest?.(`#${SIDEBAR_ID}`)),
         resumeValues,
-        fieldScan: self.ResumeProFieldScan
+        fieldScan: self.ResumeProFieldScan,
+        previous: extra?.previous || null
       }),
       emptyHint: () => {
         const probe = withFillProbe(probeApi => probeApi.probePage(document, { href: location.href }), null);
@@ -5305,13 +5307,17 @@
     }
     const tier = ({ strong: "强", default: "日常（未设置强模型）" })[report.tierUsed] || "未取得";
     const validation = /^(?:通过|analyze_invalid（[a-z_]{1,32}）)$/.test(report.validation || "") ? report.validation : "未执行";
+    // #649 第二轮沿用的份不算一次分析；折叠和截断按输入框计数。
+    const analysed = Math.max(0, count(report.parts) - count(report.reusedParts));
+    const lost = [count(report.collapsed) ? `折叠 ${count(report.collapsed)} 行` : "", count(report.truncatedControls) ? `截断 ${count(report.truncatedControls)} 个输入框` : ""]
+      .filter(Boolean).join("、");
     return [
-      `深度分析：大纲 ${count(report.outlineChars)} 字，分 ${count(report.parts)} 次分析${report.truncated ? "（页面过长，后面的部分没有分析）" : ""}`,
+      `深度分析：大纲 ${count(report.outlineChars)} 字，分 ${analysed} 次分析${count(report.reusedParts) ? `（另 ${count(report.reusedParts)} 份沿用动作前的分析）` : ""}${report.truncated ? "（页面过长，后面的部分没有分析）" : ""}${lost ? `；${lost}` : ""}`,
       `页面说明书：字段 ${count(report.specFields)}，可填写 ${count(report.usedFields)}${report.overridden ? `，控件类型按网页改正 ${count(report.overridden)}` : ""}；校验：${validation}`,
       ...(report.scanUnavailable ? ["BOSS 补充扫描失败，已跳过需要核对记录的字段。"] : []),
       ...(report.controlKinds && Object.keys(report.controlKinds).length ? [`说明书控件类型：${Object.entries(report.controlKinds)
         .filter(([kind]) => self.ResumeProDeepAnalysis?.CONTROLS?.has(kind)).map(([kind, n]) => `${kind} ${count(n)}`).join("、")}`] : []),
-      `深度分析模型调用：${count(report.calls)}/${count(report.limit)}${report.budgetExhausted ? "（已达上限）" : ""}；分析档位：${tier}`,
+      `深度分析模型调用：${count(report.calls)}/${count(report.limit)}${report.budgetExhausted ? "（已达上限）" : report.budgetShort ? "（剩下的不够重新分析和填写）" : ""}；分析档位：${tier}`,
       ...(report.actions ? formatDeepActions(report) : [])
     ];
   }
