@@ -849,7 +849,7 @@ test("长简历超过分段阈值：确认框说明共发几次请求，确认�
   await upload(user);
   const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
   expect(within(dialog).getByText(/分成 3 段，依次发送 3 次请求/)).toBeTruthy();
-  expect(within(dialog).getByText(/共 3 次/)).toBeTruthy();
+  expect(within(dialog).getByText("共 3 次")).toBeTruthy();
   expect(calls.some((c) => c.command === "ai_complete_cmd")).toBe(false);
 
   await user.click(within(dialog).getByRole("button", { name: "发送并解析" }));
@@ -910,7 +910,7 @@ test("长简历单段失败：保留已成功分段，不自动重发，用户�
   await user.click(await screen.findByRole("button", { name: "发送并解析" }));
 
   const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
-  expect(within(failDialog).getByText(/共 3 段，已完成 2 段/)).toBeTruthy();
+  expect(within(failDialog).getByText("《张三简历.pdf》共 3 段，已完成 2 段。没成功的段可以单独重试。")).toBeTruthy();
   expect(within(failDialog).getByRole("alert").textContent).toBe("请求超时，没有收到完整回复。");
   // 不自动重发：首轮正好 3 次请求。
   expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(3);
@@ -1036,4 +1036,28 @@ test("长简历合并结果超过 24 KB 模板上限时，进入现有删减对�
   expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(3);
   const creates = calls.filter((c) => c.command === "create_resume_template_cmd");
   expect(creates).toHaveLength(2);
+});
+
+test("长简历全部段失败：显示全部未成功说明，不提供仅保存已完成部分", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") throw { code: "AI_HTTP_429", message: "请求太频繁，请稍后再试。" };
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  const failDialog = await screen.findByRole("dialog", { name: "分段解析未能完成" });
+  expect(within(failDialog).getByText("《张三简历.pdf》共 3 段，都没有解析成功，可以逐段重试。")).toBeTruthy();
+  expect(within(failDialog).queryByRole("button", { name: "仅保存已完成部分" })).toBeNull();
 });

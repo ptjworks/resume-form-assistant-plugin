@@ -707,7 +707,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
               {segmented ? (
                 <>
                   <dt>请求次数</dt>
-                  <dd>共 {chunks.length} 次（每段不超过 6 万字）</dd>
+                  <dd>共 {chunks.length} 次</dd>
                 </>
               ) : null}
             </dl>
@@ -775,8 +775,8 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
         >
           <p>
             {doneCount > 0
-              ? `《${stage.fileName}》共 ${total} 段，已完成 ${doneCount} 段。已成功的分段已保留，可以只重试失败的段，不会自动重发。`
-              : `《${stage.fileName}》共 ${total} 段，解析未能完成。可以逐段重试，不会自动重发。`}
+              ? `《${stage.fileName}》共 ${total} 段，已完成 ${doneCount} 段。没成功的段可以单独重试。`
+              : `《${stage.fileName}》共 ${total} 段，都没有解析成功，可以逐段重试。`}
           </p>
           <ul className="parse-segments" aria-label="分段解析状态">
             {stage.chunks.map((chunk, idx) => {

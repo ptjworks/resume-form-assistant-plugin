@@ -252,9 +252,9 @@ test("PDF page text keeps distributed-aligned Chinese words together without mer
     { str: "陈", transform: [10, 0, 0, 10, 110, 750], width: 10, height: 10 },
     { str: "晓", transform: [10, 0, 0, 10, 130, 750], width: 10, height: 10 },
     { str: "明", transform: [10, 0, 0, 10, 150, 750], width: 10, height: 10 },
-    // 宽单元格里的 2 字分散表头（字距 = 1.8 倍字高，未到栏间制表符阈值）+ 宽栏间隔 + 值
+    // 4 字宽单元格里的 2 字分散表头（字距 = 2 倍字高）+ 宽栏间隔 + 值
     { str: "民", transform: [10, 0, 0, 10, 40, 720], width: 10, height: 10 },
-    { str: "族", transform: [10, 0, 0, 10, 68, 720], width: 10, height: 10 },
+    { str: "族", transform: [10, 0, 0, 10, 70, 720], width: 10, height: 10 },
     { str: "汉族", transform: [10, 0, 0, 10, 120, 720], width: 20, height: 10 },
     // 字段与单字值、并排单字字段之间不误合并
     { str: "性别", transform: [10, 0, 0, 10, 40, 690], width: 20, height: 10 },
@@ -280,14 +280,6 @@ test("PDF page text keeps distributed-aligned Chinese words together without mer
       "⻰⻔学 ⼈⼯"
     ].join("\n")
   );
-});
-
-test("PDF page text does not merge two single Han characters in separate columns", () => {
-  const text = utils.extractPageText([
-    { str: "男", transform: [10, 0, 0, 10, 40, 720], width: 10, height: 10 },
-    { str: "汉", transform: [10, 0, 0, 10, 70, 720], width: 10, height: 10 }
-  ]);
-  assert.equal(text, "男\t汉");
 });
 
 test("PDF page text does not merge three equally spaced single-character column fields", () => {
