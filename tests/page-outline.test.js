@@ -573,6 +573,59 @@ test("#649 a radio group with no group question never falls back to an option's 
   }
 });
 
+test("#653 C9 a radio group's question that is only an option written another way is still treated as an option", () => {
+  const values = ["本科", "硕士", "同意"];
+  for (const html of [
+    // 选项的字拆在几个子元素里，中间有空白。
+    `<div role="radiogroup" aria-label="本科"><label><input type="radio" name="a"><span>本</span> <span>科</span></label><label><input type="radio" name="a">硕士</label></div>`,
+    // 选项后面跟一段说明文字。
+    `<div role="radiogroup" aria-label="本科"><label><input type="radio" name="b"><span>本科</span><small>（全日制）</small></label><label><input type="radio" name="b">硕士</label></div>`,
+    // field-scan 去掉了末尾的冒号。
+    `<div><input type="radio" name="c" data-label="本科："><input type="radio" name="c" data-label="硕士："></div>`]) {
+    const all = text(build(load(html), { resumeValues: values, modelOutline: true }));
+    assert.match(all, /radio-group.* ← 〔内容〕$/m, html);
+    assert.doesNotMatch(all, /本科|硕士/, html);
+  }
+  // 选项带说明文字时，整组的题目照常发送。
+  const html = `<div role="radiogroup" aria-label="是否同意背景调查"><label><input type="radio" name="d"><span>同意</span><small>（需签字）</small></label><label><input type="radio" name="d">不同意</label></div>`;
+  assert.match(text(build(load(html), { resumeValues: values, modelOutline: true })), /radio-group 选项="[^"]*" ← 是否同意背景调查$/m);
+});
+
+test("#653 C5 a line longer than a whole part is cut to fit, sits in a part of its own and counts as truncated", () => {
+  // 网页写的 type 不进大纲：只写常见写法，再长也不会撑破一份。
+  const huge = build(load(`<label for="t">题目</label><input id="t" type="${"x".repeat(50000)}">`));
+  assert.match(text(huge), /input\[text\] ← 题目/);
+  assert.ok(huge.parts.every((part) => part.text.length <= outline.MAX_CHARS));
+  // 兜底：上限很小时，一行比一份还长就截到放得下，单独一份。
+  const doc = load(`<section><h3>基本信息</h3><label for="a">姓名</label><input id="a">
+    <label for="b">${"很长的题目".repeat(8)}</label><input id="b" placeholder="${"请输入".repeat(14)}" required>
+    <label for="c">城市</label><input id="c"></section>`);
+  const limit = 100;
+  const result = build(doc, { maxChars: limit, maxParts: 5 });
+  for (const part of result.parts) assert.ok(part.text.length <= limit, `part is ${part.text.length}, limit ${limit}`);
+  const ref = [...result.nodes].find(([, node]) => node.element === doc.getElementById("b"))[0];
+  const own = result.parts.find((part) => part.refs.includes(ref));
+  assert.deepEqual(own.refs, [ref], "the long line sits alone");
+  assert.match(own.text, new RegExp(`^  ${ref} input\\[text\\] .*…$`, "m"));
+  assert.equal(result.stats.truncatedControls, 1);
+  assert.equal(result.parts.flatMap((part) => part.refs).length, 3, "every control is still in the outline");
+});
+
+test("#653 C6 a part is reused only when its ref map covers every ref of this round's part and of round one's part", () => {
+  const doc = threeSections();
+  const first = build(doc, { maxChars: 2000 });
+  assert.deepEqual(build(doc, { maxChars: 2000, previous: first }).parts.map((part) => part.same), [0, 1, 2]);
+  // 第一轮那一份多一个对不上元素的编号：文字一样也不沿用。
+  const extraOld = { ...first, parts: first.parts.map((part, i) => (i === 2 ? { ...part, refs: [...part.refs, "e999"] } : part)) };
+  assert.deepEqual(build(doc, { maxChars: 2000, previous: extraOld }).parts.map((part) => part.same), [0, 1, undefined]);
+  // 这一轮那一份有一个编号在第一轮里找不到（第一轮的文字写成了 e0）：文字一样也不沿用。
+  const last = first.parts[1].refs[first.parts[1].refs.length - 1];
+  const missing = { ...first, parts: first.parts.map((part, i) => (i === 1
+    ? { text: part.text.replace(new RegExp(`^(\\s*)${last} `, "m"), "$1e0 "), refs: part.refs.slice(0, -1) } : part)) };
+  assert.match(missing.parts[1].text, /^\s*e0 /m);
+  assert.deepEqual(build(doc, { maxChars: 2000, previous: missing }).parts.map((part) => part.same), [0, undefined, 2]);
+});
+
 test("#649 a part is reused only if it still fits this round's size limit", () => {
   // #653 评审（CodeRabbit）：上一轮的份比这一轮的上限大时，不能原样沿用，要重新装份。
   const doc = threeSections();

@@ -180,6 +180,12 @@
     return tag === "INPUT" ? "text" : "unsupported";
   }
 
+  // input 的 type 是网页写的，不脱敏也不截断：只写常见的写法（字母和连字符，最多 20 个），别的按默认写（#653 评审 C5）。
+  function inputType(el, fallback) {
+    const type = String(el.getAttribute("type") || "").toLowerCase();
+    return /^[a-z-]{1,20}$/.test(type) ? type : fallback;
+  }
+
   function describeKind(entry) {
     const el = entry.element;
     switch (entry.domKind) {
@@ -187,11 +193,11 @@
       case "native-select": return el.multiple ? "select[multiple]" : "select";
       case "textarea": return "textarea";
       case "checkbox": return "checkbox";
-      case "date": return entry.pickerType ? "date-picker" : `input[${String(el.getAttribute("type") || "date").toLowerCase()}]`;
+      case "date": return entry.pickerType ? "date-picker" : `input[${inputType(el, "date")}]`;
       case "custom-select": return "combobox";
       case "cascader": return "cascader";
       case "contenteditable": return "contenteditable";
-      case "text": return `input[${String(el.getAttribute("type") || "text").toLowerCase()}]`;
+      case "text": return `input[${inputType(el, "text")}]`;
       default: return `role=${attr(el, "role") || el.tagName.toLowerCase()}`;
     }
   }
@@ -434,14 +440,22 @@
   const CONFIRMED_LABEL_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
   const OPTION_ROLES = new Set(["checkbox", "switch", "radio", "option", "menuitemcheckbox", "menuitemradio"]);
   const optionRole = el => attr(el, "role").toLowerCase().split(/\s+/).some(role => OPTION_ROLES.has(role));
+  // 单选组的题目和选项比较时（#653 评审 C9）：按 normalizeForOverlap 比（空白、全半角、大小写不算），
+  // 也像 field-scan 的 cleanLabel 一样不算首尾的星号和末尾的冒号。
+  const optionKey = text => normalizeForOverlap(text).replace(/^\*+|[*:]+$/g, "");
+  // 一个选项的各种写法：整段文字、label 里每个子元素自己的文字（「本科」加一段「（全日制）」说明）、aria-label、data-label。
+  function radioOptionTexts(radio) {
+    const label = radio.labels?.[0] || radio.closest?.("label");
+    const pieces = label ? Array.from(label.children).filter(child => !child.contains(radio)).map(child => child.textContent) : [];
+    return [radioOptionText(radio), ...pieces, attr(radio, "aria-label"), attr(radio, "data-label")];
+  }
   function confirmedLabel(item) {
     const control = item.control;
     if (item.domKind === "checkbox") return false;
     if (item.domKind === "radio") {
       if (!control.label || !CONFIRMED_LABEL_SOURCES.has(control.labelSource)) return false;
-      const label = squash(control.label);
-      return !(control.elements || [control.element]).some(radio =>
-        [radioOptionText(radio), attr(radio, "aria-label"), attr(radio, "data-label")].some(text => squash(text) === label));
+      const label = optionKey(control.label);
+      return !(control.elements || [control.element]).some(radio => radioOptionTexts(radio).some(text => optionKey(text) === label));
     }
     if (optionRole(item.element || control.element)) return false;
     return control.label ? CONFIRMED_LABEL_SOURCES.has(control.labelSource) : Boolean(attr(control.element, "aria-label"));
@@ -597,6 +611,20 @@
 
   const partOf = list => ({ text: list.map(blockText).join("\n"), refs: list.flatMap(block => block.refs) });
 
+  // 一行就比一份的上限还长（#653 评审 C5）：截到一份正好放得下，装份时它就单独占一份；截过的控件计进 truncatedControls。
+  // 现在每一行里网页写的文字都截过（每段 40 字、选项最多 6 个），这里只是兜底。
+  function clipLongLines(blocks, maxChars, stats) {
+    for (const block of blocks) {
+      const header = Math.max(blockText({ title: block.title, lines: [] }).length, blockText({ title: continued(block.title), lines: [] }).length) + 1;
+      const room = maxChars - header - 3;
+      for (const line of block.lines) {
+        if (line.text.length <= room) continue;
+        line.text = `${line.text.slice(0, Math.max(0, room - 1)).replace(/[\uD800-\uDBFF]$/, "")}…`;
+        if (line.control) stats.truncatedControls += 1;
+      }
+    }
+  }
+
   // #649 先按区块拆成最多 maxParts 份；整块装超过份数时把每一份填满（区块可以接着写进下一份）；
   // 还放不下才依次：去掉离控件远的文字 → 折叠重复的行 → 折叠重复的条目区块。
   // 每一步之后重新装份，装得下就停。仍超过 maxParts 份时只留前面几份，后面的控件数记进 truncatedControls。
@@ -659,7 +687,7 @@
       const dropped = packed.parts.slice(maxParts);
       stats.truncated = true;
       stats.droppedParts = dropped.length;
-      stats.truncatedControls = dropped.flat().reduce((sum, block) => sum + block.lines.filter(line => line.control).length, 0);
+      stats.truncatedControls += dropped.flat().reduce((sum, block) => sum + block.lines.filter(line => line.control).length, 0);
     }
     return packed.parts.slice(0, maxParts).map(partOf);
   }
@@ -716,8 +744,11 @@
         ? { ...line, text: line.text.replace(/^e\d+/, oldRef.get(elementOf(line.ref)) || "e0") } : line)) })).join("\n");
       // 沿用的份也要放得下这一轮的上限（两轮上限一样时总是成立；#653 评审，CodeRabbit），放不下就重新装份。
       const whole = partOf(list);
-      if (signature === previous.parts[index].text && whole.text.length <= maxChars) {
-        const refMap = new Map(list.flatMap(block => block.refs.map(ref => [oldRef.get(elementOf(ref)), ref])));
+      // refMap 要一一盖住这一轮这一份的每个编号和第一轮那一份的每个编号（#653 评审 C6），盖不全就重新发。
+      const oldRefs = previous.parts[index].refs;
+      const refMap = new Map(whole.refs.map(ref => [oldRef.get(elementOf(ref)), ref]).filter(([old]) => old && oldRefs.includes(old)));
+      const covered = refMap.size === whole.refs.length && refMap.size === oldRefs.length;
+      if (signature === previous.parts[index].text && whole.text.length <= maxChars && covered) {
         parts.push({ ...whole, same: index, refMap });
         return;
       }
@@ -769,6 +800,7 @@
     const blocks = toBlocks(items, redact, titles, clues, labelRedact, labels);
     const maxChars = options.maxChars || MAX_CHARS;
     const maxParts = options.maxParts || MAX_PARTS;
+    clipLongLines(blocks, maxChars, stats);
     const parts = (options.previous && anchoredParts(blocks, options.previous, nodes, maxChars, maxParts, stats))
       || fitBlocks(blocks, maxChars, maxParts, stats);
     stats.parts = parts.length;

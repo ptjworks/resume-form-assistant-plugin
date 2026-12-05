@@ -1078,6 +1078,30 @@ test("a reused part whose refs no longer line up is sent to the model after all"
   assert.equal(h.controller.report().reusedParts, 0);
 });
 
+test("#653 C7 reused parts are checked again before the call count: ones that fail count as parts to send", async () => {
+  // 大纲把第 2、3 份标成没变，但编号对不上，重新校验都不过：要发 3 份，加填写 4 次 > 剩下 3 次，第二轮一份都不发。
+  const broken = budgetHarness({
+    parts1: [{ refs: ["e1", "e9"] }, { refs: ["e2"] }, { refs: ["e3"] }],
+    parts2: [{ refs: ["e11"] }, { refs: ["e12"], same: 1, refMap: new Map() }, { refs: ["e13"], same: 2, refMap: new Map() }]
+  });
+  const { preview, done } = await confirmPlan(broken);
+  assert.match(preview.message, /然后重新分析并填写/, "the estimate before the click was one part");
+  assert.equal(done.phase, "needs_action");
+  assert.match(done.message, /^前面的操作已经完成。重新分析有变化的部分要 3 次模型调用，这次只剩 3 次，/);
+  assert.equal(broken.calls.analyze.length, 3, "nothing of round two was sent");
+  assert.equal(broken.calls.fill.length, 0);
+  assert.equal(broken.controller.report().budgetShort, true);
+  // 只有第 3 份对不上：要发 2 份，加填写 3 次，正好够。
+  const one = budgetHarness({
+    parts1: [{ refs: ["e1", "e9"] }, { refs: ["e2"] }, { refs: ["e3"] }],
+    parts2: [{ refs: ["e11"] }, { refs: ["e12"], same: 1, refMap: new Map([["e2", "e12"]]) }, { refs: ["e13"], same: 2, refMap: new Map() }]
+  });
+  const settled = await confirmPlan(one);
+  assert.equal(settled.done.phase, "completed", settled.done.message);
+  assert.deepEqual(one.calls.analyze.filter((call) => call.round === 2).map((call) => call.part), [1, 3]);
+  assert.equal(one.controller.report().reusedParts, 1);
+});
+
 test("round two's own 编辑 in a reused part is only mentioned, like a fresh answer", async () => {
   const h = budgetHarness({
     parts1: [{ refs: ["e1", "e9"] }, { refs: ["e2", "e8"] }],

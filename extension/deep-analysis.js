@@ -644,6 +644,7 @@
       if (outline.stats.collapsed > 0 && !state.notes.some(note => note.startsWith("页面上重复"))) state.notes.push("页面上重复的条目较多，这次只分析了每类的第一条，其余的没有填写，请手动补上。");
 
       const parts = outline.parts;
+      // 先把沿用的份全部按这一轮的大纲重新校验（reusedSpec），校验不过的算进要发的份，再做下面的次数预检（#653 评审 C7）。
       const reused = parts.map(part => (first ? reusedSpec(part, first, outline) : null));
       const toAnalyze = reused.filter(item => !item).length;
       report.reusedParts = parts.length - toAnalyze;
