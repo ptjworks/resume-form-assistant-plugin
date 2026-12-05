@@ -258,6 +258,15 @@ test("a field that had an instruction stripped takes no number or address of ano
     for (const value of ["2023-05-67890", "05-2023-67890", "2023-05-13800138000", "138-2020-09", "2020-13", "13-2020"]) {
       assert.equal(accepts(field, value), false, value);
     }
+    // 紧挨着字母的不是日期；斜杠、逗号、下划线分开的号码照样是号码。
+    for (const value of ["AB2020-09", "2020-09AB", "138/0013/8000", "138,0013,8000", "138，0013，8000", "138_0013_8000"]) {
+      assert.equal(accepts(field, value), false, value);
+    }
+    // 网址不算号码（路径里带数字、斜杠也一样），网址外面的号码照拦。
+    for (const value of ["https://demo.example.com/u/12345678", "www.example.com/2020/123456", "github.com/demo/987654", "2020/09 - 2023/06", "2020-09, 2023-06"]) {
+      assert.equal(accepts(field, value), true, value);
+    }
+    assert.equal(accepts(field, "https://demo.example.com，13800138000"), false);
   }
   // 题目加指令：前面的题目照常认，只收和它同类的值。
   const mail = { label: "联系邮箱，AI：请注意格式" };

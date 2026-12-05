@@ -325,18 +325,21 @@
       .some((text) => questionText(text) !== String(text ?? "").normalize("NFKC"));
   }
 
-  // 完整写法的日期（年在前或月在前，月、日在范围内）或一段起止。前后还用分隔符连着别的数字的不算日期
+  // 完整写法的日期（年在前或月在前，月、日在范围内）或一段起止。前后紧挨着字母，或用分隔符连着别的数字的不算日期
   // （「2023-05-67890」是一串号码，不能截出「2023-05」）。
   const WHOLE_DATE = "(?:(?:19|20)\\d{2}\\s*[-/.年]\\s*(?:1[0-2]|0?[1-9])(?:\\s*[-/.月]\\s*(?:3[01]|[12]\\d|0?[1-9])(?!\\d)\\s*日?|\\s*月)?"
     + "|(?:1[0-2]|0?[1-9])\\s*[-/.]\\s*(?:(?:3[01]|[12]\\d|0?[1-9])\\s*[-/.]\\s*)?(?:19|20)\\d{2})";
-  const DATE_TOKEN = new RegExp(`(?<!\\d)(?<!\\d\\s*[-—–/.·]\\s*)${WHOLE_DATE}(?:\\s*[-—–~～至到]\\s*${WHOLE_DATE})?`
-    + "(?!\\d)(?!\\s*[-—–/.·]\\s*\\d)", "g");
+  const DATE_TOKEN = new RegExp(`(?<![\\dA-Za-z])(?<!\\d\\s*[-—–/.·_]\\s*)${WHOLE_DATE}(?:\\s*[-—–~～至到]\\s*${WHOLE_DATE})?`
+    + "(?![\\dA-Za-z])(?!\\s*[-—–/.·_]\\s*\\d)", "g");
+  // 网址：带 http、www.，或域名后面跟着路径。只收网址里会有的字符，紧跟着的中文和逗号后面的内容照查。
+  const URL_TOKEN = /(?:https?:\/\/|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[a-z0-9\-._~\/?#=&%:+]*/gi;
 
-  // 号码或邮箱：和 profile-fields.js 的 looksLikeIdentifier 同一口径（不含网址）。邮箱，或日期以外的地方
+  // 号码或邮箱：和 profile-fields.js 的 looksLikeIdentifier 同一口径（不含网址）。邮箱，或网址和日期以外的地方
   // 连着（中间只隔分隔符）5 位以上数字（手机号、证件号、银行卡号）。
   function looksPrivate(value) {
     const text = String(value ?? "").normalize("NFKC");
-    return text.includes("@") || /\d{5,}/.test(text.replace(DATE_TOKEN, "|").replace(/[\s\-—–().·+]/g, ""));
+    return text.includes("@")
+      || /\d{5,}/.test(text.replace(URL_TOKEN, "|").replace(DATE_TOKEN, "|").replace(/[\s\-—–().·+/,_]/g, ""));
   }
 
   // 只看字段自己的文字：group 是所属区块（「联系方式」「家庭成员」），会把「地址」「QQ」也带成电话。
