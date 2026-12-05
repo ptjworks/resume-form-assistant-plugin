@@ -262,11 +262,11 @@ begin
 end
 $$;
 
-create function public.platform_community_reaction(actor uuid, target uuid, kind text, active boolean)
+create function public.platform_community_set_like(actor uuid, target uuid, active boolean)
 returns jsonb language plpgsql set search_path = ''
 as $$
 begin
-    if kind is null or kind not in ('like', 'favorite') or active is null then
+    if active is null then
         return platform_private.community_error('invalid_interaction');
     end if;
     perform 1 from public.platform_account_details where user_id = actor
@@ -277,16 +277,11 @@ begin
         and platform_private.profile_visible(author_id) for share;
     if not found then return platform_private.community_error('post_not_found'); end if;
 
-    if kind = 'like' and active then
+    if active then
         insert into platform_private.likes (post_id, user_id) values (target, actor)
             on conflict (post_id, user_id) do nothing;
-    elsif kind = 'like' then
-        delete from platform_private.likes where post_id = target and user_id = actor;
-    elsif kind = 'favorite' and active then
-        insert into public.platform_favorites (post_id, user_id) values (target, actor)
-            on conflict (user_id, post_id) do nothing;
     else
-        delete from public.platform_favorites where post_id = target and user_id = actor;
+        delete from platform_private.likes where post_id = target and user_id = actor;
     end if;
     return jsonb_build_object('active', active);
 end
@@ -313,6 +308,44 @@ create function public.platform_community_member_state(target uuid)
 returns jsonb language sql stable set search_path = ''
 as $$ select platform_private.community_member_state(target) $$;
 
+create or replace function public.platform_community_post_actions(targets uuid[])
+returns jsonb language sql stable security invoker set search_path = ''
+as $$
+    select coalesce(jsonb_agg(jsonb_build_object(
+        'id', post.id,
+        'favorited', exists (
+            select 1 from public.platform_favorites f
+            where f.user_id = (select auth.uid()) and f.post_id = post.id
+        ),
+        'likes', stats.likes,
+        'liked', (public.platform_community_member_state(post.id) ->> 'liked')::boolean,
+        'comments', (select count(*) from public.platform_comments c where c.post_id = post.id and c.body is not null)
+    )), '[]'::jsonb)
+    from public.platform_posts post
+    left join lateral public.platform_post_stats(post.id) stats on true
+    where (select platform_private.community_signed_in())
+        and post.status = 'published' and cardinality(targets) <= 100
+        and post.id = any(targets)
+$$;
+
+create function public.platform_community_poll(target uuid)
+returns jsonb language sql stable security invoker set search_path = ''
+as $$
+    select jsonb_build_object(
+        'question', poll.question, 'closes_at', poll.closes_at, 'closed', poll.closes_at <= now(),
+        'options', coalesce((select jsonb_agg(jsonb_build_object('id', choice.id, 'label', choice.label)
+            order by choice.position) from public.platform_poll_options choice where choice.poll_id = poll.id), '[]'::jsonb),
+        'vote_totals', stats.vote_totals,
+        'voted_option_id', public.platform_community_member_state(target) -> 'voted_option_id'
+    )
+    from public.platform_polls poll
+    cross join lateral public.platform_post_stats(target) stats
+    where poll.post_id = target
+$$;
+
+revoke execute on function public.platform_community_poll(uuid) from public, anon, authenticated;
+grant execute on function public.platform_community_poll(uuid) to authenticated;
+
 revoke execute on function public.platform_community_comment_anchor(uuid) from public, anon, authenticated;
 grant execute on function public.platform_community_comment_anchor(uuid) to authenticated;
 
@@ -325,12 +358,12 @@ revoke execute on function platform_private.community_blocked_word(text[]),
     public.platform_community_commit_poll(uuid, uuid, text, uuid, timestamptz, text, text, text[], jsonb, text,
         text, integer, integer, integer, text, text[], timestamptz),
     public.platform_community_vote(uuid, uuid, uuid),
-    public.platform_community_reaction(uuid, uuid, text, boolean) from public, anon, authenticated;
+    public.platform_community_set_like(uuid, uuid, boolean) from public, anon, authenticated;
 grant execute on function platform_private.community_blocked_word(text[]),
     public.platform_community_commit_poll(uuid, uuid, text, uuid, timestamptz, text, text, text[], jsonb, text,
         text, integer, integer, integer, text, text[], timestamptz),
     public.platform_community_vote(uuid, uuid, uuid),
-    public.platform_community_reaction(uuid, uuid, text, boolean) to service_role;
+    public.platform_community_set_like(uuid, uuid, boolean) to service_role;
 
 revoke execute on function public.platform_community_comment_create(uuid, uuid, uuid, text, uuid),
     public.platform_community_comment_delete(uuid, uuid, uuid),

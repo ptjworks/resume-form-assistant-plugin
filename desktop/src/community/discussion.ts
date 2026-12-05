@@ -22,7 +22,9 @@ export function paintDiscussion(options: {
   error?: string;
   highlight?: string;
   authorId?: string | null;
+  viewerId?: string;
   respond: (body: string, reply?: string, request?: string) => Promise<boolean>;
+  remove: (id: string) => Promise<void>;
   retry: () => void;
 }) {
   const section = element("section", "", "community-reading community-comments");
@@ -86,9 +88,10 @@ export function paintDiscussion(options: {
       block.classList.add("community-comment-highlight");
       meta.append(element("span", "提醒定位", "comment-badge-highlight"));
     }
-    const target = items?.find(entry => entry.id === item.reply_to_comment_id);
+    const target = byId.get(item.reply_to_comment_id ?? "");
     const body = element("p", "", "community-copy");
-    if (target && target.id !== item.parent_id) body.append(element("strong", `回复 @${name(target)} `));
+    const mentioned = item.reply_to?.nickname ?? (target && target.id !== item.parent_id ? name(target) : undefined);
+    if (mentioned && item.body !== null) body.append(element("strong", `回复 @${mentioned} `));
     body.append(item.body ?? "该评论已删除");
     block.append(meta, body);
     if (item.body !== null) {
@@ -99,11 +102,15 @@ export function paintDiscussion(options: {
         block.append(reply);
         reply.querySelector("textarea")?.focus();
       }, "community-read-more"));
+      if (item.author_id === options.viewerId) {
+        actions.append(button("删除评论", () => void options.remove(item.id), "community-read-more"));
+      }
       block.append(actions);
     }
     return block;
   }
 
+  const byId = new Map(items.map(item => [item.id, item]));
   const replies = new Map<string, CommunityComment[]>();
   for (const item of items) {
     if (!item.parent_id) continue;
@@ -111,7 +118,7 @@ export function paintDiscussion(options: {
     siblings.push(item);
     replies.set(item.parent_id, siblings);
   }
-  for (const item of items) {
+  for (const item of [...items].reverse()) {
     if (item.parent_id) continue;
     const block = comment(item);
     const children = replies.get(item.id);

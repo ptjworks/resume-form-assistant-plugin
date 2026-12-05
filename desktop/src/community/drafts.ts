@@ -14,6 +14,7 @@ export interface Draft {
   removedTags: string[];
   publishedTags: string[];
   images: Array<LocalImage | { keep: string }>;
+  poll?: { question: string; options: string[]; deadline: string };
   updated: number;
   pending?: CommunitySubmission;
 }

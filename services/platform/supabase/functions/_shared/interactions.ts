@@ -66,13 +66,12 @@ export async function interact(
       };
       break;
     case "like":
-    case "favorite":
       if (!validId(post_id) || typeof body.active !== "boolean") {
         return response(400, { error: "invalid_interaction" });
       }
       action = {
-        rpc: "platform_community_reaction",
-        args: { target: post_id, kind: operation, active: body.active },
+        rpc: "platform_community_set_like",
+        args: { target: post_id, active: body.active },
       };
       break;
     default:

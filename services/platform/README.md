@@ -15,7 +15,7 @@
 | 入口 | 行为 |
 | --- | --- |
 | `POST platform-publish` | 检查社区规范状态，过滤、发布、编辑和删除帖子 |
-| `POST platform-interactions` | 校验会话，提交或删除评论、标记提醒已读、投票、设置点赞和收藏 |
+| `POST platform-interactions` | 校验会话，提交或删除评论、标记提醒已读、投票和设置点赞 |
 | `GET platform-media` | 校验会话和图片可见性，签发临时路径 |
 | `POST platform-media` | 校验用户会话，其他上传能力暂未接入 |
 | `POST platform-moderation` | 校验用户会话和管理员权限，管理操作由 #604 实现 |
@@ -80,7 +80,7 @@ npx --yes supabase@3.4.0 stop
 | `comment_delete` | `post_id`、`comment_id` | `{kept_placeholder}` |
 | `notification_read` | `notification_id` | `{read_at}` |
 | `vote` | `post_id`、`option_id` | `{option_id}` |
-| `like`、`favorite` | `post_id`、`active`（布尔值） | `{active}` |
+| `like` | `post_id`、`active`（布尔值） | `{active}` |
 
 读取使用登录会话访问下列 Data API。评论和提醒列表按指定顺序分页。
 
@@ -89,11 +89,11 @@ npx --yes supabase@3.4.0 stop
 | 读一级评论 | `GET /rest/v1/platform_comments`。按 `post_id` 和 `parent_id=is.null` 筛选，使用 `order=created_at.desc,id.desc` |
 | 读楼内回复 | 同一张表，以 `parent_id=eq.<楼主 ID>` 筛选，使用 `order=created_at.asc,id.asc`。回复楼内回复时，用 `reply_to_user_id` 关联公开昵称显示 @，用 `reply_to_comment_id` 标识实际被回复的评论 |
 | 收件箱与定位 | `GET /rest/v1/platform_notifications?order=created_at.desc,id.desc`。用 `comment_id` 调用 `POST /rest/v1/rpc/platform_community_comment_anchor`，请求 `{target}`，返回 `{post_id, root, comment}`。目标不可见或已移除时返回 `null`。评论 `status=deleted` 时显示占位 |
-| 投票定义与选项 | `GET /rest/v1/platform_polls` 按 `post_id` 筛选，选项用 `platform_poll_options` 按 `poll_id` 筛选并按 `position.asc` 排序 |
+| 投票详情 | `POST /rest/v1/rpc/platform_community_poll`，请求 `{target}`，返回问题、按顺序排列的选项、截止状态、本人选项和当前可见票数 |
 | 票数和点赞总数 | `POST /rest/v1/rpc/platform_post_stats`，请求 `{target}`（帖子 ID）。`vote_totals` 在投过票或截止后返回以选项 ID 为键的票数 |
 | 本人状态 | `POST /rest/v1/rpc/platform_community_member_state`，请求 `{target}`（帖子 ID），返回 `{liked, favorited, voted_option_id}` |
-| 私有收藏列表 | `GET /rest/v1/platform_favorites`。可使用 `platform_posts!inner` 关联当前可见帖子 |
+| 私有收藏 | 沿用 `platform-publish` 的 `favorite` 操作，以及 `platform_community_bookmarks` 读取 |
 
 新建帖子时，`platform-publish` 的 `submission` 可附 `poll`（`question`、2–4 个字符串 `options`、带时区的 ISO 时间 `closes_at`）。问题最多 120 字符，每个选项最多 80 字符，截止时间须在未来。编辑时省略 `poll`，保留原投票。重复投票和投票截止分别返回 `409 already_voted` 和 `409 poll_closed`。评论和投票文案走发布过滤，过滤失败使用现有 `422 personal_information` 或 `422 blocked_word`。
 
-`tests/interactions-integration.ts` 用两个本机账号验证跨账号评论和提醒、定位、删除与并发、投票可见时机、公开点赞总数和私有收藏。
+`tests/interactions-integration.ts` 用两个本机账号验证跨账号评论和提醒、定位、删除与并发、投票可见时机、公开点赞总数和私有收藏。本机启动 Edge Runtime 后，可用 `--edge-http` 参数经网关运行同一套用例。

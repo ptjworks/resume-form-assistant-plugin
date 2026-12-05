@@ -89,6 +89,10 @@ export const posts: string[] = [];
 export type Member = Awaited<ReturnType<typeof createUser>>;
 
 export function localHandler(name: Handler) {
+  if (Deno.args.includes("--edge-http")) {
+    return (session?: string, body?: object, path = "") =>
+      call(`/functions/v1/platform-${name}${path}`, { session, write: body });
+  }
   const handler = createHandler(name, { fetch, env: (key) => env[key] });
   return (session?: string, body?: object, path = "/") =>
     handler(

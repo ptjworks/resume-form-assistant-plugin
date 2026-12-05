@@ -101,7 +101,7 @@ begin
     end if;
     if has_function_privilege(current_user, 'public.platform_community_comment_create(uuid,uuid,uuid,text,uuid)', 'execute')
         or has_function_privilege(current_user, 'public.platform_community_vote(uuid,uuid,uuid)', 'execute')
-        or has_function_privilege(current_user, 'public.platform_community_reaction(uuid,uuid,text,boolean)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_community_set_like(uuid,uuid,boolean)', 'execute')
         or has_function_privilege(current_user, 'public.platform_community_notification_read(uuid,uuid)', 'execute') then
         raise exception 'Authenticated client can bypass interaction identity checks';
     end if;

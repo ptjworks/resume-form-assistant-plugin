@@ -3,6 +3,26 @@ use archive_store::{Occurred, Stage};
 use serde_json::json;
 
 #[test]
+fn community_poll_and_vote_accept_the_desktop_action_json() {
+    use crate::platform_account::CommunityAction;
+
+    let post = uuid::Uuid::new_v4();
+    let owner = uuid::Uuid::new_v4();
+    let option = uuid::Uuid::new_v4();
+    let poll = serde_json::from_value::<CommunityAction>(json!({"kind":"poll","id":post}))
+        .expect("desktop poll action must decode");
+    assert!(matches!(poll, CommunityAction::Poll { id } if id == post));
+
+    let vote = json!({"operation":"vote","post_id":post,"option_id":option});
+    let cast = serde_json::from_value::<CommunityAction>(
+        json!({"kind":"interact","owner":owner,"interaction":vote}),
+    )
+    .expect("desktop vote action must decode");
+    assert!(matches!(cast, CommunityAction::Interact { owner: id, interaction }
+        if id == owner && interaction == vote));
+}
+
+#[test]
 fn diagnostics_include_redacted_archive_failure() {
     let dir = tempfile::tempdir().unwrap();
     let paths = data_service::HostPaths::resolve_with(Some(dir.path().join("data")), None).unwrap();

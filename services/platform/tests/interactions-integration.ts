@@ -359,17 +359,23 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
 
   const post = await publishPost(author, submission);
   const [poll] = await expect(await getPoll(reader, post));
+  const pollView = (member?: Member) =>
+    rpc("platform_community_poll", { target: post }, member);
+  const beforeVote = await expect(await pollView(reader));
   ensure(
     poll.question === submission.poll.question &&
       poll.options.map((choice: { label: string }) => choice.label).join() ===
         submission.poll.options.join() &&
-      (await stats(reader, post)).vote_totals === null,
+      (await stats(reader, post)).vote_totals === null &&
+      beforeVote.vote_totals === null && beforeVote.voted_option_id === null &&
+      beforeVote.closed === false && beforeVote.options.length === 2,
     "Poll options were not saved in order or a non-voter could see vote totals",
   );
   ensure(
     !(await rpc("platform_post_stats", { target: post })).ok,
     "Guest could fetch poll stats",
   );
+  ensure(!(await pollView()).ok, "Guest could fetch desktop poll details");
   const direct = await call("/rest/v1/votes", {
     session: reader.session,
     headers: { "accept-profile": "platform_private" },
@@ -399,12 +405,16 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
   );
   const chosen = (await expect(accepted)).option_id;
   await expect(rejected, 409, "already_voted");
+  const voted = await expect(await pollView(reader));
   ensure(
     (await stats(reader, post)).vote_totals[chosen] === 1 &&
       (await stats(author, post)).vote_totals === null &&
       (await expect(await memberState(reader, post))).voted_option_id ===
         chosen &&
-      (await expect(await memberState(author, post))).voted_option_id === null,
+      (await expect(await memberState(author, post))).voted_option_id ===
+        null &&
+      voted.voted_option_id === chosen && voted.vote_totals[chosen] === 1 &&
+      (await expect(await pollView(author))).vote_totals === null,
     "Vote totals or selected option did not follow the authenticated account",
   );
   await expect(
@@ -439,8 +449,10 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
     })).ok,
     "Could not move the disposable poll deadline into the past",
   );
+  const closed = await expect(await pollView(author));
   ensure(
     (await stats(author, post)).vote_totals[chosen] === 1 &&
+      closed.closed && closed.vote_totals[chosen] === 1 &&
       (await expect(await save(author, submission))).id === post,
     "Results did not open on timeout or publish retry changed the poll",
   );
@@ -452,8 +464,18 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
 
   for (const operation of ["like", "favorite"]) {
     const change = { operation, post_id: post, active: true };
-    await expect(await interact(reader.session, change));
-    await expect(await interact(reader.session, change));
+    await expect(
+      await (operation === "favorite" ? publish : interact)(
+        reader.session,
+        change,
+      ),
+    );
+    await expect(
+      await (operation === "favorite" ? publish : interact)(
+        reader.session,
+        change,
+      ),
+    );
   }
   const favorites = (member: Member) =>
     call(`/rest/v1/platform_favorites?post_id=eq.${post}`, {
@@ -461,17 +483,26 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
     });
   const readerState = await expect(await memberState(reader, post));
   const authorState = await expect(await memberState(author, post));
+  const [readerActions] = await expect(
+    await rpc("platform_community_post_actions", { targets: [post] }, reader),
+  );
+  const [authorActions] = await expect(
+    await rpc("platform_community_post_actions", { targets: [post] }, author),
+  );
   ensure(
     (await stats(author, post)).likes === 1 && readerState.liked &&
       readerState.favorited &&
       !authorState.liked && !authorState.favorited &&
+      readerActions.liked && readerActions.favorited &&
+      !authorActions.liked && !authorActions.favorited &&
+      authorActions.likes === 1 &&
       (await expect(await favorites(reader))).length === 1 &&
       (await expect(await favorites(author))).length === 0,
     "Like count, private favorite, or account-specific reaction state is incorrect",
   );
   for (const operation of ["like", "favorite"]) {
     await expect(
-      await interact(reader.session, {
+      await (operation === "favorite" ? publish : interact)(reader.session, {
         operation,
         post_id: post,
         active: false,

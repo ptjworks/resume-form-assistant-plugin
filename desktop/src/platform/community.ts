@@ -37,6 +37,21 @@ export interface CommunityPage {
 
 export type PublicImage = { image: string; thumbnail: string } | { keep: string };
 
+export interface CommunityPollSubmission {
+  question: string;
+  options: string[];
+  closes_at: string;
+}
+
+export interface CommunityPoll {
+  question: string;
+  closes_at: string;
+  closed: boolean;
+  options: Array<{ id: string; label: string }>;
+  vote_totals: Record<string, number> | null;
+  voted_option_id: string | null;
+}
+
 export interface CommunitySubmission {
   request_id: string;
   post_id: string | null;
@@ -46,6 +61,7 @@ export interface CommunitySubmission {
   tags: string[];
   images: PublicImage[];
   agreed_version: string | null;
+  poll?: CommunityPollSubmission;
 }
 
 export interface CommunityComment {
@@ -54,6 +70,7 @@ export interface CommunityComment {
   reply_to_comment_id: string | null;
   author_id: string | null;
   author: { nickname: string } | null;
+  reply_to?: { nickname: string } | null;
   body: string | null;
   created_at: string;
 }
@@ -69,6 +86,8 @@ export interface CommunityNotification {
 export type CommunityInteraction =
   | { operation: "like"; post_id: string; active: boolean }
   | { operation: "notification_read"; notification_id: string }
+  | { operation: "comment_delete"; post_id: string; comment_id: string }
+  | { operation: "vote"; post_id: string; option_id: string }
   | { operation: "comment_create"; post_id: string; request_id: string; content: string; reply_to: string | null };
 
 export interface CommunityService {
@@ -77,9 +96,10 @@ export interface CommunityService {
   comments(id: string, offset: number): Promise<CommunityComment[]>;
   notifications(offset: number, unread: boolean): Promise<CommunityNotification[]>;
   memberState(id: string): Promise<{ liked: boolean } | null>;
+  poll(id: string): Promise<CommunityPoll | null>;
   interact(owner: string, interaction: CommunityInteraction): Promise<void>;
   bookmarks(company: string, cursor?: CommunityCursor): Promise<CommunityPage>;
-  postActions(ids: string[]): Promise<Array<{ id: string; favorited: boolean; likes: number | null; comments: number }>>;
+  postActions(ids: string[]): Promise<Array<{ id: string; favorited: boolean; likes: number | null; liked?: boolean; comments: number }>>;
   favorite(owner: string, id: string, active: boolean): Promise<{ active: boolean }>;
   detail(id: string): Promise<CommunityPost | null>;
   image(id: string, mode: "guest" | "thumb" | "full"): Promise<string | null>;
@@ -98,6 +118,7 @@ export function createRemoteCommunity(invoke: Invoke): CommunityService {
     comments: (id, offset) => operate("comments", { id, offset }),
     notifications: (offset, unread) => operate("notifications", { offset, unread }),
     memberState: id => operate("member_state", { id }),
+    poll: id => operate("poll", { id }),
     interact: (owner, interaction) => operate("interact", { owner, interaction }),
     bookmarks: (company, cursor) => operate("bookmarks", { company, cursor }),
     postActions: ids => operate("post_actions", { ids }),
