@@ -1,0 +1,273 @@
+// 简历文件评测（scripts/eval-resume-files.mjs，跑分任务 resume-parse-files）。
+// 打分器自检用 tests/helpers/bench-mini.js 的一份小简历（手写、虚构的「提取好的文字」，不跑提取）：模拟模型满分 / 0 分、产品拦下的不发、
+// 部首码位、阅读顺序、用原文重新打分、结果里记三个版本、接进跑分和榜单。全部用模拟模型或假的 OpenCode，不调真实模型。
+// 装了 desktop/node_modules 再多跑几条：用这一份代码现提取 18 份文件（默认仓库里的 tests/fixtures/resume-files，设 BENCH_CORPUS 换一份）；
+// 另设 RESUME_FILES_REFERENCE=<存下的提取文字目录>（extract-resume-files.mjs --write 写的）再和那一份逐份比。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { pathToFileURL } = require("node:url");
+const { env, fakeOpenCode, chatReply } = require("./helpers/fake-opencode.js");
+const { writeMiniCorpus, miniFileInputs, FILE_EXPECTED } = require("./helpers/bench-mini.js");
+
+const ROOT = path.join(__dirname, "..");
+const SCRIPT = path.join(ROOT, "scripts", "eval-resume-files.mjs");
+const load = () => import(pathToFileURL(SCRIPT).href);
+const loadRadicals = () => import(pathToFileURL(path.join(ROOT, "scripts", "lib", "resume-files", "radicals.mjs")).href);
+const HARD = process.env.BENCH_CORPUS || "";
+
+function tempDir(t, prefix = "resume-files-test-") {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+// 小语料：01-mini 是正常的一份；02-long 超过 6 万字（产品拦下）；03-scan 提取不出字（产品报错）。
+async function miniFiles(t) {
+  const m = await load();
+  const root = writeMiniCorpus(t);
+  const dir = path.join(root, "resume-files");
+  const inputs = miniFileInputs();
+  const base = inputs.get("01-mini");
+  for (const [id, text, outcome] of [["02-long", `${base.text}\n${"示例项目经历描述。".repeat(8000)}`, "too_long"], ["03-scan", "", "extract_error"]]) {
+    fs.writeFileSync(path.join(dir, `${id}.expected.json`), JSON.stringify({ ...FILE_EXPECTED, id, file: `${id}.pdf` }));
+    inputs.set(id, { info: { ...base.info, id, file: `${id}.pdf`, outcome, chars: [...text].length, userChars: [...text].length + 200,
+      error: outcome === "extract_error" ? "这是扫描版 PDF，提取不出文字" : null }, text, ocrText: null });
+  }
+  const version = { name: "bench-mini", version: "test", key: "0123456789ab" };
+  const corpus = await m.loadCorpus(dir, { inputs, version });
+  return { m, root, dir, inputs, version, corpus, byId: (id) => corpus.find((item) => item.id === id) };
+}
+
+test("语料默认读仓库里的 tests/fixtures/resume-files；--corpus 给的目录里没有就报错", async (t) => {
+  const m = await load();
+  await assert.rejects(m.loadCorpus(""), /resume-files/);
+  const { resolveCorpus } = await import("../scripts/lib/hard-corpus.mjs");
+  const { dir } = resolveCorpus("", "files");
+  if (!process.env.BENCH_CORPUS) assert.equal(dir, path.join(ROOT, "tests", "fixtures", "resume-files"));
+  const empty = tempDir(t, "resume-files-none-");
+  assert.throws(() => resolveCorpus(path.join(empty, "nothing"), "files"), /不存在/);
+});
+
+test("模拟：照能拿到的事实答满分，空回答 0；产品拦下的（超过 6 万字、提取不出字）不发，端到端算 0", async (t) => {
+  const { m, corpus, byId } = await miniFiles(t);
+  assert.equal(byId("01-mini").blocked, null);
+  assert.equal(byId("01-mini").ceiling, 1);
+  assert.equal(byId("02-long").blocked, "INPUT_TOO_LONG");
+  assert.equal(byId("03-scan").blocked, "EXTRACT_ERROR");
+  const full = await m.runEval({ corpus, mock: "expected" });
+  assert.equal(full.task, "resume-parse-files");
+  assert.equal(full.score.primary, 1);
+  const d = full.score.details;
+  assert.equal(d.precision, 1);
+  assert.equal(d.recall, 1);
+  assert.equal(d.entryAccuracy, 1);
+  assert.deepEqual(full.requests.map((r) => r.item), ["01-mini"]);
+  assert.deepEqual(d.blocked, [{ id: "02-long", reason: "INPUT_TOO_LONG" }, { id: "03-scan", reason: "EXTRACT_ERROR" }]);
+  assert.equal(d.items["02-long"].endToEndRecall, 0);
+  assert.ok(Math.abs(d.endToEndRecall - 1 / 3) < 0.01, `端到端召回 ${d.endToEndRecall}`);
+  assert.deepEqual(full.versions.corpus, { name: "bench-mini", version: "test", key: "0123456789ab" });
+  assert.deepEqual(full.progress.items, { planned: 1, done: 1 });
+  const empty = await m.runEval({ corpus, mock: "empty" });
+  assert.equal(empty.score.primary, 0);
+  assert.equal(empty.score.details.endToEndRecall, 0);
+  assert.deepEqual(m.selectItems(corpus, "01,03").map((item) => item.id), ["01-mini", "03-scan"]);
+  assert.throws(() => m.selectItems(corpus, "99"), /99/);
+});
+
+test("部首码位：打分前换回常用汉字，照抄部首不扣分，另记个数", async (t) => {
+  const { foldRadicals, countRadicals } = await loadRadicals();
+  assert.equal(foldRadicals("⻢⻓⻘ ⽤⼾ ⻔⼾ ⾼级"), "马长青 用户 门户 高级");
+  assert.equal(countRadicals("⻢⻓⻘ 马长青"), 3);
+  const m = await load();
+  const root = writeMiniCorpus(t);
+  const inputs = miniFileInputs();
+  const item = inputs.get("01-mini");
+  inputs.set("01-mini", { ...item, text: item.text.replace("数据分析实习生", "数据分析实习⽣").replace("示例数据科技有限公司", "示例数据科技有限公司（⻓期）") });
+  const [mini] = await m.loadCorpus(path.join(root, "resume-files"), { inputs });
+  assert.equal(mini.sourceRadicals, 2);
+  assert.match(mini.rawText, /实习⽣/, "发给模型的是提取出来的原样");
+  assert.match(mini.text, /实习生/);
+  const normal = m.mockReply("expected", mini);
+  const copied = normal.replaceAll("实习生", "实习⽣");
+  const a = m.scoreItem(mini, normal), b = m.scoreItem(mini, copied);
+  assert.equal(m.rowF1(b.ceiling), m.rowF1(a.ceiling));
+  assert.equal(a.radicalFields, 0);
+  assert.ok(b.radicalFields >= 1);
+  // JSON 里写成转义（⽣ 是「⽣」）的部首和直接写的一样处理。
+  const escaped = normal.replaceAll("实习生", "实习\\u2f63");
+  assert.ok(escaped.includes("\\u2f63"));
+  const c = m.scoreItem(mini, escaped);
+  assert.equal(m.rowF1(c.ceiling), m.rowF1(a.ceiling));
+  assert.equal(c.radicalFields, b.radicalFields);
+  // 失败的那次（哪怕这份一个够得着的事实都没有）记 0，不白拿满分。
+  assert.equal(m.rowF1({ ok: false, tp: 0, fn: 0, fabricated: 0, wrong: 0, leaked: 0 }), 0);
+  assert.equal(m.rowF1({ ok: true, tp: 0, fn: 0, fabricated: 0, wrong: 0, leaked: 0 }), 1);
+});
+
+test("和存下的提取文字逐份比：OCR 文字这次没出也算不一样；--skip-ocr 时不比 OCR，并记下没比的几份", async (t) => {
+  const { compareExtraction } = await import(pathToFileURL(path.join(ROOT, "scripts", "extract-resume-files.mjs")).href);
+  const dir = tempDir(t, "resume-files-compare-");
+  fs.writeFileSync(path.join(dir, "11.txt"), "正文");
+  fs.writeFileSync(path.join(dir, "11.ocr.txt"), "识别");
+  const same = [{ info: { id: "11", ocr: {} }, text: "正文", ocrText: "识别" }];
+  assert.deepEqual([...compareExtraction(same, dir)], []);
+  const noOcr = [{ info: { id: "11", ocr: { failed: true, error: "坏了" } }, text: "正文", ocrText: null }];
+  assert.match(compareExtraction(noOcr, dir)[0], /这次没有 OCR 文字（OCR 失败：坏了）/);
+  const skipped = compareExtraction(noOcr, dir, { skipOcr: true });
+  assert.deepEqual([...skipped], []);
+  assert.deepEqual(skipped.skippedOcr, ["11"]);
+});
+
+test("阅读顺序：第二条经历的公司夹在第一条中间就算断开", async () => {
+  const m = await load();
+  const expected = { facts: [
+    { id: "a.公司", value: "甲示例科技有限公司", entry: "work:0", anchor: true }, { id: "a.内容", value: "负责订单服务开发", entry: "work:0" },
+    { id: "b.公司", value: "乙虚构网络有限公司", entry: "work:1", anchor: true }, { id: "b.内容", value: "负责库存系统重构", entry: "work:1" },
+  ] };
+  assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n负责订单服务开发\n乙虚构网络有限公司\n负责库存系统重构"), { checked: 2, intact: 2, broken: [], undetermined: [] });
+  assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n乙虚构网络有限公司\n负责订单服务开发\n负责库存系统重构").broken, ["work:0", "work:1"]);
+});
+
+test("阅读顺序按 reachability 实际认到的写法（含 alt）找记号；记号不到两个的经历记成判断不了（#655 C8）", async () => {
+  const m = await load();
+  const expected = { facts: [
+    { id: "a.公司", value: "甲示例科技股份公司", alt: ["甲示例科技"], entry: "work:0" }, { id: "a.内容", value: "负责订单服务开发", entry: "work:0" },
+    { id: "b.公司", value: "乙虚构网络有限公司", entry: "work:1" }, { id: "b.内容", value: "负责库存系统重构", entry: "work:1" },
+    { id: "c.学校", value: "丙示范大学", entry: "edu:0" }, { id: "c.学历", value: "本科", entry: "edu:0" },
+  ] };
+  // 甲公司在文字里只有 alt 的写法：照它定位，才看得出乙公司夹在甲的两项中间。
+  const text = "甲示例科技\n乙虚构网络有限公司\n负责订单服务开发\n负责库存系统重构\n丙示范大学 本科";
+  const reach = m.reachability(expected, text);
+  assert.equal(reach.facts.find((f) => f.id === "a.公司").reachableValue, "甲示例科技");
+  const order = m.readingOrder(expected, text, reach);
+  assert.ok(order.broken.includes("work:0"), "按 alt 定位后甲公司这段被拆散");
+  // 丙只有一个够长的记号（学历太短）：判断不了，单独记下，不悄悄跳过。
+  assert.deepEqual(order.undetermined, ["edu:0"]);
+  assert.equal(order.checked, 2);
+});
+
+test("接进跑分：产品的请求、照桌面流式发（#651），原文和发出去的提取文字都在原文目录；用原文重新打分和直接跑一样", async (t) => {
+  const { m, corpus, dir, version, root } = await miniFiles(t);
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const item = corpus.find((c) => c.id === "01-mini");
+  const fake = fakeOpenCode({ reply: () => chatReply(m.mockReply("expected", item), { prompt_tokens: 3000, completion_tokens: 1200 }) });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const raw = tempDir(t, "resume-files-raw-");
+  const result = await m.runBenchTask({ model: "chat-model", client, rawDir: raw, corpus });
+  assert.equal(result.score.primary, 1);
+  assert.deepEqual(result.requests.map((r) => r.item), ["01-mini"]);
+  const posts = fake.posts();
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].body.stream === true && posts[0].body.temperature === 0, "和 #651 以后的产品一样流式、温度 0");
+  const rawText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.jsonl"), "utf8");
+  const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
+  assert.equal(inputsText.trim().split("\n").length, 3, "三份的提取文字都记下（拦下的也记）");
+  const again = await m.rescoreFromRaw({ result, rawText, inputsText, dir, version, now: "t" });
+  assert.deepEqual(again.score, { ...result.score, details: { ...result.score.details, missingReplies: 0 } });
+  // 旁注少了一份（哪怕是被拦下、没发请求的）：停下，不拿缩小的分母重新打分。
+  const lacking = inputsText.trim().split("\n").filter((line) => !line.includes('"item":"03-')).join("\n");
+  assert.equal(lacking.split("\n").length, 2);
+  await assert.rejects(m.rescoreFromRaw({ result, rawText, inputsText: lacking, dir, version }), /缺这几份的提取文字：03-/);
+  // 语料版本不对、或者语料里少了被拦下那份的标准答案：停下。
+  await assert.rejects(m.rescoreFromRaw({ result, rawText, inputsText, dir, version: { ...version, key: "other" } }), /--corpus/);
+  const thin = tempDir(t, "resume-files-thin-");
+  fs.cpSync(dir, thin, { recursive: true });
+  const blockedExpected = fs.readdirSync(thin).find((name) => name.startsWith("03-") && name.endsWith(".expected.json"));
+  fs.rmSync(path.join(thin, blockedExpected));
+  await assert.rejects(m.rescoreFromRaw({ result, rawText, inputsText, dir: thin, version }), /语料里没有这几份：03-/);
+  // bench-models 分遍跑：结果里第 2 遍，原文里第 1 遍。
+  const second = { ...result, requests: result.requests.map((r) => ({ ...r, run: 2 })) };
+  assert.equal((await m.rescoreFromRaw({ result: second, rawText, inputsText, dir, version })).score.details.missingReplies, 0);
+
+  const { rescoreDir } = await import("../scripts/bench-rescore.mjs");
+  const work = tempDir(t, "resume-files-rescore-");
+  fs.mkdirSync(path.join(work, "results"));
+  fs.mkdirSync(path.join(work, "raw", "r2"), { recursive: true });
+  // 结果里记的语料版本要和 --corpus 的一样：小语料现算的版本。
+  const { resolveCorpus } = await import("../scripts/lib/hard-corpus.mjs");
+  const real = resolveCorpus(root, "files").version;
+  fs.writeFileSync(path.join(work, "results", "chat-model__resume-parse-files__r2.json"),
+    JSON.stringify({ ...second, versions: { ...second.versions, corpus: real }, score: { ...result.score, primary: 0.2 } }));
+  fs.writeFileSync(path.join(work, "raw", "r2", "chat-model__resume-parse-files.jsonl"), rawText);
+  fs.writeFileSync(path.join(work, "raw", "r2", "chat-model__resume-parse-files.inputs.jsonl"), inputsText);
+  const summary = await rescoreDir({ resultsDir: path.join(work, "results"), rawDir: path.join(work, "raw"), corpusDir: root, log: () => {} });
+  assert.equal(summary.rescored, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(work, "results", "chat-model__resume-parse-files__r2.json"), "utf8")).score.primary, 1);
+});
+
+test("命令行：真实模型要 --confirm-paid；--corpus 给的目录不存在就报错", (t) => {
+  const bad = spawnSync(process.execPath, [SCRIPT, "--model", "x"], { cwd: ROOT, encoding: "utf8" });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /confirm-paid/);
+  const missing = path.join(tempDir(t), "nothing");
+  const none = spawnSync(process.execPath, [SCRIPT, "--mock", "expected", "--corpus", missing], { cwd: ROOT, encoding: "utf8" });
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /不存在/);
+});
+
+test("the report gives resume-parse-files its own section with the ceiling and end-to-end columns", async () => {
+  const { buildReport, renderMarkdown } = await import("../scripts/bench-report.mjs");
+  const req = { item: "p", run: 1, ok: true, errorCode: null, httpStatus: 200, input: 3000, output: 1500, reasoning: null, cached: null, ttfbMs: null, totalMs: 20000 };
+  const files = (run, primary, details) => ({ task: "resume-parse-files", model: "a", protocol: "chat-completions", runs: 1, at: "",
+    score: { primary, label: "字段F1（对提取上限，逐份平均）", details: { wrongRate: 0.02, badFormatRate: 0, runsScored: 16, emptyResults: 0, entryAccuracy: 0.9,
+      precision: 0.95, recall: 0.9, ...details } }, requests: [{ ...req, run }] });
+  const extraction = { blocked: [{ id: "10", reason: "INPUT_TOO_LONG" }], radicalFacts: 5, readingOrder: { checked: 10, intact: 9, rate: 0.9 } };
+  const report = buildReport({ results: [files(1, 0.9, { ceiling: 0.867, endToEndRecall: 0.7, endToEndF1: 0.75, radicalFields: 3, ...extraction }),
+    files(2, 0.8, { ceiling: 0.867, endToEndRecall: 0.6, endToEndF1: 0.65, radicalFields: 1, ...extraction })] });
+  const row = report.models[0].tasks["resume-parse-files"];
+  assert.deepEqual([row.primary, row.ceiling, row.endToEndRecall, row.radicalFields], [0.85, 0.867, 0.65, 4]);
+  // 被拒份数、含部首的事实是提取的结果，每遍一样，不相加。
+  assert.deepEqual([row.endToEndF1, row.rejectedFiles, row.radicalFacts, row.readingOrder], [0.7, 1, 5, 0.9]);
+  const markdown = renderMarkdown(report);
+  assert.match(markdown.split("## 总榜")[1], /简历文件/);
+  const section = markdown.split("## 简历文件")[1];
+  assert.match(section, /\| 模型 \| 遍数 \| 主指标 \| 编造率 \| 条数全对 \| 格式错 \| 提取上限 \| 被拒份数 \| 端到端召回 \| 端到端 F1 \| 含部首的事实 \| 经历顺序 \| 照抄部首 \| 空结果 \| 召回 \|/);
+  assert.match(section, /\| `a` \| 2 \| 85%（80%–90%） \| 2% \| 90% \| 0% \| 86\.7% \| 1 \| 65% \| 70% \| 5 \| 90% \| 4 \| 0\/32 \| 90% \|/);
+  assert.match(section, /提取上限/);
+});
+
+// ---------------- 难版语料 + 产品提取（装了 desktop/node_modules 才跑） ----------------
+
+async function needExtraction() {
+  const { desktopDepsMissing } = await import("../scripts/lib/resume-files/product-extract.mjs");
+  const missing = desktopDepsMissing();
+  return missing.length ? `desktop/node_modules 里没有 ${missing.join("、")}（在 desktop 下 npm ci）` : false;
+}
+
+// 产品提取现在丢了什么（10 超长拦下、11 扫描件、15 页眉、18 没有 VML 备用的文本框……）是产品的数，写在语料 README 里，
+// 不在单元测试里定死：bench-gate.mjs 和基准比（提取召回、F1 不降，被拒份数、含部首的事实不升；#649 第 0 步第 8 条）。
+test("难版语料：用这一份代码现提取，18 份文件都有结果；照能拿到的事实答满分（打分器的不变量）", async (t) => {
+  const why = await needExtraction();
+  if (why) { t.skip(why); return; }
+  const m = await load();
+  const corpus = await m.loadCorpusFrom(HARD, { ocr: false });
+  if (!HARD) assert.equal(corpus.filter((item) => !item.hypothetical).length, 18);
+  for (const item of corpus) assert.ok(item.extraction.chars > 0 || item.blocked, `${item.id} 没提取出字却没被拦下`);
+  const full = await m.runEval({ corpus, mock: "expected" });
+  assert.equal(full.score.primary, 1);
+});
+
+test("难版语料：提取结果和存下的一份一样（RESUME_FILES_REFERENCE；产品提取改了就会变：看 extract-resume-files.mjs --compare 指出的第一处不同）", async (t) => {
+  const why = await needExtraction();
+  if (why) { t.skip(why); return; }
+  const reference = process.env.RESUME_FILES_REFERENCE || "";
+  if (!reference || !fs.existsSync(reference)) { t.skip("要设 RESUME_FILES_REFERENCE=<extract-resume-files.mjs --write 写的目录>"); return; }
+  const check = spawnSync(process.execPath, [path.join(ROOT, "scripts", "extract-resume-files.mjs"), ...(HARD ? ["--corpus", HARD] : []), "--compare", reference, "--skip-ocr"],
+    { cwd: ROOT, encoding: "utf8", timeout: 300_000 });
+  assert.equal(check.status, 0, `${check.stdout}\n${check.stderr}`);
+  assert.match(check.stdout, /18 份文件的提取结果和 .* 一致/);
+});
+
+test("耗时估算按产品简历解析的总时限（#651 以后 600 秒）标「写不完」：120 秒以上、600 秒以内不标", async () => {
+  const m = await import("../scripts/eval-resume-files.mjs");
+  const { limitsFor } = await import("../scripts/lib/desktop-standin.mjs");
+  assert.equal(m.RESUME_TOTAL_MS, limitsFor("resume").total);
+  assert.equal(m.RESUME_TOTAL_MS, 600_000);
+  for (const seconds of [121, 300, 600]) assert.equal(m.slowerThanProduct(seconds), false, `${seconds} 秒`);
+  assert.equal(m.slowerThanProduct(601), true);
+  assert.equal(m.slowerThanProduct(null), false, "没有实测速度的不标");
+});

@@ -72,17 +72,35 @@ test("插件文件在 extension/ 里，包根目录仍直接是 manifest.json", 
   }
 });
 
-test("挪目录之前的提交也能打出同样的包", () => {
-  const git = (args, input) =>
+const git = (args, input) =>
     execFileSync("git", args, { cwd: repo, encoding: "utf8", input, env: {
       ...process.env,
       GIT_AUTHOR_NAME: "pack", GIT_AUTHOR_EMAIL: "pack@example.test",
       GIT_COMMITTER_NAME: "pack", GIT_COMMITTER_EMAIL: "pack@example.test",
     } }).trim();
+
+test("挪目录之前的提交也能打出同样的包", () => {
   // 插件文件和 README、LICENSE 都放在根目录，就是挪目录前的布局。
   const entries = `${git(["ls-tree", `HEAD:${PLUGIN_DIR}`])}\n${git(["ls-tree", "HEAD", "--", "README.md", "LICENSE"])}\n`;
   const old = git(["commit-tree", git(["mktree"], entries), "-m", "old layout"]);
   assert.deepEqual(listPluginArchive(repo, old), listPluginArchive(repo));
+});
+
+test("旧提交无需评价脚本，引用该脚本的提交缺少文件时拒绝打包", () => {
+  const files = git(["ls-tree", `HEAD:${PLUGIN_DIR}`]).split("\n").filter(row => !row.endsWith("\tstore-review.js"));
+  const top = git(["ls-tree", "HEAD", "--", "README.md", "LICENSE"]);
+  const commit = rows => {
+    const tree = git(["mktree"], rows.join("\n") + "\n");
+    return git(["commit-tree", git(["mktree"], `${top}\n040000 tree ${tree}\t${PLUGIN_DIR}\n`), "-m", "package fixture"]);
+  };
+  assert.throws(() => listPluginArchive(repo, commit(files)), /找不到.*store-review\.js/);
+  const old = files.map(row => {
+    const [, file] = row.split("\t");
+    if (file !== "sidepanel.html" && file !== "background.js") return row;
+    const content = git(["show", `HEAD:${PLUGIN_DIR}/${file}`]).split("\n").filter(line => !line.includes("store-review.js")).join("\n");
+    return `100644 blob ${git(["hash-object", "-w", "--stdin"], content)}\t${file}`;
+  });
+  assert.deepEqual(listPluginArchive(repo, commit(old)), listPluginArchive(repo).filter(file => file !== "store-review.js"));
 });
 
 test("只从提交打包，树对象会被拒绝", () => {

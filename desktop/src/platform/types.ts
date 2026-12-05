@@ -47,63 +47,6 @@ export interface CloudSyncStatus {
   errorMessage?: string | null;
 }
 
-export type CommunityChannel = "all" | "hot" | "poll" | "lucky" | "interview" | "written" | "saved";
-
-export interface CommunityPollOption {
-  id: string;
-  label: string;
-  votes: number;
-}
-
-export interface CommunityPost {
-  id: string;
-  authorName: string;
-  authorInitial: string;
-  authorBadge?: string;
-  kind: "lucky" | "poll" | "interview" | "rant" | "note_private";
-  visibility: "public" | "private_local";
-  companyName?: string;
-  title?: string;
-  content: string;
-  images?: Array<{ id: string; url: string; thumbUrl: string; caption?: string }>;
-  poll?: {
-    id: string;
-    deadlineText: string;
-    totalVotes: number;
-    pickedOptionId?: string | null;
-    options: CommunityPollOption[];
-  };
-  hotComment?: { author: string; content: string } | null;
-  stats: {
-    likes: number;
-    blesses?: number;
-    comments: number;
-    likedByMe?: boolean;
-    blessedByMe?: boolean;
-    savedByMe?: boolean;
-  };
-  /** 若关联了本机 #490 心得 */
-  localNoteId?: string;
-  createdAtLabel: string;
-}
-
-export interface CommunityComment {
-  id: string;
-  postId: string;
-  authorName: string;
-  content: string;
-  createdAtLabel: string;
-}
-
-export interface HotTopicItem {
-  rank: number;
-  label: string;
-  tag?: "沸" | "热" | "新";
-  postCount: number;
-  filterCompany?: string;
-  filterKeyword?: string;
-}
-
 /** 需要服务器才能做的事，在没有接入平台服务时统一抛这个错误。 */
 export const PLATFORM_UNAVAILABLE = "PLATFORM_UNAVAILABLE";
 

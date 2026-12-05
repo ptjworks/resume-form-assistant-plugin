@@ -2,6 +2,7 @@ import "./attachments.css";
 import "./discovery.css";
 import "./mailbox.css";
 import "./notes/notes.css";
+import { getPlatformServices } from "./platform/registry.ts";
 import { mountNotes, type NotesApplication } from "./notes/view.ts";
 import { countCompanyNotes, type CompanyFolder, type CompanyNote } from "./notes/company.ts";
 import { installFrontendErrors } from "./feedback.ts";
@@ -92,6 +93,7 @@ const views: Record<string, HTMLElement> = {
   inbox: must("view-inbox"),
   todos: must("view-todos"),
   notes: must("view-notes"),
+  community: must("view-community"),
   settings: must("view-settings"),
 };
 const routeButtons = document.querySelectorAll<HTMLButtonElement>(".topbar button[data-route]");
@@ -123,11 +125,13 @@ function showRoute(name: string | undefined) {
   // 设置页要让出首次使用提示条占的高度，样式按这个标记切换（见 settings.css）。
   if (views.notes.parentElement) views.notes.parentElement.dataset.view = name ?? "";
   Object.entries(views).forEach(([key, el]) => {
-    el.classList.toggle("hidden", key !== name);
+    const embeddedNotes = key === "notes" && name === "community" && views.community.contains(el);
+    el.classList.toggle("hidden", key !== name && !embeddedNotes);
   });
+  const selectedRoute = name === "notes" && community ? "community" : name;
   routeButtons.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.route === name);
-    if (btn.dataset.route === name) btn.setAttribute("aria-current", "page");
+    btn.classList.toggle("active", btn.dataset.route === selectedRoute);
+    if (btn.dataset.route === selectedRoute) btn.setAttribute("aria-current", "page");
     else btn.removeAttribute("aria-current");
   });
   placeNavIndicator(true);
@@ -139,13 +143,15 @@ function showRoute(name: string | undefined) {
  * 已经在「简历」页时再切过去不刷新，免得把正在填的「我的信息」冲掉。返回是否真的切了。
  */
 let routeChange: Promise<boolean> | null = null;
+let community: ReturnType<typeof import("./community/view.ts").mountCommunity> | undefined;
 async function navigate(route: string | undefined, refreshApplications = true): Promise<boolean> {
   // 上一次切页还在等用户回答离开确认：这次不叠加第二个确认。
-  if (routeChange) return false;
+  if (routeChange || (route === "community" && !community)) return false;
   const onResume = !views.resume.classList.contains("hidden");
   const onNotes = !views.notes.classList.contains("hidden");
+  const stayingInCommunity = route === "community" && !views.community.classList.contains("hidden");
   const gate = onResume && route !== "resume" ? resumeView.confirmLeave
-    : onNotes && route !== "notes" ? notes.confirmLeave : null;
+    : onNotes && route !== "notes" && !stayingInCommunity ? notes.confirmLeave : null;
   if (gate) {
     routeChange = gate();
     try {
@@ -159,6 +165,7 @@ async function navigate(route: string | undefined, refreshApplications = true): 
   const enteringApplications = route === "applications" && views.applications.classList.contains("hidden");
   // 投递页里「往后改阶段」的那一条在提示条里等着撤销：切走就算确认，写进库，不能丢。
   if (leavingApplications) void applications.flushPending();
+  if (route !== "community" && !views.community.classList.contains("hidden")) community?.leave();
   showRoute(route);
   if (route !== "settings") leaveBackup();
   if (route === "discovery") void showDiscovery();
@@ -166,6 +173,21 @@ async function navigate(route: string | undefined, refreshApplications = true): 
   if (enteringApplications && refreshApplications) void applications.refreshView();
   return true;
 }
+
+must("support-link").addEventListener("click", async (event) => {
+  event.preventDefault();
+  if (!(await navigate("settings"))) return;
+  settingsNavigation.select("about");
+  const heading = must("support-payment-title");
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: "start" });
+  const hearts = heading.querySelector(".support-hearts")!;
+  hearts.replaceChildren(...Array.from({ length: 5 }, () => {
+    const heart = document.createElement("span");
+    heart.textContent = "♥";
+    return heart;
+  }));
+});
 
 must("cloud-auto-open").addEventListener("click", async () => {
   if (!(await navigate("settings"))) return;
@@ -175,9 +197,11 @@ must("cloud-auto-open").addEventListener("click", async () => {
 
 routeButtons.forEach((btn) => {
   btn.addEventListener("click", async () => {
+    const enteringCommunity = btn.dataset.route === "community" && views.community.classList.contains("hidden");
     const enteringNotes = btn.dataset.route === "notes" && views.notes.classList.contains("hidden");
     if (!(await navigate(btn.dataset.route))) return;
     if (enteringNotes) void notes.activate();
+    if (enteringCommunity) void community?.activate();
     // 待办的逾期汇总要在进入视图时算一次，不能在启动时就把它消费掉。
     if (btn.dataset.route === "todos") void showTodos().catch(() => {});
     if (btn.dataset.route === "settings" && !must("settings-data").hidden) void showBackup().catch(() => {});
@@ -329,6 +353,19 @@ must("link-install").addEventListener("click", async () => {
     await invoke("open_extension_store_cmd");
   } catch (err: unknown) {
     say("link-action-msg", { tone: "error", text: `打不开商店页：${describeDialogError(err)}。${STORE_PENDING_HINT}` });
+  }
+});
+
+must("review-extension").addEventListener("click", async () => {
+  if (!invoke) {
+    say("review-extension-msg", { tone: "warn", text: "未连接到桌面宿主，打不开评价页。" });
+    return;
+  }
+  say("review-extension-msg", null);
+  try {
+    await invoke("open_extension_store_cmd", { reviews: true });
+  } catch (err: unknown) {
+    say("review-extension-msg", { tone: "error", text: `打不开评价页：${describeDialogError(err)}` });
   }
 });
 
@@ -515,14 +552,21 @@ const command: Invoke = invoke ?? notConnected;
 // 自己刚拖进来的路径，只在这一次导入里用；档案里的存储路径永远不下发到界面。
 const dialog = window.__TAURI__?.dialog;
 const events = window.__TAURI__?.event;
+async function openLocalNotes(open: () => void) {
+  if (!community) {
+    if (await navigate("notes")) open();
+    return;
+  }
+  if (await navigate("community")) community.showLocalNotes(open);
+}
 async function openNotes(application: NotesApplication, suggested?: string) {
-  if (await navigate("notes")) await notes.activate(application, suggested);
+  await openLocalNotes(() => void notes.activate(application, suggested));
 }
 const notes = mountNotes(views.notes, command, (id, recycled) => {
   void navigate("applications", false).then(moved => {
     if (moved) return applications.openFromNotes(id, recycled);
   });
-});
+}, id => void community?.openFromNote(id));
 if (events?.listen) void events.listen("note-quit-requested", async () => {
   if (routeChange) return;
   routeChange = notes.confirmLeave();
@@ -539,7 +583,7 @@ const applications = mountApplications(command, {
   // 展开一行时才读一次心得索引；读失败就抛错，投递页不显示「该公司心得」。
   companyNoteCount: async company => countCompanyNotes(
     await command<{ folders: CompanyFolder[]; notes: CompanyNote[] }>("note_index_cmd"), company),
-  openCompanyNotes: company => void navigate("notes").then(moved => { if (moved) void notes.showCompany(company); }),
+  openCompanyNotes: company => void openLocalNotes(() => void notes.showCompany(company)),
   // 跨页入口只负责切到目标页。日历页带着待办 id 进去，选中那一天那一条。
   openTodos: (target) => void navigate("todos").then((moved) => { if (moved) void showTodos(target).catch(() => {}); }),
   // 通知页切到「已处理」，只显示这一条投递的邮件。
@@ -550,7 +594,7 @@ const applications = mountApplications(command, {
 });
 
 const showDiscovery = mountDiscovery(command, job => applications.prefillNewApplication(
-  job.company, job.title, job.cities.join("、"), job.url, () => navigate("applications"),
+  job.company, job.title, job.location, job.url, () => navigate("applications"),
 ));
 
 const RESUME_FILE_FILTERS: Record<ResumeFileKind, { name: string; extensions: string[] }> = {
@@ -728,9 +772,25 @@ void renderReminderSettings().catch(() => {});
 /** 启动：先过平台步骤（显示开关、启动闸门），再走原有的启动流程。不用顶层 await。 */
 async function boot() {
   const accountListen = events?.listen;
-  await mountPlatformAccount(document, invoke, accountListen
+  const account = await mountPlatformAccount(document, invoke, accountListen
     ? (dismiss) => { void accountListen("platform-account-dismiss", dismiss).catch(() => {}); }
     : undefined).catch(() => {});
+  const services = getPlatformServices();
+  if (account && invoke && services.capabilities.communityRemoteEnabled) {
+    const { mountCommunity } = await import("./community/view.ts");
+    community = mountCommunity(views.community, {
+      invoke, services, requestLogin: account.requestLogin,
+      enterFromNotes: () => views.notes.classList.contains("hidden") ? Promise.resolve(false) : navigate("community"),
+      returnToNotes: () => void navigate("notes"),
+      localNotes: {
+        root: views.notes, activate: notes.activate, confirmLeave: notes.confirmLeave,
+        setCommunityWorkspace: notes.setCommunityWorkspace, setCommunityNoteStates: notes.setCommunityNoteStates,
+      },
+      editLocalNote: id => community?.showLocalNotes(() => notes.editFromCommunity(id)),
+    });
+    const formerNotesTab = document.querySelector<HTMLButtonElement>('.nav [data-route="notes"]');
+    if (formerNotesTab) formerNotesTab.hidden = true;
+  }
   await bootPlatform(document);
   showRoute("applications");
   // 插件要打开的页面由桌面记着，这里取。冷启动时请求比页面先到，光靠事件会丢（#183）。

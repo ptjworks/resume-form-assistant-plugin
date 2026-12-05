@@ -22,6 +22,7 @@ mod metrics_acceptance;
 mod nm_register_tests;
 mod cli;
 mod discovery;
+mod discovery_online;
 mod discovery_update;
 mod commands;
 mod evidence_commands;
@@ -1519,7 +1520,7 @@ async fn ai_complete_cmd(
         .begin("resume-parse", &request_id)
         .map_err(ai_complete::resume_busy_message)?;
     let outcome = tokio::select! {
-        result = ai_complete::complete(&provider, &key, &system, &user, ai_complete::Wait::Whole(ai_complete::COMPLETE_TIMEOUT)) => result,
+        result = ai_complete::complete(&provider, &key, &system, &user, ai_complete::RESUME_STREAM_LIMITS) => result,
         _ = cancelled => Err(CommandError {
             code: "AI_CANCELLED".into(),
             message: "已取消。取消不保证对方停止计算或停止计费。".into(),
@@ -1870,9 +1871,14 @@ fn set_update_preference_cmd(
 
 /// 扩展的商店页。URL 只有这一份，前端不另抄：改成别的商店或换 ID 时只改这里。
 #[tauri::command]
-fn open_extension_store_cmd(app: AppHandle) -> Result<(), CommandError> {
+fn open_extension_store_cmd(app: AppHandle, reviews: Option<bool>) -> Result<(), CommandError> {
+    let path = if reviews.unwrap_or(false) {
+        "/reviews"
+    } else {
+        ""
+    };
     let url = format!(
-        "https://chromewebstore.google.com/detail/{}",
+        "https://chromewebstore.google.com/detail/{}{path}",
         nm_register::STORE_EXTENSION_ID
     );
     tauri_plugin_opener::OpenerExt::opener(&app)
@@ -2412,6 +2418,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             platform_account::platform_account_config,
             platform_account::platform_account_action,
+            platform_account::platform_community_action,
+            platform_account::platform_prepare_community_image,
             mailbox_commands::mailbox_view,
             mailbox_commands::mailbox_connect,
             mailbox_commands::mailbox_discover,
@@ -2449,6 +2457,7 @@ pub fn run() {
             create_application_cmd,
             discovery::search_discovery_cmd,
             discovery::discovery_cities_cmd,
+            discovery_online::search_xiaozhaobao_jobs_cmd,
             discovery_update::refresh_discovery_cmd,
             get_application_cmd,
             get_snapshot_cmd,

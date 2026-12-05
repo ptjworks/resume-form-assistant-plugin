@@ -1,6 +1,6 @@
 import { createWorker, OEM, type Worker } from "tesseract.js";
 
-export async function recognizeImage(image: string): Promise<string> {
+async function withOcrWorker<T>(recognize: (worker: Worker) => Promise<T>): Promise<T> {
   const assets = new URL("./ocr/", document.baseURI);
   let worker: Worker | undefined;
   let expired = false;
@@ -19,14 +19,10 @@ export async function recognizeImage(image: string): Promise<string> {
       });
       if (expired) {
         await created.terminate();
-        return "";
+        throw new Error("识别超时，请重试。");
       }
       worker = created;
-      const text = (await worker.recognize(image)).data.text;
-      // OCR may insert a space between two Chinese words on the same line. Keep
-      // line breaks and indentation so the text remains readable and searchable.
-      if (!text.trim()) return "";
-      return text.replace(/(\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, "$1").replace(/[\r\n]+$/, "");
+      return recognize(created);
     };
     return await Promise.race([
       run(),
@@ -40,4 +36,25 @@ export async function recognizeImage(image: string): Promise<string> {
     clearTimeout(timeout);
     await worker?.terminate();
   }
+}
+
+
+export function recognizeImage(image: string): Promise<string> {
+  return withOcrWorker(async worker => {
+    const text = (await worker.recognize(image)).data.text;
+    // OCR may insert a space between two Chinese words on the same line.
+    if (!text.trim()) return "";
+    return text.replace(/(\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, "$1").replace(/[\r\n]+$/, "");
+  });
+}
+
+export function recognizeImageLayout(image: string) {
+  return withOcrWorker(async worker => {
+    const { data } = await worker.recognize(image, {}, { blocks: true });
+    if (!Array.isArray(data.blocks)) {
+      if (!data.text.trim()) return [];
+      throw new Error("无法读取图片中的文字位置。");
+    }
+    return data.blocks.flatMap(block => block.paragraphs.flatMap(paragraph => paragraph.lines));
+  });
 }

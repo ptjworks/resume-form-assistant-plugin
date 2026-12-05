@@ -1,0 +1,420 @@
+import {
+  call,
+  type Dependencies,
+  key,
+  response,
+  uuid,
+} from "./supabase-http.ts";
+
+const rulesVersion = "community-rules-v1";
+const bucket = "platform-post-images";
+const bytesLimit = 1_900_000;
+const textPatterns = [
+  /(?<!\d)(?:\+?86[\s-]*)?1[3-9](?:[\s-]*\d){9}(?!\d)/u,
+  /(?<!\d)\d{6}[\s-]*(?:18|19|20)\d{2}[\s-]*(?:0[1-9]|1[0-2])[\s-]*(?:0[1-9]|[12]\d|3[01])[\s-]*\d{3}[\dXx](?![\dXx])/u,
+  /(?<!\d)\d{6}(?:\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}(?!\d)/u,
+  /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Z0-9-]+\.)+[A-Z]{2,}/iu,
+  /(?:https?:\/\/)?(?:[\w-]+\.)*(?:meeting\.tencent\.com|zoom\.us|meet\.google\.com|teams\.microsoft\.com|webex\.com|feishu\.cn|larksuite\.com|meet\.[\w.-]+|voovmeeting\.com)(?=\/)[^\s<>"，。；、]+|https?:\/\/[^\s<>"，。；、]*\/(?:meet|meeting|j|join)(?:[/?#][^\s<>"，。；、]*)?/iu,
+];
+
+function boundedInteger(env: Dependencies["env"], name: string, max: number) {
+  const value = Number(env(name));
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error("Invalid community configuration");
+  }
+  return value;
+}
+
+async function input(
+  request: Request,
+): Promise<Record<string, unknown> | null> {
+  if (
+    !request.body || Number(request.headers.get("content-length")) > bytesLimit
+  ) return null;
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let total = 0;
+  let json = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > bytesLimit) {
+        await reader.cancel();
+        return null;
+      }
+      json += decoder.decode(value, { stream: true });
+    }
+    const body = JSON.parse(json + decoder.decode());
+    return body && typeof body === "object" && !Array.isArray(body)
+      ? body
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function validText(value: unknown, min: number, max: number): value is string {
+  return typeof value === "string" && value === value.trim() &&
+    Array.from(value).length >= min && Array.from(value).length <= max &&
+    !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uD800-\uDFFF]/u.test(value);
+}
+
+// Accept only the baseline, metadata-free JPEGs emitted by the desktop encoder.
+export function communityJpeg(
+  value: unknown,
+  maxBytes: number,
+  maxSide: number,
+): Uint8Array<ArrayBuffer> | null {
+  if (
+    typeof value !== "string" || value.length > 4 * Math.ceil(maxBytes / 3) ||
+    !/^[A-Za-z\d+/]+={0,2}$/.test(value)
+  ) return null;
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  if (
+    bytes.length < 36 || bytes.length > maxBytes || bytes[0] !== 0xff ||
+    bytes[1] !== 0xd8
+  ) return null;
+  let dimensions = false;
+  let scan = false;
+  for (let offset = 2; offset < bytes.length;) {
+    if (bytes[offset++] !== 0xff) return null;
+    const marker = bytes[offset++];
+    if (scan) {
+      if (marker === 0xd9) return offset === bytes.length ? bytes : null;
+      if (marker !== 0x00) return null;
+    } else {
+      const length = bytes[offset] * 256 + bytes[offset + 1];
+      if (length < 2 || offset + length > bytes.length) return null;
+      switch (marker) {
+        case 0xe0: // JFIF without a thumbnail.
+          if (
+            offset !== 4 || length !== 16 ||
+            bytes.subarray(offset + 2, offset + 7).join() !== "74,70,73,70,0" ||
+            bytes[offset + 14] !== 0 || bytes[offset + 15] !== 0
+          ) return null;
+          break;
+        case 0xc0: {
+          if (
+            dimensions || length !== 17 || bytes[offset + 2] !== 8 ||
+            bytes[offset + 7] !== 3
+          ) return null;
+          const height = bytes[offset + 3] * 256 + bytes[offset + 4];
+          const width = bytes[offset + 5] * 256 + bytes[offset + 6];
+          if (
+            !(height > 0 && height <= maxSide && width > 0 && width <= maxSide)
+          ) return null;
+          dimensions = true;
+          break;
+        }
+        case 0xdb:
+        case 0xc4:
+          break;
+        case 0xda:
+          if (!dimensions || length !== 12 || bytes[offset + 2] !== 3) {
+            return null;
+          }
+          scan = true;
+          break;
+        default:
+          return null;
+      }
+      offset += length;
+    }
+    if (scan) {
+      while (offset < bytes.length && bytes[offset] !== 0xff) offset++;
+    }
+  }
+  return null;
+}
+
+function storageHeaders(apiKey: string, auth?: string) {
+  const headers = new Headers({ apikey: apiKey });
+  if (auth) headers.set("authorization", auth);
+  return headers;
+}
+
+function storageObjectId(hash: ArrayBuffer) {
+  const bytes = new Uint8Array(hash).slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+const utf8 = new TextEncoder();
+const sha = (value: string) =>
+  crypto.subtle.digest("SHA-256", utf8.encode(value));
+
+export async function publishCommunity(
+  deps: Dependencies,
+  request: Request,
+  actor: string,
+) {
+  const body = await input(request);
+  if (!body) return response(400, { error: "invalid_post" });
+  const apiKey = key(
+    deps.env,
+    "SUPABASE_SECRET_KEYS",
+    "SUPABASE_SERVICE_ROLE_KEY",
+  );
+  const auth = apiKey.startsWith("eyJ") ? `Bearer ${apiKey}` : undefined;
+  const base = deps.env("SUPABASE_URL")?.replace(/\/$/, "");
+  if (!base) throw new Error("Project URL unavailable");
+  const storage = `${base}/storage/v1/object/${bucket}`;
+  async function rpc<T>(name: string, params: object): Promise<T> {
+    const result = await call(
+      deps,
+      "/rest/v1/rpc/" + name,
+      apiKey,
+      auth,
+      params,
+    );
+    if (!result.ok) throw new Error("Community write failed");
+    return result.status === 204 ? null as T : await result.json();
+  }
+  async function cleanup(priority: string) {
+    try {
+      const objects = await rpc<{ id: string }[]>(
+        "platform_community_cleanup",
+        { priority },
+      );
+      if (!objects.length) return;
+      const prefixes = objects.map((item) => item.id);
+      if (!prefixes.every((id) => uuid.test(id))) return;
+      const headers = storageHeaders(apiKey, auth);
+      headers.set("content-type", "application/json");
+      const removed = await deps.fetch(storage, {
+        method: "DELETE",
+        headers,
+        body: JSON.stringify({ prefixes }),
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (removed.ok) {
+        await rpc("platform_community_cleaned", { target: prefixes });
+      }
+    } catch {
+      // Retain the durable cleanup records for the next request.
+    }
+  }
+  function reply(result: Record<string, unknown>) {
+    switch (result.error) {
+      case undefined:
+        return response(200, result);
+      case "invalid_image":
+      case "blocked_word":
+      case "consent_required":
+        return response(422, result);
+      case "account_unavailable":
+        return response(403, result);
+      case "post_not_found":
+        return response(404, result);
+      case "post_changed":
+      case "duplicate_post":
+        return response(409, result);
+      case "rate_limited":
+        return response(429, result);
+      default:
+        throw new Error("Unknown community result");
+    }
+  }
+
+  if (body.operation === "favorite") {
+    if (typeof body.post_id !== "string" || !uuid.test(body.post_id) || typeof body.active !== "boolean") {
+      return response(400, { error: "invalid_post" });
+    }
+    return reply(await rpc<Record<string, unknown>>(
+      "platform_community_set_favorite",
+      { actor, target: body.post_id, active: body.active },
+    ));
+  }
+  if (body.operation === "rules") {
+    const result = await call(
+      deps,
+      `/rest/v1/platform_consents?select=version&user_id=eq.${actor}&agreement=eq.community_rules&version=eq.${rulesVersion}`,
+      apiKey,
+      auth,
+    );
+    if (!result.ok) throw new Error("Consent check failed");
+    const agreed = (await result.json()).length > 0;
+    return response(200, { version: rulesVersion, agreed });
+  }
+  if (
+    body.operation === "delete" && typeof body.post_id === "string" &&
+    uuid.test(body.post_id)
+  ) {
+    const result = await rpc<Record<string, unknown>>(
+      "platform_community_delete",
+      { actor, target: body.post_id },
+    );
+    await cleanup(body.post_id);
+    return reply(result);
+  }
+  if (
+    body.operation !== "save" || !body.submission ||
+    typeof body.submission !== "object"
+  ) {
+    return response(400, { error: "invalid_post" });
+  }
+
+  const {
+    request_id,
+    post_id,
+    previous_edit,
+    title,
+    body: content,
+    tags,
+    images,
+    agreed_version,
+  } = body.submission as Record<string, unknown>;
+  if (
+    typeof request_id !== "string" || !uuid.test(request_id) ||
+    (post_id !== null &&
+      (typeof post_id !== "string" || !uuid.test(post_id))) ||
+    (previous_edit !== null &&
+      (typeof previous_edit !== "string" || previous_edit.length > 40 ||
+        !Number.isFinite(Date.parse(previous_edit)))) ||
+    !validText(title, 0, 120) || !validText(content, 1, 8000) ||
+    !Array.isArray(tags) || tags.length > 12 ||
+    !tags.every((tag) => validText(tag, 1, 80)) ||
+    new Set(tags.map((tag) => tag.toLowerCase())).size !== tags.length ||
+    !Array.isArray(images) || images.length > 3 ||
+    (agreed_version !== null && agreed_version !== rulesVersion)
+  ) {
+    return response(400, { error: "invalid_post" });
+  }
+  if (
+    [title, content, ...tags].some((text) =>
+      textPatterns.some((pattern) => pattern.test(text.normalize("NFKC")))
+    )
+  ) {
+    return response(422, { error: "personal_information" });
+  }
+  const assets: { id: string; bytes: Uint8Array<ArrayBuffer> }[] = [];
+  const submitted: Array<{ keep: string } | { id: string; thumbnail: string }> =
+    [];
+  const fingerprint = Array.from(
+    new Uint8Array(
+      await sha(JSON.stringify({
+        post_id,
+        previous_edit,
+        title,
+        content,
+        tags,
+        images,
+        agreed_version,
+      })),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  for (const [position, image] of images.entries()) {
+    if (!image || typeof image !== "object") {
+      return response(400, { error: "invalid_image" });
+    }
+    if (
+      Object.keys(image).length === 1 && typeof image.keep === "string" &&
+      uuid.test(image.keep) && post_id
+    ) {
+      submitted.push({ keep: image.keep.toLowerCase() });
+      continue;
+    }
+    const bytes = communityJpeg(image.image, 393216, 1600);
+    if (
+      Object.keys(image).length !== 2 || !bytes ||
+      !communityJpeg(image.thumbnail, 49152, 320)
+    ) {
+      return response(400, { error: "invalid_image" });
+    }
+    const id = storageObjectId(
+      await sha(
+        `${actor}:${request_id.toLowerCase()}:${fingerprint}:${position}`,
+      ),
+    );
+    assets.push({ id, bytes });
+    submitted.push({ id, thumbnail: image.thumbnail });
+  }
+
+  const settings = {
+    max_saves: boundedInteger(
+      deps.env,
+      "PLATFORM_COMMUNITY_POSTS_PER_WINDOW",
+      1000,
+    ),
+    rate_seconds: boundedInteger(
+      deps.env,
+      "PLATFORM_COMMUNITY_POST_WINDOW_SECONDS",
+      86_400,
+    ),
+    duplicate_seconds: boundedInteger(
+      deps.env,
+      "PLATFORM_COMMUNITY_DUPLICATE_WINDOW_SECONDS",
+      86_400,
+    ),
+  };
+  const prepared = await rpc<Record<string, unknown>>(
+    "platform_community_prepare",
+    {
+      actor,
+      request_id,
+      fingerprint,
+      object_ids: assets.map((item) => item.id),
+      max_pending: settings.max_saves * 3,
+    },
+  );
+  if (prepared.error || prepared.id) return reply(prepared);
+  for (const { id, bytes } of assets) {
+    const headers = storageHeaders(apiKey, auth);
+    headers.set("content-type", "image/jpeg");
+    const result = await deps.fetch(`${storage}/${id}`, {
+      method: "POST",
+      headers,
+      body: bytes,
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!result.ok && result.status !== 409) {
+      const error = await result.json().catch(() => ({}));
+      if (
+        result.status !== 400 ||
+        !["Duplicate", "ResourceAlreadyExists"].includes(
+          error.code ?? error.error,
+        )
+      ) {
+        throw new Error("Community image upload failed");
+      }
+    }
+  }
+  const saved = await rpc<Record<string, unknown>>(
+    "platform_community_commit",
+    {
+      actor,
+      request_id,
+      fingerprint,
+      target: post_id,
+      previous_edit,
+      heading: title,
+      content,
+      tags,
+      images: submitted,
+      rules_version: rulesVersion,
+      accepted_version: agreed_version,
+      ...settings,
+    },
+  );
+  await cleanup(request_id);
+  return reply(saved);
+}

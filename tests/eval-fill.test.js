@@ -61,7 +61,7 @@ test("with a mock model that answers nothing both prompts leave only the local m
   assert.ok(result.fields.every((field) => field.keys.join() === field.values.join()));
 });
 
-test("real requests go through the model client non-streaming, like the desktop, and the result has the bench format", async () => {
+test("real requests go through the desktop stand-in streamed like the default tier since #651, and the result has the bench format", async () => {
   const { loadCorpus, runBenchTask } = await load();
   const { createModelClient } = await import("../scripts/lib/model-client.mjs");
   const fake = fakeOpenCode({ reply: () => chatReply("[]", { prompt_tokens: 4000, completion_tokens: 30 }) });
@@ -72,7 +72,8 @@ test("real requests go through the model client non-streaming, like the desktop,
   const posts = fake.posts();
   assert.ok(posts.length >= 4);
   for (const post of posts) {
-    assert.deepEqual(Object.keys(post.body), ["model", "temperature", "messages"], "no stream flag: the default tier waits for the whole answer");
+    assert.deepEqual(Object.keys(post.body), ["model", "temperature", "messages", "stream"], "the default tier streams since #651");
+    assert.equal(post.body.stream, true);
     assert.equal(post.headers.authorization, `Bearer ${KEY}`);
     assert.ok(!post.rawBody.includes(KEY));
   }

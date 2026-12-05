@@ -99,6 +99,11 @@
                 <button id="ai-config-hint-action" type="button">打开桌面 AI 设置</button>
               </div>
               <div id="fill-result" class="fill-result" role="status" hidden></div>
+              <div id="store-review-prompt" class="store-review-prompt" hidden>
+                <p>这次填写体验怎么样？</p>
+                <button id="store-review-go" class="store-review-link" type="button">去商店评价 <span aria-hidden="true">↗</span></button>
+                <button id="store-review-close" type="button" aria-label="关闭评价邀请">关闭</button>
+              </div>
               <div id="upload-result" class="upload-result" role="status" hidden>
                 <ul id="upload-result-list" class="upload-result__list"></ul>
                 <div class="upload-result__actions">
@@ -181,6 +186,7 @@
                 <p class="source-line"><span id="config-state"></span><span id="plugin-version" class="chip chip--mono"></span></p>
               </div>
             </details>
+            <button id="store-review" class="store-review-link" type="button">在 Chrome 应用商店评价插件 <span aria-hidden="true">↗</span></button>
           </div>
 
           <!-- 多步流程的任务面板：盖住填写页的内容区，一次只显示一个流程。 -->
@@ -522,6 +528,7 @@
     <script src="usage-ui.js"></script>
     <script src="profile-fields.js"></script>
     <script src="resume-data.js"></script>
+    <script src="store-review.js"></script>
     <script src="update-reminder.js"></script>
     <script src="template-fields.js"></script>
     <script src="sidepanel-template-editor.js"></script>
