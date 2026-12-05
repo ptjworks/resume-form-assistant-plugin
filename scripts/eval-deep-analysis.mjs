@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defaultModelClient } from "./lib/model-client.mjs";
-import { desktopComplete } from "./lib/desktop-standin.mjs";
+import { desktopComplete, rawStatus } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
@@ -124,7 +124,7 @@ export function clientModel({ client = defaultModelClient, model, onRaw = null, 
     const { result, reply } = await desktopComplete(client, { model, system: deep.ANALYZE_SYSTEM_PROMPT, user: deep.analyzeUserPrompt(page.outline, 1, 1),
       purpose: "analyze", strong: true, tier: "strong" });
     seen.protocol ||= result.protocol;
-    onRaw?.({ item: page.name, run: run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
+    onRaw?.({ item: page.name, run: run + 1, ...rawStatus(result, reply), errorDetail: result.errorDetail || "",
       ...(result.timeoutStage ? { timeoutStage: result.timeoutStage } : {}), finishReason: result.finishReason ?? null,
       ...(result.streamIncomplete ? { streamIncomplete: true } : {}), usage: result.usage, text: result.text });
     return reply.ok ? result : { ...result, ok: false, errorCode: result.errorCode || reply.reason };

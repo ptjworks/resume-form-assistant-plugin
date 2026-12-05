@@ -27,7 +27,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { defaultModelClient } from "./lib/model-client.mjs";
-import { desktopComplete } from "./lib/desktop-standin.mjs";
+import { desktopComplete, rawStatus } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns, progressOf, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
 import { parseOutline } from "./eval-deep-analysis.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
@@ -264,7 +264,7 @@ export function clientDeep({ client = defaultModelClient, model, onRaw = null, s
     const { result, reply } = await desktopComplete(client, { model, system: deep.ANALYZE_SYSTEM_PROMPT,
       user: deep.analyzeUserPrompt(page.parts[index], index + 1, page.parts.length), purpose: "analyze", strong: true, tier: "strong" });
     seen.protocol ||= result.protocol;
-    onRaw?.({ item: `${page.name}#${index + 1}`, run: run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
+    onRaw?.({ item: `${page.name}#${index + 1}`, run: run + 1, ...rawStatus(result, reply), errorDetail: result.errorDetail || "",
       ...(result.timeoutStage ? { timeoutStage: result.timeoutStage } : {}), finishReason: result.finishReason ?? null,
       ...(result.streamIncomplete ? { streamIncomplete: true } : {}), usage: result.usage, text: result.text });
     return reply.ok ? result : { ...result, ok: false, errorCode: result.errorCode || reply.reason };
@@ -357,7 +357,8 @@ export function rescoreFromRaw({ result, rawText, corpus, outlineText = "", rebu
     if (!line.trim()) continue;
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
-    replies.set(`${entry.run}|${entry.item}`, { ok: entry.ok !== false, text: entry.text || "", errorCode: entry.errorCode || null });
+    // 失败原因和跑分时一样：model-client 的错误码优先，没有就是桌面的原因（clientErrorCode 以前的原文没有，那时 errorCode 就是 model-client 的）。
+    replies.set(`${entry.run}|${entry.item}`, { ok: entry.ok !== false, text: entry.text || "", errorCode: entry.clientErrorCode || entry.errorCode || null });
   }
   const stored = new Map();
   if (outlineText) for (const entry of parseJsonl(outlineText, { source: "outline.jsonl" }).records) stored.set(entry.item, entry);

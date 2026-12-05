@@ -28,12 +28,12 @@ import { relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ROOT, benchResult, pool, rawWriter, requestRow, progressOf, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
-import { desktopComplete } from "./lib/desktop-standin.mjs";
+import { desktopComplete, limitsFor, rawStatus } from "./lib/desktop-standin.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
 import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/bench-version.mjs";
 import { DEFAULT_CACHE_DIR, extractCorpus } from "./lib/resume-files/extraction.mjs";
 import {
-  COMPLETE_TIMEOUT_MS, FAILURES, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
+  FAILURES, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
   mockReply as parseMockReply, rawFields, requestFor, scoreReply, supportedBySource,
 } from "./eval-resume-parse.mjs";
 import { countRadicals, foldRadicals } from "./lib/resume-files/radicals.mjs";
@@ -83,35 +83,41 @@ function occurrences(haystack, needle) {
  * 每条经历（教育、工作、项目……一条）的字段在提取出的文字里是不是挨在一起。
  * 取在文字中只出现一次、归一后至少 4 个字的字段当记号；一条经历从第一个记号到最后一个记号之间，夹着别的经历的记号、
  * 或者不属于任何经历的字段（获奖、技能、联系方式），就算拆散了。字段有没找到的（提取丢了）也算拆散。
- * 记号不到两个、字段又都找得到的经历判断不了，不计数。页眉页脚这种每页重复的字不止出现一次，当不了记号，查不出来。
+ * 记号按 reachability 实际认到的写法找（标准答案的 alt 也算），认到的写法找不到唯一位置再试别的写法。
+ * 记号不到两个、字段又都找得到的经历判断不了：不进正确率，记在 undetermined 里。页眉页脚这种每页重复的字不止出现一次，当不了记号，查不出来。
  */
 export function readingOrder(expected, text, reach = reachability(expected, text)) {
   const src = loose(foldRadicals(text));
-  const reached = new Set(reach.facts.map((fact) => fact.id));
+  const matched = new Map(reach.facts.map((fact) => [fact.id, fact.reachableValue]));
+  const reached = new Set(matched.keys());
   const entries = new Map();
   for (const fact of expected.facts) if (fact.entry) entries.set(fact.entry, [...(entries.get(fact.entry) || []), fact]);
   const marks = new Map(); // 经历 id（不属于经历的字段用自己的 id）→ 记号
   for (const fact of expected.facts) {
     const owner = fact.entry || `fact:${fact.id}`;
     if (!marks.has(owner)) marks.set(owner, []);
-    const v = loose(fact.value);
-    if (v.length < 4) continue;
-    const at = occurrences(src, v);
-    if (at.length === 1) marks.get(owner).push({ at: at[0], end: at[0] + v.length });
+    const written = [fact.value, ...(fact.alt || [])];
+    const candidates = matched.has(fact.id) ? [matched.get(fact.id), ...written.filter((w) => w !== matched.get(fact.id))] : written;
+    for (const candidate of candidates) {
+      const v = loose(candidate);
+      if (v.length < 4) continue;
+      const at = occurrences(src, v);
+      if (at.length === 1) { marks.get(owner).push({ at: at[0], end: at[0] + v.length }); break; }
+    }
   }
   let checked = 0, intact = 0;
-  const broken = [];
+  const broken = [], undetermined = [];
   for (const [entry, facts] of entries) {
     const own = marks.get(entry);
     const allFound = facts.every((fact) => reached.has(fact.id));
-    if (allFound && own.length < 2) continue;
+    if (allFound && own.length < 2) { undetermined.push(entry); continue; }
     checked++;
     const from = Math.min(...own.map((m) => m.at)), to = Math.max(...own.map((m) => m.end));
     const intruded = own.length > 0 && [...marks].some(([other, list]) => other !== entry && list.some((m) => m.at >= from && m.at < to));
     if (allFound && !intruded) intact++;
     else broken.push(entry);
   }
-  return { checked, intact, broken };
+  return { checked, intact, broken, undetermined };
 }
 
 // ---- 语料 ----
@@ -232,7 +238,7 @@ export function buildFilesScore(corpus, results) {
       format: item.format, layout: item.layout, hypothetical: item.hypothetical, blocked: item.blocked,
       chars: item.extraction.chars, userChars: item.extraction.userChars, extractMs: item.extraction.ms, ocr: item.extraction.ocr,
       facts: item.expected.facts.length, ceiling: round(item.ceiling), strictCeiling: round(item.strictCeiling),
-      readingOrder: item.readingOrder && { checked: item.readingOrder.checked, intact: item.readingOrder.intact },
+      readingOrder: item.readingOrder && { checked: item.readingOrder.checked, intact: item.readingOrder.intact, undetermined: item.readingOrder.undetermined.length },
       sourceRadicals: item.sourceRadicals, radicalFacts: item.radicalFacts, answers: rows.length,
       f1: rows.length ? round(mean(rows.map((r) => rowF1(r.ceiling)))) : null,
       endToEndRecall: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowRecall(r.full)))) : null,
@@ -245,8 +251,9 @@ export function buildFilesScore(corpus, results) {
   const scored = main.filter((item) => item.blocked || items[item.id].answers);
   const order = main.reduce((acc, item) => {
     if (!item.readingOrder) return acc;
-    return { checked: acc.checked + item.readingOrder.checked, intact: acc.intact + item.readingOrder.intact };
-  }, { checked: 0, intact: 0 });
+    return { checked: acc.checked + item.readingOrder.checked, intact: acc.intact + item.readingOrder.intact,
+      undetermined: acc.undetermined + item.readingOrder.undetermined.length };
+  }, { checked: 0, intact: 0, undetermined: 0 });
   const ocr = corpus.filter((item) => item.hypothetical).map((item) => ({ id: item.id, ...items[item.id] }));
   return {
     primary: round(mean(mainResults.map((r) => rowF1(r.rows.ceiling)))),
@@ -305,7 +312,7 @@ export async function runEval({ corpus, mock = null, model = null, runs = 1, raw
       const req = requestFor(item.rawText);
       const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
       protocol ||= res.protocol || null;
-      onRaw?.({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
+      onRaw?.({ item: item.id, run, ...rawStatus(res, reply), errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
         ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
       const rows = reply.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
       log(`${item.id} run${run}: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}（${res.errorCode ?? ""}）`}`);
@@ -404,6 +411,10 @@ export function tokenEstimate(corpus, { baseline = TOKEN_BASELINE } = {}) {
   return { baseline: relative(ROOT, baseline).replaceAll("\\", "/"), requests: sent.length, largest: largest.id, inputChars: totalIn, outputChars: totalOut, models, skipped };
 }
 
+// 产品简历解析的总时限（桌面 RESUME_STREAM_LIMITS，#651 以后流式、总共 600 秒）：估出来比它久的那一份写不完。
+export const RESUME_TOTAL_MS = limitsFor("resume").total;
+export const slowerThanProduct = (seconds) => Number.isFinite(seconds) && seconds * 1000 > RESUME_TOTAL_MS;
+
 function printEstimate(estimate) {
   if (!estimate) { console.log("\n（没有 token 基准 docs/model-bench/2026-12-05/report.json，不估 token。）"); return; }
   console.log(`\ntoken 粗估：每个模型跑一遍 ${estimate.requests} 个请求（请求 ${estimate.inputChars} 字，能拿到的事实写成 JSON ${estimate.outputChars} 字）。`);
@@ -411,7 +422,7 @@ function printEstimate(estimate) {
     + `（只跑别的几份用 ${ITEMS_ENV} / --item）。`);
   console.log(`  ${"模型".padEnd(28)}${"输入 token".padStart(11)}${"输出 token".padStart(11)}${"不含最大一份：输入".padStart(14)}${"输出".padStart(9)}${"最大一份输出".padStart(10)}  按实测速度`);
   for (const m of estimate.models) {
-    const slow = Number.isFinite(m.largestSeconds) && m.largestSeconds * 1000 > COMPLETE_TIMEOUT_MS ? `  超过产品的 ${COMPLETE_TIMEOUT_MS / 1000} 秒` : "";
+    const slow = slowerThanProduct(m.largestSeconds) ? `  超过产品的 ${RESUME_TOTAL_MS / 1000} 秒` : "";
     console.log(`  ${m.model.padEnd(28)}${String(m.input).padStart(11)}${String(m.output).padStart(11)}${String(m.inputWithoutLargest).padStart(14)}`
       + `${String(m.outputWithoutLargest).padStart(9)}${String(m.largestOutput).padStart(10)}  ${m.largestSeconds ?? "—"} 秒${slow}`);
   }
@@ -426,7 +437,7 @@ function printSummary(report) {
   console.log(`简历文件评测  模型 ${report.model}  ${report.runs} 轮  ${d.runsScored} 次回答`);
   console.log(`字段 F1（对提取上限，逐份平均）${pct(report.score.primary)}  精确 ${pct(d.precision)}  召回 ${pct(d.recall)}  合起来算的 F1 ${pct(d.microF1)}`);
   console.log(`提取上限 ${pct(d.ceiling)}（原样连着出现 ${pct(d.strictCeiling)}）  端到端召回 ${pct(d.endToEndRecall)}  端到端 F1 ${pct(d.endToEndF1)}  （产品拦下的算 0）`);
-  console.log(`编造率 ${pct(d.fabricationRate)}；条数全对 ${pct(d.entryAccuracy)}；经历字段挨在一起 ${d.readingOrder.intact}/${d.readingOrder.checked}；`
+  console.log(`编造率 ${pct(d.fabricationRate)}；条数全对 ${pct(d.entryAccuracy)}；经历字段挨在一起 ${d.readingOrder.intact}/${d.readingOrder.checked}（判断不了 ${d.readingOrder.undetermined ?? 0} 条）；`
     + `原文有部首码位的文件 ${d.sourceRadicalFiles} 份，回答里照抄部首的字段 ${d.radicalFields} 个`);
   console.log(`产品拦下：${d.blocked.map((b) => `${b.id}（${b.reason}）`).join("、") || "无"}；JSON 解析失败 ${d.jsonFailures}，空结果 ${d.emptyResults}，请求失败 ${d.requestFailures}`);
   console.log(`\n  ${"文件".padEnd(26)}${"字数".padStart(7)}${"提取 ms".padStart(9)}  OCR  ${"上限".padStart(6)}${"连着".padStart(7)}  顺序   部首  ${"F1".padStart(6)}${"端到端召回".padStart(8)}`);

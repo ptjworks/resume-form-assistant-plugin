@@ -190,7 +190,7 @@ test("结果里记下产品提交、打分器、语料三个版本和实际跑�
   assert.deepEqual(again.versions, output.versions, "versions 记的是跑分时的版本");
   // 旁注少了一页：停下，不拿缩小的分母重新打分。
   const short = pagesText.trim().split("\n").slice(0, -1).join("\n");
-  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: short, corpus }), /有 1 页，跑分时做完了 2 页/);
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: short, corpus }), /有 1 行，跑分时做完了 2 页/);
   // 同一个文件里以前跑的（另一行 __references__ 之前的）不算；这次之后又混进来别的遍、别的发法、少了题的行：都停下。
   const lines = pagesText.trim().split("\n");
   assert.deepEqual(hard.rescoreFromRaw({ result: output, pagesText: [...lines.slice(1), ...lines].join("\n"), corpus, now: "t" }).score, output.score);
@@ -201,6 +201,11 @@ test("结果里记下产品提交、打分器、语料三个版本和实际跑�
   const page = JSON.parse(lines[1]);
   const lost = JSON.stringify({ ...page, fields: page.fields.slice(1) });
   assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: [lines[0], lost, ...lines.slice(2)].join("\n"), corpus }), /少了这些题/);
+  // 同一遍同一页拼了两行：停下，不悄悄用后一行（#655 A6）。
+  const twice = JSON.stringify({ ...page, fields: page.fields.map((field) => ({ ...field, value: "改过的值" })) });
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: [...lines, twice].join("\n"), corpus }), /有不止一行/);
+  const moreDone = { ...output, progress: { ...output.progress, items: { planned: 2, done: 3 } } };
+  assert.throws(() => hard.rescoreFromRaw({ result: moreDone, pagesText, corpus }), /有 2 行，跑分时做完了 3 页/);
   assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText, corpus: { ...corpus, version: { ...corpus.version, key: "other" } } }), /--corpus/);
 
   // bench-rescore：结果目录 + 原文目录 + --corpus。
@@ -323,6 +328,20 @@ test("中间一批失败：交给 worker 的原因、HTTP 状态码、超时阶�
     assert.ok(stats.aiQuestionsLost > 0, `${kind} 丢了题`);
     assert.ok(result.score.primary < 1, `${kind} 不再满分`);
   }
+});
+
+test("替身自己出错：交给 worker 的是 unavailable（和插件连不上桌面一样），同一页不再发；出错信息只进请求记录", async () => {
+  const hard = await loadHard();
+  const { runPage } = await import("../scripts/eval-fill.mjs");
+  const full = hard.loadHardCorpusFrom(HARD);
+  const ref = await hard.references(full, "keys");
+  const name = Object.keys(ref.batches).find((page) => ref.batches[page] >= hard.FAIL_MIN_BATCHES);
+  const page = full.pages.find((p) => p.name === name);
+  let calls = 0;
+  const complete = async () => { calls += 1; if (calls === 2) throw new Error("standin broke"); return { ok: true, text: "[]" }; };
+  const row = await runPage(page, full.resumeFields, { mode: "keys", complete });
+  assert.equal(row.requests.length, 2, "unavailable 停下，不再发后面的批");
+  assert.deepEqual([row.requests[1].ok, row.requests[1].desktopReason, row.requests[1].reason], [false, "unavailable", "standin broke"]);
 });
 
 test("难版语料：标准答案模型满分、空回答 0（打分器的不变量）；产品上限、没发出去的题这些产品的数由 bench-gate 和基准比", async () => {

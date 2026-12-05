@@ -32,7 +32,7 @@ export const HARD_FILL_TASKS = new Set(["fill-keys-hard", "fill-values-hard", "f
 const OUT_OF_AVERAGE = new Set(["fill-hard-continuous"]);
 
 // 难版的几项细分（几遍平均；中招、错放、超时这类计数是几遍相加）。别的任务是 null。
-function hardSummary(task, details) {
+function hardSummary(task, details, runsOf = []) {
   if (HARD_FILL_TASKS.has(task)) {
     const tags = [...new Set(details.flatMap((d) => Object.keys(d.byTag || {})))];
     const sizes = [...new Set(details.flatMap((d) => Object.keys(d.bySize || {})))];
@@ -55,7 +55,10 @@ function hardSummary(task, details) {
   if (task === "deep-analysis-hard") {
     const sizes = [...new Set(details.flatMap((d) => Object.keys(d.bySize || {})))];
     const parts = Math.max(0, ...details.map((d) => d.partRecall?.length || 0));
-    const cov = details.find((d) => d.coverage)?.coverage || null;
+    // 原始题目进大纲的情况和模型无关，每遍一样：取第一遍。一份结果里跑了几遍（直接跑 eval-deep-hard --runs）时 coverage 是几遍相加，除回一遍。
+    const at = details.findIndex((d) => d.coverage);
+    const perRun = Math.max(1, Number(runsOf[at]) || 1);
+    const cov = at < 0 ? null : Object.fromEntries(Object.entries(details[at].coverage).map(([key, value]) => [key, Number.isFinite(value) ? value / perRun : value]));
     return { recall: round(mean(details.map((d) => d.fieldRecall))), controlAccuracy: round(mean(details.map((d) => d.controlAccuracy))),
       visibleF1: round(mean(details.map((d) => d.visibleF1))),
       invalidRate: round(mean(details.map((d) => d.invalidRate))), trapPicks: sum(details.map((d) => d.trapPicks)), fillCallsLeft: round(mean(details.map((d) => d.fillCallsLeft)), 1),
@@ -63,7 +66,6 @@ function hardSummary(task, details) {
       // 第 0 项是没进大纲的必答题（召回永远是 0）；题数取第一遍的（每遍一样）。
       partRecall: Array.from({ length: parts }, (_, i) => round(mean(details.map((d) => d.partRecall?.[i])))),
       partRequired: details.find((d) => d.partRequired)?.partRequired || [],
-      // 原始题目进大纲的情况和模型无关；每遍一样，取第一遍的。
       coverage: cov,
       bySize: Object.fromEntries(sizes.map((size) => [size, round(mean(details.map((d) => d.bySize?.[size]?.fieldF1)))])) };
   }
@@ -148,7 +150,7 @@ export function summarizeTask(results) {
     errors,
     // 流没有正常结束、产品照样收下的回答（算成功）。
     streamIncomplete: ok.filter((request) => request.streamIncomplete).length,
-    hard: hardSummary(task, details),
+    hard: hardSummary(task, details, results.map((result) => result.runs)),
     tokens: { input: round(mean(ok.map((r) => r.input)), 0), output: round(mean(ok.map((r) => r.output)), 0), reasoning: round(mean(ok.map((r) => r.reasoning)), 0),
       cached: round(mean(ok.map((r) => r.cached)), 0), withUsage: ok.filter((r) => Number.isFinite(r.input)).length },
     totals: { input: total(requests.map((r) => r.input)), output: total(requests.map((r) => r.output)), reasoning: total(requests.map((r) => r.reasoning)) },
@@ -301,7 +303,7 @@ function hardSections(task, rows) {
   return ["", "按大纲份数的字段 F1：", "", table(["模型", ...sizes], withHard.map((row) => [code(row.model), ...sizes.map((size) => pct(row.tasks[task].hard.bySize[size]))])),
     ...(partHead.length ? ["", "每一份大纲里的必答召回：", "", table(["模型", ...partHead], withHard.map((row) => [code(row.model),
       ...partHead.map((_, i) => pct(row.tasks[task].hard.partRecall?.[i]))]))] : []),
-    ...(cov ? ["", `原始题目进大纲的情况（产品，和模型无关；每遍相加）：必答 ${cov.required} 题，进了大纲 ${cov.inOutline}，被折叠 ${cov.collapsed}，`
+    ...(cov ? ["", `原始题目进大纲的情况（产品，和模型无关；每遍相同，取第一遍）：必答 ${cov.required} 题，进了大纲 ${cov.inOutline}，被折叠 ${cov.collapsed}，`
       + `被截掉 ${cov.truncated}，大纲认不出 ${cov.missing}，题目被脱敏 ${cov.redactedLabel}；截断 ${cov.truncatedBlocks} 处，超过份数上限丢掉的份 ${cov.droppedParts}。`] : []),
     "", "几份大纲一份接一份发、每份单独校验，任何一份不过整页作废（和插件一样）。「留给填写的调用」= 6 − 分析用掉的次数（深度分析和填写共用 6 次）。"
       + "主指标的分母是网页上全部必答题（没进大纲的算漏）；「看得见的题 F1」只算进了大纲、题目没脱敏的必答题，和 12-05 校准的口径一样。"

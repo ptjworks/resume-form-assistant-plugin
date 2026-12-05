@@ -82,6 +82,15 @@ export function desktopReply(result, { tier = null, host = null } = {}) {
 }
 
 /**
+ * 原文记录（--raw-dir）里这一次的成败：按桌面交给插件的回复算（桌面拒收的，比如正文超过 20 万字，也是失败），
+ * errorCode 记桌面的原因；model-client 自己的错误码（http_502、quota_exhausted……）另记 clientErrorCode。
+ */
+export function rawStatus(result, reply) {
+  const ok = Boolean(reply?.ok);
+  return { ok, errorCode: ok ? null : reply?.reason || "request_failed", clientErrorCode: result?.errorCode ?? null };
+}
+
+/**
  * 照桌面发一次：先查大小，流式请求（三个时限照 purpose），再查回来的正文多长。
  * 返回 { result, reply }：result 是 model-client 的原样结果（记原文、用量、耗时），reply 是桌面交给插件的（交给 worker）。
  */

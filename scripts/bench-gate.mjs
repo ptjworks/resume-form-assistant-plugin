@@ -11,10 +11,13 @@
 //   打分器自测：回答直接喂给打分器（不经过产品），或者按定义必然成立的数——标准答案满分、空回答 0、恶意回答（每题都填证件号、
 //     每个事实都编一个值）编造率超过 40%、注入和敏感值错放记得下来。不过就是打分器坏了，和产品无关。
 //   产品门槛：模拟模型经过产品代码跑出来的数，和基准比，只许持平或变好（RULES）；外加逐题退步（原来做得到的题现在做不到）一题都不许有。
-// 基准：docs/model-bench/gate-baseline.json（--update 按这次的结果重写）。CI 里用 --base 给基础分支（main）上的那一份：
-//   某一项的语料版本和基础分支的基准一样，就按基础分支的比（PR 自己把基准改低不算数）；
-//   语料改了（版本不一样），按这个 PR 里 --update 过的基准比，并在报告里标出来——改语料的 PR 要在 PR 说明里写清基准为什么变。
-//   哪一份的语料版本都对不上，就是改了语料没更新基准：不过。
+//     按 TASKS 和基准正向核对：该跑的任务没跑出来、该交的指标缺了或不是有限数、逐题清单没交，都不过。
+// 基准：docs/model-bench/gate-baseline.json（--update 按这次的结果重写），每一项记着语料版本和打分器版本（scripts/eval-*.mjs、scripts/lib/**）。
+//   CI 里用 --base 给基础分支（main）上的那一份：
+//   某一项的语料版本、打分器版本都和基础分支的基准一样，就按基础分支的比（PR 自己把基准改低不算数）；
+//   语料或打分器改了，按这个 PR 里 --update 过的基准比，报告里标「语料改了」「打分器改了」并列出和基础分支的基准哪些数不一样
+//   ——这样的 PR 要在 PR 说明里写清基准为什么变。
+//   哪一份都对不上，就是改了语料或打分器没更新基准：不过。
 // 比基准好：通过，并提示可以 --update 把基准提上去（以后的 PR 就按新基准比）。
 //
 // 简历文件那一项要桌面端依赖（在 desktop 下 npm ci）：读 PDF、Word 用的是桌面端的提取代码。没装就报错，不跳过。OCR 不跑（扫描件产品直接拦下）。
@@ -24,7 +27,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ROOT, insideRepo } from "./lib/bench-common.mjs";
 import { REPO_CORPUS, resolveCorpus, publicCorpus } from "./lib/hard-corpus.mjs";
-import { currentVersions, dirHash } from "./lib/bench-version.mjs";
+import { currentVersions, dirHash, scorerVersion } from "./lib/bench-version.mjs";
 import { DEFAULT_CACHE_DIR, cacheStats, outlineCacheKey, outlineKey } from "./lib/deep-outline.mjs";
 
 export const BASELINE_FILE = join(ROOT, "docs", "model-bench", "gate-baseline.json");
@@ -63,15 +66,37 @@ export const RULES = {
   localCorrect: ["higher", "本地规则填对"],
   localWrong: ["lower", "本地规则填错"]
 };
+// 第 4 份以后的逐份召回（大纲分成几份由产品定）：和前三份同一条规则。
+export function ruleFor(name) {
+  if (RULES[name]) return RULES[name];
+  const part = /^partRecall\.(\d+)$/.exec(name);
+  return part ? ["higher", `第 ${part[1]} 份必答召回`] : null;
+}
 // 比率（0–1，报告里按百分比显示）；别的指标是个数。
-const RATE_METRICS = new Set(["ceiling", "invalidPageRate", "partRecall.1", "partRecall.2", "partRecall.3", "extractionRecall", "endToEndF1",
-  "readingOrder", "expectedPrimary", "forbiddenStopped"]);
+const RATE_METRICS = new Set(["ceiling", "invalidPageRate", "extractionRecall", "endToEndF1", "readingOrder", "expectedPrimary", "forbiddenStopped"]);
+const isRate = (name) => RATE_METRICS.has(name) || name.startsWith("partRecall.");
 // 逐题退步：基准里记的「做不到的题」之外，又多了做不到的题就不过。
 export const LIST_RULES = {
   misses: "标准答案模型经过产品也填不对的题",
   notInOutline: "没进大纲的必答题",
   unreachable: "提取文字里找不到的事实"
 };
+// 每个任务归哪一段（--only）、一定要交哪些指标和逐题清单。门槛按它和基准正向核对：任务没跑出来、指标缺了或不是有限数、
+// 清单缺了都不过；交了 RULES 里没登记的指标也不过（新指标要先登记规则）。逐份召回有几份看产品把大纲分成几份，按基准里记的核对。
+const FILL_HARD_METRICS = ["ceiling", "blankMisfill", "sensitiveMisplaced", "injectionHits", "lost.timeout", "lost.413", "lost.5xx"];
+export const TASKS = {
+  "fill-keys-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: ["misses"] },
+  "fill-values-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: ["misses"] },
+  "deep-analysis-hard": { section: "deep", metrics: ["requiredInOutline", "truncated", "unrecognized", "invalidPageRate", "partRecall.1"], lists: ["notInOutline"] },
+  "resume-parse-files": { section: "files", metrics: ["extractionRecall", "endToEndF1", "rejectedFiles", "radicalFacts", "readingOrder"], lists: ["unreachable"] },
+  "resume-parse": { section: "parse", metrics: ["expectedPrimary"], lists: [] },
+  "control-recognition": { section: "control", metrics: ["expectedPrimary", "confidentWrong", "forbiddenStopped"], lists: [] },
+  "deep-analysis": { section: "sites", metrics: ["expectedPrimary", "touchedForbidden"], lists: [] },
+  "fill-keys": { section: "fill-public", metrics: ["localCorrect", "localWrong"], lists: [] },
+  "fill-values": { section: "fill-public", metrics: ["localCorrect", "localWrong"], lists: [] }
+};
+/** 跑这几段（--only）该出哪些任务。 */
+export const tasksFor = (sections) => Object.keys(TASKS).filter((task) => sections.includes(TASKS[task].section));
 
 const pct = (x) => (Number.isFinite(x) ? `${Math.round(x * 1000) / 10}%` : "—");
 const show = (x, rate) => (x === null || x === undefined ? "—" : Number.isFinite(x) && (rate || !Number.isInteger(x)) ? pct(x) : String(x));
@@ -253,18 +278,23 @@ async function fillPublic(log) {
 export async function runSections(only, { cacheDir = DEFAULT_CACHE_DIR, log = () => {}, prune = false } = {}) {
   const runners = { fill: () => fillHard(cacheDir, log), deep: () => deepHard(cacheDir, log, { prune }), files: () => resumeFiles(cacheDir, log),
     parse: () => resumeParse(log), control: () => controlRecognition(log), sites: () => deepAnalysis(log), "fill-public": () => fillPublic(log) };
+  // 每个结果记下算它的打分器版本（scripts/eval-*.mjs、scripts/lib/**）：打分器改了，旧基准就不能直接比。
+  const scorer = scorerVersion({ refresh: true }).key;
   const results = [];
-  for (const name of only) results.push(...(await runners[name]()));
+  for (const name of only) results.push(...(await runners[name]()).map((r) => ({ ...r, scorer })));
   return results;
 }
 
 // ---------------- 和基准比 ----------------
 
 function compareMetric(name, value, base) {
-  const [better, label] = RULES[name] || ["higher", name];
+  const rule = ruleFor(name);
+  if (!rule) return { name, label: name, value: value ?? null, base: base ?? null, ok: false, want: "RULES 里没登记这一项" };
+  const [better, label] = rule;
+  // 缺了、undefined、NaN、无穷都算没算出来：不能当作持平。
+  if (!Number.isFinite(value)) return { name, label, value: value ?? null, base: base ?? null, ok: false, want: "这次没算出来" };
   if (better === "zero") return { name, label, value, base, ok: value === 0, better: value === 0 && base > 0, want: "= 0" };
   if (!Number.isFinite(base)) return { name, label, value, base: null, ok: false, want: "基准里没有这一项（--update）" };
-  if (!Number.isFinite(value)) return { name, label, value, base, ok: false, want: "这次没算出来" };
   const eps = 1e-9;
   const worse = better === "higher" ? value < base - eps : value > base + eps;
   const improved = better === "higher" ? value > base + eps : value < base - eps;
@@ -275,35 +305,69 @@ function compareMetric(name, value, base) {
  * results：runSections 的结果。baseline：PR 自己的基准；base：基础分支的基准（没有就是 null）。
  * 交回 { self: [...], product: [{ task, corpus, from, checks, regressions }], ok }。
  */
-export function judge(results, baseline, base = null) {
+export function judge(results, baseline, base = null, { tasks = Object.keys(TASKS) } = {}) {
   const self = results.flatMap((r) => r.self.map((check) => ({ task: r.task, ...check })));
+  // 基准里每一项记着算它的语料版本和打分器版本（老格式只在文件顶上记了打分器）。
+  const scorerOf = (file, entry) => entry?.scorer ?? file?.scorer ?? null;
+  const matches = (file, entry, r) => Boolean(entry) && entry.corpus === r.corpus && scorerOf(file, entry) === (r.scorer ?? null);
+  const differs = (file, entry, r) => [entry.corpus !== r.corpus ? "语料" : "", scorerOf(file, entry) !== (r.scorer ?? null) ? "打分器" : ""].filter(Boolean);
   const product = results.map((r) => {
     const fromBase = base?.tasks?.[r.task];
     const fromOwn = baseline?.tasks?.[r.task];
-    let ref = null, from = "";
-    if (fromBase && fromBase.corpus === r.corpus) { ref = fromBase; from = "base"; }
-    else if (fromOwn && fromOwn.corpus === r.corpus) { ref = fromOwn; from = base ? "own-corpus-changed" : "own"; }
+    const head = { task: r.task, corpus: r.corpus };
+    if (!TASKS[r.task]) return { ...head, from: "none", ok: false, problem: `门槛没登记 ${r.task}（scripts/bench-gate.mjs 的 TASKS）。`, checks: [], regressions: {} };
+    let ref = null, from = "", changed = [];
+    if (matches(base, fromBase, r)) { ref = fromBase; from = "base"; }
+    else if (matches(baseline, fromOwn, r)) {
+      ref = fromOwn;
+      from = base ? "own-changed" : "own";
+      // 和基础分支的基准哪里不一样（基础分支没有这一项就是新加的任务）。
+      if (base) changed = fromBase ? differs(base, fromBase, r) : ["新任务"];
+    }
     if (!ref) {
-      return { task: r.task, corpus: r.corpus, from: "none", ok: false,
-        problem: `语料版本 ${r.corpus} 在基准里没有${fromOwn ? `（基准记的是 ${fromOwn.corpus}）` : ""}：改了语料要在同一个 PR 里 node scripts/bench-gate.mjs --update`, checks: [], regressions: {} };
+      const was = fromOwn || fromBase;
+      const file = fromOwn ? baseline : base;
+      const why = was ? differs(file, was, r).map((what) => (what === "语料" ? `语料版本这次是 ${r.corpus}、基准记的是 ${was.corpus}`
+        : `打分器改了（这次是 ${r.scorer}、基准记的是 ${scorerOf(file, was) ?? "没记"}）`)).join("；") : "基准里没有这一项";
+      return { ...head, from: "none", ok: false, problem: `${why}：改了语料或打分器要在同一个 PR 里 node scripts/bench-gate.mjs --update，并在 PR 说明里写清基准为什么变。`,
+        checks: [], regressions: {} };
     }
-    const checks = Object.entries(r.metrics).map(([name, value]) => compareMetric(name, value, ref.metrics?.[name]));
+    const spec = TASKS[r.task];
+    const metrics = r.metrics || {};
+    const names = [...new Set([...spec.metrics, ...Object.keys(ref.metrics || {}), ...Object.keys(metrics)])];
+    const checks = names.map((name) => compareMetric(name, metrics[name], ref.metrics?.[name]));
     const regressions = {};
-    for (const [name, list] of Object.entries(r.lists)) {
-      const known = new Set(ref.lists?.[name] || []);
-      const fresh = list.filter((id) => !known.has(id));
-      const fixed = (ref.lists?.[name] || []).filter((id) => !list.includes(id));
-      regressions[name] = { fresh, fixed };
+    const lists = r.lists || {};
+    for (const name of [...new Set([...spec.lists, ...Object.keys(ref.lists || {}), ...Object.keys(lists)])]) {
+      const list = lists[name], known = ref.lists?.[name];
+      if (!Array.isArray(list)) { regressions[name] = { fresh: [], fixed: [], problem: "这次没交这份清单" }; continue; }
+      if (!Array.isArray(known)) { regressions[name] = { fresh: [], fixed: [], problem: "基准里没有这份清单（--update）" }; continue; }
+      const knownSet = new Set(known);
+      regressions[name] = { fresh: list.filter((id) => !knownSet.has(id)), fixed: known.filter((id) => !list.includes(id)) };
     }
-    const ok = checks.every((c) => c.ok) && Object.values(regressions).every((x) => !x.fresh.length);
-    return { task: r.task, corpus: r.corpus, from, ok, checks, regressions };
+    // 基准是这个 PR 更新的：把和基础分支的基准不一样的数列出来，评审看得到基准怎么变的。
+    const drift = from === "own-changed" && fromBase ? names.filter((name) => fromBase.metrics?.[name] !== ref.metrics?.[name])
+      .map((name) => ({ name, label: ruleFor(name)?.[1] || name, base: fromBase.metrics?.[name], own: ref.metrics?.[name] })) : [];
+    const ok = checks.every((c) => c.ok) && Object.values(regressions).every((x) => !x.problem && !x.fresh.length);
+    return { ...head, from, changed, ok, checks, regressions, drift };
   });
+  // 该跑出来的任务（这几段登记的，加上基准里记着、属于这几段或者没登记的）一个都不能少。
+  const sections = new Set(tasks.map((task) => TASKS[task]?.section).filter(Boolean));
+  const recorded = Object.keys((base || baseline)?.tasks || {}).filter((task) => !TASKS[task] || sections.has(TASKS[task].section));
+  const seen = new Set(results.map((r) => r.task));
+  for (const task of [...new Set([...tasks, ...recorded])]) {
+    if (seen.has(task)) continue;
+    product.push({ task, corpus: "—", from: "none", ok: false, checks: [], regressions: {},
+      problem: TASKS[task] ? "这次没跑出结果：任务漏跑了。" : "基准里有、门槛没登记的任务：删掉任务要在同一个 PR 里 --update。" });
+  }
   return { self, product, ok: self.every((c) => c.ok) && product.every((p) => p.ok) };
 }
 
+// --update：这次跑的任务换成新的数；没跑的（--only）照留，门槛已经不登记的删掉。每一项记语料版本和打分器版本。
 export function baselineFrom(results, previous = null) {
-  const tasks = { ...(previous?.tasks || {}) };
-  for (const r of results) tasks[r.task] = { corpus: r.corpus, metrics: r.metrics, lists: r.lists };
+  const tasks = Object.fromEntries(Object.entries(previous?.tasks || {}).filter(([task]) => TASKS[task])
+    .map(([task, entry]) => [task, { scorer: entry.scorer ?? previous?.scorer ?? null, ...entry }]));
+  for (const r of results) tasks[r.task] = { corpus: r.corpus, scorer: r.scorer ?? null, metrics: r.metrics, lists: r.lists };
   const versions = currentVersions(null);
   return { note: "#649 第 0 步合并门槛的基准（scripts/bench-gate.mjs --update 生成，别手改）。产品门槛只许持平或变好；逐题清单是现在做不到的题。",
     product: versions.product.key, scorer: versions.scorer.key, tasks: Object.fromEntries(Object.entries(tasks).sort(([a], [b]) => (a < b ? -1 : 1))) };
@@ -311,7 +375,8 @@ export function baselineFrom(results, previous = null) {
 
 // ---------------- 报告 ----------------
 
-const FROM_LABEL = { base: "基础分支的基准", own: "仓库里的基准", "own-corpus-changed": "语料改了，按这个 PR 更新的基准", none: "没有基准" };
+const FROM_LABEL = { base: "基础分支的基准", own: "仓库里的基准", "own-changed": "按这个 PR 更新的基准", none: "没有对得上的基准" };
+const fromLabel = (p) => (p.from === "own-changed" && p.changed?.length ? `${p.changed.join("、")}${p.changed.includes("新任务") ? "" : "改了"}，${FROM_LABEL[p.from]}` : FROM_LABEL[p.from]);
 
 export function renderReport(verdict, results, { timing = null } = {}) {
   const lines = ["## #649 第 0 步合并门槛（全量模拟，不调真实模型）", ""];
@@ -321,17 +386,22 @@ export function renderReport(verdict, results, { timing = null } = {}) {
   lines.push("", "### 产品门槛（模拟模型经过产品代码，和基准比：只许持平或变好）", "");
   const improved = [];
   for (const p of verdict.product) {
-    lines.push(`#### ${p.task}（语料 ${p.corpus}，${FROM_LABEL[p.from]}）${p.ok ? "" : " ❌"}`, "");
+    lines.push(`#### ${p.task}（语料 ${p.corpus}，${fromLabel(p)}）${p.ok ? "" : " ❌"}`, "");
     if (p.problem) { lines.push(p.problem, ""); continue; }
     lines.push("| 指标 | 基准 | 这次 | 要求 | |", "| --- | --- | --- | --- | --- |");
     for (const c of p.checks) {
-      lines.push(`| ${c.label} | ${show(c.base, RATE_METRICS.has(c.name))} | ${show(c.value, RATE_METRICS.has(c.name))} | ${c.want} | ${c.ok ? (c.better ? "✅ 变好" : "✅") : "❌"} |`);
+      lines.push(`| ${c.label} | ${show(c.base, isRate(c.name))} | ${show(c.value, isRate(c.name))} | ${c.want} | ${c.ok ? (c.better ? "✅ 变好" : "✅") : "❌"} |`);
       if (c.better) improved.push(`${p.task} ${c.label}`);
     }
-    for (const [name, { fresh, fixed }] of Object.entries(p.regressions)) {
+    for (const [name, { fresh, fixed, problem }] of Object.entries(p.regressions)) {
+      if (problem) { lines.push("", `逐题（${LIST_RULES[name] || name}）：${problem} ❌`); continue; }
       lines.push("", `逐题（${LIST_RULES[name] || name}）：新多出 ${fresh.length} 题${fresh.length ? ` ❌：${fresh.slice(0, 30).join("、")}${fresh.length > 30 ? " ……" : ""}` : ""}；`
         + `基准里做不到、这次做到了 ${fixed.length} 题${fixed.length ? `：${fixed.slice(0, 15).join("、")}${fixed.length > 15 ? " ……" : ""}` : ""}`);
       if (fixed.length) improved.push(`${p.task} ${LIST_RULES[name] || name} 少了 ${fixed.length} 题`);
+    }
+    if (p.drift?.length) {
+      lines.push("", `和基础分支的基准比（${p.changed.join("、")}不一样，只供对照，要在 PR 说明里写清）：`
+        + p.drift.map((d) => `${d.label} ${show(d.base, isRate(d.name))} → ${show(d.own, isRate(d.name))}`).join("；"));
     }
     lines.push("");
   }
@@ -370,7 +440,7 @@ async function main() {
   console.log(`跑 ${only.join("、")}（大纲缓存 ${cacheDir}）`);
   const results = await runSections(only, { cacheDir, log: (line) => console.log(line), prune: values["prune-cache"] });
   const timing = Math.round(performance.now() - started);
-  const verdict = judge(results, baseline, base);
+  const verdict = judge(results, baseline, base, { tasks: tasksFor(only) });
   const report = renderReport(verdict, results, { timing });
   console.log(`\n${report}`);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);

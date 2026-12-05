@@ -103,3 +103,26 @@ test("照桌面发：流式、三个时限照用途；超过 6 万字不发；�
   assert.deepEqual([gateway.reply.reason, gateway.reply.httpStatus], ["http", 502]);
   assert.equal(gateway.result.errorCode, "http_502", "原样结果照旧记 model-client 的错误码");
 });
+
+test("原文记录按桌面交给插件的回复记成败：桌面拒收的正文是失败，model-client 的错误码另记（#658 A3）", async () => {
+  const m = await load();
+  const huge = { ok: true, text: "字".repeat(m.MAX_OUTPUT_CHARS + 1), usage: null };
+  assert.deepEqual(m.rawStatus(huge, m.desktopReply(huge)), { ok: false, errorCode: "response_too_large", clientErrorCode: null });
+  const gateway = { ok: false, errorCode: "http_502", httpStatus: 502 };
+  assert.deepEqual(m.rawStatus(gateway, m.desktopReply(gateway)), { ok: false, errorCode: "http", clientErrorCode: "http_502" });
+  const fine = { ok: true, text: "[]" };
+  assert.deepEqual(m.rawStatus(fine, m.desktopReply(fine)), { ok: true, errorCode: null, clientErrorCode: null });
+
+  // 深度分析、填表的真实模型入口：正文超过 20 万字，原文里记失败，交回的也是失败。
+  const client = { complete: async () => ({ ...huge }) };
+  const deepRaw = [];
+  const { clientDeep } = await import("../scripts/eval-deep-hard.mjs");
+  const deepReply = await clientDeep({ client, model: "m", onRaw: (entry) => deepRaw.push(entry) })({ name: "p", parts: ["大纲"] }, 0, 0);
+  assert.equal(deepReply.ok, false);
+  assert.deepEqual([deepRaw[0].ok, deepRaw[0].errorCode, deepRaw[0].clientErrorCode], [false, "response_too_large", null]);
+  const fillRaw = [];
+  const { clientComplete } = await import("../scripts/eval-fill.mjs");
+  const fillReply = await clientComplete({ client, model: "m", onRaw: (entry) => fillRaw.push(entry) })("s", "u", { page: "p", mode: "keys", run: 0 });
+  assert.equal(fillReply.desktop.reason, "response_too_large");
+  assert.deepEqual([fillRaw[0].ok, fillRaw[0].errorCode], [false, "response_too_large"]);
+});

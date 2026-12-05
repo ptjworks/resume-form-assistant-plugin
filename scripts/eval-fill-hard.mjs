@@ -501,17 +501,21 @@ export function rescoreFromRaw({ result, pagesText, corpus, now = new Date().toI
   const pageNames = Object.keys(refLine.ref?.batches || {});
   const expected = new Set(pageNames.flatMap((name) => Array.from({ length: runs }, (_, i) => `${i + 1}|${name}`)));
   const latest = new Map();
+  let lines = 0;
   for (const entry of records.slice(refAt + 1)) {
     if (entry.item === "__references__") continue;
+    lines += 1;
     const key = `${entry.run}|${entry.item}`;
     if (!expected.has(key)) throw new Error(`pages.jsonl 里第 ${entry.run} 遍的 ${entry.item} 不在这次跑分里（${runs} 遍、${pageNames.length} 页）：旁注混进了别的跑分。`);
     if (mode && entry.mode !== mode) throw new Error(`pages.jsonl 里 ${entry.item} 是 ${entry.mode} 发法的，结果是 ${mode}。`);
+    // 一次跑分每遍每页只写一行：同一遍同一页有两行就是旁注拼重了，不知道该信哪一行。
+    if (latest.has(key)) throw new Error(`pages.jsonl 里第 ${entry.run} 遍的 ${entry.item} 有不止一行：旁注重复了，不能重新打分。`);
     latest.set(key, entry);
   }
-  // 跑分时做完了几页（每遍每页一行），旁注就该有几行；少了分母就变小，分数会虚高。
+  // 跑分时做完了几页（每遍每页一行），旁注就该有几行（按实际行数比）；少了分母就变小，分数会虚高。
   const doneBefore = result.progress?.items?.done;
-  if (Number.isInteger(doneBefore) && latest.size !== doneBefore) {
-    throw new Error(`pages.jsonl 有 ${latest.size} 页，跑分时做完了 ${doneBefore} 页：旁注和结果对不上，不能重新打分。`);
+  if (Number.isInteger(doneBefore) && lines !== doneBefore) {
+    throw new Error(`pages.jsonl 有 ${lines} 行，跑分时做完了 ${doneBefore} 页：旁注和结果对不上，不能重新打分。`);
   }
   const rows = [...latest.values()].map((entry) => {
     const page = byName.get(entry.item);

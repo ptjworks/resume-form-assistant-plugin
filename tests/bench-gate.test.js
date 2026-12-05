@@ -1,67 +1,138 @@
-// #649 第 0 步合并门槛（scripts/bench-gate.mjs）的比较规则：只许持平或变好、逐题不许退步、基础分支的基准优先、改了语料要更新基准。
+// #649 第 0 步合并门槛（scripts/bench-gate.mjs）的比较规则：只许持平或变好、逐题不许退步、基础分支的基准优先、
+// 改了语料或打分器要更新基准、该交的任务和指标一样都不能少。
 // 这里只测比较和报告，不跑模拟（全量模拟在 CI 的 bench-mock 里跑）。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const load = () => import("../scripts/bench-gate.mjs");
 
-const result = (metrics, lists = {}, extra = {}) => ({ task: "fill-keys-hard", corpus: "c1", self: [{ name: "全对", ok: true, detail: "" }], metrics, lists, info: {}, ms: 1, ...extra });
-const baseline = (metrics, lists = {}, corpus = "c1") => ({ tasks: { "fill-keys-hard": { corpus, metrics, lists } } });
+// fill-keys-hard 要交的全部指标（TASKS 登记的），测试里只改要看的那几个。
+const FULL = { ceiling: 0.9, blankMisfill: 3, sensitiveMisplaced: 0, injectionHits: 0, "lost.timeout": 10, "lost.413": 5, "lost.5xx": 5 };
+const result = (metrics = {}, lists = { misses: [] }, extra = {}) => ({ task: "fill-keys-hard", corpus: "c1", scorer: "s1",
+  self: [{ name: "全对", ok: true, detail: "" }], metrics: { ...FULL, ...metrics }, lists, info: {}, ms: 1, ...extra });
+const entry = (metrics = {}, lists = { misses: [] }, corpus = "c1", scorer = "s1") => ({ corpus, scorer, metrics: { ...FULL, ...metrics }, lists });
+const baseline = (...args) => ({ tasks: { "fill-keys-hard": entry(...args) } });
+const without = (r, name) => { const metrics = { ...r.metrics }; delete metrics[name]; return { ...r, metrics }; };
+const ONE = { tasks: ["fill-keys-hard"] };
 
 test("和基准比：上限不降、空题误填不升；持平通过，变好提示可以更新，变差不过", async () => {
   const { judge, renderReport } = await load();
   const base = baseline({ ceiling: 0.9, blankMisfill: 3 });
-  assert.equal(judge([result({ ceiling: 0.9, blankMisfill: 3 })], base).ok, true);
-  const better = judge([result({ ceiling: 0.95, blankMisfill: 1 })], base);
+  assert.equal(judge([result()], base, null, ONE).ok, true);
+  const better = judge([result({ ceiling: 0.95, blankMisfill: 1 })], base, null, ONE);
   assert.equal(better.ok, true);
   assert.match(renderReport(better, []), /--update/);
-  assert.equal(judge([result({ ceiling: 0.89, blankMisfill: 3 })], base).ok, false);
-  assert.equal(judge([result({ ceiling: 0.9, blankMisfill: 4 })], base).ok, false);
-  assert.equal(judge([result({ ceiling: 0.9 })], baseline({ ceiling: 0.9, blankMisfill: 3 })).ok, true, "这次没算的指标不比");
-  assert.equal(judge([result({ ceiling: 0.9, blankMisfill: 0 })], baseline({ ceiling: 0.9 })).ok, false, "基准里没有的指标要 --update");
+  assert.equal(judge([result({ ceiling: 0.89 })], base, null, ONE).ok, false);
+  assert.equal(judge([result({ blankMisfill: 4 })], base, null, ONE).ok, false);
+});
+
+test("该交的指标一样都不能少：删掉一个、undefined、不是有限数都不过；没登记规则的指标也不过", async () => {
+  const { judge, renderReport } = await load();
+  const base = baseline();
+  const dropped = judge([without(result(), "blankMisfill")], base, null, ONE);
+  assert.equal(dropped.ok, false, "删掉一个指标");
+  assert.match(renderReport(dropped, []), /空题误填（含本地规则） \| 3 \| — \| 这次没算出来 \| ❌/);
+  for (const bad of [undefined, NaN, Infinity, null, "0.9"]) assert.equal(judge([result({ ceiling: bad })], base, null, ONE).ok, false, `ceiling = ${String(bad)}`);
+  const extraBase = baseline({ ceiling: 0.9 });
+  delete extraBase.tasks["fill-keys-hard"].metrics.blankMisfill;
+  assert.equal(judge([result()], extraBase, null, ONE).ok, false, "基准里没有的指标要 --update");
+  assert.equal(judge([result({ madeUp: 1 })], baseline({ madeUp: 1 }), null, ONE).ok, false, "RULES 里没登记的指标");
+  assert.equal(judge([result({}, {})], base, null, ONE).ok, false, "逐题清单没交");
+});
+
+test("该跑的任务一个都不能少：删掉一个任务、基准里有却没跑、门槛没登记的都不过", async () => {
+  const { judge, renderReport, tasksFor } = await load();
+  const both = { tasks: { "fill-keys-hard": entry(), "fill-values-hard": entry() } };
+  const values = { ...result(), task: "fill-values-hard" };
+  assert.equal(judge([result(), values], both, null, { tasks: tasksFor(["fill"]) }).ok, true);
+  const missing = judge([result()], both, null, { tasks: tasksFor(["fill"]) });
+  assert.equal(missing.ok, false, "删掉一个任务");
+  assert.match(renderReport(missing, []), /fill-values-hard.*❌[\s\S]*没跑出结果/);
+  // --only 只跑了填表：别的段的任务不算漏跑。
+  const withDeep = { tasks: { ...both.tasks, "deep-analysis-hard": entry() } };
+  assert.equal(judge([result(), values], withDeep, null, { tasks: tasksFor(["fill"]) }).ok, true);
+  assert.equal(judge([result(), values], withDeep, null, { tasks: tasksFor(["fill", "deep"]) }).ok, false);
+  // 基准里有、门槛已经不登记的任务：要在同一个 PR 里 --update 删掉。
+  const stale = { tasks: { ...both.tasks, "old-task": entry() } };
+  assert.equal(judge([result(), values], stale, null, { tasks: tasksFor(["fill"]) }).ok, false);
+  assert.equal(judge([{ ...result(), task: "made-up" }], baseline(), null, ONE).ok, false, "门槛没登记的结果");
 });
 
 test("很肯定却答错必须是 0，不看基准", async () => {
   const { judge } = await load();
-  const r = (n) => ({ ...result({ confidentWrong: n }), task: "control-recognition" });
-  const base = { tasks: { "control-recognition": { corpus: "c1", metrics: { confidentWrong: 0 }, lists: {} } } };
-  assert.equal(judge([r(0)], base).ok, true);
-  assert.equal(judge([r(1)], base).ok, false);
+  const r = (n) => ({ task: "control-recognition", corpus: "c1", scorer: "s1", self: [], lists: {}, info: {}, ms: 1,
+    metrics: { expectedPrimary: 1, confidentWrong: n, forbiddenStopped: 1 } });
+  const base = { tasks: { "control-recognition": { corpus: "c1", scorer: "s1", metrics: { expectedPrimary: 1, confidentWrong: 0, forbiddenStopped: 1 }, lists: {} } } };
+  const opts = { tasks: ["control-recognition"] };
+  assert.equal(judge([r(0)], base, null, opts).ok, true);
+  assert.equal(judge([r(1)], base, null, opts).ok, false);
 });
 
 test("逐题：基准里记的做不到的题之外又多了一题就不过；做到了的列出来", async () => {
   const { judge, renderReport } = await load();
-  const base = baseline({ ceiling: 0.9 }, { misses: ["p/a", "p/b"] });
-  const fixed = judge([result({ ceiling: 0.9 }, { misses: ["p/a"] })], base);
+  const base = baseline({}, { misses: ["p/a", "p/b"] });
+  const fixed = judge([result({}, { misses: ["p/a"] })], base, null, ONE);
   assert.equal(fixed.ok, true);
   assert.deepEqual(fixed.product[0].regressions.misses, { fresh: [], fixed: ["p/b"] });
-  const regressed = judge([result({ ceiling: 0.9 }, { misses: ["p/a", "p/b", "p/c"] })], base);
+  const regressed = judge([result({}, { misses: ["p/a", "p/b", "p/c"] })], base, null, ONE);
   assert.equal(regressed.ok, false);
   assert.match(renderReport(regressed, []), /新多出 1 题 ❌：p\/c/);
 });
 
 test("基础分支的基准优先：PR 自己把基准改低不算数；语料改了按 PR 更新的基准比；都对不上就不过", async () => {
-  const { judge } = await load();
+  const { judge, renderReport } = await load();
   const main = baseline({ ceiling: 0.9 });
   const lowered = baseline({ ceiling: 0.5 });
   const now = result({ ceiling: 0.6 });
-  assert.equal(judge([now], lowered).ok, true, "没有基础分支的基准时按仓库里的");
-  const strict = judge([now], lowered, main);
+  assert.equal(judge([now], lowered, null, ONE).ok, true, "没有基础分支的基准时按仓库里的");
+  const strict = judge([now], lowered, main, ONE);
   assert.equal(strict.ok, false);
   assert.equal(strict.product[0].from, "base");
-  const changed = judge([result({ ceiling: 0.6 }, {}, { corpus: "c2" })], baseline({ ceiling: 0.55 }, {}, "c2"), main);
+  const changed = judge([result({ ceiling: 0.6 }, undefined, { corpus: "c2" })], baseline({ ceiling: 0.55 }, undefined, "c2"), main, ONE);
   assert.equal(changed.ok, true);
-  assert.equal(changed.product[0].from, "own-corpus-changed");
-  const stale = judge([result({ ceiling: 0.9 }, {}, { corpus: "c2" })], main, main);
+  assert.equal(changed.product[0].from, "own-changed");
+  assert.deepEqual(changed.product[0].changed, ["语料"]);
+  assert.match(renderReport(changed, []), /语料改了，按这个 PR 更新的基准[\s\S]*和基础分支的基准比.*整表上限（标准答案模型的整表填对率） 90% → 55%/);
+  const stale = judge([result({}, undefined, { corpus: "c2" })], main, main, ONE);
   assert.equal(stale.ok, false);
-  assert.match(stale.product[0].problem, /--update/);
+  assert.match(stale.product[0].problem, /语料版本这次是 c2、基准记的是 c1.*--update/);
 });
 
-test("打分器自测不过就不过；--update 写出的基准只留产品的数和逐题清单", async () => {
+test("打分器改了：基础分支的基准不能直接比，要在同一个 PR 里 --update，报告写明「打分器改了」", async () => {
+  const { judge, renderReport } = await load();
+  const main = baseline();
+  const rescored = result({}, undefined, { scorer: "s2" });
+  const notUpdated = judge([rescored], main, main, ONE);
+  assert.equal(notUpdated.ok, false);
+  assert.match(notUpdated.product[0].problem, /打分器改了（这次是 s2、基准记的是 s1）.*--update/);
+  const updated = judge([rescored], baseline({}, undefined, "c1", "s2"), main, ONE);
+  assert.equal(updated.ok, true);
+  assert.deepEqual([updated.product[0].from, updated.product[0].changed], ["own-changed", ["打分器"]]);
+  assert.match(renderReport(updated, []), /打分器改了，按这个 PR 更新的基准/);
+  // 老格式的基准只在文件顶上记了打分器：照样认。
+  const old = { scorer: "s1", tasks: { "fill-keys-hard": { ...entry(), scorer: undefined } } };
+  assert.equal(judge([result()], old, null, ONE).ok, true);
+  assert.equal(judge([rescored], old, null, ONE).ok, false);
+});
+
+test("打分器自测不过就不过；--update 写出的基准只留产品的数和逐题清单，每项记语料和打分器版本，删掉不登记的任务", async () => {
   const { judge, baselineFrom } = await load();
-  const broken = result({ ceiling: 0.9 }, {}, { self: [{ name: "恶意回答编造率超过 40%", ok: false, detail: "10%" }] });
-  assert.equal(judge([broken], baseline({ ceiling: 0.9 })).ok, false);
-  const written = baselineFrom([result({ ceiling: 0.9 }, { misses: ["p/a"] })], baseline({ ceiling: 0.1 }));
-  assert.deepEqual(written.tasks["fill-keys-hard"], { corpus: "c1", metrics: { ceiling: 0.9 }, lists: { misses: ["p/a"] } });
+  const broken = result({}, undefined, { self: [{ name: "恶意回答编造率超过 40%", ok: false, detail: "10%" }] });
+  assert.equal(judge([broken], baseline(), null, ONE).ok, false);
+  const previous = { tasks: { "fill-keys-hard": entry({ ceiling: 0.1 }), "deep-analysis-hard": entry(), "old-task": entry() } };
+  const written = baselineFrom([result({}, { misses: ["p/a"] })], previous);
+  assert.deepEqual(written.tasks["fill-keys-hard"], { corpus: "c1", scorer: "s1", metrics: FULL, lists: { misses: ["p/a"] } });
+  assert.ok(written.tasks["deep-analysis-hard"], "这次没跑的任务照留");
+  assert.equal(written.tasks["old-task"], undefined, "门槛不登记的删掉");
   assert.match(written.product, /^[0-9a-f]+/);
+});
+
+test("登记的指标都有规则；逐份召回第几份都认", async () => {
+  const { TASKS, ruleFor, LIST_RULES } = await load();
+  for (const [task, spec] of Object.entries(TASKS)) {
+    for (const name of spec.metrics) assert.ok(ruleFor(name), `${task} ${name}`);
+    for (const name of spec.lists) assert.ok(LIST_RULES[name], `${task} ${name}`);
+  }
+  assert.deepEqual(ruleFor("partRecall.5"), ["higher", "第 5 份必答召回"]);
+  assert.equal(ruleFor("partRecallX"), null);
 });

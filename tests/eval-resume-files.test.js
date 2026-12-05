@@ -128,8 +128,26 @@ test("阅读顺序：第二条经历的公司夹在第一条中间就算断开",
     { id: "a.公司", value: "甲示例科技有限公司", entry: "work:0", anchor: true }, { id: "a.内容", value: "负责订单服务开发", entry: "work:0" },
     { id: "b.公司", value: "乙虚构网络有限公司", entry: "work:1", anchor: true }, { id: "b.内容", value: "负责库存系统重构", entry: "work:1" },
   ] };
-  assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n负责订单服务开发\n乙虚构网络有限公司\n负责库存系统重构"), { checked: 2, intact: 2, broken: [] });
+  assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n负责订单服务开发\n乙虚构网络有限公司\n负责库存系统重构"), { checked: 2, intact: 2, broken: [], undetermined: [] });
   assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n乙虚构网络有限公司\n负责订单服务开发\n负责库存系统重构").broken, ["work:0", "work:1"]);
+});
+
+test("阅读顺序按 reachability 实际认到的写法（含 alt）找记号；记号不到两个的经历记成判断不了（#655 C8）", async () => {
+  const m = await load();
+  const expected = { facts: [
+    { id: "a.公司", value: "甲示例科技股份公司", alt: ["甲示例科技"], entry: "work:0" }, { id: "a.内容", value: "负责订单服务开发", entry: "work:0" },
+    { id: "b.公司", value: "乙虚构网络有限公司", entry: "work:1" }, { id: "b.内容", value: "负责库存系统重构", entry: "work:1" },
+    { id: "c.学校", value: "丙示范大学", entry: "edu:0" }, { id: "c.学历", value: "本科", entry: "edu:0" },
+  ] };
+  // 甲公司在文字里只有 alt 的写法：照它定位，才看得出乙公司夹在甲的两项中间。
+  const text = "甲示例科技\n乙虚构网络有限公司\n负责订单服务开发\n负责库存系统重构\n丙示范大学 本科";
+  const reach = m.reachability(expected, text);
+  assert.equal(reach.facts.find((f) => f.id === "a.公司").reachableValue, "甲示例科技");
+  const order = m.readingOrder(expected, text, reach);
+  assert.ok(order.broken.includes("work:0"), "按 alt 定位后甲公司这段被拆散");
+  // 丙只有一个够长的记号（学历太短）：判断不了，单独记下，不悄悄跳过。
+  assert.deepEqual(order.undetermined, ["edu:0"]);
+  assert.equal(order.checked, 2);
 });
 
 test("接进跑分：产品的请求、照桌面流式发（#651），原文和发出去的提取文字都在原文目录；用原文重新打分和直接跑一样", async (t) => {
@@ -242,4 +260,14 @@ test("难版语料：提取结果和存下的一份一样（RESUME_FILES_REFEREN
     { cwd: ROOT, encoding: "utf8", timeout: 300_000 });
   assert.equal(check.status, 0, `${check.stdout}\n${check.stderr}`);
   assert.match(check.stdout, /18 份文件的提取结果和 .* 一致/);
+});
+
+test("耗时估算按产品简历解析的总时限（#651 以后 600 秒）标「写不完」：120 秒以上、600 秒以内不标", async () => {
+  const m = await import("../scripts/eval-resume-files.mjs");
+  const { limitsFor } = await import("../scripts/lib/desktop-standin.mjs");
+  assert.equal(m.RESUME_TOTAL_MS, limitsFor("resume").total);
+  assert.equal(m.RESUME_TOTAL_MS, 600_000);
+  for (const seconds of [121, 300, 600]) assert.equal(m.slowerThanProduct(seconds), false, `${seconds} 秒`);
+  assert.equal(m.slowerThanProduct(601), true);
+  assert.equal(m.slowerThanProduct(null), false, "没有实测速度的不标");
 });

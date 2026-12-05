@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { benchResult, pool, rawWriter, requestRow, insideRepo, parseJsonl } from "./lib/bench-common.mjs";
-import { desktopComplete, limitsFor } from "./lib/desktop-standin.mjs";
+import { desktopComplete, limitsFor, rawStatus } from "./lib/desktop-standin.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const FIXTURE_DIR = join(ROOT, "tests", "fixtures", "resume-parse");
@@ -373,7 +373,7 @@ export async function runEval({ corpus = loadCorpus(), mock = null, model = null
       // 产品：流式，照 RESUME_STREAM_LIMITS（lib/desktop-standin.mjs）。正文超过 20 万字产品不收，算失败。
       const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
       protocol ||= res.protocol || null;
-      onRaw?.({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
+      onRaw?.({ item: item.id, run, ...rawStatus(res, reply), errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
         ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
       const row = reply.ok ? scoreReply(item, res.text) : failed(item.expected, FAILURES.REQUEST);
       log(`${item.id} run${run}: ${row.ok ? `召回 ${row.tp}/${row.facts}，编造 ${row.fabricated}，错填 ${row.wrong}` : `失败 ${row.failure}（${res.errorCode ?? ""}）`}`);

@@ -266,3 +266,12 @@ test("难版语料：照标注答模型看得见的题满分；只答必答题�
   assert.equal(partfail.total.invalidPages, pages.filter((page) => page.parts.length > 1).length);
   for (const row of partfail.rows) assert.equal(row.valid, row.bucket === "一份");
 });
+
+test("榜单里原始题目进大纲的情况每遍相同，取第一遍；一份结果跑了几遍时除回一遍（#655 C9）", async () => {
+  const { summarizeTask } = await import("../scripts/bench-report.mjs");
+  const coverage = (n) => ({ required: 10 * n, inOutline: 8 * n, collapsed: 0, truncated: 2 * n, missing: 0, redactedLabel: 0, truncatedBlocks: n, droppedParts: 0 });
+  const result = (runs, n) => ({ task: "deep-analysis-hard", runs, requests: [], score: { primary: 0.5, label: "", details: { coverage: coverage(n), partRecall: [] } } });
+  const oneEach = summarizeTask([result(1, 1), result(1, 1), result(1, 1)]);
+  assert.deepEqual(oneEach.hard.coverage, coverage(1), "三份各一遍：不相加");
+  assert.deepEqual(summarizeTask([result(3, 3)]).hard.coverage, coverage(1), "一份里三遍相加的：除回一遍");
+});

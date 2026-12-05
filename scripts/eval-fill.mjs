@@ -24,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { defaultModelClient } from "./lib/model-client.mjs";
-import { desktopComplete, desktopReply } from "./lib/desktop-standin.mjs";
+import { desktopComplete, desktopReply, rawStatus } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
@@ -160,8 +160,8 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0, onC
       if (message.kind !== "desktop-complete") return;
       const started = performance.now();
       Promise.resolve().then(() => complete(message.system, message.user, { page: page.name, mode, run, purpose: message.purpose || "fill", tier: message.tier || null }))
-        // 替身自己出错：和插件连不上桌面一样（unavailable）。
-        .catch((error) => ({ ok: false, reason: "unavailable", errorCode: String(error?.message || "request_failed").slice(0, 40) }))
+        // 替身自己出错：和插件连不上桌面一样，交给 worker 的是 unavailable（同一页不再发）；出错信息只进请求记录。
+        .catch((error) => ({ ok: false, errorCode: String(error?.message || "request_failed").slice(0, 40), desktop: { ok: false, reason: "unavailable" } }))
         .then((reply) => {
           const answer = reply?.desktop || desktopReply(reply);
           const ok = Boolean(answer.ok);
@@ -240,7 +240,7 @@ export function clientComplete({ client = defaultModelClient, model, onRaw = nul
     const { result, reply } = await desktopComplete(client, { model, system, user, purpose: meta.purpose || "fill", strong: meta.tier === "strong", tier: meta.tier || null });
     seen.protocol ||= result.protocol;
     if (!result.skipped) {
-      onRaw?.({ item: meta.page, mode: meta.mode, run: meta.run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
+      onRaw?.({ item: meta.page, mode: meta.mode, run: meta.run + 1, ...rawStatus(result, reply), errorDetail: result.errorDetail || "",
         ...(result.timeoutStage ? { timeoutStage: result.timeoutStage } : {}), finishReason: result.finishReason ?? null, usage: result.usage, text: result.text });
     }
     return { ...result, desktop: reply };
