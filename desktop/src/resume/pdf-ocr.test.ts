@@ -275,15 +275,19 @@ test("单页 OCR / 取页 / 渲染出错或识别字数不足时保留其余页�
   assert.ok(mixed.text.includes("附页标题"));
   assert.ok(mixed.text.includes("第三页扫描识别出的完整项目经历"));
 
-  // 2. OCR 跑完但没识别出足够有效文字（空串或零星字符）也要标成没识别
-  const insufficient = await extractPdfPages(makePdfDoc([richPage, pureScan, pureScan]), {
+  // 2. OCR 正常跑完读到了字但没比文字层更好、未采用时，保留原文字层且不记入 ocrFailedPages；
+  //    只有真正出错或超时的页才记入 ocrFailedPages。
+  const shortTail = [lineItem("证书：CET-6、计算机二级", 700)];
+  const notAdoptedVsError = await extractPdfPages(makePdfDoc([richPage, shortTail, pureScan]), {
     ocr: {
       async recognizePage(_page, ctx) {
-        return ctx.pageNumber === 2 ? "" : "杂项";
+        if (ctx.pageNumber === 2) return "证书 CET-6";
+        throw new Error("page 3 failed");
       },
     },
   });
-  assert.deepEqual(insufficient.ocrFailedPages, [2, 3]);
+  assert.ok(notAdoptedVsError.text.includes("证书：CET-6、计算机二级"));
+  assert.deepEqual(notAdoptedVsError.ocrFailedPages, [3]);
 
   // 3. 只有一页、文字层 30 字（低于 50 字触发阈值）、OCR 又失败：按「有非空文字」返回这 30 字并标出第 1 页未识别，不报错
   const thirtyChars = "张三前端工程师负责核心页面与组件库开发并维护构建流水线和文档";

@@ -168,6 +168,31 @@ test("拒绝包含路径穿越条目或 DTD/ENTITY 的恶意 DOCX", async () => 
   zip.file("word/document.xml", '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY a "bbb">]><w:document/>');
   const dtdBuf = await zip.generateAsync({ type: "arraybuffer" });
   await assert.rejects(inspectDocxArchive(dtdBuf), /DTD|实体/);
+
+  // 凡是交给 mammoth 的 XML 部件（包括 _rels/.rels、word/styles.xml、[Content_Types].xml 等）含 ENTITY 或 XML 损坏都必须整份拒绝
+  const relsEntityZip = await JSZip.loadAsync(dtdData);
+  relsEntityZip.file(
+    "_rels/.rels",
+    '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE r [<!ENTITY x "1">]><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+  );
+  await assert.rejects(inspectDocxArchive(await relsEntityZip.generateAsync({ type: "arraybuffer" })), /DTD|实体/);
+
+  const stylesEntity = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>ok</w:t></w:r></w:p>",
+    extraFiles: {
+      "word/styles.xml": `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE s [<!ENTITY e "x">]><w:styles ${NS}/>`,
+    },
+  });
+  await assert.rejects(inspectDocxArchive(stylesEntity), /DTD|实体/);
+
+  const brokenStyles = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>ok</w:t></w:r></w:p>",
+    extraFiles: {
+      "word/styles.xml": '<w:styles attr="unterminated',
+    },
+  });
+  await assert.rejects(inspectDocxArchive(brokenStyles));
 });
 
 /** 只伪造指定 ZIP 条目的声明解压大小（用于验证按实际流式字节计数拦截，不依赖声明值）。 */

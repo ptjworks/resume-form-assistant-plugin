@@ -88,12 +88,16 @@ const LOCAL_ASSET_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "ta
 
 function isLocalAssetPath(value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed || trimmed.startsWith("//")) return false;
+  // 拒绝协议相对路径（//host/...）及 Windows UNC / 扩展 UNC 路径（\\server\share、\\?\UNC\...）。
+  if (!trimmed || /^[\\/]{2}/.test(trimmed)) return false;
   if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return true;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
     try {
       const url = new URL(trimmed);
-      if (url.protocol === "file:" || url.protocol === "tauri:" || url.protocol === "asset:") {
+      if (url.protocol === "file:") {
+        return url.hostname === "" || url.hostname.toLowerCase() === "localhost";
+      }
+      if (url.protocol === "tauri:" || url.protocol === "asset:") {
         return true;
       }
       if (url.protocol === "http:" || url.protocol === "https:") {

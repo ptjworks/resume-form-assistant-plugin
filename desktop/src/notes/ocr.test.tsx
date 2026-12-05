@@ -128,6 +128,28 @@ test("buildWorkerOptions 传 langPath 时 workerPath/corePath 必须为本地路
   ).toThrow(/本地路径/);
   expect(() => buildWorkerOptions({ assetsUrl: "https://cdn.example.com/ocr/" }, () => {})).toThrow(/本地路径/);
 
+  // 3b. 拒绝 Windows UNC 路径（\\server\share、\\?\UNC\...）及远程主机 file:// URL
+  for (const unc of [
+    "\\\\server\\share\\ocr",
+    "\\\\?\\UNC\\server\\share\\ocr",
+    "\\\\.\\UNC\\server\\share\\ocr",
+    "file://server/share/ocr",
+  ]) {
+    expect(() => buildWorkerOptions({ assetsUrl: unc }, () => {})).toThrow(/本地路径/);
+    expect(() =>
+      buildWorkerOptions(
+        { langPath: unc, workerPath: "/local/worker.min.js", corePath: "/local/core/" },
+        () => {},
+      ),
+    ).toThrow(/本地路径/);
+    expect(() =>
+      buildWorkerOptions(
+        { langPath: "/local/lang", workerPath: unc, corePath: "/local/core/" },
+        () => {},
+      ),
+    ).toThrow(/本地路径/);
+  }
+
   // 4. 只传 langPath 且没有本地 assetsUrl / document.baseURI 时直接报错，不回落 CDN
   const origDocument = globalThis.document;
   Object.defineProperty(globalThis, "document", { value: undefined, configurable: true });

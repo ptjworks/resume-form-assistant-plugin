@@ -2,9 +2,12 @@ import { DocxLimitError, extractDocxHtml } from "./docx-extract.ts";
 import { normalizeRadicals } from "./normalize-radicals.ts";
 import { parseHelpers } from "./parse-helpers.ts";
 import {
+  createPdfTimeoutError,
   ExtractCancelledError,
   extractPdfPages,
+  MAX_OCR_TOTAL_MS,
   PdfOcrLimitError,
+  raceWithPdfDeadline,
   type ExtractPdfPagesOptions,
   type PdfDocumentLike,
   type PdfExtractResult,
@@ -43,6 +46,8 @@ export interface ExtractTextOptions {
   onProgress?: (progress: PdfOcrProgress) => void;
   ocr?: ExtractPdfPagesOptions["ocr"];
   ocrLimits?: PdfOcrLimits;
+  /** 可选时钟函数（测试可注入假时钟，默认 Date.now）。 */
+  now?: () => number;
 }
 
 // 与插件 popup.js extractTextFromHtml 基本一致，多了下面这一步块级换行补丁。
@@ -95,9 +100,19 @@ function docxErrorMessageFor(error: unknown): string {
  * WKWebView 没有这些，legacy 构建自带对应 polyfill，版本仍是同一个 6.3.289。
  */
 async function extractBrowserPdfResult(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<PdfExtractResult> {
+  const now = options?.now ?? Date.now;
+  const totalTimeoutMs = options?.ocrLimits?.totalTimeoutMs ?? MAX_OCR_TOTAL_MS;
+  const deadline = options?.deadline !== undefined && Number.isFinite(options.deadline)
+    ? options.deadline
+    : now() + totalTimeoutMs;
+  const signal = options?.signal;
+
   ensureReadableStreamAsyncIterator();
-  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  const workerUrl = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
+  const pdfjs = await raceWithPdfDeadline(import("pdfjs-dist/legacy/build/pdf.mjs"), { deadline, now, signal });
+  const workerUrl = (
+    await raceWithPdfDeadline(import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"), { deadline, now, signal })
+  ).default;
+  if (now() >= deadline) throw createPdfTimeoutError();
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   const loadingTask = pdfjs.getDocument({
@@ -106,9 +121,17 @@ async function extractBrowserPdfResult(data: ArrayBuffer, options?: ExtractPdfPa
     cMapUrl: `${import.meta.env?.BASE_URL ?? "/"}pdfjs/cmaps/`,
   });
   try {
-    const document = await loadingTask.promise;
+    const document = await raceWithPdfDeadline(loadingTask.promise, {
+      deadline,
+      now,
+      signal,
+      onTimeoutOrAbort: () => {
+        void Promise.resolve(loadingTask.destroy?.()).catch(() => {});
+      },
+    });
+    if (now() >= deadline) throw createPdfTimeoutError();
     try {
-      return await extractPdfPages(document as unknown as PdfDocumentLike, options);
+      return await extractPdfPages(document as unknown as PdfDocumentLike, { ...options, deadline, now });
     } finally {
       document.cleanup?.();
     }
@@ -156,6 +179,9 @@ export async function extractResume(
   const primaryDeps = isExtractorsArg(depsOrOptions) ? depsOrOptions : undefined;
   const options: ExtractTextOptions = primaryDeps ? (maybeOptions ?? {}) : ((depsOrOptions as ExtractTextOptions | undefined) ?? {});
   const secondaryDeps = options.deps;
+  const now = options.now ?? Date.now;
+  // 120 秒（或自定义的 totalTimeoutMs）从拿到 File 开始读文件算起，一路透传到 PDF 加载、读文字层与 OCR。
+  const deadline = now() + (options.ocrLimits?.totalTimeoutMs ?? MAX_OCR_TOTAL_MS);
 
   if (options.signal?.aborted) throw new ExtractCancelledError();
   const ext = extensionOf(file.name);
@@ -177,14 +203,21 @@ export async function extractResume(
     }
   } else {
     try {
-      const buffer = await file.arrayBuffer();
+      const buffer = await raceWithPdfDeadline(file.arrayBuffer(), {
+        deadline,
+        now,
+        signal: options.signal,
+      });
       if (options.signal?.aborted) throw new ExtractCancelledError();
+      if (now() >= deadline) throw createPdfTimeoutError();
       const pdfOptions: ExtractPdfPagesOptions = {
         signal: options.signal,
         onProgress: options.onProgress,
         ocr: options.ocr,
         ocrLimits: options.ocrLimits,
         normalizeText: normalizeRadicals,
+        now,
+        deadline,
       };
       // 不展开注入的提取器对象，保留类实例原型方法和 this 绑定；显式注入 pdfToText 且未注入 pdfToResult 时走 pdfToText。
       const customPdfToResult = pickExtractor("pdfToResult", secondaryDeps, primaryDeps);

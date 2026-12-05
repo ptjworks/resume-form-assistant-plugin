@@ -490,12 +490,19 @@ function decodeXmlBytes(bytes: Uint8Array): string {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+class DocxXmlSecurityError extends Error {
+  constructor(message = "Word XML 包含不允许的 DTD 或实体声明。") {
+    super(message);
+    this.name = "DocxXmlSecurityError";
+  }
+}
+
 function parseXmlDocument(
   Parser: new (options?: Record<string, unknown>) => { parseFromString(xml: string, mimeType?: string): XmlDocument },
   xmlText: string,
 ): XmlDocument {
   if (DTD_OR_ENTITY_RE.test(xmlText)) {
-    throw new Error("Word XML 包含不允许的 DTD 或实体声明。");
+    throw new DocxXmlSecurityError();
   }
   let fatalError: string | null = null;
   const parser = new Parser({
@@ -689,22 +696,26 @@ export async function inspectDocxArchive(
     return text;
   };
 
-  const includeForMammoth = async (entry: JSZip.JSZipObject | null): Promise<void> => {
-    if (!entry) return;
+  const includeXmlForMammoth = async (entry: JSZip.JSZipObject | null): Promise<XmlDocument | null> => {
+    if (!entry) return null;
     const bytes = await readPartBytes(entry);
+    const text = await readPartText(entry);
+    // 所有交给 mammoth 的 XML 部件必须先过 DOCTYPE/ENTITY 检查和 XML 解析，不通过直接整份拒绝。
+    const parsed = parseXmlDocument(XmlParser, text);
     // mammoth 内部固定按 utf-8 解码 XML，UTF-16 部件先按 BOM 转成 UTF-8 再写入 STORE 包。
-    mammothParts.set(entry.name, hasUtf16Bom(bytes) ? encoder.encode(decodeXmlBytes(bytes)) : bytes);
+    mammothParts.set(entry.name, hasUtf16Bom(bytes) ? encoder.encode(text) : bytes);
+    return parsed;
   };
 
-  // [Content_Types].xml 和 _rels/.rels
-  await includeForMammoth(findEntryCaseInsensitive(zip, "[Content_Types].xml"));
+  // [Content_Types].xml 和 _rels/.rels（均先校验 XML 与 DTD/ENTITY，不吞错）
+  await includeXmlForMammoth(findEntryCaseInsensitive(zip, "[Content_Types].xml"));
 
   let documentPath = "word/document.xml";
   const rootRelsEntry = findEntryCaseInsensitive(zip, "_rels/.rels");
   if (rootRelsEntry) {
-    await includeForMammoth(rootRelsEntry);
-    try {
-      const rootRels = parseRelationships(parseXmlDocument(XmlParser, await readPartText(rootRelsEntry)));
+    const rootRelsDoc = await includeXmlForMammoth(rootRelsEntry);
+    if (rootRelsDoc) {
+      const rootRels = parseRelationships(rootRelsDoc);
       for (const rel of rootRels.values()) {
         if (!rel.external && /\/officeDocument$/i.test(rel.type)) {
           const resolved = resolveOpcTarget("", rel.target);
@@ -714,9 +725,6 @@ export async function inspectDocxArchive(
           }
         }
       }
-    } catch (error) {
-      if (error instanceof DocxLimitError) throw error;
-      // _rels/.rels XML 损坏时退回默认 word/document.xml，交由后续校验处理。
     }
   }
 
@@ -735,26 +743,23 @@ export async function inspectDocxArchive(
   // 2. 提取 mammoth 漏掉的 DrawingML 文本框
   const missingTextboxLines = extractMissingDrawingMlTextboxes(docRoot);
 
-  // 3. 解析主文档关系表，先按实际路径校验 mammoth 会读的辅助部件及它们的 .rels
+  // 3. 解析主文档关系表，先按实际路径校验 mammoth 会读的辅助部件及它们的 .rels（均检查 DTD/ENTITY 与 XML 合法性）
   const docDir = docEntry.name.includes("/") ? docEntry.name.slice(0, docEntry.name.lastIndexOf("/")) : "";
   const docRelsEntry = findEntryCaseInsensitive(zip, relationshipsPathFor(docEntry.name));
   let docRels = new Map<string, RelationshipEntry>();
   if (docRelsEntry) {
-    await includeForMammoth(docRelsEntry);
-    try {
-      docRels = parseRelationships(parseXmlDocument(XmlParser, await readPartText(docRelsEntry)));
-    } catch (error) {
-      if (error instanceof DocxLimitError) throw error;
-      // 关系表 XML 损坏时按默认回落路径检查辅助部件。
+    const docRelsDoc = await includeXmlForMammoth(docRelsEntry);
+    if (docRelsDoc) {
+      docRels = parseRelationships(docRelsDoc);
     }
   }
 
   for (const part of MAMMOTH_RELATED_PARTS) {
     const entry = resolveRelatedPartEntry(zip, docRels, docDir, part.name, `word/${part.name}.xml`);
     if (!entry) continue;
-    await includeForMammoth(entry);
+    await includeXmlForMammoth(entry);
     if (part.withRels) {
-      await includeForMammoth(findEntryCaseInsensitive(zip, relationshipsPathFor(entry.name)));
+      await includeXmlForMammoth(findEntryCaseInsensitive(zip, relationshipsPathFor(entry.name)));
     }
   }
 
@@ -770,7 +775,7 @@ export async function inspectDocxArchive(
           evenAndOddHeaders = isOnOffEnabled(firstChildElement(settingsDoc.documentElement, "evenAndOddHeaders"));
         }
       } catch (error) {
-        if (error instanceof DocxLimitError) throw error;
+        if (error instanceof DocxLimitError || error instanceof DocxXmlSecurityError) throw error;
         // settings.xml 损坏时默认不启用奇偶页不同页眉
       }
     }
@@ -806,7 +811,7 @@ export async function inspectDocxArchive(
         headerLines.push(...lines);
       }
     } catch (error) {
-      if (error instanceof DocxLimitError) throw error;
+      if (error instanceof DocxLimitError || error instanceof DocxXmlSecurityError) throw error;
       // 单个损坏的页眉不阻断正文提取
     }
   }
