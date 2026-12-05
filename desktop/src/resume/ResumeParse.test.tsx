@@ -736,3 +736,25 @@ test("读取简历期间 get_ai_settings_cmd 失败时立即中止后台提取�
   expect(extractSignal?.aborted).toBe(true);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("PDF 部分扫描页 OCR 未能识别时，确认框里直接提示哪几页没能识别并仍可发送", async () => {
+  const user = userEvent.setup();
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    return null;
+  }) as Invoke;
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse
+        onCreated={vi.fn()}
+        extract={async () => ({ text: "张三\n资深前端工程师", ocrFailedPages: [2, 4] })}
+      />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
+  expect(within(dialog).getByText("第 2、4 页没能识别。")).toBeTruthy();
+  expect(within(dialog).getByRole("button", { name: "发送并解析" })).toHaveProperty("disabled", false);
+});

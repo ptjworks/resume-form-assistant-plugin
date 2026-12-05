@@ -3,10 +3,11 @@ import { normalizeRadicals } from "./normalize-radicals.ts";
 import { parseHelpers } from "./parse-helpers.ts";
 import {
   ExtractCancelledError,
-  extractPdfPagesText,
+  extractPdfPages,
   PdfOcrLimitError,
   type ExtractPdfPagesOptions,
   type PdfDocumentLike,
+  type PdfExtractResult,
   type PdfOcrAdapter,
   type PdfOcrLimits,
   type PdfOcrProgress,
@@ -15,6 +16,12 @@ import { ensureReadableStreamAsyncIterator } from "./readable-stream-iterator.ts
 
 export { ExtractCancelledError, PdfOcrLimitError };
 export type { PdfOcrAdapter, PdfOcrLimits, PdfOcrProgress as ExtractProgress };
+
+export interface ExtractResult {
+  text: string;
+  /** PDF 中未能完成 OCR 识别的页码（1-based）；非 PDF 或全部成功时为空数组。 */
+  ocrFailedPages: number[];
+}
 
 export const MAX_RESUME_BYTES = 10 * 1024 * 1024;
 export type ResumeExtension = "pdf" | "docx" | "txt";
@@ -27,6 +34,7 @@ export function extensionOf(name: string): ResumeExtension | null {
 export interface Extractors {
   docxToHtml(data: ArrayBuffer): Promise<string>;
   pdfToText(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<string>;
+  pdfToResult?(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<PdfExtractResult>;
 }
 
 export interface ExtractTextOptions {
@@ -86,53 +94,63 @@ function docxErrorMessageFor(error: unknown): string {
  * `Promise.withResolvers`、`Uint8Array.fromBase64`），桌面最低支持到 macOS 11 的
  * WKWebView 没有这些，legacy 构建自带对应 polyfill，版本仍是同一个 6.3.289。
  */
+async function extractBrowserPdfResult(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<PdfExtractResult> {
+  ensureReadableStreamAsyncIterator();
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const workerUrl = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const loadingTask = pdfjs.getDocument({
+    data: bytes,
+    cMapPacked: true,
+    cMapUrl: `${import.meta.env?.BASE_URL ?? "/"}pdfjs/cmaps/`,
+  });
+  try {
+    const document = await loadingTask.promise;
+    try {
+      return await extractPdfPages(document as unknown as PdfDocumentLike, options);
+    } finally {
+      document.cleanup?.();
+    }
+  } finally {
+    await loadingTask.destroy?.();
+  }
+}
+
 export const browserExtractors: Extractors = {
   async docxToHtml(data) {
     return extractDocxHtml(data);
   },
+  async pdfToResult(data, options) {
+    return extractBrowserPdfResult(data, options);
+  },
   async pdfToText(data, options) {
-    ensureReadableStreamAsyncIterator();
-    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    const workerUrl = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
-    pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-    const loadingTask = pdfjs.getDocument({
-      data: bytes,
-      cMapPacked: true,
-      cMapUrl: `${import.meta.env?.BASE_URL ?? "/"}pdfjs/cmaps/`,
-    });
-    try {
-      const document = await loadingTask.promise;
-      try {
-        return await extractPdfPagesText(document as unknown as PdfDocumentLike, options);
-      } finally {
-        document.cleanup?.();
-      }
-    } finally {
-      await loadingTask.destroy?.();
-    }
+    const result = await extractBrowserPdfResult(data, options);
+    return result.text;
   },
 };
 
 function isExtractorsArg(arg: Extractors | ExtractTextOptions | undefined): arg is Extractors {
-  return Boolean(arg && ("docxToHtml" in arg || "pdfToText" in arg));
+  return Boolean(arg && ("docxToHtml" in arg || "pdfToText" in arg || "pdfToResult" in arg));
 }
 
-export async function extractText(
+export async function extractResume(
   file: File,
-  depsOrOptions?: Extractors | ExtractTextOptions,
+  depsOrOptions?: Partial<Extractors> | ExtractTextOptions,
   maybeOptions?: ExtractTextOptions,
-): Promise<string> {
-  const options: ExtractTextOptions = isExtractorsArg(depsOrOptions)
-    ? { ...maybeOptions, deps: { ...depsOrOptions, ...maybeOptions?.deps } }
-    : (depsOrOptions ?? {});
-  const deps: Extractors = { ...browserExtractors, ...options.deps };
+): Promise<ExtractResult> {
+  const options: ExtractTextOptions = isExtractorsArg(depsOrOptions as Extractors | ExtractTextOptions | undefined)
+    ? { ...maybeOptions, deps: { ...(depsOrOptions as Partial<Extractors>), ...maybeOptions?.deps } }
+    : ((depsOrOptions as ExtractTextOptions | undefined) ?? {});
+  const customDeps = options.deps;
+  const deps: Extractors = { ...browserExtractors, ...customDeps };
 
   if (options.signal?.aborted) throw new ExtractCancelledError();
   const ext = extensionOf(file.name);
   if (!ext) throw new Error("只支持 PDF、Word（.docx）或 TXT 简历。");
   if (file.size > MAX_RESUME_BYTES) throw new Error("文件超过 10 MB，不像是简历，确认选对了文件。");
   let text: string;
+  let ocrFailedPages: number[] = [];
   if (ext === "txt") {
     text = (await file.text()).trim();
     if (options.signal?.aborted) throw new ExtractCancelledError();
@@ -149,15 +167,22 @@ export async function extractText(
     try {
       const buffer = await file.arrayBuffer();
       if (options.signal?.aborted) throw new ExtractCancelledError();
-      text = normalizeRadicals(
-        await deps.pdfToText(buffer, {
-          signal: options.signal,
-          onProgress: options.onProgress,
-          ocr: options.ocr,
-          ocrLimits: options.ocrLimits,
-          normalizeText: normalizeRadicals,
-        }),
-      ).trim();
+      const pdfOptions: ExtractPdfPagesOptions = {
+        signal: options.signal,
+        onProgress: options.onProgress,
+        ocr: options.ocr,
+        ocrLimits: options.ocrLimits,
+        normalizeText: normalizeRadicals,
+      };
+      // 如果调用方显式注入了 pdfToText 而没注入 pdfToResult，走其注入的 pdfToText；否则走 pdfToResult 保留未识别页码。
+      const useCustomPdfToText = Boolean(customDeps?.pdfToText && !customDeps?.pdfToResult);
+      if (useCustomPdfToText || !deps.pdfToResult) {
+        text = normalizeRadicals(await deps.pdfToText(buffer, pdfOptions)).trim();
+      } else {
+        const result = await deps.pdfToResult(buffer, pdfOptions);
+        text = normalizeRadicals(result.text).trim();
+        ocrFailedPages = result.ocrFailedPages;
+      }
     } catch (error) {
       if (error instanceof ExtractCancelledError) throw error;
       throw new Error(pdfErrorMessageFor(error));
@@ -167,5 +192,14 @@ export async function extractText(
     }
   }
   if (!text) throw new Error("简历中没有可发送给 AI 的文字。");
-  return text;
+  return { text, ocrFailedPages };
+}
+
+export async function extractText(
+  file: File,
+  depsOrOptions?: Extractors | ExtractTextOptions,
+  maybeOptions?: ExtractTextOptions,
+): Promise<string> {
+  const result = await extractResume(file, depsOrOptions, maybeOptions);
+  return result.text;
 }

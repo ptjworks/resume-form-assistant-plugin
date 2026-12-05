@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   computeOcrViewport,
   countEffectivePageChars,
+  createBrowserPdfOcrAdapter,
   ExtractCancelledError,
+  extractPdfPages,
   extractPdfPagesText,
   PdfOcrLimitError,
   type PdfDocumentLike,
@@ -159,25 +161,202 @@ test("OCR 识别中途取消会立刻停止后续页并释放 worker", async () 
   assert.equal(disposed, true);
 });
 
-test("OCR 总耗时超限时报错并释放 worker", async () => {
-  const doc = makePdfDoc([[], []]);
-  let disposed = false;
+test("OCR 总耗时超限时：已有可用页保留文字并标出未识别页；全页无可用文字才报错并释放 worker", async () => {
+  // 1. 第一页成功、总时限在第二页前耗尽：保留第一页结果、不再开始第二页、标出第 2 页未识别并释放 worker
+  const docPartial = makePdfDoc([[], []]);
+  let disposedPartial = false;
+  const startedPages: number[] = [];
+  const partial = await extractPdfPages(docPartial, {
+    ocrLimits: { totalTimeoutMs: 20 },
+    ocr: {
+      async recognizePage(_page, ctx) {
+        startedPages.push(ctx.pageNumber);
+        await new Promise((resolve) => setTimeout(resolve, 35));
+        return "第一页扫描识别出的完整简历正文信息";
+      },
+      async dispose() {
+        disposedPartial = true;
+      },
+    },
+  });
+  assert.deepEqual(startedPages, [1]);
+  assert.equal(partial.text, "第一页扫描识别出的完整简历正文信息");
+  assert.deepEqual(partial.ocrFailedPages, [2]);
+  assert.equal(disposedPartial, true);
+
+  // 2. 所有页都没有可用文字且超限时：整体报错并释放 worker
+  const docAllEmpty = makePdfDoc([[], []]);
+  let disposedEmpty = false;
   await assert.rejects(
-    extractPdfPagesText(doc, {
+    extractPdfPages(docAllEmpty, {
       ocrLimits: { totalTimeoutMs: 20 },
       ocr: {
         async recognizePage() {
           await new Promise((resolve) => setTimeout(resolve, 35));
-          return "第一页文字";
+          return "";
         },
         async dispose() {
-          disposed = true;
+          disposedEmpty = true;
         },
       },
     }),
     /扫描件识别超时/,
   );
-  assert.equal(disposed, true);
+  assert.equal(disposedEmpty, true);
+});
+
+test("单页 OCR 报错或初始化失败时保留其余页文字层并标出未识别页；用户取消照旧中止", async () => {
+  const richPage = [
+    lineItem("王芳｜资深算法工程师｜负责推荐系统召回与粗排架构优化，主导多代模型上线与性能提升，熟悉 Python、C++ 与分布式训练。", 700),
+  ];
+  const sparseWithHint = [lineItem("附页标题", 700)];
+  const pureScan: PdfTextItem[] = [];
+
+  // 1. 第 2 页 OCR 抛错，第 3 页继续识别成功：不拖垮整份 PDF，第 2 页保留原文字层并标出页码
+  const calls: number[] = [];
+  const mixed = await extractPdfPages(makePdfDoc([richPage, sparseWithHint, pureScan]), {
+    ocr: {
+      async recognizePage(_page, ctx) {
+        calls.push(ctx.pageNumber);
+        if (ctx.pageNumber === 2) throw new Error("worker crashed");
+        return "第三页扫描识别出的完整项目经历和奖项说明，内容完整可用。";
+      },
+    },
+  });
+  assert.deepEqual(calls, [2, 3]);
+  assert.deepEqual(mixed.ocrFailedPages, [2]);
+  assert.ok(mixed.text.includes("王芳｜资深算法工程师"));
+  assert.ok(mixed.text.includes("附页标题"));
+  assert.ok(mixed.text.includes("第三页扫描识别出的完整项目经历"));
+
+  // 2. OCR 初始化失败（工厂抛错）且存在正常文字页：保留文字层并标出全部未识别扫描页
+  const initFailed = await extractPdfPages(makePdfDoc([richPage, pureScan]), {
+    ocr: async () => {
+      throw new Error("OCR worker init failed");
+    },
+  });
+  assert.deepEqual(initFailed.ocrFailedPages, [2]);
+  assert.ok(initFailed.text.includes("王芳｜资深算法工程师"));
+
+  // 3. 全部页面都无可用文字且 OCR 报错：整体报错
+  await assert.rejects(
+    extractPdfPages(makePdfDoc([pureScan, pureScan]), {
+      ocr: {
+        async recognizePage() {
+          throw new Error("ocr boom");
+        },
+      },
+    }),
+    /ocr boom/,
+  );
+
+  // 4. 混合 PDF 中途用户取消：即使第一页已有文字，仍立即抛出 ExtractCancelledError
+  const controller = new AbortController();
+  await assert.rejects(
+    extractPdfPages(makePdfDoc([richPage, pureScan]), {
+      signal: controller.signal,
+      ocr: {
+        async recognizePage() {
+          controller.abort();
+          throw new Error("late error");
+        },
+      },
+    }),
+    (err: unknown) => err instanceof ExtractCancelledError,
+  );
+});
+
+test("总时限从 extractPdfPages 入口起算，覆盖页面渲染耗时并在超时后取消渲染且不再开始下一页", async () => {
+  // 1. 文本层读取耗时后，传给 recognizePage 的 deadline / remainingMs 已扣除已消耗时间
+  const startedAt = Date.now();
+  let observedDeadline = 0;
+  let observedRemaining = 0;
+  const slowReadDoc: PdfDocumentLike = {
+    numPages: 2,
+    async getPage(pageNumber) {
+      return {
+        async getTextContent() {
+          if (pageNumber === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            return {
+              items: [lineItem("赵云｜后端研发工程师｜负责高并发网关与存储引擎研发，具有丰富的分布式系统调优经验与线上故障排查能力。", 700)],
+            };
+          }
+          return { items: [] };
+        },
+        cleanup() {},
+      };
+    },
+    cleanup() {},
+  };
+  await extractPdfPages(slowReadDoc, {
+    ocrLimits: { totalTimeoutMs: 500 },
+    ocr: {
+      async recognizePage(_page, ctx) {
+        observedDeadline = ctx.deadline;
+        observedRemaining = ctx.remainingMs;
+        return "第二页识别内容，包含教育背景与证书说明，长度足够通过阈值。";
+      },
+    },
+  });
+  assert.ok(observedDeadline <= startedAt + 550);
+  assert.ok(observedRemaining < 495);
+
+  // 2. 浏览器适配器渲染超时时会主动 cancel renderTask 并抛出 OcrTimeoutError
+  let cancelledRender = false;
+  const origDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = {
+    createElement() {
+      return {
+        width: 0,
+        height: 0,
+        getContext() {
+          return { fillStyle: "", fillRect() {} };
+        },
+        toDataURL() {
+          return "data:image/png;base64,AA==";
+        },
+      };
+    },
+  };
+  try {
+    const adapter = createBrowserPdfOcrAdapter();
+    await assert.rejects(
+      adapter.recognizePage(
+        {
+          async getTextContent() {
+            return { items: [] };
+          },
+          getViewport({ scale }) {
+            return { width: 600 * scale, height: 800 * scale };
+          },
+          render() {
+            return {
+              promise: new Promise(() => {}),
+              cancel() {
+                cancelledRender = true;
+              },
+            };
+          },
+        },
+        {
+          pageNumber: 1,
+          totalPages: 1,
+          deadline: Date.now() + 20,
+          remainingMs: 20,
+          limits: { targetScale: 2, maxPixels: 4_000_000, maxDimension: 3_200 },
+        },
+      ),
+      (err: unknown) => err instanceof Error && err.name === "OcrTimeoutError",
+    );
+    assert.equal(cancelledRender, true);
+  } finally {
+    if (origDocument === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = origDocument;
+    }
+  }
 });
 
 test("computeOcrViewport 限制大尺寸页面的最大像素和最大边长并换算 DPI", () => {
