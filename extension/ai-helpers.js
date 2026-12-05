@@ -1131,6 +1131,8 @@
     const monthList = new Set(usable.map(({ option }) => monthOf(option)).filter(Boolean)).size === 12;
     const month = monthList ? wanted || Number(englishDateParts(target)?.month || 0) : 0;
     if (month) return usable.find(({ option }) => monthOf(option) === month)?.index ?? -1;
+    // 带年份却认不出单个月份的（「May 2023 - Present」整段起止），不能因为带着「Present」落到那一项上。
+    if (monthList && /(?:19|20)\d{2}/.test(target)) return -1;
 
     if ([ID_TYPE_NAMES.hkmo[0], ID_TYPE_NAMES.tw[0]].includes(normalizedTarget)) {
       index = findUsable((option) => normalizeText(optionText(option)) === JOINT_RESIDENCE);

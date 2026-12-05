@@ -63,6 +63,12 @@ test("an English month list takes one month, never a month picked out of a longe
   assert.equal(picked(open, "Present"), "Present / 至今");
   assert.equal(picked(open, "至今"), "Present / 至今");
   assert.equal(picked(open, "May 2023 - Aug 2023"), "");
+  // 整段起止也不能因为带着「Present」落到「Present」上。
+  const present = options([...MONTHS, "Present"]);
+  assert.equal(picked(present, "Present"), "Present");
+  for (const range of ["May 2023 - Present", "June 2023 – Present", "Feb 2023 - Present", "May 2023 - Present (internship)"]) {
+    assert.equal(picked(present, range), "", range);
+  }
   // 不是月份列表的照旧。
   assert.equal(picked(options(["01", "09"]), "09"), "09");
 });
