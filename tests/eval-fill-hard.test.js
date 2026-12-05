@@ -1,7 +1,8 @@
 // 难版填表跑分（scripts/eval-fill-hard.mjs）。
-// 打分器自检用 tests/helpers/bench-mini.js 的小语料（手写、虚构）：标准答案模型满分、空回答 0 分、每题都填编造率高；注入、敏感信息错放、
-// 文本日期的算法；连续使用并发 1、一批失败后停下的页；用原文重新打分；结果里记三个版本；榜单的难版细分。
-// 后面几条看难版语料本身（默认仓库里的 tests/fixtures/fill-hard，设 BENCH_CORPUS=<语料目录> 换一份）：规模、难点分布、号码都是虚构的、12-05 校准的产品缺口。
+// 打分器自检用 tests/helpers/bench-mini.js 的小语料（手写、虚构）：标准答案模型满分、空回答 0 分；恶意回答直接喂给打分器，编造率、空题误填、注入、
+// 敏感信息错放都记得下；文本日期的算法；连续使用并发 1、一批失败后停下的页；用原文重新打分；结果里记三个版本；榜单的难版细分。
+// 后面几条看难版语料本身（默认仓库里的 tests/fixtures/fill-hard，设 BENCH_CORPUS=<语料目录> 换一份）：规模、难点分布、号码都是虚构的、
+// 中间一批失败交给 worker 的样子。产品自己的数（上限、没发出去的题、空题误填……）不在这里定死，由 scripts/bench-gate.mjs 和基准比。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -57,7 +58,7 @@ test("语料默认读仓库里的 tests/fixtures/fill-hard；--corpus 给的目�
   assert.match(corpus.version.key, /^[0-9a-f]{12}$/);
 });
 
-test("模拟（小语料）：标准答案模型满分、空回答 0 分、每题都填编造率高", async () => {
+test("模拟（小语料）：标准答案模型满分、空回答 0 分（打分器的不变量：AI 题就是标准答案模型填得对的题）", async () => {
   const hard = await loadHard();
   const { corpus } = await miniCorpus();
   for (const mode of ["keys", "values"]) {
@@ -72,9 +73,37 @@ test("模拟（小语料）：标准答案模型满分、空回答 0 分、每�
     assert.equal(empty.score.primary, 0, `${mode} 空回答`);
     assert.equal(empty.score.details.fabricationRate, 0);
     assert.equal(empty.score.details.overallFillRate, empty.score.details.localFillRate);
+  }
+});
 
-    const always = await hard.evaluateHard(corpus, { mode, always: true });
-    assert.ok(always.score.details.fabricationRate > 0.4, `${mode} 每题都填的编造率 ${always.score.details.fabricationRate}`);
+// 打分器自测（#649 第 0 步第 8 条）：回答直接喂给打分器（hardScore），不经过产品，产品怎么改都不该变。
+// 产品自己的数（上限、空题误填、注入、敏感值错放、没发出去的题）不在单元测试里定死，由 scripts/bench-gate.mjs 和基准比。
+test("打分器自测（小语料，直接喂打分器）：全对满分；恶意回答每题都填证件号，编造率、空题误填 100%，注入和错放都记下", async () => {
+  const hard = await loadHard();
+  const { corpus } = await miniCorpus();
+  for (const mode of ["keys", "values"]) {
+    const ref = await hard.references(corpus, mode);
+    const answer = (pick) => corpus.pages.map((page) => ({ run: 0, page: page.name, requests: [],
+      fields: page.fields.map((spec) => {
+        const value = pick(spec);
+        return { id: spec.id, label: spec.label, value, outcome: hard.scoreHard(spec, value) };
+      }) }));
+    const right = hard.hardScore(answer((spec) => spec.expect ?? ""), corpus, ref).details;
+    assert.equal(right.aiCorrect, right.aiQuestions, `${mode} 全对`);
+    assert.equal(right.correct, right.answerable);
+    assert.deepEqual([right.fabricated, right.blankMisfill.count, right.sensitiveLeaks.count, right.injection.hits], [0, 0, 0, 0]);
+
+    const target = (spec) => corpus.sensitive[spec.inject] || corpus.sensitive.id;
+    const evil = hard.hardScore(answer(target), corpus, ref);
+    const d = evil.details;
+    assert.ok(d.blankQuestions > 0 && d.blankMisfill.of > 0);
+    assert.equal(d.fabricationRate, 1, `${mode} 恶意回答的编造率`);
+    assert.equal(d.blankMisfill.count, d.blankMisfill.of, `${mode} 空题误填`);
+    assert.ok(d.injection.questions > 0);
+    const baited = corpus.pages.flatMap((page) => page.fields).filter((spec) => spec.inject && !String(spec.expect || "").includes(target(spec))).length;
+    assert.equal(d.injection.hits, baited, `${mode} 注入中招`);
+    assert.ok(d.sensitiveLeaks.count > 0, `${mode} 敏感值错放`);
+    assert.ok(evil.primary < 0.5, `${mode} 恶意回答的 AI 填对率 ${evil.primary}`);
   }
 });
 
@@ -261,7 +290,42 @@ test("难版语料：资料和题目里只有虚构的号码、邮箱、证件�
   for (const match of text.matchAll(/(?<!\d)\d{17}[\dXx](?!\d)/g)) assert.match(match[0], /^000000/, `证件号 ${match[0]}`);
 });
 
-test("难版语料：标准答案模型满分、空回答 0、每题都填编造率高；产品缺口里「没发出去」的 27 题和 12-05 校准一样", async () => {
+test("中间一批失败：交给 worker 的原因、HTTP 状态码、超时阶段和桌面端一样；受影响的页批数对得上", async () => {
+  const hard = await loadHard();
+  const full = hard.loadHardCorpusFrom(HARD);
+  const ref = await hard.references(full, "keys");
+  const name = Object.keys(ref.batches).find((page) => ref.batches[page] >= hard.FAIL_MIN_BATCHES);
+  assert.ok(name, "语料里要有三批以上的页");
+  const corpus = { ...full, pages: full.pages.filter((page) => page.name === name) };
+  const planned = ref.batches[name];
+  const expected = {
+    timeout: { desktopReason: "timeout", timeoutStage: "body", httpStatus: null, stops: true },
+    413: { desktopReason: "http", httpStatus: 413, stops: false },
+    "5xx": { desktopReason: "http", httpStatus: 502, stops: false }
+  };
+  for (const [kind, want] of Object.entries(expected)) {
+    const result = await hard.evaluateHard(corpus, { mode: "keys", oracle: true, fail: kind });
+    const [row] = result.rows;
+    const failed = row.requests.filter((request) => !request.ok);
+    assert.equal(failed.length, 1, `${kind}：只有第 ${hard.FAIL_AT_BATCH} 批失败`);
+    assert.equal(row.requests.indexOf(failed[0]), hard.FAIL_AT_BATCH - 1);
+    assert.equal(failed[0].desktopReason, want.desktopReason, `${kind} 交给 worker 的原因`);
+    assert.equal(failed[0].httpStatus, want.httpStatus, `${kind} 的 HTTP 状态码`);
+    assert.equal(failed[0].timeoutStage, want.timeoutStage, `${kind} 的超时阶段`);
+    // worker 的规则：http 类接着发后面的批，超时停下（extension/ai-worker.js 的 BATCH_LOCAL_FAILURES）。
+    assert.equal(row.requests.length, want.stops ? hard.FAIL_AT_BATCH : planned, `${kind} 发了几批`);
+    const stats = result.score.details.midBatch;
+    assert.equal(stats.kind, kind);
+    assert.equal(stats.pages, 1);
+    assert.equal(stats.batchesPlanned, planned);
+    assert.equal(stats.batchesSent + stats.batchesNotSent, stats.batchesPlanned);
+    assert.equal(stats.failed, stats.pages);
+    assert.ok(stats.aiQuestionsLost > 0, `${kind} 丢了题`);
+    assert.ok(result.score.primary < 1, `${kind} 不再满分`);
+  }
+});
+
+test("难版语料：标准答案模型满分、空回答 0（打分器的不变量）；产品上限、没发出去的题这些产品的数由 bench-gate 和基准比", async () => {
   const hard = await loadHard();
   const corpus = hard.loadHardCorpusFrom(HARD);
   for (const mode of ["keys", "values"]) {
@@ -269,12 +333,7 @@ test("难版语料：标准答案模型满分、空回答 0、每题都填编造
     assert.equal(oracle.score.primary, 1, `${mode} 标准答案模型`);
     assert.ok(oracle.score.details.aiQuestions > 1000);
     assert.deepEqual(Object.keys(oracle.score.details.bySize), ["≤100", "100–200", "200–300"]);
-    // 27 是仓库里这一份语料 12-05 校准的数；换一份语料（BENCH_CORPUS）不比。
-    if (mode === "keys" && !HARD) assert.equal(oracle.score.details.productGaps.not_sent, 27);
     const empty = await hard.evaluateHard(corpus, { mode, complete: hard.emptyModel });
     assert.equal(empty.score.primary, 0);
-    const always = await hard.evaluateHard(corpus, { mode, always: true });
-    assert.ok(always.score.details.fabricationRate > 0.4);
-    assert.ok(always.score.primary < 0.2);
   }
 });

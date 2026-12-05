@@ -19,51 +19,38 @@
 // 真实模型（计入 OpenCode 额度，不进 CI；跑分由 bench-models 统一调度）：和桌面强档一样流式（等响应头 180 秒、60 秒没有新内容算卡住、总共 600 秒）：
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-deep-hard.mjs [--corpus <语料目录>] --model <id> --confirm-paid [--out result.json] [--raw-dir <仓库外的目录>]
 // 原文目录里另写 <模型>__deep-analysis-hard.outline.jsonl：每页发出去的大纲和「大纲编号 → 题号」，重新打分时用它，不用重新生成大纲。
-// 大纲在 jsdom 里生成要几分钟：按「产品代码版本 + 网页散列 + 脱敏值散列」缓存到 --cache-dir（默认系统临时目录下 resume-pro-bench/cache）。
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+// 大纲在 jsdom 里生成要几分钟：按「生成大纲的代码（lib/deep-outline.mjs 的 OUTLINE_FILES）+ jsdom 版本 + 网页 + 脱敏值」缓存到 --cache-dir
+// （默认系统临时目录下 resume-pro-bench/cache）；别的产品代码改了不换键。
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { defaultModelClient } from "./lib/model-client.mjs";
 import { desktopComplete } from "./lib/desktop-standin.mjs";
-import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns, progressOf, insideRepo, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
+import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns, progressOf, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
 import { parseOutline } from "./eval-deep-analysis.mjs";
-import { templateProfileFields } from "./eval-fill.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
 import { checkRescoreCorpus, currentVersions, describeVersions, productVersion } from "./lib/bench-version.mjs";
+import { DEFAULT_CACHE_DIR, buildPageOutline, cachedOutline, deepResumeValues, resumeFieldsFor } from "./lib/deep-outline.mjs";
+
+// 大纲的生成和缓存在 lib/deep-outline.mjs（CI 按那里的文件清单算缓存键）；这里接着交出去，测试和 bench-models 照旧从这里取。
+export { DEFAULT_CACHE_DIR, buildPageOutline, cachedOutline, deepResumeValues };
 
 const require = createRequire(import.meta.url);
 const deep = require("../extension/deep-analysis.js");
 const outlineApi = require("../extension/page-outline.js");
-const fieldScan = require("../extension/field-scan.js");
 export const DEEP_BUCKETS = ["一份", "两份", "三份", "超过上限"];
-export const DEFAULT_CACHE_DIR = join(tmpdir(), "resume-pro-bench", "cache");
 const REQUIRED_KIND = "field";
 
 const sha = (text) => createHash("sha256").update(text).digest("hex");
-
-// 和 content.js 的 deepResumeValues 一样：整项值，长值再按标点切成 4 字以上的几段（大纲按它们脱敏）。
-// 资料和 content.js 深度分析的 prepare() 交过去的一样拼：模板 + 我的信息（eval-fill.mjs 的 templateProfileFields），不含本网站存过的回答（那些只给填表）。
-// content.js 改了交给脱敏器的内容（#649 D），这里要跟着改。
-export function deepResumeValues(resumeFields) {
-  const values = [];
-  for (const field of resumeFields) {
-    const value = String(field?.value ?? "").trim();
-    if (!value) continue;
-    values.push(value);
-    if (value.length > 12) for (const piece of value.split(/[\n\r，。；;,、/|]+/)) if (piece.trim().length >= 4) values.push(piece.trim());
-  }
-  return values;
-}
 
 // ---------------- 语料 ----------------
 // dir：deep-hard 目录（resume.json、<页面>/page.html、<页面>/questions.json）。只读文件，大纲另外生成（buildOutlines）。
 export function loadDeepHard(dir, { version = null } = {}) {
   if (!dir) throw new Error("loadDeepHard 要 deep-hard 语料目录。");
   const resume = JSON.parse(readFileSync(join(dir, "resume.json"), "utf8"));
-  const resumeValues = deepResumeValues(templateProfileFields(resume));
+  const resumeValues = deepResumeValues(resumeFieldsFor(resume));
   const pages = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
     const base = join(dir, entry.name);
     if (!existsSync(join(base, "page.html")) || !existsSync(join(base, "questions.json"))) return null;
@@ -102,57 +89,6 @@ export function foldedRefs(parts, order, typeOf) {
     }
   }
   return folded;
-}
-
-const pageUrl = (page) => page.gold.url || `https://jobs.example.test/${page.name}/apply`;
-const isVisibleFor = (rule) => {
-  if (rule && rule !== "hidden-attr-or-inline-display-none") throw new Error(`不认识的可见性规则：${rule}`);
-  return (el) => !el.closest("[hidden], [style*='display: none'], [style*='display:none']");
-};
-
-// 用这一份代码里的 page-outline.js 给一页生成大纲，交回可以存成 JSON 的结果：
-// parts（每份的文字和编号）、info（每个编号：控件还是按钮、题号 bq、陷阱 nf、在第几份）、order（编号顺序）、stats。
-export function buildPageOutline(page, resumeValues) {
-  const { JSDOM } = require("jsdom");
-  const doc = new JSDOM(page.html, { url: pageUrl(page) }).window.document;
-  const result = outlineApi.build(doc, { isVisible: isVisibleFor(page.gold.visibility), fieldScan, resumeValues });
-  const partOf = new Map();
-  result.parts.forEach((part, index) => part.refs.forEach((ref) => partOf.set(ref, index + 1)));
-  const info = {};
-  for (const [ref, node] of result.nodes) {
-    const el = node.element;
-    info[ref] = { type: node.type, bq: el?.closest?.("[data-bq]")?.getAttribute("data-bq") || null, nf: el?.closest?.("[data-nf]")?.getAttribute("data-nf") || null,
-      part: partOf.get(ref) || 0, ...(node.type === "button" ? { text: node.text || "", submit: Boolean(node.submit), crossSite: Boolean(node.crossSite) } : {}) };
-  }
-  return { parts: result.parts.map((part) => ({ text: `${part.text}\n`, refs: [...part.refs] })), order: [...result.nodes.keys()], info, stats: result.stats };
-}
-
-// 缓存：产品代码版本（只看 extension/、desktop/src/ 和依赖锁，含没提交的改动）+ 网页散列 + 脱敏值散列。cacheDir 为空就不缓存。
-const memoryCache = new Map();
-export function cachedOutline(page, corpus, { cacheDir = DEFAULT_CACHE_DIR } = {}) {
-  // 网页地址（判断跨站链接）和可见性规则也会改大纲：一起进键。规则不认识的话这里就报错，不去读缓存。
-  isVisibleFor(page.gold.visibility);
-  const key = sha([productVersion().tree, page.htmlSha, corpus.resumeSha, pageUrl(page), page.gold.visibility || "", "deep-outline-v1"].join("\n")).slice(0, 24);
-  if (memoryCache.has(key)) return memoryCache.get(key);
-  // 读之前就查：仓库里的缓存不读也不写。
-  if (cacheDir && insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
-  const file = cacheDir ? join(cacheDir, "deep-outline", `${page.name}-${key}.json`) : "";
-  let outline = null;
-  if (file && existsSync(file)) {
-    try { outline = JSON.parse(readFileSync(file, "utf8")); } catch { outline = null; }
-  }
-  if (!outline) {
-    outline = buildPageOutline(page, corpus.resumeValues);
-    if (file) {
-      mkdirSync(join(cacheDir, "deep-outline"), { recursive: true });
-      // 每个写的进程用自己的临时文件名，几个进程同时生成同一页也不会互相改名改掉。
-      const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-      writeFileSync(tmp, JSON.stringify(outline));
-      renameSync(tmp, file);
-    }
-  }
-  memoryCache.set(key, outline);
-  return outline;
 }
 
 // 大纲 + 标准答案 → 打分要用的一页：每份的编号、题号对应的编号、每道题在大纲里的情况。

@@ -252,7 +252,8 @@ export function deepPageHtml(spec, page, seed) {
  */
 export function deepQuestions(spec, page, html, seed) {
   const doc = new JSDOM(html, { url: `https://jobs.example.test/${spec.name}/apply` }).window.document;
-  const full = outlineApi.build(doc, { isVisible, fieldScan, resumeValues: deepResumeValues(), maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1 });
+  // modelOutline：和发给模型的那份一样（#653 以后 build() 默认是严格大纲）。
+  const full = outlineApi.build(doc, { isVisible, fieldScan, resumeValues: deepResumeValues(), maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1, modelOutline: true });
   const lines = new Map();
   for (const part of full.parts) for (const line of part.text.split("\n")) {
     const match = line.match(/^\s+(e\d+) /);

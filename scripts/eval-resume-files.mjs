@@ -57,9 +57,10 @@ const round = (x) => (Number.isFinite(x) ? Math.round(x * 10000) / 10000 : null)
  * 标准答案里哪些事实在这段文字里找得到（和打分判断「原文里有没有」同一套规则），找得到时是哪种写法；strict 是原样连着出现的个数。
  * 日期事实按日期规则找得到就算 strict：简历里本来就有 2022.09、2022年9月、2022/9 各种写法，标准答案只记一种，比字面没有意义。
  * 所以 strict 只看非日期事实有没有被拆开、夹了别的字；12-05 校准时也是这个口径。
+ * fold=false 不把部首换回常用汉字（只用来数「要换回才找得到」的事实，见 radicalFacts）。
  */
-export function reachability(expected, text) {
-  const ctx = contextFor(foldRadicals(text));
+export function reachability(expected, text, { fold = true } = {}) {
+  const ctx = contextFor(fold ? foldRadicals(text) : String(text || ""));
   const facts = [];
   let strict = 0;
   for (const fact of expected.facts) {
@@ -115,6 +116,13 @@ export function readingOrder(expected, text, reach = reachability(expected, text
 
 // ---- 语料 ----
 
+// 提取文字里有部首码位（⽣、⼯……）时，标准答案里要把部首换回常用汉字才找得到的事实有几个（#649 第 0 步第 7 条「含部首字符的字段数」）。
+export function radicalFacts(expected, text, reach = reachability(expected, text)) {
+  if (!countRadicals(text)) return 0;
+  const plain = new Set(reachability(expected, text, { fold: false }).facts.map((fact) => fact.id));
+  return reach.facts.filter((fact) => !plain.has(fact.id)).length;
+}
+
 function makeItem({ id, info, expected, text, hypothetical, meta }) {
   const reach = reachability(expected, text);
   const request = requestFor(text);
@@ -131,6 +139,7 @@ function makeItem({ id, info, expected, text, hypothetical, meta }) {
     strictCeiling: reach.total ? reach.strict / reach.total : 0,
     readingOrder: text ? readingOrder(expected, text, reach) : null,
     sourceRadicals: countRadicals(text),
+    radicalFacts: radicalFacts(expected, text, reach),
     extraction: hypothetical
       ? { chars: info.ocr.chars, userChars: info.ocr.userChars, ms: info.ocr.ocrMs, ocr: true }
       : { chars: info.chars, userChars: info.userChars, ms: info.extractMs, ocr: false, outcome: info.outcome, error: info.error, pages: info.pages, bytes: info.bytes },
@@ -224,7 +233,7 @@ export function buildFilesScore(corpus, results) {
       chars: item.extraction.chars, userChars: item.extraction.userChars, extractMs: item.extraction.ms, ocr: item.extraction.ocr,
       facts: item.expected.facts.length, ceiling: round(item.ceiling), strictCeiling: round(item.strictCeiling),
       readingOrder: item.readingOrder && { checked: item.readingOrder.checked, intact: item.readingOrder.intact },
-      sourceRadicals: item.sourceRadicals, answers: rows.length,
+      sourceRadicals: item.sourceRadicals, radicalFacts: item.radicalFacts, answers: rows.length,
       f1: rows.length ? round(mean(rows.map((r) => rowF1(r.ceiling)))) : null,
       endToEndRecall: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowRecall(r.full)))) : null,
       endToEndF1: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowF1(r.full)))) : null,
@@ -251,6 +260,8 @@ export function buildFilesScore(corpus, results) {
       endToEndF1: round(mean(scored.map((item) => items[item.id].endToEndF1))),
       readingOrder: { ...order, rate: round(order.checked ? order.intact / order.checked : null) },
       sourceRadicalFiles: main.filter((item) => item.sourceRadicals > 0).length,
+      // 提取的问题：标准答案里要把部首换回常用汉字才在提取文字里找得到的事实（不管这份有没有被拦下）。
+      radicalFacts: main.reduce((total, item) => total + item.radicalFacts, 0),
       radicalFields: mainResults.reduce((total, r) => total + r.rows.radicalFields, 0),
       blockedByLimit: main.filter((item) => item.blocked === BLOCKED.TOO_LONG).length,
       blocked: main.filter((item) => item.blocked).map((item) => ({ id: item.id, reason: item.blocked })),

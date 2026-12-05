@@ -29,6 +29,24 @@ async function miniPages() {
 }
 const reply = (fields, extra = {}) => ({ ok: true, text: JSON.stringify({ pageState: "editing", fields, ...extra }) });
 
+test("大纲缓存键：只看生成大纲的代码、jsdom 版本和语料；脱敏用的资料和填表的模板 + 我的信息同一个式子", async (t) => {
+  const outline = await import("../scripts/lib/deep-outline.mjs");
+  const { templateProfileFields } = await import("../scripts/eval-fill.mjs");
+  const resume = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "deep-hard", "resume.json"), "utf8"));
+  assert.deepEqual(outline.resumeFieldsFor(resume), templateProfileFields(resume));
+  const root = path.join(__dirname, "..");
+  for (const file of outline.OUTLINE_FILES) assert.ok(fs.existsSync(path.join(root, file)), file);
+  assert.ok(!outline.OUTLINE_FILES.some((file) => /content\.js|ai-worker\.js|desktop\//.test(file)), "别的产品代码不进键");
+  assert.match(outline.jsdomVersion(), /^\d+\.\d+\.\d+$/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deep-outline-key-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "resume.json"), "{}");
+  const before = outline.outlineCacheKey(dir);
+  assert.equal(outline.outlineCacheKey(dir), before, "同样的输入同样的键");
+  fs.writeFileSync(path.join(dir, "resume.json"), "{ }");
+  assert.notEqual(outline.outlineCacheKey(dir), before, "语料改了换键");
+});
+
 test("大纲由这一份代码现生成，题号按网页上的 data-bq 对回去；藏起来的题不在大纲里", async () => {
   const { pages, corpus } = await miniPages();
   assert.equal(corpus.version.name, "bench-mini");
