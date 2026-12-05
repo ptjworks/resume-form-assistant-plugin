@@ -24,6 +24,7 @@ const doc = new JSDOM(readFileSync(file, "utf8"), { url: option("--url") || "htt
 // jsdom 不排版：hidden 和行内 display:none 当成看不见。
 const isVisible = (el) => !el.closest("[hidden], [style*='display: none'], [style*='display:none']");
 const resumeValues = option("--resume-values").split(",").map((value) => value.trim()).filter(Boolean);
-const result = outline.build(doc, { isVisible, fieldScan, resumeValues });
+// 和插件发给模型的那份一样（content.js 的 buildOutline 带 forModel 时传 modelOutline）；不传就是错误报告、配方用的严格规则。
+const result = outline.build(doc, { isVisible, fieldScan, resumeValues, modelOutline: true });
 process.stdout.write(`${result.parts.map((part) => part.text).join("\n")}\n`);
 console.error(JSON.stringify(result.stats));

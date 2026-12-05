@@ -531,3 +531,23 @@ test("#649 a radio group's label is the group's question, never an option's own 
     assert.match(text(result), /radio-group 选项="〔内容〕\/〔内容〕"$/m);
   }
 });
+
+test("#649 a radio group with no group question never falls back to an option's own aria-label or data-label", () => {
+  // #653 评审 C3：选项各自带 aria-label（或 data-label）、没有 radiogroup / legend / 表单项标题时，按严格规则遮。
+  const values = ["本科", "硕士", "同意"];
+  for (const html of [`<div><input type="radio" name="a" aria-label="本科"><input type="radio" name="a" aria-label="硕士"></div>`,
+    `<div><label><input type="radio" name="b" aria-label="本科"> 本科</label><label><input type="radio" name="b" aria-label="硕士"> 硕士</label></div>`,
+    `<div><input type="radio" name="c" data-label="本科"><input type="radio" name="c" data-label="硕士"></div>`]) {
+    const all = text(build(load(html), { resumeValues: values, modelOutline: true }));
+    assert.match(all, /radio-group.* ← 〔内容〕$/m, html);
+    assert.doesNotMatch(all, /本科|硕士/, html);
+  }
+  // 整组的题目照常发送，选项自己带 aria-label 也一样。
+  for (const [html, question] of [
+    [`<div role="radiogroup" aria-label="是否同意背景调查"><input type="radio" name="d" aria-label="同意"><input type="radio" name="d" aria-label="不同意"></div>`, "是否同意背景调查"],
+    [`<fieldset><legend>本科学历</legend><input type="radio" name="e" aria-label="是"><input type="radio" name="e" aria-label="否"></fieldset>`, "本科学历"],
+    [`<span id="q">英语</span><div role="radiogroup" aria-labelledby="q"><input type="radio" name="f" aria-label="本科"><input type="radio" name="f" aria-label="硕士"></div>`, "英语"]]) {
+    const all = text(build(load(html), { resumeValues: [...values, "英语"], modelOutline: true }));
+    assert.match(all, new RegExp(`radio-group 选项="[^"]*" ← ${question}$`, "m"), all);
+  }
+});

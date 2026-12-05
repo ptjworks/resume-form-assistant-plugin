@@ -425,11 +425,19 @@
   // #649 确认是题目标签的：field-scan 从 <label>、aria-label、表单项标题、表头读到的题目（它自己也算「可靠来源」的那几种），
   // 没有题目时网页写的 aria-label。挨着控件的零散文字、按位置猜的题目不算。
   // 勾选框的 label 常常就是选项文字（「□本科 □硕士」各包一个 label，field-scan 记成 explicit）：一律不算（#653 评审 B4）。
-  // 单选框不在此列：field-scan 只给整组取题目（aria-label、legend、表单项标题），选项单独列在「选项=」里、照原来的规则遮。
+  // 单选框的题目只认整组来源（radiogroup 的 aria-label / aria-labelledby、legend、表单项标题、表头），选项单独列在「选项=」里、
+  // 照原来的规则遮。整组来源找不到时不退回第一个选项自己的 aria-label；和某个选项自己的文字、aria-label、data-label
+  // 一样的也不算（#653 评审 C3）。
   const CONFIRMED_LABEL_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
   function confirmedLabel(item) {
     const control = item.control;
     if (item.domKind === "checkbox") return false;
+    if (item.domKind === "radio") {
+      if (!control.label || !CONFIRMED_LABEL_SOURCES.has(control.labelSource)) return false;
+      const label = squash(control.label);
+      return !(control.elements || [control.element]).some(radio =>
+        [radioOptionText(radio), attr(radio, "aria-label"), attr(radio, "data-label")].some(text => squash(text) === label));
+    }
     return control.label ? CONFIRMED_LABEL_SOURCES.has(control.labelSource) : Boolean(attr(control.element, "aria-label"));
   }
 
