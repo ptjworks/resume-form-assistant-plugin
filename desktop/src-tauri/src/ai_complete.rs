@@ -14,47 +14,32 @@ use crate::commands::CommandError;
 /// 也不该一次把这么多内容发给服务商。
 pub const MAX_SYSTEM_CHARS: usize = 8_000;
 pub const MAX_USER_CHARS: usize = 60_000;
-/// 解析一份长简历，慢的模型可能要一两分钟。
-pub const COMPLETE_TIMEOUT: Duration = Duration::from_secs(120);
-/// 插件的「深度分析」（purpose=analyze，#223）：强模型读整页大纲，比填写慢。插件到桌面
-/// 这一路没有别的定时器，等多久由这里决定；插件取消会关掉端口，不必等到这个时间。
-pub const ANALYZE_TIMEOUT: Duration = Duration::from_secs(180);
+const FIRST_REPLY_TIMEOUT: Duration = Duration::from_secs(120);
+/// 分析整页大纲比填写慢（#223）。
+const ANALYZE_FIRST_REPLY_TIMEOUT: Duration = Duration::from_secs(180);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const STRONG_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+const DAILY_TOTAL_TIMEOUT: Duration = Duration::from_secs(240);
 
-/// 插件经桌面转发的 `ai.complete` 等多久：只有 `analyze` 用 180 秒。
-pub fn timeout_for(purpose: &str) -> Duration {
-    if purpose == "analyze" { ANALYZE_TIMEOUT } else { COMPLETE_TIMEOUT }
-}
-
-/// 强档请求（深度分析、强模型填写）流式接收时，多久没收到新内容算卡住（#283）。
-pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-/// 强档请求一次生成最长多久。推理模型在大页面上要两三分钟，这里留足余量；用户随时可以停止。
-pub const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+/// 给长简历的输入处理和持续生成留出时间（#650）。
+pub const RESUME_STREAM_LIMITS: StreamLimits = StreamLimits {
+    first_reply: Duration::from_secs(180),
+    idle: STREAM_IDLE_TIMEOUT,
+    total: Duration::from_secs(600),
+};
 
 /// 插件停止或断开之后，多久内发现并丢掉这次请求（#283）。
 pub const CANCEL_POLL: Duration = Duration::from_millis(500);
 
-/// 怎么等服务商的回答。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Wait {
-    /// 非流式，整次请求一个总超时。
-    Whole(Duration),
-    /// 流式接收，按空闲时间判断卡住（#283）。
-    Stream(StreamLimits),
-}
-
-/// 插件经桌面转发的 `ai.complete` 怎么等：强档（带推理的强模型可能想很久）流式接收，
-/// 其余用途照旧整段等 `timeout_for`，回归面最小。
-pub fn wait_for(purpose: &str, strong: bool) -> Wait {
-    if strong {
-        Wait::Stream(StreamLimits {
-            first_reply: timeout_for(purpose),
-            idle: STREAM_IDLE_TIMEOUT,
-            total: STREAM_TOTAL_TIMEOUT,
-        })
-    } else {
-        Wait::Whole(timeout_for(purpose))
+/// 插件经桌面转发的 `ai.complete` 按用途等响应头，按请求的档位限制总时长。
+pub fn wait_for(purpose: &str, strong: bool) -> StreamLimits {
+    StreamLimits {
+        first_reply: if purpose == "analyze" { ANALYZE_FIRST_REPLY_TIMEOUT } else { FIRST_REPLY_TIMEOUT },
+        idle: STREAM_IDLE_TIMEOUT,
+        total: if strong { STRONG_TOTAL_TIMEOUT } else { DAILY_TOTAL_TIMEOUT },
     }
 }
+
 /// 模型返回的正文上限（字符数）。正常的简历解析结果是一份 JSON 数组，几千字封顶；
 /// 远超这个数多半是模型发疯了（复读、把系统提示词或整份原文吐回来），这种内容不该
 /// 被当成解析结果存进模板。
@@ -109,9 +94,9 @@ pub async fn complete(
     key: &str,
     system: &str,
     user: &str,
-    wait: Wait,
+    limits: StreamLimits,
 ) -> Result<String, CommandError> {
-    complete_timed(provider, key, system, user, wait).await.0
+    complete_timed(provider, key, system, user, limits).await.0
 }
 
 /// 和 `complete` 一样，另外交回这次的计时（#299）。没发出去的请求计时为空。
@@ -120,7 +105,7 @@ pub async fn complete_timed(
     key: &str,
     system: &str,
     user: &str,
-    wait: Wait,
+    limits: StreamLimits,
 ) -> (Result<String, CommandError>, Timing) {
     if let Err(err) = check_sizes(system, user) {
         return (Err(err), Timing::default());
@@ -134,11 +119,7 @@ pub async fn complete_timed(
         ]
     });
     let host = host_of(&provider.api_url);
-    let client = match wait {
-        Wait::Whole(timeout) => ChatClient::with_timeout(timeout),
-        Wait::Stream(limits) => ChatClient::streaming(limits),
-    };
-    let client = match client {
+    let client = match ChatClient::streaming(limits) {
         Ok(client) => client,
         Err(err) => return (Err(err), Timing::default()),
     };
@@ -163,12 +144,12 @@ pub async fn complete_unless_gone(
     key: &str,
     system: &str,
     user: &str,
-    wait: Wait,
+    limits: StreamLimits,
     peer_gone: &dyn Fn() -> bool,
 ) -> Option<(Result<String, CommandError>, Timing)> {
     let started = std::time::Instant::now();
     tokio::select! {
-        completed = complete_timed(provider, key, system, user, wait) => Some(completed),
+        completed = complete_timed(provider, key, system, user, limits) => Some(completed),
         () = departure(peer_gone) => {
             crate::ai_client::log_line(&host_of(&provider.api_url), &provider.model, "cancelled", started);
             None
@@ -219,38 +200,35 @@ mod tests {
     #[tokio::test]
     async fn it_sends_system_and_user_and_returns_the_text() {
         let (url, server) = serve_once(200, r#"{"choices":[{"message":{"content":"[]"}}]}"#);
-        let text = complete(&provider(&url), "sk-test", "SYS", "USER", Wait::Whole(Duration::from_secs(5))).await.unwrap();
+        let text = complete(&provider(&url), "sk-test", "SYS", "USER", wait_for("fill", false)).await.unwrap();
         assert_eq!(text, "[]");
         let request = server.join().unwrap();
         assert!(request.contains("authorization: Bearer sk-test") || request.contains("Authorization: Bearer sk-test"));
         assert!(request.contains(r#""model":"m1""#));
         assert!(request.contains(r#""temperature":0"#));
+        assert!(request.contains(r#""stream":true"#));
         assert!(request.contains("SYS") && request.contains("USER"));
     }
 
     #[test]
-    fn only_analyze_waits_longer() {
-        assert_eq!(timeout_for("analyze"), Duration::from_secs(180));
-        for purpose in ["fill", "plan", "extract_job"] {
-            assert_eq!(timeout_for(purpose), Duration::from_secs(120), "{purpose}");
+    fn streaming_limits_for_each_purpose_and_tier() {
+        let idle = Duration::from_secs(60);
+        for (purpose, first_reply_seconds) in [("fill", 120), ("plan", 120), ("extract_job", 120), ("analyze", 180)] {
+            let first_reply = Duration::from_secs(first_reply_seconds);
+            for (strong, total_seconds) in [(false, 240), (true, 600)] {
+                let total = Duration::from_secs(total_seconds);
+                assert_eq!(wait_for(purpose, strong), StreamLimits { first_reply, idle, total }, "{purpose}, strong={strong}");
+            }
         }
-    }
-
-    #[test]
-    fn only_strong_requests_stream() {
-        assert_eq!(wait_for("fill", false), Wait::Whole(COMPLETE_TIMEOUT));
-        assert_eq!(wait_for("extract_job", false), Wait::Whole(COMPLETE_TIMEOUT));
-        for (purpose, first_reply) in [("analyze", ANALYZE_TIMEOUT), ("fill", COMPLETE_TIMEOUT)] {
-            assert_eq!(
-                wait_for(purpose, true),
-                Wait::Stream(StreamLimits { first_reply, idle: STREAM_IDLE_TIMEOUT, total: STREAM_TOTAL_TIMEOUT }),
-                "{purpose}"
-            );
-        }
+        assert_eq!(RESUME_STREAM_LIMITS, StreamLimits {
+            first_reply: Duration::from_secs(180),
+            idle,
+            total: Duration::from_secs(600),
+        });
     }
 
     #[tokio::test]
-    async fn a_streamed_completion_sends_the_same_prompt_with_stream_on() {
+    async fn a_resume_completion_sends_the_same_prompt_with_stream_on() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
@@ -261,7 +239,7 @@ mod tests {
             stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{body}").as_bytes()).unwrap();
             String::from_utf8_lossy(&buf[..n]).to_string()
         });
-        let text = complete(&provider(&url), "sk-test", "SYS", "USER", wait_for("analyze", true)).await.unwrap();
+        let text = complete(&provider(&url), "sk-test", "SYS", "USER", RESUME_STREAM_LIMITS).await.unwrap();
         assert_eq!(text, "[]");
         let request = server.join().unwrap();
         assert!(request.contains(r#""stream":true"#) && request.contains(r#""temperature":0"#), "{request}");
@@ -271,19 +249,21 @@ mod tests {
     /// 插件停止后：桌面在一个轮询间隔内放弃这次请求，并关掉和服务商的连接。
     /// 多线程运行时：关连接的是 HTTP 客户端在运行时里的后台任务，和正式环境一样。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_request_is_dropped_soon_after_its_caller_leaves() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
+    async fn a_daily_request_is_dropped_soon_after_its_caller_leaves() {
+        use std::cell::Cell;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        let (streaming, started_streaming) = tokio::sync::oneshot::channel();
         // 一直在「思考」的服务商：每 100 毫秒发一段，直到连接被关掉。
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = vec![0u8; 65536];
             let _ = stream.read(&mut buf).unwrap();
             stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").unwrap();
-            let started = std::time::Instant::now();
             let line = b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"...\"}}]}\n\n";
+            stream.write_all(line).unwrap();
+            let started = std::time::Instant::now();
+            let _ = streaming.send(());
             while started.elapsed() < Duration::from_secs(10) {
                 if stream.write_all(line).and_then(|_| stream.flush()).is_err() {
                     return Some(started.elapsed());
@@ -292,25 +272,27 @@ mod tests {
             }
             None
         });
-        let gone = Arc::new(AtomicBool::new(false));
-        let leaving = Arc::clone(&gone);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            leaving.store(true, Ordering::SeqCst);
-        });
+        let gone = Cell::new(false);
+        let peer_gone = || gone.get();
+        let provider = provider(&url);
         let started = std::time::Instant::now();
-        let reply = complete_unless_gone(&provider(&url), "sk-test", "SYS", "USER", wait_for("analyze", true), &|| gone.load(Ordering::SeqCst)).await;
-        let reply = reply.map(|(result, _)| result);
+        let (reply, ()) = tokio::join!(
+            complete_unless_gone(&provider, "sk-test", "SYS", "USER", wait_for("fill", false), &peer_gone),
+            async {
+                started_streaming.await.unwrap();
+                gone.set(true);
+            },
+        );
+        let closed_after = tokio::task::spawn_blocking(move || server.join().unwrap()).await.unwrap();
         assert!(reply.is_none(), "{reply:?}");
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-        let closed_after = tokio::task::spawn_blocking(move || server.join().unwrap()).await.unwrap();
         assert!(closed_after.is_some_and(|after| after < Duration::from_secs(4)), "the provider connection is closed: {closed_after:?}");
     }
 
     #[tokio::test]
     async fn a_caller_that_stays_gets_the_answer() {
         let (url, server) = serve_once(200, r#"{"choices":[{"message":{"content":"[]"}}]}"#);
-        let (result, timing) = complete_unless_gone(&provider(&url), "sk-test", "SYS", "USER", Wait::Whole(Duration::from_secs(5)), &|| false).await.unwrap();
+        let (result, timing) = complete_unless_gone(&provider(&url), "sk-test", "SYS", "USER", wait_for("fill", false), &|| false).await.unwrap();
         assert_eq!(result.unwrap(), "[]");
         assert!(timing.first_byte.is_some() && timing.timeout_stage.is_none(), "{timing:?}");
         server.join().unwrap();
@@ -321,13 +303,16 @@ mod tests {
     async fn a_timed_out_completion_says_where_it_stopped() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
+        let server = std::thread::spawn(move || {
             let Ok((_stream, _)) = listener.accept() else { return };
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(1));
         });
-        let (result, timing) = complete_unless_gone(&provider(&url), "sk-test", "SYS", "USER", Wait::Whole(Duration::from_millis(500)), &|| false).await.unwrap();
+        let limits = StreamLimits { first_reply: Duration::from_millis(500), ..wait_for("fill", false) };
+        let (result, timing) = complete_unless_gone(&provider(&url), "sk-test", "SYS", "USER", limits, &|| false).await.unwrap();
+        server.join().unwrap();
         assert_eq!(result.unwrap_err().code, "AI_TIMEOUT");
         assert_eq!(timing.timeout_stage, Some(TimeoutStage::FirstByte));
+        assert_eq!(timing.first_byte, None);
     }
 
     #[test]
@@ -372,10 +357,11 @@ mod tests {
     async fn oversized_output_is_refused_after_receiving() {
         let long = "字".repeat(MAX_OUTPUT_CHARS + 1);
         let body = format!(r#"{{"choices":[{{"message":{{"content":"{long}"}}}}]}}"#);
-        let (url, _server) = serve_once(200, body);
-        let err = complete(&provider(&url), "sk-test", "SYS", "USER", Wait::Whole(Duration::from_secs(5)))
+        let (url, server) = serve_once(200, body);
+        let err = complete(&provider(&url), "sk-test", "SYS", "USER", RESUME_STREAM_LIMITS)
             .await
             .unwrap_err();
+        server.join().unwrap();
         assert_eq!(err.code, "AI_OUTPUT_TOO_LARGE");
     }
 }
