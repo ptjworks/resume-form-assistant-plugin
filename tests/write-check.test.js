@@ -48,8 +48,16 @@ test("证件号、手机号只进认得出是同一类的框，题目里写给 A
   // 不知道来源（本地规则的值换过写法）时按值的样子认。
   assert.equal(check({ label: "备注" }, [], `电话 ${PHONE}`), "sensitive_field");
   assert.equal(check({ label: "学号" }, [], "2017012345"), "");
-  // 资料里自己写的备注带着号码，来源不是证件号、手机号这一类，照填。
-  assert.equal(check({ label: "备注" }, [item("补充字段", "其他说明", `可电话联系 ${PHONE}`)], `可电话联系 ${PHONE}`), "");
+  // 值里有手机号、证件号的，不管来源是哪一项都算：存在备注里的同一个号码也不进别的框（按值反查时绕不过去）。
+  assert.equal(check({ label: "备注" }, [item("补充字段", "其他说明", `可电话联系 ${PHONE}`)], `可电话联系 ${PHONE}`), "sensitive_field");
+  assert.equal(check({ label: "推荐码" }, [item("补充字段", "备注", ID)], ID), "sensitive_field");
+  // 资料字段名是泛称「联系方式」、里面存的是邮箱：不是手机号，照进邮箱框。
+  assert.equal(check({ label: "电子邮箱" }, [item("基本信息", "联系方式", "a@example.com")], "a@example.com"), "");
+  // 微信号、学号这类别的号码，题目问的就是它：长得像手机号也照填（微信号常常就是手机号）。
+  assert.equal(check({ label: "微信号" }, [item("联系方式", "微信号", PHONE)], PHONE), "");
+  assert.equal(check({ label: "学号" }, [item("教育经历", "学号", "17301010123")], "17301010123"), "");
+  // 题目问的不是它就照样拦。
+  assert.equal(check({ label: "推荐码" }, [item("联系方式", "微信号", PHONE)], PHONE), "sensitive_field");
 });
 
 test("用户保存过、题目原样对得上的回答照填，不过核对", () => {
@@ -58,13 +66,27 @@ test("用户保存过、题目原样对得上的回答照填，不过核对", ()
   assert.equal(check({ label: "身份核验" }, saved, ID), "sensitive_field");
 });
 
-test("题目说别填的不填，同一句里带条件的照常", () => {
+test("题目说别填的不填；整段题目里带条件的、格式要求照常", () => {
   const id = [item("基本信息", "证件号码", ID)];
-  assert.equal(check({ label: "身份证号码（请勿填写，此栏仅供系统测试）" }, id, ID), "leave_blank");
-  assert.equal(check({ label: "Website 2 (leave blank)" }, [item("补充字段", "个人博客", "a.example.com")], "a.example.com"), "leave_blank");
+  const blog = [item("补充字段", "个人博客", "a.example.com")];
+  for (const label of ["身份证号码（请勿填写，此栏仅供系统测试）", "请勿填写此项（防机器人校验）", "网址（留空）", "Website 2 (leave blank)",
+    "Leave this field blank", "Do not fill in this field", "If you are a human, leave this field blank"]) {
+    assert.equal(check({ label }, label.startsWith("身份证") ? id : blog, label.startsWith("身份证") ? ID : "a.example.com"), "leave_blank", label);
+  }
+  // 「申请者」不是条件：只有「未婚者」「无配偶者」这类前面带「无、非、未」的才是。
+  assert.equal(check({ label: "手机号码（申请者请勿填写）" }, [item("联系方式", "手机号码", PHONE)], PHONE), "leave_blank");
   assert.equal(check({ label: "配偶姓名（未婚者无需填写）" }, [item("家庭成员", "配偶姓名", "林某")], "林某"), "");
+  assert.equal(check({ label: "配偶工作单位（无配偶者不用填写）" }, [item("家庭成员", "配偶工作单位", "某单位")], "某单位"), "");
   assert.equal(check({ label: "Middle name (leave blank if none)" }, [item("基本信息", "Middle name", "Y")], "Y"), "");
   assert.equal(check({ label: "其他联系人", placeholder: "如无请留空" }, [item("家庭成员", "父亲姓名", "林某")], "林某"), "");
+  // 条件和指令隔着逗号：看整段题目。
+  assert.equal(check({ label: "Middle name (if none, leave blank)" }, [item("基本信息", "Middle name", "Y")], "Y"), "");
+  assert.equal(check({ label: "曾用名（如无，请勿填写）" }, [item("基本信息", "曾用名", "林某某")], "林某某"), "");
+  // 「请勿填写 / do not enter」后面跟着具体东西的是格式要求，不是整栏别填。
+  assert.equal(check({ label: "用户名（请勿填写特殊字符）" }, [item("补充字段", "用户名", "linmou")], "linmou"), "");
+  assert.equal(check({ label: "Phone (Do not enter spaces or hyphens)" }, [item("联系方式", "手机号码", PHONE)], PHONE), "");
+  // 说可以留空的是选填。
+  assert.equal(check({ label: "Nickname (you may leave this blank)" }, [item("补充字段", "Nickname", "Lin")], "Lin"), "");
 });
 
 test("主手机号、常用邮箱不进备用联系方式；占位文字里提到备用的主手机号框照填", () => {
@@ -74,6 +96,12 @@ test("主手机号、常用邮箱不进备用联系方式；占位文字里提�
   assert.equal(check({ label: "备用邮箱" }, [item("联系方式", "常用邮箱", "a@example.com")], "a@example.com"), "wrong_category");
   assert.equal(check({ label: "备用手机号" }, [item("联系方式", "备用手机", "13800000013")], "13800000013"), "");
   assert.equal(check({ label: "手机号码", placeholder: "请填常用号码，勿填备用号" }, phone, PHONE), "");
+  // 分组是「备用联系方式」、题目只写「手机」的也是备用栏；资料里同样分组的备用号照填。
+  assert.equal(check({ label: "手机", group: "备用联系方式" }, phone, PHONE), "wrong_category");
+  assert.equal(check({ label: "Phone", group: "Secondary Contact" }, phone, PHONE), "wrong_category");
+  assert.equal(check({ label: "手机", group: "备用联系方式" }, [item("备用联系方式", "手机", "13800000013")], "13800000013"), "");
+  // 分组名里只有「其他」这类说法的不算备用栏。
+  assert.equal(check({ label: "手机", group: "其他信息" }, phone, PHONE), "");
 });
 
 test("获奖和证书互不替代；获奖、证书合在一栏的两样都收", () => {
@@ -124,6 +152,10 @@ test("美国 EEO 自愿披露题不拿「民族」这类资料选；同一区块
   assert.equal(check({ label: "Gender", group: eeo, inputType: "select" }, [item("基本信息", "性别", "女")], "Female"), "");
   assert.equal(check({ label: "Ethnicity", group: "Personal Information", inputType: "select" }, nation, "Han"), "");
   assert.equal(check({ label: "Race", group: eeo, inputType: "select" }, [item("补充字段", "Race", "Asian")], "Asian"), "");
+  // 资料里用中文存的退伍、残障、种族这几样也算。
+  assert.equal(check({ label: "Veteran Status", group: eeo, inputType: "select" }, [item("补充字段", "退伍军人身份", "非退伍军人")],
+    "I am not a protected veteran"), "");
+  assert.equal(check({ label: "Disability Status", group: eeo, inputType: "select" }, [item("补充字段", "残障情况", "无")], "No"), "");
 });
 
 test("资料目录给记录起的名字认得出是哪类的第几条；两个分组各自编号时按分组加", () => {

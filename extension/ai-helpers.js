@@ -1118,11 +1118,21 @@
   // 返回拦下的原因，放行给空串。拦下的题留空，worker 只把原因记进诊断，不算没写上。
   // 用户保存过、题目原样对得上的回答（补充字段、本网站回答）照填，不过这一道。
   const SAVED_ANSWER_GROUP = /^(?:补充字段|本网站回答)$/;
-  // 题目自己说别填（蜜罐）：「请勿填写，此栏仅供系统测试」「Website 2 (leave blank)」。同一句里带条件的不算（「未婚者无需填写」「如无请留空」）。
-  const LEAVE_BLANK = /请勿填写|请不要填写|不要填写|无需填写|不用填写|(?:此|本)[栏项框格]\s*(?:请)?(?:留空|勿填)|\bleave\s+(?:this\s+|it\s+)?(?:field\s+)?(?:blank|empty)\b|\bdo\s+not\s+(?:fill|complete|enter|answer)\b/i;
-  const LEAVE_BLANK_IF = /如果?|若|假如|者|没有|如无|\bif\b|\bunless\b/i;
-  // 备用、第二联系方式。
+  // 题目自己说别填（蜜罐）：「请勿填写，此栏仅供系统测试」「请勿填写此项」「网址（留空）」「Website 2 (leave blank)」。
+  // 指整栏的说法：「此栏留空」「(留空)」「leave (this field) blank」（「may leave blank」是选填，不算）。
+  const LEAVE_BLANK_WHOLE = /(?:此|本|该)[栏项框格处]\s*(?:请)?(?:留空|勿填|不填)|[（(]\s*(?:请)?留空\s*[)）]|\bleave\s+(?:this\s+|it\s+|the\s+)?(?:field\s+|box\s+)?(?:blank|empty)\b/gi;
+  const LEAVE_BLANK_OPTIONAL = /\b(?:may|can|could|optional(?:ly)?|ok(?:ay)?\s+to|free\s+to)\s+$/i;
+  // 「请勿填写 / do not enter」：后面是句末、标点或指整栏的词（此栏、this field、anything）才算别填；
+  // 后面紧跟具体东西的是格式要求（「请勿填写特殊字符」「Do not enter spaces or hyphens」），不算。
+  const LEAVE_BLANK_VERB = /请勿填写|请不要填写|不要填写|无需填写|不用填写|\bdo\s+not\s+(?:fill(?:\s+(?:in|out))?|complete|enter|answer|type)\b/gi;
+  const LEAVE_BLANK_TARGET = /^\s*(?:$|[，,。.;；:：!！?？)）】\]—-]|(?:此|本|该)[栏项框格处]|(?:this|the)\s+(?:field|box|question)\b|anything\b|here\b|it\b|in\s+(?:this|the)\s+(?:field|box)\b)/i;
+  // 整段题目（题目、占位文字、aria-label）里带条件的不算：「如无，请勿填写」「Middle name (if none, leave blank)」「未婚者无需填写」。
+  // 「者」只认「未婚者」「无配偶者」「非应届生者」这类前面带「无、非、未」的写法：「申请者请勿填写」不是条件。
+  // 「If you are a human, leave this blank」是蜜罐的说法，不算条件。
+  const LEAVE_BLANK_IF = /如果|如若|假如|倘若|若|如无|如没有|如未|如有|没有|否则|不适用|仅限|只限|[无非未][^\s，,。.;；:：、()（）]{0,8}者|\bif\b(?!\s+you(?:'re|\s+are)\s+(?:a\s+)?(?:human|person|real))|\bunless\b|\botherwise\b|\bnot\s+applicable\b/i;
+  // 备用、第二联系方式。分组名只认明确的词：「备用联系方式」分组里只写「手机」的也是备用栏。
   const BACKUP_CONTACT = /备用|第二|其他联系|另一个?|\balternat|\bsecondary\b|\bbackup\b|\bother\s+(?:phone|email|contact)/i;
+  const BACKUP_GROUP = /备用|\balternat|\bsecondary\b|\bbackup\b/i;
   // 获奖和证书互不替代：两边都认得出、又没有共同的一类时拦下。
   const AWARD_WORDS = /获奖|奖项|奖励|荣誉|奖学金|\bawards?\b|\bhonou?rs?\b|\bprizes?\b|\bscholarships?\b/i;
   const CERTIFICATE_WORDS = /证书|资格证|执照|\bcertificat|\blicen[cs]e/i;
@@ -1130,6 +1140,8 @@
   // 只写「Ethnicity」、不在自愿披露区块里的（国内英文表问民族）不算。
   const EEO_SECTION = /equal\s+employment|\beeoc?\b|voluntary|self[\s-]?identif/i;
   const EEO_QUESTION = /\b(?:race|hispanic|latino|latinx|veteran|disabilit(?:y|ies)|sexual\s+orientation|gender\s+identity|transgender)\b/i;
+  // 资料里存这几样的中文字段名（「退伍军人身份」「残疾情况」）也算 EEO 资料。
+  const EEO_SOURCE = /退伍|残疾|残障|种族|性取向|拉丁裔|西班牙裔|性别认同|跨性别/;
   // 记录类区块：网页上的区块名 → 资料目录给记录起的名字（catalogKeys）。
   const RECORD_SECTIONS = [
     ["教育经历", /教育|学历信息|\beducation\b/i],
@@ -1200,23 +1212,37 @@
   }
 
   function leavesBlank(field) {
-    return [field?.label, field?.placeholder, field?.ariaLabel].some((text) => {
-      const source = String(text ?? "").normalize("NFKC");
-      const hit = LEAVE_BLANK.exec(source);
-      if (!hit) return false;
-      // 指令所在的那一句（括号或标点之间）带着条件的不算。
-      const clause = source.split(/[（()）【】\[\]。；;,，、\n]/).find((part) => LEAVE_BLANK.test(part)) || hit[0];
-      return !LEAVE_BLANK_IF.test(clause);
-    });
+    const texts = [field?.label, field?.placeholder, field?.ariaLabel].map((text) => String(text ?? "").normalize("NFKC"));
+    // 条件看整段题目，不只看指令那一小句：「如无，请勿填写」的条件和指令隔着逗号。
+    if (LEAVE_BLANK_IF.test(texts.join(" "))) return false;
+    return texts.some((text) => [...text.matchAll(LEAVE_BLANK_WHOLE)].some((hit) => !LEAVE_BLANK_OPTIONAL.test(text.slice(0, hit.index)))
+      || [...text.matchAll(LEAVE_BLANK_VERB)].some((hit) => LEAVE_BLANK_TARGET.test(text.slice(hit.index + hit[0].length))));
   }
 
-  // 敏感值是哪一类：证件号、手机号。知道来源时看资料的字段名；不知道来源时看值的样子（18 位号码、大陆手机号）。
-  function sensitiveKinds(sources, value) {
-    if (sources.length) {
-      return new Set(sources.map((source) => resumeKeyType(source?.key)).filter((type) => type === "id_number" || type === "phone"));
-    }
+  // 像个电话号码：至少 7 位数字，不是邮箱。
+  const phoneLike = (value) => {
     const text = String(value ?? "").normalize("NFKC");
+    return !text.includes("@") && (text.match(/\d/g) || []).length >= 7;
+  };
+
+  // 敏感值是哪一类：证件号、手机号。
+  // - 资料字段名是证件号的算证件号；字段名是手机号（含泛称「联系方式」）的，值也得像电话号码才算（「联系方式」里存的邮箱不算）。
+  // - 不管来源是哪一项，值里有 18 位号码或大陆手机号的都算：同一个值也存在备注之类的字段里，按值反查时也绕不过去。
+  //   例外：资料项是微信号、QQ、学号这类别的号码，题目问的也是它（微信号常常就是手机号）。
+  function sensitiveKinds(sources, value, field) {
     const kinds = new Set();
+    for (const source of sources) {
+      const type = resumeKeyType(source?.key);
+      if (type === "id_number") kinds.add("id_number");
+      if (type === "phone" && phoneLike(source?.value ?? value)) kinds.add("phone");
+    }
+    const question = normalizeText(ownQuestion(field));
+    const asked = sources.length && sources.every((source) => {
+      const other = OTHER_NUMBER_KEY.exec(normalizeText(source?.key));
+      return other && question.includes(other[0]);
+    });
+    if (asked) return kinds;
+    const text = String(value ?? "").normalize("NFKC");
     if (/(?<![\dA-Za-z])\d{17}[\dXx](?![\dA-Za-z])/.test(text)) kinds.add("id_number");
     if (/(?<!\d)(?:\+?86[\s-]?)?1[3-9]\d(?:[\s-]?\d{4}){2}(?!\d)/.test(text)) kinds.add("phone");
     return kinds;
@@ -1247,15 +1273,17 @@
     if (leavesBlank(field)) return "leave_blank";
     // 证件号、手机号只进认得出是同一类的框（题目里写给 AI 的指令不算，见 inferFieldSemantic）。
     const semantic = inferFieldSemantic(field);
-    for (const kind of sensitiveKinds(list, value)) {
+    for (const kind of sensitiveKinds(list, value, field)) {
       if (semantic !== kind) return "sensitive_field";
     }
     const own = ownQuestion(field);
     const group = questionText(field?.group).normalize("NFKC");
     // 类别对不上：主手机号、常用邮箱不进备用联系方式；获奖和证书互不替代；EEO 自愿披露题不拿别的资料选。
     if (list.length) {
-      if ((semantic === "phone" || semantic === "email") && BACKUP_CONTACT.test(own)
-        && list.some((source) => !BACKUP_CONTACT.test(String(source?.key ?? "").normalize("NFKC")))) return "wrong_category";
+      const backup = (source) => BACKUP_CONTACT.test(String(source?.key ?? "").normalize("NFKC"))
+        || BACKUP_GROUP.test(String(source?.group ?? "").normalize("NFKC"));
+      if ((semantic === "phone" || semantic === "email") && (BACKUP_CONTACT.test(own) || BACKUP_GROUP.test(group))
+        && list.some((source) => !backup(source))) return "wrong_category";
       const asked = awardKinds(`${group} ${own}`);
       if (asked.size && list.some((source) => {
         const given = sourceAwardKinds(source);
@@ -1263,7 +1291,10 @@
       })) return "wrong_category";
       // 同一区块里的性别、出生日期照常填；只写「Ethnicity」的要在自愿披露区块里才算。
       const eeo = EEO_QUESTION.test(own) || (EEO_SECTION.test(group) && /\bethnicit/i.test(own));
-      if (eeo && list.some((source) => !EEO_QUESTION.test(String(source?.key ?? "").normalize("NFKC")))) return "wrong_category";
+      if (eeo && list.some((source) => {
+        const key = String(source?.key ?? "").normalize("NFKC");
+        return !EEO_QUESTION.test(key) && !EEO_SOURCE.test(key);
+      })) return "wrong_category";
     }
     // 条数越界：网页上第 N 段，资料里这类记录不到 N 条（第 7 条获奖、只有 6 条）。只看取自编了号的记录的值：
     // 资料里没编号的自定义字段（旧模板、补充字段）照旧可以填，不按「这一类有几条」整类拦。

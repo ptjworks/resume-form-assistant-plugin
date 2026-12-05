@@ -1755,6 +1755,8 @@ test("#301 internship records are not put into the work-experience section when 
   const split = await worker(respond).run({ formFields, resumeFields, pageSections: ["employment", "internship"] });
   assert.equal(valueOf(split, "company"), undefined);
   assert.equal(valueOf(split, "title"), undefined);
+  // 在 writeCheck 前面就拦下了（#649 第 2 批的条数核对不用再管实习进工作栏）。
+  assert.equal(split.diagnostics.missReasons.company, "wrong_section");
   // 网页只有工作经历一栏：照常填（没有工作经历时用实习）。
   const single = await worker(respond).run({ formFields, resumeFields, pageSections: ["employment"] });
   assert.equal(valueOf(single, "company"), "药明康德");
