@@ -438,3 +438,123 @@ test("the command line asks before spending quota and keeps the raw text outside
   for (const result of [noKey, unconfirmed, badTask, inRepo]) assert.doesNotMatch(result.stdout + result.stderr, /sk-test-not-real/);
   assert.ok(!fs.existsSync(path.join(os.tmpdir(), "bench-cli-never-written")));
 });
+
+test("a usage answer without all three meters counts as a failed check, so three of them stop the bench", async (t) => {
+  const { runBench } = await loadBench();
+  const tasks = ["fill-keys"];
+  for (const empty of [{ ok: true }, { ok: true, rolling: null, weekly: null, monthly: null }, { ok: true, ...meter(50), weekly: { percent: Number.NaN, status: "ok" } }]) {
+    const dir = tempDir(t);
+    const client = fakeClient({ usage: () => empty });
+    const status = await runBench({ models: ["a", "b", "c"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+    assert.match(status.stopped, /查不到用量/, JSON.stringify(empty));
+    const usage = fs.readFileSync(path.join(dir, "_usage.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.ok(usage.every((entry) => entry.ok === false && entry.errorCode === "bad_usage"));
+  }
+});
+
+test("two --models that map to the same file name are refused before anything runs", async (t) => {
+  const { runBench } = await loadBench();
+  const { safeNameClashes } = await loadCommon();
+  assert.deepEqual(safeNameClashes(["a/b", "a_b", "c", "c"]), [["a/b", "a_b"], ["c", "c"]]);
+  assert.deepEqual(safeNameClashes(["__DEFAULT__", "hy3", "deepseek-v4.1"]), []);
+  const dir = path.join(tempDir(t), "results");
+  const client = fakeClient();
+  await assert.rejects(runBench({ models: ["vendor/m", "vendor_m"], tasks: ["fill-keys"], runs: 1, client, resultsDir: dir, runners: await fakeRunners(["fill-keys"]), log: quiet, pollMs: 0 }),
+    /vendor\/m \/ vendor_m/);
+  assert.equal(client.calls.length, 0);
+  assert.ok(!fs.existsSync(dir));
+});
+
+test("the outside-the-repository check: names that start with two dots, the repository root, other folders and links that lead back in", async (t) => {
+  const { insideRepo, ROOT } = await loadCommon();
+  assert.equal(insideRepo(ROOT), true);
+  assert.equal(insideRepo(path.resolve(ROOT, "..raw")), true, "a folder named ..raw inside the repository");
+  assert.equal(insideRepo(path.join(ROOT, "tests", "new-raw-dir")), true, "not created yet");
+  assert.equal(insideRepo(path.dirname(ROOT)), false);
+  assert.equal(insideRepo(path.join(path.dirname(ROOT), `${path.basename(ROOT)}-raw`)), false, "a sibling whose name starts like the repository");
+  assert.equal(insideRepo(tempDir(t)), false);
+  // 仓库外的链接指回仓库：按真实位置算在仓库里（Windows 用目录联接，不要管理员权限）。
+  const link = path.join(tempDir(t), "link-into-repo");
+  fs.symlinkSync(path.join(ROOT, "tests"), link, "junction");
+  assert.equal(insideRepo(link), true);
+  assert.equal(insideRepo(path.join(link, "raw", "r1")), true, "a path under the link that does not exist yet");
+});
+
+test("--runs must be a whole number from 1 to the maximum", async () => {
+  const { parseRuns } = await loadCommon();
+  assert.equal(parseRuns(undefined, { fallback: 3 }), 3);
+  assert.equal(parseRuns("", { fallback: 1 }), 1);
+  assert.equal(parseRuns("2"), 2);
+  for (const bad of ["1.5", "0", "-1", "abc", "11", "Infinity"]) assert.equal(parseRuns(bad, { max: 10 }), null, bad);
+});
+
+test("JSONL from an interrupted run: the half-written last record is dropped and trimmed, an earlier broken line is corruption", async (t) => {
+  const { parseJsonl, readJsonl, repairJsonlTail, rawWriter } = await loadCommon();
+  const good = `${JSON.stringify({ key: "a" })}\n${JSON.stringify({ key: "b" })}\n`;
+  assert.deepEqual(parseJsonl(`${good}{"key":"c","rep`), { records: [{ key: "a" }, { key: "b" }], partial: true });
+  assert.deepEqual(parseJsonl(`${good}{"key":"c"}`), { records: [{ key: "a" }, { key: "b" }, { key: "c" }], partial: false }, "complete but no newline yet");
+  assert.deepEqual(parseJsonl(good.replace(/\n/g, "\r\n")).records, [{ key: "a" }, { key: "b" }]);
+  assert.throws(() => parseJsonl(`{"key":"a"\n${good}`, { source: "raw.jsonl" }), /raw\.jsonl 第 1 行/);
+  const dir = tempDir(t);
+  const file = path.join(dir, "m__control-recognition.jsonl");
+  fs.writeFileSync(file, `${good}{"key":"c","reply":{"text":"半`);
+  assert.deepEqual(readJsonl(file).map((entry) => entry.key), ["a", "b"]);
+  assert.equal(repairJsonlTail(file), true);
+  assert.equal(fs.readFileSync(file, "utf8"), good);
+  assert.deepEqual(readJsonl(path.join(dir, "missing.jsonl")), []);
+  // 接着跑：rawWriter 先把半条截掉，新记录另起一行。
+  fs.writeFileSync(file, `${good}{"key":"c","rep`);
+  rawWriter(dir, "m", "control-recognition")({ key: "d" });
+  assert.deepEqual(readJsonl(file).map((entry) => entry.key), ["a", "b", "d"]);
+  fs.writeFileSync(file, `${good}{"key":"c"}`);
+  rawWriter(dir, "m", "control-recognition")({ key: "d" });
+  assert.deepEqual(readJsonl(file).map((entry) => entry.key), ["a", "b", "c", "d"]);
+});
+
+test("the report reads an interrupted _usage.jsonl and counts streams that ended without their end marker", async (t) => {
+  const { loadResults, buildReport, renderMarkdown } = await loadReport();
+  const dir = tempDir(t);
+  const row = (extra = {}) => ({ item: "p", run: 1, ok: true, errorCode: null, httpStatus: 200, input: 10, output: 5, reasoning: null, cached: null, ttfbMs: 5, totalMs: 9, ...extra });
+  fs.writeFileSync(path.join(dir, "a__deep-analysis__r1.json"), JSON.stringify({ task: "deep-analysis", model: "a", protocol: "chat-completions", runs: 1, at: "t",
+    score: { primary: 0.5, label: "F1", details: {} }, requests: [row({ streamIncomplete: true }), row(), row({ ok: false, errorCode: "timeout" })] }));
+  fs.writeFileSync(path.join(dir, "_usage.jsonl"), `${JSON.stringify({ ok: true, at: "t0", ...meter(50) })}\n{"ok":true,"at":"t1","wee`);
+  const loaded = loadResults(dir);
+  assert.equal(loaded.usage.length, 1);
+  const report = buildReport({ ...loaded, prices: { models: {} } });
+  assert.equal(report.models[0].tasks["deep-analysis"].streamIncomplete, 1);
+  assert.equal(report.models[0].streamIncomplete, 1);
+  assert.equal(report.models[0].failed, 1, "a stream that ended early still counts as answered");
+  assert.match(renderMarkdown(report), /流没有正常结束 ×1（算成功）/);
+});
+
+test("bench-rescore reads raw files whose last record was cut off", async (t) => {
+  const { rescoreDir } = await import("../scripts/bench-rescore.mjs");
+  const api = await import("../scripts/eval-control-recognition.mjs");
+  const resultsDir = tempDir(t);
+  const rawDir = tempDir(t);
+  const items = api.buildItems(api.loadCases());
+  const lines = [];
+  const first = await api.evaluate(items, api.mockModel("expected"), { runs: 1, onReply: (key, reply, meta) => lines.push(JSON.stringify({ key, ...meta, run: meta.run + 1, reply })) });
+  const result = api.benchOutput("m", first, { runs: 1, protocol: "chat-completions" });
+  fs.writeFileSync(path.join(resultsDir, "m__control-recognition__r1.json"), JSON.stringify(result));
+  fs.mkdirSync(path.join(rawDir, "r1"));
+  fs.writeFileSync(path.join(rawDir, "r1", "m__control-recognition.jsonl"), `${lines.join("\n")}\n${lines[0].slice(0, 25)}`);
+  const summary = await rescoreDir({ resultsDir, rawDir, log: quiet });
+  assert.equal(summary.rescored, 1);
+  assert.equal(summary.missingReplies, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(resultsDir, "m__control-recognition__r1.json"), "utf8")).score.primary, 1);
+});
+
+test("the command line refuses a fractional --runs and models that share a file name", () => {
+  const { spawnSync } = require("node:child_process");
+  const script = path.join(__dirname, "..", "scripts", "bench-models.mjs");
+  const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, OPENCODE_API_KEY: "", OPENCODE_BASE_URL: "" } });
+  const base = ["--tasks", "fill-keys", "--results-dir", path.join(os.tmpdir(), "bench-cli-never-written"), "--raw-dir", path.join(os.tmpdir(), "bench-cli-raw")];
+  const fractional = run(["--models", "a", ...base, "--runs", "1.5"]);
+  assert.equal(fractional.status, 2);
+  assert.match(fractional.stderr, /--runs/);
+  const clash = run(["--models", "x/y,x_y", ...base]);
+  assert.equal(clash.status, 2);
+  assert.match(clash.stderr, /x\/y \/ x_y/);
+  assert.ok(!fs.existsSync(path.join(os.tmpdir(), "bench-cli-never-written")));
+});

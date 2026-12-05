@@ -18,10 +18,10 @@
 // 一个模型一个文件 <模型>__resume-parse.jsonl。多个模型一起比用 scripts/bench-models.mjs（任务名 resume-parse）。
 // 打分规则见 tests/fixtures/resume-parse/README.md。
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { benchResult, pool, rawWriter, requestRow } from "./lib/bench-common.mjs";
+import { benchResult, pool, rawWriter, requestRow, insideRepo } from "./lib/bench-common.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const FIXTURE_DIR = join(ROOT, "tests", "fixtures", "resume-parse");
@@ -50,8 +50,9 @@ export function loadCorpus(dir = FIXTURE_DIR) {
     .map((name) => {
       const id = name.replace(/\.expected\.json$/, "");
       const expected = JSON.parse(readFileSync(join(dir, name), "utf8"));
-      // 文字提取之后产品只做 trim()（extract-text.ts 的 txt 分支）。
-      const text = readFileSync(join(dir, `${id}.txt`), "utf8").trim();
+      // 文字提取之后产品只做 trim()（extract-text.ts 的 txt 分支）。语料按 LF 写的：Windows 签出成 CRLF 时换回来，
+      // 不然每行多一个字符，贴着长度上限的简历会被判成超长，文字比对也会错位。
+      const text = readFileSync(join(dir, `${id}.txt`), "utf8").replace(/\r\n?/g, "\n").trim();
       return { id, text, expected };
     });
 }
@@ -129,10 +130,14 @@ function degreeSupported(value, source) {
   return DEGREES.some((d) => (d.zh.test(text) || d.en.test(text)) && (d.srcZh.test(source) || d.srcEn.test(source)));
 }
 
+// 允许中间插一段的比对对每个拆分点都要扫一遍原文，值很长时太慢：超过这个长度只认原样出现。
+export const MAX_GAP_MATCH_CHARS = 2_000;
+
 /** v 在原文里出现，中间最多被别的栏的字插进去一段（两栏合并错位）。都已 loose。 */
-function appearsWithOneGap(v, src, maxGap = 80) {
+export function appearsWithOneGap(v, src, maxGap = 80) {
   if (src.includes(v)) return true;
   if (v.length < 6) return false; // 太短的串随便拆开都能在原文里找到，不拿来判断
+  if (v.length > MAX_GAP_MATCH_CHARS) return false;
   for (let k = 1; k <= v.length - 1; k++) {
     const head = v.slice(0, k);
     const tail = v.slice(k);
@@ -379,9 +384,9 @@ export async function runBenchTask({ task = "resume-parse", model, runs = 1, cli
 }
 
 // ---- 命令行 ----
-function assertOutsideRepo(dir) {
-  const rel = relative(ROOT, resolve(dir));
-  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) throw new Error("--raw-dir 必须在仓库外：模型原文不进仓库。");
+// 和别的评测同一个判断（bench-common 的 insideRepo：「..raw」这种名字、指回仓库的链接都算在仓库里）。
+export function assertOutsideRepo(dir) {
+  if (insideRepo(dir, ROOT)) throw new Error("--raw-dir 必须在仓库外：模型原文不进仓库。");
 }
 
 function printSummary(report) {

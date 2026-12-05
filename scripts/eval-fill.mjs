@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { defaultModelClient, NON_STREAM_TIMEOUT_MS } from "./lib/model-client.mjs";
-import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath } from "./lib/bench-common.mjs";
+import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -262,7 +262,8 @@ async function main(argv) {
     return index >= 0 ? argv[index + 1] : "";
   };
   const corpus = loadCorpus(option("--corpus") || undefined);
-  const runs = Math.max(1, Math.min(10, Number(option("--runs")) || 1));
+  const runs = parseRuns(option("--runs"), { fallback: 1, max: 10 });
+  if (runs === null) { console.error("--runs 要是 1 到 10 的整数。"); process.exit(2); }
   const modes = (option("--modes") || "keys,values").split(",").filter((mode) => ["keys", "values"].includes(mode));
   const concurrency = Math.max(1, Math.min(3, Number(option("--concurrency")) || 1));
   let complete;

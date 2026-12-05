@@ -84,3 +84,36 @@ test("outlines checked out with CRLF line endings (Windows) parse the same as LF
   const result = await evalApi.evaluate([page], evalApi.mockModel("expected"));
   assert.deepEqual([result.total.fieldRecall, result.total.invalidRate], [1, 0]);
 });
+
+test("invalid output is counted among answered requests only; failed requests are counted on their own", async () => {
+  const api = await load();
+  const corpus = api.loadCorpus();
+  const invalid = api.mockModel("invalid");
+  const model = async (page, run) => (run === 0 ? { ok: false, errorCode: "timeout" } : invalid(page, run));
+  const result = await api.evaluate(corpus, model, { runs: 2 });
+  assert.equal(result.total.failedRequests, corpus.length);
+  assert.equal(result.total.invalidRate, 1, "every answered request was invalid");
+  assert.equal(result.total.badFormatRate, 0.5);
+  const allFailed = await api.evaluate(corpus, async () => ({ ok: false, errorCode: "timeout" }), { runs: 1 });
+  assert.equal(allFailed.total.invalidRate, null, "nothing answered, nothing to rate");
+  const fine = await api.evaluate(corpus, async (page, run) => (run === 0 ? { ok: false, errorCode: "timeout" } : api.mockModel("expected")(page)), { runs: 2 });
+  assert.equal(fine.total.invalidRate, 0, "failed requests no longer show up as invalid output");
+});
+
+test("a stream that ended without its end marker is scored and marked in the result rows", async () => {
+  const api = await load();
+  const corpus = api.loadCorpus().slice(0, 1);
+  const expected = api.mockModel("expected");
+  const result = await api.evaluate(corpus, async (page) => ({ ...(await expected(page)), streamIncomplete: true }), { runs: 1 });
+  const output = api.benchOutput("m", result, { runs: 1, protocol: "chat-completions" });
+  assert.equal(output.requests[0].ok, true);
+  assert.equal(output.requests[0].streamIncomplete, true);
+  assert.equal(output.score.primary, 1);
+});
+
+test("the command line refuses a fractional --runs", () => {
+  const { spawnSync } = require("node:child_process");
+  const result = spawnSync(process.execPath, [path.join(__dirname, "..", "scripts", "eval-deep-analysis.mjs"), "--mock", "expected", "--runs", "2.5"], { encoding: "utf8" });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--runs/);
+});

@@ -15,7 +15,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, TASKS } from "./lib/bench-common.mjs";
+import { ROOT, TASKS, parseJsonl } from "./lib/bench-common.mjs";
 
 export const TASK_LABELS = {
   "fill-keys": "填表·字段名", "fill-values": "填表·资料值", "deep-analysis": "深度分析", "control-recognition": "控件识别", "resume-parse": "简历解析"
@@ -37,7 +37,8 @@ export function percentile(list, p) {
 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
-const readLines = (file) => (existsSync(file) ? readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)) : []);
+// 跑分中途被打断时最后一行可能只写了一半：丢掉那一行；前面的行坏了照样报错。
+const readLines = (file) => (existsSync(file) ? parseJsonl(readFileSync(file, "utf8"), { source: file }).records : []);
 
 // 结果目录：<模型>__<任务>__r<遍>.json，加上 _models.json、_quota.jsonl、_usage.jsonl、_status.json。
 export function loadResults(dir) {
@@ -92,6 +93,8 @@ export function summarizeTask(results) {
     emptyResults: total(details.map((d) => d.emptyResults)), answers: total(details.map((d) => d.runsScored)),
     requests: requests.length, failed: requests.length - ok.length, failRate: round(requests.length ? (requests.length - ok.length) / requests.length : null),
     errors,
+    // 流没有正常结束、产品照样收下的回答（算成功）。
+    streamIncomplete: ok.filter((request) => request.streamIncomplete).length,
     tokens: { input: round(mean(ok.map((r) => r.input)), 0), output: round(mean(ok.map((r) => r.output)), 0), reasoning: round(mean(ok.map((r) => r.reasoning)), 0),
       cached: round(mean(ok.map((r) => r.cached)), 0), withUsage: ok.filter((r) => Number.isFinite(r.input)).length },
     totals: { input: total(requests.map((r) => r.input)), output: total(requests.map((r) => r.output)), reasoning: total(requests.map((r) => r.reasoning)) },
@@ -137,6 +140,7 @@ export function buildReport({ results, models = [], quota = [], usage = [], stat
         monthly: quotaEntries.length ? round(sum(quotaEntries.map((entry) => entry.monthly)), 2) : null, runs: quotaEntries.length,
         spentUsd: round(spent, 4), estimatedMonthly: monthlyUsage ? round((spent / monthlyUsage) * 100, 3) : null },
       requests: sum(allTasks.map((task) => task.requests)), failed: sum(allTasks.map((task) => task.failed)), errors,
+      streamIncomplete: sum(allTasks.map((task) => task.streamIncomplete)),
       totals: { input: total(allTasks.map((task) => task.totals.input)), output: total(allTasks.map((task) => task.totals.output)),
         reasoning: total(allTasks.map((task) => task.totals.reasoning)) },
       exhausted: status?.exhausted?.[model] || null
@@ -243,7 +247,8 @@ export function renderMarkdown(report) {
       int(row.totals.reasoning), usd(row.quota.spentUsd), Number.isFinite(row.quota.estimatedMonthly) ? `${row.quota.estimatedMonthly}%` : "—",
       Number.isFinite(row.quota.weekly) ? `${row.quota.weekly}%（${row.quota.runs} 次）` : "—",
       Number.isFinite(row.quota.monthly) ? `${row.quota.monthly}%` : "—", row.exhausted ? `是（${row.exhausted.limitName || "未说明"}）` : "",
-      Object.entries(row.errors).map(([code, count]) => `${code} ×${count}`).join("、") || ""])));
+      [...Object.entries(row.errors).map(([code, count]) => `${code} ×${count}`),
+        ...(row.streamIncomplete ? [`流没有正常结束 ×${row.streamIncomplete}（算成功）`] : [])].join("、")])));
   out.push("", "额度权重是 OpenCode 目录的 go.monthly_usage.go（一个月能用多少美元的这个模型；数越小，同样的 token 占的额度越多）。"
     + "估算月额度 = 按标价合计 ÷ 额度权重。实测额度是每个模型跑前跑后查的周 / 月用量之差（一次 = 一个模型在一遍里跑的那几个任务），"
     + "用量接口只给整数百分比，单个模型用得少时多半是 0 或 1，只能看个大概；同时跑几个模型（--parallel-models > 1）的那几遍不算。"

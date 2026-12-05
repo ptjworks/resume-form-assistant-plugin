@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defaultModelClient, STREAM_IDLE_MS, STREAM_TOTAL_MS } from "./lib/model-client.mjs";
-import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel } from "./lib/bench-common.mjs";
+import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
 const deep = require("../extension/deep-analysis.js");
@@ -90,7 +90,8 @@ export function summarize(rows) {
     fieldPrecision: precision,
     controlAccuracy: ratio(sum("controlCorrect"), sum("matched")),
     preActionRecall: ratio(sum("preActionsMatched"), sum("preActionsExpected")),
-    invalidRate: ratio(rows.filter((row) => !row.valid).length, rows.length),
+    // 非法输出只看拿到了回答的：请求失败另算（failedRequests），不算进来。
+    invalidRate: ratio(rows.filter((row) => !row.valid && row.request?.ok !== false).length, rows.filter((row) => row.request?.ok !== false).length),
     // 格式错只算请求成功、回答却不合格的；请求失败另算。
     badFormatRate: ratio(rows.filter((row) => !row.valid && row.request?.ok !== false).length, rows.length),
     failedRequests: rows.filter((row) => row.request?.ok === false).length,
@@ -122,7 +123,7 @@ export function clientModel({ client = defaultModelClient, model, onRaw = null, 
       stream: true, timeoutMs: STREAM_TOTAL_MS, idleMs: STREAM_IDLE_MS });
     seen.protocol ||= result.protocol;
     onRaw?.({ item: page.name, run: run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
-      finishReason: result.finishReason ?? null, usage: result.usage, text: result.text });
+      finishReason: result.finishReason ?? null, ...(result.streamIncomplete ? { streamIncomplete: true } : {}), usage: result.usage, text: result.text });
     return result;
   };
 }
@@ -139,7 +140,8 @@ export async function evaluate(corpus, model, { runs = 1, concurrency = 1, now =
     try { reply = await model(page, run); } catch (error) { reply = { ok: false, errorCode: String(error?.message || "request_failed").slice(0, 40) }; }
     const ms = Math.round(reply?.timing?.totalMs ?? now() - started);
     const request = { ok: reply?.ok !== false, errorCode: reply?.ok === false ? reply.errorCode || reply.reason || "request_failed" : null,
-      httpStatus: reply?.httpStatus ?? null, usage: reply?.usage || null, ttfbMs: reply?.timing?.ttfbMs ?? null, totalMs: ms };
+      httpStatus: reply?.httpStatus ?? null, usage: reply?.usage || null, ttfbMs: reply?.timing?.ttfbMs ?? null, totalMs: ms,
+      ...(reply?.streamIncomplete ? { streamIncomplete: true } : {}) };
     if (!request.ok) return { page: page.name, run, valid: false, reason: request.errorCode, ...blank(page), ms, request };
     let raw = null;
     try { raw = deep.parseSpecText(reply.text); } catch { raw = null; }
@@ -181,7 +183,8 @@ async function main(argv) {
     return index >= 0 ? argv[index + 1] : "";
   };
   const corpus = loadCorpus(option("--corpus") || undefined);
-  const runs = Math.max(1, Math.min(10, Number(option("--runs")) || 1));
+  const runs = parseRuns(option("--runs"), { fallback: 1, max: 10 });
+  if (runs === null) { console.error("--runs 要是 1 到 10 的整数。"); process.exit(2); }
   const concurrency = Math.max(1, Math.min(3, Number(option("--concurrency")) || 1));
   let model;
   let label;

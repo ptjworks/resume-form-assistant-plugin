@@ -227,3 +227,41 @@ test("an adapted model that rejects temperature is asked once more without it; t
   assert.equal(chat.fake.posts().length, 1, "the desktop would fail the same way, so the bench does too");
   assert.equal(failed.droppedTemperature, undefined);
 });
+
+test("usage() that answers 200 without all three meters, or with a percent that is not a number, is a failed check", async () => {
+  for (const body of [{}, { usage: {} }, { usage: { rolling: { percent: 3 }, weekly: { percent: 50 } } },
+    { usage: { rolling: { percent: 3 }, weekly: { percent: "50" }, monthly: { percent: 53 } } }, { usage: { rolling: null, weekly: { percent: 1 }, monthly: { percent: 1 } } }]) {
+    const { client: c } = await client(() => chatReply("x"), { fake: { usage: body } });
+    assert.deepEqual(await c.usage(), { ok: false, errorCode: "bad_usage" }, JSON.stringify(body));
+  }
+});
+
+test("a stream that just ends without [DONE], a finish reason or the protocol's end event is kept like the desktop keeps it, and marked", async () => {
+  const cut = await client((kind, body, call) => sse([{ choices: [{ delta: { content: "[" } }] }, { choices: [{ delta: { content: "]" } }] }], { signal: call.signal, done: false }));
+  const partial = await cut.client.complete({ model: "chat-model", system: SYSTEM, user: USER, stream: true });
+  assert.equal(partial.ok, true, "ai_client.rs StreamText::finish accepts what arrived when the connection closes");
+  assert.equal(partial.text, "[]");
+  assert.equal(partial.streamIncomplete, true);
+  const finished = await client((kind, body, call) => sse([{ choices: [{ delta: { content: "[]" }, finish_reason: "stop" }] }], { signal: call.signal, done: false }));
+  assert.equal((await finished.client.complete({ model: "chat-model", system: SYSTEM, user: USER, stream: true })).streamIncomplete, undefined, "a finish reason is an end");
+  const done = await client((kind, body, call) => sse([{ choices: [{ delta: { content: "[]" } }] }], { signal: call.signal }));
+  assert.equal((await done.client.complete({ model: "chat-model", system: SYSTEM, user: USER, stream: true })).streamIncomplete, undefined, "[DONE] is an end");
+  const responses = await client((kind, body, call) => sse([{ type: "response.output_text.delta", delta: "ok" }], { signal: call.signal, done: false }));
+  const cutResponses = await responses.client.complete({ model: "resp-model", system: SYSTEM, user: USER, stream: true });
+  assert.deepEqual([cutResponses.ok, cutResponses.text, cutResponses.streamIncomplete], [true, "ok", true], "no response.completed");
+  const { requestRow } = await import("../scripts/lib/bench-common.mjs");
+  assert.equal(requestRow("p", 1, partial).streamIncomplete, true, "the result row carries the mark so the report can count it");
+  assert.equal("streamIncomplete" in requestRow("p", 1, { ok: true }), false);
+});
+
+test("the model fingerprint is a hash of the real id: __DEFAULT__ changes with OPENCODE_DEFAULT_MODEL and the id is never in it", async () => {
+  const api = await load();
+  const make = (extra) => api.createModelClient({ env: env(extra), fetchImpl: async () => { throw new Error("no network"); } });
+  const a = make({ OPENCODE_DEFAULT_MODEL: "secret-default-a" });
+  const b = make({ OPENCODE_DEFAULT_MODEL: "secret-default-b" });
+  assert.match(a.modelFingerprint("__DEFAULT__"), /^[0-9a-f]{32}$/);
+  assert.notEqual(a.modelFingerprint("__DEFAULT__"), b.modelFingerprint("__DEFAULT__"));
+  assert.equal(a.modelFingerprint("__DEFAULT__"), a.modelFingerprint("secret-default-a"), "the alias and the id it stands for are the same model");
+  assert.equal(a.modelFingerprint("hy3"), b.modelFingerprint("hy3"));
+  assert.ok(!a.modelFingerprint("__DEFAULT__").includes("secret"));
+});

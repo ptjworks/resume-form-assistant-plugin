@@ -114,3 +114,12 @@ test("padding the resume with unrelated saved questions makes the catalog too bi
   assert.equal(result.byMode.keys.requests, corpus.pages.length, "one request per page, the catalog trimmed for each");
   assert.ok(result.rows.every((row) => row.requests.every((request) => request.bytes <= 50_000)));
 });
+
+test("the command line refuses a fractional or non-positive --runs", () => {
+  const { spawnSync } = require("node:child_process");
+  for (const runs of ["0.5", "0"]) {
+    const result = spawnSync(process.execPath, [path.join(__dirname, "..", "scripts", "eval-fill.mjs"), "--mock", "empty", "--runs", runs], { encoding: "utf8" });
+    assert.equal(result.status, 2, runs);
+    assert.match(result.stderr, /--runs/);
+  }
+});

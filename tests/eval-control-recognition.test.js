@@ -394,3 +394,68 @@ test("the command line asks before spending money and keeps raw model output out
   assert.match(inRepo.stderr, /仓库外/);
   for (const result of [noKey, unconfirmed, tooMany, inRepo]) assert.doesNotMatch(result.stdout + result.stderr, /sk-test-not-real/);
 });
+
+test("a stored reply is reused for resuming only when the model, the prompt and the outline are the same", async () => {
+  const api = await load();
+  const items = api.buildItems(api.loadCases()).filter((item) => item.id === "antd4-select");
+  const lines = [];
+  const first = await api.evaluate(items, api.mockModel("expected"), { runs: 1, modelKey: "model-hash-a",
+    onReply: (key, reply, meta) => lines.push({ key, ...meta, reply }) });
+  assert.ok(lines.length > 0 && lines.every((line) => /^[0-9a-f]{32}$/.test(line.fingerprint)));
+  assert.ok(!JSON.stringify(lines.map((line) => line.fingerprint)).includes("model-hash-a"));
+  const cacheOf = (entries) => new Map(entries.map((line) => [`${line.key}#${line.fingerprint}`, line.reply]));
+  let sent = 0;
+  const counting = async (args) => { sent += 1; return api.mockModel("expected")(args); };
+  const same = await api.evaluate(items, counting, { runs: 1, modelKey: "model-hash-a", cache: cacheOf(lines) });
+  assert.equal(sent, 0, "same model, prompt and outline: nothing is sent again");
+  assert.equal(same.total.operable, first.total.operable);
+  await api.evaluate(items, counting, { runs: 1, modelKey: "model-hash-b", cache: cacheOf(lines) });
+  assert.equal(sent, lines.length, "__DEFAULT__ now stands for another model: every request goes out again");
+  sent = 0;
+  const changedOutline = lines.map((line) => ({ ...line, fingerprint: api.replyFingerprint("model-hash-a", "an older prompt", []) }));
+  await api.evaluate(items, counting, { runs: 1, modelKey: "model-hash-a", cache: cacheOf(changedOutline) });
+  assert.equal(sent, lines.length, "a reply to an older prompt or outline is not reused");
+});
+
+test("the command line resumes from its raw directory only with matching fingerprints, and survives a cut-off last line", (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "control-recognition-raw-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = (args) => spawnSync(process.execPath, [SCRIPT, "--mock", "expected", "--items", "antd4-select", "--raw-dir", dir, ...args], { encoding: "utf8" });
+  const sentOf = (result) => Number(result.stdout.match(/实际发出 (\d+) 次请求/)?.[1]);
+  const first = run([]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(sentOf(first) > 0);
+  const file = path.join(dir, "mock_expected__control-recognition.jsonl");
+  const records = fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.ok(records.every((entry) => entry.fingerprint));
+  // 跑到一半被打断：最后一条只写了一半。
+  fs.appendFileSync(file, '{"key":"antd4-select|0|1","reply":{"ok":tr');
+  const again = run([]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(sentOf(again), 0, "everything is reused");
+  // 没有记号的旧原文：不拿来接着跑。
+  fs.writeFileSync(file, `${records.map((entry) => JSON.stringify({ ...entry, fingerprint: undefined })).join("\n")}\n`);
+  const legacy = run([]);
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.equal(sentOf(legacy), sentOf(first));
+  assert.match(legacy.stdout, /没有记号/);
+  // 前面的行坏了：报错，不悄悄跳过。
+  fs.writeFileSync(file, `{"key":"x"\n${JSON.stringify(records[0])}\n`);
+  const broken = run([]);
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /第 1 行/);
+});
+
+test("the command line refuses a fractional --runs, and --corpus with --check-code --write", () => {
+  const run = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+  for (const runs of ["1.5", "0", "-2"]) {
+    const result = run(["--mock", "expected", "--runs", runs]);
+    assert.equal(result.status, 2, runs);
+    assert.match(result.stderr, /--runs/);
+  }
+  const overwrite = run(["--check-code", "--write", "--corpus", path.join(__dirname, "fixtures", "control-recognition", "cases")]);
+  assert.equal(overwrite.status, 2);
+  assert.match(overwrite.stderr, /--corpus/);
+});

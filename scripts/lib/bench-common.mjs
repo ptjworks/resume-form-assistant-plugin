@@ -4,8 +4,8 @@
 //   { task, model, protocol, runs, at, score: { primary, label, details }, requests: [ { item, run, ok, errorCode, httpStatus,
 //     input, output, reasoning, cached, ttfbMs, totalMs } ] }
 // 不含模型原文；原文只写到 --raw-dir（必须在仓库外）。
-import { appendFileSync, mkdirSync } from "node:fs";
-import { join, dirname, resolve, relative, isAbsolute } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, truncateSync } from "node:fs";
+import { join, dirname, basename, resolve, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -14,9 +14,73 @@ export const TASKS = ["fill-keys", "fill-values", "deep-analysis", "control-reco
 export const ratio = (a, b) => (b ? Math.round((a / b) * 1000) / 1000 : null);
 export const safeName = (text) => String(text).replace(/[^\w.-]+/g, "_");
 
+// 两个 --models 落到同一个文件名（a/b 和 a_b）时，结果和原文会互相覆盖。返回撞名的几组，没有就是空数组。
+export function safeNameClashes(models) {
+  const byName = new Map();
+  for (const model of models) byName.set(safeName(model), [...(byName.get(safeName(model)) || []), model]);
+  return [...byName.values()].filter((group) => group.length > 1);
+}
+
+// 链接、目录联接按真实位置算：路径本身可能还不存在，取最近一个存在的上级目录的真实路径，再接上后面的部分。
+function realPath(path) {
+  const rest = [];
+  let current = resolve(path);
+  for (;;) {
+    try { return join(realpathSync(current), ...rest); } catch { /* 还不存在：往上找 */ }
+    const parent = dirname(current);
+    if (parent === current) return resolve(path);
+    rest.unshift(basename(current));
+    current = parent;
+  }
+}
+
+// 在仓库里（含仓库根目录本身）。「..raw」这种名字在仓库里；另一个盘、仓库的上级才算在外面。
 export function insideRepo(path, root = ROOT) {
-  const rel = relative(root, resolve(path));
-  return !rel.startsWith("..") && !isAbsolute(rel);
+  const rel = relative(realPath(root), realPath(path));
+  return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+}
+
+// --runs：不写用 fallback；写了就必须是 1 到 max 的整数（请求数的上限按它算，小数、0、负数都不收）。不合格返回 null。
+export function parseRuns(text, { fallback = 1, max = 10 } = {}) {
+  if (text === undefined || text === null || text === "") return fallback;
+  const runs = Number(text);
+  return Number.isInteger(runs) && runs >= 1 && runs <= max ? runs : null;
+}
+
+// JSONL：一行一条。跑到一半被打断时最后一条可能只写了一半（没有换行、不是完整的 JSON）：丢掉它，partial 为 true。
+// 前面的行不是 JSON 就是记录坏了，直接报错。
+export function parseJsonl(text, { source = "JSONL" } = {}) {
+  const body = String(text ?? "");
+  const cut = body.lastIndexOf("\n") + 1;
+  const records = [];
+  body.slice(0, cut).split("\n").forEach((line, index) => {
+    if (!line.trim()) return;
+    try { records.push(JSON.parse(line)); } catch { throw new Error(`${source} 第 ${index + 1} 行不是完整的 JSON：记录坏了`); }
+  });
+  const tail = body.slice(cut);
+  let partial = false;
+  if (tail.trim()) {
+    try { records.push(JSON.parse(tail)); } catch { partial = true; }
+  }
+  return { records, partial };
+}
+
+export function readJsonl(file) {
+  return existsSync(file) ? parseJsonl(readFileSync(file, "utf8"), { source: file }).records : [];
+}
+
+// 接着往一个可能被打断过的 JSONL 里追加之前：没写完的最后一条截掉；最后一条完整但缺换行的补上换行。
+// 不然新记录会接在半条后面，那一行就坏了。返回是不是截掉了。
+export function repairJsonlTail(file) {
+  if (!existsSync(file)) return false;
+  const bytes = readFileSync(file);
+  const cut = bytes.lastIndexOf(0x0a) + 1;
+  if (cut === bytes.length) return false;
+  const tail = bytes.subarray(cut).toString("utf8");
+  if (!tail.trim()) return false;
+  try { JSON.parse(tail); } catch { truncateSync(file, cut); return true; }
+  appendFileSync(file, "\n");
+  return false;
 }
 
 // 一次请求的记录。r 可以是 model-client 的返回（usage、timing），也可以是评测自己记的（ms、reason）。
@@ -26,7 +90,9 @@ export function requestRow(item, run, r = {}) {
   return {
     item, run, ok: Boolean(r.ok), errorCode: r.ok ? null : r.errorCode || r.reason || "request_failed", httpStatus: r.httpStatus ?? null,
     input: pick(usage.input), output: pick(usage.output), reasoning: pick(usage.reasoning), cached: pick(usage.cached),
-    ttfbMs: pick(r.ttfbMs ?? r.timing?.ttfbMs), totalMs: pick(r.totalMs ?? r.timing?.totalMs ?? r.ms)
+    ttfbMs: pick(r.ttfbMs ?? r.timing?.ttfbMs), totalMs: pick(r.totalMs ?? r.timing?.totalMs ?? r.ms),
+    // 流没有正常结束（没有 [DONE]、结束原因或协议的结束事件，连接就关了）：产品照样收下，这里也算成功，只做个记号让榜单数出来。
+    ...(r.ok && r.streamIncomplete ? { streamIncomplete: true } : {})
   };
 }
 
@@ -40,6 +106,7 @@ export function rawWriter(rawDir, model, task) {
   if (insideRepo(rawDir)) throw new Error("--raw-dir 要放在仓库外面：模型原文不进仓库。");
   mkdirSync(rawDir, { recursive: true });
   const file = join(rawDir, `${safeName(model)}__${task}.jsonl`);
+  repairJsonlTail(file);
   return (entry) => appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
 }
 

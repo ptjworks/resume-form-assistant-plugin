@@ -396,3 +396,40 @@ test("runBenchTask: the passed client, at most `concurrency` requests at once, c
   assert.equal(result.score.details.badFormatRate, Math.round((1 / corpus.length) * 10000) / 10000);
   await assert.rejects(m.runBenchTask({ task: "fill-keys", model: "x", client }), /不认识/);
 });
+
+test("a CRLF checkout of the corpus loads and scores exactly like the LF one", async (t) => {
+  const { m, corpus } = await fixture();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "resume-parse-crlf-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of fs.readdirSync(m.FIXTURE_DIR)) {
+    const text = fs.readFileSync(path.join(m.FIXTURE_DIR, name), "utf8");
+    fs.writeFileSync(path.join(dir, name), text.replace(/\r?\n/g, "\r\n"));
+  }
+  assert.ok(fs.readFileSync(path.join(dir, "07-long-near-limit.txt"), "utf8").includes("\r\n"));
+  const crlf = m.loadCorpus(dir);
+  assert.deepEqual(crlf.map((item) => [item.id, item.text]), corpus.map((item) => [item.id, item.text]));
+  const long = crlf.find((item) => item.id.startsWith("07"));
+  assert.equal(m.requestFor(long.text).blocked, null, "the long resume still fits under the product's limit");
+  const report = await m.runEval({ corpus: crlf, mock: "expected" });
+  assert.equal(report.score.primary, 1);
+  assert.equal(report.score.details.blockedByLimit, 0);
+});
+
+test("very long values skip the one-gap match and use the exact match only", async () => {
+  const m = await load();
+  const source = "甲".repeat(5000);
+  assert.equal(m.appearsWithOneGap("甲".repeat(3000), source), true, "found as it is");
+  const split = `${"乙".repeat(1500)}${"丙".repeat(1500)}`;
+  const gapped = `${"乙".repeat(1500)}丁丁${"丙".repeat(1500)}`;
+  const started = performance.now();
+  assert.equal(m.appearsWithOneGap(split, gapped), false, `over ${m.MAX_GAP_MATCH_CHARS} characters there is no gap match`);
+  assert.ok(performance.now() - started < 1000);
+  assert.equal(m.appearsWithOneGap("乙乙乙乙丙丙丙丙", "乙乙乙乙丁丁丙丙丙丙"), true, "short values still get the gap match");
+});
+
+test("--raw-dir: a folder named ..raw inside the repository is refused, a folder outside is accepted", async () => {
+  const m = await load();
+  assert.throws(() => m.assertOutsideRepo(path.resolve(ROOT, "..raw")), /仓库外/);
+  assert.throws(() => m.assertOutsideRepo(ROOT), /仓库外/);
+  assert.doesNotThrow(() => m.assertOutsideRepo(path.join(os.tmpdir(), "resume-parse-raw")));
+});

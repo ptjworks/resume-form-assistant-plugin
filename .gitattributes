@@ -1,3 +1,7 @@
 docs/desktop-mvp/acceptance/fixtures/d14-v1/*.json text eol=lf
 # #224 深度分析评测语料：大纲按行解析，保持 LF，各系统签出一致。
 tests/fixtures/sites/** text eol=lf
+# 跑分 / 评测语料：长度、按行和文字比对都按 LF 算（贴着 60000 字上限的简历在 CRLF 下会超长），各系统签出一致。
+tests/fixtures/resume-parse/** text eol=lf
+tests/fixtures/control-recognition/** text eol=lf
+tests/fixtures/fill-eval/** text eol=lf

@@ -20,7 +20,7 @@
 //   rolling / 5 小时的限额，就暂停：不再发新请求，等到 rolling 的 resetsAt（再多等 1 分钟）查一次用量，降下来了接着跑；
 //   撞了 rolling 限额的那个请求暂停后重发（最多 3 次），不算这个模型撞限额。暂停期间照样每分钟查用量，周用量到线照样停。
 //   别的额度用完（quota_exhausted）只停这个模型剩下的任务，继续别的模型；
-//   累计 --max-quota-models（默认 3）个模型撞限额就全部停下。用量连续 3 次查不到也停下（没有保护就不跑）。
+//   累计 --max-quota-models（默认 3）个模型撞限额就全部停下。用量连续 3 次查不到也停下（没有保护就不跑；回答里缺了哪一档、percent 不是数也算查不到）。
 // - 结果目录另有 _status.json（这一次停在哪、为什么、暂停过几次、哪些模型撞了限额、哪些任务没跑完）、
 //   _runs.jsonl（每次运行一行，同一个目录分几步跑时留下每一步的记录）和 _models.json（协议、产品能不能用等）。
 //
@@ -31,7 +31,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, TASKS, safeName, insideRepo } from "./lib/bench-common.mjs";
+import { ROOT, TASKS, safeName, safeNameClashes, insideRepo, parseRuns } from "./lib/bench-common.mjs";
+import { usageComplete } from "./lib/model-client.mjs";
 
 export const MAX_CONCURRENCY = 8;
 export const MAX_PER_MODEL = 3;
@@ -72,6 +73,8 @@ export function createLimiter(max) {
   return async (fn) => { await acquire(); try { return await fn(); } finally { release(); } };
 }
 
+const clashMessage = (clashes) => `这几个模型名落到同一个结果文件名，结果会互相覆盖：${clashes.map((group) => group.join(" / ")).join("；")}`;
+
 export const resultFile = (dir, model, task, run) => join(dir, `${safeName(model)}__${task}__r${run}.json`);
 
 const stoppedReply = (errorCode) => ({ ok: false, text: "", errorCode, httpStatus: null, protocol: null,
@@ -87,6 +90,8 @@ function writeJson(file, data) {
 export async function runBench({ models, tasks, runs = 3, client, resultsDir, rawDir = "", concurrency = MAX_CONCURRENCY, perModel = MAX_PER_MODEL,
   parallelModels = 1, stopWeekly = 65, pauseRolling = 90, maxQuotaModels = 3, runners = RUNNERS, log = console.log, pollMs = 60_000, now = () => new Date(),
   sleep = defaultSleep }) {
+  const clashes = safeNameClashes(models);
+  if (clashes.length) throw new Error(clashMessage(clashes));
   mkdirSync(resultsDir, { recursive: true });
   concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, concurrency));
   perModel = Math.max(1, Math.min(MAX_PER_MODEL, perModel));
@@ -146,6 +151,8 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
 
   // 每个模型、每个任务一份包了限流和停车的 client。
   const clientFor = (model, where) => ({
+    // 原文里的模型记号（散列）：控件识别据此判断旧回答能不能接着用。
+    ...(client.modelFingerprint ? { modelFingerprint: () => client.modelFingerprint(model) } : {}),
     complete: async (args) => {
       if (!limiters.has(model)) limiters.set(model, createLimiter(perModel));
       for (let attempt = 0; ; attempt++) {
@@ -174,7 +181,9 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
   // 查一次用量，记下来；周用量到线就全部停下，rolling 到线就暂停。
   const checkUsage = async (meta, { noPause = false } = {}) => {
     if (!client.usage) return null;
-    const usage = await client.usage();
+    let usage = await client.usage();
+    // 200 却缺了某一档、或 percent 不是数，和查不到一样算失败：空的回答不能把连续失败的计数清零、让保护失效。
+    if (usage.ok && !usageComplete(usage)) usage = { ok: false, errorCode: "bad_usage" };
     appendFileSync(usageLog, `${JSON.stringify({ at: stamp(), ...meta, ...usage })}\n`);
     if (!usage.ok) {
       state.failedChecks += 1;
@@ -294,11 +303,14 @@ async function main(argv) {
     process.exit(2);
   }
   if (insideRepo(rawDir)) { console.error("--raw-dir 要放在仓库外面：模型原文不进仓库。"); process.exit(2); }
+  const runs = parseRuns(option("--runs"), { fallback: 3, max: 10 });
+  if (runs === null) { console.error("--runs 要是 1 到 10 的整数。"); process.exit(2); }
+  const clashes = safeNameClashes(models);
+  if (clashes.length) { console.error(clashMessage(clashes)); process.exit(2); }
   if (!process.env.OPENCODE_API_KEY || !process.env.OPENCODE_BASE_URL) {
     console.error("要环境变量 OPENCODE_API_KEY、OPENCODE_BASE_URL（用 1Password 注入：op-dev run --env-file <只写 op:// 引用的文件> -- node …）。");
     process.exit(2);
   }
-  const runs = Math.max(1, Math.min(10, Number(option("--runs")) || 3));
   if (!argv.includes("--confirm-paid")) {
     console.error(`这会让 ${models.length} 个模型各跑 ${tasks.length} 个任务 × ${runs} 遍，计入 OpenCode Go 额度。确认后加上 --confirm-paid 再运行。`);
     process.exit(2);

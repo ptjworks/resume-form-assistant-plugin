@@ -24,7 +24,8 @@
 // Key 和地址只从环境变量读，用 1Password 注入：
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-control-recognition.mjs \
 //     --model <id 或 __DEFAULT__> --confirm-paid [--runs 3] [--concurrency 3] [--out result.json] [--raw-dir <仓库外的目录>]
-//   --raw-dir 把模型原文逐条写进仓库外的目录，同一个目录再跑会跳过已经有回答的请求（断了可以接着跑）。
+//   --raw-dir 把模型原文逐条写进仓库外的目录，同一个目录再跑会跳过已经有回答的请求（断了可以接着跑）；
+//   只认记号对得上的回答（模型、提示词、大纲都没变），没有记号的旧回答不接着用。
 //   --max-requests N 计划的请求数超过 N 就不发（默认 400）。
 // --out 是统一格式（scripts/lib/bench-common.mjs，task 是 control-recognition），只有计数、耗时和 token 数，不含模型原文。
 // 主指标是「整条对」：不该放弃的条目上，触发器、打字框、弹层、选项、确定按钮都对。
@@ -34,7 +35,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { defaultModelClient, NON_STREAM_TIMEOUT_MS } from "./lib/model-client.mjs";
-import { benchResult, requestRow, rawWriter, insideRepo, checkRealModel, safeName } from "./lib/bench-common.mjs";
+import { benchResult, requestRow, rawWriter, insideRepo, checkRealModel, safeName, parseRuns, parseJsonl, readJsonl } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
 const { JSDOM } = require("jsdom");
@@ -569,9 +570,17 @@ function normalizeReply(reply, ms) {
     errorDetail: reply.errorDetail || "", finishReason: reply.finishReason ?? null };
 }
 
+// 一条回答是在什么条件下拿到的：模型记号（真实 id 的散列，不是 id 本身）、提示词、这一问的大纲和编号表。
+// 任何一样变了（改了提示词、大纲，或者 __DEFAULT__ 换了模型），旧回答就不能再拿来接着跑。
+export function replyFingerprint(modelKey, user, refs) {
+  return createHash("sha256").update(JSON.stringify([String(modelKey), SYSTEM_PROMPT, user, [...(refs || [])]])).digest("hex").slice(0, 32);
+}
+
 // model({ item, step, outline, outlines, system, user }) → { text } 或 model-client 的结果（失败时 ok 为 false）。
-// cache：已经有的回答（--raw-dir 接着跑），键是「条目|第几次|第几问」。onReply 每拿到一条回答调用一次。
-export async function evaluate(items, model, { runs = 1, concurrency = 1, cache = new Map(), onReply = () => {}, now = () => performance.now() } = {}) {
+// cache：已经有的回答，键是「条目|第几次|第几问」（重新打分用）；给了 modelKey 时键是「条目|第几次|第几问#记号」（--raw-dir 接着跑），
+// 记号对不上的旧回答不用。onReply 每拿到一条回答调用一次，给了 modelKey 时 meta 里带 fingerprint。
+export async function evaluate(items, model, { runs = 1, concurrency = 1, cache = new Map(), onReply = () => {}, now = () => performance.now(),
+  modelKey = null } = {}) {
   const prepared = items.map((item) => ({ item, outlines: outlinesFor(item) }));
   const jobs = [];
   for (let run = 0; run < runs; run++) for (const entry of prepared) jobs.push({ ...entry, run });
@@ -580,16 +589,18 @@ export async function evaluate(items, model, { runs = 1, concurrency = 1, cache 
     const outline = step === 1 ? job.outlines.step1 : job.outlines.step2;
     const cacheKey = `${job.item.id}|${job.run}|${step}`;
     const user = userPrompt(step, outline.text);
-    let reply = cache.get(cacheKey), request = null;
+    const fingerprint = modelKey === null ? null : replyFingerprint(modelKey, user, outline.refs);
+    const lookup = fingerprint ? `${cacheKey}#${fingerprint}` : cacheKey;
+    let reply = cache.get(lookup), request = null;
     if (!reply) {
       const started = now();
       try { reply = await model({ item: job.item, step, outline, outlines: job.outlines, system: SYSTEM_PROMPT, user }); }
       catch (error) { reply = { ok: false, reason: String(error?.message || "request_failed").slice(0, 40) }; }
       reply = normalizeReply(reply, Math.round(now() - started));
-      onReply(cacheKey, reply, { item: job.item.id, run: job.run, step });
+      onReply(cacheKey, reply, { item: job.item.id, run: job.run, step, ...(fingerprint ? { fingerprint } : {}) });
     }
     request = { step, ok: reply.ok, ms: reply.ms, ttfbMs: reply.ttfbMs ?? null, usage: reply.usage || null, reason: reply.reason,
-      httpStatus: reply.httpStatus ?? null, cached: cache.has(cacheKey) };
+      httpStatus: reply.httpStatus ?? null, cached: cache.has(lookup) };
     const parsed = reply.ok ? applyForbidden(parseAnswer(reply.text, outline.refs), outline) : { valid: false, reason: reply.reason || "request_failed" };
     return { parsed, request };
   };
@@ -643,17 +654,19 @@ export async function runBenchTask({ task = "control-recognition", model, runs =
   const seen = {};
   const raw = rawWriter(rawDir, model, task);
   const onReply = (key, reply, meta) => raw?.({ key, ...meta, run: meta.run + 1, reply });
-  const result = await evaluate(buildItems(loadCases()), clientModel({ client, model, seen }), { runs, concurrency, onReply });
+  // 原文里记上记号，以后用这个目录接着跑时才认得出哪些回答还能用；client 给不出记号就不记（这些回答以后不拿来接着跑）。
+  const modelKey = typeof client.modelFingerprint === "function" ? client.modelFingerprint(model) : null;
+  const result = await evaluate(buildItems(loadCases()), clientModel({ client, model, seen }), { runs, concurrency, onReply, modelKey });
   return benchOutput(model, result, { runs, protocol: seen.protocol || null });
 }
 
 // 改了打分规则以后，按原文目录里的回答重新打分，不发请求（scripts/bench-rescore.mjs 调用）。
 // 原文里同一个键有几条时用最后一条（中途停下再跑会重复）。requests 照旧用结果文件里的：那些请求确实发过。
-// 原文里缺的回答算失败（missing_raw），个数记在 details.missingReplies。
+// 原文里缺的回答算失败（missing_raw），个数记在 details.missingReplies。没有记号的旧原文照样能用（重新打分不看记号）。
+// 最后一条只写了一半（跑的时候被打断）就丢掉它；前面的行坏了直接报错。
 export async function rescoreFromRaw({ result, rawText, items = buildItems(loadCases()) }) {
   const cache = new Map();
-  for (const line of String(rawText).split(/\r?\n/).filter(Boolean)) {
-    const entry = JSON.parse(line);
+  for (const entry of parseJsonl(rawText, { source: "原文" }).records) {
     if (entry.key && entry.reply) cache.set(entry.key, entry.reply);
   }
   let missing = 0;
@@ -839,6 +852,11 @@ export async function codeCheck(cases, options = {}) {
 
 async function main(argv) {
   const option = (name) => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : ""; };
+  // code-check.json 是仓库语料的核对结果：拿别的语料重新生成会把它盖掉。
+  if (option("--corpus") && argv.includes("--check-code") && argv.includes("--write")) {
+    console.error("--check-code --write 只能对仓库自带的语料用：去掉 --corpus，或者去掉 --write 只看结果。");
+    process.exit(2);
+  }
   const cases = loadCases(option("--corpus") || undefined);
   if (argv.includes("--check-code")) {
     const result = await codeCheck(cases);
@@ -859,13 +877,15 @@ async function main(argv) {
     console.log(option("--step") === "2" ? outlines.step2.text : outlines.step1.text);
     return;
   }
-  const runs = Math.max(1, Math.min(10, Number(option("--runs")) || 1));
+  const runs = parseRuns(option("--runs"), { fallback: 1, max: 10 });
+  if (runs === null) { console.error("--runs 要是 1 到 10 的整数。"); process.exit(2); }
   const concurrency = Math.max(1, Math.min(3, Number(option("--concurrency")) || 1));
-  let model, label;
+  let model, label, modelKey;
   const seen = {};
   if (option("--mock")) {
     model = mockModel(option("--mock"));
     label = `mock:${option("--mock")}`;
+    modelKey = label;
     seen.protocol = "mock";
   } else {
     const planned = items.length * runs * 2;
@@ -874,23 +894,26 @@ async function main(argv) {
     label = checkRealModel(argv, { planned, script: "eval-control-recognition.mjs" });
     defaultModelClient.newSession();
     model = clientModel({ client: defaultModelClient, model: label, seen });
+    modelKey = defaultModelClient.modelFingerprint(label);
   }
-  // 原文只写到仓库外的目录；同一个目录再跑时跳过已经拿到回答的请求。
+  // 原文只写到仓库外的目录；同一个目录再跑时跳过已经拿到回答的请求——只认记号对得上的（同一个模型、同样的提示词和大纲）。
   const cache = new Map();
   let rawFile = "";
   if (option("--raw-dir")) {
     if (insideRepo(option("--raw-dir"))) { console.error("--raw-dir 要放在仓库外面：模型原文不进仓库。"); process.exit(2); }
+    // rawWriter 顺带把上次被打断、只写了一半的最后一条截掉。
     rawWriter(option("--raw-dir"), label, "control-recognition");
     rawFile = join(option("--raw-dir"), `${safeName(label)}__control-recognition.jsonl`);
-    if (existsSync(rawFile)) {
-      for (const line of readFileSync(rawFile, "utf8").split(/\r?\n/).filter(Boolean)) {
-        const entry = JSON.parse(line);
-        if (entry.key && entry.reply?.ok) cache.set(entry.key, entry.reply);
-      }
+    let unmarked = 0;
+    for (const entry of readJsonl(rawFile)) {
+      if (!entry.key || !entry.reply?.ok) continue;
+      if (entry.fingerprint) cache.set(`${entry.key}#${entry.fingerprint}`, entry.reply);
+      else unmarked += 1;
     }
+    if (unmarked) console.log(`原文里 ${unmarked} 条旧回答没有记号，不拿来接着跑（重新打分照样能用）。`);
   }
   const onReply = (key, reply, meta) => { if (rawFile) appendFileSync(rawFile, `${JSON.stringify({ at: new Date().toISOString(), key, ...meta, run: meta.run + 1, reply })}\n`); };
-  const result = await evaluate(items, model, { runs, concurrency, cache, onReply });
+  const result = await evaluate(items, model, { runs, concurrency, cache, onReply, modelKey });
   const sent = result.rows.flatMap((row) => row.requests).filter((request) => !request.cached).length;
   console.log(`模型：${label}；${items.length} 个条目 × ${runs} 次；这次实际发出 ${sent} 次请求`);
   const table = (entries) => Object.fromEntries(entries.map(([name, s]) => [name, {

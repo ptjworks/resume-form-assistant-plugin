@@ -14,14 +14,15 @@
 // 不跟跳转；Key 只发到和 OPENCODE_BASE_URL 同一台主机的 https 地址。
 //
 // complete 的返回：{ ok, text, errorCode, httpStatus, protocol, usage: { input, output, reasoning, cached }, timing: { ttfbMs, totalMs } }，
-// 另带 errorDetail（服务商的错误说明，截短，已去掉 Key）、limitName（额度用完时是哪一档）、finishReason、retried。
+// 另带 errorDetail（服务商的错误说明，截短，已去掉 Key）、limitName（额度用完时是哪一档）、finishReason、retried，
+// 流没有正常结束却拿到了正文时另有 streamIncomplete: true（和桌面一样算成功）。
 //   usage 拿不到的写 null，不估。messages 的 input 是 input_tokens + 缓存读 + 缓存写（和另两种协议一样含缓存），cached 是缓存读。
 //   timing：非流式只记 totalMs；流式另记 ttfbMs = 收到第一段正文或推理内容的时间。
 // errorCode：http_<状态码>、rate_limited（429）、quota_exhausted（正文里说额度、限额用完，不论状态码）、timeout、empty、
 //   network、aborted、redirect、bad_response、upstream_error（200 里或流里报的错）、too_large、not_configured、models_unavailable、unknown_model、
 //   unsupported_protocol、untrusted_endpoint。bad_format（回答格式不对）由各评测自己判断。
 // 429（不是额度用完）等 30 秒重试 1 次；quota_exhausted 不重试，直接交给上层。
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 
 export const USER_AGENT = "wangshen-kuaitian-bench/0.1";
 export const DEFAULT_ALIAS = "__DEFAULT__";
@@ -327,7 +328,10 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
           return done({ ok: false, httpStatus, usage, text: "", ...classified });
         }
         if (!state.text.trim()) return done({ ok: false, errorCode: "empty", httpStatus, usage, finishReason: state.finish });
-        return done({ ok: true, text: state.text, httpStatus, usage, finishReason: state.finish });
+        // 连接关了却没有 [DONE]、结束原因或协议的结束事件：桌面（ai_client.rs 的 StreamText::finish）照样收下拿到的正文，
+        // 这里也算成功，和产品一样；另记 streamIncomplete，让榜单数出来。
+        const incomplete = !state.done && !state.finish;
+        return done({ ok: true, text: state.text, httpStatus, usage, finishReason: state.finish, ...(incomplete ? { streamIncomplete: true } : {}) });
       }
       const { text: raw, tooLarge } = await readCapped(response, MAX_BODY, touch);
       if (tooLarge) return done({ ok: false, errorCode: "too_large", httpStatus });
@@ -382,7 +386,10 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
       const body = await response.json();
       const meters = body?.usage || body || {};
       const meter = (m) => (m && typeof m === "object" ? { percent: num(m.percent), status: m.status ?? null, resetsAt: m.resetsAt ?? null } : null);
-      return { ok: true, rolling: meter(meters.rolling), weekly: meter(meters.weekly), monthly: meter(meters.monthly) };
+      const out = { rolling: meter(meters.rolling), weekly: meter(meters.weekly), monthly: meter(meters.monthly) };
+      // 200 却缺了哪一档、或 percent 不是数：额度保护看不到用量，算查用量失败（连续 3 次就停），不当成查到了。
+      if (!usageComplete(out)) return { ok: false, errorCode: "bad_usage" };
+      return { ok: true, ...out };
     } catch (error) {
       return { ok: false, errorCode: error?.name === "TimeoutError" ? "timeout" : "network" };
     }
@@ -397,7 +404,19 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
       name: model === DEFAULT_ALIAS ? null : info?.name || null, training: info?.go?.training ?? null, monthlyUsage: info?.go?.monthly_usage?.go ?? null };
   }
 
-  return { complete, newSession, usage, describe };
+  // 原文目录里判断「旧回答还能不能接着用」的模型记号：真实模型 id（__DEFAULT__ 换成 OPENCODE_DEFAULT_MODEL）的散列，
+  // 不写 id 本身（默认模型的 id 在 1Password 里是隐藏的）。默认模型换了，记号就变。
+  function modelFingerprint(model) {
+    const id = model === DEFAULT_ALIAS ? env.OPENCODE_DEFAULT_MODEL || "" : String(model ?? "");
+    return createHash("sha256").update(`opencode-go-model\n${id}`).digest("hex").slice(0, 32);
+  }
+
+  return { complete, newSession, usage, describe, modelFingerprint };
+}
+
+// 用量里 rolling、weekly、monthly 三档都在，percent 都是有限的数。
+export function usageComplete(usage) {
+  return ["rolling", "weekly", "monthly"].every((name) => usage?.[name] && typeof usage[name] === "object" && Number.isFinite(usage[name].percent));
 }
 
 const defaultClient = createModelClient();
@@ -416,6 +435,10 @@ export function goUsage() {
 
 export function describeModel(model) {
   return defaultClient.describe(model);
+}
+
+export function modelFingerprint(model) {
+  return defaultClient.modelFingerprint(model);
 }
 
 export const defaultModelClient = defaultClient;
