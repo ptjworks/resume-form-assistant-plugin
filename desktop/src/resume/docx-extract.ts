@@ -471,6 +471,25 @@ function readZipEntryBytes(
   });
 }
 
+function hasUtf16Bom(bytes: Uint8Array): boolean {
+  return bytes.length >= 2
+    && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff));
+}
+
+/** 按 BOM 选择解码方式：UTF-16LE、UTF-16BE、UTF-8 BOM，无 BOM 默认 UTF-8。 */
+function decodeXmlBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder("utf-8").decode(bytes.subarray(3));
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
 function parseXmlDocument(
   Parser: new (options?: Record<string, unknown>) => { parseFromString(xml: string, mimeType?: string): XmlDocument },
   xmlText: string,
@@ -507,20 +526,27 @@ function findEntryCaseInsensitive(zip: JSZip, targetPath: string): JSZip.JSZipOb
   return null;
 }
 
-/** 只收集位于 w:sectPr 下的有效 w:headerReference（跳过已删除内容）。 */
-function collectSectionHeaderReferenceIds(docRoot: XmlElement): string[] {
-  const ids: string[] = [];
-  const seen = new Set<string>();
+type SectionHeaderRef = {
+  id: string;
+  type: "default" | "first" | "even";
+  titlePg: boolean;
+};
+
+/** 收集位于 w:sectPr 下的有效 w:headerReference（跳过已删除内容，记录各节是否开启 w:titlePg）。 */
+function collectSectionHeaderRefs(docRoot: XmlElement): SectionHeaderRef[] {
+  const refs: SectionHeaderRef[] = [];
   const walk = (el: XmlElement) => {
     const name = localNameOf(el);
     if (name === "del") return;
     if (name === "sectPr") {
+      const titlePg = isOnOffEnabled(firstChildElement(el, "titlePg"));
       for (const child of elementChildren(el)) {
         if (localNameOf(child) !== "headerReference") continue;
         const id = getAttr(child, "id");
-        if (id && !seen.has(id)) {
-          seen.add(id);
-          ids.push(id);
+        if (!id) continue;
+        const rawType = (getAttr(child, "type") ?? "default").trim().toLowerCase();
+        if (rawType === "default" || rawType === "first" || rawType === "even") {
+          refs.push({ id, type: rawType, titlePg });
         }
       }
       return;
@@ -528,7 +554,7 @@ function collectSectionHeaderReferenceIds(docRoot: XmlElement): string[] {
     for (const child of elementChildren(el)) walk(child);
   };
   walk(docRoot);
-  return ids;
+  return refs;
 }
 
 type RelationshipEntry = { type: string; target: string; external: boolean };
@@ -580,10 +606,10 @@ function linesToHtml(lines: string[]): string {
 
 /**
  * 安全解压并检查 DOCX：
- * 1. 对条目数、路径安全、声明解压大小、压缩比与实际流式解压字节数（单部件与总量）设上限，防 zip 炸弹；
- * 2. 只把已经按实际字节检查过的部件（不含 word/media/* 图片和未引用部件）重新打成 STORE 包交给 mammoth；
+ * 1. 对全部条目检查条目数与路径安全；仅对实际要读取的部件检查声明解压大小、压缩比与流式解压字节上限；
+ * 2. 按 BOM 解码 XML（UTF-16LE / UTF-16BE / UTF-8 BOM / 默认 UTF-8），并只把已校验部件打成 STORE 包交给 mammoth；
  * 3. 清理 word/document.xml 里带有效 w:showingPlcHdr 的占位内容控件；
- * 4. 只提取正文 w:sectPr 中 w:headerReference 引用到的有效页眉；
+ * 4. 按类型过滤 w:sectPr 中 w:headerReference 引用到的有效页眉（default 始终读，first 需同节 titlePg，even 需 settings.xml 的 evenAndOddHeaders）；
  * 5. 提取 mammoth 漏掉的 DrawingML 文本框（含备用分支为空或用 v:oval 等不可读形状的情况）。
  */
 export async function inspectDocxArchive(
@@ -609,12 +635,25 @@ export async function inspectDocxArchive(
     throw new DocxLimitError("Word 文件内部条目过多，无法读取。请另存为精简版或 PDF / TXT 再试。");
   }
 
-  let declaredTotal = 0;
-  for (const entry of entries) {
+  for (const entry of Object.values(zip.files)) {
     const rawName = (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name;
     if (UNSAFE_ENTRY_RE.test(rawName)) {
       throw new Error("Word 文件包含非法路径条目，无法读取。");
     }
+  }
+
+  // 所有实际读取的部件共享声明总大小和实际解压字节计数器；不读的部件（如 word/media/*）不做声明大小预检也不解压。
+  const encoder = new TextEncoder();
+  const state = { totalBytes: 0, declaredTotal: 0 };
+  const verifiedBytes = new Map<string, Uint8Array>();
+  const xmlCache = new Map<string, string>();
+  // 只放进重新打包的 STORE 包里给 mammoth 的已校验部件（不放图片和无关文件）。
+  const mammothParts = new Map<string, Uint8Array>();
+
+  const readPartBytes = async (entry: JSZip.JSZipObject): Promise<Uint8Array> => {
+    const key = entry.name.toLowerCase();
+    const cached = verifiedBytes.get(key);
+    if (cached !== undefined) return cached;
     const meta = (entry as unknown as { _data?: { uncompressedSize?: number; compressedSize?: number } })._data;
     const declared = meta?.uncompressedSize;
     const compressed = meta?.compressedSize;
@@ -630,26 +669,11 @@ export async function inspectDocxArchive(
       ) {
         throw new DocxLimitError("Word 文件压缩比异常，无法读取。请另存为精简版或 PDF / TXT 再试。");
       }
-      declaredTotal += declared;
-      if (declaredTotal > maxTotalBytes) {
+      state.declaredTotal += declared;
+      if (state.declaredTotal > maxTotalBytes) {
         throw new DocxLimitError("Word 文件解压后总大小超过上限，无法读取。请另存为精简版或 PDF / TXT 再试。");
       }
     }
-  }
-
-  // 所有读取过的部件共享同一个实际解压字节计数器，避免重复解压也防止累计超限。
-  const decoder = new TextDecoder("utf-8");
-  const encoder = new TextEncoder();
-  const state = { totalBytes: 0 };
-  const verifiedBytes = new Map<string, Uint8Array>();
-  const xmlCache = new Map<string, string>();
-  // 只放进重新打包的 STORE 包里给 mammoth 的已校验部件（不放图片和无关文件）。
-  const mammothParts = new Map<string, Uint8Array>();
-
-  const readPartBytes = async (entry: JSZip.JSZipObject): Promise<Uint8Array> => {
-    const key = entry.name.toLowerCase();
-    const cached = verifiedBytes.get(key);
-    if (cached !== undefined) return cached;
     const bytes = await readZipEntryBytes(entry, { maxPartBytes, maxTotalBytes }, state);
     verifiedBytes.set(key, bytes);
     return bytes;
@@ -660,7 +684,7 @@ export async function inspectDocxArchive(
     const cached = xmlCache.get(key);
     if (cached !== undefined) return cached;
     const bytes = await readPartBytes(entry);
-    const text = decoder.decode(bytes);
+    const text = decodeXmlBytes(bytes);
     xmlCache.set(key, text);
     return text;
   };
@@ -668,7 +692,8 @@ export async function inspectDocxArchive(
   const includeForMammoth = async (entry: JSZip.JSZipObject | null): Promise<void> => {
     if (!entry) return;
     const bytes = await readPartBytes(entry);
-    mammothParts.set(entry.name, bytes);
+    // mammoth 内部固定按 utf-8 解码 XML，UTF-16 部件先按 BOM 转成 UTF-8 再写入 STORE 包。
+    mammothParts.set(entry.name, hasUtf16Bom(bytes) ? encoder.encode(decodeXmlBytes(bytes)) : bytes);
   };
 
   // [Content_Types].xml 和 _rels/.rels
@@ -733,12 +758,30 @@ export async function inspectDocxArchive(
     }
   }
 
-  // 4. 只提取正文 w:sectPr 里 w:headerReference 引用到的有效页眉（按目标路径去重）
-  const refIds = collectSectionHeaderReferenceIds(docRoot);
+  // 4. 按类型过滤 w:sectPr 中的 w:headerReference（default 一直读，first 需同节 titlePg，even 需 settings.xml 开启 evenAndOddHeaders）
+  const headerRefs = collectSectionHeaderRefs(docRoot);
+  let evenAndOddHeaders = false;
+  if (headerRefs.some((ref) => ref.type === "even")) {
+    const settingsEntry = resolveRelatedPartEntry(zip, docRels, docDir, "settings", "word/settings.xml");
+    if (settingsEntry) {
+      try {
+        const settingsDoc = parseXmlDocument(XmlParser, await readPartText(settingsEntry));
+        if (settingsDoc.documentElement) {
+          evenAndOddHeaders = isOnOffEnabled(firstChildElement(settingsDoc.documentElement, "evenAndOddHeaders"));
+        }
+      } catch (error) {
+        if (error instanceof DocxLimitError) throw error;
+        // settings.xml 损坏时默认不启用奇偶页不同页眉
+      }
+    }
+  }
+
   const headerPaths: string[] = [];
   const seenHeaderPaths = new Set<string>();
-  for (const id of refIds) {
-    const rel = docRels.get(id);
+  for (const ref of headerRefs) {
+    if (ref.type === "first" && !ref.titlePg) continue;
+    if (ref.type === "even" && !evenAndOddHeaders) continue;
+    const rel = docRels.get(ref.id);
     if (!rel || rel.external || !/\/header$/i.test(rel.type)) continue;
     const resolved = resolveOpcTarget(docDir, rel.target);
     if (!resolved) continue;
@@ -769,9 +812,12 @@ export async function inspectDocxArchive(
   }
 
   // 5. 无论有无占位，始终只把已校验部件重新打成 STORE 包交给 mammoth，杜绝 mammoth 触碰未检查条目或 word/media/*
+  const rawDocBytes = await readPartBytes(docEntry);
   const docBytes = strippedPlaceholders > 0
     ? encoder.encode(new XmlSer().serializeToString(docXml))
-    : await readPartBytes(docEntry);
+    : hasUtf16Bom(rawDocBytes)
+      ? encoder.encode(docXmlText)
+      : rawDocBytes;
   mammothParts.set(docEntry.name, docBytes);
 
   const cleanZip = new JSZipCtor();

@@ -271,17 +271,165 @@ test("只读 w:sectPr 中 w:headerReference 引用到的有效页眉，忽略未
   const unrefResult = await inspectDocxArchive(unreferenced);
   assert.deepEqual(unrefResult.headerLines, []);
 
-  // 两个 headerReference 指向同一份 header1.xml 时按目标路径去重
+  // 两个有效 headerReference 指向同一份 header1.xml 时按目标路径去重
   const dupTarget = await makeDocx({
     bodyXml: "<w:p><w:r><w:t>新简历</w:t></w:r></w:p>",
     headerXml: "<w:p><w:r><w:t>有效联系方式</w:t></w:r></w:p>",
     extraRels: [
       '<Relationship Id="rIdH1Dup" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
     ],
-    extraSectXml: '<w:headerReference w:type="even" r:id="rIdH1Dup"/>',
+    extraSectXml: '<w:titlePg/><w:headerReference w:type="first" r:id="rIdH1Dup"/>',
   });
   const dupResult = await inspectDocxArchive(dupTarget);
   assert.deepEqual(dupResult.headerLines, ["有效联系方式"]);
+});
+
+test("页眉按类型过滤：default 始终读，first 仅在同节开 titlePg 时读，even 仅在 settings.xml 开 evenAndOddHeaders 时读且检查 settings 上限", async () => {
+  // 1. default 一直读；first 无 titlePg 不读；even 无 evenAndOddHeaders 不读
+  const disabled = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>正文</w:t></w:r></w:p>",
+    headerXml: "<w:p><w:r><w:t>默认页眉</w:t></w:r></w:p>",
+    header2Xml: "<w:p><w:r><w:t>首页页眉</w:t></w:r></w:p>",
+    extraRels: [
+      '<Relationship Id="rIdHEven" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headerEven.xml"/>',
+      '<Relationship Id="rIdSet" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>',
+    ],
+    extraSectXml: '<w:headerReference w:type="even" r:id="rIdHEven"/>',
+    extraFiles: {
+      "word/headerEven.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>偶数页眉</w:t></w:r></w:p></w:hdr>`,
+      "word/settings.xml": `<?xml version="1.0" encoding="UTF-8"?><w:settings ${NS}><w:evenAndOddHeaders w:val="false"/></w:settings>`,
+    },
+  });
+  assert.deepEqual((await inspectDocxArchive(disabled)).headerLines, ["默认页眉"]);
+
+  // 2. 同节开启 w:titlePg 时读 first；另一节没开 w:titlePg 的 first 仍不读
+  const withTitlePg = await makeDocx({
+    bodyXml:
+      `<w:p><w:pPr><w:sectPr><w:titlePg/><w:headerReference w:type="first" r:id="rIdH2"/></w:sectPr></w:pPr><w:r><w:t>第一节</w:t></w:r></w:p>`
+      + "<w:p><w:r><w:t>第二节</w:t></w:r></w:p>",
+    headerXml: "<w:p><w:r><w:t>默认页眉</w:t></w:r></w:p>",
+    header2Xml: "<w:p><w:r><w:t>第一节首页页眉</w:t></w:r></w:p>",
+    extraRels: [
+      '<Relationship Id="rIdHFirst2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headerFirst2.xml"/>',
+    ],
+    extraSectXml: '<w:headerReference w:type="first" r:id="rIdHFirst2"/>',
+    extraFiles: {
+      "word/headerFirst2.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>第二节未启用首页</w:t></w:r></w:p></w:hdr>`,
+    },
+  });
+  const titlePgResult = await inspectDocxArchive(withTitlePg);
+  assert.deepEqual(titlePgResult.headerLines, ["第一节首页页眉", "默认页眉"]);
+
+  // 3. word/settings.xml 开启 w:evenAndOddHeaders 时读 even 页眉
+  const withEven = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>正文</w:t></w:r></w:p>",
+    headerXml: "<w:p><w:r><w:t>默认页眉</w:t></w:r></w:p>",
+    extraRels: [
+      '<Relationship Id="rIdHEven" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headerEven.xml"/>',
+      '<Relationship Id="rIdSet" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>',
+    ],
+    extraSectXml: '<w:headerReference w:type="even" r:id="rIdHEven"/>',
+    extraFiles: {
+      "word/headerEven.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>偶数页眉</w:t></w:r></w:p></w:hdr>`,
+      "word/settings.xml": `<?xml version="1.0" encoding="UTF-8"?><w:settings ${NS}><w:evenAndOddHeaders/></w:settings>`,
+    },
+  });
+  assert.deepEqual((await inspectDocxArchive(withEven)).headerLines, ["默认页眉", "偶数页眉"]);
+
+  // 4. settings.xml 超限时（包括伪造声明大小的流式超限）抛 DocxLimitError，不吞掉
+  const bigSettings = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>正文</w:t></w:r></w:p>",
+    extraRels: [
+      '<Relationship Id="rIdHEven" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headerEven.xml"/>',
+      '<Relationship Id="rIdSet" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>',
+    ],
+    extraSectXml: '<w:headerReference w:type="even" r:id="rIdHEven"/>',
+    extraFiles: {
+      "word/headerEven.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>偶数页眉</w:t></w:r></w:p></w:hdr>`,
+      "word/settings.xml": `<?xml version="1.0" encoding="UTF-8"?><w:settings ${NS}><w:evenAndOddHeaders/><!-- ${"X".repeat(20_000)} --></w:settings>`,
+    },
+    compression: "DEFLATE",
+  });
+  await assert.rejects(
+    inspectDocxArchive(forgeZipDeclaredSize(bigSettings, "word/settings.xml", 16), { maxPartBytes: 4_096 }),
+    (err: unknown) => err instanceof DocxLimitError,
+  );
+});
+
+test("声明大小和压缩比预检只针对要读的部件，不拦截 word/media/* 大图；条目数和路径安全仍检查全包", async () => {
+  // 真实声明大小与高压缩比都远超上限的大图（不伪造声明值），但不属于要读部件：应正常通过
+  const withLargeMedia = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>含大图的正常简历</w:t></w:r></w:p>",
+    extraFiles: {
+      "word/media/large-photo.bmp": "B".repeat(50_000),
+    },
+    compression: "DEFLATE",
+  });
+  const res = await inspectDocxArchive(withLargeMedia, {
+    maxPartBytes: 4_096,
+    maxTotalBytes: 8_192,
+    maxCompressionRatio: 5,
+  });
+  const repacked = await JSZip.loadAsync(res.mammothBuffer);
+  assert.equal(repacked.file("word/media/large-photo.bmp"), null);
+  assert.ok((await repacked.file("word/document.xml")!.async("string")).includes("含大图的正常简历"));
+});
+
+function encodeUtf16(text: string, endian: "le" | "be"): Uint8Array {
+  const out = new Uint8Array(2 + text.length * 2);
+  if (endian === "le") {
+    out[0] = 0xff;
+    out[1] = 0xfe;
+  } else {
+    out[0] = 0xfe;
+    out[1] = 0xff;
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (endian === "le") {
+      out[2 + i * 2] = code & 0xff;
+      out[2 + i * 2 + 1] = code >>> 8;
+    } else {
+      out[2 + i * 2] = code >>> 8;
+      out[2 + i * 2 + 1] = code & 0xff;
+    }
+  }
+  return out;
+}
+
+test("按 BOM 解码 UTF-16LE / UTF-16BE / UTF-8 BOM 的 document.xml，损坏 XML 报错且不回退原包", async () => {
+  const xmlStr = `<?xml version="1.0" encoding="UTF-16"?><w:document ${NS}><w:body><w:p><w:r><w:t>中文简历UTF16</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`;
+
+  for (const endian of ["le", "be"] as const) {
+    const base = await makeDocx({ bodyXml: "<w:p/>" });
+    const zip = await JSZip.loadAsync(base);
+    zip.file("word/document.xml", encodeUtf16(xmlStr, endian));
+    const buf = await zip.generateAsync({ type: "arraybuffer" });
+    const inspected = await inspectDocxArchive(buf);
+    const repacked = await JSZip.loadAsync(inspected.mammothBuffer);
+    const docText = await repacked.file("word/document.xml")!.async("string");
+    assert.ok(docText.includes("中文简历UTF16"));
+  }
+
+  // UTF-8 BOM
+  const utf8BomBase = await makeDocx({ bodyXml: "<w:p/>" });
+  const utf8Zip = await JSZip.loadAsync(utf8BomBase);
+  const rawUtf8 = new TextEncoder().encode(
+    `<?xml version="1.0" encoding="UTF-8"?><w:document ${NS}><w:body><w:p><w:r><w:t>带UTF8BOM</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`,
+  );
+  const withBom = new Uint8Array(3 + rawUtf8.length);
+  withBom.set([0xef, 0xbb, 0xbf], 0);
+  withBom.set(rawUtf8, 3);
+  utf8Zip.file("word/document.xml", withBom);
+  const utf8Result = await inspectDocxArchive(await utf8Zip.generateAsync({ type: "arraybuffer" }));
+  const utf8Repacked = await JSZip.loadAsync(utf8Result.mammothBuffer);
+  assert.ok((await utf8Repacked.file("word/document.xml")!.async("string")).includes("带UTF8BOM"));
+
+  // 损坏 XML 直接报错，不回退把原包交给 mammoth
+  const brokenBase = await makeDocx({ bodyXml: "<w:p/>" });
+  const brokenZip = await JSZip.loadAsync(brokenBase);
+  brokenZip.file("word/document.xml", "<w:document><w:body attr=\"unterminated");
+  await assert.rejects(inspectDocxArchive(await brokenZip.generateAsync({ type: "arraybuffer" })));
 });
 
 test("VML 备用文本框为空或位于 mammoth 不读的 v:oval 时仍补提 DrawingML，可读形状有文字时不重复", async () => {

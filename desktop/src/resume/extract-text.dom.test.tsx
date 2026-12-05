@@ -180,4 +180,36 @@ describe("extractText docx（jsdom）", () => {
     expect(text).toContain("项目亮点A");
     expect(text).not.toContain("旧联系方式");
   });
+
+  it("端到端 DOCX：UTF-16LE 编码的 document.xml 经 BOM 解码后 mammoth 正常提取正文", async () => {
+    const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const xml = `<?xml version="1.0" encoding="UTF-16"?><w:document ${ns}><w:body><w:p><w:r><w:t>林小雅 后端开发工程师</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`;
+    const utf16le = new Uint8Array(2 + xml.length * 2);
+    utf16le[0] = 0xff;
+    utf16le[1] = 0xfe;
+    for (let i = 0; i < xml.length; i += 1) {
+      const code = xml.charCodeAt(i);
+      utf16le[2 + i * 2] = code & 0xff;
+      utf16le[2 + i * 2 + 1] = code >>> 8;
+    }
+
+    const zip = new JSZip();
+    zip.file(
+      "[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        + '<Default Extension="xml" ContentType="application/xml"/>'
+        + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    );
+    zip.file(
+      "_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    );
+    zip.file("word/document.xml", utf16le);
+
+    const bytes = await zip.generateAsync({ type: "arraybuffer" });
+    const text = await extractText(new File([bytes], "utf16.docx"));
+    expect(text).toContain("林小雅 后端开发工程师");
+  });
 });
