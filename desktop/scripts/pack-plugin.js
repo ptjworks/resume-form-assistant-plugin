@@ -57,6 +57,7 @@ export const PLUGIN_ARCHIVE_OPERANDS = [
   "resume-utils.js",
   "profile-fields.js",
   "resume-data.js",
+  "store-review.js",
   "update-reminder.js",
   "template-fields.js",
   "popup.html",

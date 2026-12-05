@@ -2,6 +2,8 @@ import { installDesktopLink } from "./link/worker.mjs";
 import { installFeedback } from "./link/feedback.mjs";
 // #226 站点配方的存储规则（和内容脚本是同一份文件）：这些脚本只把接口挂到 self 上。
 // page-outline.js 用到 boss-campus.js 的站点判断，要先加载。
+import "./store-review.js";
+import "./update-reminder.js";
 import "./boss-campus.js";
 import "./page-outline.js";
 import "./deep-analysis.js";
@@ -95,24 +97,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
-// 同一浏览器的多个标签可能同时填完。只存本地次数，达到十次后停止累加。
-const REVIEW_COUNT_KEY = "storeReviewCompletedFills";
-const REVIEW_THRESHOLD = 10;
+// 多个网页同时填完时，由后台串行更新本机填写次数。
 let reviewWrite = Promise.resolve();
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== "STORE_REVIEW_FILL_COMPLETED" && message?.type !== "STORE_REVIEW_OPENED") return false;
-  const opened = message.type === "STORE_REVIEW_OPENED";
-  if (sender?.id !== chrome.runtime.id || (opened
-    ? sender.url !== chrome.runtime.getURL("sidepanel.html")
-    : !sender.tab || sender.frameId !== 0)) return false;
-  const update = reviewWrite.then(async () => {
-    const stored = await chrome.storage.local.get([REVIEW_COUNT_KEY]);
-    const count = stored[REVIEW_COUNT_KEY] || 0;
-    if (count >= REVIEW_THRESHOLD) return false;
-    const next = opened ? REVIEW_THRESHOLD : count + 1;
-    await chrome.storage.local.set({ [REVIEW_COUNT_KEY]: next });
-    return !opened && next === REVIEW_THRESHOLD;
-  });
+  if (sender?.id !== chrome.runtime.id) return false;
+  if (message?.type === "STORE_REVIEW_OPEN" && sender.url === chrome.runtime.getURL("sidepanel.html")) {
+    self.ResumeProStoreReview.open(chrome.storage.local, navigator.locks, () =>
+      chrome.tabs.create({ url: `${self.ResumeProUpdateReminder.STORE_URL}/reviews` })
+    ).then(sendResponse, () => sendResponse({ opened: false }));
+    return true;
+  }
+  if (message?.type !== "STORE_REVIEW_FILL_COMPLETED" || !sender.tab || sender.frameId !== 0) return false;
+  const update = reviewWrite.then(() => self.ResumeProStoreReview.completed(chrome.storage.local));
   reviewWrite = update.then(() => {}, () => {});
   update.then(due => sendResponse({ due }), () => sendResponse({ due: false }));
   return true;

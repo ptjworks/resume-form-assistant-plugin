@@ -244,10 +244,8 @@
       const jobSave = panelJobSnapshot();
       // #429 正在上传、等网站解析时也算在忙，侧栏的「停止」停的是上传。
       const uploading = upload.phase === "running" && upload.step === "upload";
-      const showStoreReview = Boolean(message.takeStoreReview && state.storeReviewDue && !state.aiBusy);
-      if (showStoreReview) state.storeReviewDue = false;
       sendResponse({
-        showStoreReview,
+        storeReviewDue: state.storeReviewDue,
         ready: Boolean(button) && startupState === "ready",
         // `disabled` also covers the controller's pre-read state. Treating that as
         // "busy" deadlocks the native side panel: it cannot send the fill command
@@ -3674,6 +3672,7 @@
     const pageFocused = typeof document.hasFocus === "function" ? document.hasFocus() : null;
     const failed = error => ({ outcome: "failed", filledCount: 0, unconfirmedCount: 0, error });
     if (button.disabled || state.aiBusy) return failed("busy");
+    state.storeReviewDue = false;
     const report = assisted?.quiet ? () => {} : showStatus;
     state.aiBusy = true;
     state.suggestedView = null;
@@ -5001,7 +5000,7 @@
       if (!assisted && !cancelRequested && !overwriteDeclined && fieldCount > 0) {
         // 用户完成了一轮填写就计一次，包括漏填或匹配失败；只在本机累计。
         Promise.resolve().then(() => chrome.runtime.sendMessage({ type: "STORE_REVIEW_FILL_COMPLETED" }))
-          .then(reply => { if (reply?.due) state.storeReviewDue = true; })
+          .then(reply => { if (reply?.due && session === fillSession) state.storeReviewDue = true; })
           .catch(() => {});
       }
       // A page with nothing to fill produced nothing worth archiving.
