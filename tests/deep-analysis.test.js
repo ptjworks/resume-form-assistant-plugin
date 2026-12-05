@@ -194,6 +194,28 @@ test("#653 a label the model sends back keeps two-character question words only 
     { ...context, labels: undefined }).spec.fields[0].label, outline.REDACTED);
 });
 
+test("#649 D follow-up C11: a reused 31–40 character question, already cut to 30, still counts as the page's own question", () => {
+  const question = "请填写你的本科毕业院校全称、所在城市以及入学和毕业的具体时间范围";
+  const length = Array.from(question).length;
+  assert.ok(length > 30 && length <= 40, `${length}`);
+  const doc = new JSDOM(`<!doctype html><body><label for="q">${question}</label><input id="q"></body>`,
+    { url: "https://jobs.example.test/apply" }).window.document;
+  const built = outline.build(doc, { isVisible, fieldScan, resumeValues: ["本科"], modelOutline: true });
+  const ref = [...built.nodes.keys()][0];
+  assert.equal(built.labels.get(ref), question);
+  const context = { nodes: built.nodes, refs: new Set(built.parts[0].refs), redact: built.redact, labels: built.labels };
+  // 第一轮：模型照抄题目，按题目规则放行，截到 30 字。
+  const first = deep.validateSpec({ pageState: "editing", fields: [field(ref, { label: question })] }, context);
+  const cut = `${Array.from(question).slice(0, 29).join("")}…`;
+  assert.equal(first.spec.fields[0].label, cut);
+  // 第二轮沿用：spec 里已经是截过的 30 字，重新校验仍按题目规则，不被遮。
+  const again = deep.validateSpec({ pageState: "editing", fields: [field(ref, { label: cut })] }, context);
+  assert.equal(again.spec.fields[0].label, cut);
+  // 模型写的是别的题目，照严格规则。
+  const other = deep.validateSpec({ pageState: "editing", fields: [field(ref, { label: "请填写你的本科学校" })] }, context);
+  assert.equal(other.spec.fields[0].label, outline.REDACTED);
+});
+
 test("#653 when the page's question was hidden, a two-character word the model writes itself is hidden too", () => {
   const { built, refs, context } = labelPage();
   // 单选组没有整组题目，选项文字「本科」按严格规则遮了，也不记成确认过的题目。
