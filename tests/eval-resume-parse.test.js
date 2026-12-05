@@ -433,3 +433,52 @@ test("--raw-dir: a folder named ..raw inside the repository is refused, a folder
   assert.throws(() => m.assertOutsideRepo(ROOT), /仓库外/);
   assert.doesNotThrow(() => m.assertOutsideRepo(path.join(os.tmpdir(), "resume-parse-raw")));
 });
+
+test("dates: only real month names count, and a day is part of the date", async () => {
+  const m = await load();
+  assert.deepEqual(m.dateTokens("maybe 2023"), ["2023"], "maybe is not May");
+  assert.deepEqual(m.dateTokens("Marching 2023"), ["2023"]);
+  assert.deepEqual(m.dateTokens("Sept 2023, September 2023, sep. 2023"), ["2023-09", "2023-09", "2023-09"]);
+  for (const value of ["2023-09-12", "2023/9/1", "2023.09.12", "2023年9月12日", "2023年9月12号", "May 12, 2023", "12 Sep 2023", "2023 Sep 12", "2023/9/1-2024/6/30"]) {
+    assert.ok(m.isDateLike(value), value);
+  }
+  assert.deepEqual(m.dateTokens("2023-09-12"), ["2023-09"]);
+  assert.deepEqual(m.dateTokens("2023.09 - 2024.06"), ["2023-09", "2024-06"], "a range is not read as a day");
+  assert.equal(m.isDateLike("maybe 2023"), false);
+  const { byId, fields } = await fixture();
+  const item = byId("01");
+  const withDay = fields(item).map((f) => (/^\d{4}\.\d{2}$/.test(f.value) ? { ...f, value: `${f.value.replace(".", "-")}-01` } : f));
+  const row = m.scoreReply(item, JSON.stringify(withDay));
+  assert.ok(row.dates.fields >= 8, "dates with a day are in the date-format denominator");
+});
+
+test("rescoring from raw replies: same score as the run, cut-off last line dropped, missing replies are not format errors", async () => {
+  const { m, corpus } = await fixture();
+  const raw = [];
+  const client = {
+    async complete(args) {
+      const item = corpus.find((c) => args.user.endsWith(c.text));
+      const text = item.id.startsWith("03") ? "这不是 JSON" : m.mockReply("expected", item.expected);
+      return { ok: true, text, errorCode: null, httpStatus: 200, protocol: "chat-completions", usage: null, timing: { ttfbMs: null, totalMs: 10 } };
+    },
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "resume-parse-rescore-"));
+  try {
+    const result = await m.runBenchTask({ model: "fake-model", client, rawDir: dir, corpus, concurrency: 2 });
+    const rawText = fs.readFileSync(path.join(dir, "fake-model__resume-parse.jsonl"), "utf8");
+    raw.push(...rawText.trim().split("\n"));
+    const again = m.rescoreFromRaw({ result, rawText: `${rawText}{"item":"01-undergrad-campus","run":1,"ok":tr`, corpus });
+    assert.deepEqual({ ...again.score, details: { ...again.score.details, missingReplies: undefined } }, { ...result.score, details: { ...result.score.details, missingReplies: undefined } });
+    assert.equal(again.score.details.missingReplies, 0);
+    assert.deepEqual(again.requests, result.requests);
+    const withoutTwo = m.rescoreFromRaw({ result, rawText: raw.filter((line) => !/"item":"0[12]-/.test(line)).join("\n"), corpus });
+    assert.equal(withoutTwo.score.details.missingReplies, 2);
+    assert.equal(withoutTwo.score.details.missingRaw, 2);
+    assert.equal(withoutTwo.score.details.jsonFailures, 1);
+    const answered = corpus.length - 2 - withoutTwo.score.details.blockedByLimit;
+    assert.equal(withoutTwo.score.details.badFormatRate, Math.round((1 / (corpus.length - 2)) * 10000) / 10000, `${answered} answered`);
+    assert.ok(withoutTwo.score.primary < result.score.primary, "a missing reply still loses its facts");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -558,3 +558,50 @@ test("the command line refuses a fractional --runs and models that share a file 
   assert.match(clash.stderr, /x\/y \/ x_y/);
   assert.ok(!fs.existsSync(path.join(os.tmpdir(), "bench-cli-never-written")));
 });
+
+test("exit codes: 3 when the bench stopped, 4 when a task errored or nothing finished, 0 otherwise", async () => {
+  const { exitCodeOf } = await loadBench();
+  assert.equal(exitCodeOf({ stopped: "周用量到线", completed: 2, skipped: 0, incomplete: [] }), 3);
+  assert.equal(exitCodeOf({ stopped: null, completed: 3, skipped: 0, incomplete: [{ why: "error: boom" }] }), 4);
+  assert.equal(exitCodeOf({ stopped: null, completed: 0, skipped: 0, incomplete: [{ why: "quota_exhausted" }] }), 4, "nothing finished at all");
+  assert.equal(exitCodeOf({ stopped: null, completed: 0, skipped: 4, incomplete: [] }), 0, "everything was already there");
+  assert.equal(exitCodeOf({ stopped: null, completed: 3, skipped: 0, incomplete: [{ why: "quota_exhausted" }] }), 0, "one model out of quota is not a failure");
+});
+
+test("the bench trims a half-written last line from its own JSONL logs before appending", async (t) => {
+  const { runBench } = await loadBench();
+  const { parseJsonl } = await loadCommon();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys"];
+  fs.writeFileSync(path.join(dir, "_usage.jsonl"), `${JSON.stringify({ ok: true, at: "t0", ...meter(40) })}\n{"ok":true,"at":"t1","wee`);
+  fs.writeFileSync(path.join(dir, "_runs.jsonl"), JSON.stringify({ at: "earlier", completed: 1 }));
+  await runBench({ models: ["a"], tasks, runs: 1, client: fakeClient(), resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0 });
+  for (const name of ["_usage.jsonl", "_runs.jsonl", "_quota.jsonl"]) {
+    const parsed = parseJsonl(fs.readFileSync(path.join(dir, name), "utf8"));
+    assert.equal(parsed.partial, false, name);
+  }
+  const usage = parseJsonl(fs.readFileSync(path.join(dir, "_usage.jsonl"), "utf8")).records;
+  assert.deepEqual(usage.map((entry) => entry.phase), [undefined, "before", "after", "end"]);
+  const runsLog = parseJsonl(fs.readFileSync(path.join(dir, "_runs.jsonl"), "utf8")).records;
+  assert.deepEqual(runsLog.map((entry) => entry.at === "earlier"), [true, false], "the complete record missing its newline is kept");
+});
+
+test("bench-rescore also rescores resume-parse from its raw replies", async (t) => {
+  const { rescoreDir } = await import("../scripts/bench-rescore.mjs");
+  const rp = await import("../scripts/eval-resume-parse.mjs");
+  const resultsDir = tempDir(t);
+  const rawDir = tempDir(t);
+  const corpus = rp.loadCorpus();
+  const client = { async complete(args) {
+    const item = corpus.find((c) => args.user.endsWith(c.text));
+    return { ok: true, text: rp.mockReply("expected", item.expected), errorCode: null, httpStatus: 200, protocol: "chat-completions", usage: null, timing: { ttfbMs: null, totalMs: 1 } };
+  } };
+  const result = await rp.runBenchTask({ model: "vendor/m", client, rawDir: path.join(rawDir, "r2"), corpus });
+  const stored = { ...result, score: { ...result.score, primary: 0.5 } };
+  fs.writeFileSync(path.join(resultsDir, "vendor_m__resume-parse__r2.json"), JSON.stringify(stored));
+  const summary = await rescoreDir({ resultsDir, rawDir, log: quiet });
+  assert.deepEqual([summary.rescored, summary.missingReplies], [1, 0]);
+  const after = JSON.parse(fs.readFileSync(path.join(resultsDir, "vendor_m__resume-parse__r2.json"), "utf8"));
+  assert.equal(after.score.primary, result.score.primary);
+  assert.ok(after.rescoredAt);
+});

@@ -23,6 +23,8 @@
 //   累计 --max-quota-models（默认 3）个模型撞限额就全部停下。用量连续 3 次查不到也停下（没有保护就不跑；回答里缺了哪一档、percent 不是数也算查不到）。
 // - 结果目录另有 _status.json（这一次停在哪、为什么、暂停过几次、哪些模型撞了限额、哪些任务没跑完）、
 //   _runs.jsonl（每次运行一行，同一个目录分几步跑时留下每一步的记录）和 _models.json（协议、产品能不能用等）。
+// - 退出码：0 跑完（个别模型撞限额停掉也算）；3 中途全部停下（周 / 月额度、周用量到线、用量查不到等）；
+//   4 有任务出错（不是因为额度），或者一个「模型 × 任务」都没完成；1 跑分本身出错；2 参数不对、没确认。
 //
 // 任务：fill-keys、fill-values（scripts/eval-fill.mjs）、deep-analysis（eval-deep-analysis.mjs）、
 // control-recognition（eval-control-recognition.mjs）、resume-parse（eval-resume-parse.mjs）。
@@ -31,7 +33,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROOT, TASKS, safeName, safeNameClashes, insideRepo, parseRuns } from "./lib/bench-common.mjs";
+import { ROOT, TASKS, safeName, safeNameClashes, insideRepo, parseRuns, repairJsonlTail } from "./lib/bench-common.mjs";
 import { usageComplete } from "./lib/model-client.mjs";
 
 export const MAX_CONCURRENCY = 8;
@@ -103,6 +105,8 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
   const finished = new AbortController(); // 跑完了：还在等的暂停直接结束
   const usageLog = join(resultsDir, "_usage.jsonl");
   const quotaLog = join(resultsDir, "_quota.jsonl");
+  // 上次被打断时最后一行可能只写了一半：先截掉（完整但缺换行的补上换行），新记录才不会接在半行后面。
+  for (const name of ["_usage.jsonl", "_quota.jsonl", "_runs.jsonl"]) repairJsonlTail(join(resultsDir, name));
   const stamp = () => now().toISOString();
 
   const stopAll = (reason) => {
@@ -290,6 +294,15 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
   return status;
 }
 
+// 退出码：0 跑完（撞了限额的模型停掉不算失败）；3 中途全部停下（额度、用量查不到）；
+// 4 有任务出错（不是因为额度），或者这一次一个「模型 × 任务」都没完成（也没有已有结果可跳过）。
+export function exitCodeOf(status) {
+  if (status.stopped) return 3;
+  const errored = (status.incomplete || []).some((entry) => String(entry.why || "").startsWith("error"));
+  if (errored || (!status.completed && !status.skipped)) return 4;
+  return 0;
+}
+
 async function main(argv) {
   const option = (name) => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : ""; };
   const list = (name) => option(name).split(",").map((item) => item.trim()).filter(Boolean);
@@ -324,7 +337,7 @@ async function main(argv) {
     log: (line) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${line}`) });
   console.log(`完成 ${status.completed} 个，跳过已有 ${status.skipped} 个，没跑完 ${status.incomplete.length} 个${status.stopped ? `；停下的原因：${status.stopped}` : ""}`);
   if (Object.keys(status.exhausted).length) console.log(`撞限额的模型：${Object.keys(status.exhausted).join("、")}`);
-  process.exitCode = status.stopped ? 3 : 0;
+  process.exitCode = exitCodeOf(status);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {

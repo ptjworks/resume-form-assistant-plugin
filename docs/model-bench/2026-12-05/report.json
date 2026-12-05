@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-05T03:02:35.989Z",
+  "at": "2026-12-05T04:40:23.817Z",
   "tasks": [
     "fill-keys",
     "fill-values",
@@ -48,6 +48,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1040,
             "output": 1677,
@@ -88,6 +89,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4024,
             "output": 1282,
@@ -128,6 +130,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4851,
             "output": 1745,
@@ -161,13 +164,14 @@
           "entryAccuracy": 0.97,
           "precision": 0.999,
           "recall": 0.976,
-          "dateFormatRate": 0.759,
+          "dateFormatRate": 0.766,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5218,
             "output": 2391,
@@ -203,6 +207,7 @@
       "requests": 69,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 273957,
         "output": 127949,
@@ -243,6 +248,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 996,
             "output": 587,
@@ -283,6 +289,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4103,
             "output": 754,
@@ -323,6 +330,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5032,
             "output": 794,
@@ -356,13 +364,14 @@
           "entryAccuracy": 0.955,
           "precision": 0.984,
           "recall": 0.965,
-          "dateFormatRate": 0.757,
+          "dateFormatRate": 0.763,
           "emptyResults": 0,
           "answers": 8,
           "requests": 8,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5729,
             "output": 1093,
@@ -398,6 +407,7 @@
       "requests": 33,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 106447,
         "output": 25282,
@@ -438,6 +448,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1040,
             "output": 1528,
@@ -478,6 +489,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4024,
             "output": 1327,
@@ -518,6 +530,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4851,
             "output": 1510,
@@ -553,6 +566,7 @@
       "requests": 15,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 49577,
         "output": 21828,
@@ -593,6 +607,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1761,
             "output": 492,
@@ -633,6 +648,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1576,
             "output": 955,
@@ -673,6 +689,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 6967,
             "output": 1225,
@@ -713,6 +730,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 8342,
             "output": 1424,
@@ -746,13 +764,14 @@
           "entryAccuracy": 0.872,
           "precision": 0.992,
           "recall": 0.974,
-          "dateFormatRate": 0.757,
+          "dateFormatRate": 0.763,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 8233,
             "output": 1477,
@@ -788,6 +807,7 @@
       "requests": 330,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 910494,
         "output": 217935,
@@ -828,6 +848,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 2263,
             "output": 2877,
@@ -868,6 +889,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 6123,
             "output": 3458,
@@ -908,6 +930,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 7138,
             "output": 3080,
@@ -941,13 +964,14 @@
           "entryAccuracy": 0.909,
           "precision": 1,
           "recall": 0.988,
-          "dateFormatRate": 0.778,
+          "dateFormatRate": 0.784,
           "emptyResults": 0,
           "answers": 8,
           "requests": 8,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 6859,
             "output": 3194,
@@ -983,6 +1007,7 @@
       "requests": 23,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 132489,
         "output": 72625,
@@ -1023,6 +1048,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1266,
             "output": 982,
@@ -1063,6 +1089,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1114,
             "output": 1915,
@@ -1103,6 +1130,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4278,
             "output": 1236,
@@ -1143,6 +1171,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5071,
             "output": 1567,
@@ -1176,13 +1205,14 @@
           "entryAccuracy": 0.883,
           "precision": 0.967,
           "recall": 0.97,
-          "dateFormatRate": 0.76,
+          "dateFormatRate": 0.766,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5004,
             "output": 3921,
@@ -1218,6 +1248,7 @@
       "requests": 330,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 607450,
         "output": 421154,
@@ -1258,6 +1289,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 987,
             "output": 2063,
@@ -1298,6 +1330,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4239,
             "output": 1507,
@@ -1338,6 +1371,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5128,
             "output": 2625,
@@ -1371,13 +1405,14 @@
           "entryAccuracy": 0.955,
           "precision": 0.977,
           "recall": 0.98,
-          "dateFormatRate": 0.757,
+          "dateFormatRate": 0.763,
           "emptyResults": 0,
           "answers": 8,
           "requests": 8,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5121,
             "output": 5126,
@@ -1413,6 +1448,7 @@
       "requests": 33,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 102606,
         "output": 92609,
@@ -1453,6 +1489,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 963,
             "output": 1061,
@@ -1493,6 +1530,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 3997,
             "output": 1825,
@@ -1533,6 +1571,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4849,
             "output": 1786,
@@ -1566,13 +1605,14 @@
           "entryAccuracy": 0.898,
           "precision": 1,
           "recall": 0.962,
-          "dateFormatRate": 0.771,
+          "dateFormatRate": 0.777,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5191,
             "output": 1854,
@@ -1608,6 +1648,7 @@
       "requests": 69,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 271716,
         "output": 114570,
@@ -1648,6 +1689,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1122,
             "output": 2062,
@@ -1688,6 +1730,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 951,
             "output": 3070,
@@ -1728,6 +1771,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4051,
             "output": 2066,
@@ -1768,6 +1812,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4946,
             "output": 2934,
@@ -1801,13 +1846,14 @@
           "entryAccuracy": 0.744,
           "precision": 1,
           "recall": 0.966,
-          "dateFormatRate": 0.778,
+          "dateFormatRate": 0.784,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5167,
             "output": 3593,
@@ -1843,6 +1889,7 @@
       "requests": 334,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 570566,
         "output": 753827,
@@ -1883,6 +1930,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1203,
             "output": 1588,
@@ -1923,6 +1971,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1022,
             "output": 1768,
@@ -1963,6 +2012,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4129,
             "output": 2986,
@@ -2003,6 +2053,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5058,
             "output": 3463,
@@ -2036,13 +2087,14 @@
           "entryAccuracy": 0.956,
           "precision": 0.991,
           "recall": 0.978,
-          "dateFormatRate": 0.78,
+          "dateFormatRate": 0.786,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5755,
             "output": 3868,
@@ -2078,6 +2130,7 @@
       "requests": 329,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 604124,
         "output": 628929,
@@ -2118,6 +2171,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1161,
             "output": 705,
@@ -2158,6 +2212,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1001,
             "output": 931,
@@ -2198,6 +2253,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4253,
             "output": 758,
@@ -2238,6 +2294,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5142,
             "output": 849,
@@ -2271,13 +2328,14 @@
           "entryAccuracy": 1,
           "precision": 0.984,
           "recall": 0.97,
-          "dateFormatRate": 0.765,
+          "dateFormatRate": 0.771,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5135,
             "output": 2600,
@@ -2313,6 +2371,7 @@
       "requests": 332,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 584520,
         "output": 285881,
@@ -2353,6 +2412,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1107,
             "output": 1377,
@@ -2393,6 +2453,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4272,
             "output": 1263,
@@ -2433,6 +2494,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5061,
             "output": 1507,
@@ -2466,13 +2528,14 @@
           "entryAccuracy": 1,
           "precision": 0.977,
           "recall": 0.977,
-          "dateFormatRate": 0.784,
+          "dateFormatRate": 0.79,
           "emptyResults": 0,
           "answers": 8,
           "requests": 8,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5000,
             "output": 2971,
@@ -2508,6 +2571,7 @@
       "requests": 33,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 103279,
         "output": 58269,
@@ -2548,6 +2612,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1126,
             "output": 1420,
@@ -2588,6 +2653,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 971,
             "output": 2255,
@@ -2628,6 +2694,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4186,
             "output": 3164,
@@ -2668,6 +2735,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5068,
             "output": 2542,
@@ -2701,13 +2769,14 @@
           "entryAccuracy": 0.771,
           "precision": 0.975,
           "recall": 0.973,
-          "dateFormatRate": 0.784,
+          "dateFormatRate": 0.79,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4995,
             "output": 3454,
@@ -2743,6 +2812,7 @@
       "requests": 334,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 571571,
         "output": 578722,
@@ -2783,6 +2853,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1222,
             "output": 202,
@@ -2823,6 +2894,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1049,
             "output": 490,
@@ -2863,6 +2935,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4310,
             "output": 493,
@@ -2903,6 +2976,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5269,
             "output": 471,
@@ -2936,13 +3010,14 @@
           "entryAccuracy": 0.85,
           "precision": 0.995,
           "recall": 0.975,
-          "dateFormatRate": 0.768,
+          "dateFormatRate": 0.774,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5871,
             "output": 952,
@@ -2978,6 +3053,7 @@
       "requests": 335,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 625429,
         "output": 98326,
@@ -3018,6 +3094,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1210,
             "output": 167,
@@ -3058,6 +3135,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1015,
             "output": 632,
@@ -3098,6 +3176,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4210,
             "output": 953,
@@ -3138,6 +3217,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5192,
             "output": 894,
@@ -3171,13 +3251,14 @@
           "entryAccuracy": 0.651,
           "precision": 0.997,
           "recall": 0.926,
-          "dateFormatRate": 0.741,
+          "dateFormatRate": 0.749,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5842,
             "output": 686,
@@ -3213,6 +3294,7 @@
       "requests": 332,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 614635,
         "output": 97609,
@@ -3253,6 +3335,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1246,
             "output": 1858,
@@ -3293,6 +3376,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1057,
             "output": 1487,
@@ -3333,6 +3417,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4252,
             "output": 2775,
@@ -3373,6 +3458,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5234,
             "output": 3907,
@@ -3406,13 +3492,14 @@
           "entryAccuracy": 0.895,
           "precision": 1,
           "recall": 0.965,
-          "dateFormatRate": 0.771,
+          "dateFormatRate": 0.777,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5884,
             "output": 3141,
@@ -3448,6 +3535,7 @@
       "requests": 331,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 625700,
         "output": 684668,
@@ -3490,6 +3578,7 @@
           "errors": {
             "timeout": 2
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1207,
             "output": 523,
@@ -3530,6 +3619,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1015,
             "output": 547,
@@ -3570,6 +3660,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4210,
             "output": 1266,
@@ -3610,6 +3701,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5192,
             "output": 1583,
@@ -3643,13 +3735,14 @@
           "entryAccuracy": 0.792,
           "precision": 1,
           "recall": 0.98,
-          "dateFormatRate": 0.757,
+          "dateFormatRate": 0.764,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5842,
             "output": 900,
@@ -3687,6 +3780,7 @@
       "errors": {
         "timeout": 2
       },
+      "streamIncomplete": 0,
       "totals": {
         "input": 607954,
         "output": 207387,
@@ -3727,6 +3821,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1239,
             "output": 1052,
@@ -3767,6 +3862,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1066,
             "output": 1202,
@@ -3807,6 +3903,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4327,
             "output": 2655,
@@ -3847,6 +3944,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5286,
             "output": 2598,
@@ -3880,13 +3978,14 @@
           "entryAccuracy": 0.87,
           "precision": 1,
           "recall": 0.961,
-          "dateFormatRate": 0.764,
+          "dateFormatRate": 0.771,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5888,
             "output": 2219,
@@ -3922,6 +4021,7 @@
       "requests": 338,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 634818,
         "output": 432972,
@@ -3962,6 +4062,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1162,
             "output": 1415,
@@ -4002,6 +4103,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 984,
             "output": 2069,
@@ -4042,6 +4144,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4091,
             "output": 2234,
@@ -4082,6 +4185,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5020,
             "output": 2607,
@@ -4115,13 +4219,14 @@
           "entryAccuracy": 0.912,
           "precision": 1,
           "recall": 0.961,
-          "dateFormatRate": 0.773,
+          "dateFormatRate": 0.78,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5717,
             "output": 3822,
@@ -4157,6 +4262,7 @@
       "requests": 333,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 595527,
         "output": 568819,
@@ -4197,6 +4303,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1137,
             "output": 65,
@@ -4237,6 +4344,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 963,
             "output": 357,
@@ -4277,6 +4385,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 3997,
             "output": 309,
@@ -4317,6 +4426,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4849,
             "output": 360,
@@ -4350,13 +4460,14 @@
           "entryAccuracy": 0.848,
           "precision": 0.997,
           "recall": 0.965,
-          "dateFormatRate": 0.755,
+          "dateFormatRate": 0.762,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5191,
             "output": 622,
@@ -4392,6 +4503,7 @@
       "requests": 329,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 567388,
         "output": 47235,
@@ -4432,6 +4544,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1226,
             "output": 263,
@@ -4472,6 +4585,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1049,
             "output": 576,
@@ -4512,6 +4626,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4310,
             "output": 472,
@@ -4552,6 +4667,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5269,
             "output": 476,
@@ -4585,13 +4701,14 @@
           "entryAccuracy": 0.879,
           "precision": 0.982,
           "recall": 0.979,
-          "dateFormatRate": 0.78,
+          "dateFormatRate": 0.786,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5871,
             "output": 1000,
@@ -4627,6 +4744,7 @@
       "requests": 319,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 606897,
         "output": 112622,
@@ -4669,6 +4787,7 @@
           "errors": {
             "timeout": 2
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1148,
             "output": 710,
@@ -4709,6 +4828,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 993,
             "output": 1109,
@@ -4749,6 +4869,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4227,
             "output": 1245,
@@ -4789,6 +4910,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5191,
             "output": 1448,
@@ -4822,13 +4944,14 @@
           "entryAccuracy": 0.834,
           "precision": 0.986,
           "recall": 0.932,
-          "dateFormatRate": 0.781,
+          "dateFormatRate": 0.787,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5666,
             "output": 2114,
@@ -4866,6 +4989,7 @@
       "errors": {
         "timeout": 2
       },
+      "streamIncomplete": 0,
       "totals": {
         "input": 597625,
         "output": 296666,
@@ -4908,6 +5032,7 @@
           "errors": {
             "timeout": 1
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1118,
             "output": 2108,
@@ -4948,6 +5073,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 962,
             "output": 2989,
@@ -4988,6 +5114,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4224,
             "output": 3460,
@@ -5028,6 +5155,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5074,
             "output": 3418,
@@ -5061,7 +5189,7 @@
           "entryAccuracy": 0.786,
           "precision": 0.999,
           "recall": 0.808,
-          "dateFormatRate": 0.852,
+          "dateFormatRate": 0.857,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
@@ -5070,6 +5198,7 @@
           "errors": {
             "timeout": 4
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5868,
             "output": 4896,
@@ -5107,6 +5236,7 @@
       "errors": {
         "timeout": 5
       },
+      "streamIncomplete": 0,
       "totals": {
         "input": 570920,
         "output": 810980,
@@ -5149,6 +5279,7 @@
           "errors": {
             "timeout": 1
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 943,
             "output": 4521,
@@ -5191,6 +5322,7 @@
           "errors": {
             "timeout": 3
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4020,
             "output": 3464,
@@ -5231,6 +5363,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4849,
             "output": 3507,
@@ -5264,7 +5397,7 @@
           "entryAccuracy": 0.952,
           "precision": 1,
           "recall": 0.927,
-          "dateFormatRate": 0.738,
+          "dateFormatRate": 0.745,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
@@ -5273,6 +5406,7 @@
           "errors": {
             "timeout": 1
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5388,
             "output": 3330,
@@ -5310,6 +5444,7 @@
       "errors": {
         "timeout": 5
       },
+      "streamIncomplete": 0,
       "totals": {
         "input": 258087,
         "output": 234062,
@@ -5350,6 +5485,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1239,
             "output": 47,
@@ -5390,6 +5526,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1085,
             "output": 250,
@@ -5430,6 +5567,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4250,
             "output": 225,
@@ -5470,6 +5608,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5040,
             "output": 225,
@@ -5503,13 +5642,14 @@
           "entryAccuracy": 0.63,
           "precision": 0.991,
           "recall": 0.957,
-          "dateFormatRate": 0.748,
+          "dateFormatRate": 0.755,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4979,
             "output": 879,
@@ -5545,6 +5685,7 @@
       "requests": 329,
       "failed": 0,
       "errors": {},
+      "streamIncomplete": 0,
       "totals": {
         "input": 597205,
         "output": 43810,
@@ -5587,6 +5728,7 @@
           "errors": {
             "timeout": 1
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 975,
             "output": 7425,
@@ -5627,6 +5769,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4186,
             "output": 8229,
@@ -5669,6 +5812,7 @@
           "errors": {
             "timeout": 5
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5221,
             "output": 8504,
@@ -5702,13 +5846,14 @@
           "entryAccuracy": 0.884,
           "precision": 0.973,
           "recall": 0.983,
-          "dateFormatRate": 0.771,
+          "dateFormatRate": 0.777,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4995,
             "output": 8118,
@@ -5746,6 +5891,7 @@
       "errors": {
         "timeout": 6
       },
+      "streamIncomplete": 0,
       "totals": {
         "input": 248531,
         "output": 507250,
@@ -5788,6 +5934,7 @@
           "errors": {
             "network": 2
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1063,
             "output": 3058,
@@ -5830,6 +5977,7 @@
           "errors": {
             "timeout": 3
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4344,
             "output": 5067,
@@ -5872,6 +6020,7 @@
           "errors": {
             "timeout": 4
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5135,
             "output": 4181,
@@ -5905,13 +6054,14 @@
           "entryAccuracy": 0.807,
           "precision": 0.999,
           "recall": 0.969,
-          "dateFormatRate": 0.757,
+          "dateFormatRate": 0.763,
           "emptyResults": 0,
           "answers": 24,
           "requests": 24,
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 5188,
             "output": 5338,
@@ -5950,6 +6100,7 @@
         "network": 2,
         "timeout": 7
       },
+      "streamIncomplete": 0,
       "totals": {
         "input": 246950,
         "output": 274664,
@@ -5990,6 +6141,7 @@
           "failed": 0,
           "failRate": 0,
           "errors": {},
+          "streamIncomplete": 0,
           "tokens": {
             "input": 1022,
             "output": 2663,
@@ -6032,6 +6184,7 @@
           "errors": {
             "timeout": 2
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4269,
             "output": 2450,
@@ -6074,6 +6227,7 @@
           "errors": {
             "timeout": 3
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 4837,
             "output": 2305,
@@ -6107,7 +6261,7 @@
           "entryAccuracy": 0.882,
           "precision": 0.959,
           "recall": 0.729,
-          "dateFormatRate": 0.75,
+          "dateFormatRate": 0.759,
           "emptyResults": 0,
           "answers": 8,
           "requests": 8,
@@ -6117,6 +6271,7 @@
             "timeout": 1,
             "network": 1
           },
+          "streamIncomplete": 0,
           "tokens": {
             "input": 651,
             "output": 4467,
@@ -6155,6 +6310,7 @@
         "timeout": 6,
         "network": 1
       },
+      "streamIncomplete": 0,
       "totals": {
         "input": 31498,
         "output": 52078,

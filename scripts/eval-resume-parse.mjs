@@ -21,7 +21,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { benchResult, pool, rawWriter, requestRow, insideRepo } from "./lib/bench-common.mjs";
+import { benchResult, pool, rawWriter, requestRow, insideRepo, parseJsonl } from "./lib/bench-common.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const FIXTURE_DIR = join(ROOT, "tests", "fixtures", "resume-parse");
@@ -67,15 +67,18 @@ export function requestFor(text) {
 }
 
 // ---- 日期 ----
-const EN_MONTH = "\\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
+// 只认月份的缩写和全称（sept 也认），后面不能紧跟字母：「maybe 2023」不是五月。
+const EN_MONTH = "\\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\\.?";
 const MONTH_NO = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 const YEAR = "(?<!\\d)((?:19|20)\\d{2})";
+// 带日的写法把日一起吃掉（只取年月），这样「2023-09-12」「2023年9月12日」整个都算日期。
+const EN_DAY = "\\d{1,2}(?:st|nd|rd|th)?(?![\\da-z])";
 const DATE_RE = new RegExp(
   [
-    `(${EN_MONTH})\\s*,?\\s*${YEAR}(?!\\d)`, // Sep 2023
-    `${YEAR}\\s*,?\\s+(${EN_MONTH})`, // 2023 Sep
-    `${YEAR}\\s*年\\s*(\\d{1,2})\\s*月`, // 2023年9月
-    `${YEAR}\\s*[/\\-.]\\s*(\\d{1,2})(?!\\d)`, // 2023.09 2023-09-12
+    `(?:\\b${EN_DAY}\\s+)?(${EN_MONTH})\\s*(?:${EN_DAY}\\s*)?,?\\s*${YEAR}(?!\\d)`, // Sep 2023、Sep 12, 2023、12 Sep 2023
+    `${YEAR}\\s*,?\\s+(${EN_MONTH})(?:\\s*${EN_DAY})?`, // 2023 Sep、2023 Sep 12
+    `${YEAR}\\s*年\\s*(\\d{1,2})\\s*月(?:\\s*\\d{1,2}\\s*[日号])?`, // 2023年9月、2023年9月12日
+    `${YEAR}\\s*[/\\-.]\\s*(\\d{1,2})(?!\\d)(?:\\s*[/\\-.]\\s*\\d{1,2}(?!\\d))?`, // 2023.09、2023-09-12
     `${YEAR}(?!\\d)\\s*年?`, // 2023、2023年
     `(至今在读|至今|现在|\\bpresent\\b|\\bnow\\b|\\btill now\\b|\\bto date\\b)`,
   ].join("|"),
@@ -230,7 +233,9 @@ export function rawFields(reply) {
     .filter((item) => item.group && item.key);
 }
 
-export const FAILURES = { BAD_JSON: "BAD_JSON", EMPTY: "EMPTY_RESULT", TOO_LARGE: "AI_OUTPUT_TOO_LARGE", REQUEST: "REQUEST_FAILED", BLOCKED: "INPUT_TOO_LONG" };
+// MISSING_RAW 只在重新打分时有：原文目录里缺这条回答。算没答上，但不算格式错。
+export const FAILURES = { BAD_JSON: "BAD_JSON", EMPTY: "EMPTY_RESULT", TOO_LARGE: "AI_OUTPUT_TOO_LARGE", REQUEST: "REQUEST_FAILED", BLOCKED: "INPUT_TOO_LONG",
+  MISSING_RAW: "MISSING_RAW" };
 
 function failed(expected, code, extra = {}) {
   const facts = expected.facts.length;
@@ -307,6 +312,7 @@ function summarize(rows) {
     tooLarge: rows.filter((r) => r.failure === FAILURES.TOO_LARGE).length,
     requestFailures: rows.filter((r) => r.failure === FAILURES.REQUEST).length,
     blockedByLimit: rows.filter((r) => r.failure === FAILURES.BLOCKED).length,
+    missingRaw: rows.filter((r) => r.failure === FAILURES.MISSING_RAW).length,
     overTemplateBytes: rows.filter((r) => r.overBytes).length,
   };
 }
@@ -323,7 +329,7 @@ export function buildScore(results) {
     details: {
       ...overall,
       wrongRate: overall.fabricationRate,
-      badFormatRate: round(ratio(overall.jsonFailures, overall.runsScored)),
+      badFormatRate: round(ratio(overall.jsonFailures, overall.runsScored - overall.missingRaw)),
       items: Object.fromEntries(Object.entries(items).map(([id, rows]) => {
         const s = summarize(rows);
         return [id, { f1: s.f1, recall: s.recall, fabricationRate: s.fabricationRate, entryAccuracy: s.entryAccuracy, jsonFailures: s.jsonFailures,
@@ -375,6 +381,29 @@ export async function runEval({ corpus = loadCorpus(), mock = null, model = null
     });
   }
   return benchResult({ task: "resume-parse", model: mock ? `mock:${mock}` : model, protocol, runs, score: buildScore(results), requests });
+}
+
+// 改了打分规则以后，按原文目录里的回答重新打分，不发请求（scripts/bench-rescore.mjs 调用）。
+// 原文一条一行 { item, run, ok, text }，同一个「简历|第几遍」有几条用最后一条；最后一条只写了一半就丢掉。
+// 超长被挡下的照旧算 INPUT_TOO_LONG；原文里缺的算 MISSING_RAW（不算格式错），个数记在 details.missingReplies。requests 不动。
+export function rescoreFromRaw({ result, rawText, corpus = loadCorpus() }) {
+  const replies = new Map();
+  for (const entry of parseJsonl(rawText, { source: "原文" }).records) if (entry.item) replies.set(`${entry.item}|${entry.run ?? 1}`, entry);
+  const results = [];
+  let missing = 0;
+  for (let run = 1; run <= (result.runs || 1); run++) {
+    for (const item of corpus) {
+      const entry = replies.get(`${item.id}|${run}`);
+      let row;
+      if (requestFor(item.text).blocked) row = failed(item.expected, FAILURES.BLOCKED);
+      else if (!entry) { missing += 1; row = failed(item.expected, FAILURES.MISSING_RAW); }
+      else row = entry.ok ? scoreReply(item, typeof entry.text === "string" ? entry.text : "") : failed(item.expected, FAILURES.REQUEST);
+      results.push({ item: item.id, run, row });
+    }
+  }
+  const score = buildScore(results);
+  score.details = { ...score.details, missingReplies: missing };
+  return { ...result, score, rescoredAt: new Date().toISOString() };
 }
 
 // 跑分（scripts/bench-models.mjs）调用：用传进来的 client 发请求，原文写到 rawDir。

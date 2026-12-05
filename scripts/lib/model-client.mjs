@@ -65,9 +65,15 @@ const USAGE_OF = { "chat-completions": chatUsage, responses: responsesUsage, mes
 // 普通的限流（rate limit、too many requests）不算：那种等一会儿重试。
 const QUOTA_WORDS = /GoUsageLimitError|limitName|quota|usage[ _-]?limit|allowance|subscription limit|insufficient[ _-]?(?:balance|credit|funds|quota)|out of credits|credit balance|额度|限额|配额|余额不足|用完|用尽/i;
 const LIMIT_HIT = /limit[^.\n]{0,40}(?:reached|exceeded|hit|used up)|(?:reached|exceeded|hit)[^.\n]{0,40}limit/i;
-const RATE_WORDS = /rate[ _-]?limit|too many requests|requests per/i;
+const RATE_WORDS = /rate[ _-]?limit|too many requests|(?:requests|tokens) per|\b[RT]PM\b/i;
+// 说明了是哪一档额度用完：limitName 字段，或者「weekly usage limit reached」这类说法。
+const NAMED_LIMIT = /"limitName"\s*:\s*"(?:rolling|weekly|monthly)"|\b(?:rolling|weekly|monthly)\s+(?:usage\s+)?(?:limit|quota|allowance)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:reached|exceeded|hit|used up|exhausted)/i;
 export function looksLikeQuota(text) {
   const body = String(text || "");
+  if (/GoUsageLimitError/.test(body)) return true;
+  // 带着限流说法的（rate limit、too many requests、每分钟多少请求、RPM / TPM）：顺带提到 quota 也只是限流，等一会儿重试；
+  // 只有明确说了是 rolling / weekly / monthly 哪一档用完才算额度用完。
+  if (RATE_WORDS.test(body)) return NAMED_LIMIT.test(body);
   if (QUOTA_WORDS.test(body)) return true;
   return LIMIT_HIT.test(body) && !RATE_WORDS.test(body);
 }
@@ -95,7 +101,7 @@ function errorDetailOf(text, key) {
 export function classifyError(status, text, key = "") {
   const detail = errorDetailOf(text, key);
   if (looksLikeQuota(text)) return { errorCode: "quota_exhausted", limitName: limitNameOf(text), errorDetail: detail };
-  if (status === 429 || /rate[ _-]?limit/i.test(String(text || ""))) return { errorCode: "rate_limited", limitName: null, errorDetail: detail };
+  if (status === 429 || RATE_WORDS.test(String(text || ""))) return { errorCode: "rate_limited", limitName: null, errorDetail: detail };
   return { errorCode: status ? `http_${status}` : "upstream_error", limitName: null, errorDetail: detail };
 }
 

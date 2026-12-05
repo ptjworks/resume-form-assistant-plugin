@@ -265,3 +265,20 @@ test("the model fingerprint is a hash of the real id: __DEFAULT__ changes with O
   assert.equal(a.modelFingerprint("hy3"), b.modelFingerprint("hy3"));
   assert.ok(!a.modelFingerprint("__DEFAULT__").includes("secret"));
 });
+
+test("a 429 whose rate-limit text mentions quota is still a rate limit: wait and retry, not quota_exhausted", async () => {
+  let count = 0;
+  const body = { error: { type: "rate_limit_error", message: "Rate limit reached for requests per minute (RPM). Please check your quota." } };
+  const once = await client(() => (++count === 1 ? json(429, body) : chatReply("ok")));
+  const result = await once.client.complete({ model: "chat-model", system: SYSTEM, user: USER });
+  assert.deepEqual([result.ok, result.retried], [true, true]);
+  assert.deepEqual(once.slept, [30000]);
+  const twice = await client(() => json(429, { error: { message: "Too many requests: TPM quota for this model exceeded" } }));
+  assert.equal((await twice.client.complete({ model: "chat-model", system: SYSTEM, user: USER })).errorCode, "rate_limited");
+  const api = await load();
+  assert.equal(api.looksLikeQuota("Rate limit exceeded: 60 RPM. Upgrade for a higher quota"), false);
+  assert.equal(api.looksLikeQuota('{"type":"GoUsageLimitError","message":"rate limit: usage limit reached"}'), true, "OpenCode's own allowance error wins");
+  assert.equal(api.looksLikeQuota("Too many requests: weekly usage limit reached"), true, "a named limit wins");
+  assert.equal(api.looksLikeQuota('{"message":"rate limited","limitName":"rolling"}'), true);
+  assert.equal(api.looksLikeQuota("insufficient quota"), true, "quota wording without rate-limit wording is still quota");
+});

@@ -459,3 +459,23 @@ test("the command line refuses a fractional --runs, and --corpus with --check-co
   assert.equal(overwrite.status, 2);
   assert.match(overwrite.stderr, /--corpus/);
 });
+
+test("rescoring: replies missing from the raw file are counted on their own, not as format errors", async () => {
+  const api = await load();
+  const items = api.buildItems(api.loadCases()).filter((item) => ["antd4-select", "giveup-site-dialog"].includes(item.id));
+  const lines = [];
+  const first = await api.evaluate(items, api.mockModel("expected"), { runs: 1, onReply: (key, reply, meta) => lines.push(JSON.stringify({ key, ...meta, reply })) });
+  const result = api.benchOutput("m", first, { runs: 1, protocol: "chat-completions" });
+  const none = await api.rescoreFromRaw({ result, rawText: "", items });
+  assert.ok(none.score.details.missingReplies > 0);
+  assert.equal(none.score.details.invalid, 0, "nothing is a format error: the replies are just not there");
+  assert.equal(none.score.details.badFormatRate, null, "no item with its replies, no rate");
+  const one = await api.rescoreFromRaw({ result, rawText: lines.filter((line) => JSON.parse(line).key.startsWith("antd4-select|")).join("\n"), items });
+  assert.ok(one.score.details.missingReplies > 0);
+  assert.equal(one.score.details.badFormatRate, 0, "only the item whose replies are all there is rated");
+  // 原文里有、但格式确实错了的回答照样算格式错。
+  const broken = lines.map((line) => { const entry = JSON.parse(line); return JSON.stringify({ ...entry, reply: { ...entry.reply, text: "不是 JSON" } }); });
+  const bad = await api.rescoreFromRaw({ result, rawText: broken.join("\n"), items });
+  assert.equal(bad.score.details.badFormatRate, 1);
+  assert.equal(bad.score.details.missingReplies, 0);
+});
