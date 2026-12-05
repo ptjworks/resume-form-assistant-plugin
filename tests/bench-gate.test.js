@@ -52,10 +52,34 @@ test("该跑的任务一个都不能少：删掉一个任务、基准里有却�
   const withDeep = { tasks: { ...both.tasks, "deep-analysis-hard": entry() } };
   assert.equal(judge([result(), values], withDeep, null, { tasks: tasksFor(["fill"]) }).ok, true);
   assert.equal(judge([result(), values], withDeep, null, { tasks: tasksFor(["fill", "deep"]) }).ok, false);
-  // 基准里有、门槛已经不登记的任务：要在同一个 PR 里 --update 删掉。
+  // 这个 PR 的基准里还有、门槛已经不登记的任务：要在同一个 PR 里 --update 删掉。
   const stale = { tasks: { ...both.tasks, "old-task": entry() } };
   assert.equal(judge([result(), values], stale, null, { tasks: tasksFor(["fill"]) }).ok, false);
   assert.equal(judge([{ ...result(), task: "made-up" }], baseline(), null, ONE).ok, false, "门槛没登记的结果");
+});
+
+test("删掉的任务：从 TASKS 删了、这个 PR 的基准也 --update 删了，基础分支的旧基准里还留着也不算漏跑（#658 A5）", async () => {
+  const { judge, tasksFor } = await load();
+  const values = { ...result(), task: "fill-values-hard" };
+  const own = { tasks: { "fill-keys-hard": entry(), "fill-values-hard": entry() } };
+  const mainWithOld = { tasks: { ...own.tasks, "old-task": entry() } };
+  const verdict = judge([result(), values], own, mainWithOld, { tasks: tasksFor(["fill"]) });
+  assert.equal(verdict.ok, true);
+  assert.deepEqual(verdict.product.map((p) => p.task), ["fill-keys-hard", "fill-values-hard"]);
+  // 还登记着的任务，基础分支的基准里有、这次没跑出来：照样算漏跑。
+  assert.equal(judge([result()], own, mainWithOld, { tasks: tasksFor(["fill"]) }).ok, false);
+});
+
+test("--only 一段都没给（--only ,）直接报错，不能一项不跑就算通过；不认识的段也报错（#658 C4）", async () => {
+  const { parseOnly, SECTIONS } = await load();
+  assert.deepEqual(parseOnly(undefined), SECTIONS);
+  assert.deepEqual(parseOnly(" fill , deep,fill "), ["fill", "deep"]);
+  for (const empty of [",", "", " , ,"]) assert.throws(() => parseOnly(empty), /一段都没给/, JSON.stringify(empty));
+  assert.throws(() => parseOnly("fill,bogus"), /只认/);
+  const { spawnSync } = require("node:child_process");
+  const run = spawnSync(process.execPath, [require("node:path").join(__dirname, "..", "scripts", "bench-gate.mjs"), "--only", ","], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /一段都没给/);
 });
 
 test("很肯定却答错必须是 0，不看基准", async () => {

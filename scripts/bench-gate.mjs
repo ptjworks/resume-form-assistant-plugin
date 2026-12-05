@@ -351,14 +351,14 @@ export function judge(results, baseline, base = null, { tasks = Object.keys(TASK
     const ok = checks.every((c) => c.ok) && Object.values(regressions).every((x) => !x.problem && !x.fresh.length);
     return { ...head, from, changed, ok, checks, regressions, drift };
   });
-  // 该跑出来的任务（这几段登记的，加上基准里记着、属于这几段或者没登记的）一个都不能少。
-  const sections = new Set(tasks.map((task) => TASKS[task]?.section).filter(Boolean));
-  const recorded = Object.keys((base || baseline)?.tasks || {}).filter((task) => !TASKS[task] || sections.has(TASKS[task].section));
+  // 该跑出来的任务只算 TASKS 里还登记着的（这几段的）：一个都不能少。从 TASKS 删掉的任务，PR 自己的基准里也要删掉（--update），
+  // 删掉了就不再要求；基础分支的旧基准里还留着它不算漏跑。
+  const stale = Object.keys(baseline?.tasks || {}).filter((task) => !TASKS[task]);
   const seen = new Set(results.map((r) => r.task));
-  for (const task of [...new Set([...tasks, ...recorded])]) {
+  for (const task of [...new Set([...tasks, ...stale])]) {
     if (seen.has(task)) continue;
     product.push({ task, corpus: "—", from: "none", ok: false, checks: [], regressions: {},
-      problem: TASKS[task] ? "这次没跑出结果：任务漏跑了。" : "基准里有、门槛没登记的任务：删掉任务要在同一个 PR 里 --update。" });
+      problem: TASKS[task] ? "这次没跑出结果：任务漏跑了。" : "这个 PR 的基准里还有、门槛已经不登记的任务：删掉任务要在同一个 PR 里 --update。" });
   }
   return { self, product, ok: self.every((c) => c.ok) && product.every((p) => p.ok) };
 }
@@ -419,6 +419,16 @@ export function renderReport(verdict, results, { timing = null } = {}) {
 
 // ---------------- 命令行 ----------------
 
+/** --only 的值 → 要跑的段。不给就是全部；给了却一段都没有（比如 --only ,）或者有不认识的，直接报错，不能一项不跑就算通过。 */
+export function parseOnly(value) {
+  if (value === undefined) return [...SECTIONS];
+  const only = String(value).split(",").map((s) => s.trim()).filter(Boolean);
+  if (!only.length) throw new Error(`--only 一段都没给：要跑哪几段（${SECTIONS.join("、")}），不给 --only 就是全部。`);
+  const unknown = only.filter((name) => !SECTIONS.includes(name));
+  if (unknown.length) throw new Error(`--only 只认 ${SECTIONS.join("、")}，收到 ${unknown.join("、")}`);
+  return [...new Set(only)];
+}
+
 async function main() {
   const { values } = parseArgs({ options: { "cache-key": { type: "boolean", default: false }, "cache-dir": { type: "string" }, only: { type: "string" },
     baseline: { type: "string" }, base: { type: "string" }, update: { type: "boolean", default: false }, json: { type: "string" },
@@ -427,9 +437,7 @@ async function main() {
     console.log(outlineCacheKey(resolveCorpus(REPO_CORPUS, "deep").dir));
     return;
   }
-  const only = values.only ? values.only.split(",").map((s) => s.trim()).filter(Boolean) : SECTIONS;
-  const unknown = only.filter((name) => !SECTIONS.includes(name));
-  if (unknown.length) throw new Error(`--only 只认 ${SECTIONS.join("、")}，收到 ${unknown.join("、")}`);
+  const only = parseOnly(values.only);
   const cacheDir = resolve(values["cache-dir"] || DEFAULT_CACHE_DIR);
   if (insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
   const baselineFile = resolve(values.baseline || BASELINE_FILE);
