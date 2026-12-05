@@ -319,6 +319,21 @@
     return hit ? kept.slice(0, hit.index) : kept;
   }
 
+  // 题目、aria-label、占位文字里有没有真剥掉过指令。
+  function hadInstruction(field) {
+    return [field?.label, field?.ariaLabel, field?.placeholder]
+      .some((text) => questionText(text) !== String(text ?? "").normalize("NFKC"));
+  }
+
+  // 号码或邮箱：和 profile-fields.js 的 looksLikeIdentifier 同一口径（不含网址）。邮箱，或去掉日期和分隔符后
+  // 连着 5 位以上数字（手机号、证件号、银行卡号）。
+  function looksPrivate(value) {
+    const text = String(value ?? "").normalize("NFKC");
+    return text.includes("@") || /\d{5,}/.test(text
+      .replace(/(?:19|20)\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}\s*日?)?/g, " ")
+      .replace(/[\s\-—–().·+]/g, ""));
+  }
+
   // 只看字段自己的文字：group 是所属区块（「联系方式」「家庭成员」），会把「地址」「QQ」也带成电话。
   // 区块只用来分清是谁的字段（personScope）。
   // 以题目为准：先只看 label，认不出再依次看 aria-label、placeholder、name、id，哪一样认得出就用哪一样。
@@ -329,7 +344,9 @@
   function inferFieldSemantic(field) {
     const choice = field?.inputType === "select" || field?.inputType === "radio";
     let contact = false;
-    const parts = [field?.label, field?.ariaLabel, field?.placeholder, field?.name, field?.idAttr].map(questionText);
+    // name、id 是程序用的标识（「ai:email」），不按指令截断。
+    const parts = [...[field?.label, field?.ariaLabel, field?.placeholder].map(questionText),
+      ...[field?.name, field?.idAttr].map((text) => String(text ?? "").normalize("NFKC"))];
     for (const [at, part] of parts.entries()) {
       const haystack = normalizeText(part);
       // 英文的「sex」按整词认，只看题目、aria-label、占位文字：Middlesex、Essex 这类校名、地名里也有这几个字母。
@@ -1625,6 +1642,11 @@
     // 证件号码框只去空格，格式核对和排除像大陆手机号的值用同一个写法。带短横的不当证件号，
     // 去掉短横的话「010-12345678」「2001-05-07」都成了 8 到 18 位数字。
     const unspaced = text.replace(/\s/g, "");
+
+    // #649 剥掉过指令的框：号码和邮箱只收和题目同类的（下面按类型核对格式）；认不出类型、或是别的类型的一律不收。
+    if (!["email", "phone", "id_number"].includes(semantic) && looksPrivate(text) && hadInstruction(field)) {
+      return false;
+    }
 
     switch (semantic) {
       case "pinyin":
