@@ -102,7 +102,10 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
       else input.removeAttribute("aria-describedby");
     }
     cities.setAllowCustom(online);
-    if (!online && criteria.category !== selectedCategory) void submitLocal();
+    if (!online) {
+      const current = readCriteria();
+      if (!sameCriteria(current)) void submitLocal(current);
+    }
   }
   localSource.addEventListener("click", () => selectSource(false));
   onlineSource.addEventListener("click", () => selectSource(true));
@@ -170,20 +173,37 @@ export function mountDiscovery(invoke: Invoke, save: SaveDiscoveryJob) {
     } catch (error) {
       if (request !== generation) return;
       status.textContent = String(error);
-      list.hidden = true;
-      older.hidden = true;
-      empty.hidden = true;
-      pager.hidden = true;
+      hideLocalResults();
     }
   }
 
-  function submitLocal() {
-    criteria = {
+  function readCriteria() {
+    return {
       titleKeyword: titleKeyword.value.trim(),
       companyKeyword: companyKeyword.value.trim(),
       cities: cities.values(),
       category: selectedCategory,
     };
+  }
+
+  function sameCriteria(current: ReturnType<typeof readCriteria>) {
+    return current.titleKeyword === criteria.titleKeyword
+      && current.companyKeyword === criteria.companyKeyword
+      && current.category === criteria.category
+      && current.cities.length === criteria.cities.length
+      && current.cities.every(city => criteria.cities.includes(city));
+  }
+
+  function hideLocalResults() {
+    list.hidden = true;
+    older.hidden = true;
+    empty.hidden = true;
+    pager.hidden = true;
+  }
+
+  function submitLocal(current = readCriteria()) {
+    if (!sameCriteria(current)) hideLocalResults();
+    criteria = current;
     reset.hidden = !(criteria.titleKeyword || criteria.companyKeyword || criteria.cities.length || selectedCategory);
     return load(1);
   }

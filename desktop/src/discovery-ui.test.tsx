@@ -92,7 +92,51 @@ test("discovery queries only the selected catalog and presents online results as
   invoke.mockClear();
   fireEvent.click(section.getByRole("button", {name:"Job Radar（本地）"}));
   expect(company.value).toBe("华为");
+  expect(invoke.mock.calls).toEqual([
+    ["search_discovery_cmd", {titleKeyword:"", companyKeyword:"华为", cities:["北京","上海"], category:"", page:1}],
+  ]);
+});
+
+test("returning to Job Radar keeps the current page until shared filters change", async () => {
+  document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
+  const section = document.getElementById("view-discovery")!;
+  section.classList.remove("hidden");
+  const view = within(section);
+  const localSource = view.getByRole("button", {name:"Job Radar（本地）"});
+  const onlineSource = view.getByRole("button", {name:"校招宝（在线）"});
+  const local = within(document.getElementById("discovery-local")!);
+  const company = view.getByRole("searchbox", {name:"公司关键词"});
+  const newPage = {items:[{...job, company:"华为", title:"华为研发工程师"}], total:1, page:1, pageSize:20, dataAsOf:job.lastSeen};
+  let finishSearch!: (page: typeof newPage) => void;
+  const newSearch = new Promise<typeof newPage>(resolve => { finishSearch = resolve; });
+  const invoke = vi.fn(async (name: string, args?: {companyKeyword?: string; page?: number}) => {
+    if (name === "refresh_discovery_cmd") return {status:"disabled"};
+    if (name === "discovery_cities_cmd") return [];
+    if (args?.companyKeyword === "华为") return newSearch;
+    const page = args?.page ?? 1;
+    return {items:[{...job, title:`百度第 ${page} 页岗位`}], total:21, page, pageSize:20, dataAsOf:job.lastSeen};
+  });
+  await mountDiscovery(invoke as Invoke, async () => {})();
+  fireEvent.click(local.getByRole("button", {name:"第 2 页"}));
+  await local.findByRole("heading", {name:"百度第 2 页岗位"});
+
+  invoke.mockClear();
+  fireEvent.click(onlineSource);
+  fireEvent.click(localSource);
   expect(invoke).not.toHaveBeenCalled();
+  expect(local.getByRole("button", {name:"第 2 页"}).getAttribute("aria-current")).toBe("page");
+
+  fireEvent.click(onlineSource);
+  fireEvent.input(company, {target:{value:"华为"}});
+  fireEvent.click(localSource);
+  expect(local.getByText("正在查询本地岗位…")).toBeTruthy();
+  expect(local.queryByRole("heading", {name:"百度第 2 页岗位"})).toBeNull();
+  expect(local.queryByRole("button", {name:"第 2 页"})).toBeNull();
+  expect(invoke.mock.calls).toEqual([
+    ["search_discovery_cmd", {titleKeyword:"", companyKeyword:"华为", cities:[], category:"", page:1}],
+  ]);
+  finishSearch(newPage);
+  expect(await local.findByRole("heading", {name:"华为研发工程师"})).toBeTruthy();
 });
 
 test("the same recruitment controls map to source-specific queries", async () => {
