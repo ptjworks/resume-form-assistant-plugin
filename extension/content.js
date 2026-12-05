@@ -3633,8 +3633,16 @@
       return Array.from(el.options).some(option => Boolean(option.selected) !== Boolean(option.defaultSelected));
     }
     if (isSelectElement(el)) {
-      const marked = Array.from(el.options).findIndex(option => option.defaultSelected);
-      return el.selectedIndex !== (marked >= 0 ? marked : 0);
+      // 网页自带的默认项：写了 selected 的那一项；都没写时，显示一行的下拉由浏览器选第一个能选的（第一项是 disabled 的「请选择」就跳过它），
+      // 列表框（size 大于 1）、选项全是 disabled 的什么都不选，selectedIndex 是 -1。
+      const options = Array.from(el.options);
+      const marked = options.findIndex(option => option.defaultSelected);
+      const enabled = options.findIndex(option => !option.disabled);
+      const selected = options[el.selectedIndex];
+      // 用户选不到 disabled 的选项：选中的是 disabled 项，就是网页自己的占位（包括页面后来才把选中的占位项设成 disabled），算没动过。
+      if (selected && selected.disabled) return false;
+      const fallback = el.size > 1 || enabled < 0 ? -1 : enabled;
+      return el.selectedIndex !== (marked >= 0 ? marked : fallback);
     }
     return true;
   }

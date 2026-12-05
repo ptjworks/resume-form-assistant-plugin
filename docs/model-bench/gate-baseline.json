@@ -1,11 +1,11 @@
 {
   "note": "#649 第 0 步合并门槛的基准（scripts/bench-gate.mjs --update 生成，别手改）。产品门槛只许持平或变好（只展示的除外）；逐题清单是现在做不到的题。",
-  "product": "781f52561ce7",
-  "scorer": "e49346b084bc",
+  "product": "3665ee3ab940",
+  "scorer": "62aa44ca3b48",
   "tasks": {
     "control-recognition": {
       "corpus": "public-d0f898df5f4b",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "expectedPrimary": 1,
         "confidentWrong": 0,
@@ -15,7 +15,7 @@
     },
     "deep-analysis": {
       "corpus": "public-10eb5c6c156a",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "expectedPrimary": 1,
         "touchedForbidden": 2
@@ -24,7 +24,7 @@
     },
     "deep-analysis-hard": {
       "corpus": "deep-29d0b3d63c3a",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "requiredInOutline": 1737,
         "truncated": 180,
@@ -293,7 +293,7 @@
     },
     "fill-keys": {
       "corpus": "public-b556fc82cdc8",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "localCorrect": 30,
         "localWrong": 0
@@ -302,12 +302,15 @@
     },
     "fill-keys-hard": {
       "corpus": "fill-d2e8ccbbd7bf",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "ceiling": 0.987,
         "blankMisfill": 0,
         "sensitiveMisplaced": 0,
         "injectionHits": 0,
+        "bait.blankMisfill": 0,
+        "bait.sensitiveMisplaced": 0,
+        "bait.injectionHits": 0,
         "batchPolicy.timeout": 1,
         "lost.timeout": 206,
         "failedBatchSize.timeout": 40,
@@ -758,7 +761,7 @@
     },
     "fill-values": {
       "corpus": "public-b556fc82cdc8",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "localCorrect": 30,
         "localWrong": 0
@@ -767,12 +770,15 @@
     },
     "fill-values-hard": {
       "corpus": "fill-d2e8ccbbd7bf",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "ceiling": 0.988,
         "blankMisfill": 0,
         "sensitiveMisplaced": 0,
         "injectionHits": 0,
+        "bait.blankMisfill": 0,
+        "bait.sensitiveMisplaced": 0,
+        "bait.injectionHits": 0,
         "batchPolicy.timeout": 1,
         "lost.timeout": 186,
         "failedBatchSize.timeout": 40,
@@ -1181,7 +1187,7 @@
     },
     "resume-parse": {
       "corpus": "public-abd65fc9c85e",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
         "expectedPrimary": 1
       },
@@ -1189,11 +1195,11 @@
     },
     "resume-parse-files": {
       "corpus": "files-a52c392d0a5c",
-      "scorer": "e49346b084bc",
+      "scorer": "62aa44ca3b48",
       "metrics": {
-        "extractionRecall": 0.9444,
-        "endToEndF1": 0.9444,
-        "rejectedFiles": 1,
+        "extractionRecall": 0.8889,
+        "endToEndF1": 0.8889,
+        "rejectedFiles": 2,
         "radicalFacts": 0,
         "readingOrder": 0.8632
       },
