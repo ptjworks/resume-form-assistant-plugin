@@ -391,17 +391,6 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
     let cancelledSegIndex: number | null = null;
     let reconfirmState: Extract<Stage, { kind: "segments-reconfirm" }> | null = null;
 
-    const unfinishedFrom = (fromSeg: number): number[] => {
-      const list: number[] = [];
-      for (let idx = 0; idx < chunks.length; idx += 1) {
-        if (segments[idx]?.status !== "done") list.push(idx);
-      }
-      if (list.includes(fromSeg) && list[0] !== fromSeg) {
-        return [fromSeg, ...list.filter((i) => i !== fromSeg)];
-      }
-      return list;
-    };
-
     for (let loopPos = 0; loopPos < indicesToRun.length; loopPos += 1) {
       const segIndex = indicesToRun[loopPos];
       if (!mountedRef.current || cancelledRunTokenRef.current === runToken) {
@@ -441,7 +430,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
           currentProvider: latestProvider,
           chunks,
           segments,
-          remainingIndices: unfinishedFrom(segIndex),
+          remainingIndices: indicesToRun.slice(loopPos),
           error: settingsReadError,
         };
         break;
@@ -496,7 +485,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
             currentProvider,
             chunks,
             segments,
-            remainingIndices: unfinishedFrom(segIndex),
+            remainingIndices: indicesToRun.slice(loopPos),
             error: readErr,
           };
           break;
@@ -647,6 +636,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
   };
 
   const declineReconfirm = () => {
+    runTokenRef.current += 1;
     if (stage.kind !== "segments-reconfirm") return;
     const hasProgress = stage.segments.some((s) => s.status === "done" || s.status === "failed");
     if (hasProgress) {

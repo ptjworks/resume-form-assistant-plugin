@@ -1183,9 +1183,14 @@ test("第 2 段遇 401 后切换为别的服务商，重试时重新确认并用
   expect(within(reconfirm).getByText("OpenCode")).toBeTruthy();
   expect(within(reconfirm).getByText("opencode.ai")).toBeTruthy();
   expect(within(reconfirm).getByText("glm-5")).toBeTruthy();
-  expect(within(reconfirm).getByText("共 2 次")).toBeTruthy();
+  expect(within(reconfirm).getByText("共 1 次")).toBeTruthy();
 
   await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  const afterRetry = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(3);
+
+  // 第 2 段用新服务商重试完成后，再点发送第 3 段：沿用已确认的 p2 直接发送并保存。
+  await user.click(within(afterRetry).getByRole("button", { name: "发送第 3 段" }));
   await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-switched"));
 
   const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
@@ -1671,4 +1676,186 @@ test("改地址确认弹窗展示协议、主机、端口和路径，不显示�
   await user.click(within(failDialog).getByRole("button", { name: "发送第 2 段" }));
   const reconfirmInvalid = await screen.findByRole("dialog", { name: "发往的地址变了" });
   expect(within(reconfirmInvalid).queryByText("地址")).toBeNull();
+});
+
+function makeFourSegmentResumeText(): string {
+  const sec4 = [
+    "专利成果",
+    `发明专利 分布式存储一致性算法优化方法 2024.05 ${"公开专利说明书与权利要求细节描述。".repeat(900)}`,
+  ].join("\n");
+  return `${makeLongResumeText()}\n${sec4}`;
+}
+
+test("第 1、2 段非致命失败后第 3 段发送前地址变了：确认后只发第 3 段及之后的段，第 1、2 段不重发", async () => {
+  const user = userEvent.setup();
+  const fourText = makeFourSegmentResumeText();
+  const chunks = splitResumeText(fourText);
+  expect(chunks).toHaveLength(4);
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  let currentSettings: AiSettingsView = settings;
+  let aiIndex = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return currentSettings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) throw { code: "AI_TIMEOUT", message: "第 1 段超时。" };
+      if (aiIndex === 2) {
+        currentSettings = {
+          providers: [{ id: "p1", name: "DeepSeek", apiUrl: "https://proxy.example.com/v1/chat/completions", model: "deepseek-v3", host: "proxy.example.com", keyConfigured: true }],
+          activeProviderId: "p1",
+          strongProviderId: null,
+          credentialError: null,
+        };
+        throw { code: "AI_TIMEOUT", message: "第 2 段超时。" };
+      }
+      if (aiIndex === 3) return JSON.stringify([{ group: "论文", key: "论文1标题", value: "论文A" }]);
+      return JSON.stringify([{ group: "专利", key: "专利1名称", value: "专利A" }]);
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => fourText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(2);
+  expect(within(reconfirm).getByText("共 2 次")).toBeTruthy();
+
+  await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(within(failDialog).getByText(/已完成 2 段/)).toBeTruthy();
+  expect(within(failDialog).getByRole("button", { name: "重试第 1 段" })).toBeTruthy();
+  expect(within(failDialog).getByRole("button", { name: "重试第 2 段" })).toBeTruthy();
+
+  const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
+  expect(aiCalls).toHaveLength(4);
+  expect(String(aiCalls[2].args?.user ?? "")).toContain(chunks[2].text);
+  expect(String(aiCalls[3].args?.user ?? "")).toContain(chunks[3].text);
+});
+
+test("失败的第 2 段点重试时地址变了（第 4 段也处于失败状态）：确认后只发第 2 段，不发第 4 段", async () => {
+  const user = userEvent.setup();
+  const fourText = makeFourSegmentResumeText();
+  const chunks = splitResumeText(fourText);
+  expect(chunks).toHaveLength(4);
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  let currentSettings: AiSettingsView = settings;
+  let aiIndex = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return currentSettings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      if (aiIndex === 2) throw { code: "AI_TIMEOUT", message: "第 2 段超时。" };
+      if (aiIndex === 3) return JSON.stringify([{ group: "论文", key: "论文1标题", value: "论文A" }]);
+      if (aiIndex === 4) throw { code: "AI_TIMEOUT", message: "第 4 段超时。" };
+      return JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "甲公司" }]);
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => fourText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(4);
+
+  // 改地址后点「重试第 2 段」
+  currentSettings = {
+    providers: [{ id: "p1", name: "DeepSeek", apiUrl: "https://proxy.example.com/v1/chat/completions", model: "deepseek-v3", host: "proxy.example.com", keyConfigured: true }],
+    activeProviderId: "p1",
+    strongProviderId: null,
+    credentialError: null,
+  };
+  await user.click(within(failDialog).getByRole("button", { name: "重试第 2 段" }));
+  const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(within(reconfirm).getByText("共 1 次")).toBeTruthy();
+
+  await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  const afterRetry = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(within(afterRetry).getByText(/已完成 3 段/)).toBeTruthy();
+  expect(within(afterRetry).getByRole("button", { name: "重试第 4 段" })).toBeTruthy();
+
+  const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
+  expect(aiCalls).toHaveLength(5);
+  expect(String(aiCalls[4].args?.user ?? "")).toContain(chunks[1].text);
+});
+
+test("点「确认并继续发送」后设置还没返回时点「暂不发送」，设置返回后不再调用 ai_complete_cmd", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  let currentSettings: AiSettingsView = settings;
+  let holdNextSettings = false;
+  let resolveReconfirmSettings: (value: AiSettingsView) => void = () => {};
+  let aiIndex = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") {
+      if (holdNextSettings) {
+        return new Promise<AiSettingsView>((resolve) => {
+          resolveReconfirmSettings = resolve;
+        });
+      }
+      return currentSettings;
+    }
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) {
+        currentSettings = {
+          providers: [{ id: "p1", name: "DeepSeek", apiUrl: "https://proxy.example.com/v1/chat/completions", model: "deepseek-v3", host: "proxy.example.com", keyConfigured: true }],
+          activeProviderId: "p1",
+          strongProviderId: null,
+          credentialError: null,
+        };
+        return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      }
+      return JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "甲公司" }]);
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+  const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(1);
+
+  holdNextSettings = true;
+  await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  await user.click(within(reconfirm).getByRole("button", { name: "暂不发送" }));
+
+  const backDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(within(backDialog).getByText(/已完成 1 段/)).toBeTruthy();
+
+  await act(async () => {
+    resolveReconfirmSettings(currentSettings);
+    await flush();
+  });
+
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(1);
 });
