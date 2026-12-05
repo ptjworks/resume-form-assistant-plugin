@@ -191,7 +191,7 @@ export function multipage(p, { font = "deng", header = "", footer = true } = {})
   const body = `<header><h1>${esc(p.name)}</h1><p>${[p.intent && `求职意向：${p.intent}`, ...personalPairs(p).map(([k, v]) => `${k}：${v}`)].filter(Boolean).map(esc).join("　")}</p>
 <p>${contactPairs(p).map(([k, v]) => `${esc(k)}：${esc(v)}`).join("　")}</p></header>
 ${ordered.map((s) => `<section><h2>${esc(s.label)}</h2>${s.html}</section>`).join("\n")}`;
-  const tiny = (html) => `<div style="font-family:${FONTS[font]};font-size:8px;color:#666;width:100%;padding:0 15mm;display:flex;justify-content:space-between">${html}</div>`;
+  const tiny = (html) => `<div style="font-family:${esc(FONTS[font])};font-size:8px;color:#666;width:100%;padding:0 15mm;display:flex;justify-content:space-between">${html}</div>`;
   return { html: page(`
 @page { margin: 22mm 15mm 18mm; }
 body { font-size: 11.5pt; line-height: 1.9; } header { border-bottom: 2px solid #444; padding-bottom: 6px; margin-bottom: 8px; } h1 { font-size: 22pt; }
@@ -248,7 +248,7 @@ ${p.research.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.name)}<div class="d
   const body = `<header><h1>${esc(p.name)}</h1><p>${[p.intent, ...[...personalPairs(p), ...contactPairs(p)].map(([k, v]) => `${k}：${v}`)].filter(Boolean).map(esc).join("　|　")}</p></header>
 ${ordered.map((s) => (s.label ? `<section><h2>${esc(s.label)}</h2>${s.html}</section>` : s.html)).join("\n")}
 ${extra.map((x) => `<section><h2>${esc(x.label)}</h2><ul class="ex">${x.items.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></section>`).join("\n")}`;
-  const tiny = (html) => `<div style="font-family:${FONTS[font]};font-size:7.5px;color:#555;width:100%;padding:0 14mm;display:flex;justify-content:space-between">${html}</div>`;
+  const tiny = (html) => `<div style="font-family:${esc(FONTS[font])};font-size:7.5px;color:#555;width:100%;padding:0 14mm;display:flex;justify-content:space-between">${html}</div>`;
   return { html: page(`
 body { font-size: 9pt; line-height: 1.4; } header { text-align: center; margin-bottom: 6px; } h1 { font-size: 18pt; }
 h2 { font-size: 11pt; border-bottom: 1px solid #000; margin: 8px 0 4px; } .eh { display: flex; justify-content: space-between; }

@@ -13,7 +13,8 @@ import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { defaultModelClient, STREAM_IDLE_MS, STREAM_TOTAL_MS } from "./lib/model-client.mjs";
+import { defaultModelClient } from "./lib/model-client.mjs";
+import { desktopComplete, rawStatus } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
@@ -116,15 +117,17 @@ export function mockModel(kind) {
   };
 }
 
-// 用 model-client 问真实模型：插件的提示词，和桌面强档一样流式。返回 model-client 的结果（失败时 ok 为 false）。
+// 用 model-client 问真实模型：插件的提示词，照桌面强档发（lib/desktop-standin.mjs：流式，等响应头 180 秒、空闲 60 秒、总共 600 秒）。
+// 返回 model-client 的结果（失败时 ok 为 false）。
 export function clientModel({ client = defaultModelClient, model, onRaw = null, seen = {} }) {
   return async (page, run = 0) => {
-    const result = await client.complete({ model, system: deep.ANALYZE_SYSTEM_PROMPT, user: deep.analyzeUserPrompt(page.outline, 1, 1),
-      stream: true, timeoutMs: STREAM_TOTAL_MS, idleMs: STREAM_IDLE_MS });
+    const { result, reply } = await desktopComplete(client, { model, system: deep.ANALYZE_SYSTEM_PROMPT, user: deep.analyzeUserPrompt(page.outline, 1, 1),
+      purpose: "analyze", strong: true, tier: "strong" });
     seen.protocol ||= result.protocol;
-    onRaw?.({ item: page.name, run: run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
-      finishReason: result.finishReason ?? null, ...(result.streamIncomplete ? { streamIncomplete: true } : {}), usage: result.usage, text: result.text });
-    return result;
+    onRaw?.({ item: page.name, run: run + 1, ...rawStatus(result, reply), errorDetail: result.errorDetail || "",
+      ...(result.timeoutStage ? { timeoutStage: result.timeoutStage } : {}), finishReason: result.finishReason ?? null,
+      ...(result.streamIncomplete ? { streamIncomplete: true } : {}), usage: result.usage, text: result.text });
+    return reply.ok ? result : { ...result, ok: false, errorCode: result.errorCode || reply.reason };
   };
 }
 

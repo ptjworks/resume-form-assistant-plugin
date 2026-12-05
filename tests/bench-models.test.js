@@ -350,7 +350,7 @@ test("the real evaluations plug in: fill-keys through a model client against a f
   assert.equal(fake.calls.filter((call) => call.url.endsWith("/usage")).length, 4 + 1, "before and after each model in each pass, and once at the end");
 });
 
-test("resume-parse plugs in: the product's non-streamed request through the bench client, scored, raw text in the pass's raw dir", async (t) => {
+test("resume-parse plugs in: the product's streamed request (#651) through the bench client, scored, raw text in the pass's raw dir", async (t) => {
   const { runBench, resultFile } = await loadBench();
   const { createModelClient } = await import("../scripts/lib/model-client.mjs");
   const { loadCorpus, mockReply } = await import("../scripts/eval-resume-parse.mjs");
@@ -372,7 +372,7 @@ test("resume-parse plugs in: the product's non-streamed request through the benc
   assert.ok(result.requests.every((request) => request.ok && request.input === 2500 && request.output === 900));
   const posts = fake.posts();
   assert.equal(posts.length, corpus.length);
-  assert.ok(posts.every((post) => post.body.stream !== true && post.body.temperature === 0), "non-streamed with temperature 0, like the product");
+  assert.ok(posts.every((post) => post.body.stream === true && post.body.temperature === 0), "streamed with temperature 0, like the product since #651");
   const lines = fs.readFileSync(path.join(raw, "r1", "chat-model__resume-parse.jsonl"), "utf8").trim().split("\n");
   assert.equal(lines.length, corpus.length);
   assert.ok(!fs.readFileSync(resultFile(dir, "chat-model", "resume-parse", 1), "utf8").includes(corpus[0].expected.facts[0].value), "no resume text in the result");

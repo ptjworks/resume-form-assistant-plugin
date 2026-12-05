@@ -7,7 +7,8 @@
 //   MAX_USER_CHARS      desktop/src/resume/parse-limits.ts   用户内容（含前缀）超过 6 万字，界面直接不让发送
 //   templateBytes 等    desktop/src/resume/parse-trim.ts     存档时会剔掉像密码、验证码的字段；超过 24 KB 要用户先删减
 // 产品没有对简历文字做任何截断：超过上限是整份拦下，不是截一段发出去。文字提取后只做 trim()（extract-text.ts）。
-// 真正发请求的是 desktop/src-tauri/src/ai_complete.rs：非流式、整次请求 120 秒、temperature 0、不设 max_tokens。
+// 真正发请求的是 desktop/src-tauri/src/ai_complete.rs：#651 以后流式（RESUME_STREAM_LIMITS：等响应头 180 秒、空闲 60 秒、总共 600 秒）、
+// temperature 0、不设 max_tokens。这里照它发（lib/desktop-standin.mjs），回来的正文超过 20 万字和产品一样算失败。
 //
 // 模拟模型（不联网、不花钱，CI 里也跑）：
 //   node scripts/eval-resume-parse.mjs --mock expected     标准答案当作模型回答，应满分
@@ -22,6 +23,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { benchResult, pool, rawWriter, requestRow, insideRepo, parseJsonl } from "./lib/bench-common.mjs";
+import { desktopComplete, limitsFor, rawStatus } from "./lib/desktop-standin.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const FIXTURE_DIR = join(ROOT, "tests", "fixtures", "resume-parse");
@@ -36,7 +38,9 @@ const helpers = globalThis.ResumeProAIHelpers;
 // 抄自 desktop/src-tauri/src/ai_complete.rs（Rust 常量，JS 里没有同名导出）。
 export const MAX_SYSTEM_CHARS = 8_000;
 export const MAX_OUTPUT_CHARS = 200_000;
-export const COMPLETE_TIMEOUT_MS = 120_000;
+// 简历解析的三个时限（毫秒），照桌面的 RESUME_STREAM_LIMITS。COMPLETE_TIMEOUT_MS 是总时长。
+export const RESUME_LIMITS = limitsFor("resume");
+export const COMPLETE_TIMEOUT_MS = RESUME_LIMITS.total;
 // 抄自 extension/ai-helpers.js 的 GENERIC_ENTITY_PATTERN（没有导出）：「实习1公司」拆成 类型、序号、细项。
 const ENTITY_KEY = /^([一-龥A-Za-z]+?)(\d+)([一-龥A-Za-z].*)$/;
 
@@ -366,14 +370,14 @@ export async function runEval({ corpus = loadCorpus(), mock = null, model = null
       const req = requestFor(item.text);
       if (req.blocked) return { row: failed(item.expected, FAILURES.BLOCKED), request: requestRow(item.id, run, { ok: false, errorCode: req.blocked }) };
       if (mock) return { row: scoreReply(item, mockReply(mock, item.expected)), request: requestRow(item.id, run, { ok: true }) };
-      // 产品：非流式，整次 120 秒（ai_complete.rs 的 Wait::Whole(COMPLETE_TIMEOUT)）。
-      const res = await client.complete({ model, system: req.system, user: req.user, stream: false, timeoutMs: COMPLETE_TIMEOUT_MS, signal });
+      // 产品：流式，照 RESUME_STREAM_LIMITS（lib/desktop-standin.mjs）。正文超过 20 万字产品不收，算失败。
+      const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
       protocol ||= res.protocol || null;
-      onRaw?.({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
-        usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
-      const row = res.ok ? scoreReply(item, res.text) : failed(item.expected, FAILURES.REQUEST);
+      onRaw?.({ item: item.id, run, ...rawStatus(res, reply), errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
+        ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
+      const row = reply.ok ? scoreReply(item, res.text) : failed(item.expected, FAILURES.REQUEST);
       log(`${item.id} run${run}: ${row.ok ? `召回 ${row.tp}/${row.facts}，编造 ${row.fabricated}，错填 ${row.wrong}` : `失败 ${row.failure}（${res.errorCode ?? ""}）`}`);
-      return { row, request: requestRow(item.id, run, res) };
+      return { row, request: requestRow(item.id, run, reply.ok ? res : { ...res, ok: false, errorCode: res.errorCode || reply.reason }) };
     });
     done.forEach((entry, index) => {
       if (!entry) return;

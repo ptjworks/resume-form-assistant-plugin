@@ -128,11 +128,29 @@ test("阅读顺序：第二条经历的公司夹在第一条中间就算断开",
     { id: "a.公司", value: "甲示例科技有限公司", entry: "work:0", anchor: true }, { id: "a.内容", value: "负责订单服务开发", entry: "work:0" },
     { id: "b.公司", value: "乙虚构网络有限公司", entry: "work:1", anchor: true }, { id: "b.内容", value: "负责库存系统重构", entry: "work:1" },
   ] };
-  assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n负责订单服务开发\n乙虚构网络有限公司\n负责库存系统重构"), { checked: 2, intact: 2, broken: [] });
+  assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n负责订单服务开发\n乙虚构网络有限公司\n负责库存系统重构"), { checked: 2, intact: 2, broken: [], undetermined: [] });
   assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n乙虚构网络有限公司\n负责订单服务开发\n负责库存系统重构").broken, ["work:0", "work:1"]);
 });
 
-test("接进跑分：产品的请求、非流式，原文和发出去的提取文字都在原文目录；用原文重新打分和直接跑一样", async (t) => {
+test("阅读顺序按 reachability 实际认到的写法（含 alt）找记号；记号不到两个的经历记成判断不了（#655 C8）", async () => {
+  const m = await load();
+  const expected = { facts: [
+    { id: "a.公司", value: "甲示例科技股份公司", alt: ["甲示例科技"], entry: "work:0" }, { id: "a.内容", value: "负责订单服务开发", entry: "work:0" },
+    { id: "b.公司", value: "乙虚构网络有限公司", entry: "work:1" }, { id: "b.内容", value: "负责库存系统重构", entry: "work:1" },
+    { id: "c.学校", value: "丙示范大学", entry: "edu:0" }, { id: "c.学历", value: "本科", entry: "edu:0" },
+  ] };
+  // 甲公司在文字里只有 alt 的写法：照它定位，才看得出乙公司夹在甲的两项中间。
+  const text = "甲示例科技\n乙虚构网络有限公司\n负责订单服务开发\n负责库存系统重构\n丙示范大学 本科";
+  const reach = m.reachability(expected, text);
+  assert.equal(reach.facts.find((f) => f.id === "a.公司").reachableValue, "甲示例科技");
+  const order = m.readingOrder(expected, text, reach);
+  assert.ok(order.broken.includes("work:0"), "按 alt 定位后甲公司这段被拆散");
+  // 丙只有一个够长的记号（学历太短）：判断不了，单独记下，不悄悄跳过。
+  assert.deepEqual(order.undetermined, ["edu:0"]);
+  assert.equal(order.checked, 2);
+});
+
+test("接进跑分：产品的请求、照桌面流式发（#651），原文和发出去的提取文字都在原文目录；用原文重新打分和直接跑一样", async (t) => {
   const { m, corpus, dir, version, root } = await miniFiles(t);
   const { createModelClient } = await import("../scripts/lib/model-client.mjs");
   const item = corpus.find((c) => c.id === "01-mini");
@@ -144,7 +162,7 @@ test("接进跑分：产品的请求、非流式，原文和发出去的提取�
   assert.deepEqual(result.requests.map((r) => r.item), ["01-mini"]);
   const posts = fake.posts();
   assert.equal(posts.length, 1);
-  assert.ok(posts[0].body.stream !== true && posts[0].body.temperature === 0, "和产品一样非流式、温度 0");
+  assert.ok(posts[0].body.stream === true && posts[0].body.temperature === 0, "和 #651 以后的产品一样流式、温度 0");
   const rawText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.jsonl"), "utf8");
   const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
   assert.equal(inputsText.trim().split("\n").length, 3, "三份的提取文字都记下（拦下的也记）");
@@ -197,14 +215,18 @@ test("the report gives resume-parse-files its own section with the ceiling and e
   const files = (run, primary, details) => ({ task: "resume-parse-files", model: "a", protocol: "chat-completions", runs: 1, at: "",
     score: { primary, label: "字段F1（对提取上限，逐份平均）", details: { wrongRate: 0.02, badFormatRate: 0, runsScored: 16, emptyResults: 0, entryAccuracy: 0.9,
       precision: 0.95, recall: 0.9, ...details } }, requests: [{ ...req, run }] });
-  const report = buildReport({ results: [files(1, 0.9, { ceiling: 0.867, endToEndRecall: 0.7, radicalFields: 3 }), files(2, 0.8, { ceiling: 0.867, endToEndRecall: 0.6, radicalFields: 1 })] });
+  const extraction = { blocked: [{ id: "10", reason: "INPUT_TOO_LONG" }], radicalFacts: 5, readingOrder: { checked: 10, intact: 9, rate: 0.9 } };
+  const report = buildReport({ results: [files(1, 0.9, { ceiling: 0.867, endToEndRecall: 0.7, endToEndF1: 0.75, radicalFields: 3, ...extraction }),
+    files(2, 0.8, { ceiling: 0.867, endToEndRecall: 0.6, endToEndF1: 0.65, radicalFields: 1, ...extraction })] });
   const row = report.models[0].tasks["resume-parse-files"];
   assert.deepEqual([row.primary, row.ceiling, row.endToEndRecall, row.radicalFields], [0.85, 0.867, 0.65, 4]);
+  // 被拒份数、含部首的事实是提取的结果，每遍一样，不相加。
+  assert.deepEqual([row.endToEndF1, row.rejectedFiles, row.radicalFacts, row.readingOrder], [0.7, 1, 5, 0.9]);
   const markdown = renderMarkdown(report);
   assert.match(markdown.split("## 总榜")[1], /简历文件/);
   const section = markdown.split("## 简历文件")[1];
-  assert.match(section, /\| 模型 \| 遍数 \| 主指标 \| 编造率 \| 条数全对 \| 格式错 \| 提取上限 \| 端到端召回 \| 照抄部首 \| 空结果 \| 召回 \|/);
-  assert.match(section, /\| `a` \| 2 \| 85%（80%–90%） \| 2% \| 90% \| 0% \| 86\.7% \| 65% \| 4 \| 0\/32 \| 90% \|/);
+  assert.match(section, /\| 模型 \| 遍数 \| 主指标 \| 编造率 \| 条数全对 \| 格式错 \| 提取上限 \| 被拒份数 \| 端到端召回 \| 端到端 F1 \| 含部首的事实 \| 经历顺序 \| 照抄部首 \| 空结果 \| 召回 \|/);
+  assert.match(section, /\| `a` \| 2 \| 85%（80%–90%） \| 2% \| 90% \| 0% \| 86\.7% \| 1 \| 65% \| 70% \| 5 \| 90% \| 4 \| 0\/32 \| 90% \|/);
   assert.match(section, /提取上限/);
 });
 
@@ -216,19 +238,15 @@ async function needExtraction() {
   return missing.length ? `desktop/node_modules 里没有 ${missing.join("、")}（在 desktop 下 npm ci）` : false;
 }
 
-test("难版语料：用这一份代码现提取，18 份文件；扫描件拦下、超长拦下；提取上限记下产品丢掉的", async (t) => {
+// 产品提取现在丢了什么（10 超长拦下、11 扫描件、15 页眉、18 没有 VML 备用的文本框……）是产品的数，写在语料 README 里，
+// 不在单元测试里定死：bench-gate.mjs 和基准比（提取召回、F1 不降，被拒份数、含部首的事实不升；#649 第 0 步第 8 条）。
+test("难版语料：用这一份代码现提取，18 份文件都有结果；照能拿到的事实答满分（打分器的不变量）", async (t) => {
   const why = await needExtraction();
   if (why) { t.skip(why); return; }
   const m = await load();
   const corpus = await m.loadCorpusFrom(HARD, { ocr: false });
-  const byId = (prefix) => corpus.find((item) => item.id.startsWith(prefix) && !item.hypothetical);
-  assert.equal(corpus.filter((item) => !item.hypothetical).length, 18);
-  assert.equal(byId("10").blocked, "INPUT_TOO_LONG");
-  assert.equal(byId("11").blocked, "EXTRACT_ERROR");
-  assert.equal(byId("09").blocked, null);
-  const lost = (item) => item.expected.facts.filter((f) => !item.reachableFacts.some((r) => r.id === f.id)).map((f) => f.id);
-  assert.deepEqual(lost(byId("15")).sort(), ["basic.姓名", "basic.手机", "basic.现居地", "basic.邮箱"].sort(), "只写在页眉里的联系方式");
-  assert.deepEqual(lost(byId("14")), [], "带 VML 备份的文本框读得到");
+  if (!HARD) assert.equal(corpus.filter((item) => !item.hypothetical).length, 18);
+  for (const item of corpus) assert.ok(item.extraction.chars > 0 || item.blocked, `${item.id} 没提取出字却没被拦下`);
   const full = await m.runEval({ corpus, mock: "expected" });
   assert.equal(full.score.primary, 1);
 });
@@ -242,4 +260,14 @@ test("难版语料：提取结果和存下的一份一样（RESUME_FILES_REFEREN
     { cwd: ROOT, encoding: "utf8", timeout: 300_000 });
   assert.equal(check.status, 0, `${check.stdout}\n${check.stderr}`);
   assert.match(check.stdout, /18 份文件的提取结果和 .* 一致/);
+});
+
+test("耗时估算按产品简历解析的总时限（#651 以后 600 秒）标「写不完」：120 秒以上、600 秒以内不标", async () => {
+  const m = await import("../scripts/eval-resume-files.mjs");
+  const { limitsFor } = await import("../scripts/lib/desktop-standin.mjs");
+  assert.equal(m.RESUME_TOTAL_MS, limitsFor("resume").total);
+  assert.equal(m.RESUME_TOTAL_MS, 600_000);
+  for (const seconds of [121, 300, 600]) assert.equal(m.slowerThanProduct(seconds), false, `${seconds} 秒`);
+  assert.equal(m.slowerThanProduct(601), true);
+  assert.equal(m.slowerThanProduct(null), false, "没有实测速度的不标");
 });

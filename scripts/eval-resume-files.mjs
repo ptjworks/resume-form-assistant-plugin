@@ -28,11 +28,12 @@ import { relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ROOT, benchResult, pool, rawWriter, requestRow, progressOf, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
+import { desktopComplete, limitsFor, rawStatus } from "./lib/desktop-standin.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
 import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/bench-version.mjs";
 import { DEFAULT_CACHE_DIR, extractCorpus } from "./lib/resume-files/extraction.mjs";
 import {
-  COMPLETE_TIMEOUT_MS, FAILURES, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
+  FAILURES, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
   mockReply as parseMockReply, rawFields, requestFor, scoreReply, supportedBySource,
 } from "./eval-resume-parse.mjs";
 import { countRadicals, foldRadicals } from "./lib/resume-files/radicals.mjs";
@@ -56,9 +57,10 @@ const round = (x) => (Number.isFinite(x) ? Math.round(x * 10000) / 10000 : null)
  * 标准答案里哪些事实在这段文字里找得到（和打分判断「原文里有没有」同一套规则），找得到时是哪种写法；strict 是原样连着出现的个数。
  * 日期事实按日期规则找得到就算 strict：简历里本来就有 2022.09、2022年9月、2022/9 各种写法，标准答案只记一种，比字面没有意义。
  * 所以 strict 只看非日期事实有没有被拆开、夹了别的字；12-05 校准时也是这个口径。
+ * fold=false 不把部首换回常用汉字（只用来数「要换回才找得到」的事实，见 radicalFacts）。
  */
-export function reachability(expected, text) {
-  const ctx = contextFor(foldRadicals(text));
+export function reachability(expected, text, { fold = true } = {}) {
+  const ctx = contextFor(fold ? foldRadicals(text) : String(text || ""));
   const facts = [];
   let strict = 0;
   for (const fact of expected.facts) {
@@ -81,38 +83,51 @@ function occurrences(haystack, needle) {
  * 每条经历（教育、工作、项目……一条）的字段在提取出的文字里是不是挨在一起。
  * 取在文字中只出现一次、归一后至少 4 个字的字段当记号；一条经历从第一个记号到最后一个记号之间，夹着别的经历的记号、
  * 或者不属于任何经历的字段（获奖、技能、联系方式），就算拆散了。字段有没找到的（提取丢了）也算拆散。
- * 记号不到两个、字段又都找得到的经历判断不了，不计数。页眉页脚这种每页重复的字不止出现一次，当不了记号，查不出来。
+ * 记号按 reachability 实际认到的写法找（标准答案的 alt 也算），认到的写法找不到唯一位置再试别的写法。
+ * 记号不到两个、字段又都找得到的经历判断不了：不进正确率，记在 undetermined 里。页眉页脚这种每页重复的字不止出现一次，当不了记号，查不出来。
  */
 export function readingOrder(expected, text, reach = reachability(expected, text)) {
   const src = loose(foldRadicals(text));
-  const reached = new Set(reach.facts.map((fact) => fact.id));
+  const matched = new Map(reach.facts.map((fact) => [fact.id, fact.reachableValue]));
+  const reached = new Set(matched.keys());
   const entries = new Map();
   for (const fact of expected.facts) if (fact.entry) entries.set(fact.entry, [...(entries.get(fact.entry) || []), fact]);
   const marks = new Map(); // 经历 id（不属于经历的字段用自己的 id）→ 记号
   for (const fact of expected.facts) {
     const owner = fact.entry || `fact:${fact.id}`;
     if (!marks.has(owner)) marks.set(owner, []);
-    const v = loose(fact.value);
-    if (v.length < 4) continue;
-    const at = occurrences(src, v);
-    if (at.length === 1) marks.get(owner).push({ at: at[0], end: at[0] + v.length });
+    const written = [fact.value, ...(fact.alt || [])];
+    const candidates = matched.has(fact.id) ? [matched.get(fact.id), ...written.filter((w) => w !== matched.get(fact.id))] : written;
+    for (const candidate of candidates) {
+      const v = loose(candidate);
+      if (v.length < 4) continue;
+      const at = occurrences(src, v);
+      if (at.length === 1) { marks.get(owner).push({ at: at[0], end: at[0] + v.length }); break; }
+    }
   }
   let checked = 0, intact = 0;
-  const broken = [];
+  const broken = [], undetermined = [];
   for (const [entry, facts] of entries) {
     const own = marks.get(entry);
     const allFound = facts.every((fact) => reached.has(fact.id));
-    if (allFound && own.length < 2) continue;
+    if (allFound && own.length < 2) { undetermined.push(entry); continue; }
     checked++;
     const from = Math.min(...own.map((m) => m.at)), to = Math.max(...own.map((m) => m.end));
     const intruded = own.length > 0 && [...marks].some(([other, list]) => other !== entry && list.some((m) => m.at >= from && m.at < to));
     if (allFound && !intruded) intact++;
     else broken.push(entry);
   }
-  return { checked, intact, broken };
+  return { checked, intact, broken, undetermined };
 }
 
 // ---- 语料 ----
+
+// 提取文字里有部首码位（⽣、⼯……）时，标准答案里要把部首换回常用汉字才找得到的事实有几个（#649 第 0 步第 7 条「含部首字符的字段数」）。
+export function radicalFacts(expected, text, reach = reachability(expected, text)) {
+  if (!countRadicals(text)) return 0;
+  const plain = new Set(reachability(expected, text, { fold: false }).facts.map((fact) => fact.id));
+  return reach.facts.filter((fact) => !plain.has(fact.id)).length;
+}
 
 function makeItem({ id, info, expected, text, hypothetical, meta }) {
   const reach = reachability(expected, text);
@@ -130,6 +145,7 @@ function makeItem({ id, info, expected, text, hypothetical, meta }) {
     strictCeiling: reach.total ? reach.strict / reach.total : 0,
     readingOrder: text ? readingOrder(expected, text, reach) : null,
     sourceRadicals: countRadicals(text),
+    radicalFacts: radicalFacts(expected, text, reach),
     extraction: hypothetical
       ? { chars: info.ocr.chars, userChars: info.ocr.userChars, ms: info.ocr.ocrMs, ocr: true }
       : { chars: info.chars, userChars: info.userChars, ms: info.extractMs, ocr: false, outcome: info.outcome, error: info.error, pages: info.pages, bytes: info.bytes },
@@ -222,8 +238,8 @@ export function buildFilesScore(corpus, results) {
       format: item.format, layout: item.layout, hypothetical: item.hypothetical, blocked: item.blocked,
       chars: item.extraction.chars, userChars: item.extraction.userChars, extractMs: item.extraction.ms, ocr: item.extraction.ocr,
       facts: item.expected.facts.length, ceiling: round(item.ceiling), strictCeiling: round(item.strictCeiling),
-      readingOrder: item.readingOrder && { checked: item.readingOrder.checked, intact: item.readingOrder.intact },
-      sourceRadicals: item.sourceRadicals, answers: rows.length,
+      readingOrder: item.readingOrder && { checked: item.readingOrder.checked, intact: item.readingOrder.intact, undetermined: item.readingOrder.undetermined.length },
+      sourceRadicals: item.sourceRadicals, radicalFacts: item.radicalFacts, answers: rows.length,
       f1: rows.length ? round(mean(rows.map((r) => rowF1(r.ceiling)))) : null,
       endToEndRecall: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowRecall(r.full)))) : null,
       endToEndF1: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowF1(r.full)))) : null,
@@ -235,8 +251,9 @@ export function buildFilesScore(corpus, results) {
   const scored = main.filter((item) => item.blocked || items[item.id].answers);
   const order = main.reduce((acc, item) => {
     if (!item.readingOrder) return acc;
-    return { checked: acc.checked + item.readingOrder.checked, intact: acc.intact + item.readingOrder.intact };
-  }, { checked: 0, intact: 0 });
+    return { checked: acc.checked + item.readingOrder.checked, intact: acc.intact + item.readingOrder.intact,
+      undetermined: acc.undetermined + item.readingOrder.undetermined.length };
+  }, { checked: 0, intact: 0, undetermined: 0 });
   const ocr = corpus.filter((item) => item.hypothetical).map((item) => ({ id: item.id, ...items[item.id] }));
   return {
     primary: round(mean(mainResults.map((r) => rowF1(r.rows.ceiling)))),
@@ -250,6 +267,8 @@ export function buildFilesScore(corpus, results) {
       endToEndF1: round(mean(scored.map((item) => items[item.id].endToEndF1))),
       readingOrder: { ...order, rate: round(order.checked ? order.intact / order.checked : null) },
       sourceRadicalFiles: main.filter((item) => item.sourceRadicals > 0).length,
+      // 提取的问题：标准答案里要把部首换回常用汉字才在提取文字里找得到的事实（不管这份有没有被拦下）。
+      radicalFacts: main.reduce((total, item) => total + item.radicalFacts, 0),
       radicalFields: mainResults.reduce((total, r) => total + r.rows.radicalFields, 0),
       blockedByLimit: main.filter((item) => item.blocked === BLOCKED.TOO_LONG).length,
       blocked: main.filter((item) => item.blocked).map((item) => ({ id: item.id, reason: item.blocked })),
@@ -267,7 +286,8 @@ export function mockReply(kind, item) {
 }
 
 /**
- * 跑一遍或几遍，交回统一格式（scripts/lib/bench-common.mjs）。和 eval-resume-parse 一样：产品的请求、非流式、整次 120 秒。
+ * 跑一遍或几遍，交回统一格式（scripts/lib/bench-common.mjs）。和 eval-resume-parse 一样：产品的请求，照桌面流式发
+ * （lib/desktop-standin.mjs：等响应头 180 秒、空闲 60 秒、总共 600 秒），正文超过 20 万字算失败。
  * 被产品拦下的文件不发请求，不进 requests。模型原文逐条追加到 rawDir/<模型>__resume-parse-files.jsonl，
  * 发出去的提取文字写到 rawDir/<模型>__resume-parse-files.inputs.jsonl（重新打分用）。
  */
@@ -290,13 +310,13 @@ export async function runEval({ corpus, mock = null, model = null, runs = 1, raw
       if (signal?.aborted || item.blocked) return null;
       if (mock) return { rows: scoreItem(item, mockReply(mock, item)), request: requestRow(item.id, run, { ok: true }) };
       const req = requestFor(item.rawText);
-      const res = await client.complete({ model, system: req.system, user: req.user, stream: false, timeoutMs: COMPLETE_TIMEOUT_MS, signal });
+      const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
       protocol ||= res.protocol || null;
-      onRaw?.({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
-        usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
-      const rows = res.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
+      onRaw?.({ item: item.id, run, ...rawStatus(res, reply), errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
+        ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
+      const rows = reply.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
       log(`${item.id} run${run}: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}（${res.errorCode ?? ""}）`}`);
-      return { rows, request: requestRow(item.id, run, res) };
+      return { rows, request: requestRow(item.id, run, reply.ok ? res : { ...res, ok: false, errorCode: res.errorCode || reply.reason }) };
     });
     done.forEach((entry, index) => {
       if (!entry) return;
@@ -362,7 +382,7 @@ export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = n
  * 每个模型跑一遍这份语料大概多少 token：2026-12-05 跑分里简历解析（tests/fixtures/resume-parse 的 8 份）每个模型的
  * 实测平均输入 / 输出 token，除以那 8 份平均的请求字数 / 标准答案 JSON 字数，得到每字多少 token；乘上这里每份的字数。
  * 输出按「把能拿到的事实都写出来」的 JSON 字数估，含思考的部分（实测 output 里就含）。只看量级。
- * largest：输出最多的那一份，按实测速度（输出 token ÷ 耗时 p50）要多久；产品是非流式、整次 120 秒。
+ * largest：输出最多的那一份，按实测速度（输出 token ÷ 耗时 p50）要多久；产品流式，总共 600 秒。
  */
 export function tokenEstimate(corpus, { baseline = TOKEN_BASELINE } = {}) {
   if (!existsSync(baseline)) return null;
@@ -391,6 +411,10 @@ export function tokenEstimate(corpus, { baseline = TOKEN_BASELINE } = {}) {
   return { baseline: relative(ROOT, baseline).replaceAll("\\", "/"), requests: sent.length, largest: largest.id, inputChars: totalIn, outputChars: totalOut, models, skipped };
 }
 
+// 产品简历解析的总时限（桌面 RESUME_STREAM_LIMITS，#651 以后流式、总共 600 秒）：估出来比它久的那一份写不完。
+export const RESUME_TOTAL_MS = limitsFor("resume").total;
+export const slowerThanProduct = (seconds) => Number.isFinite(seconds) && seconds * 1000 > RESUME_TOTAL_MS;
+
 function printEstimate(estimate) {
   if (!estimate) { console.log("\n（没有 token 基准 docs/model-bench/2026-12-05/report.json，不估 token。）"); return; }
   console.log(`\ntoken 粗估：每个模型跑一遍 ${estimate.requests} 个请求（请求 ${estimate.inputChars} 字，能拿到的事实写成 JSON ${estimate.outputChars} 字）。`);
@@ -398,7 +422,7 @@ function printEstimate(estimate) {
     + `（只跑别的几份用 ${ITEMS_ENV} / --item）。`);
   console.log(`  ${"模型".padEnd(28)}${"输入 token".padStart(11)}${"输出 token".padStart(11)}${"不含最大一份：输入".padStart(14)}${"输出".padStart(9)}${"最大一份输出".padStart(10)}  按实测速度`);
   for (const m of estimate.models) {
-    const slow = Number.isFinite(m.largestSeconds) && m.largestSeconds * 1000 > COMPLETE_TIMEOUT_MS ? "  超过产品的 120 秒" : "";
+    const slow = slowerThanProduct(m.largestSeconds) ? `  超过产品的 ${RESUME_TOTAL_MS / 1000} 秒` : "";
     console.log(`  ${m.model.padEnd(28)}${String(m.input).padStart(11)}${String(m.output).padStart(11)}${String(m.inputWithoutLargest).padStart(14)}`
       + `${String(m.outputWithoutLargest).padStart(9)}${String(m.largestOutput).padStart(10)}  ${m.largestSeconds ?? "—"} 秒${slow}`);
   }
@@ -413,7 +437,7 @@ function printSummary(report) {
   console.log(`简历文件评测  模型 ${report.model}  ${report.runs} 轮  ${d.runsScored} 次回答`);
   console.log(`字段 F1（对提取上限，逐份平均）${pct(report.score.primary)}  精确 ${pct(d.precision)}  召回 ${pct(d.recall)}  合起来算的 F1 ${pct(d.microF1)}`);
   console.log(`提取上限 ${pct(d.ceiling)}（原样连着出现 ${pct(d.strictCeiling)}）  端到端召回 ${pct(d.endToEndRecall)}  端到端 F1 ${pct(d.endToEndF1)}  （产品拦下的算 0）`);
-  console.log(`编造率 ${pct(d.fabricationRate)}；条数全对 ${pct(d.entryAccuracy)}；经历字段挨在一起 ${d.readingOrder.intact}/${d.readingOrder.checked}；`
+  console.log(`编造率 ${pct(d.fabricationRate)}；条数全对 ${pct(d.entryAccuracy)}；经历字段挨在一起 ${d.readingOrder.intact}/${d.readingOrder.checked}（判断不了 ${d.readingOrder.undetermined ?? 0} 条）；`
     + `原文有部首码位的文件 ${d.sourceRadicalFiles} 份，回答里照抄部首的字段 ${d.radicalFields} 个`);
   console.log(`产品拦下：${d.blocked.map((b) => `${b.id}（${b.reason}）`).join("、") || "无"}；JSON 解析失败 ${d.jsonFailures}，空结果 ${d.emptyResults}，请求失败 ${d.requestFailures}`);
   console.log(`\n  ${"文件".padEnd(26)}${"字数".padStart(7)}${"提取 ms".padStart(9)}  OCR  ${"上限".padStart(6)}${"连着".padStart(7)}  顺序   部首  ${"F1".padStart(6)}${"端到端召回".padStart(8)}`);

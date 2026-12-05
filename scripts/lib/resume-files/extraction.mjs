@@ -3,7 +3,7 @@
 // 缓存到仓库外：同一份代码再跑不用重新提取。
 // 扫描件另有「假设简历入口接上 OCR」的一份（笔记那套 tesseract.js 配置，写在 product-extract.mjs 里），
 // 按 tesseract.js 版本 + product-extract.mjs + 文件散列缓存：改了语言、识别模式、后处理就重新识别。
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -39,8 +39,10 @@ function readCache(file) {
 function writeCache(file, value) {
   if (!file) return;
   mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(`${file}.tmp`, JSON.stringify(value));
-  renameSync(`${file}.tmp`, file);
+  // 每个写的进程用自己的临时文件名（和大纲缓存一样）：几个跑分共用一个缓存目录、同时提取同一份也不会互相改名改掉。
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value));
+  renameSync(tmp, file);
 }
 
 /**

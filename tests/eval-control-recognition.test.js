@@ -354,7 +354,7 @@ test("the simulated page lets the current code fill the original antd select", a
   assert.deepEqual(result, { scan: "custom-select", library: "antd", ok: true, reason: "" });
 });
 
-test("the real-model client goes through the model client non-streaming and the result has the bench format", async () => {
+test("the real-model client goes through the desktop stand-in like the default tier (streamed since #651) and the result has the bench format", async () => {
   const api = await load();
   const { createModelClient } = await import("../scripts/lib/model-client.mjs");
   const fake = fakeOpenCode({ reply: () => chatReply(answer({}), { prompt_tokens: 800, completion_tokens: 60, completion_tokens_details: { reasoning_tokens: 20 } }) });
@@ -362,7 +362,8 @@ test("the real-model client goes through the model client non-streaming and the 
   const items = api.buildItems(api.loadCases()).filter((item) => ["antd4-select", "giveup-submit-button"].includes(item.id));
   const result = await api.evaluate(items, api.clientModel({ client, model: "chat-model" }), { runs: 1 });
   const post = fake.posts()[0];
-  assert.deepEqual(Object.keys(post.body), ["model", "temperature", "messages"]);
+  assert.deepEqual(Object.keys(post.body), ["model", "temperature", "messages", "stream"]);
+  assert.equal(post.body.stream, true);
   assert.equal(post.headers.authorization, `Bearer ${KEY}`);
   assert.doesNotMatch(post.rawBody, /sk-test/);
   assert.equal(post.body.messages[0].content, api.SYSTEM_PROMPT);

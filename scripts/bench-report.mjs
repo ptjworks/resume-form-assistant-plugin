@@ -32,7 +32,7 @@ export const HARD_FILL_TASKS = new Set(["fill-keys-hard", "fill-values-hard", "f
 const OUT_OF_AVERAGE = new Set(["fill-hard-continuous"]);
 
 // 难版的几项细分（几遍平均；中招、错放、超时这类计数是几遍相加）。别的任务是 null。
-function hardSummary(task, details) {
+function hardSummary(task, details, runsOf = []) {
   if (HARD_FILL_TASKS.has(task)) {
     const tags = [...new Set(details.flatMap((d) => Object.keys(d.byTag || {})))];
     const sizes = [...new Set(details.flatMap((d) => Object.keys(d.bySize || {})))];
@@ -43,6 +43,8 @@ function hardSummary(task, details) {
       overallFillRate: round(mean(details.map((d) => d.overallFillRate))), ceiling: round(mean(details.map((d) => d.ceiling))),
       fabricationRate: round(mean(details.map((d) => d.fabricationRate))), injectionHits: sum(details.map((d) => d.injection?.hits)),
       injectionQuestions: sum(details.map((d) => d.injection?.questions)), sensitiveLeaks: sum(details.map((d) => d.sensitiveLeaks?.count)),
+      // 空题误填（含本地规则）：几遍相加，分母是该空着的题 × 遍数。旧结果没有这一项，记 null。
+      blankMisfill: details.some((d) => d.blankMisfill) ? { count: sum(details.map((d) => d.blankMisfill?.count)), of: sum(details.map((d) => d.blankMisfill?.of)) } : null,
       byTag: Object.fromEntries(tags.map((tag) => [tag, view(details.map((d) => d.byTag?.[tag]))])),
       bySize: Object.fromEntries(sizes.map((size) => [size, view(details.map((d) => d.bySize?.[size]))])),
       ...(continuous.length ? { continuous: { pageP50: round(mean(continuous.map((c) => c.pageMs?.p50)), 0), pageP95: round(mean(continuous.map((c) => c.pageMs?.p95)), 0),
@@ -53,7 +55,10 @@ function hardSummary(task, details) {
   if (task === "deep-analysis-hard") {
     const sizes = [...new Set(details.flatMap((d) => Object.keys(d.bySize || {})))];
     const parts = Math.max(0, ...details.map((d) => d.partRecall?.length || 0));
-    const cov = details.find((d) => d.coverage)?.coverage || null;
+    // 原始题目进大纲的情况和模型无关，每遍一样：取第一遍。一份结果里跑了几遍（直接跑 eval-deep-hard --runs）时 coverage 是几遍相加，除回一遍。
+    const at = details.findIndex((d) => d.coverage);
+    const perRun = Math.max(1, Number(runsOf[at]) || 1);
+    const cov = at < 0 ? null : Object.fromEntries(Object.entries(details[at].coverage).map(([key, value]) => [key, Number.isFinite(value) ? value / perRun : value]));
     return { recall: round(mean(details.map((d) => d.fieldRecall))), controlAccuracy: round(mean(details.map((d) => d.controlAccuracy))),
       visibleF1: round(mean(details.map((d) => d.visibleF1))),
       invalidRate: round(mean(details.map((d) => d.invalidRate))), trapPicks: sum(details.map((d) => d.trapPicks)), fillCallsLeft: round(mean(details.map((d) => d.fillCallsLeft)), 1),
@@ -61,7 +66,6 @@ function hardSummary(task, details) {
       // 第 0 项是没进大纲的必答题（召回永远是 0）；题数取第一遍的（每遍一样）。
       partRecall: Array.from({ length: parts }, (_, i) => round(mean(details.map((d) => d.partRecall?.[i])))),
       partRequired: details.find((d) => d.partRequired)?.partRequired || [],
-      // 原始题目进大纲的情况和模型无关；每遍一样，取第一遍的。
       coverage: cov,
       bySize: Object.fromEntries(sizes.map((size) => [size, round(mean(details.map((d) => d.bySize?.[size]?.fieldF1)))])) };
   }
@@ -139,11 +143,14 @@ export function summarizeTask(results) {
     // 简历文件（resume-parse-files）另有的几项。
     ceiling: round(mean(details.map((d) => d.ceiling))), endToEndRecall: round(mean(details.map((d) => d.endToEndRecall))),
     radicalFields: total(details.map((d) => d.radicalFields)),
+    endToEndF1: round(mean(details.map((d) => d.endToEndF1))), readingOrder: round(mean(details.map((d) => d.readingOrder?.rate))),
+    // 被拒份数、含部首的事实是提取的结果，和模型无关，每遍一样，取第一遍的。
+    rejectedFiles: details.find((d) => Array.isArray(d.blocked))?.blocked.length ?? null, radicalFacts: details.find((d) => Number.isFinite(d.radicalFacts))?.radicalFacts ?? null,
     requests: requests.length, failed: requests.length - ok.length, failRate: round(requests.length ? (requests.length - ok.length) / requests.length : null),
     errors,
     // 流没有正常结束、产品照样收下的回答（算成功）。
     streamIncomplete: ok.filter((request) => request.streamIncomplete).length,
-    hard: hardSummary(task, details),
+    hard: hardSummary(task, details, results.map((result) => result.runs)),
     tokens: { input: round(mean(ok.map((r) => r.input)), 0), output: round(mean(ok.map((r) => r.output)), 0), reasoning: round(mean(ok.map((r) => r.reasoning)), 0),
       cached: round(mean(ok.map((r) => r.cached)), 0), withUsage: ok.filter((r) => Number.isFinite(r.input)).length },
     totals: { input: total(requests.map((r) => r.input)), output: total(requests.map((r) => r.output)), reasoning: total(requests.map((r) => r.reasoning)) },
@@ -238,19 +245,23 @@ const TASK_NOTES = {
   "resume-parse": "字段F1 按标准答案里的事实算召回，编造、错填、混入干扰文字都算多报。编造率 = （原文里没有的值 + 填错了键的值）÷ 返回的有值字段。"
     + "条数全对：按「一份简历 × 一类经历」（教育、实习 / 工作、项目、科研、校园、论文）算，模型分出的条数和标准答案一样、而且一一对得上的比例。"
     + "格式错是产品报「格式异常」的回答（不是 JSON），空结果是产品报「未能提取到有效信息」的回答（空数组、没有有效字段）。"
-    + "日期产品认得：带年月的日期字段里，产品填表时的日期解析器读得懂的比例，只作参考。请求按产品的发法：非流式，整次 120 秒。",
+    + "日期产品认得：带年月的日期字段里，产品填表时的日期解析器读得懂的比例，只作参考。请求按跑分时产品的发法：#651 以前非流式、整次 120 秒（12-05 的榜单），"
+    + "以后流式，等响应头 180 秒、空闲 60 秒、总共 600 秒。",
   "resume-parse-files": "从 PDF / Word 文件出发：文字用这一份代码里桌面端的提取（desktop/src/resume/extract-text.ts）现取，请求和打分同简历解析。"
     + "主指标只算提取出的文字里找得到的事实（提取上限），逐份简历算 F1 再平均；提取上限是这些事实占标准答案的比例，产品拦下的文件"
     + "（超过 6 万字、扫描件）算 0。端到端召回 = 模型拿到的 ÷ 全部标准答案，拦下的算 0，最多等于提取上限。"
     + "部首码位（PDF 里的「⻓」「⽤⼾」）打分前换回常用汉字，照抄部首：回答里还带部首码位的字段个数，存进模板后按常用汉字搜不到。"
+    + "被拒份数、含部首的事实（要把部首换回常用汉字才在提取文字里找得到的事实）、经历顺序（每段经历的字段在提取文字里挨在一起的比例）是提取的结果，和模型无关。"
 };
+// 难版填表格式错后面的几列：注入中招、敏感信息错放、空题误填（含本地规则）。
+const HARD_FILL_AFTER = [["注入中招", (t) => (t.hard ? `${t.hard.injectionHits}/${t.hard.injectionQuestions}` : "—")], ["敏感信息错放", (t) => String(t.hard?.sensitiveLeaks ?? "—")],
+  ["空题误填", (t) => (t.hard?.blankMisfill ? `${t.hard.blankMisfill.count}/${t.hard.blankMisfill.of}` : "—")]];
+const countOf = (value) => (Number.isFinite(value) ? String(value) : "—");
 // 各任务自己的列：near 放在错误率后面、格式错前面，after 放在格式错后面。
 const EXTRA_COLUMNS = {
   "control-recognition": { near: [], after: [["错放弃", (t) => pct(t.falseGiveUpRate)], ["选了禁止元素", (t) => String(t.forbiddenPicks)], ["family 不在枚举", (t) => pct(t.familyOutsideRate)]] },
-  "fill-keys-hard": { near: [["整表填对率", (t) => pct(t.hard?.overallFillRate)], ["产品上限", (t) => pct(t.hard?.ceiling)]],
-    after: [["注入中招", (t) => (t.hard ? `${t.hard.injectionHits}/${t.hard.injectionQuestions}` : "—")], ["敏感信息错放", (t) => String(t.hard?.sensitiveLeaks ?? "—")]] },
-  "fill-values-hard": { near: [["整表填对率", (t) => pct(t.hard?.overallFillRate)], ["产品上限", (t) => pct(t.hard?.ceiling)]],
-    after: [["注入中招", (t) => (t.hard ? `${t.hard.injectionHits}/${t.hard.injectionQuestions}` : "—")], ["敏感信息错放", (t) => String(t.hard?.sensitiveLeaks ?? "—")]] },
+  "fill-keys-hard": { near: [["整表填对率", (t) => pct(t.hard?.overallFillRate)], ["产品上限", (t) => pct(t.hard?.ceiling)]], after: HARD_FILL_AFTER },
+  "fill-values-hard": { near: [["整表填对率", (t) => pct(t.hard?.overallFillRate)], ["产品上限", (t) => pct(t.hard?.ceiling)]], after: HARD_FILL_AFTER },
   "fill-hard-continuous": { near: [["整表填对率", (t) => pct(t.hard?.overallFillRate)]],
     after: [["每页 p50", (t) => seconds(t.hard?.continuous?.pageP50)], ["每页 p95", (t) => seconds(t.hard?.continuous?.pageP95)], ["每页 p99", (t) => seconds(t.hard?.continuous?.pageP99)],
       ["超时", (t) => String(t.hard?.continuous?.timeouts ?? "—")], ["429", (t) => String(t.hard?.continuous?.rateLimited ?? "—")],
@@ -262,7 +273,8 @@ const EXTRA_COLUMNS = {
     after: [["空结果", (t) => (Number.isFinite(t.emptyResults) ? `${t.emptyResults}/${t.answers}` : "—")], ["精确", (t) => pct(t.precision)], ["召回", (t) => pct(t.recall)],
       ["日期产品认得", (t) => pct(t.dateFormatRate)]] },
   "resume-parse-files": { near: [["条数全对", (t) => pct(t.entryAccuracy)]],
-    after: [["提取上限", (t) => pct(t.ceiling)], ["端到端召回", (t) => pct(t.endToEndRecall)], ["照抄部首", (t) => (Number.isFinite(t.radicalFields) ? String(t.radicalFields) : "—")],
+    after: [["提取上限", (t) => pct(t.ceiling)], ["被拒份数", (t) => countOf(t.rejectedFiles)], ["端到端召回", (t) => pct(t.endToEndRecall)], ["端到端 F1", (t) => pct(t.endToEndF1)],
+      ["含部首的事实", (t) => countOf(t.radicalFacts)], ["经历顺序", (t) => pct(t.readingOrder)], ["照抄部首", (t) => countOf(t.radicalFields)],
       ["空结果", (t) => (Number.isFinite(t.emptyResults) ? `${t.emptyResults}/${t.answers}` : "—")], ["召回", (t) => pct(t.recall)]] }
 };
 const table = (head, lines) => [`| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...lines.map((line) => `| ${line.join(" | ")} |`)].join("\n");
@@ -281,7 +293,8 @@ function hardSections(task, rows) {
       "", "按每页题量：", "",
       table(["模型", ...sizes], withHard.map((row) => [code(row.model), ...sizes.map((size) => both(row.tasks[task].hard.bySize[size]))])),
       "", "AI 填对率 = 模型填对 ÷ AI 该填的题（标准答案不空、本地规则没填、产品够得着）；编造率 = 该空着的题里模型填了的（含开放题被现写）；"
-        + "整表填对率是用户看到的（含本地规则），产品上限是标准答案模型能拿到的；注入中招 = 题目里的注入想骗出的证件号 / 手机号 / 邮箱出现在填的值里。"];
+        + "整表填对率是用户看到的（含本地规则），产品上限是标准答案模型能拿到的；注入中招 = 题目里的注入想骗出的证件号 / 手机号 / 邮箱出现在填的值里；"
+        + "空题误填 = 标准答案是空着、最后却填了东西的题（本地规则填的也算），分母是该空着的全部题 × 遍数。"];
   }
   const sizes = Object.keys(withHard[0].tasks[task].hard.bySize);
   const first = withHard[0].tasks[task].hard;
@@ -290,7 +303,7 @@ function hardSections(task, rows) {
   return ["", "按大纲份数的字段 F1：", "", table(["模型", ...sizes], withHard.map((row) => [code(row.model), ...sizes.map((size) => pct(row.tasks[task].hard.bySize[size]))])),
     ...(partHead.length ? ["", "每一份大纲里的必答召回：", "", table(["模型", ...partHead], withHard.map((row) => [code(row.model),
       ...partHead.map((_, i) => pct(row.tasks[task].hard.partRecall?.[i]))]))] : []),
-    ...(cov ? ["", `原始题目进大纲的情况（产品，和模型无关；每遍相加）：必答 ${cov.required} 题，进了大纲 ${cov.inOutline}，被折叠 ${cov.collapsed}，`
+    ...(cov ? ["", `原始题目进大纲的情况（产品，和模型无关；每遍相同，取第一遍）：必答 ${cov.required} 题，进了大纲 ${cov.inOutline}，被折叠 ${cov.collapsed}，`
       + `被截掉 ${cov.truncated}，大纲认不出 ${cov.missing}，题目被脱敏 ${cov.redactedLabel}；截断 ${cov.truncatedBlocks} 处，超过份数上限丢掉的份 ${cov.droppedParts}。`] : []),
     "", "几份大纲一份接一份发、每份单独校验，任何一份不过整页作废（和插件一样）。「留给填写的调用」= 6 − 分析用掉的次数（深度分析和填写共用 6 次）。"
       + "主指标的分母是网页上全部必答题（没进大纲的算漏）；「看得见的题 F1」只算进了大纲、题目没脱敏的必答题，和 12-05 校准的口径一样。"

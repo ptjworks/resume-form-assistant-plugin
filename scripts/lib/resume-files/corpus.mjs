@@ -83,7 +83,8 @@ export const CORPUS = [
       skills: [{ label: "办公软件", value: "Excel、PowerPoint、Visio", display: "Excel、PowerPoint、Visio　■■■■□ 80%" },
         { label: "设计工具", value: "Axure、Figma、墨刀", display: "Axure、Figma、墨刀　■■■□□ 60%" },
         { label: "数据分析", value: "SQL、Python 基础", display: "SQL、Python 基础　■■■□□ 60%" }],
-      distractors: ["样例简历网", "扫码查看我的作品集", "请在此处粘贴一寸证件照"],
+      // 水印「简历模板来源：样例简历网 …」：前缀和网站名分开抄进字段都算混入干扰文字。
+      distractors: ["简历模板来源", "样例简历网", "扫码查看我的作品集", "请在此处粘贴一寸证件照"],
     }),
   },
   {
