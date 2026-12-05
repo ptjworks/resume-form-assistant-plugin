@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const reminders = require('../extension/update-reminder.js');
+const review = require('../extension/store-review.js');
 
 const source = file => fs.readFileSync(path.join(__dirname, '..', 'extension', file), 'utf8');
 
@@ -149,9 +150,14 @@ function element() {
   };
 }
 
-async function panel({ read, installType = 'normal', ready = null, sessionRead = null, session = {} }) {
+async function panel({ read, installType = 'normal', ready = null, sessionRead = null, session = {}, reviewEnv = null }) {
   const elements = new Map();
   const get = id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
+  let timer;
+  const prompt = get('store-review-prompt');
+  prompt.hidden = true;
+  prompt.getBoundingClientRect = () => ({ left: 0, top: 0, width: 120, height: 32 });
+  prompt.contains = node => node === prompt;
   const created = [];
   const storageListeners = [];
   let reloads = 0;
@@ -160,35 +166,36 @@ async function panel({ read, installType = 'normal', ready = null, sessionRead =
       id: 'diagjmploldedipjdenmecmjokckelkl',
       getManifest: () => ({ version: '0.5.0' }),
       reload: () => { reloads += 1; },
-      sendMessage: async message => (message.type === 'DESKTOP_RESUME_READ' ? read : {})
+      sendMessage: async message => (message.type === 'DESKTOP_RESUME_READ' ? read : message.type === 'STORE_REVIEW_OPEN' ? review.open(reviewEnv.storage, reviewEnv.locks, async () => created.push('reviews')) : {})
     },
     management: { getSelf: async () => ({ installType }) },
     storage: {
-      local: { get: async () => ({}) },
+      local: reviewEnv?.storage || { get: async () => ({}) },
       session: {
         get: sessionRead || (async () => ({ extensionUpdateReady: ready ? { version: ready } : undefined, ...session })),
         set: async values => { Object.assign(session, values); }
       },
-      onChanged: { addListener(listener) { storageListeners.push(listener); } }
+      onChanged: { addListener(listener) { storageListeners.push(listener); reviewEnv?.listeners.push(listener); } }
     },
     tabs: {
-      query: async () => [{ id: 9 }],
-      sendMessage: async () => ({ ready: true, ok: true }),
+      query: async () => [{ id: reviewEnv?.tab ?? 9 }],
+      sendMessage: async (_id, message) => message.type === "RESUME_PANEL_STATUS" && reviewEnv ? reviewEnv.page() : { ready: true, ok: true },
       create: async options => { created.push(options.url); },
       onActivated: { addListener() {} },
       onUpdated: { addListener() {} }
     }
   };
   const document = {
+    elementFromPoint: () => reviewEnv?.occluded ? null : prompt,
     hidden: false, getElementById: get, querySelectorAll: () => [], querySelector: () => ({ click() {}, open: false }), addEventListener() {}
   };
   const context = vm.createContext({
-    document, chrome, navigator: { clipboard: { writeText: async () => {} } },
+    document, chrome, navigator: { locks: reviewEnv?.locks, clipboard: { writeText: async () => {} } },
     self: {
       ResumeProProfile: require('../extension/profile-fields.js'), ResumeProResumeData: require('../extension/resume-data.js'),
-      ResumeProCompose: require('../extension/sidepanel-compose.js'), ResumeProUpdateReminder: reminders
+      ResumeProCompose: require('../extension/sidepanel-compose.js'), ResumeProUpdateReminder: reminders, ResumeProStoreReview: review
     },
-    setTimeout: () => 1, clearTimeout() {}, setInterval() {}
+    setTimeout: () => 1, clearTimeout() {}, setInterval(fn) { timer = fn; }
   });
   vm.runInContext(source('sidepanel.js'), context);
   const tick = async () => { for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve)); };
@@ -197,7 +204,7 @@ async function panel({ read, installType = 'normal', ready = null, sessionRead =
   const action = get('update-reminder-action');
   const dismiss = get('update-reminder-dismiss');
   return {
-    strip, text: () => get('update-reminder-text').textContent, action, dismiss, created, reloads: () => reloads, tick,
+    get, poll: async () => { timer(); await tick(); }, strip, text: () => get('update-reminder-text').textContent, action, dismiss, created, reloads: () => reloads, tick,
     click: async () => { await action.listeners.click(); await tick(); },
     sessionChanged: async version => { for (const listener of storageListeners) listener({ extensionUpdateReady: { newValue: version ? { version } : undefined } }, 'session'); await tick(); }
   };
@@ -295,4 +302,75 @@ test('侧栏：启动时的读取比变化通知晚回来，不会盖掉新版�
   await p.tick();
   assert.equal(p.strip.hidden, false);
   assert.equal(p.action.textContent, '重新加载');
+});
+
+function reviewEnvironment() {
+  const values = {};
+  const listeners = [];
+  let queue = Promise.resolve();
+  return {
+    values, listeners, tab: 9, page: () => ({ ready: true, storeReviewDue: true, status: '已填写 2 项' }),
+    locks: { request(_key, callback) {
+      const task = queue.then(callback); queue = task.catch(() => {}); return task;
+    } },
+    storage: {
+      get: async () => ({ ...values }),
+      async set(patch) {
+        Object.assign(values, patch);
+        for (const listener of listeners) listener({ storeReviewDecision: { newValue: patch.storeReviewDecision } }, 'local');
+      }
+    }
+  };
+}
+
+test('第十次结果在上传、切换标签和归档遮挡时保持待展示；回到可见的填写结果才记作已展示', async () => {
+  const env = reviewEnvironment();
+  const eligible = env.page;
+  env.page = () => ({ ...eligible(), busy: true });
+  const p = await panel({ read: { status: 'ok', data }, reviewEnv: env });
+  const prompt = p.get('store-review-prompt');
+  assert.equal(prompt.hidden, true);
+  assert.equal(env.values.storeReviewDecision, undefined);
+  // 原标签的状态回来时，前台已经变成没有填写结果的新页。
+  env.page = () => {
+    env.tab = 12;
+    env.page = () => ({ ready: true });
+    return eligible();
+  };
+  await p.poll();
+  assert.equal(env.values.storeReviewDecision, undefined);
+  env.page = () => ({ ...eligible(), fillArchive: { phase: 'offer', archiveId: 'demo', version: 1, epoch: 'a' } });
+  await p.poll();
+  assert.equal(prompt.hidden, true);
+  assert.equal(env.values.storeReviewDecision, undefined);
+  env.page = eligible;
+  env.occluded = true;
+  await p.poll();
+  assert.equal(prompt.hidden, true);
+  assert.equal(env.values.storeReviewDecision, undefined);
+  env.occluded = false;
+  await p.poll();
+  assert.equal(prompt.hidden, false);
+  assert.equal(env.values.storeReviewDecision, 'shown');
+});
+
+test('两个侧栏同时有填写结果只显示一次，另一侧打开商店会收起已展示的邀请', async () => {
+  const env = reviewEnvironment();
+  const [a, b] = await Promise.all([1, 2].map(() => panel({ read: { status: 'ok', data }, reviewEnv: env })));
+  const panels = [a, b];
+  const shown = panels.filter(p => !p.get('store-review-prompt').hidden);
+  assert.equal(shown.length, 1);
+  const other = panels.find(p => p !== shown[0]);
+  await other.get('store-review').listeners.click();
+  assert.equal(env.values.storeReviewDecision, 'opened');
+  assert.equal(shown[0].get('store-review-prompt').hidden, true);
+});
+
+test('待展示期间从另一页打开商店会撤销资格；打开失败则保留资格', async () => {
+  const env = reviewEnvironment();
+  await assert.rejects(review.open(env.storage, env.locks, async () => { throw Error('open failed'); }));
+  assert.equal(env.values.storeReviewDecision, undefined);
+  await review.open(env.storage, env.locks, async () => {});
+  const p = await panel({ read: { status: 'ok', data }, reviewEnv: env });
+  assert.equal(p.get('store-review-prompt').hidden, true);
 });

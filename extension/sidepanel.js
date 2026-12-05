@@ -45,6 +45,7 @@
     recipeReanalyze: document.getElementById("recipe-reanalyze"),
     recipeDelete: document.getElementById("recipe-delete"),
     fillResult: document.getElementById("fill-result"),
+    storeReviewPrompt: document.getElementById("store-review-prompt"),
     uploadSite: document.getElementById("upload-site"),
     uploadRows: document.getElementById("upload-rows"),
     uploadNotes: document.getElementById("upload-notes"),
@@ -202,6 +203,7 @@
   let aiHintDismissed = false;
   const AI_UNCONFIGURED_KEY = "desktopAiUnconfigured";
   let selectedView = "fill";
+  let reviewDecided = false;
   let storeSnapshot = "";
   let storeLoaded = false;
   let storeReadSequence = 0;
@@ -2486,6 +2488,7 @@
       // is not this page's.
       if (jobSeen && (jobSeen.tabId !== nextTabId || jobSeen.address !== nextAddress)) jobSeen = null;
       pageHost = nextHost;
+      if (nextTabId !== currentTabId || nextAddress !== pageAddress) elements.storeReviewPrompt.hidden = true;
       pageAddress = nextAddress;
       if (nextTabId !== currentTabId) {
         elements.fillResult.hidden = true;
@@ -2524,6 +2527,7 @@
       const prevOpenView = lastPageStatus?.openView;
       if (!connected) currentTabId = null;
       lastPageStatus = connected ? response : null;
+      if (!connected || response.busy) elements.storeReviewPrompt.hidden = true;
       updateFillAvailability(lastPageStatus);
       renderJobAssist(connected ? response.jobAssist : null);
       // Applied even while a click is waiting: recognition progress only arrives this way.
@@ -2580,6 +2584,29 @@
         resetFillArchive();
         elements.desktopStatus.hidden = true;
         elements.diagnostics.hidden = true;
+      }
+      if (connected && response.storeReviewDue && !response.busy && !reviewDecided) {
+        const decided = await self.ResumeProStoreReview.present(chrome.storage.local, navigator.locks, async () => {
+          const latest = await sendToPage({ type: "RESUME_PANEL_STATUS" }, polledTabId);
+          const tab = await activeTab();
+          if (!latest?.ready || !latest.storeReviewDue || latest.busy || latest.fillArchive?.phase === "offer" ||
+              tab?.id !== polledTabId || addressOf(tab?.url) !== nextAddress || tabEpoch !== epoch ||
+              document.hidden || selectedView !== "fill" || elements.fillHome.inert ||
+              elements.fillResult.hidden || !elements.taskPanel.hidden) return false;
+          const prompt = elements.storeReviewPrompt;
+          prompt.hidden = false;
+          // 已滚出视口或被其他面板遮挡时，下次轮询仍可展示。
+          const rect = prompt.getBoundingClientRect();
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          if (prompt.contains(document.elementFromPoint(x, y))) return true;
+          prompt.hidden = true;
+          return false;
+        }).catch(() => {
+          elements.storeReviewPrompt.hidden = true;
+          return false;
+        });
+        if (decided) reviewDecided = true;
       }
       await refreshTarget();
     } finally {
@@ -3071,6 +3098,24 @@
   }
   elements.desktopConnectionAction.addEventListener("click", () => desktopAction(elements.desktopConnectionAction.dataset.kind).catch(() => toast("当前操作不可用。")));
   elements.aiConfigHintAction?.addEventListener("click", () => desktopAction("settings-ai").catch(() => toast("当前操作不可用。")));
+  async function openStoreReview() {
+    const reply = await chrome.runtime.sendMessage({ type: "STORE_REVIEW_OPEN" }).catch(() => null);
+    if (!reply?.opened) {
+      toast("打不开 Chrome 应用商店评价页，请稍后再试。");
+      return;
+    }
+    reviewDecided = true;
+    elements.storeReviewPrompt.hidden = true;
+    if (!reply.saved) toast("已打开商店，本次评价偏好未能保存。");
+  }
+  document.getElementById("store-review").addEventListener("click", openStoreReview);
+  document.getElementById("store-review-go").addEventListener("click", openStoreReview);
+  document.getElementById("store-review-close").addEventListener("click", () => {
+    reviewDecided = true;
+    elements.storeReviewPrompt.hidden = true;
+    elements.fillButton.focus();
+  });
+
   elements.updateReminderAction.addEventListener("click", async () => {
     const kind = elements.updateReminderAction.dataset.kind;
     try {
@@ -3187,6 +3232,9 @@
       aiUnconfigured = nextUnconfigured && !aiHintDismissed;
       renderAiConfigHint();
     }
+    const decision = area === "local" && changes.storeReviewDecision?.newValue;
+    if (decision === "shown" || decision === "opened") reviewDecided = true;
+    if (decision === "opened") elements.storeReviewPrompt.hidden = true;
     if (area === "local" && changes.legacyImport) renderLegacyHint().catch(() => {});
     if (area === "local" && QUEUE_KEYS.some((key) => changes[key])) refreshQueue().catch(() => {});
   });
