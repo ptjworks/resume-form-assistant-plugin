@@ -208,3 +208,167 @@ test("简单编号条目（奖励、证书）跨段去重并顺延编号", () =>
     { group: "奖励", key: "奖励3", value: "挑战杯一等奖" },
   ]);
 });
+
+test("普通字段与经历内部字段均按「字段名+值」去重，同值不同名的字段不丢", () => {
+  const seg0 = [
+    { group: "技能", key: "英语水平", value: "熟练" },
+    { group: "个人情况", key: "出生地", value: "北京" },
+    { group: "工作经历", key: "工作1公司", value: "示例科技有限公司" },
+    { group: "工作经历", key: "工作1开始时间", value: "2024.01" },
+  ];
+  const seg1 = [
+    // 同值不同字段名：必须保留
+    { group: "技能", key: "日语水平", value: "熟练" },
+    // 同名同值（仅大小写和空白不同）：去重
+    { group: "技能", key: "英语 水平", value: " 熟练 " },
+    // 同值不同字段名：必须保留
+    { group: "个人情况", key: "现居地", value: "北京" },
+    // 同一段经历内「结束时间=2024.01」与「开始时间=2024.01」同值不同名：必须保留
+    { group: "工作经历", key: "工作1公司", value: "示例科技有限公司" },
+    { group: "工作经历", key: "工作1结束时间", value: "2024.01" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, seg1]);
+  assert.deepEqual(
+    merged.filter((f) => f.group === "技能"),
+    [
+      { group: "技能", key: "英语水平", value: "熟练" },
+      { group: "技能", key: "日语水平", value: "熟练" },
+    ],
+  );
+  assert.deepEqual(
+    merged.filter((f) => f.group === "个人情况"),
+    [
+      { group: "个人情况", key: "出生地", value: "北京" },
+      { group: "个人情况", key: "现居地", value: "北京" },
+    ],
+  );
+  assert.deepEqual(
+    merged.filter((f) => f.group === "工作经历"),
+    [
+      { group: "工作经历", key: "工作1公司", value: "示例科技有限公司" },
+      { group: "工作经历", key: "工作1开始时间", value: "2024.01" },
+      { group: "工作经历", key: "工作1结束时间", value: "2024.01" },
+    ],
+  );
+});
+
+test("空的基本信息不占基本信息来源段，后续段里的真实姓名和联系方式正常保留", () => {
+  const seg0 = [
+    { group: "基本信息", key: "姓名", value: "" },
+    { group: "基本信息", key: "手机", value: "   " },
+    { group: "教育背景", key: "教育1学校", value: "示例大学" },
+  ];
+  const seg1 = [
+    { group: "基本信息", key: "姓名", value: "马立人" },
+    { group: "基本信息", key: "手机", value: "13800000039" },
+  ];
+  const seg2 = [
+    { group: "基本信息", key: "姓名", value: "马立人（页眉重复）" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, seg1, seg2]);
+  assert.deepEqual(
+    merged.filter((f) => f.group === "基本信息"),
+    [
+      { group: "基本信息", key: "姓名", value: "马立人" },
+      { group: "基本信息", key: "手机", value: "13800000039" },
+    ],
+  );
+});
+
+test("同公司不同职位要求起止两头都有值且相等才合并；分开起止日期与合并日期区间可互相比对", () => {
+  // 1. 同一公司、同一开始月份的两个职位（缺少结束时间）：不合并
+  const onlyStart = mergeRawParsedSegments([
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲科技有限公司" },
+      { group: "工作经历", key: "工作1职位", value: "前端工程师" },
+      { group: "工作经历", key: "工作1开始时间", value: "2022.01" },
+    ],
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲科技有限公司" },
+      { group: "工作经历", key: "工作1职位", value: "全栈工程师" },
+      { group: "工作经历", key: "工作1开始时间", value: "2022.01" },
+    ],
+  ]);
+  assert.equal(onlyStart.filter((f) => f.key.endsWith("职位")).length, 2);
+
+  // 2. 一边是分开的开始/结束时间，另一边是合并的时间区间「2022.01–2023.01」：起止两头都相等 -> 合并
+  const matchedRange = mergeRawParsedSegments([
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲科技有限公司" },
+      { group: "工作经历", key: "工作1职位", value: "后端工程师" },
+      { group: "工作经历", key: "工作1开始时间", value: "2022.01" },
+      { group: "工作经历", key: "工作1结束时间", value: "2023.01" },
+    ],
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲科技有限公司" },
+      { group: "工作经历", key: "工作1职位", value: "高级后端工程师" },
+      { group: "工作经历", key: "工作1时间", value: "2022.01–2023.01" },
+      { group: "工作经历", key: "工作1工作内容", value: "负责网关架构" },
+    ],
+  ]);
+  assert.equal(matchedRange.filter((f) => f.key.endsWith("公司")).length, 1);
+  assert.equal(matchedRange.some((f) => f.key === "工作1工作内容" && f.value === "负责网关架构"), true);
+
+  // 3. 一边分开起止「2022.01 / 2023.01」，另一边合并区间「2020.01–2021.06」：起止冲突 -> 不合并
+  const conflictRange = mergeRawParsedSegments([
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲科技有限公司" },
+      { group: "工作经历", key: "工作1职位", value: "后端工程师" },
+      { group: "工作经历", key: "工作1开始时间", value: "2022.01" },
+      { group: "工作经历", key: "工作1结束时间", value: "2023.01" },
+    ],
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲科技有限公司" },
+      { group: "工作经历", key: "工作1职位", value: "后端工程师" },
+      { group: "工作经历", key: "工作1时间", value: "2020.01–2021.06" },
+    ],
+  ]);
+  assert.equal(conflictRange.filter((f) => f.key.endsWith("公司")).length, 2);
+});
+
+test("续段只有明细没有锚点时并入前一段最后一条同类经历，前一段无同类经历时独立编号", () => {
+  const seg0 = [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1职位", value: "研发工程师" },
+    { group: "工作经历", key: "工作2公司", value: "乙公司" },
+    { group: "工作经历", key: "工作2职位", value: "架构师" },
+    { group: "工作经历", key: "工作2工作内容", value: "负责交易核心系统" },
+    { group: "论文", key: "论文1标题", value: "分布式图计算研究" },
+  ];
+  const seg1 = [
+    // 无锚点（只有工作内容）：应并入 seg0 的工作2，不另编工作3
+    { group: "工作经历", key: "工作1工作内容", value: "主导多活容灾与降本增效" },
+    // 随后的有锚点工作：编成工作3
+    { group: "工作经历", key: "工作2公司", value: "丙公司" },
+    { group: "工作经历", key: "工作2职位", value: "技术专家" },
+    // 论文无锚点（只有期刊名称和年份）：应并入 seg0 的论文1，不另编论文2
+    { group: "论文", key: "论文1期刊名称", value: "示例计算机学报" },
+    { group: "论文", key: "论文1发表年份", value: "2025" },
+    // 前一段没有项目经历：无锚点项目仍独立编号为项目1，不丢数据
+    { group: "项目经历", key: "项目1项目描述", value: "独立续段项目说明" },
+  ];
+
+  const merged = mergeRawParsedSegments([seg0, seg1]);
+  const work = merged.filter((f) => f.group === "工作经历");
+  assert.deepEqual(work, [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1职位", value: "研发工程师" },
+    { group: "工作经历", key: "工作2公司", value: "乙公司" },
+    { group: "工作经历", key: "工作2职位", value: "架构师" },
+    { group: "工作经历", key: "工作2工作内容", value: "负责交易核心系统\n主导多活容灾与降本增效" },
+    { group: "工作经历", key: "工作3公司", value: "丙公司" },
+    { group: "工作经历", key: "工作3职位", value: "技术专家" },
+  ]);
+  assert.deepEqual(
+    merged.filter((f) => f.group === "论文"),
+    [
+      { group: "论文", key: "论文1标题", value: "分布式图计算研究" },
+      { group: "论文", key: "论文1期刊名称", value: "示例计算机学报" },
+      { group: "论文", key: "论文1发表年份", value: "2025" },
+    ],
+  );
+  assert.deepEqual(
+    merged.filter((f) => f.group === "项目经历"),
+    [{ group: "项目经历", key: "项目1项目描述", value: "独立续段项目说明" }],
+  );
+});

@@ -30,6 +30,23 @@ export function charLength(text: string): number {
   return [...text].length;
 }
 
+const STOP_REMAINING_CODES = new Set([
+  "AI_PROVIDER_CHANGED",
+  "AI_NOT_CONFIGURED",
+  "AI_NETWORK",
+  "AI_CLIENT_INIT_FAILED",
+  "AI_HTTP_401",
+  "AI_HTTP_402",
+  "AI_HTTP_403",
+  "AI_HTTP_404",
+  "AI_HTTP_429",
+]);
+
+/** 遇到鉴权、限流、5xx、网络故障或服务商变更时立即停止后续分段；单段超时/格式错/413 等继续其余分段。 */
+export function shouldStopRemainingSegments(code: string): boolean {
+  return STOP_REMAINING_CODES.has(code) || /^AI_HTTP_5\d\d$/.test(code);
+}
+
 const BASIC_INFO_GROUP_RE = /^(?:基本(?:信息|资料)|个人(?:信息|资料)|基础信息|basic\s*info(?:rmation)?|personal\s*info(?:rmation)?)$/i;
 
 export function isBasicInfoGroup(group: string): boolean {
@@ -314,7 +331,7 @@ function looseText(value: string): string {
     .replace(/[\s\-_—–·•.,，。、:;：；/\\|｜()（）[\]【】《》""''"']+/g, "");
 }
 
-function normalizeDateKey(value: string): string {
+function extractDateTokens(value: string): string[] {
   const out: string[] = [];
   for (const m of String(value ?? "").normalize("NFKC").matchAll(DATE_TOKEN_RE)) {
     if (m[1] && m[2]) out.push(`${m[2]}-${String(MONTH_NO[m[1].slice(0, 3).toLowerCase()]).padStart(2, "0")}`);
@@ -324,7 +341,7 @@ function normalizeDateKey(value: string): string {
     else if (m[9]) out.push(m[9]);
     else if (m[10]) out.push("present");
   }
-  return out.join("|");
+  return out;
 }
 
 function groupCategory(group: string): string {
@@ -341,25 +358,36 @@ function groupCategory(group: string): string {
   return `other:${looseText(group)}`;
 }
 
-function anchorKeywordsFor(category: string): string[] {
+const NON_ANCHOR_DETAIL_RE = /(?:内容|描述|职责|业绩|简介|详情|说明|成果|摘要|背景|规模|性质|地点|地址|城市|角色|身份|职位|岗位|职务|时间|日期|周期|时段|年份|专业|学历|学位|成绩|gpa|排名|期刊|会议|刊物|杂志|出版社|卷期|页码|doi|作者|顺位|发明人|申请人|代理|颁发|发证|主办|公开日|授权日|状态|类型|级别|等级|金额|经费|技术栈|description|summary|detail|responsibilit|content|journal|venue|conference|author|date|period|year|role|position|location)/i;
+const APPENDABLE_DETAIL_RE = /(?:内容|描述|职责|业绩|简介|详情|说明|成果|description|summary|detail|responsibilit)/i;
+
+function isAnchorDetail(category: string, detail: string): boolean {
+  const trimmed = detail.trim();
+  if (!trimmed || NON_ANCHOR_DETAIL_RE.test(trimmed)) return false;
   switch (category) {
     case "education":
-      return ["学校", "院校", "大学", "学院", "school", "university"];
+      return /(?:学校|院校|大学|school|university)/i.test(trimmed);
     case "work":
-      return ["公司", "单位", "组织", "机构", "company", "employer"];
+      return /(?:公司|单位|企业|组织|机构|雇主|company|employer)/i.test(trimmed);
     case "research":
-      return ["项目", "课题", "标题", "名称", "实验室", "单位", "project", "title"];
+      return /^(?:项目|课题|project)$/i.test(trimmed)
+        || /(?:名称|标题|题目|课题名|项目名|实验室|单位|title|name|lab)/i.test(trimmed);
     case "project":
-      return ["项目", "名称", "标题", "project", "title", "name"];
+      return /^(?:项目|project)$/i.test(trimmed)
+        || /(?:名称|标题|题目|项目名|title|name)/i.test(trimmed);
     case "campus":
-      return ["组织", "社团", "部门", "单位", "活动", "名称"];
+      return /(?:组织|社团|部门|活动|单位|机构|名称|标题|title|name|organization|club|activity)/i.test(trimmed);
     case "paper":
+      return /^(?:名称|论文|name|paper)$/i.test(trimmed)
+        || /(?:标题|题目|篇名|论文名|论文名称|title)/i.test(trimmed);
     case "patent":
+      return /^(?:名称|专利|name|patent)$/i.test(trimmed)
+        || /(?:标题|题目|专利名|专利名称|title)/i.test(trimmed);
     case "cert":
     case "award":
-      return ["标题", "名称", "奖项", "title", "name"];
+      return /(?:名称|标题|奖项|证书|荣誉|title|name|award|cert)/i.test(trimmed);
     default:
-      return ["名称", "标题", "公司", "学校", "单位", "title", "name"];
+      return /(?:名称|标题|题目|公司|学校|单位|title|name)/i.test(trimmed);
   }
 }
 
@@ -371,11 +399,13 @@ interface EntryField {
 interface KeptEntityEntry {
   kind: "entity";
   segmentIndex: number;
+  lastSegmentIndex: number;
   group: string;
   category: string;
   prefix: string;
   globalIndex: number;
   fields: EntryField[];
+  hasAnchor: boolean;
   anchorLoose: string;
   startDate: string;
   endDate: string;
@@ -411,27 +441,47 @@ interface KeptPlainField {
 type KeptUnit = KeptEntityEntry | KeptSimpleItem | KeptPlainField;
 
 function extractEntityMeta(category: string, fields: readonly EntryField[]) {
-  const keywords = anchorKeywordsFor(category);
-  const anchorField = fields.find(
-    (f) => f.value.trim() && keywords.some((kw) => looseText(f.detail).includes(looseText(kw))),
-  ) ?? fields.find((f) => f.value.trim());
+  const explicitAnchorField = fields.find((f) => f.value.trim() && isAnchorDetail(category, f.detail));
 
   const findVal = (re: RegExp) => fields.find((f) => re.test(f.detail) && f.value.trim())?.value ?? "";
 
   const startRaw = findVal(/开始|起始|入学|入职|start/i);
   const endRaw = findVal(/结束|截止|毕业|离职|end/i);
-  const dateRaw = findVal(/(?:时间|日期|date)/i);
+  const rangeRaw = fields.find(
+    (f) => /(?:时间|日期|周期|时段|date|period)/i.test(f.detail)
+      && !/开始|起始|入学|入职|start|结束|截止|毕业|离职|end/i.test(f.detail)
+      && f.value.trim(),
+  )?.value ?? "";
   const yearRaw = findVal(/(?:发表年份|年份|year)/i);
 
+  const startTokens = extractDateTokens(startRaw);
+  const endTokens = extractDateTokens(endRaw);
+  const rangeTokens = extractDateTokens(rangeRaw);
+
+  let startDate = startTokens[0] ?? "";
+  let endDate = endTokens[0] ?? "";
+  if (startTokens.length >= 2 && !endDate) {
+    endDate = startTokens[1];
+  }
+  if (rangeTokens.length >= 2) {
+    if (!startDate) startDate = rangeTokens[0];
+    if (!endDate) endDate = rangeTokens[1];
+  }
+  const dateRange = !startDate && !endDate && rangeTokens.length === 1 ? rangeTokens[0] : "";
+
+  const appNo = looseText(findVal(/申请号|专利号|公开号|编号|number/i));
+  const hasAnchor = Boolean(explicitAnchorField || (category === "patent" && appNo));
+
   return {
-    anchorLoose: anchorField ? looseText(anchorField.value) : "",
-    startDate: normalizeDateKey(startRaw),
-    endDate: normalizeDateKey(endRaw),
-    dateRange: !startRaw && !endRaw ? normalizeDateKey(dateRaw) : "",
+    hasAnchor,
+    anchorLoose: explicitAnchorField ? looseText(explicitAnchorField.value) : "",
+    startDate,
+    endDate,
+    dateRange,
     degree: looseText(findVal(/学历|学位|degree/i)),
     role: looseText(findVal(/职位|岗位|职务|角色|title|role|position/i)),
-    appNo: looseText(findVal(/申请号|专利号|公开号|编号|number/i)),
-    year: normalizeDateKey(yearRaw),
+    appNo,
+    year: extractDateTokens(yearRaw)[0] ?? "",
   };
 }
 
@@ -460,9 +510,12 @@ function isSameEntityEntry(kept: KeptEntityEntry, candidate: Omit<KeptEntityEntr
     return false;
   }
 
-  // 同一家公司没有时间字段时，不同职位视为不同经历；起止时间都吻合则视为同一条。
+  // 同一家公司不同职位时，只有起止两头都有值且都相等才视为同一段经历；只有开始月份相同不算。
   if (kept.category === "work" && kept.role && candidate.role && kept.role !== candidate.role) {
-    const bothDatesMatch = Boolean(kept.startDate && kept.startDate === candidate.startDate);
+    const bothDatesMatch = Boolean(
+      kept.startDate && candidate.startDate && kept.startDate === candidate.startDate
+      && kept.endDate && candidate.endDate && kept.endDate === candidate.endDate,
+    );
     if (!bothDatesMatch) return false;
   }
 
@@ -481,15 +534,23 @@ function mergeIntoKeptEntry(kept: KeptEntityEntry, incoming: readonly EntryField
     if (sameDetail) {
       if (!sameDetail.value.trim() && field.value.trim()) {
         sameDetail.value = field.value;
+      } else if (
+        field.value.trim()
+        && valLoose
+        && APPENDABLE_DETAIL_RE.test(field.detail)
+        && !looseText(sameDetail.value).includes(valLoose)
+      ) {
+        sameDetail.value = `${sameDetail.value.trimEnd()}\n${field.value.trim()}`;
       }
       continue;
     }
-    if (valLoose && kept.fields.some((existing) => looseText(existing.value) === valLoose)) {
+    if (kept.fields.some((existing) => looseText(existing.detail) === detailLoose && looseText(existing.value) === valLoose)) {
       continue;
     }
     kept.fields.push({ detail: field.detail, value: field.value });
   }
   const refreshed = extractEntityMeta(kept.category, kept.fields);
+  kept.hasAnchor = refreshed.hasAnchor;
   kept.anchorLoose = refreshed.anchorLoose;
   kept.startDate = refreshed.startDate;
   kept.endDate = refreshed.endDate;
@@ -552,6 +613,7 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
 
       const category = groupCategory(group);
       if (category === "basic") {
+        if (!value.trim()) continue;
         if (basicOwnerSegment === null) {
           basicOwnerSegment = segIdx;
         }
@@ -590,23 +652,57 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
       segItems.push({ kind: "plain", group, category, key, value });
     }
 
+    const seenAnchoredCategoriesInSeg = new Set<string>();
     for (const item of segItems) {
       if (item.kind === "entity") {
         const meta = extractEntityMeta(item.category, item.fields);
         const candidate: Omit<KeptEntityEntry, "globalIndex"> = {
           kind: "entity",
           segmentIndex: segIdx,
+          lastSegmentIndex: segIdx,
           group: item.group,
           category: item.category,
           prefix: item.prefix,
           fields: item.fields.map((f) => ({ ...f })),
           ...meta,
         };
+        if (!candidate.hasAnchor) {
+          if (segIdx > 0 && !seenAnchoredCategoriesInSeg.has(item.category)) {
+            let prevLast: KeptEntityEntry | undefined;
+            for (let k = keptEntities.length - 1; k >= 0; k -= 1) {
+              const existing = keptEntities[k];
+              if (existing.category === item.category && existing.lastSegmentIndex === segIdx - 1) {
+                prevLast = existing;
+                break;
+              }
+            }
+            if (
+              prevLast
+              && !datesConflict(prevLast.startDate, candidate.startDate)
+              && !datesConflict(prevLast.endDate, candidate.endDate)
+              && !datesConflict(prevLast.dateRange, candidate.dateRange)
+              && !(prevLast.category === "paper" && datesConflict(prevLast.year, candidate.year))
+            ) {
+              mergeIntoKeptEntry(prevLast, candidate.fields);
+              prevLast.lastSegmentIndex = segIdx;
+              continue;
+            }
+          }
+          const entry: KeptEntityEntry = {
+            ...candidate,
+            globalIndex: allocEntityIndex(item.group, item.prefix),
+          };
+          keptEntities.push(entry);
+          units.push(entry);
+          continue;
+        }
+        seenAnchoredCategoriesInSeg.add(item.category);
         const dup = keptEntities.find(
           (existing) => existing.segmentIndex < segIdx && isSameEntityEntry(existing, candidate),
         );
         if (dup) {
           mergeIntoKeptEntry(dup, candidate.fields);
+          dup.lastSegmentIndex = segIdx;
           continue;
         }
         const entry: KeptEntityEntry = {
@@ -649,8 +745,8 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
         const dup = keptPlain.some(
           (existing) => existing.segmentIndex < segIdx
             && existing.category === item.category
-            && ((existing.keyLoose === keyLoose && existing.valueLoose === valueLoose)
-              || (Boolean(valueLoose) && existing.valueLoose === valueLoose)),
+            && existing.keyLoose === keyLoose
+            && existing.valueLoose === valueLoose,
         );
         if (dup) continue;
       }

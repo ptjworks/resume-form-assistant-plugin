@@ -10,7 +10,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
-const { env, fakeOpenCode, chatReply } = require("./helpers/fake-opencode.js");
+const { env, fakeOpenCode, chatReply, json } = require("./helpers/fake-opencode.js");
 const { writeMiniCorpus, miniFileInputs, FILE_EXPECTED } = require("./helpers/bench-mini.js");
 
 const ROOT = path.join(__dirname, "..");
@@ -392,6 +392,48 @@ test("长简历分段流程：走产品分段与跨段合并去重，模拟模�
   const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
   const rescored = await m.rescoreFromRaw({ result: bench, rawText, inputsText, dir, version, now: "t" });
   assert.deepEqual(rescored.score, { ...bench.score, details: { ...bench.score.details, missingReplies: 0 } });
+
+  // 致命错误（401 / 502）：复用产品 shouldStopRemainingSegments 停下后续段，请求数等于实际发出段数并记下未发段
+  let fatalCall = 0;
+  const fatalFake = fakeOpenCode({
+    reply: () => {
+      fatalCall += 1;
+      if (fatalCall === 1) return chatReply(m.mockChunkReply("expected", item.chunks[0]), { prompt_tokens: 1500, completion_tokens: 400 });
+      return json(401, { error: { message: "invalid api key" } });
+    },
+  });
+  const fatalClient = createModelClient({ env: env(), fetchImpl: fatalFake.fetch });
+  const fatalRaw = tempDir(t, "resume-files-seg-fatal-");
+  const fatalBench = await m.runBenchTask({ model: "chat-model", client: fatalClient, rawDir: fatalRaw, corpus });
+  assert.equal(fatalFake.posts().length, 2, "第 2 段 401 后立即停下，不发后续段");
+  assert.equal(fatalBench.requests.length, 2);
+  const expectedSkipped = item.chunks.slice(2).map((_, idx) => `04-segmented#${idx + 3}`);
+  assert.deepEqual(fatalBench.score.details.items["04-segmented"].skippedSegments, expectedSkipped);
+  const fatalRawText = fs.readFileSync(path.join(fatalRaw, "chat-model__resume-parse-files.jsonl"), "utf8");
+  const fatalInputsText = fs.readFileSync(path.join(fatalRaw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
+  const fatalRescored = await m.rescoreFromRaw({ result: fatalBench, rawText: fatalRawText, inputsText: fatalInputsText, dir, version, now: "t" });
+  assert.deepEqual(fatalRescored.score, { ...fatalBench.score, details: { ...fatalBench.score.details, missingReplies: 0 } });
+
+  // 合并结果超过单次回复的 20 万字上限（但每段本身都没超）：不判成 AI_OUTPUT_TOO_LARGE 失败，照桌面端记为超过模板大小
+  const bigSegReplies = item.chunks.map((chunk, idx) => {
+    const baseFields = JSON.parse(m.mockChunkReply("expected", chunk));
+    // 每段约 9 万字（低于单次 20 万字上限），3 段合并后超过 27 万字
+    const filler = Array.from({ length: 45 }, (_, j) => ({
+      group: `补充说明${idx + 1}`,
+      key: `条目${j + 1}`,
+      value: "参与课程设计与分布式实验。".repeat(160),
+    }));
+    const text = JSON.stringify([...baseFields, ...filler]);
+    assert.ok([...text].length < 200_000, "单段回复本身低于 20 万字上限");
+    return { ok: true, text };
+  });
+  const totalMergedChars = bigSegReplies.reduce((sum, r) => sum + [...r.text].length, 0);
+  assert.ok(totalMergedChars > 200_000, "合并后超过 20 万字");
+  const bigScored = m.scoreSegmentedReplies(item, bigSegReplies);
+  assert.equal(bigScored.ceiling.ok, true);
+  assert.equal(bigScored.ceiling.failure, null);
+  assert.equal(bigScored.ceiling.overBytes, true);
+  assert.equal(bigScored.full.overBytes, true);
 });
 
 test("难版语料：用这一份代码现提取，18 份文件都有结果，09 与 10 号走产品分段合并且照能拿到的事实答满分", async (t) => {

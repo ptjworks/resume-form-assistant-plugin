@@ -1061,3 +1061,262 @@ test("长简历全部段失败：显示全部未成功说明，不提供仅保�
   expect(within(failDialog).getByText("《张三简历.pdf》共 3 段，都没有解析成功，可以逐段重试。")).toBeTruthy();
   expect(within(failDialog).queryByRole("button", { name: "仅保存已完成部分" })).toBeNull();
 });
+
+test("分段途中同一服务商改了地址：停下不发，弹「发往的地址变了」确认后再发剩余段，保留已完成段", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let currentSettings: AiSettingsView = settings;
+  let aiIndex = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return currentSettings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) {
+        // 第 1 段完成时，用户修改了同一服务商 p1 的接口地址和模型
+        currentSettings = {
+          providers: [{ id: "p1", name: "DeepSeek", apiUrl: "https://proxy.example.com/v1/chat/completions", model: "deepseek-v3", host: "proxy.example.com", keyConfigured: true }],
+          activeProviderId: "p1",
+          strongProviderId: null,
+          credentialError: null,
+        };
+        return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      }
+      if (aiIndex === 2) return JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "青山虚构大学" }]);
+      return JSON.stringify([{ group: "论文", key: "论文1标题", value: "论文A" }]);
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-url-changed", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  // 第 2 段发送前发现地址变了：停下不发第 2 段，弹窗展示新主机与新模型
+  const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(1);
+  expect(within(reconfirm).getByText("DeepSeek")).toBeTruthy();
+  expect(within(reconfirm).getByText("proxy.example.com")).toBeTruthy();
+  expect(within(reconfirm).getByText("deepseek-v3")).toBeTruthy();
+  expect(within(reconfirm).getByText("共 2 次")).toBeTruthy();
+  expect(within(reconfirm).getByText(/已完成 1 \/ 3 段，已保留/)).toBeTruthy();
+
+  await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-url-changed"));
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(3);
+  const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
+  expect(saved.map((g) => g.name)).toEqual(["基本信息", "工作经历", "论文"]);
+});
+
+test("第 2 段遇 401 后切换为别的服务商，重试时重新确认并用新服务商发完未完成的段", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  const switchedSettings: AiSettingsView = {
+    providers: [
+      ...settings.providers,
+      { id: "p2", name: "OpenCode", apiUrl: "https://opencode.ai/v1/chat/completions", model: "glm-5", host: "opencode.ai", keyConfigured: true },
+    ],
+    activeProviderId: "p2",
+    strongProviderId: null,
+    credentialError: null,
+  };
+  let currentSettings: AiSettingsView = settings;
+  let aiIndex = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return currentSettings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      if (aiIndex === 2) throw { code: "AI_HTTP_401", message: "API Key 无效或已过期。" };
+      if (aiIndex === 3) return JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "青山虚构大学" }]);
+      return JSON.stringify([{ group: "论文", key: "论文1标题", value: "论文A" }]);
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-switched", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  // 第 2 段 401 停下，第 3 段未发送
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(2);
+
+  // 用户在设置里换成了 p2，再回来点重试第 2 段
+  currentSettings = switchedSettings;
+  await user.click(within(failDialog).getByRole("button", { name: "重试第 2 段" }));
+
+  const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(2);
+  expect(within(reconfirm).getByText("OpenCode")).toBeTruthy();
+  expect(within(reconfirm).getByText("opencode.ai")).toBeTruthy();
+  expect(within(reconfirm).getByText("glm-5")).toBeTruthy();
+  expect(within(reconfirm).getByText("共 2 次")).toBeTruthy();
+
+  await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-switched"));
+
+  const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
+  expect(aiCalls).toHaveLength(4);
+  expect(aiCalls[0].args?.providerId).toBe("p1");
+  expect(aiCalls[1].args?.providerId).toBe("p1");
+  expect(aiCalls[2].args?.providerId).toBe("p2");
+  expect(aiCalls[3].args?.providerId).toBe("p2");
+  const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
+  expect(saved.map((g) => g.name)).toEqual(["基本信息", "工作经历", "论文"]);
+});
+
+test("含 CRLF 经分段函数归一成单段时，发送的正文与确认框核对的单段文字一致", async () => {
+  const user = userEvent.setup();
+  // 25 行每行 799 字，含 24 个 \r\n：原文 20,023 字（超过 2 万字触发分段函数），归一换行后 19,999 字落成 1 段。
+  const crlfText = Array.from({ length: 25 }, (_, i) => `项目${String(i + 1).padStart(2, "0")}：${"甲".repeat(794)}`).join("\r\n");
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") return JSON.stringify([{ group: "基本信息", key: "姓名", value: "张三" }]);
+    if (command === "create_resume_template_cmd") {
+      return { template: { id: "t-crlf", name: "张三简历（AI 解析）", fieldCount: 1, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => crlfText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
+  const normalizedText = crlfText.replace(/\r\n/g, "\n");
+  expect(within(dialog).getByText(new RegExp(`（${[...normalizedText].length} 字）`))).toBeTruthy();
+
+  await user.click(within(dialog).getByRole("button", { name: "发送并解析" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-crlf"));
+  const sentUser = String(calls.find((c) => c.command === "ai_complete_cmd")!.args?.user ?? "");
+  expect(sentUser.includes("\r")).toBe(false);
+  expect(sentUser.endsWith(normalizedText)).toBe(true);
+});
+
+test("首轮解析第 1 段完成后取消第 2 段：进分段状态弹窗保留已完成段，可仅保存已完成部分", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let callNo = 0;
+  let rejectSeg2: (reason?: unknown) => void = () => {};
+  let seg2RequestId = "";
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      callNo += 1;
+      if (callNo === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      seg2RequestId = String(args?.requestId ?? "");
+      return new Promise((_res, rej) => { rejectSeg2 = rej; });
+    }
+    if (command === "cancel_analysis_cmd") {
+      rejectSeg2({ code: "AI_CANCELLED", message: "已取消。" });
+      return true;
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-cancel-save", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+  await waitFor(() => expect(seg2RequestId).not.toBe(""));
+
+  await user.click(screen.getByRole("button", { name: "取消解析" }));
+
+  // 取消发给的是当前正在跑的第 2 段的 requestId，而不是第 1 段的
+  const cancelCall = calls.find((c) => c.command === "cancel_analysis_cmd")!;
+  expect(cancelCall.args?.requestId).toBe(seg2RequestId);
+
+  // 进入分段状态弹窗，第 1 段保留，可仅保存已完成部分
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(within(failDialog).getByText("《张三简历.pdf》共 3 段，已完成 1 段。没成功的段可以单独重试。")).toBeTruthy();
+  await user.click(within(failDialog).getByRole("button", { name: "仅保存已完成部分" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-cancel-save"));
+  const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
+  expect(saved).toEqual([{ name: "基本信息", fields: [{ key: "姓名", value: "马立人" }] }]);
+});
+
+test("首轮解析第 1 段尚未完成时取消：直接回到空闲并提示未保存", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  let rejectSeg1: (reason?: unknown) => void = () => {};
+  let seg1RequestId = "";
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      seg1RequestId = String(args?.requestId ?? "");
+      return new Promise((_res, rej) => { rejectSeg1 = rej; });
+    }
+    if (command === "cancel_analysis_cmd") {
+      rejectSeg1({ code: "AI_CANCELLED", message: "已取消。" });
+      return true;
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+  await waitFor(() => expect(seg1RequestId).not.toBe(""));
+
+  await user.click(screen.getByRole("button", { name: "取消解析" }));
+  expect(await screen.findByText(/已取消，AI 返回的结果没有保存/)).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

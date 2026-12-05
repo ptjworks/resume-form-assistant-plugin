@@ -81,6 +81,7 @@ export async function loadProduct() {
     parseRawModelReply: parse.parseRawModelReply,
     mergeRawParsedSegments: parse.mergeRawParsedSegments,
     mergeSegmentsToGroups: parse.mergeSegmentsToGroups,
+    shouldStopRemainingSegments: parse.shouldStopRemainingSegments,
     versions,
   };
   return product;

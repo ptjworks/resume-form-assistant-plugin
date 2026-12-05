@@ -183,7 +183,8 @@ function stripPlaceholderSdts(doc: XmlDocument, root: XmlElement): number {
 }
 
 /** 从一段 WordprocessingML 节点（页眉或文本框内容）提取按段落分行的文字。 */
-function extractBlockLines(root: XmlElement): string[] {
+function extractBlockLines(root: XmlElement, options?: { alternateBranch?: "choice" | "fallback" }): string[] {
+  const preferFallback = options?.alternateBranch === "fallback";
   const lines: string[] = [];
 
   const collectInline = (node: XmlNode, parts: string[]) => {
@@ -202,6 +203,12 @@ function extractBlockLines(root: XmlElement): string[] {
     if (name === "AlternateContent") {
       const choice = firstChildElement(el, "Choice");
       const fallback = firstChildElement(el, "Fallback");
+      if (preferFallback) {
+        if (fallback) {
+          for (const child of elementChildren(fallback)) collectInline(child, parts);
+        }
+        return;
+      }
       const choiceParts: string[] = [];
       if (choice) {
         for (const child of elementChildren(choice)) collectInline(child, choiceParts);
@@ -249,13 +256,30 @@ function extractBlockLines(root: XmlElement): string[] {
     if (name === "AlternateContent") {
       const choice = firstChildElement(el, "Choice");
       const fallback = firstChildElement(el, "Fallback");
+      if (preferFallback) {
+        if (fallback) {
+          for (const nested of collectReadableVmlTextboxBlocks(fallback)) {
+            lines.push(...nested);
+          }
+        }
+        return;
+      }
       const before = lines.length;
       if (choice) collectNestedTextboxes(choice);
       if (lines.length === before && fallback) collectNestedTextboxes(fallback);
       return;
     }
+    if (preferFallback) {
+      if (name === "drawing") return;
+      if (name === "pict") {
+        for (const nested of collectReadableVmlTextboxBlocks(el)) {
+          lines.push(...nested);
+        }
+        return;
+      }
+    }
     if (name === "txbxContent") {
-      lines.push(...extractBlockLines(el));
+      lines.push(...extractBlockLines(el, options));
       return;
     }
     for (const child of elementChildren(el)) {
@@ -279,9 +303,21 @@ function extractBlockLines(root: XmlElement): string[] {
     if (name === "AlternateContent") {
       const choice = firstChildElement(el, "Choice");
       const fallback = firstChildElement(el, "Fallback");
+      if (preferFallback) {
+        if (fallback) {
+          for (const child of elementChildren(fallback)) walkBlocks(child);
+        }
+        return;
+      }
       const before = lines.length;
       if (choice) walkBlocks(choice);
       if (lines.length === before && fallback) walkBlocks(fallback);
+      return;
+    }
+    if (preferFallback && name === "pict") {
+      for (const nested of collectReadableVmlTextboxBlocks(el)) {
+        lines.push(...nested);
+      }
       return;
     }
     if (name === "p") {
@@ -317,13 +353,19 @@ function normalizeTextboxCompareText(lines: readonly string[]): string {
 
 /**
  * 收集 mc:Fallback 里 mammoth 会读的形状（v:shape / v:rect / v:roundrect / v:group）内
- * 所有非空 v:textbox 文本块，用于和 mc:Choice 里的 DrawingML 文本框逐块核对覆盖情况。
+ * 所有非空 v:textbox 文本块，用于和 mc:Choice 里的 DrawingML 文本框核对覆盖情况。
+ * 遇到嵌套 mc:AlternateContent 时与 mammoth 一致，只读 mc:Fallback 一支。
  */
 function collectReadableVmlTextboxBlocks(fallback: XmlElement): string[][] {
   const blocks: string[][] = [];
   const walk = (el: XmlElement, inReadableShape: boolean) => {
     const name = localNameOf(el);
     if (name === "del" || name === "moveFrom") return;
+    if (name === "AlternateContent") {
+      const nestedFallback = firstChildElement(el, "Fallback");
+      if (nestedFallback) walk(nestedFallback, inReadableShape);
+      return;
+    }
     if (name === "sdt") {
       if (isPlaceholderSdt(el)) return;
       const content = firstChildElement(el, "sdtContent");
@@ -332,7 +374,7 @@ function collectReadableVmlTextboxBlocks(fallback: XmlElement): string[][] {
     }
     if (name === "textbox") {
       if (inReadableShape) {
-        const blockLines = extractBlockLines(el);
+        const blockLines = extractBlockLines(el, { alternateBranch: "fallback" });
         if (blockLines.length > 0) blocks.push(blockLines);
       }
       return;
@@ -352,65 +394,17 @@ function collectReadableVmlTextboxBlocks(fallback: XmlElement): string[][] {
 
 /**
  * 找出 choiceBlocks 中未被 fallbackBlocks（mammoth 可读的 VML 文本框）覆盖的文本块：
- * 1. 先按整块规范文本做多重集精确匹配，一一抵消；
- * 2. 若仍有未消耗的备用块（例如多个 DrawingML 文本框在备用里合并成了一个文本框），
- *    再检查剩余未匹配块的每一行是否都出现在未消耗备用块的剩余行里。
+ * 将 Fallback 全文与单个文本框分别做空白归一，若文本框文字是 Fallback 全文的子串即视为已覆盖
+ * （多个文本框在 VML 备用里合在同一个段落中也不会重复补提）。
  */
 function filterUncoveredDrawingMlBlocks(choiceBlocks: string[][], fallbackBlocks: string[][]): string[][] {
   if (!fallbackBlocks.length) return choiceBlocks;
-
-  const fallbackByText = new Map<string, number[]>();
-  fallbackBlocks.forEach((block, index) => {
-    const key = normalizeTextboxCompareText(block);
-    if (!key) return;
-    const list = fallbackByText.get(key);
-    if (list) list.push(index);
-    else fallbackByText.set(key, [index]);
+  const fallbackText = normalizeTextboxCompareText(fallbackBlocks.flat());
+  if (!fallbackText) return choiceBlocks;
+  return choiceBlocks.filter((block) => {
+    const text = normalizeTextboxCompareText(block);
+    return Boolean(text) && !fallbackText.includes(text);
   });
-
-  const usedFallback = new Set<number>();
-  const remainingChoice: string[][] = [];
-
-  for (const block of choiceBlocks) {
-    const key = normalizeTextboxCompareText(block);
-    const matches = key ? fallbackByText.get(key) : undefined;
-    if (matches && matches.length > 0) {
-      usedFallback.add(matches.shift()!);
-    } else {
-      remainingChoice.push(block);
-    }
-  }
-
-  if (!remainingChoice.length || usedFallback.size === fallbackBlocks.length) {
-    return remainingChoice;
-  }
-
-  const spareLineCounts = new Map<string, number>();
-  fallbackBlocks.forEach((block, index) => {
-    if (usedFallback.has(index)) return;
-    for (const line of block) {
-      const norm = line.replace(/\s+/g, " ").trim();
-      if (!norm) continue;
-      spareLineCounts.set(norm, (spareLineCounts.get(norm) ?? 0) + 1);
-    }
-  });
-
-  const uncovered: string[][] = [];
-  for (const block of remainingChoice) {
-    const normLines = block.map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
-    const needed = new Map<string, number>();
-    for (const line of normLines) needed.set(line, (needed.get(line) ?? 0) + 1);
-    const allCovered = normLines.length > 0 && [...needed].every(([line, count]) => (spareLineCounts.get(line) ?? 0) >= count);
-    if (allCovered) {
-      for (const [line, count] of needed) {
-        spareLineCounts.set(line, (spareLineCounts.get(line) ?? 0) - count);
-      }
-    } else {
-      uncovered.push(block);
-    }
-  }
-
-  return uncovered;
 }
 
 /**

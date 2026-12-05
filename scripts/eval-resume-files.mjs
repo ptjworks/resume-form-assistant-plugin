@@ -33,14 +33,15 @@ import { resolveCorpus } from "./lib/hard-corpus.mjs";
 import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/bench-version.mjs";
 import { DEFAULT_CACHE_DIR, extractCorpus } from "./lib/resume-files/extraction.mjs";
 import {
-  FAILURES, MAX_OUTPUT_CHARS, appearsWithOneGap, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
-  mockReply as parseMockReply, rawFields, requestFor, scoreReply, supportedBySource,
+  ENTRY_TYPES, FAILURES, MAX_OUTPUT_CHARS, appearsWithOneGap, assertOutsideRepo, buildScore, contextFor, dateTokens, failed, isDateLike,
+  loadCorpus as loadParseCorpus, mockReply as parseMockReply, productParsesDate, rawFields, requestFor, scoreReply, supportedBySource, valueMatches,
 } from "./eval-resume-parse.mjs";
 import { countRadicals, foldRadicals } from "./lib/resume-files/radicals.mjs";
 
 // 产品分段与合并代码（desktop/src/resume/）：评测直接调用产品实现，不再另写一套。
-const { MAX_RESUME_CHARS } = await import("../desktop/src/resume/parse-limits.ts");
-const { splitResumeText, parseRawModelReply, mergeRawParsedSegments } = await import("../desktop/src/resume/parse-resume.ts");
+const { MAX_RESUME_CHARS, MAX_TEMPLATE_BYTES } = await import("../desktop/src/resume/parse-limits.ts");
+const { fieldsToGroups, mergeRawParsedSegments, parseRawModelReply, shouldStopRemainingSegments, splitResumeText } = await import("../desktop/src/resume/parse-resume.ts");
+const { fieldCountOf, templateBytes } = await import("../desktop/src/resume/parse-trim.ts");
 
 export const TASK = "resume-parse-files";
 export const ITEMS_ENV = "RESUME_FILES_ITEMS";
@@ -321,6 +322,7 @@ export function buildFilesScore(corpus, results) {
   const items = {};
   for (const item of corpus) {
     const rows = results.filter((r) => r.item === item.id).map((r) => r.rows);
+    const skippedSegments = [...new Set(rows.flatMap((r) => r.segments?.skippedSegments || []))];
     items[item.id] = {
       format: item.format, layout: item.layout, hypothetical: item.hypothetical, blocked: item.blocked,
       chars: item.extraction.chars, userChars: item.extraction.userChars, segments: item.chunks.length, extractMs: item.extraction.ms, ocr: item.extraction.ocr,
@@ -333,6 +335,7 @@ export function buildFilesScore(corpus, results) {
       overTemplateBytes: rows.some((r) => r.ceiling.overBytes),
       radicalFields: rows.reduce((total, r) => total + r.radicalFields, 0),
       missing: [...new Set(rows.flatMap((r) => r.ceiling.missing))],
+      ...(skippedSegments.length ? { skippedSegments } : {}),
     };
   }
   // 端到端：每份文件一样重；拦下的算 0，没跑到的（中途停了）不算。
@@ -420,8 +423,105 @@ export function mockChunkReply(kind, chunk) {
   throw new Error(`--mock 只认 expected 或 empty，收到 ${kind}`);
 }
 
+const MERGED_GROUP_TYPES = [[/教育/, "education"], [/实习|工作/, "work"], [/科研/, "research"], [/校园/, "campus"], [/项目/, "project"], [/论文/, "paper"]];
+const mergedTypeOfGroup = (group) => MERGED_GROUP_TYPES.find(([re]) => re.test(group))?.[1] ?? null;
+
+function scoreMergedEntries(expected, fields) {
+  const entries = new Map();
+  for (const f of fields) {
+    const type = mergedTypeOfGroup(f.group);
+    if (!type) continue;
+    const idx = CHUNK_ENTITY_KEY.exec(f.key)?.[2] ?? "-";
+    const id = `${type}|${f.group}|${idx}`;
+    if (!entries.has(id)) entries.set(id, { type, values: [] });
+    entries.get(id).values.push(loose(f.value));
+  }
+  const model = [...entries.values()];
+  const result = {};
+  for (const type of ENTRY_TYPES) {
+    const want = expected.facts.filter((f) => f.anchor && f.entry?.startsWith(`${type}:`));
+    const mine = model.filter((e) => e.type === type);
+    const used = new Set();
+    let aligned = 0;
+    for (const fact of want) {
+      const candidates = [fact.value, ...(fact.alt || [])].map(loose).filter(Boolean);
+      const hit = mine.findIndex((e, i) => !used.has(i) && e.values.some((v) => candidates.some((c) => v.includes(c))));
+      if (hit !== -1) { used.add(hit); aligned++; }
+    }
+    const evaluated = want.length > 0 || (mine.length > 0 && type !== "paper");
+    result[type] = { expected: want.length, model: mine.length, aligned, spurious: mine.length - aligned, evaluated, ok: evaluated ? aligned === want.length && mine.length === want.length : null };
+  }
+  return result;
+}
+
+function scoreFieldsAgainst(expected, sourceText, foldedFields, normalized) {
+  // 存档时会剔掉像密码、验证码的字段（parse-trim.ts storable）；这些字段用户拿不到，不参与打分。
+  const fields = foldedFields.filter((f) => fieldCountOf([{ name: f.group, fields: [{ key: f.key, value: f.value }] }]) > 0);
+  const ctx = contextFor(sourceText);
+  const withValue = fields.filter((f) => f.value.trim());
+
+  const recalled = new Set();
+  let fabricated = 0, wrong = 0, leaked = 0;
+  const distractors = (expected.distractors || []).map(loose);
+  const aliasOwner = new Map();
+  for (const fact of expected.facts) for (const alias of fact.exactKeys || []) aliasOwner.set(loose(alias), fact);
+
+  for (const f of withValue) {
+    for (const fact of expected.facts) if (!recalled.has(fact.id) && valueMatches(f.value, fact)) recalled.add(fact.id);
+    const owner = aliasOwner.get(loose(f.key));
+    if (owner && !valueMatches(f.value, owner)) { wrong++; continue; }
+    if (!supportedBySource(f.value, ctx)) { fabricated++; continue; }
+    const v = loose(f.value);
+    if (distractors.some((d) => d && v.includes(d))) leaked++;
+  }
+
+  const dateFields = withValue.filter((f) => isDateLike(f.value) && dateTokens(f.value).some((t) => t.length === 7 || t === "present"));
+  const tp = recalled.size;
+  return {
+    ok: true, failure: null, tp, fn: expected.facts.length - tp, fabricated, wrong, leaked, fields: withValue.length, facts: expected.facts.length,
+    missing: expected.facts.filter((f) => !recalled.has(f.id)).map((f) => f.id),
+    entries: scoreMergedEntries(expected, fields),
+    dates: { fields: dateFields.length, unified: dateFields.filter((f) => productParsesDate(f.value)).length },
+    overBytes: templateBytes(fieldsToGroups(normalized)) > MAX_TEMPLATE_BYTES,
+  };
+}
+
+/**
+ * 对多段合并后的字段列表打分：单段回复仍受 MAX_OUTPUT_CHARS（20 万字）约束，
+ * 合并后的结果与桌面端一致，不套用单次回复的 20 万字上限，只按 24 KB 模板上限记 overBytes。
+ */
+function scoreMergedItem(item, mergedRawFields) {
+  const foldedFields = mergedRawFields
+    .map((f) => ({ group: foldRadicals(String(f.group ?? "").trim()), key: foldRadicals(String(f.key ?? "").trim()), value: foldRadicals(String(f.value ?? "")) }))
+    .filter((f) => f.group && f.key);
+  const normalized = globalThis.ResumeProAIHelpers.normalizeParsedFields(foldedFields);
+  if (!normalized.length) return failedRows(item, FAILURES.EMPTY);
+  const radicalFields = mergedRawFields.filter((f) => countRadicals(f.value) > 0).length;
+  return {
+    ceiling: scoreFieldsAgainst(item.reachable, item.text, foldedFields, normalized),
+    full: scoreFieldsAgainst(item.expected, item.text, foldedFields, normalized),
+    radicalFields,
+  };
+}
+
+function desktopErrorCode(res, reply) {
+  const status = Number.isInteger(reply?.httpStatus)
+    ? reply.httpStatus
+    : Number.isInteger(res?.httpStatus) ? res.httpStatus : null;
+  if (status && status >= 400) return `AI_HTTP_${status}`;
+  const reason = String(reply?.reason || res?.errorCode || "");
+  if (reason === "network") return "AI_NETWORK";
+  if (reason === "not_configured") return "AI_NOT_CONFIGURED";
+  if (reason === "auth") return "AI_HTTP_401";
+  if (reason === "rate_limited") return "AI_HTTP_429";
+  if (reason === "timeout") return "AI_TIMEOUT";
+  if (reason === "cancelled" || reason === "aborted") return "AI_CANCELLED";
+  if (reason === "response_too_large") return "AI_OUTPUT_TOO_LARGE";
+  return "AI_BAD_RESPONSE";
+}
+
 /** 用产品的 parseRawModelReply + mergeRawParsedSegments 合并多段回复并打分。 */
-export function scoreSegmentedReplies(item, segmentReplies) {
+export function scoreSegmentedReplies(item, segmentReplies, { totalSegments = segmentReplies.length, skippedSegments = [] } = {}) {
   const succeeded = [];
   let firstFailure = FAILURES.REQUEST;
   let failedCount = 0;
@@ -444,20 +544,27 @@ export function scoreSegmentedReplies(item, segmentReplies) {
       if (failedCount === 1) firstFailure = code;
     }
   }
+  const segSummary = {
+    total: totalSegments,
+    ok: succeeded.length,
+    failed: failedCount,
+    skipped: skippedSegments.length,
+    ...(skippedSegments.length ? { skippedSegments: [...skippedSegments] } : {}),
+  };
   if (!succeeded.length) {
-    return { ...failedRows(item, firstFailure), segments: { total: segmentReplies.length, ok: 0, failed: failedCount } };
+    return { ...failedRows(item, firstFailure), segments: segSummary };
   }
   const merged = mergeRawParsedSegments(succeeded);
   return {
-    ...scoreItem(item, JSON.stringify(merged)),
-    segments: { total: segmentReplies.length, ok: succeeded.length, failed: failedCount },
+    ...scoreMergedItem(item, merged),
+    segments: segSummary,
   };
 }
 
 /**
  * 走产品的分段与合并流程评测单份简历文件：
  * - 未超过分段阈值（chunks.length <= 1）走原来的单次请求；
- * - 超过分段阈值（如 09、10 号长简历）按产品 splitResumeText 的结果依次发请求，再用产品 mergeRawParsedSegments 合并去重后打分。
+ * - 超过分段阈值（如 09、10 号长简历）按产品 splitResumeText 的结果依次发请求，遇致命错误复用产品 shouldStopRemainingSegments 停下后续段并记下未发段，再用产品 mergeRawParsedSegments 合并去重后打分。
  */
 export async function evaluateItemSegmented(item, { run = 1, mock = null, model = null, client = null, signal = null, onRaw = null, log = () => {} } = {}) {
   if (!item.segmented) {
@@ -477,9 +584,13 @@ export async function evaluateItemSegmented(item, { run = 1, mock = null, model 
 
   const segmentReplies = [];
   const requests = [];
+  const skippedSegments = [];
   let protocol = mock ? "mock" : null;
   for (let i = 0; i < item.chunks.length; i += 1) {
-    if (signal?.aborted) break;
+    if (signal?.aborted) {
+      for (let j = i; j < item.chunks.length; j += 1) skippedSegments.push(`${item.id}#${j + 1}`);
+      break;
+    }
     const chunk = item.chunks[i];
     const segItem = `${item.id}#${i + 1}`;
     if (mock) {
@@ -495,10 +606,15 @@ export async function evaluateItemSegmented(item, { run = 1, mock = null, model 
       usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
     segmentReplies.push({ ok: reply.ok, text: typeof res.text === "string" ? res.text : "", failure: FAILURES.REQUEST });
     requests.push(requestRow(segItem, run, reply.ok ? res : { ...res, ok: false, errorCode: res.errorCode || reply.reason }));
+    if (!reply.ok && shouldStopRemainingSegments(desktopErrorCode(res, reply))) {
+      for (let j = i + 1; j < item.chunks.length; j += 1) skippedSegments.push(`${item.id}#${j + 1}`);
+      break;
+    }
   }
-  const rows = scoreSegmentedReplies(item, segmentReplies);
+  const rows = scoreSegmentedReplies(item, segmentReplies, { totalSegments: item.chunks.length, skippedSegments });
   if (!mock) {
-    log(`${item.id} run${run}（${item.chunks.length} 段，成功 ${rows.segments.ok}）: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}`}`);
+    const skippedNote = skippedSegments.length ? `，未发 ${skippedSegments.length} 段` : "";
+    log(`${item.id} run${run}（${item.chunks.length} 段，成功 ${rows.segments.ok}${skippedNote}）: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}`}`);
   }
   return { rows, requests, protocol };
 }
@@ -631,7 +747,12 @@ export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = n
       if (!reply && request.ok) missing += 1;
       return { ok: Boolean(request.ok && reply), text: reply?.text || "", failure: FAILURES.REQUEST };
     });
-    results.push({ item: itemId, run, rows: scoreSegmentedReplies(item, segReplies) });
+    const sentNos = new Set(sorted.map((r) => Number(/#(\d+)$/.exec(String(r.item))?.[1] || 0)));
+    const skippedSegments = [];
+    for (let segNo = 1; segNo <= item.chunks.length; segNo += 1) {
+      if (!sentNos.has(segNo)) skippedSegments.push(`${itemId}#${segNo}`);
+    }
+    results.push({ item: itemId, run, rows: scoreSegmentedReplies(item, segReplies, { totalSegments: item.chunks.length, skippedSegments }) });
   }
   const score = buildFilesScore(corpus, results);
   score.details.missingReplies = missing;

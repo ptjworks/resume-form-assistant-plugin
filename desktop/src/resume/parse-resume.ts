@@ -1,10 +1,10 @@
 import type { TemplateGroupView } from "../api.ts";
-import { charLength, MAX_CHUNK_TEXT_CHARS, mergeRawParsedSegments, splitResumeText } from "./parse-chunks.ts";
+import { charLength, MAX_CHUNK_TEXT_CHARS, mergeRawParsedSegments, shouldStopRemainingSegments, splitResumeText } from "./parse-chunks.ts";
 import type { ResumeChunk, SplitResumeOptions } from "./parse-chunks.ts";
 import { parseHelpers, RESUME_PARSE_SYSTEM_PROMPT, RESUME_PARSE_USER_PREFIX } from "./parse-helpers.ts";
 import type { ParsedField } from "./parse-helpers.ts";
 
-export { charLength, MAX_CHUNK_TEXT_CHARS, mergeRawParsedSegments, splitResumeText };
+export { charLength, MAX_CHUNK_TEXT_CHARS, mergeRawParsedSegments, shouldStopRemainingSegments, splitResumeText };
 export type { ResumeChunk, SplitResumeOptions };
 
 // 与插件 ai-worker.js parseJsonContent 一致。
