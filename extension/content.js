@@ -5687,7 +5687,7 @@
       if (["custom-select", "cascader"].includes(entry.controlKind)) {
         const texts = self.ResumeProCustomControls?.readSelection?.(entry)?.texts || [];
         // 日期框（北森日历按下拉认）：按页面显示的精度比，不按文字模糊匹配。
-        if (/^\s*\d{4}\s*[-./年]\s*\d{1,2}/.test(String(value))) return texts.length === 1 && sameDateAsPage(texts[0], value);
+        if (/^\s*\d{4}\s*[-./年]\s*\d{1,2}/.test(helpers?.numericDateText?.(value) ?? String(value))) return texts.length === 1 && sameDateAsPage(texts[0], value);
         return matches(texts);
       }
       if (isSelectElement(el)) return matches([el.options[el.selectedIndex]?.text || ""]);
@@ -5703,7 +5703,8 @@
   // 资料只有年月按 1 日（和日历选 1 号一致）。
   function sameDateAsPage(shown, value) {
     const parse = text => {
-      const hit = /(\d{4})\s*[-/.年]\s*(\d{1,2})(?:\s*[-/.月]\s*(\d{1,2}))?/.exec(String(text || ""));
+      const raw = String(text || "");
+      const hit = /(\d{4})\s*[-/.年]\s*(\d{1,2})(?:\s*[-/.月]\s*(\d{1,2}))?/.exec(self.ResumeProAIHelpers?.numericDateText?.(raw) ?? raw);
       return hit ? { y: hit[1], m: hit[2].padStart(2, "0"), d: hit[3] ? hit[3].padStart(2, "0") : null } : null;
     };
     const page = parse(shown), want = parse(value);
@@ -6828,7 +6829,8 @@
   const DATE_TEXT_HINT = /出生|生日|日期|年月|时间|date|birth|time/i;
 
   function parseDateText(text) {
-    const s = String(text ?? "").normalize("NFKC").trim();
+    const raw = String(text ?? "").normalize("NFKC").trim();
+    const s = self.ResumeProAIHelpers?.numericDateText?.(raw) ?? raw;
     const dashed = /^(\d{4})([-/.])(\d{1,2})(?:\2(\d{1,2}))?$/.exec(s);
     const written = /^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*[日号]?)?$/.exec(s);
     const year = /^(\d{4})\s*年?$/.exec(s);

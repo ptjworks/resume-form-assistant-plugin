@@ -1451,7 +1451,8 @@
     if (info.library === 'yui') return await pickYui(ctx, desired[0], h, info, state);
     // 日期（带月份的值、「至今」，或宿主按日期控件交来的）：只在点开的是日历时操作，见 pickDate。
     const dateWanted = info.library === 'generic' && !info.cascade
-      && (ctx.kind === 'date' || DATE_VALUE.test(desired[0]) || PRESENT.test(desired[0]));
+      && (ctx.kind === 'date' || DATE_VALUE.test(h.helpers.numericDateText?.(h.helpers.rangeDateParts?.(desired[0])?.[0] ?? desired[0]) ?? desired[0])
+        || PRESENT.test(desired[0]));
     // 通用路线：组件上显示的已经就是要填的值（整段或中文部分完全相同），不再点开。
     // 「勾选 + 确定」式弹层右侧的「已选」栏会把已选项再列一遍，点开反而分不清两个同名选项（金发民族）。
     const bossLabel = String(ctx.entry?.binding?.label || '').trim();
