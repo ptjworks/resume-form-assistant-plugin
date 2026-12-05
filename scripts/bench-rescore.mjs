@@ -10,6 +10,7 @@
 // 简历文件 .inputs.jsonl（发出去的提取文字）。语料默认读仓库里的；跑分时用的是别的语料就给 --corpus（语料版本对不上就报错）。
 // 改写结果文件里的 score（requests 不动），加 rescoredAt 和 scorerAtRescore（这次打分用的打分器版本；versions 不动，记的是跑分时的版本）。
 // 没有原文的结果文件跳过并列出来。原文里缺的回答算没答上，但不算格式错，个数记在 details.missingReplies。
+// 哪一份重新打分出错，整个目录一份都不改（先全部打完分再一起写回）。
 import { existsSync, readdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -89,10 +90,13 @@ export function rawRoot(rawDir, resultsDir) {
   return existsSync(nested) ? nested : rawDir;
 }
 
+// 先把这个目录里每一份都重新打完分，全部成功了才一起写回：哪一份出错（原文有重复的行、语料对不上……）就一份都不改，
+// 报错里写明是哪一份。不会出现前面几份已经换了、后面几份还是旧分数的半截目录。
 export async function rescoreDir({ resultsDir, rawDir, corpusDir = "", cacheDir = undefined, log = console.log }) {
   const summary = { rescored: 0, skipped: [], missingReplies: 0 };
   const loaded = new Map();
   const root = rawRoot(rawDir, resultsDir);
+  const pending = [];
   for (const name of readdirSync(resultsDir).sort()) {
     const match = name.match(new RegExp(`^(.+)__(${RESCORABLE.join("|")})__r(\\d+)\\.json$`));
     if (!match) continue;
@@ -105,13 +109,20 @@ export async function rescoreDir({ resultsDir, rawDir, corpusDir = "", cacheDir 
     const sidecar = rescorer.sidecar ? read(`${base}.${rescorer.sidecar}`) : "";
     if (rescorer.sidecar && !sidecar && !rescorer.optionalSidecar) { summary.skipped.push(name); log(`  没有 .${rescorer.sidecar}，跳过：${name}`); continue; }
     if (!loaded.has(task)) loaded.set(task, await rescorer.load({ corpusDir, cacheDir }));
-    const before = result.score;
-    const next = await loaded.get(task)({ result, rawText: readFileSync(`${base}.jsonl`, "utf8"), sidecar });
+    let next;
+    try {
+      next = await loaded.get(task)({ result, rawText: readFileSync(`${base}.jsonl`, "utf8"), sidecar });
+    } catch (error) {
+      throw new Error(`${name}：${error?.message || error}（这个目录里的结果一份都没改）`);
+    }
+    pending.push({ name, file, before: result.score, next, describe: rescorer.describe });
+  }
+  for (const { name, file, before, next, describe } of pending) {
     writeFileSync(`${file}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
     renameSync(`${file}.tmp`, file);
     summary.rescored += 1;
     summary.missingReplies += next.score.details.missingReplies || 0;
-    log(`  ${name}：${rescorer.describe(before, next)}${next.score.details.missingReplies ? `，缺原文 ${next.score.details.missingReplies}` : ""}`);
+    log(`  ${name}：${describe(before, next)}${next.score.details.missingReplies ? `，缺原文 ${next.score.details.missingReplies}` : ""}`);
   }
   return summary;
 }

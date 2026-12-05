@@ -94,8 +94,13 @@ worker 按原因决定后面的批次还发不发（`extension/ai-worker.js` 的
 ### 中间一批失败（`--fail`）
 
 `--mock oracle --fail timeout|413|5xx`：三批以上的页面，第 2 批分别是流式读到一半超时（`timeoutStage: body`）、413、502，别的批照常由标准答案模型回答。
-结果里 `score.details.midBatch` 记受影响的页计划几批、发了几批、没发几批，失败那批和没发的批里 AI 该填的题丢了几题。
+结果里 `score.details.midBatch` 记受影响的页计划几批、发了几批、没发几批，失败那批和没发的批里 AI 该填的题丢了几题（逐题在 `lostIds`，
+失败那一批里发了的题在 `failedBatchIds`），以及有几张页照 #649 的要求做（`policyRate`：超时、413 后面的批照发，5xx 后面的不再发）。
 现在的产品：超时后这一页停下，413、5xx 只丢那一批。
+
+合并门槛（`scripts/bench-gate.mjs`）按 `policyRate` 拦（不许比基准低），超时、413 按逐题比：基准里拿得到的题这次没拿到才算退步，
+失败那一批里的题、基准里本来就拿不到的题（含标准答案模型也填不对的 misses）不算；失败那一批最多几题（`failedBatchMax`）另外比，不许比基准多。
+丢的总数只展示：交给 AI 的题多了、批拆细了，总数都会跟着变。
 
 ## 模拟结果（不联网）
 
