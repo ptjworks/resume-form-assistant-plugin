@@ -39,13 +39,14 @@
 // 只跑几份用环境变量 RESUME_FILES_ITEMS=01,12）。难版一遍的请求和 token 比旧语料多得多，跑之前先用 --mock 看估算。
 // 接进来的评测要导出 runBenchTask({ task, model, runs, client, rawDir, concurrency })，用传进来的 client.complete 发请求，
 // 交回统一格式（scripts/lib/bench-common.mjs）。
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ROOT, TASKS, safeName, safeNameClashes, insideRepo, parseRuns, repairJsonlTail } from "./lib/bench-common.mjs";
 import { usageComplete } from "./lib/model-client.mjs";
 import { currentVersions, describeVersions, sameVersions, versionDirName } from "./lib/bench-version.mjs";
-import { PUBLIC_CORPUS, TASK_KIND, resolveCorpus } from "./lib/hard-corpus.mjs";
+import { TASK_KIND, isPublicCorpus, publicCorpus, resolveCorpus } from "./lib/hard-corpus.mjs";
 
 export const MAX_CONCURRENCY = 8;
 export const MAX_PER_MODEL = 3;
@@ -104,9 +105,10 @@ export function versionsByTask(tasks, corpusDir = "", env = process.env) {
   const out = {};
   for (const task of tasks) {
     const kind = TASK_KIND[task];
-    const corpus = kind ? resolveCorpus(corpusDir, kind).version : PUBLIC_CORPUS;
+    const corpus = kind ? resolveCorpus(corpusDir, kind).version : publicCorpus(task);
     const subset = SUBSET_ENV[task] ? String(env[SUBSET_ENV[task]] || "").split(",").map((x) => x.trim()).filter(Boolean).sort().join(",") : "";
-    out[task] = currentVersions(subset ? { ...corpus, subset, key: `${corpus.key}-only-${subset.replace(/[^\w.-]+/g, "_").slice(0, 40)}` } : corpus);
+    // 几份的清单整个取散列：截断的话长清单只差最后几份会撞成同一个版本。清单原样记在 corpus.subset。
+    out[task] = currentVersions(subset ? { ...corpus, subset, key: `${corpus.key}-only-${createHash("sha256").update(subset).digest("hex").slice(0, 12)}` } : corpus);
   }
   return out;
 }
@@ -114,7 +116,7 @@ export function versionsByTask(tasks, corpusDir = "", env = process.env) {
 // 这一次的结果目录：<base>/<三个版本拼成的目录名>。几个任务的语料版本不一样时（公开 + 难版），目录名按难版语料。
 export function versionedDir(base, versions) {
   const list = Object.values(versions);
-  const hard = list.find((v) => v.corpus.key !== PUBLIC_CORPUS.key) || list[0];
+  const hard = list.find((v) => !isPublicCorpus(v.corpus)) || list[0];
   return join(base, versionDirName(hard));
 }
 
@@ -398,9 +400,9 @@ async function main(argv) {
   let versions;
   try { versions = versionsByTask(tasks, corpusDir); } catch (error) { console.error(error.message); process.exit(2); }
   const resultsDir = versionedDir(baseResultsDir, versions);
-  const rawDir = join(baseRawDir, versionDirName(Object.values(versions).find((v) => v.corpus.key !== PUBLIC_CORPUS.key) || Object.values(versions)[0]));
+  const rawDir = join(baseRawDir, versionDirName(Object.values(versions).find((v) => !isPublicCorpus(v.corpus)) || Object.values(versions)[0]));
   const sample = Object.values(versions)[0];
-  console.log(`版本：${describeVersions(Object.values(versions).find((v) => v.corpus.key !== PUBLIC_CORPUS.key) || sample)}`);
+  console.log(`版本：${describeVersions(Object.values(versions).find((v) => !isPublicCorpus(v.corpus)) || sample)}`);
   console.log(`结果写到 ${resultsDir}\n原文写到 ${rawDir}`);
   if (sample.product.dirty) console.log("注意：工作区有没提交的改动，这次的结果不能当正式基线（结果里记了改动的散列）。");
   const runs = parseRuns(option("--runs"), { fallback: 3, max: 10 });

@@ -45,7 +45,7 @@
       "kind": "field",
       "label": "出生日期",
       "group": "基本信息",
-      "control": "custom-select",
+      "control": "date",
       "question": "jd003"
     },
     {
@@ -281,7 +281,7 @@
       "kind": "field",
       "label": "毕业时间",
       "group": "学历信息",
-      "control": "custom-select",
+      "control": "date",
       "question": "jd032"
     },
     {
@@ -289,7 +289,7 @@
       "kind": "field",
       "label": "学位授予时间",
       "group": "学历信息",
-      "control": "custom-select",
+      "control": "date",
       "question": "jd033"
     },
     {

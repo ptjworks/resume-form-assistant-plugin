@@ -161,7 +161,18 @@ test("结果里记下产品提交、打分器、语料三个版本和实际跑�
   assert.deepEqual(again.versions, output.versions, "versions 记的是跑分时的版本");
   // 旁注少了一页：停下，不拿缩小的分母重新打分。
   const short = pagesText.trim().split("\n").slice(0, -1).join("\n");
-  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: short, corpus }), /只有 1 页，跑分时做完了 2 页/);
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: short, corpus }), /有 1 页，跑分时做完了 2 页/);
+  // 同一个文件里以前跑的（另一行 __references__ 之前的）不算；这次之后又混进来别的遍、别的发法、少了题的行：都停下。
+  const lines = pagesText.trim().split("\n");
+  assert.deepEqual(hard.rescoreFromRaw({ result: output, pagesText: [...lines.slice(1), ...lines].join("\n"), corpus, now: "t" }).score, output.score);
+  const extra = JSON.stringify({ ...JSON.parse(lines[1]), run: 2 });
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: [...lines, extra].join("\n"), corpus }), /不在这次跑分里/);
+  const valuesRef = JSON.stringify({ ...JSON.parse(lines[0]), mode: "values" });
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: [valuesRef, ...lines.slice(1)].join("\n"), corpus }), /发法/);
+  const page = JSON.parse(lines[1]);
+  const lost = JSON.stringify({ ...page, fields: page.fields.slice(1) });
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: [lines[0], lost, ...lines.slice(2)].join("\n"), corpus }), /少了这些题/);
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText, corpus: { ...corpus, version: { ...corpus.version, key: "other" } } }), /--corpus/);
 
   // bench-rescore：结果目录 + 原文目录 + --corpus。
   const { rescoreDir } = await import("../scripts/bench-rescore.mjs");
@@ -258,7 +269,8 @@ test("难版语料：标准答案模型满分、空回答 0、每题都填编造
     assert.equal(oracle.score.primary, 1, `${mode} 标准答案模型`);
     assert.ok(oracle.score.details.aiQuestions > 1000);
     assert.deepEqual(Object.keys(oracle.score.details.bySize), ["≤100", "100–200", "200–300"]);
-    if (mode === "keys") assert.equal(oracle.score.details.productGaps.not_sent, 27);
+    // 27 是仓库里这一份语料 12-05 校准的数；换一份语料（BENCH_CORPUS）不比。
+    if (mode === "keys" && !HARD) assert.equal(oracle.score.details.productGaps.not_sent, 27);
     const empty = await hard.evaluateHard(corpus, { mode, complete: hard.emptyModel });
     assert.equal(empty.score.primary, 0);
     const always = await hard.evaluateHard(corpus, { mode, always: true });

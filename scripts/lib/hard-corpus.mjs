@@ -50,8 +50,9 @@ export function resolveCorpus(arg, kind) {
     dir = join(path, sub);
   } else if (basename(path) === sub || LOOKS_LIKE[kind](path)) {
     dir = path;
-    // 子目录的上一级也是语料根目录（有 corpus.json，或就是仓库里的 tests/fixtures）时，版本按根目录算，和直接给根目录一样。
-    root = existsSync(join(dirname(path), "corpus.json")) || resolve(dirname(path)) === REPO_CORPUS ? dirname(path) : null;
+    // 子目录的上一级也是语料根目录（有 corpus.json，或就是仓库里的 tests/fixtures）、并且这个子目录就是根目录里那一份（名字是 ${sub}）时，
+    // 版本按根目录算，和直接给根目录一样；名字不是 ${sub} 的（/holdout/candidate）根目录的版本管不到它，按它自己的内容算。
+    root = basename(path) === sub && (existsSync(join(dirname(path), "corpus.json")) || resolve(dirname(path)) === REPO_CORPUS) ? dirname(path) : null;
   } else {
     throw new Error(`${path} 里没有 ${sub}/：给语料根目录或 ${sub} 子目录。`);
   }
@@ -59,5 +60,14 @@ export function resolveCorpus(arg, kind) {
   return { dir, root, version };
 }
 
-// 普通版任务的语料（tests/fixtures 里的 fill-eval/ 等）跟着产品提交走，不另算版本。
+// 普通版任务的语料（tests/fixtures 里的 fill-eval/ 等）。PUBLIC_CORPUS 是没指明任务时的占位；
+// 跑分时用 publicCorpus(task)：按那个任务语料目录的内容算版本（不在 git 里、或者改了没提交，改了一个字版本也会变）。
 export const PUBLIC_CORPUS = Object.freeze({ name: "public", version: null, key: "public" });
+export const PUBLIC_DIRS = { "fill-keys": "fill-eval", "fill-values": "fill-eval", "deep-analysis": "sites", "control-recognition": "control-recognition",
+  "resume-parse": "resume-parse" };
+export function publicCorpus(task) {
+  const sub = PUBLIC_DIRS[task];
+  if (!sub) return PUBLIC_CORPUS;
+  return { name: "public", version: null, key: `public-${dirHash(join(REPO_CORPUS, sub)).hash.slice(0, 12)}` };
+}
+export const isPublicCorpus = (corpus) => corpus?.name === "public";

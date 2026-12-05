@@ -31,6 +31,10 @@ test("填表语料、深度分析的资料和网页和生成器按固定种子�
     const onPage = new Set([...html.matchAll(/data-bq="([^"]+)"/g)].map((match) => match[1]));
     const missing = gold.questions.filter((q) => !onPage.has(q.id)).map((q) => q.id);
     assert.deepEqual(missing, [], `${name} 的标准答案里有网页上没有的题号`);
+    // 反过来：网页上每个题号都有一条标准答案（一题一条，删掉一条再改 counts 也查得出来）。
+    const inGold = new Set(gold.questions.map((q) => q.id));
+    assert.equal(inGold.size, gold.questions.length, `${name} 的标准答案里有重复的题号`);
+    assert.deepEqual([...onPage].filter((id) => !inGold.has(id)), [], `${name} 网页上有题号没进标准答案`);
     assert.deepEqual(gold.counts, Object.fromEntries(Object.keys(gold.counts).map((kind) => [kind, gold.questions.filter((q) => q.kind === kind).length])));
   }
 });

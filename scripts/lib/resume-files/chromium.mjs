@@ -98,10 +98,20 @@ export async function launchChromium({ log = () => {} } = {}) {
       for (const listener of listeners) listener(message);
     }
   };
+  // Chromium 中途退出、连接断开：还在等的命令都报错（不然 render 一直等下去，清理也跑不到）；之后再发的也直接报错。
+  let disconnected = null;
+  const dropAll = (why) => {
+    disconnected ||= new Error(why);
+    for (const { reject } of waiting.values()) reject(disconnected);
+    waiting.clear();
+  };
+  socket.onclose = () => dropAll("Chromium 的调试连接断了");
+  child.once("exit", () => dropAll("Chromium 退出了"));
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    if (disconnected) { reject(disconnected); return; }
     const id = nextId++;
     waiting.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    try { socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })); } catch (error) { waiting.delete(id); reject(error); }
   });
   const once = (method, sessionId, timeoutMs = 30_000) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => { listeners.delete(listener); reject(new Error(`等 ${method} 超时`)); }, timeoutMs);
@@ -148,8 +158,7 @@ export async function launchChromium({ log = () => {} } = {}) {
   }
 
   async function close() {
-    await send("Browser.close").catch(() => {});
-    await cleanup();
+    try { await send("Browser.close").catch(() => {}); } finally { await cleanup(); }
   }
 
   return { render, close, pid: child.pid };

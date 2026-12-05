@@ -20,7 +20,7 @@
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-deep-hard.mjs [--corpus <语料目录>] --model <id> --confirm-paid [--out result.json] [--raw-dir <仓库外的目录>]
 // 原文目录里另写 <模型>__deep-analysis-hard.outline.jsonl：每页发出去的大纲和「大纲编号 → 题号」，重新打分时用它，不用重新生成大纲。
 // 大纲在 jsdom 里生成要几分钟：按「产品代码版本 + 网页散列 + 脱敏值散列」缓存到 --cache-dir（默认系统临时目录下 resume-pro-bench/cache）。
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -30,9 +30,9 @@ import { defaultModelClient } from "./lib/model-client.mjs";
 import { desktopComplete } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns, progressOf, insideRepo, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
 import { parseOutline } from "./eval-deep-analysis.mjs";
-import { buildResumeFields } from "./eval-fill.mjs";
+import { templateProfileFields } from "./eval-fill.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
-import { currentVersions, describeVersions, productVersion } from "./lib/bench-version.mjs";
+import { checkRescoreCorpus, currentVersions, describeVersions, productVersion } from "./lib/bench-version.mjs";
 
 const require = createRequire(import.meta.url);
 const deep = require("../extension/deep-analysis.js");
@@ -45,7 +45,7 @@ const REQUIRED_KIND = "field";
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
 // 和 content.js 的 deepResumeValues 一样：整项值，长值再按标点切成 4 字以上的几段（大纲按它们脱敏）。
-// 资料和 content.js 交过去的一样拼（eval-fill.mjs 的 buildResumeFields：模板 + 我的信息 + 本网站存过的回答）。
+// 资料和 content.js 深度分析的 prepare() 交过去的一样拼：模板 + 我的信息（eval-fill.mjs 的 templateProfileFields），不含本网站存过的回答（那些只给填表）。
 // content.js 改了交给脱敏器的内容（#649 D），这里要跟着改。
 export function deepResumeValues(resumeFields) {
   const values = [];
@@ -63,7 +63,7 @@ export function deepResumeValues(resumeFields) {
 export function loadDeepHard(dir, { version = null } = {}) {
   if (!dir) throw new Error("loadDeepHard 要 deep-hard 语料目录。");
   const resume = JSON.parse(readFileSync(join(dir, "resume.json"), "utf8"));
-  const resumeValues = deepResumeValues(buildResumeFields(resume));
+  const resumeValues = deepResumeValues(templateProfileFields(resume));
   const pages = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
     const base = join(dir, entry.name);
     if (!existsSync(join(base, "page.html")) || !existsSync(join(base, "questions.json"))) return null;
@@ -104,6 +104,7 @@ export function foldedRefs(parts, order, typeOf) {
   return folded;
 }
 
+const pageUrl = (page) => page.gold.url || `https://jobs.example.test/${page.name}/apply`;
 const isVisibleFor = (rule) => {
   if (rule && rule !== "hidden-attr-or-inline-display-none") throw new Error(`不认识的可见性规则：${rule}`);
   return (el) => !el.closest("[hidden], [style*='display: none'], [style*='display:none']");
@@ -113,7 +114,7 @@ const isVisibleFor = (rule) => {
 // parts（每份的文字和编号）、info（每个编号：控件还是按钮、题号 bq、陷阱 nf、在第几份）、order（编号顺序）、stats。
 export function buildPageOutline(page, resumeValues) {
   const { JSDOM } = require("jsdom");
-  const doc = new JSDOM(page.html, { url: page.gold.url || `https://jobs.example.test/${page.name}/apply` }).window.document;
+  const doc = new JSDOM(page.html, { url: pageUrl(page) }).window.document;
   const result = outlineApi.build(doc, { isVisible: isVisibleFor(page.gold.visibility), fieldScan, resumeValues });
   const partOf = new Map();
   result.parts.forEach((part, index) => part.refs.forEach((ref) => partOf.set(ref, index + 1)));
@@ -129,7 +130,9 @@ export function buildPageOutline(page, resumeValues) {
 // 缓存：产品代码版本（只看 extension/、desktop/src/ 和依赖锁，含没提交的改动）+ 网页散列 + 脱敏值散列。cacheDir 为空就不缓存。
 const memoryCache = new Map();
 export function cachedOutline(page, corpus, { cacheDir = DEFAULT_CACHE_DIR } = {}) {
-  const key = sha([productVersion().tree, page.htmlSha, corpus.resumeSha, "deep-outline-v1"].join("\n")).slice(0, 24);
+  // 网页地址（判断跨站链接）和可见性规则也会改大纲：一起进键。规则不认识的话这里就报错，不去读缓存。
+  isVisibleFor(page.gold.visibility);
+  const key = sha([productVersion().tree, page.htmlSha, corpus.resumeSha, pageUrl(page), page.gold.visibility || "", "deep-outline-v1"].join("\n")).slice(0, 24);
   if (memoryCache.has(key)) return memoryCache.get(key);
   // 读之前就查：仓库里的缓存不读也不写。
   if (cacheDir && insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
@@ -142,8 +145,10 @@ export function cachedOutline(page, corpus, { cacheDir = DEFAULT_CACHE_DIR } = {
     outline = buildPageOutline(page, corpus.resumeValues);
     if (file) {
       mkdirSync(join(cacheDir, "deep-outline"), { recursive: true });
-      writeFileSync(`${file}.tmp`, JSON.stringify(outline));
-      renameSync(`${file}.tmp`, file);
+      // 每个写的进程用自己的临时文件名，几个进程同时生成同一页也不会互相改名改掉。
+      const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(tmp, JSON.stringify(outline));
+      renameSync(tmp, file);
     }
   }
   memoryCache.set(key, outline);
@@ -402,9 +407,15 @@ export function outlineWriter(rawDir, model, task = "deep-analysis-hard") {
 }
 
 // 用已经存下的模型原文重新打分，不发请求（改了标注或打分规则时用）。原文每行 { item: "<页面>#<第几份>", run, ok, errorCode, text }，
-// 同一页同一遍同一份有几行时取最后一行。大纲：有 outlineText（.outline.jsonl）就用跑分时发出去的那份；没有就用这一份代码现生成
-// （12-05 校准的原文没有存大纲；那时的 page-outline.js 和现在一样才对得上，对不上的编号会让整页作废）。
-export function rescoreFromRaw({ result, rawText, corpus, outlineText = "", cacheDir = DEFAULT_CACHE_DIR, now = new Date().toISOString() }) {
+// 同一页同一遍同一份有几行时取最后一行。大纲用跑分时发出去的那份（outlineText，.outline.jsonl），每页都要有。
+// 只有没记版本的旧结果（12-05 校准，没存大纲）可以 rebuildOutline 用这一份代码现生成：那时的 page-outline.js 和现在一样才对得上，
+// 对不上的编号会指到别的题或让整页作废。语料要用跑分时那一份。
+export function rescoreFromRaw({ result, rawText, corpus, outlineText = "", rebuildOutline = false, cacheDir = DEFAULT_CACHE_DIR, now = new Date().toISOString() }) {
+  checkRescoreCorpus(result, corpus.version);
+  if (!outlineText && (result.versions || !rebuildOutline)) {
+    throw new Error(result.versions ? `${result.model}：没有跑分时的大纲（.outline.jsonl），不能重新打分（现生成的大纲编号可能对不上）。`
+      : `${result.model}：没有跑分时的大纲。这是没记版本的旧结果，确认那时的 page-outline.js 和现在一样，再加 --rebuild-outline 现生成。`);
+  }
   const replies = new Map();
   for (const line of String(rawText).split("\n")) {
     if (!line.trim()) continue;
@@ -421,6 +432,7 @@ export function rescoreFromRaw({ result, rawText, corpus, outlineText = "", cach
     const page = byName.get(name);
     if (!page) throw new Error(`语料里没有 ${name}：用跑分时的那份语料（--corpus）`);
     const entry = stored.get(name);
+    if (outlineText && !entry) throw new Error(`.outline.jsonl 里没有 ${name} 的大纲：旁注不完整，不能重新打分。`);
     if (entry && entry.htmlSha !== page.htmlSha) throw new Error(`${name} 的网页和跑分时的不一样：用跑分时的那份语料`);
     const ready = preparePage(page, entry ? entry.outline : cachedOutline(page, corpus, { cacheDir }));
     prepared.set(name, ready);
@@ -433,6 +445,14 @@ export function rescoreFromRaw({ result, rawText, corpus, outlineText = "", cach
     const key = `${request.run}|${name}`;
     if (!jobs.has(key)) jobs.set(key, { run: request.run, page: pageFor(name), requests: [] });
     jobs.get(key).requests.push(request);
+  }
+  // 大纲一份都没有的页（看得见的题和按钮都没有）跑分时不发请求，但照样算一行（必答题全算漏）：重新打分也要有这一行。
+  // 遍号用结果里请求的遍号（bench-models 分遍跑时单遍的结果记成第 2 遍、第 3 遍），没有请求时按 1…runs。
+  const runNumbers = [...new Set(result.requests.map((request) => request.run))];
+  if (!runNumbers.length) for (let run = 1; run <= (Number(result.runs) || 1); run++) runNumbers.push(run);
+  for (const [name, entry] of stored) {
+    if (entry.outline?.parts?.length) continue;
+    for (const run of runNumbers) if (!jobs.has(`${run}|${name}`)) jobs.set(`${run}|${name}`, { run, page: pageFor(name), requests: [] });
   }
   let missing = 0;
   const rows = [...jobs.values()].map(({ run, page, requests }) => {
@@ -475,11 +495,12 @@ async function main(argv) {
   if (only) corpus.pages = corpus.pages.filter((page) => only.has(page.name));
   const pct = (x) => (x === null || x === undefined ? "—" : `${(x * 100).toFixed(1)}%`);
   if (option("--rescore")) {
-    // 重新打分：--rescore <跑分结果.json> --raw <同一次的原文 .jsonl> [--raw-outline <同一次的 .outline.jsonl>] --out <新文件>（不覆盖原来的结果）。
+    // 重新打分：--rescore <跑分结果.json> --raw <同一次的原文 .jsonl> --raw-outline <同一次的 .outline.jsonl> --out <新文件>（不覆盖原来的结果）。
+    // 没记版本、也没存大纲的旧结果：把 --raw-outline 换成 --rebuild-outline（用这一份代码现生成大纲）。
     if (!option("--raw") || !option("--out")) { console.error("--rescore 要配 --raw 和 --out。"); process.exit(2); }
     if (resolve(option("--out")) === resolve(option("--rescore"))) { console.error("--out 不能是原来的结果文件。"); process.exit(2); }
     const before = JSON.parse(readFileSync(option("--rescore"), "utf8"));
-    const after = rescoreFromRaw({ result: before, rawText: readFileSync(option("--raw"), "utf8"), corpus, cacheDir,
+    const after = rescoreFromRaw({ result: before, rawText: readFileSync(option("--raw"), "utf8"), corpus, cacheDir, rebuildOutline: argv.includes("--rebuild-outline"),
       outlineText: option("--raw-outline") ? readFileSync(option("--raw-outline"), "utf8") : "" });
     writeFileSync(option("--out"), `${JSON.stringify(after, null, 2)}\n`);
     const d = after.score.details;

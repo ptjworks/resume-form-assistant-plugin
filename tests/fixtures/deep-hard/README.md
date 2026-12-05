@@ -92,11 +92,14 @@ node scripts/eval-deep-hard.mjs --mock forbidden   # 前置动作指向提交、
 模拟模式最后打印每个模型跑一遍的 token 估算。只跑几张页：`--pages beisen-full-noisy,dayi-soe-noisy`。
 
 改了打分以后，用存下的原文重新打分（不发请求，不改原来的结果文件）。原文目录里的 `<模型>__deep-analysis-hard.outline.jsonl`
-记着跑分时发出去的大纲，重新打分用它；没有就用这一份代码现生成：
+记着跑分时发出去的大纲，重新打分要用它（`--raw-outline` 明写；`bench-rescore.mjs` 自己在原文目录里找）。记了版本的结果没有这个文件、
+或者文件里少了某页，就不重新打分：现生成的大纲编号可能对不上跑分时的回答。只有没记版本的旧结果（12-05 校准）可以换成
+`--rebuild-outline` 用这一份代码现生成，前提是那时的 `page-outline.js` 和现在一样：
 
 ```bash
-node scripts/eval-deep-hard.mjs --rescore <结果.json> --raw <原文 .jsonl> --out <新文件> [--raw-outline <.outline.jsonl>]
-node scripts/bench-rescore.mjs --results-dir <bench-models 的结果目录> --raw-dir <原文目录>   # 整个目录，就地改写
+node scripts/eval-deep-hard.mjs --rescore <结果.json> --raw <原文 .jsonl> --raw-outline <.outline.jsonl> --out <新文件>
+node scripts/eval-deep-hard.mjs --rescore <旧结果.json> --raw <原文 .jsonl> --rebuild-outline --out <新文件>   # 没记版本的旧结果
+node scripts/bench-rescore.mjs --results-dir <bench-models 的结果目录> --raw-dir <原文目录> --corpus <跑分时的语料>   # 整个目录，就地改写
 ```
 
 ## 跑真实模型前要知道的

@@ -30,7 +30,7 @@ import { parseArgs } from "node:util";
 import { ROOT, benchResult, pool, rawWriter, requestRow, progressOf, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
 import { desktopComplete } from "./lib/desktop-standin.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
-import { currentVersions, describeVersions } from "./lib/bench-version.mjs";
+import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/bench-version.mjs";
 import { DEFAULT_CACHE_DIR, extractCorpus } from "./lib/resume-files/extraction.mjs";
 import {
   COMPLETE_TIMEOUT_MS, FAILURES, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
@@ -185,16 +185,22 @@ export function selectItems(corpus, spec) {
 
 // ---- 打分 ----
 
+// 失败的那次（没回、回的不是 JSON、被拦下）记 0：哪怕这份一个够得着的事实都没有，也不能白拿满分。
 export function rowF1(row) {
+  if (row.ok === false) return 0;
   const fp = row.fabricated + row.wrong + row.leaked;
   const denominator = 2 * row.tp + fp + row.fn;
   return denominator ? (2 * row.tp) / denominator : 1;
 }
-const rowRecall = (row) => (row.facts ? row.tp / row.facts : 1);
+const rowRecall = (row) => (row.ok === false ? 0 : row.facts ? row.tp / row.facts : 1);
+
+// 回答里写成 ⻓ 这样转义的部首：先还原成字再换回常用汉字（JSON 解开后和直接写「⻓」一样）。
+const RADICAL_ESCAPE = /\\u(2e[89a-f][0-9a-f]|2f[0-9a-d][0-9a-f])/gi;
+const foldReply = (reply) => foldRadicals(reply.replace(RADICAL_ESCAPE, (_, hex) => String.fromCodePoint(parseInt(hex, 16))));
 
 /** 一次回答：对提取上限打一次（主指标），对全部标准答案打一次（端到端）；两边都先把部首换回常用汉字。 */
 export function scoreItem(item, reply) {
-  const folded = typeof reply === "string" ? foldRadicals(reply) : reply;
+  const folded = typeof reply === "string" ? foldReply(reply) : reply;
   const ceiling = scoreReply({ expected: item.reachable, text: item.text }, folded);
   const full = scoreReply({ expected: item.expected, text: item.text }, folded);
   let radicalFields = 0;
@@ -320,6 +326,7 @@ export async function runBenchTask({ task = TASK, model, runs = 1, client, rawDi
 // 用存下的原文重新打分：不发请求、不重新提取（提取文字用 .inputs.jsonl 里跑分时的那份）。
 // 原文每行 { item, run, ok, errorCode, text }，同一份同一遍有几行时取最后一行。
 export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = new Date().toISOString(), version = null }) {
+  checkRescoreCorpus(result, version);
   const inputs = new Map();
   for (const entry of parseJsonl(inputsText, { source: "inputs.jsonl" }).records) inputs.set(entry.item, { info: entry.info, text: entry.text, ocrText: entry.ocrText });
   // 跑分时的每一份（含被拦下、没发请求的）都要有提取文字，缺了就停：少一份分母就变小，分数会虚高。
@@ -328,6 +335,10 @@ export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = n
   if (lacking.length) throw new Error(`inputs.jsonl 缺这几份的提取文字：${lacking.join("、")}。旁注不完整，不能重新打分。`);
   for (const id of [...inputs.keys()]) if (wanted.size && !wanted.has(id)) inputs.delete(id);
   const corpus = await loadCorpus(dir, { version, inputs });
+  // 被拦下的那几份没有请求，少了标准答案（.expected.json）后面查不出来：这里就要每份都在。
+  const rebuilt = new Set(corpus.map((item) => item.id));
+  const dropped = [...wanted].filter((id) => !rebuilt.has(id));
+  if (dropped.length) throw new Error(`语料里没有这几份：${dropped.join("、")}。用跑分时的那份语料（--corpus）。`);
   const replies = new Map();
   for (const entry of parseJsonl(rawText, { source: "raw.jsonl" }).records) replies.set(`${entry.run}|${entry.item}`, entry);
   const byId = new Map(corpus.map((item) => [item.id, item]));

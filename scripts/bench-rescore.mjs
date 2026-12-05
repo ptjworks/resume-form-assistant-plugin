@@ -14,19 +14,14 @@ import { existsSync, readdirSync, readFileSync, writeFileSync, renameSync } from
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { safeName } from "./lib/bench-common.mjs";
+import { checkRescoreCorpus } from "./lib/bench-version.mjs";
 
 const fmt = (value) => (value === undefined || value === null ? "—" : value);
 const pct = (value) => (value === undefined || value === null ? "—" : `${(value * 100).toFixed(1)}%`);
 const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
 
 // 语料版本核对：结果里记了语料版本、这次给的语料版本不一样，就不能拿来重新打分。
-function checkCorpus(result, version) {
-  // 只跑了几份的（bench-models 在语料版本后面加 -only-<几份>）：比前面那段。
-  const recorded = result.versions?.corpus?.subset ? String(result.versions.corpus.key).replace(/-only-.*$/, "") : result.versions?.corpus?.key;
-  if (recorded && version?.key && recorded !== version.key) {
-    throw new Error(`${result.model} · ${result.task}：跑分时的语料版本 ${recorded}，这次给的是 ${version.key}。用跑分时的那份语料（--corpus）。`);
-  }
-}
+const checkCorpus = checkRescoreCorpus;
 
 // 每个任务：load(options) 准备好打分要的东西，返回 ({ result, rawText, sidecar }) → 新结果；sidecar 是旁注文件的后缀（没有就不要）；
 // describe 写一行前后对比。

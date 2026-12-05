@@ -27,19 +27,26 @@ export function firstDiff(a, b) {
 }
 
 // 两次提取逐份比：交回不一样的几处说明（空数组就是一样）。compareDir 里没有的那份记「对比目录里没有」。
-export function compareExtraction(extracted, compareDir) {
+// OCR：对比目录里有 <id>.ocr.txt、这次却没出 OCR 文字的，也算不一样；skipOcr（--skip-ocr，有意不跑 OCR）时不比 OCR，交回的 skippedOcr 记下没比的几份。
+export function compareExtraction(extracted, compareDir, { skipOcr = false } = {}) {
   const drift = [];
+  const skippedOcr = [];
   for (const { info, text, ocrText } of extracted) {
     const txt = join(compareDir, `${info.id}.txt`);
     const before = existsSync(txt) ? lf(readFileSync(txt, "utf8")) : null;
     if (before !== text) drift.push(`${info.id}.txt：${before === null ? "对比目录里没有" : firstDiff(before, text)}`);
-    if (ocrText !== null && ocrText !== undefined) {
-      const ocrFile = join(compareDir, `${info.id}.ocr.txt`);
-      const beforeOcr = existsSync(ocrFile) ? lf(readFileSync(ocrFile, "utf8")) : null;
-      if (beforeOcr !== ocrText) drift.push(`${info.id}.ocr.txt：${beforeOcr === null ? "对比目录里没有" : firstDiff(beforeOcr, ocrText)}`);
+    const ocrFile = join(compareDir, `${info.id}.ocr.txt`);
+    const beforeOcr = existsSync(ocrFile) ? lf(readFileSync(ocrFile, "utf8")) : null;
+    const now = ocrText ?? null;
+    if (skipOcr) {
+      if (beforeOcr !== null) skippedOcr.push(info.id);
+      continue;
     }
+    if (beforeOcr === null && now === null) continue;
+    if (now === null) drift.push(`${info.id}.ocr.txt：这次没有 OCR 文字${info.ocr?.failed ? `（OCR 失败：${info.ocr.error}）` : ""}`);
+    else if (beforeOcr !== now) drift.push(`${info.id}.ocr.txt：${beforeOcr === null ? "对比目录里没有" : firstDiff(beforeOcr, now)}`);
   }
-  return drift;
+  return Object.assign(drift, { skippedOcr });
 }
 
 async function main() {
@@ -68,7 +75,8 @@ async function main() {
     console.log(`\n写到 ${values.write}`);
   }
   if (values.compare) {
-    const drift = compareExtraction(extracted, values.compare);
+    const drift = compareExtraction(extracted, values.compare, { skipOcr: values["skip-ocr"] });
+    if (drift.skippedOcr.length) console.log(`\n--skip-ocr：没有比 OCR 文字（${drift.skippedOcr.join("、")}）。`);
     if (drift.length) {
       console.error(`\n和 ${values.compare} 不一样的有 ${drift.length} 处：`);
       for (const line of drift) console.error(`  - ${line}`);

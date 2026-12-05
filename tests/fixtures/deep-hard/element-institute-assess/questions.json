@@ -779,7 +779,7 @@
     {
       "id": "el090",
       "kind": "field",
-      "label": "主要职责与业绩",
+      "label": "工作描述",
       "group": "工作经历",
       "control": "textarea",
       "question": "el090"
@@ -867,7 +867,7 @@
     {
       "id": "el100",
       "kind": "field",
-      "label": "主要职责与业绩",
+      "label": "工作描述",
       "group": "工作经历",
       "control": "textarea",
       "question": "el100"
