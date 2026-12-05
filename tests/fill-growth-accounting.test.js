@@ -397,6 +397,25 @@ test("a first round whose diagnostics were lost sends no catch-up: the requests 
   assert.match(status, /新出现的 1 项没有补填：研究方向，请手动补上。/);
 });
 
+test("clicking again: a select whose first option is disabled counts as empty while the browser's own pick is still chosen", () => {
+  const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback });
+  // 第一项「请选择」是 disabled，又没有哪一项写了 selected：浏览器默认选第一个能选的，也就是「本科」。
+  const single = (selectedIndex, marked = -1) => {
+    const options = [{ value: "", text: "请选择", disabled: true }, { value: "bk", text: "本科" }, { value: "ss", text: "硕士" }]
+      .map((option, index) => ({ ...option, defaultSelected: index === marked }));
+    return Object.assign(new ctx.HTMLSelectElement(), { tagName: "SELECT", options, selectedIndex, value: options[selectedIndex].value });
+  };
+  const entries = new Map([
+    ["browserDefault", control(single(1))],
+    ["changed", control(single(2))],
+    ["markedDefault", control(single(2, 2))],
+    ["awayFromMarked", control(single(1, 2))]]);
+  const fields = [...entries.keys()].map((fieldId) => ({ fieldId }));
+  ctx.helpers.rememberAskedAi(fields, entries);
+  assert.deepEqual(fields.filter((field) => ctx.helpers.filledBeforeAi(entries.get(field.fieldId))).map((field) => field.fieldId),
+    ["changed", "awayFromMarked"]);
+});
+
 test("clicking again: a multiple select counts as empty while its chosen options are the page's default ones", () => {
   const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback });
   const multiple = (selected, defaults) => Object.assign(new ctx.HTMLSelectElement(), { tagName: "SELECT", multiple: true,

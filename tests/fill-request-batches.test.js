@@ -347,10 +347,10 @@ test("experience description questions take a description of the same kind of ex
   ];
   const picks = {
     projBrief: "项目1描述", projContent: "项目1描述", duty: "工作1内容", workDesc: "工作1内容", role: "工作1内容", roleIntern: "实习1内容",
-    internDesc: "实习1内容", jobDuty: "工作1内容",
+    internDesc: "实习1内容", jobDuty: "工作1内容", projLimited: "项目1描述", roleRequired: "工作1内容",
     // 下面这些要拦下：类别不对、看不出是哪类经历、不是经历的开放题、问的是收获和看法。
     projFromWork: "工作1内容", workFromProj: "项目1描述", noKind: "工作1内容", intro: "工作1内容", selfEval: "项目1描述", gain: "实习1内容",
-    accomplishment: "工作1内容", projName: "项目1名称"
+    accomplishment: "工作1内容", projName: "项目1名称", introLimited: "工作1内容", gainOptional: "实习1内容"
   };
   const env = worker((message) => {
     const catalog = catalogOf(message.user);
@@ -367,21 +367,31 @@ test("experience description questions take a description of the same kind of ex
       box("projFromWork", "项目简介", "项目经历"), box("workFromProj", "工作描述", "工作经历"), box("noKind", "Key Responsibilities & Achievements", ""),
       box("intro", "个人简介", "补充信息"),
       box("selfEval", "自我评价", "基本信息"), box("gain", "实习收获", "实习经历"), box("accomplishment", "Describe your greatest accomplishment", work),
-      box("projName", "项目简介", "项目经历")],
+      box("projName", "项目简介", "项目经历"),
+      // 括号里的字数、必填限定先去掉再判断；去掉以后不是经历描述的照样拦下。
+      box("projLimited", "项目简介（200字以内）", "项目经历"), box("roleRequired", "Role Description (Required, max 500 words)", work),
+      box("introLimited", "个人简介（200字以内）", "补充信息"), box("gainOptional", "实习收获（选填）", "实习经历")],
     resumeFields: resume
   });
   const filled = Object.fromEntries(result.matches.map((match) => [match.fieldId, match.value]));
   assert.deepEqual(filled, {
     projBrief: "搭建虚构平台", projContent: "搭建虚构平台", duty: "负责虚构系统", workDesc: "负责虚构系统", role: "负责虚构系统",
-    roleIntern: "整理虚构数据", internDesc: "整理虚构数据", jobDuty: "负责虚构系统"
+    roleIntern: "整理虚构数据", internDesc: "整理虚构数据", jobDuty: "负责虚构系统", projLimited: "搭建虚构平台", roleRequired: "负责虚构系统"
   });
-  for (const id of ["projFromWork", "workFromProj", "noKind", "intro", "selfEval", "gain", "accomplishment", "projName"]) {
+  for (const id of ["projFromWork", "workFromProj", "noKind", "intro", "selfEval", "gain", "accomplishment", "projName", "introLimited", "gainOptional"]) {
     assert.equal(filled[id], undefined, id);
   }
   assert.equal(env.context.asksExperienceDescription("个人简介"), false);
   assert.equal(env.context.asksExperienceDescription("项目简介"), true);
   assert.equal(env.context.asksExperienceDescription("Role Description"), true);
   assert.equal(env.context.asksExperienceDescription("这段工作的收获"), false);
+  for (const label of ["项目简介（200字以内）", "主要职责与业绩（必填）", "工作描述（限300字）", "项目内容【选填】",
+    "Role Description (max 500 words)", "Key Responsibilities & Achievements (Required)", "Role Description (Optional)"]) {
+    assert.equal(env.context.asksExperienceDescription(label), true, label);
+  }
+  for (const label of ["个人简介（200字以内）", "实习收获（选填）", "Describe your greatest accomplishment (max 300 words)", "项目简介（请写明担任的角色）"]) {
+    assert.equal(env.context.asksExperienceDescription(label), false, label);
+  }
 });
 
 test("the daily timeout message matches the streamed limits from #651", () => {

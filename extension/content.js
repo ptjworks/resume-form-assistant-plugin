@@ -3633,8 +3633,11 @@
       return Array.from(el.options).some(option => Boolean(option.selected) !== Boolean(option.defaultSelected));
     }
     if (isSelectElement(el)) {
-      const marked = Array.from(el.options).findIndex(option => option.defaultSelected);
-      return el.selectedIndex !== (marked >= 0 ? marked : 0);
+      // 网页自带的默认项：写了 selected 的那一项；都没写时浏览器选第一个能选的（第一项是 disabled 的「请选择」就跳过它）。
+      const options = Array.from(el.options);
+      const marked = options.findIndex(option => option.defaultSelected);
+      const enabled = options.findIndex(option => !option.disabled);
+      return el.selectedIndex !== (marked >= 0 ? marked : Math.max(enabled, 0));
     }
     return true;
   }
