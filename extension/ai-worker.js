@@ -775,7 +775,10 @@ function buildCatalog(resumeFields) {
     return { ref, group: groupNames[index], key: shortKeys[index], ...(aka ? { aka } : {}), ...(mark ? { shape: mark } : {}),
       ...(record ? { recordIndex: record.index } : {}) };
   });
-  return { entries, values, items, recordKeys, familyRecords };
+  // #649 第 2 批：每项资料是哪类记录的第几条、每类有几条（refMatches 的 writeCheck 用）。
+  const { records: byField, counts: recordCounts } = helpers.resumeRecords(filled, recordKeys);
+  const records = new Map(filled.flatMap((field, index) => (byField.has(field) ? [[`r${index + 1}`, byField.get(field)]] : [])));
+  return { entries, values, items, recordKeys, familyRecords, records, recordCounts };
 }
 
 const EXPERIENCE_SECTIONS = [
@@ -1131,8 +1134,25 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
         return [];
       }
     }
+    // #649 第 2 批：要写的值最后都过 writeCheck（类别、条数、敏感值、只问一头的日期框）。这里还知道值取自哪几项资料。
+    // 能产生值的只有这几种约定好的转换：按编号取资料原值（refValue：取年、月、日或一段起止的一头），几项按题型拼起来（joinRefValues），
+    // 日期换成控件认的写法（pickerDate），学历、选项换成页面上已有的选项（choiceValue、别名表，发资料值时 optionMatch），地区截到这一级。
+    // 模型自己写的值在上面就拒了（raw_value）。
+    const checkSources = tokens.map(token => {
+      const ref = REF_TOKEN.exec(token)?.[1];
+      return { ...catalog.items.get(ref), record: catalog.records?.get(ref) || null };
+    });
+    const checkContext = { counts: catalog.recordCounts, pageSections };
+    const accept = (value, extra = {}) => {
+      const reason = helpers.writeCheck(field, checkSources, value, checkContext);
+      if (reason) {
+        noteReject(field.fieldId, reason);
+        return [];
+      }
+      return [{ fieldId: field.fieldId, value, ...extra }];
+    };
     const option = withValues && !field.fits ? optionMatch(item, field, list, catalog, allowed) : null;
-    if (option) return [option];
+    if (option) return accept(option.value);
     if (isTextAnswer(field) && !answersOnTopic(field, tokens, catalog)) {
       noteReject(field.fieldId, "off_topic");
       return [];
@@ -1146,9 +1166,15 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
       return [];
     }
     // 日期控件只收写得成「2019-09」「2000-03-17」或「至今」的：别的不交给控件，记作没填上、报日期不对。
+    // 在职那段的结束（「至今」）原生日期框写不进去：留空，不算日期不对（#649 第 2 批）。
     if (isDateControl(field)) {
       const date = pickerDate(field, joined);
-      return [date ? { fieldId: field.fieldId, value: date } : { fieldId: field.fieldId, value: "", blocked: "invalid_date" }];
+      if (date) return accept(date);
+      if (helpers.isPresentDate(helpers.rangeDateValue(joined, helpers.questionHint(field))) && helpers.askedSpanSide(field) !== "start") {
+        noteReject(field.fieldId, "current_end");
+        return [];
+      }
+      return [{ fieldId: field.fieldId, value: "", blocked: "invalid_date" }];
     }
     // 级联、联动下拉要靠地区数据截地址；worker 没加载到它时不交整段地址，报原因。
     // 截完只剩省一级的级联（region_too_coarse）、资料里没有这一级的联动下拉（region_level_missing）也不交给控件，报原因。
@@ -1157,18 +1183,18 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
     if (field.cascadeGroup !== undefined) {
       const { value, unknownLevel } = levelRegion(field, joined);
       if (!value) return [{ fieldId: field.fieldId, value: "", blocked: "region_level_missing" }];
-      return [unknownLevel ? { fieldId: field.fieldId, value, note: "region_level_unknown" } : { fieldId: field.fieldId, value }];
+      return accept(value, unknownLevel ? { note: "region_level_unknown" } : {});
     }
     if (field.cascade === true) {
       const { value, coarse } = regionPrefix(joined, field);
-      return [coarse ? { fieldId: field.fieldId, value: "", blocked: "region_too_coarse" } : { fieldId: field.fieldId, value }];
+      return coarse ? [{ fieldId: field.fieldId, value: "", blocked: "region_too_coarse" }] : accept(value);
     }
     const value = ResumeProAIHelpers.choiceValue(field, joined);
     if (!value) {
       noteReject(field.fieldId, "invalid_value");
       return [];
     }
-    return [{ fieldId: field.fieldId, value }];
+    return accept(value);
   });
 }
 
@@ -1428,7 +1454,14 @@ function refValue(token, field, catalog) {
     const side = ResumeProAIHelpers.spanSide(ResumeProAIHelpers.questionHint(field)) || part;
     return parts[side === "start" ? 0 : 1];
   }
-  return part ? ResumeProAIHelpers.datePart(value, part, field) : value;
+  if (part) return ResumeProAIHelpers.datePart(value, part, field);
+  // #649 第 2 批：只问一头的文本框（「离职时间」「To」）拿到一整段起止时，取题目要的那一头，不把整段填进去。
+  if (isTextAnswer(field)) {
+    const side = ResumeProAIHelpers.askedSpanSide(field);
+    const parts = side ? ResumeProAIHelpers.rangeDateParts(value) : null;
+    if (parts) return parts[side === "start" ? 0 : 1];
+  }
+  return value;
 }
 
 // 几项资料拼成一个值：多选用「、」，级联用「/」，一段起止的开始和结束用「-」，问几样东西的文本题的两三项用空格。别的不拼。

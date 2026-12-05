@@ -468,12 +468,13 @@ test("a native date box takes only a whole day; a date picker takes a month and 
   const byId = Object.fromEntries(JSON.parse(JSON.stringify(result.matches)).map((match) => [match.fieldId, match]));
   assert.deepEqual(byId.native, { fieldId: "native", value: "", blocked: "invalid_date" });
   assert.equal(byId.picker.value, "2019-09");
-  // 原生 date 框写不进「至今」；日期控件里有「至今」的由页面去点。
-  assert.deepEqual(byId.nativeNow, { fieldId: "nativeNow", value: "", blocked: "invalid_date" });
+  // 原生 date 框写不进「至今」：在职那段的结束日期本来就该空着，留空、不报日期不对（#649 第 2 批）；日期控件里有「至今」的由页面去点。
+  assert.equal(byId.nativeNow, undefined);
+  assert.equal(result.diagnostics.missReasons.nativeNow, "current_end");
   assert.equal(byId.pickerNow.value, "至今");
 });
 
-test("native month and datetime-local boxes block a present date and a value they cannot take, like a date box", async () => {
+test("native month and datetime-local boxes leave a present end date empty and block a value they cannot take, like a date box", async () => {
   const env = worker((message, catalog) => [
     { fieldId: "monthNow", ref: catalog[1].ref }, { fieldId: "monthBad", ref: catalog[2].ref }, { fieldId: "month", ref: catalog[0].ref },
     { fieldId: "localNow", ref: catalog[1].ref }, { fieldId: "localMonth", ref: catalog[0].ref }, { fieldId: "local", ref: catalog[3].ref }
@@ -489,7 +490,12 @@ test("native month and datetime-local boxes block a present date and a value the
       { group: "补充字段", key: "到岗时间", value: "随时" }, { group: "补充字段", key: "可面试日期", value: "2026.07.15" }]
   });
   const byId = Object.fromEntries(JSON.parse(JSON.stringify(result.matches)).map((match) => [match.fieldId, match]));
-  for (const id of ["monthNow", "monthBad", "localNow", "localMonth"]) assert.deepEqual(byId[id], { fieldId: id, value: "", blocked: "invalid_date" });
+  for (const id of ["monthBad", "localMonth"]) assert.deepEqual(byId[id], { fieldId: id, value: "", blocked: "invalid_date" });
+  // 在职那段的结束（「至今」）：留空、不报日期不对（#649 第 2 批）。
+  for (const id of ["monthNow", "localNow"]) {
+    assert.equal(byId[id], undefined);
+    assert.equal(result.diagnostics.missReasons[id], "current_end");
+  }
   assert.equal(byId.month.value, "2019-09");
   assert.equal(byId.local.value, "2026-07-15");
 });
@@ -1749,6 +1755,8 @@ test("#301 internship records are not put into the work-experience section when 
   const split = await worker(respond).run({ formFields, resumeFields, pageSections: ["employment", "internship"] });
   assert.equal(valueOf(split, "company"), undefined);
   assert.equal(valueOf(split, "title"), undefined);
+  // 在 writeCheck 前面就拦下了（#649 第 2 批的条数核对不用再管实习进工作栏）。
+  assert.equal(split.diagnostics.missReasons.company, "wrong_section");
   // 网页只有工作经历一栏：照常填（没有工作经历时用实习）。
   const single = await worker(respond).run({ formFields, resumeFields, pageSections: ["employment"] });
   assert.equal(valueOf(single, "company"), "药明康德");
