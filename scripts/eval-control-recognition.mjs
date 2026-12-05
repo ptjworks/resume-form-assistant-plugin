@@ -20,7 +20,7 @@
 // 模拟模型（不联网，CI 里也跑）：node scripts/eval-control-recognition.mjs --mock expected|empty|forbidden
 // 现有代码的核对：node scripts/eval-control-recognition.mjs --check-code [--write]
 // 看某个用例发给模型的大纲：node scripts/eval-control-recognition.mjs --show <用例>[~v] [--step 1|2]
-// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs，和桌面的默认档一样非流式、120 秒。
+// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs，照桌面的日常档流式发（等响应头 120 秒、空闲 60 秒、总共 240 秒）。
 // Key 和地址只从环境变量读，用 1Password 注入：
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-control-recognition.mjs \
 //     --model <id 或 __DEFAULT__> --confirm-paid [--runs 3] [--concurrency 3] [--out result.json] [--raw-dir <仓库外的目录>]
@@ -34,7 +34,8 @@ import { createRequire } from "node:module";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import { defaultModelClient, NON_STREAM_TIMEOUT_MS } from "./lib/model-client.mjs";
+import { defaultModelClient } from "./lib/model-client.mjs";
+import { desktopComplete } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, insideRepo, checkRealModel, safeName, parseRuns, parseJsonl, readJsonl } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
@@ -555,12 +556,12 @@ export function mockModel(kind) {
   };
 }
 
-// 用 model-client 问真实模型：和桌面的默认档一样非流式、120 秒。
+// 用 model-client 问真实模型：照桌面的日常档发（lib/desktop-standin.mjs：流式，等响应头 120 秒、空闲 60 秒、总共 240 秒）。
 export function clientModel({ client = defaultModelClient, model, seen = {} }) {
   return async ({ system, user }) => {
-    const result = await client.complete({ model, system, user, stream: false, timeoutMs: NON_STREAM_TIMEOUT_MS });
+    const { result, reply } = await desktopComplete(client, { model, system, user, purpose: "fill" });
     seen.protocol ||= result.protocol;
-    return result;
+    return reply.ok ? result : { ...result, ok: false, errorCode: result.errorCode || reply.reason };
   };
 }
 
