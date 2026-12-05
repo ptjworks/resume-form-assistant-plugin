@@ -5,18 +5,18 @@
 ## 数据与权限
 
 - Supabase Auth 管理邮箱、会话和登录记录。公开资料表只包含账号 ID 和昵称，头像和帖子图片用独立的图片 ID。封禁状态和同意记录只对本人和管理员可读。
-- 访客可读取公开资料、已发布内容及公开汇总。收藏、关注名单、拉黑和提醒按所属账号授权。投票和点赞的原始记录在未暴露给 Data API 的 `platform_private`，投过票或到截止时间才返回票数汇总。
+- 游客只能读取最近十条公开帖的列表预览和其中的缩略图。搜索、全文、评论、资料、汇总及放大图片需要有效账号会话。收藏、关注名单、拉黑和提醒按所属账号授权。投票和点赞的原始记录在未暴露给 Data API 的 `platform_private`，投过票或到截止时间才返回票数汇总。
 - 客户端角色没有平台表写权限。需要内容过滤或权限判断的写操作由对应的云函数承接。管理员名单在 `platform_private.admins`，审核权限查询当前名单和封禁状态。
-- 私有图片桶为 `platform-avatars` 和 `platform-post-images`，对象名使用图片 ID。客户端用 `GET /functions/v1/platform-media?id=<图片 ID>` 取一个 60 秒的签名路径，并把返回的 `path` 拼到同一个 Supabase Project URL。隐藏或删除内容后停止签发新链接，已发出的链接到期失效。
+- 私有图片桶为 `platform-avatars` 和 `platform-post-images`，对象名使用图片 ID。Rust 后台携带会话调用 `GET /functions/v1/platform-media?id=<图片 ID>`，在同一个 Supabase Project URL 取回 60 秒签名路径对应的图片。隐藏或删除内容后停止签发新链接，已发出的链接到期失效。
 - 云函数从环境读取 `SUPABASE_PUBLISHABLE_KEYS` / `SUPABASE_SECRET_KEYS`，兼容本地旧版的 `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY`。管理员密钥只传给云函数。仓库的 Test 工作流会检查桌面端、扩展和管理网页路径中的管理员密钥。如果 #604 增加管理网页目录，构建前把该目录加入检查范围。
 
 ## 云函数入口
 
-| 入口 | #601 行为 |
+| 入口 | 行为 |
 | --- | --- |
-| `POST platform-publish` | 校验用户会话，授权后的业务操作由发布功能实现 |
-| `GET platform-media` | 校验图片可见性并签发临时路径 |
-| `POST platform-media` | 校验用户会话，上传验证由图片发布功能实现 |
+| `POST platform-publish` | 检查社区规范状态，过滤、发布、编辑和删除帖子 |
+| `GET platform-media` | 校验会话和图片可见性，签发临时路径 |
+| `POST platform-media` | 校验用户会话，其他上传能力暂未接入 |
 | `POST platform-moderation` | 校验用户会话和管理员权限，管理操作由 #604 实现 |
 | `POST platform-delete-account` | 校验用户会话，注销与二次验证码核验由 #556 实现 |
 
@@ -32,6 +32,7 @@ node check-client-keys.mjs
 npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts
 npx --yes supabase@3.4.0 start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/access.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/community.sql
 npx --yes supabase@3.4.0 stop
 ```
 
@@ -56,3 +57,14 @@ npx --yes supabase@3.4.0 stop
 注册先验证邮箱，最后提交时在 Auth 的同一创建事务中检查封禁并写入昵称和同意记录。中途关闭清理本次验证进度。头像照片在桌面端裁为 256×256 PNG 后上传，服务端拒绝携带元数据的 PNG。确认注销后，账号保留清理进度。遇到临时故障，可以在账号抽屉选择「继续注销」。注销删除头像对象和账号，保留已发布内容及匿名汇总。
 
 后端 CI 的账号测试使用隔离 Supabase 和 Mailpit。测试内替代 Resend 发信请求，检查取消注册、提交注册、重名、改名、上传头像、注销和真实 Supabase 邮箱验证码登录。
+
+
+## 桌面端社区开发版（#558）
+
+在独立测试项目应用社区迁移，并更新 `platform-publish`、`platform-media`、`platform-account` 和 `platform-delete-account`。按账号章节配置桌面环境，再设置 `RESUME_PLATFORM_TEST_COMMUNITY=1` 启动调试版本。关于验收数据，使用 `RESUMEPRO_DATA_DIR` 和 `RESUMEPRO_CACHE_DIR` 指向独立的绝对路径。正式构建的社区入口关闭。
+
+发布函数的 `PLATFORM_COMMUNITY_POSTS_PER_WINDOW`、`PLATFORM_COMMUNITY_POST_WINDOW_SECONDS` 和 `PLATFORM_COMMUNITY_DUPLICATE_WINDOW_SECONDS` 从函数环境读取。发布词表由维护者写入测试项目的 `platform_private.sensitive_words`。本机投递、心得、原图和草稿留在桌面端。服务器只接受最终公开版本和处理后的 JPEG，全文搜索使用文字包含匹配，相关排序依次考虑公司标签、标题和正文。
+
+图片先以固定的请求标识写入私有桶。提交事务记录对应的媒体和缩略图，按相同请求重试可以取回原结果。删除帖子时，同一事务移除媒体记录、缩略图和评论并登记待删除的文件，由发布函数通过 Storage API 删除对象。暂时无法删除的文件和过期的暂存对象会在后续社区写入时重试。
+
+`tests/community.sql` 验证 12 条合成帖的匿名权限、匹配次序和事务。后端 CI 的 `tests/community-integration.ts` 另外连接本机 Auth、Data API 和 Storage，验证公开读取、图片签名、发布重试和删除。

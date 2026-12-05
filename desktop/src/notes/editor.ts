@@ -62,7 +62,7 @@ export function createNotesEditor(options: NotesEditorOptions) {
         });
         return {
           dom,
-          stopEvent: event => event.target instanceof Element && Boolean(event.target.closest("button")),
+          stopEvent: event => event.target instanceof Element && Boolean(event.target.closest("button, .notes-ocr-caption, .notes-ocr-content")),
           ignoreMutation: () => true,
         };
       };

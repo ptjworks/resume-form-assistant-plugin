@@ -1,4 +1,4 @@
-import { type Dependencies, key, response, uuid } from "./handlers.ts";
+import { type Dependencies, key, response, uuid } from "./supabase-http.ts";
 
 export const consentVersion = "overseas-data-v1";
 const whitespace = /[\p{White_Space}\uFEFF]/u;
