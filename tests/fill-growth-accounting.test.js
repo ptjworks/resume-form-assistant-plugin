@@ -416,6 +416,24 @@ test("clicking again: a select whose first option is disabled counts as empty wh
     ["changed", "awayFromMarked"]);
 });
 
+test("clicking again: a single-choice list box (size above 1) counts as empty only while nothing is chosen", () => {
+  const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback });
+  // 列表框没写 selected 时浏览器什么都不选（selectedIndex 是 -1），选了第一项也算有内容。
+  const listBox = (selectedIndex, size = 4) => {
+    const options = ["本科", "硕士", "博士"].map((text) => ({ value: text, text, defaultSelected: false }));
+    return Object.assign(new ctx.HTMLSelectElement(), { tagName: "SELECT", size, options, selectedIndex, value: options[selectedIndex]?.value ?? "" });
+  };
+  const entries = new Map([
+    ["nothing", control(listBox(-1))],
+    ["first", control(listBox(0))],
+    ["second", control(listBox(1))],
+    ["dropDownFirst", control(listBox(0, 1))]]);
+  const fields = [...entries.keys()].map((fieldId) => ({ fieldId }));
+  ctx.helpers.rememberAskedAi(fields, entries);
+  assert.deepEqual(fields.filter((field) => ctx.helpers.filledBeforeAi(entries.get(field.fieldId))).map((field) => field.fieldId),
+    ["first", "second"]);
+});
+
 test("clicking again: a multiple select counts as empty while its chosen options are the page's default ones", () => {
   const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback });
   const multiple = (selected, defaults) => Object.assign(new ctx.HTMLSelectElement(), { tagName: "SELECT", multiple: true,

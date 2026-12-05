@@ -3633,11 +3633,13 @@
       return Array.from(el.options).some(option => Boolean(option.selected) !== Boolean(option.defaultSelected));
     }
     if (isSelectElement(el)) {
-      // 网页自带的默认项：写了 selected 的那一项；都没写时浏览器选第一个能选的（第一项是 disabled 的「请选择」就跳过它）。
+      // 网页自带的默认项：写了 selected 的那一项；都没写时，显示一行的下拉由浏览器选第一个能选的（第一项是 disabled 的「请选择」就跳过它），
+      // 列表框（size 大于 1）什么都不选，selectedIndex 是 -1。
       const options = Array.from(el.options);
       const marked = options.findIndex(option => option.defaultSelected);
       const enabled = options.findIndex(option => !option.disabled);
-      return el.selectedIndex !== (marked >= 0 ? marked : Math.max(enabled, 0));
+      const fallback = el.size > 1 ? -1 : Math.max(enabled, 0);
+      return el.selectedIndex !== (marked >= 0 ? marked : fallback);
     }
     return true;
   }
