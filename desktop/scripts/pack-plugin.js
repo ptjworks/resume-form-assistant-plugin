@@ -127,8 +127,9 @@ export function buildStamp(commit) {
 function archiveTree(root, commit) {
   const plugin = PLUGIN_ARCHIVE_OPERANDS.filter((entry) => !REPO_ROOT_ENTRIES.includes(entry));
   const repo = PLUGIN_ARCHIVE_OPERANDS.filter((entry) => REPO_ROOT_ENTRIES.includes(entry));
+  const pluginTree = pluginTreeOf(root, commit);
   const entries = [
-    ...lines(git(root, ["ls-tree", pluginTreeOf(root, commit), "--", ...plugin])),
+    ...lines(git(root, ["ls-tree", pluginTree, "--", ...plugin])),
     ...lines(git(root, ["ls-tree", commit, "--", ...repo])),
   ].map((line) => {
     // build.mjs 换成写着提交号的那一份，其余原样。
@@ -138,7 +139,14 @@ function archiveTree(root, commit) {
   });
   // git archive 碰到不存在的路径会报错，ls-tree 只会静默跳过，这里补上同样的检查。
   const names = new Set(entries.map((line) => line.slice(line.indexOf("\t") + 1)));
-  const missing = PLUGIN_ARCHIVE_OPERANDS.filter((entry) => !names.has(entry));
+  const missing = PLUGIN_ARCHIVE_OPERANDS.filter((entry) => {
+    if (names.has(entry)) return false;
+    // 商店评价脚本随两个入口一起加入。旧提交没有引用时，沿用它原本的包内容。
+    if (entry !== "store-review.js") return true;
+    const prefix = pluginTree === commit ? "" : PLUGIN_DIR + "/";
+    return ["background.js", "sidepanel.html"].some((file) =>
+      names.has(file) && git(root, ["show", `${commit}:${prefix}${file}`]).includes(entry));
+  });
   if (missing.length) {
     throw new Error(`${commit} 里找不到这些插件文件：${missing.join(", ")}`);
   }
