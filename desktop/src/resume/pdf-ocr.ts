@@ -27,6 +27,15 @@ export class PdfOcrLimitError extends Error {
   }
 }
 
+class OcrInitFailedError extends Error {
+  override cause: unknown;
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "OcrInitFailedError";
+    this.cause = cause;
+  }
+}
+
 export interface PdfViewportLike {
   width: number;
   height: number;
@@ -104,6 +113,8 @@ export interface ExtractPdfPagesOptions {
   ocrLimits?: PdfOcrLimits;
   /** 可选文本清洗函数（如部首字符归一），在计算页有效字数前也会执行。 */
   normalizeText?: (text: string) => string;
+  /** 可选时钟函数（测试可注入假时钟，默认 Date.now）。 */
+  now?: () => number;
 }
 
 // 独立页码行：第 1 页 / 共 2 页、Page 1 of 2、1/2、- 1 -、12 等（纯数字限 1-3 位，不误判年份）。
@@ -244,49 +255,96 @@ export function canUseBrowserPdfOcr(): boolean {
   }
 }
 
-async function canvasToPngImage(canvas: HTMLCanvasElement): Promise<Blob | string> {
-  const blob = await new Promise<Blob | null>((resolve) => {
-    if (typeof canvas.toBlob === "function") {
-      canvas.toBlob((result) => resolve(result), "image/png");
-    } else {
-      resolve(null);
-    }
-  });
-  return blob ?? canvas.toDataURL("image/png");
+async function canvasToPngImage(
+  canvas: HTMLCanvasElement,
+  controls: { signal?: AbortSignal; remaining: () => number; timeoutError: () => Error },
+): Promise<Blob | string> {
+  if (controls.signal?.aborted) throw new ExtractCancelledError();
+  const budgetMs = controls.remaining();
+  if (budgetMs <= 0) throw controls.timeoutError();
+
+  if (typeof canvas.toBlob !== "function") {
+    const dataUrl = canvas.toDataURL("image/png");
+    if (controls.signal?.aborted) throw new ExtractCancelledError();
+    if (controls.remaining() <= 0) throw controls.timeoutError();
+    return dataUrl;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const blob = await new Promise<Blob | null>((resolve, reject) => {
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        fn();
+      };
+      onAbort = () => finish(() => reject(new ExtractCancelledError()));
+      controls.signal?.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => finish(() => reject(controls.timeoutError())), budgetMs);
+      canvas.toBlob((result) => finish(() => resolve(result)), "image/png");
+    });
+    if (controls.signal?.aborted) throw new ExtractCancelledError();
+    if (controls.remaining() <= 0) throw controls.timeoutError();
+    return blob ?? canvas.toDataURL("image/png");
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) controls.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+export interface BrowserPdfOcrAdapterDeps {
+  createSession?: (
+    options: import("../notes/ocr.ts").OcrSessionOptions,
+  ) => Promise<import("../notes/ocr.ts").OcrSession>;
+  now?: () => number;
 }
 
 /**
  * 浏览器侧 PDF OCR 适配器：
  * 懒加载 ../notes/ocr.ts，整份 PDF 复用同一个 tesseract worker，逐页渲染为受像素上限约束的 PNG，
  * 传入 user_defined_dpi，渲染完立刻释放画布，并在 dispose() 时终止 worker。
+ * worker 启动失败一次后直接短路后续扫描页，避免每页重复泄漏 worker。
  */
-export function createBrowserPdfOcrAdapter(): PdfOcrAdapter {
+export function createBrowserPdfOcrAdapter(deps: BrowserPdfOcrAdapterDeps = {}): PdfOcrAdapter {
+  const now = deps.now ?? Date.now;
   let sessionPromise: Promise<import("../notes/ocr.ts").OcrSession> | null = null;
+  let initFailedError: unknown = null;
   let disposed = false;
 
   const getSession = async (signal: AbortSignal | undefined, timeoutMs: number) => {
-    if (disposed) throw new ExtractCancelledError();
+    if (disposed || signal?.aborted) throw new ExtractCancelledError();
+    if (initFailedError !== null) throw new OcrInitFailedError(initFailedError);
     if (!sessionPromise) {
-      sessionPromise = import("../notes/ocr.ts").then(({ createOcrSession }) =>
-        createOcrSession({ signal, timeoutMs }),
-      );
+      const create = deps.createSession
+        ?? (async (opts: import("../notes/ocr.ts").OcrSessionOptions) => {
+          const { createOcrSession } = await import("../notes/ocr.ts");
+          return createOcrSession(opts);
+        });
+      sessionPromise = create({ signal, timeoutMs });
     }
     try {
       return await sessionPromise;
     } catch (error) {
       sessionPromise = null;
-      throw error;
+      if (signal?.aborted || isUserCancelledError(error)) {
+        throw new ExtractCancelledError();
+      }
+      initFailedError = error;
+      throw new OcrInitFailedError(error);
     }
   };
 
   return {
     async recognizePage(page, context) {
       if (context.signal?.aborted || disposed) throw new ExtractCancelledError();
+      if (initFailedError !== null) throw new OcrInitFailedError(initFailedError);
       if (typeof page.getViewport !== "function" || typeof page.render !== "function") {
         throw new Error("当前 PDF 页面不支持画布渲染。");
       }
-      const pageDeadline = Number.isFinite(context.deadline) ? context.deadline : Date.now() + context.remainingMs;
-      const remaining = () => pageDeadline - Date.now();
+      const pageDeadline = Number.isFinite(context.deadline) ? context.deadline : now() + context.remainingMs;
+      const remaining = () => pageDeadline - now();
       const timeoutError = () => {
         const err = new Error("扫描件识别超时，请重试或改用 Word / TXT。");
         err.name = "OcrTimeoutError";
@@ -342,26 +400,36 @@ export function createBrowserPdfOcrAdapter(): PdfOcrAdapter {
           throw timeoutError();
         }
         let renderTimer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
         const renderPromise = Promise.resolve(renderTask.promise);
         renderPromise.catch(() => {});
-        context.signal?.addEventListener("abort", cancelRender, { once: true });
+        let onAbort: (() => void) | undefined;
         try {
           await Promise.race([
             renderPromise,
             new Promise<never>((_, reject) => {
-              renderTimer = setTimeout(() => {
+              onAbort = () => {
+                reject(new ExtractCancelledError());
                 cancelRender();
+              };
+              context.signal?.addEventListener("abort", onAbort, { once: true });
+              renderTimer = setTimeout(() => {
+                timedOut = true;
                 reject(timeoutError());
+                cancelRender();
               }, beforeRenderWaitMs);
             }),
           ]);
+        } catch (error) {
+          if (context.signal?.aborted || disposed) throw new ExtractCancelledError();
+          if (timedOut) throw timeoutError();
+          throw error;
         } finally {
           clearTimeout(renderTimer);
-          context.signal?.removeEventListener("abort", cancelRender);
+          if (onAbort) context.signal?.removeEventListener("abort", onAbort);
         }
         if (context.signal?.aborted || disposed) throw new ExtractCancelledError();
-        if (remaining() <= 0) throw timeoutError();
-        pngImage = await canvasToPngImage(canvas);
+        pngImage = await canvasToPngImage(canvas, { signal: context.signal, remaining, timeoutError });
       } finally {
         canvas.width = 0;
         canvas.height = 0;
@@ -375,14 +443,17 @@ export function createBrowserPdfOcrAdapter(): PdfOcrAdapter {
       const recognizeBudgetMs = remaining();
       if (recognizeBudgetMs <= 0) throw timeoutError();
       try {
-        return await session.recognize(pngImage, {
+        const recognized = await session.recognize(pngImage, {
           signal: context.signal,
           timeoutMs: recognizeBudgetMs,
           dpi: finalDpi,
         });
+        if (context.signal?.aborted || disposed) throw new ExtractCancelledError();
+        if (remaining() < 0) throw timeoutError();
+        return recognized;
       } catch (error) {
         // worker 崩溃或超时后丢弃已损坏的会话引用，避免后续扫描页复用失效 worker。
-        if (!isCancelledError(error)) {
+        if (!isUserCancelledError(error)) {
           sessionPromise = null;
           await session.terminate().catch(() => {});
         }
@@ -404,10 +475,10 @@ export function createBrowserPdfOcrAdapter(): PdfOcrAdapter {
   };
 }
 
-function isCancelledError(error: unknown): boolean {
+function isUserCancelledError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const name = (error as { name?: string }).name;
-  return name === "ExtractCancelledError" || name === "OcrCancelledError" || name === "RenderingCancelledException";
+  return name === "ExtractCancelledError" || name === "OcrCancelledError";
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -418,21 +489,23 @@ function isTimeoutError(error: unknown): boolean {
  * 逐页提取 PDF 文字，并对文字过少（含仅有页码、水印）的扫描页按需走 OCR：
  * - 在入口处定下统一绝对截止时间，覆盖整份 PDF 的渲染、转 PNG、worker 初始化和识别；
  * - 第一遍快速扫完所有页的文本层，拿到精确扫描页总数并在超限时立刻拦截；
- * - 第二遍只对扫描页复用同一个 OCR worker 识别：单页失败或超出总时限时保留该页文字层并记录失败页码，
- *   只有全部页面都没有可用文字时才整体报错；用户取消时立刻中止并抛出 ExtractCancelledError。
+ * - 第二遍只对扫描页复用同一个 OCR worker 识别：单页取页/渲染/识别出错、超时、或跑完仍无足够有效文字时，
+ *   保留该页原文字层并记录失败页码；worker 启动失败一次后不再重试后续扫描页；
+ *   只有全部页面都没有非空文字且存在 OCR 错误时才整体报错；用户取消时立刻中止并抛出 ExtractCancelledError。
  */
 export async function extractPdfPages(
   document: PdfDocumentLike,
   options: ExtractPdfPagesOptions = {},
 ): Promise<PdfExtractResult> {
   const { signal, onProgress, normalizeText } = options;
+  const now = options.now ?? Date.now;
   const minPageChars = options.ocrLimits?.minPageChars ?? MIN_OCR_TRIGGER_CHARS;
   const maxPages = options.ocrLimits?.maxPages ?? MAX_OCR_PAGES;
   const maxPixels = options.ocrLimits?.maxPixels ?? MAX_OCR_PAGE_PIXELS;
   const maxDimension = options.ocrLimits?.maxDimension ?? MAX_OCR_PAGE_DIMENSION;
   const targetScale = options.ocrLimits?.targetScale ?? OCR_TARGET_SCALE;
   const totalTimeoutMs = options.ocrLimits?.totalTimeoutMs ?? MAX_OCR_TOTAL_MS;
-  const deadline = Date.now() + totalTimeoutMs;
+  const deadline = now() + totalTimeoutMs;
 
   const pages: Array<{ pageNumber: number; text: string; effectiveChars: number; needsOcr: boolean }> = [];
 
@@ -456,6 +529,8 @@ export async function extractPdfPages(
     }
   }
 
+  if (signal?.aborted) throw new ExtractCancelledError();
+
   const sparsePages = pages.filter((page) => page.needsOcr);
   if (!sparsePages.length || options.ocr === false) {
     return {
@@ -467,21 +542,30 @@ export async function extractPdfPages(
   const ocrFailedPages: number[] = [];
   let lastOcrError: unknown = null;
   let adapter: PdfOcrAdapter | null = null;
+  const markRemainingFailed = (startIndex: number) => {
+    for (let rest = startIndex; rest < sparsePages.length; rest += 1) {
+      ocrFailedPages.push(sparsePages[rest].pageNumber);
+    }
+  };
+
   if (typeof options.ocr === "function") {
     if (sparsePages.length > maxPages) {
       throw new PdfOcrLimitError(`扫描页超过 ${maxPages} 页，请删减页数或改用 Word / TXT。`);
     }
-    try {
-      adapter = await options.ocr();
-    } catch (error) {
-      if (signal?.aborted || isCancelledError(error)) {
-        throw new ExtractCancelledError();
-      }
-      lastOcrError = isTimeoutError(error)
-        ? new Error("扫描件识别超时，请重试或改用 Word / TXT。")
-        : error;
-      for (const target of sparsePages) {
-        ocrFailedPages.push(target.pageNumber);
+    if (now() >= deadline) {
+      lastOcrError = new Error("扫描件识别超时，请重试或改用 Word / TXT。");
+      markRemainingFailed(0);
+    } else {
+      try {
+        adapter = await options.ocr();
+      } catch (error) {
+        if (signal?.aborted || isUserCancelledError(error)) {
+          throw new ExtractCancelledError();
+        }
+        lastOcrError = isTimeoutError(error)
+          ? new Error("扫描件识别超时，请重试或改用 Word / TXT。")
+          : error;
+        markRemainingFailed(0);
       }
     }
   } else if (options.ocr) {
@@ -493,7 +577,7 @@ export async function extractPdfPages(
     if (sparsePages.length > maxPages) {
       throw new PdfOcrLimitError(`扫描页超过 ${maxPages} 页，请删减页数或改用 Word / TXT。`);
     }
-    adapter = createBrowserPdfOcrAdapter();
+    adapter = createBrowserPdfOcrAdapter({ now });
   } else {
     // Node 或无 2D 画布环境且未注入 OCR 适配器：不自动启动浏览器 OCR，也不拉远程语言包。
     return {
@@ -507,11 +591,8 @@ export async function extractPdfPages(
       for (let index = 0; index < sparsePages.length; index += 1) {
         if (signal?.aborted) throw new ExtractCancelledError();
         const target = sparsePages[index];
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) {
-          for (let rest = index; rest < sparsePages.length; rest += 1) {
-            ocrFailedPages.push(sparsePages[rest].pageNumber);
-          }
+        if (now() >= deadline) {
+          markRemainingFailed(index);
           lastOcrError ??= new Error("扫描件识别超时，请重试或改用 Word / TXT。");
           break;
         }
@@ -522,9 +603,17 @@ export async function extractPdfPages(
           ocrPage: index + 1,
           ocrTotalPages: sparsePages.length,
         });
-        const page = await document.getPage(target.pageNumber);
+        let page: PdfPageLike | null = null;
         let recognized: string;
         try {
+          page = await document.getPage(target.pageNumber);
+          if (signal?.aborted) throw new ExtractCancelledError();
+          const remainingMs = deadline - now();
+          if (remainingMs <= 0) {
+            markRemainingFailed(index);
+            lastOcrError ??= new Error("扫描件识别超时，请重试或改用 Word / TXT。");
+            break;
+          }
           recognized = await adapter.recognizePage(page, {
             pageNumber: target.pageNumber,
             totalPages: document.numPages,
@@ -534,8 +623,16 @@ export async function extractPdfPages(
             limits: { targetScale, maxPixels, maxDimension },
           });
         } catch (error) {
-          if (signal?.aborted || isCancelledError(error)) {
+          if (signal?.aborted || isUserCancelledError(error)) {
             throw new ExtractCancelledError();
+          }
+          if (error instanceof OcrInitFailedError) {
+            const cause = error.cause;
+            lastOcrError = isTimeoutError(cause)
+              ? new Error("扫描件识别超时，请重试或改用 Word / TXT。")
+              : (lastOcrError ?? cause);
+            markRemainingFailed(index);
+            break;
           }
           ocrFailedPages.push(target.pageNumber);
           if (isTimeoutError(error)) {
@@ -545,7 +642,13 @@ export async function extractPdfPages(
           }
           continue;
         } finally {
-          page.cleanup?.();
+          page?.cleanup?.();
+        }
+        if (signal?.aborted) throw new ExtractCancelledError();
+        if (now() > deadline) {
+          markRemainingFailed(index);
+          lastOcrError = new Error("扫描件识别超时，请重试或改用 Word / TXT。");
+          break;
         }
         const cleaned = (normalizeText ? normalizeText(recognized) : recognized).trim();
         const ocrChars = countMeaningfulChars(cleaned);
@@ -556,16 +659,19 @@ export async function extractPdfPages(
           target.text = cleaned;
           target.effectiveChars = ocrChars;
         }
+        if (target.effectiveChars < minPageChars) {
+          ocrFailedPages.push(target.pageNumber);
+        }
       }
     } finally {
       await adapter.dispose?.();
     }
   }
 
+  if (signal?.aborted) throw new ExtractCancelledError();
   const text = pages.map((page) => page.text).filter(Boolean).join("\n\n").trim();
-  const hasUsableText = Boolean(text) && pages.some((page) => page.effectiveChars > 0);
-  if (!hasUsableText && ocrFailedPages.length > 0) {
-    throw lastOcrError ?? new Error("扫描件识别失败，请重试或改用 Word / TXT。");
+  if (!text && lastOcrError !== null) {
+    throw lastOcrError;
   }
   return { text, ocrFailedPages };
 }

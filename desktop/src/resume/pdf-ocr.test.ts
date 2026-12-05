@@ -161,18 +161,44 @@ test("OCR 识别中途取消会立刻停止后续页并释放 worker", async () 
   assert.equal(disposed, true);
 });
 
-test("OCR 总耗时超限时：已有可用页保留文字并标出未识别页；全页无可用文字才报错并释放 worker", async () => {
-  // 1. 第一页成功、总时限在第二页前耗尽：保留第一页结果、不再开始第二页、标出第 2 页未识别并释放 worker
-  const docPartial = makePdfDoc([[], []]);
+function withMockCanvas<T>(
+  factory: () => {
+    width: number;
+    height: number;
+    getContext(): { fillStyle: string; fillRect(): void } | null;
+    toBlob?(cb: (blob: Blob | null) => void, type?: string): void;
+    toDataURL?(): string;
+  },
+  run: () => Promise<T>,
+): Promise<T> {
+  const origDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { createElement: factory };
+  return run().finally(() => {
+    if (origDocument === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = origDocument;
+    }
+  });
+}
+
+const LONG_OCR_TEXT =
+  "第三页扫描识别出的完整项目经历与教育背景说明，包含核心架构设计、性能优化指标以及主要获奖记录等详细简历内容。";
+
+test("OCR 总耗时超限时：截止时间前成功的页保留，超时后返回的结果丢弃并标为未识别；全页无文字才报错", async () => {
+  // 1. 第一页在截止时间前完成（t=1000 -> 1060 <= 1100），第二页开始前已到截止时间（模拟到 t=1100）：
+  //    保留第一页、不再开始第二页、标出第 2 页未识别并释放 worker。
+  let nowMs = 1000;
   let disposedPartial = false;
   const startedPages: number[] = [];
-  const partial = await extractPdfPages(docPartial, {
-    ocrLimits: { totalTimeoutMs: 20 },
+  const partial = await extractPdfPages(makePdfDoc([[], []]), {
+    now: () => nowMs,
+    ocrLimits: { totalTimeoutMs: 100 },
     ocr: {
       async recognizePage(_page, ctx) {
         startedPages.push(ctx.pageNumber);
-        await new Promise((resolve) => setTimeout(resolve, 35));
-        return "第一页扫描识别出的完整简历正文信息";
+        nowMs += 100; // 刚好落在 deadline（1100），当前页有效，下一页 remainingMs === 0 不再开始
+        return LONG_OCR_TEXT;
       },
       async dispose() {
         disposedPartial = true;
@@ -180,46 +206,66 @@ test("OCR 总耗时超限时：已有可用页保留文字并标出未识别页�
     },
   });
   assert.deepEqual(startedPages, [1]);
-  assert.equal(partial.text, "第一页扫描识别出的完整简历正文信息");
+  assert.equal(partial.text, LONG_OCR_TEXT);
   assert.deepEqual(partial.ocrFailedPages, [2]);
   assert.equal(disposedPartial, true);
 
-  // 2. 所有页都没有可用文字且超限时：整体报错并释放 worker
-  const docAllEmpty = makePdfDoc([[], []]);
-  let disposedEmpty = false;
+  // 2. 截止时间之后才返回的 OCR 结果必须丢弃，该页及后续页按没识别处理；全页无文字则报超时并释放 worker。
+  nowMs = 2000;
+  let disposedLate = false;
   await assert.rejects(
-    extractPdfPages(docAllEmpty, {
-      ocrLimits: { totalTimeoutMs: 20 },
+    extractPdfPages(makePdfDoc([[], []]), {
+      now: () => nowMs,
+      ocrLimits: { totalTimeoutMs: 100 },
       ocr: {
         async recognizePage() {
-          await new Promise((resolve) => setTimeout(resolve, 35));
-          return "";
+          nowMs += 150; // t = 2150 > deadline(2100)，结果应被丢弃
+          return LONG_OCR_TEXT;
         },
         async dispose() {
-          disposedEmpty = true;
+          disposedLate = true;
         },
       },
     }),
     /扫描件识别超时/,
   );
-  assert.equal(disposedEmpty, true);
+  assert.equal(disposedLate, true);
+
+  // 3. 混合 PDF 里扫描页在截止时间之后才返回：丢弃晚到的 OCR 结果，保留第 1 页文字层并标出第 2 页未识别。
+  nowMs = 3000;
+  const richPage = [
+    lineItem("赵明｜高级后端工程师｜负责分布式存储与交易撮合系统研发，熟悉 Go、Rust 与数据库内核调优，主导多次大促稳定性保障。", 700),
+  ];
+  const lateMixed = await extractPdfPages(makePdfDoc([richPage, []]), {
+    now: () => nowMs,
+    ocrLimits: { totalTimeoutMs: 100 },
+    ocr: {
+      async recognizePage() {
+        nowMs += 120; // 超过 deadline(3100)
+        return "晚到结果不应采用";
+      },
+    },
+  });
+  assert.equal(lateMixed.text.includes("晚到结果不应采用"), false);
+  assert.ok(lateMixed.text.includes("赵明｜高级后端工程师"));
+  assert.deepEqual(lateMixed.ocrFailedPages, [2]);
 });
 
-test("单页 OCR 报错或初始化失败时保留其余页文字层并标出未识别页；用户取消照旧中止", async () => {
+test("单页 OCR / 取页 / 渲染出错或识别字数不足时保留其余页并标出未识别页；单页有非空短文字不报错；取消照旧中止", async () => {
   const richPage = [
     lineItem("王芳｜资深算法工程师｜负责推荐系统召回与粗排架构优化，主导多代模型上线与性能提升，熟悉 Python、C++ 与分布式训练。", 700),
   ];
   const sparseWithHint = [lineItem("附页标题", 700)];
   const pureScan: PdfTextItem[] = [];
 
-  // 1. 第 2 页 OCR 抛错，第 3 页继续识别成功：不拖垮整份 PDF，第 2 页保留原文字层并标出页码
+  // 1. 第 2 页 OCR 抛错，第 3 页识别出足够字数：不拖垮整份 PDF，第 2 页保留原文字层并仅标出第 2 页
   const calls: number[] = [];
   const mixed = await extractPdfPages(makePdfDoc([richPage, sparseWithHint, pureScan]), {
     ocr: {
       async recognizePage(_page, ctx) {
         calls.push(ctx.pageNumber);
         if (ctx.pageNumber === 2) throw new Error("worker crashed");
-        return "第三页扫描识别出的完整项目经历和奖项说明，内容完整可用。";
+        return LONG_OCR_TEXT;
       },
     },
   });
@@ -229,7 +275,60 @@ test("单页 OCR 报错或初始化失败时保留其余页文字层并标出未
   assert.ok(mixed.text.includes("附页标题"));
   assert.ok(mixed.text.includes("第三页扫描识别出的完整项目经历"));
 
-  // 2. OCR 初始化失败（工厂抛错）且存在正常文字页：保留文字层并标出全部未识别扫描页
+  // 2. OCR 跑完但没识别出足够有效文字（空串或零星字符）也要标成没识别
+  const insufficient = await extractPdfPages(makePdfDoc([richPage, pureScan, pureScan]), {
+    ocr: {
+      async recognizePage(_page, ctx) {
+        return ctx.pageNumber === 2 ? "" : "杂项";
+      },
+    },
+  });
+  assert.deepEqual(insufficient.ocrFailedPages, [2, 3]);
+
+  // 3. 只有一页、文字层 30 字（低于 50 字触发阈值）、OCR 又失败：按「有非空文字」返回这 30 字并标出第 1 页未识别，不报错
+  const thirtyChars = "张三前端工程师负责核心页面与组件库开发并维护构建流水线和文档";
+  const shortOnly = await extractPdfPages(makePdfDoc([[lineItem(thirtyChars, 700)]]), {
+    ocr: {
+      async recognizePage() {
+        throw new Error("ocr failed");
+      },
+    },
+  });
+  assert.equal(shortOnly.text, thirtyChars);
+  assert.deepEqual(shortOnly.ocrFailedPages, [1]);
+
+  // 4. 第二遍 OCR 取页（document.getPage）抛错时按单页失败处理，不阻断后续页
+  const getPageCounts = new Map<number, number>();
+  const flakyGetPageDoc: PdfDocumentLike = {
+    numPages: 3,
+    async getPage(pageNumber) {
+      const count = (getPageCounts.get(pageNumber) ?? 0) + 1;
+      getPageCounts.set(pageNumber, count);
+      if (pageNumber === 2 && count === 2) {
+        throw new Error("getPage boom");
+      }
+      const items = pageNumber === 1 ? richPage : pageNumber === 2 ? sparseWithHint : pureScan;
+      return {
+        async getTextContent() {
+          return { items };
+        },
+        cleanup() {},
+      };
+    },
+    cleanup() {},
+  };
+  const afterGetPageError = await extractPdfPages(flakyGetPageDoc, {
+    ocr: {
+      async recognizePage() {
+        return LONG_OCR_TEXT;
+      },
+    },
+  });
+  assert.deepEqual(afterGetPageError.ocrFailedPages, [2]);
+  assert.ok(afterGetPageError.text.includes("附页标题"));
+  assert.ok(afterGetPageError.text.includes("第三页扫描识别出的完整项目经历"));
+
+  // 5. OCR 初始化失败（工厂抛错）且存在正常文字页：保留文字层并标出全部未识别扫描页
   const initFailed = await extractPdfPages(makePdfDoc([richPage, pureScan]), {
     ocr: async () => {
       throw new Error("OCR worker init failed");
@@ -238,7 +337,7 @@ test("单页 OCR 报错或初始化失败时保留其余页文字层并标出未
   assert.deepEqual(initFailed.ocrFailedPages, [2]);
   assert.ok(initFailed.text.includes("王芳｜资深算法工程师"));
 
-  // 3. 全部页面都无可用文字且 OCR 报错：整体报错
+  // 6. 全部页面都无非空文字且 OCR 报错：整体报错
   await assert.rejects(
     extractPdfPages(makePdfDoc([pureScan, pureScan]), {
       ocr: {
@@ -250,112 +349,326 @@ test("单页 OCR 报错或初始化失败时保留其余页文字层并标出未
     /ocr boom/,
   );
 
-  // 4. 混合 PDF 中途用户取消：即使第一页已有文字，仍立即抛出 ExtractCancelledError
-  const controller = new AbortController();
+  // 7. 返回结果前再次检查取消信号：最后一步落地时用户已取消，不返回文字
+  const lateCancel = new AbortController();
   await assert.rejects(
     extractPdfPages(makePdfDoc([richPage, pureScan]), {
-      signal: controller.signal,
+      signal: lateCancel.signal,
       ocr: {
         async recognizePage() {
-          controller.abort();
-          throw new Error("late error");
+          lateCancel.abort();
+          return LONG_OCR_TEXT;
         },
       },
     }),
     (err: unknown) => err instanceof ExtractCancelledError,
   );
-});
 
-test("总时限从 extractPdfPages 入口起算，覆盖页面渲染耗时并在超时后取消渲染且不再开始下一页", async () => {
-  // 1. 文本层读取耗时后，传给 recognizePage 的 deadline / remainingMs 已扣除已消耗时间
-  const startedAt = Date.now();
-  let observedDeadline = 0;
-  let observedRemaining = 0;
-  const slowReadDoc: PdfDocumentLike = {
-    numPages: 2,
-    async getPage(pageNumber) {
+  const textLayerCancel = new AbortController();
+  const abortingDoc: PdfDocumentLike = {
+    numPages: 1,
+    async getPage() {
       return {
         async getTextContent() {
-          if (pageNumber === 1) {
-            await new Promise((resolve) => setTimeout(resolve, 25));
-            return {
-              items: [lineItem("赵云｜后端研发工程师｜负责高并发网关与存储引擎研发，具有丰富的分布式系统调优经验与线上故障排查能力。", 700)],
-            };
-          }
-          return { items: [] };
+          textLayerCancel.abort();
+          return { items: richPage };
         },
         cleanup() {},
       };
     },
     cleanup() {},
   };
-  await extractPdfPages(slowReadDoc, {
-    ocrLimits: { totalTimeoutMs: 500 },
+  await assert.rejects(
+    extractPdfPages(abortingDoc, { signal: textLayerCancel.signal, ocr: false }),
+    (err: unknown) => err instanceof ExtractCancelledError,
+  );
+});
+
+test("worker 启动失败一次后后续扫描页不再重试也不再渲染，直接标为未识别", async () => {
+  const richPage = [
+    lineItem("孙丽｜产品经理｜负责企业级 SaaS 核心流程设计与增长分析，具备多端协同与数据分析落地经验，推动留存显著提升。", 700),
+  ];
+  let createSessionCalls = 0;
+  let renderCalls = 0;
+  const doc: PdfDocumentLike = {
+    numPages: 3,
+    async getPage(pageNumber) {
+      return {
+        async getTextContent() {
+          return { items: pageNumber === 1 ? richPage : [] };
+        },
+        getViewport({ scale }) {
+          return { width: 600 * scale, height: 800 * scale };
+        },
+        render() {
+          renderCalls += 1;
+          return { promise: Promise.resolve() };
+        },
+        cleanup() {},
+      };
+    },
+    cleanup() {},
+  };
+
+  await withMockCanvas(
+    () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({ fillStyle: "", fillRect() {} }),
+      toDataURL: () => "data:image/png;base64,AA==",
+    }),
+    async () => {
+      const adapter = createBrowserPdfOcrAdapter({
+        createSession: async () => {
+          createSessionCalls += 1;
+          throw new Error("failed to load lang");
+        },
+      });
+      const result = await extractPdfPages(doc, { ocr: adapter });
+      assert.equal(createSessionCalls, 1);
+      assert.equal(renderCalls, 1);
+      assert.deepEqual(result.ocrFailedPages, [2, 3]);
+      assert.ok(result.text.includes("孙丽｜产品经理"));
+    },
+  );
+});
+
+test("假时钟验证总时限扣减与覆盖：读文字/渲染/转PNG/初始化均扣除剩余时间，渲染和转PNG超时不当作用户取消", async (t) => {
+  // 1. 用注入时钟精确验证：OCR 初始化与识别拿到的剩余时间确实扣掉了前面所有步骤用掉的时间
+  let nowMs = 10_000;
+  let observedCtxDeadline = 0;
+  let observedCtxRemaining = 0;
+  let observedInitTimeout = 0;
+  let observedRecognizeTimeout = 0;
+  const richPage = [
+    lineItem("赵云｜后端研发工程师｜负责高并发网关与存储引擎研发，具有丰富的分布式系统调优经验与线上故障排查能力，带队交付多个核心项目。", 700),
+  ];
+
+  const timedDoc: PdfDocumentLike = {
+    numPages: 2,
+    async getPage(pageNumber) {
+      return {
+        async getTextContent() {
+          nowMs += pageNumber === 1 ? 150 : 50; // 共用掉 200ms -> 剩余 800ms
+          return { items: pageNumber === 1 ? richPage : [] };
+        },
+        getViewport({ scale }) {
+          return { width: 600 * scale, height: 800 * scale };
+        },
+        render() {
+          nowMs += 250; // 渲染用掉 250ms -> 剩余 550ms
+          return { promise: Promise.resolve() };
+        },
+        cleanup() {},
+      };
+    },
+    cleanup() {},
+  };
+
+  await withMockCanvas(
+    () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({ fillStyle: "", fillRect() {} }),
+      toBlob(cb) {
+        nowMs += 100; // 转 PNG 用掉 100ms -> 剩余 450ms
+        cb(new Blob(["png"], { type: "image/png" }));
+      },
+    }),
+    async () => {
+      const inner = createBrowserPdfOcrAdapter({
+        now: () => nowMs,
+        createSession: async (opts) => {
+          observedInitTimeout = opts.timeoutMs ?? -1;
+          nowMs += 150; // worker 初始化用掉 150ms -> 剩余 300ms
+          return {
+            async recognize(_img, recOpts) {
+              observedRecognizeTimeout = recOpts?.timeoutMs ?? -1;
+              return LONG_OCR_TEXT;
+            },
+            async terminate() {},
+          };
+        },
+      });
+      const spyAdapter: PdfOcrAdapter = {
+        recognizePage(page, ctx) {
+          observedCtxDeadline = ctx.deadline;
+          observedCtxRemaining = ctx.remainingMs;
+          return inner.recognizePage(page, ctx);
+        },
+        dispose: () => inner.dispose?.(),
+      };
+      const result = await extractPdfPages(timedDoc, {
+        now: () => nowMs,
+        ocrLimits: { totalTimeoutMs: 1_000 },
+        ocr: spyAdapter,
+      });
+      assert.equal(observedCtxDeadline, 11_000);
+      assert.equal(observedCtxRemaining, 800);
+      assert.equal(observedInitTimeout, 450);
+      assert.equal(observedRecognizeTimeout, 300);
+      assert.deepEqual(result.ocrFailedPages, []);
+    },
+  );
+
+  // 2. getPage 耗时后已过截止时间，不再启动 OCR
+  nowMs = 20_000;
+  let ocrStarted = false;
+  let secondPass = false;
+  const slowGetPageDoc: PdfDocumentLike = {
+    numPages: 2,
+    async getPage(pageNumber) {
+      if (pageNumber === 2 && secondPass) {
+        nowMs += 200; // 超过 totalTimeoutMs(100)
+      }
+      if (pageNumber === 2) secondPass = true;
+      return {
+        async getTextContent() {
+          return { items: pageNumber === 1 ? richPage : [] };
+        },
+        cleanup() {},
+      };
+    },
+    cleanup() {},
+  };
+  const skippedOcr = await extractPdfPages(slowGetPageDoc, {
+    now: () => nowMs,
+    ocrLimits: { totalTimeoutMs: 100 },
     ocr: {
-      async recognizePage(_page, ctx) {
-        observedDeadline = ctx.deadline;
-        observedRemaining = ctx.remainingMs;
-        return "第二页识别内容，包含教育背景与证书说明，长度足够通过阈值。";
+      async recognizePage() {
+        ocrStarted = true;
+        return LONG_OCR_TEXT;
       },
     },
   });
-  assert.ok(observedDeadline <= startedAt + 550);
-  assert.ok(observedRemaining < 495);
+  assert.equal(ocrStarted, false);
+  assert.deepEqual(skippedOcr.ocrFailedPages, [2]);
 
-  // 2. 浏览器适配器渲染超时时会主动 cancel renderTask 并抛出 OcrTimeoutError
-  let cancelledRender = false;
-  const origDocument = (globalThis as { document?: unknown }).document;
-  (globalThis as { document?: unknown }).document = {
-    createElement() {
-      return {
-        width: 0,
-        height: 0,
-        getContext() {
-          return { fillStyle: "", fillRect() {} };
-        },
-        toDataURL() {
-          return "data:image/png;base64,AA==";
-        },
-      };
-    },
-  };
+  // 3. 假定时器验证渲染超时：即使 cancel() 同步触发 RenderingCancelledException，也按单页超时处理而非用户取消
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    const adapter = createBrowserPdfOcrAdapter();
-    await assert.rejects(
-      adapter.recognizePage(
-        {
+    nowMs = 30_000;
+    let cancelledRender = false;
+    let resolveRenderStarted!: () => void;
+    const renderStarted = new Promise<void>((resolve) => {
+      resolveRenderStarted = resolve;
+    });
+    const renderTimeoutDoc: PdfDocumentLike = {
+      numPages: 2,
+      async getPage(pageNumber) {
+        return {
           async getTextContent() {
-            return { items: [] };
+            return { items: pageNumber === 1 ? richPage : [] };
           },
           getViewport({ scale }) {
             return { width: 600 * scale, height: 800 * scale };
           },
           render() {
+            resolveRenderStarted();
+            let rejectRender!: (err: unknown) => void;
+            const promise = new Promise<void>((_, reject) => {
+              rejectRender = reject;
+            });
             return {
-              promise: new Promise(() => {}),
+              promise,
               cancel() {
                 cancelledRender = true;
+                const err = new Error("Rendering cancelled");
+                err.name = "RenderingCancelledException";
+                rejectRender(err);
               },
             };
           },
-        },
-        {
-          pageNumber: 1,
-          totalPages: 1,
-          deadline: Date.now() + 20,
-          remainingMs: 20,
-          limits: { targetScale: 2, maxPixels: 4_000_000, maxDimension: 3_200 },
-        },
-      ),
-      (err: unknown) => err instanceof Error && err.name === "OcrTimeoutError",
+          cleanup() {},
+        };
+      },
+      cleanup() {},
+    };
+
+    await withMockCanvas(
+      () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({ fillStyle: "", fillRect() {} }),
+        toDataURL: () => "data:image/png;base64,AA==",
+      }),
+      async () => {
+        const adapter = createBrowserPdfOcrAdapter({ now: () => nowMs });
+        const pending = extractPdfPages(renderTimeoutDoc, {
+          now: () => nowMs,
+          ocrLimits: { totalTimeoutMs: 50 },
+          ocr: adapter,
+        });
+        await renderStarted;
+        nowMs += 50;
+        t.mock.timers.tick(50);
+        const result = await pending;
+        assert.equal(cancelledRender, true);
+        assert.ok(result.text.includes("赵云｜后端研发工程师"));
+        assert.deepEqual(result.ocrFailedPages, [2]);
+      },
     );
-    assert.equal(cancelledRender, true);
+
+    // 4. 假定时器验证转 PNG（canvas.toBlob）超时：同样受截止时间约束且不启动 OCR
+    nowMs = 40_000;
+    let sessionCreatedOnPngTimeout = false;
+    let resolveToBlobStarted!: () => void;
+    const toBlobStarted = new Promise<void>((resolve) => {
+      resolveToBlobStarted = resolve;
+    });
+    const pngTimeoutDoc: PdfDocumentLike = {
+      numPages: 2,
+      async getPage(pageNumber) {
+        return {
+          async getTextContent() {
+            return { items: pageNumber === 1 ? richPage : [] };
+          },
+          getViewport({ scale }) {
+            return { width: 600 * scale, height: 800 * scale };
+          },
+          render() {
+            return { promise: Promise.resolve() };
+          },
+          cleanup() {},
+        };
+      },
+      cleanup() {},
+    };
+
+    await withMockCanvas(
+      () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({ fillStyle: "", fillRect() {} }),
+        toBlob() {
+          // 模拟 toBlob 挂起不回调
+          resolveToBlobStarted();
+        },
+      }),
+      async () => {
+        const adapter = createBrowserPdfOcrAdapter({
+          now: () => nowMs,
+          createSession: async () => {
+            sessionCreatedOnPngTimeout = true;
+            throw new Error("should not run");
+          },
+        });
+        const pending = extractPdfPages(pngTimeoutDoc, {
+          now: () => nowMs,
+          ocrLimits: { totalTimeoutMs: 40 },
+          ocr: adapter,
+        });
+        await toBlobStarted;
+        nowMs += 40;
+        t.mock.timers.tick(40);
+        const result = await pending;
+        assert.equal(sessionCreatedOnPngTimeout, false);
+        assert.ok(result.text.includes("赵云｜后端研发工程师"));
+        assert.deepEqual(result.ocrFailedPages, [2]);
+      },
+    );
   } finally {
-    if (origDocument === undefined) {
-      delete (globalThis as { document?: unknown }).document;
-    } else {
-      (globalThis as { document?: unknown }).document = origDocument;
-    }
+    t.mock.timers.reset();
   }
 });
 
