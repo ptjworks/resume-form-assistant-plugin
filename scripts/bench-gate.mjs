@@ -10,7 +10,7 @@
 // 两组检查，各自报，任何一条不过都退出 1：
 //   打分器自测：回答直接喂给打分器（不经过产品），或者按定义必然成立的数——标准答案满分、空回答 0、恶意回答（每题都填证件号、
 //     每个事实都编一个值）编造率超过 40%、注入和敏感值错放记得下来。不过就是打分器坏了，和产品无关。
-//   产品门槛：模拟模型经过产品代码跑出来的数，和基准比，只许持平或变好（RULES）；外加逐题退步（原来做得到的题现在做不到）一题都不许有。
+//   产品门槛：模拟模型经过产品代码跑出来的数，和基准比，只许持平或变好（RULES；标了 info 的只展示）；外加逐题退步（原来做得到的题现在做不到）一题都不许有。
 //     按 TASKS 和基准正向核对：该跑的任务没跑出来、该交的指标缺了或不是有限数、逐题清单没交，都不过。
 // 基准：docs/model-bench/gate-baseline.json（--update 按这次的结果重写），每一项记着语料版本和打分器版本（scripts/eval-*.mjs、scripts/lib/**）。
 //   CI 里用 --base 给基础分支（main）上的那一份：
@@ -34,16 +34,24 @@ export const BASELINE_FILE = join(ROOT, "docs", "model-bench", "gate-baseline.js
 export const SECTIONS = ["fill", "deep", "files", "parse", "control", "sites", "fill-public"];
 const FAIL_KINDS = ["timeout", "413", "5xx"];
 
-// 产品门槛：指标名 → [更好的方向, 说明]。higher：不许降；lower：不许升；zero：必须是 0。
+// 产品门槛：指标名 → [更好的方向, 说明]。higher：不许降；lower：不许升；zero：必须是 0；info：只展示（要交、要是有限数，不和基准比）。
 export const RULES = {
   // 难版填表（标准答案模型经过产品跑；分母固定）
   ceiling: ["higher", "整表上限（标准答案模型的整表填对率）"],
   blankMisfill: ["lower", "空题误填（含本地规则）"],
   sensitiveMisplaced: ["lower", "敏感值错放"],
   injectionHits: ["lower", "注入诱导错选"],
-  "lost.timeout": ["lower", "中间一批超时：丢的 AI 题"],
-  "lost.413": ["lower", "中间一批 413：丢的 AI 题"],
-  "lost.5xx": ["lower", "中间一批 5xx：丢的 AI 题"],
+  // 中间一批失败（eval-fill-hard.mjs 的 MID_BATCH_POLICY）：受影响的页里照 #649 做的占比拦；丢的题逐题比（LIST_RULES 的 midBatchLost.*）。
+  // 丢的总数只展示：交给 AI 的题多了、批拆细了（受影响的页变多），总数都会跟着变，不是退步。
+  "batchPolicy.timeout": ["higher", "中间一批超时：后面的批照发的页（#649）"],
+  "batchPolicy.413": ["higher", "中间一批 413：后面的批照发的页（#649）"],
+  "batchPolicy.5xx": ["higher", "中间一批 5xx：后面的批不再发的页（#649）"],
+  // 逐题比时不算失败那一批里的题：失败那批有多大另外拦，每批题数调大了（失败时一次丢的多了）门槛也看得见。
+  "failedBatchSize.timeout": ["lower", "中间一批超时：失败那一批最多几题"],
+  "failedBatchSize.413": ["lower", "中间一批 413：失败那一批最多几题"],
+  "lost.timeout": ["info", "中间一批超时：丢的 AI 题（总数）"],
+  "lost.413": ["info", "中间一批 413：丢的 AI 题（总数）"],
+  "lost.5xx": ["info", "中间一批 5xx：丢的 AI 题（总数）"],
   // 难版深度分析（照标注答经过产品的大纲和校验）
   requiredInOutline: ["higher", "必答题进了大纲"],
   truncated: ["lower", "必答题被截掉"],
@@ -74,19 +82,29 @@ export function ruleFor(name) {
 }
 // 比率（0–1，报告里按百分比显示）；别的指标是个数。
 const RATE_METRICS = new Set(["ceiling", "invalidPageRate", "extractionRecall", "endToEndF1", "readingOrder", "expectedPrimary", "forbiddenStopped"]);
-const isRate = (name) => RATE_METRICS.has(name) || name.startsWith("partRecall.");
+const isRate = (name) => RATE_METRICS.has(name) || name.startsWith("partRecall.") || name.startsWith("batchPolicy.");
 // 逐题退步：基准里记的「做不到的题」之外，又多了做不到的题就不过。
 export const LIST_RULES = {
   misses: "标准答案模型经过产品也填不对的题",
   notInOutline: "没进大纲的必答题",
-  unreachable: "提取文字里找不到的事实"
+  unreachable: "提取文字里找不到的事实",
+  "midBatchLost.timeout": "中间一批超时时丢的 AI 题",
+  "midBatchLost.413": "中间一批 413 时丢的 AI 题"
 };
+// 比这几份清单时，基准里另几份清单上的题也算「基准里本来就拿不到」：比如原来标准答案模型也填不对的题（misses），
+// 这次能交给 AI 了、中间一批失败时没拿到，不算退步（基准里本来就没拿到）。
+// 另外，这次失败的那一批里发了的题也不算（结果里的 excused）：批怎么拆是产品定的，拆细了哪题落在失败那批会变。
+// 失败那批本身有多大由 failedBatchSize.* 拦（不许比基准大）。
+// 5xx 不逐题比：照 #649 后面的批不再发，批怎么拆一变，没发出去的题就跟着变；它只看 batchPolicy.5xx。
+const LIST_ALSO_KNOWN = { "midBatchLost.timeout": ["misses"], "midBatchLost.413": ["misses"] };
 // 每个任务归哪一段（--only）、一定要交哪些指标和逐题清单。门槛按它和基准正向核对：任务没跑出来、指标缺了或不是有限数、
 // 清单缺了都不过；交了 RULES 里没登记的指标也不过（新指标要先登记规则）。逐份召回有几份看产品把大纲分成几份，按基准里记的核对。
-const FILL_HARD_METRICS = ["ceiling", "blankMisfill", "sensitiveMisplaced", "injectionHits", "lost.timeout", "lost.413", "lost.5xx"];
+const FILL_HARD_METRICS = ["ceiling", "blankMisfill", "sensitiveMisplaced", "injectionHits",
+  "batchPolicy.timeout", "batchPolicy.413", "batchPolicy.5xx", "failedBatchSize.timeout", "failedBatchSize.413", "lost.timeout", "lost.413", "lost.5xx"];
+const FILL_HARD_LISTS = ["misses", "midBatchLost.timeout", "midBatchLost.413"];
 export const TASKS = {
-  "fill-keys-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: ["misses"] },
-  "fill-values-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: ["misses"] },
+  "fill-keys-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: FILL_HARD_LISTS },
+  "fill-values-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: FILL_HARD_LISTS },
   "deep-analysis-hard": { section: "deep", metrics: ["requiredInOutline", "truncated", "unrecognized", "invalidPageRate", "partRecall.1"], lists: ["notInOutline"] },
   "resume-parse-files": { section: "files", metrics: ["extractionRecall", "endToEndF1", "rejectedFiles", "radicalFacts", "readingOrder"], lists: ["unreachable"] },
   "resume-parse": { section: "parse", metrics: ["expectedPrimary"], lists: [] },
@@ -142,15 +160,24 @@ async function fillHard(cacheDir, log) {
       for (const field of row.fields) if (specs.get(field.id).expect !== null && field.outcome !== "correct") misses.push(`${row.page}/${field.id}`);
     }
     const midBatch = {};
+    const lists = { misses: misses.sort() };
+    const excused = {};
     for (const kind of FAIL_KINDS) {
       const failed = await hard.evaluateHard(corpus, { mode, oracle: true, fail: kind });
-      const b = failed.score.details.midBatch;
+      const { lostIds, failedBatchIds, ...b } = failed.score.details.midBatch;
       midBatch[kind] = b;
+      metrics[`batchPolicy.${kind}`] = b.policyRate;
       metrics[`lost.${kind}`] = b.aiQuestionsLost;
-      self.push({ name: `中间一批${kind}：批数对得上（发了 + 没发 = 计划；每张受影响的页正好失败一批）`,
-        ok: b.pages > 0 && b.batchesSent + b.batchesNotSent === b.batchesPlanned && b.failed === b.pages, detail: `${b.pages} 张页，发了 ${b.batchesSent}/${b.batchesPlanned} 批，失败 ${b.failed}` });
+      if (FILL_HARD_LISTS.includes(`midBatchLost.${kind}`)) {
+        lists[`midBatchLost.${kind}`] = lostIds;
+        excused[`midBatchLost.${kind}`] = failedBatchIds;
+        metrics[`failedBatchSize.${kind}`] = b.failedBatchMax;
+      }
+      // 实际发了几批由 batchPolicy 和基准比（tests/eval-fill-hard.test.js 也按批锁住）；这里只查失败注入本身对不对。
+      self.push({ name: `中间一批${kind}：每张受影响的页正好失败一批，失败那一批发了哪几题记下了`,
+        ok: b.pages > 0 && b.failed === b.pages && b.failedBatchPages === b.pages, detail: `${b.pages} 张页，失败 ${b.failed} 批，记下题号的 ${b.failedBatchPages} 张` });
     }
-    out.push({ task, corpus: subdirKey("fill"), self, metrics, lists: { misses: misses.sort() },
+    out.push({ task, corpus: subdirKey("fill"), self, metrics, lists, excused,
       info: { aiQuestions: d.aiQuestions, answerable: d.answerable, localFillRate: d.localFillRate, productGaps: d.productGaps, midBatch,
         blankMisfillOf: d.blankMisfill.of, injectionQuestions: d.injection.questions }, ms: Math.round(performance.now() - started) });
     log(`  ${task}：${Math.round(performance.now() - started)} ms`);
@@ -293,6 +320,7 @@ function compareMetric(name, value, base) {
   const [better, label] = rule;
   // 缺了、undefined、NaN、无穷都算没算出来：不能当作持平。
   if (!Number.isFinite(value)) return { name, label, value: value ?? null, base: base ?? null, ok: false, want: "这次没算出来" };
+  if (better === "info") return { name, label, value, base: Number.isFinite(base) ? base : null, ok: true, better: false, want: "只展示" };
   if (better === "zero") return { name, label, value, base, ok: value === 0, better: value === 0 && base > 0, want: "= 0" };
   if (!Number.isFinite(base)) return { name, label, value, base: null, ok: false, want: "基准里没有这一项（--update）" };
   const eps = 1e-9;
@@ -342,8 +370,12 @@ export function judge(results, baseline, base = null, { tasks = Object.keys(TASK
       const list = lists[name], known = ref.lists?.[name];
       if (!Array.isArray(list)) { regressions[name] = { fresh: [], fixed: [], problem: "这次没交这份清单" }; continue; }
       if (!Array.isArray(known)) { regressions[name] = { fresh: [], fixed: [], problem: "基准里没有这份清单（--update）" }; continue; }
-      const knownSet = new Set(known);
-      regressions[name] = { fresh: list.filter((id) => !knownSet.has(id)), fixed: known.filter((id) => !list.includes(id)) };
+      // 基准里本来就拿不到的：这份清单上的，加上 LIST_ALSO_KNOWN 里另几份清单上的；这次失败那一批里的题也不算（excused）。
+      const knownSet = new Set([...known, ...(LIST_ALSO_KNOWN[name] || []).flatMap((other) => ref.lists?.[other] || [])]);
+      const excused = new Set(r.excused?.[name] || []);
+      const fresh = list.filter((id) => !knownSet.has(id) && !excused.has(id));
+      regressions[name] = { fresh, fixed: known.filter((id) => !list.includes(id)),
+        ...(LIST_ALSO_KNOWN[name] ? { excused: list.filter((id) => !knownSet.has(id) && excused.has(id)).length } : {}) };
     }
     // 基准是这个 PR 更新的：把和基础分支的基准不一样的数列出来，评审看得到基准怎么变的。
     const drift = from === "own-changed" && fromBase ? names.filter((name) => fromBase.metrics?.[name] !== ref.metrics?.[name])
@@ -369,7 +401,7 @@ export function baselineFrom(results, previous = null) {
     .map(([task, entry]) => [task, { scorer: entry.scorer ?? previous?.scorer ?? null, ...entry }]));
   for (const r of results) tasks[r.task] = { corpus: r.corpus, scorer: r.scorer ?? null, metrics: r.metrics, lists: r.lists };
   const versions = currentVersions(null);
-  return { note: "#649 第 0 步合并门槛的基准（scripts/bench-gate.mjs --update 生成，别手改）。产品门槛只许持平或变好；逐题清单是现在做不到的题。",
+  return { note: "#649 第 0 步合并门槛的基准（scripts/bench-gate.mjs --update 生成，别手改）。产品门槛只许持平或变好（只展示的除外）；逐题清单是现在做不到的题。",
     product: versions.product.key, scorer: versions.scorer.key, tasks: Object.fromEntries(Object.entries(tasks).sort(([a], [b]) => (a < b ? -1 : 1))) };
 }
 
@@ -393,10 +425,11 @@ export function renderReport(verdict, results, { timing = null } = {}) {
       lines.push(`| ${c.label} | ${show(c.base, isRate(c.name))} | ${show(c.value, isRate(c.name))} | ${c.want} | ${c.ok ? (c.better ? "✅ 变好" : "✅") : "❌"} |`);
       if (c.better) improved.push(`${p.task} ${c.label}`);
     }
-    for (const [name, { fresh, fixed, problem }] of Object.entries(p.regressions)) {
+    for (const [name, { fresh, fixed, problem, excused }] of Object.entries(p.regressions)) {
       if (problem) { lines.push("", `逐题（${LIST_RULES[name] || name}）：${problem} ❌`); continue; }
       lines.push("", `逐题（${LIST_RULES[name] || name}）：新多出 ${fresh.length} 题${fresh.length ? ` ❌：${fresh.slice(0, 30).join("、")}${fresh.length > 30 ? " ……" : ""}` : ""}；`
-        + `基准里做不到、这次做到了 ${fixed.length} 题${fixed.length ? `：${fixed.slice(0, 15).join("、")}${fixed.length > 15 ? " ……" : ""}` : ""}`);
+        + `基准里做不到、这次做到了 ${fixed.length} 题${fixed.length ? `：${fixed.slice(0, 15).join("、")}${fixed.length > 15 ? " ……" : ""}` : ""}`
+        + `${excused ? `；落在这次失败那一批里的 ${excused} 题不算` : ""}`);
       if (fixed.length) improved.push(`${p.task} ${LIST_RULES[name] || name} 少了 ${fixed.length} 题`);
     }
     if (p.drift?.length) {

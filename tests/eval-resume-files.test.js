@@ -199,6 +199,73 @@ test("接进跑分：产品的请求、照桌面流式发（#651），原文和�
   assert.equal(JSON.parse(fs.readFileSync(path.join(work, "results", "chat-model__resume-parse-files__r2.json"), "utf8")).score.primary, 1);
 });
 
+test("同一个原文目录跑过两次：重新打分发现重复的键就拒绝，提示换一个新的 --raw-dir（#655 C13）", async (t) => {
+  const { m, corpus, dir, version, root } = await miniFiles(t);
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const item = corpus.find((c) => c.id === "01-mini");
+  // 第一次答满分，第二次答空：只认最后一行的话，第一次的结果会拿第二次的原文打成 0 分。
+  let calls = 0;
+  const fake = fakeOpenCode({ reply: () => chatReply(calls++ === 0 ? m.mockReply("expected", item) : "[]", { prompt_tokens: 3000, completion_tokens: 1200 }) });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const raw = tempDir(t, "resume-files-twice-");
+  const first = await m.runBenchTask({ model: "chat-model", client, rawDir: raw, corpus });
+  await m.runBenchTask({ model: "chat-model", client, rawDir: raw, corpus });
+  assert.equal(first.score.primary, 1);
+  const rawText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.jsonl"), "utf8");
+  const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
+  assert.equal(rawText.trim().split("\n").length, 2, "两次的原文追加在一起");
+  await assert.rejects(m.rescoreFromRaw({ result: first, rawText, inputsText, dir, version }), /有不止一行[\s\S]*新的 --raw-dir/);
+  // 只有原文重复、或者只有提取文字重复：一样拒绝。
+  const once = rawText.trim().split("\n")[0] + "\n";
+  const inputsOnce = inputsText.trim().split("\n").slice(0, 3).join("\n") + "\n";
+  await assert.rejects(m.rescoreFromRaw({ result: first, rawText, inputsText: inputsOnce, dir, version }), /原文里第 1 遍的 01-mini 有不止一行[\s\S]*新的 --raw-dir/);
+  await assert.rejects(m.rescoreFromRaw({ result: first, rawText: once, inputsText, dir, version }), /inputs\.jsonl 里 01-mini 的提取文字有不止一行[\s\S]*新的 --raw-dir/);
+  assert.equal((await m.rescoreFromRaw({ result: first, rawText: once, inputsText: inputsOnce, dir, version })).score.primary, 1);
+
+  // bench-rescore：目录里有一份原文重复，就一份都不改（不会前面的换了、后面的没换），报错写明是哪一份、怎么重跑（#663 CodeRabbit）。
+  const { rescoreDir } = await import("../scripts/bench-rescore.mjs");
+  const { resolveCorpus } = await import("../scripts/lib/hard-corpus.mjs");
+  const stale = { ...first, versions: { ...first.versions, corpus: resolveCorpus(root, "files").version }, score: { ...first.score, primary: 0.2 } };
+  const work = tempDir(t, "resume-files-rescore-dup-");
+  fs.mkdirSync(path.join(work, "results"));
+  for (const [run, raw] of [[1, once], [2, rawText]]) {
+    fs.mkdirSync(path.join(work, "raw", `r${run}`), { recursive: true });
+    fs.writeFileSync(path.join(work, "raw", `r${run}`, "chat-model__resume-parse-files.jsonl"), raw);
+    fs.writeFileSync(path.join(work, "raw", `r${run}`, "chat-model__resume-parse-files.inputs.jsonl"), inputsOnce);
+    fs.writeFileSync(path.join(work, "results", `chat-model__resume-parse-files__r${run}.json`),
+      JSON.stringify({ ...stale, requests: stale.requests.map((r) => ({ ...r, run })) }));
+  }
+  await assert.rejects(rescoreDir({ resultsDir: path.join(work, "results"), rawDir: path.join(work, "raw"), corpusDir: root, log: () => {} }),
+    /chat-model__resume-parse-files__r2\.json：原文里第 1 遍的 01-mini 有不止一行[\s\S]*--results-dir 也换新的[\s\S]*一份都没改/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(work, "results", "chat-model__resume-parse-files__r1.json"), "utf8")).score.primary, 0.2,
+    "排在前面、本身没问题的 r1 也没改");
+});
+
+test("主指标逐份平均：先算每份的平均 F1 再对各份平均，多遍跑中途停下（各份回答数不一样）也不按回答数加权（#655 C15）", async (t) => {
+  const { m, corpus, byId } = await miniFiles(t);
+  const mini = byId("01-mini");
+  const copy = { ...mini, id: "04-copy" };
+  const files = [...corpus, copy];
+  const full = (item) => m.scoreItem(item, m.mockReply("expected", item));
+  const blank = (item) => m.scoreItem(item, "[]");
+  assert.equal(m.rowF1(full(mini).ceiling), 1);
+  assert.equal(m.rowF1(blank(copy).ceiling), 0);
+  // 01-mini 跑完了两遍（都满分），04-copy 第二遍没跑到（第一遍 0 分）：各份一样重，(1 + 0) / 2；按回答数加权会是 2/3。
+  const stopped = m.buildFilesScore(files, [
+    { item: "01-mini", run: 1, rows: full(mini) }, { item: "04-copy", run: 1, rows: blank(copy) }, { item: "01-mini", run: 2, rows: full(mini) }
+  ]);
+  assert.equal(stopped.primary, 0.5);
+  assert.deepEqual([stopped.details.items["01-mini"].f1, stopped.details.items["04-copy"].f1], [1, 0]);
+  // 各份回答数一样时和对全部回答平均一样。
+  const complete = m.buildFilesScore(files, [
+    { item: "01-mini", run: 1, rows: full(mini) }, { item: "04-copy", run: 1, rows: blank(copy) },
+    { item: "01-mini", run: 2, rows: full(mini) }, { item: "04-copy", run: 2, rows: full(copy) }
+  ]);
+  assert.equal(complete.primary, 0.75);
+  // 一遍都没跑到的那份不算进来。
+  assert.equal(m.buildFilesScore(files, [{ item: "01-mini", run: 1, rows: full(mini) }]).primary, 1);
+});
+
 test("命令行：真实模型要 --confirm-paid；--corpus 给的目录不存在就报错", (t) => {
   const bad = spawnSync(process.execPath, [SCRIPT, "--model", "x"], { cwd: ROOT, encoding: "utf8" });
   assert.notEqual(bad.status, 0);
