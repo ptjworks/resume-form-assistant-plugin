@@ -16,6 +16,7 @@ export function mountDiscoveryCities(invoke: Invoke, onChange: () => void) {
   let cities: string[] = [];
   let loading = false;
   let failed = false;
+  let allowCustom = false;
   let generation = 0;
 
   function renderSummary() {
@@ -31,10 +32,14 @@ export function mountDiscoveryCities(invoke: Invoke, onChange: () => void) {
   }
 
   function renderOptions() {
-    const term = query.value.trim().toLowerCase();
+    const typed = query.value.trim();
+    const term = typed.toLowerCase();
     const matches = [...new Set([...cities, ...selected])]
       .filter(city => city.toLowerCase().includes(term))
       .sort(collator.compare);
+    if (allowCustom && /^[\p{L}][\p{L} .-]{1,31}$/u.test(typed) && !matches.length) {
+      matches.push(typed);
+    }
     options.replaceChildren(...matches.map(city => {
       const label = document.createElement("label");
       label.className = "discovery-city-option";
@@ -120,5 +125,10 @@ export function mountDiscoveryCities(invoke: Invoke, onChange: () => void) {
     }
   }
 
-  return { values: () => [...selected], reset, refresh };
+  function setAllowCustom(value: boolean) {
+    allowCustom = value;
+    if (!panel.hidden) renderOptions();
+  }
+
+  return { values: () => [...selected], reset, refresh, setAllowCustom };
 }

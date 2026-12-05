@@ -15,6 +15,7 @@ function loadBackground({ failSet = false } = {}) {
   const data = {};
   const sent = [];
   const chrome = {
+    tabs: { create: async () => {} },
     action: { onClicked: { addListener() {} } },
     runtime: { id: "ext", getURL: (name) => `chrome-extension://ext/${name}`, getContexts: async () => [], onMessage: { addListener: (fn) => listeners.push(fn) },
       sendMessage: async (message) => { sent.push(message); } },
@@ -23,9 +24,9 @@ function loadBackground({ failSet = false } = {}) {
       set: async (values) => { if (failSet) throw new Error("quota"); Object.assign(data, JSON.parse(JSON.stringify(values))); }
     } }
   };
-  const context = vm.createContext({ chrome, TextEncoder, URL, console, fetch: () => { throw new Error("no network"); } });
+  const context = vm.createContext({ chrome, navigator: { locks: { request: (_key, run) => run() } }, TextEncoder, URL, console, fetch: () => { throw new Error("no network"); } });
   context.self = context;
-  for (const file of ["page-outline.js", "deep-analysis.js", "page-recipe.js"]) vm.runInContext(source(file), context);
+  for (const file of ["page-outline.js", "deep-analysis.js", "page-recipe.js", "store-review.js", "update-reminder.js"]) vm.runInContext(source(file), context);
   const background = source("background.js")
     .replace(/^import \{ installDesktopLink \} from "\.\/link\/worker\.mjs";$/m, "const installDesktopLink = () => {};")
     .replace(/^import \{ installFeedback \} from "\.\/link\/feedback\.mjs";$/m, "const installFeedback = () => {};")
@@ -88,4 +89,15 @@ test("concurrent saves from two tabs keep both sites; a storage failure is repor
 test("other messages are left to the other listeners", async () => {
   const bg = loadBackground();
   assert.equal(await bg.send({ type: "AI_FILL" }, tab(PAGE)), undefined);
+});
+
+test("第十次填写开始具备邀请资格，未展示可留给下次填写，已去商店则跳过", async () => {
+  const bg = loadBackground();
+  const complete = () => bg.send({ type: "STORE_REVIEW_FILL_COMPLETED" }, tab(PAGE));
+  for (let i = 0; i < 9; i++) assert.deepEqual(await complete(), { due: false });
+  assert.deepEqual(await Promise.all([complete(), complete()]), [{ due: true }, { due: true }]);
+  assert.equal(bg.data.storeReviewCompletedFills, 10);
+  const early = loadBackground();
+  await early.send({ type: "STORE_REVIEW_OPEN" }, { id: "ext", url: "chrome-extension://ext/sidepanel.html" });
+  assert.deepEqual(await early.send({ type: "STORE_REVIEW_FILL_COMPLETED" }, tab(PAGE)), { due: false });
 });

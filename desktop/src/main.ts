@@ -332,6 +332,19 @@ must("link-install").addEventListener("click", async () => {
   }
 });
 
+must("review-extension").addEventListener("click", async () => {
+  if (!invoke) {
+    say("review-extension-msg", { tone: "warn", text: "未连接到桌面宿主，打不开评价页。" });
+    return;
+  }
+  say("review-extension-msg", null);
+  try {
+    await invoke("open_extension_store_cmd", { reviews: true });
+  } catch (err: unknown) {
+    say("review-extension-msg", { tone: "error", text: `打不开评价页：${describeDialogError(err)}` });
+  }
+});
+
 must("link-download").addEventListener("click", async () => {
   if (!invoke) {
     say("link-action-msg", { tone: "warn", text: "未连接到桌面宿主，打不开插件下载页。" });
@@ -550,7 +563,7 @@ const applications = mountApplications(command, {
 });
 
 const showDiscovery = mountDiscovery(command, job => applications.prefillNewApplication(
-  job.company, job.title, job.cities.join("、"), job.url, () => navigate("applications"),
+  job.company, job.title, job.location, job.url, () => navigate("applications"),
 ));
 
 const RESUME_FILE_FILTERS: Record<ResumeFileKind, { name: string; extensions: string[] }> = {

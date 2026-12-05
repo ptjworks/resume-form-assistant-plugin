@@ -269,10 +269,13 @@ function loadHighlightHelpers(options = {}) {
         getURL: path => 'chrome-extension://test-extension/' + path,
         getManifest: () => ({ version: "0.2.1" }),
         onMessage: { addListener(listener) { panelMessageListener = listener; } },
-        sendMessage: async message => message.type === 'DESKTOP_RESUME_READ'
-          ? (options.desktopRead ? options.desktopRead() : { status: 'ok', data: desktopData })
-          : (desktopMessages.push(message), message.type === 'DESKTOP_OPEN_VIEW'
-            ? { status: 'ok' } : options.sendMessage ? options.sendMessage(message) : { success: true, matches: [] })
+        sendMessage: async message => {
+          if (message.type === 'DESKTOP_RESUME_READ') return options.desktopRead ? options.desktopRead() : { status: 'ok', data: desktopData };
+          desktopMessages.push(message);
+          if (message.type === 'STORE_REVIEW_FILL_COMPLETED') return { due: false };
+          if (message.type === 'DESKTOP_OPEN_VIEW') return { status: 'ok' };
+          return options.sendMessage ? options.sendMessage(message) : { success: true, matches: [] };
+        }
       }
     },
     crypto: { randomUUID: options.randomUUID || (() => "test-id") },
