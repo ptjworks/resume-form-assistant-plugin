@@ -130,8 +130,22 @@ export const browserExtractors: Extractors = {
   },
 };
 
-function isExtractorsArg(arg: Extractors | ExtractTextOptions | undefined): arg is Extractors {
+function isExtractorsArg(arg: Partial<Extractors> | ExtractTextOptions | undefined): arg is Partial<Extractors> {
   return Boolean(arg && ("docxToHtml" in arg || "pdfToText" in arg || "pdfToResult" in arg));
+}
+
+function pickExtractor<K extends keyof Extractors>(
+  key: K,
+  ...sources: Array<Partial<Extractors> | undefined>
+): { owner: Partial<Extractors>; method: NonNullable<Extractors[K]> } | null {
+  for (const source of sources) {
+    if (!source) continue;
+    const fn = source[key];
+    if (typeof fn === "function") {
+      return { owner: source, method: fn as NonNullable<Extractors[K]> };
+    }
+  }
+  return null;
 }
 
 export async function extractResume(
@@ -139,11 +153,9 @@ export async function extractResume(
   depsOrOptions?: Partial<Extractors> | ExtractTextOptions,
   maybeOptions?: ExtractTextOptions,
 ): Promise<ExtractResult> {
-  const options: ExtractTextOptions = isExtractorsArg(depsOrOptions as Extractors | ExtractTextOptions | undefined)
-    ? { ...maybeOptions, deps: { ...(depsOrOptions as Partial<Extractors>), ...maybeOptions?.deps } }
-    : ((depsOrOptions as ExtractTextOptions | undefined) ?? {});
-  const customDeps = options.deps;
-  const deps: Extractors = { ...browserExtractors, ...customDeps };
+  const primaryDeps = isExtractorsArg(depsOrOptions) ? depsOrOptions : undefined;
+  const options: ExtractTextOptions = primaryDeps ? (maybeOptions ?? {}) : ((depsOrOptions as ExtractTextOptions | undefined) ?? {});
+  const secondaryDeps = options.deps;
 
   if (options.signal?.aborted) throw new ExtractCancelledError();
   const ext = extensionOf(file.name);
@@ -153,12 +165,12 @@ export async function extractResume(
   let ocrFailedPages: number[] = [];
   if (ext === "txt") {
     text = (await file.text()).trim();
-    if (options.signal?.aborted) throw new ExtractCancelledError();
   } else if (ext === "docx") {
     try {
       const buffer = await file.arrayBuffer();
       if (options.signal?.aborted) throw new ExtractCancelledError();
-      text = normalizeRadicals(textFromHtml(await deps.docxToHtml(buffer)));
+      const docxExtractor = pickExtractor("docxToHtml", secondaryDeps, primaryDeps, browserExtractors)!;
+      text = normalizeRadicals(textFromHtml(await docxExtractor.method.call(docxExtractor.owner, buffer)));
     } catch (error) {
       if (error instanceof ExtractCancelledError) throw error;
       throw new Error(docxErrorMessageFor(error));
@@ -174,12 +186,17 @@ export async function extractResume(
         ocrLimits: options.ocrLimits,
         normalizeText: normalizeRadicals,
       };
-      // 如果调用方显式注入了 pdfToText 而没注入 pdfToResult，走其注入的 pdfToText；否则走 pdfToResult 保留未识别页码。
-      const useCustomPdfToText = Boolean(customDeps?.pdfToText && !customDeps?.pdfToResult);
-      if (useCustomPdfToText || !deps.pdfToResult) {
-        text = normalizeRadicals(await deps.pdfToText(buffer, pdfOptions)).trim();
+      // 不展开注入的提取器对象，保留类实例原型方法和 this 绑定；显式注入 pdfToText 且未注入 pdfToResult 时走 pdfToText。
+      const customPdfToResult = pickExtractor("pdfToResult", secondaryDeps, primaryDeps);
+      const customPdfToText = pickExtractor("pdfToText", secondaryDeps, primaryDeps);
+      if (customPdfToResult) {
+        const result = await customPdfToResult.method.call(customPdfToResult.owner, buffer, pdfOptions);
+        text = normalizeRadicals(result.text).trim();
+        ocrFailedPages = result.ocrFailedPages;
+      } else if (customPdfToText) {
+        text = normalizeRadicals(await customPdfToText.method.call(customPdfToText.owner, buffer, pdfOptions)).trim();
       } else {
-        const result = await deps.pdfToResult(buffer, pdfOptions);
+        const result = await browserExtractors.pdfToResult!(buffer, pdfOptions);
         text = normalizeRadicals(result.text).trim();
         ocrFailedPages = result.ocrFailedPages;
       }
@@ -187,17 +204,19 @@ export async function extractResume(
       if (error instanceof ExtractCancelledError) throw error;
       throw new Error(pdfErrorMessageFor(error));
     }
+    if (options.signal?.aborted) throw new ExtractCancelledError();
     if (!text) {
       throw new Error("PDF 未检测到可提取文字，可能是扫描版。请改用 Word / TXT，或先用 OCR 转成文字。");
     }
   }
+  if (options.signal?.aborted) throw new ExtractCancelledError();
   if (!text) throw new Error("简历中没有可发送给 AI 的文字。");
   return { text, ocrFailedPages };
 }
 
 export async function extractText(
   file: File,
-  depsOrOptions?: Extractors | ExtractTextOptions,
+  depsOrOptions?: Partial<Extractors> | ExtractTextOptions,
   maybeOptions?: ExtractTextOptions,
 ): Promise<string> {
   const result = await extractResume(file, depsOrOptions, maybeOptions);

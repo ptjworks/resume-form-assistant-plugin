@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extensionOf, extractText, MAX_RESUME_BYTES } from "./extract-text.ts";
+import { ExtractCancelledError, extensionOf, extractResume, extractText, MAX_RESUME_BYTES } from "./extract-text.ts";
 
 const file = (name: string, text: string) => new File([text], name);
 
@@ -43,4 +43,36 @@ test("pdf 解析组件加载失败时说桌面版的重启话术，不是插件�
     },
   };
   await assert.rejects(extractText(file("r.pdf", "x"), deps), /PDF 解析组件加载失败，请重启应用后重试。/);
+});
+
+test("注入类实例提取器时保留原型方法与 this 绑定，且返回结果前再查一次取消信号", async () => {
+  class CustomPdfExtractor {
+    prefix: string;
+    constructor(prefix: string) {
+      this.prefix = prefix;
+    }
+    async pdfToText() {
+      return `${this.prefix}张三`;
+    }
+  }
+  const instance = new CustomPdfExtractor("简历：");
+  assert.equal(await extractText(file("r.pdf", "x"), instance), "简历：张三");
+  assert.deepEqual(await extractResume(file("r.pdf", "x"), { deps: instance }), {
+    text: "简历：张三",
+    ocrFailedPages: [],
+  });
+
+  const controller = new AbortController();
+  await assert.rejects(
+    extractResume(file("r.pdf", "x"), {
+      signal: controller.signal,
+      deps: {
+        async pdfToText() {
+          controller.abort();
+          return "不应返回的文字";
+        },
+      },
+    }),
+    (err: unknown) => err instanceof ExtractCancelledError,
+  );
 });

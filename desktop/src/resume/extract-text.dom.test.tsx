@@ -212,4 +212,19 @@ describe("extractText docx（jsdom）", () => {
     const text = await extractText(new File([bytes], "utf16.docx"));
     expect(text).toContain("林小雅 后端开发工程师");
   });
+
+  it("注入类实例 docx 提取器时保留原型方法与 this 绑定", async () => {
+    class CustomDocxExtractor {
+      private tag: string;
+      constructor(tag: string) {
+        this.tag = tag;
+      }
+      async docxToHtml() {
+        return `<p>${this.tag}</p>`;
+      }
+    }
+    const instance = new CustomDocxExtractor("来自类实例的简历正文");
+    await expect(extractText(new File(["x"], "inst.docx"), instance)).resolves.toBe("来自类实例的简历正文");
+    await expect(extractText(new File(["x"], "inst.docx"), { deps: instance })).resolves.toBe("来自类实例的简历正文");
+  });
 });
