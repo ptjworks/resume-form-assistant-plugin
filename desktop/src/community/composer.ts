@@ -42,9 +42,13 @@ const retryable = new Set(["", "platform_unavailable", "network_unavailable", "l
 export function paintComposer(state: ComposerState, options: ComposerOptions) {
   const { draft, review } = state;
   const { invoke, service, store } = options;
+  const lock = element("fieldset", "", "community-composer-lock");
+  lock.disabled = Boolean(state.busy);
   const content = element("div", "", "community-composer");
-  const error = element("p", state.error ?? "", "community-status");
+  const busyMessage = "正在处理，请稍候…";
+  const error = element("p", state.busy ? busyMessage : state.error ?? "", "community-status");
   error.setAttribute("role", "status");
+  lock.append(content);
 
   function tell(message: string) {
     state.error = message;
@@ -67,10 +71,9 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
   async function during(operation: () => Promise<void>) {
     if (state.busy) return;
     state.busy = true;
-    tell("");
-    for (const control of content.querySelectorAll("input, button, textarea")) {
-      (control as HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement).disabled = true;
-    }
+    lock.disabled = true;
+    state.error = undefined;
+    error.textContent = busyMessage;
     try {
       await operation();
     } catch (failure) {
@@ -174,11 +177,12 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
   }
 
   if (draft.pending) {
-    appendTitle("重试提交", options.onBack);
-    content.append(element("p", "本机保留了确认过的公开版本，可以继续提交。"),
-      element("h2", draft.pending.title || "帖子"), element("p", draft.pending.body, "community-copy"),
-      button("重试提交", () => void during(() => submit(draft.pending!)), "primary"), error);
-    return content;
+    appendTitle(state.busy ? "正在提交" : "重试提交", options.onBack);
+    content.append(element("h2", draft.pending.title || "帖子"), element("p", draft.pending.body, "community-copy"));
+    if (!state.busy) content.append(element("p", "本机保留了确认过的公开版本，可以继续提交。"),
+      button("重试提交", () => void during(() => submit(draft.pending!)), "primary"));
+    content.append(error);
+    return lock;
   }
 
   if (review) {
@@ -255,7 +259,7 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       content.append(rules);
     }
     content.append(confirm, error);
-    return content;
+    return lock;
   }
 
   appendTitle(draft.postId ? "编辑帖子" : "写帖子", options.onBack);
@@ -365,7 +369,7 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       void openSettingsDialog({ title: "删除这份本机草稿？", confirmLabel: "删除", tone: "danger" })
         .then(confirmed => { if (confirmed && options.active()) void removeDraft(); });
     })), error);
-  return content;
+  return lock;
 }
 
 function editMasks(preview: PreviewImage, save: (mask: ImageMask) => Promise<string>) {

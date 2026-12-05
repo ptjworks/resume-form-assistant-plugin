@@ -164,6 +164,40 @@ test("note publication confirms a sanitized copy, retries the identical request 
   await screen.findByRole("button", { name: "查看帖子" });
 });
 
+test("opening the bell during publish keeps the redrawn composer locked until the request settles", async () => {
+  let receiveRules!: (value: { version: string; agreed: boolean }) => void;
+  const rules = vi.fn(() => new Promise<{ version: string; agreed: boolean }>(resolve => { receiveRules = resolve; }));
+  let rejectSave!: (error: unknown) => void;
+  const save = vi.fn<CommunityService["save"]>(() => new Promise((_resolve, reject) => { rejectSave = reject; }));
+  const { app } = fixture({ rules, save }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "写帖子" }));
+  const body = await screen.findByRole("textbox", { name: "帖子正文" });
+  fireEvent.input(body, { target: { value: "已经确认的面试记录" } });
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+  await waitFor(() => expect(rules).toHaveBeenCalledOnce());
+
+  fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "未读提醒" }).getAttribute("aria-expanded")).toBe("true"));
+  const redrawnBody = screen.getByRole("textbox", { name: "帖子正文" });
+  expect(redrawnBody).not.toBe(body);
+  expect(redrawnBody.matches(":disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "添加图片" }).matches(":disabled")).toBe(true);
+
+  receiveRules({ version: "community-rules-v1", agreed: true });
+  await waitFor(() => expect(save).toHaveBeenCalledWith(member.user!.id, expect.objectContaining({ body: "已经确认的面试记录" })));
+  fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+  expect(await screen.findByRole("heading", { name: "正在提交" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "返回" }).matches(":disabled")).toBe(true);
+  expect(screen.queryByRole("button", { name: "重试提交" })).toBeNull();
+
+  rejectSave({ code: "invalid_post" });
+  const editable = await screen.findByRole("textbox", { name: "帖子正文" });
+  expect(editable.matches(":disabled")).toBe(false);
+  expect((editable as HTMLTextAreaElement).value).toBe("已经确认的面试记录");
+  expect(save).toHaveBeenCalledOnce();
+});
+
 test("My mounts the existing workspace under local notes and guards unsaved edits on return", async () => {
   const notes = document.createElement("section");
   notes.className = "hidden";

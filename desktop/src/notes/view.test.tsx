@@ -444,6 +444,97 @@ test("the community card opens the complete inline editor and the notebook form 
   await vi.waitFor(() => expect(root.querySelector(".notes-collection-grid")).not.toBeNull());
 });
 
+test("the community collection deletes a single note from its card without opening the editor", async () => {
+  const snapshots = library();
+  const managed = snapshots.notes[3];
+  const invoke = vi.fn<Invoke>().mockImplementation(async <T,>(command: string, args?: Record<string, unknown>) => {
+    if (command === "note_index_cmd") return snapshots as T;
+    if (command === "change_note_cmd") {
+      expect(args?.change).toEqual({ kind: "recycleNote", id: managed.id, recycled: true });
+      managed.recycled = true;
+      return null as T;
+    }
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const root = document.createElement("div");
+  document.body.append(root);
+  const notes = mountNotes(root, invoke as Invoke, () => {});
+  notes.setCommunityWorkspace({ write: start => start() });
+  await notes.activate();
+  const card = button("随手记", root).closest(".notes-collection-card")!;
+  button("删除", card).click();
+  await vi.waitFor(() => expect(document.querySelector("dialog")).not.toBeNull());
+  expect(root.querySelector(".notes-edit-header")).toBeNull();
+  expect(managed.recycled).toBe(false);
+  button("删除", document.querySelector("dialog")!).click();
+  await vi.waitFor(() => expect(root.contains(card)).toBe(false));
+  expect(root.textContent).not.toContain("随手记");
+  expect(button("一面", root)).toBeDefined();
+  tab(root, "回收站").click();
+  const recycled = await vi.waitFor(() => button("随手记", root).closest(".notes-collection-card")!);
+  expect(recycled.querySelector(".notes-collection-delete")).toBeNull();
+});
+
+test("the community Tiptap editor copies and updates OCR under the attachment without reopening the note", async () => {
+  const snapshots = library();
+  const attachment = { ...file, ocrText: "面识记录" };
+  const managed = { ...snapshots.notes[3], files: [attachment] };
+  const notesIndex = { ...snapshots, notes: [...snapshots.notes.slice(0, 3), managed] };
+  const invoke = vi.fn<Invoke>().mockImplementation(async <T,>(command: string, args?: Record<string, unknown>) => {
+    if (command === "note_index_cmd") return notesIndex as T;
+    if (command === "note_body_cmd") return '<p>原始正文</p><div data-note-file="image"></div>' as T;
+    if (command === "read_note_file_cmd") return file as T;
+    if (command === "set_note_editing_cmd" || command === "save_note_cmd") return null as T;
+    if (command === "change_note_cmd") {
+      const change = args?.change as { kind: string; id: string; text: string };
+      expect(change).toMatchObject({ kind: "ocr", id: attachment.id });
+      attachment.ocrText = change.text;
+      return null as T;
+    }
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const copyText = vi.fn(async (_text: string) => {});
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: copyText }, configurable: true });
+  try {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const notes = mountNotes(root, invoke as Invoke, () => {});
+    notes.setCommunityWorkspace({ write: start => start() });
+    await notes.activate();
+    button("随手记", root).click();
+    await vi.waitFor(() => expect(root.querySelector(".ProseMirror [data-note-file='image']")).not.toBeNull());
+    const editor = root.querySelector(".ProseMirror")!;
+    const picture = editor.querySelector("[data-note-file='image']")!;
+    const copy = button("复制文字", picture);
+    expect(copy.closest("[hidden]")).toBeNull();
+    copy.click();
+    expect(copyText).toHaveBeenLastCalledWith("面识记录");
+
+    button("识别文字", picture).click();
+    button("校正", picture).click();
+    picture.querySelector<HTMLTextAreaElement>('textarea[aria-label="校正图片中的文字"]')!.value = "面试记录";
+    button("保存校正", picture).click();
+    await vi.waitFor(() => expect(picture.querySelector(".notes-ocr-result")?.textContent).toBe("面试记录"));
+    button("复制文字", picture).click();
+    expect(copyText).toHaveBeenLastCalledWith("面试记录");
+
+    recognizeImage.mockResolvedValueOnce("复试记录");
+    picture.querySelector<HTMLElement>(".notes-ocr-menu > summary")!.click();
+    button("重新识别", picture).click();
+    await vi.waitFor(() => expect(picture.querySelector(".notes-ocr-candidate")?.textContent).toContain("复试记录"));
+    button("保留当前文字", picture).click();
+    expect(attachment.ocrText).toBe("面试记录");
+    expect(root.querySelector(".ProseMirror")).toBe(editor);
+    expect(editor.querySelector("p")?.textContent).toBe("原始正文");
+    expect(invoke.mock.calls.filter(([command]) => command === "note_body_cmd")).toHaveLength(1);
+    expect(button("移除附件", picture)).toBeDefined();
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
 test("inline notebook changes persist the move before the next autosave", async () => {
   const snapshots = library();
   const invoke = vi.fn<Invoke>().mockImplementation(async <T,>(command: string, args?: Record<string, unknown>) => {

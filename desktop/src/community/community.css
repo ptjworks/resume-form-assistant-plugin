@@ -357,6 +357,7 @@ main[data-view="community"] { display: flex; flex-direction: column; overflow: h
 .community-following-empty p { margin: 0; color: #71717a; font-size: 13.5px; max-width: 340px; }
 .community-following-cta { margin-top: 4px; border-radius: 999px; padding: 7px 18px; }
 
+.community-composer-lock { min-width: 0; margin: 0; padding: 0; border: 0; }
 .community-composer { display: grid; gap: 14px; }
 .community-composer > button { justify-self: start; }
 .community-composer textarea { min-height: 210px; resize: vertical; }

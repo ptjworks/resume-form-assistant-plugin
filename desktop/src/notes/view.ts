@@ -692,11 +692,18 @@ export function mountNotes(
       date.dateTime = item.recordDate;
       const meta = element("div", undefined, "notes-collection-card-meta");
       meta.append(element("span", parent?.name ?? "心得本"), date);
-      const stateLine = element("div", undefined, "notes-collection-card-meta");
+      const footer = element("div", undefined, "notes-collection-card-meta notes-collection-card-footer");
+      const stateLine = element("div", undefined, "notes-collection-card-status");
       stateLine.append(element("span", badge));
       if (item.favorite) stateLine.append(element("span", "已星标"));
       if (imageMatch) stateLine.append(element("span", "图片文字命中"));
-      card.append(meta, open, element("p", source || "暂无正文"), stateLine);
+      footer.append(stateLine);
+      if (!recycled) {
+        const remove = button("删除", () => recycleSingleNote(item.id), "notes-collection-delete");
+        remove.setAttribute("aria-label", `删除心得：${noteTitle(item)}`);
+        footer.append(remove);
+      }
+      card.append(meta, open, element("p", source || "暂无正文"), footer);
       cards.append(card);
     }
     const paper = element("div", undefined, "notes-collection");
@@ -781,6 +788,20 @@ export function mountNotes(
     return publish;
   }
 
+  function recycleSingleNote(id: string) {
+    withTransition(async () => {
+      const confirmed = await openSettingsDialog({
+        title: "删除心得", intro: "会放进回收站，可以在「回收站」里恢复。", confirmLabel: "删除",
+        action: async () => { await change({ kind: "recycleNote", id, recycled: true }); },
+      });
+      if (!confirmed) return;
+      if (selectedNote === id) selectedNote = undefined;
+      rememberWorkspace();
+      await refreshIndex();
+      renderEmpty();
+    });
+  }
+
   function renderRead(item: Note, body: string, find: boolean) {
     const parent = folder(item.folderId);
     if (!parent) return;
@@ -797,6 +818,7 @@ export function mountNotes(
     appendApplication(metadata, parent);
     context.append(notesBreadcrumb(parent), element("h2", noteTitle(item)), metadata);
     const actions = element("div", undefined, "notes-actions");
+    if (workspace) actions.append(button("返回列表", () => withTransition(async () => renderEmpty())));
     if (item.recycled) {
       actions.append(button("恢复心得", () => withTransition(async () => {
         await change({ kind: "recycleNote", id: item.id, recycled: false });
@@ -814,21 +836,10 @@ export function mountNotes(
       favorite.title = item.favorite ? "取消星标" : "星标";
       favorite.setAttribute("aria-label", favorite.title);
       favorite.setAttribute("aria-pressed", String(item.favorite));
-      // 移动靠拖拽；回收（删除）直接放在外面，不藏进菜单。
-      const remove = button("删除", () => withTransition(async () => {
-        const confirmed = await openSettingsDialog({
-          title: "删除心得", intro: "会放进回收站，可以在「回收站」里恢复。", confirmLabel: "删除",
-          action: async () => { await change({ kind: "recycleNote", id: item.id, recycled: true }); },
-        });
-        if (!confirmed) return;
-        selectedNote = undefined;
-        rememberWorkspace();
-        await refreshIndex();
-        renderEmpty();
-      }), "notes-delete");
       const editNote = button("编辑", () => showEditor(parent, item, body), "primary");
       editNote.prepend(notesIcon("edit"));
-      actions.append(favorite, publishSlot(item), editNote, remove);
+      actions.append(favorite, publishSlot(item), editNote);
+      if (!workspace) actions.append(button("删除", () => recycleSingleNote(item.id), "notes-delete"));
       applyPlatformVisibility(actions, getPlatformServices().capabilities);
     }
     heading.append(context, actions);
@@ -977,8 +988,10 @@ export function mountNotes(
       }).catch(error => {
         image.replaceWith(element("span", `图片读取失败：${describeDialogError(error)}`, "muted"));
       });
-      if (!editing) appendOcr(marker, file);
-      else {
+      if (!editing || workspace) {
+        const caption = appendOcr(marker, file, false, editing);
+        if (remove) caption.append(button("移除附件", remove, "notes-ocr-remove-attachment"));
+      } else {
         const caption = element("div", undefined, "notes-attachment-caption");
         caption.append(element("span", file.name, "notes-file-caption"), button("查看原图 ↗", () => show.click()));
         if (remove) caption.append(button("移除附件", remove));
@@ -989,7 +1002,7 @@ export function mountNotes(
     return ready;
   }
 
-  function appendOcr(marker: HTMLElement, file: StoredFile, open = false) {
+  function appendOcr(marker: HTMLElement, file: StoredFile, open = false, editing?: Edit) {
     const caption = element("div", undefined, "notes-attachment-caption notes-ocr-caption");
     const content = element("div", undefined, "notes-ocr-content");
     content.hidden = !open;
@@ -1006,7 +1019,7 @@ export function mountNotes(
     original.append(notesIcon("expand"));
     caption.append(element("span", file.name, "notes-file-caption"), label, original);
 
-    const epoch = index.epoch;
+    const epoch = editing?.epoch ?? index.epoch;
     const busy = isRecognizing(file.id);
     const failure = ocrFailures.get(file.id);
     const candidate = ocrCandidates.get(file.id);
@@ -1039,7 +1052,8 @@ export function mountNotes(
         }).catch(fail);
       }, "primary notes-ocr-copy");
       copy.prepend(notesIcon("copy"));
-      actions.append(copy);
+      if (editing) caption.insertBefore(copy, original);
+      else actions.append(copy);
     }
 
     if (candidate) {
@@ -1052,7 +1066,7 @@ export function mountNotes(
       });
       const replace = button("替换为新结果", () => {
         if (candidate.saving || ocrCandidates.get(file.id) !== candidate || epoch !== index.epoch) return;
-        const latest = note(selectedNote)?.files.find(entry => entry.id === file.id);
+        const latest = note(editing?.id ?? selectedNote)?.files.find(entry => entry.id === file.id);
         if (!latest || latest.ocrText !== candidate.previous) {
           ocrCandidates.delete(file.id);
           ocrFailures.set(file.id, "当前文字已更新，请重新识别。");
@@ -1087,7 +1101,7 @@ export function mountNotes(
       );
       read.append(review);
       marker.append(caption, content);
-      return;
+      return caption;
     }
 
     const retry = button("重新识别", () => {
@@ -1095,7 +1109,7 @@ export function mountNotes(
       ocrQueue.set(file.id, { epoch, previous: file.ocrText });
       void runOcr();
     });
-    retry.disabled = busy;
+    retry.disabled = busy || Boolean(editing && !editing.committed.has(file.id));
     if (file.ocrText !== null && !busy) {
       const correct = button("校正", () => {
         const epoch = index.epoch;
@@ -1116,8 +1130,8 @@ export function mountNotes(
           editStatus.textContent = "正在保存…";
           const corrected = text.value;
           void change({ kind: "ocr", id: file.id, text: corrected.trim() ? corrected : "" }, epoch).then(async () => {
-            delete marker.dataset.ocrEditing;
             await refreshIndex();
+            delete marker.dataset.ocrEditing;
             refreshOcrPanels();
             marker.querySelector<HTMLElement>(".notes-ocr-toggle")?.focus();
             notify("图片文字已校正");
@@ -1150,7 +1164,11 @@ export function mountNotes(
       const menu = element("div");
       const item = note(selectedNote);
       const parent = folder(item?.folderId);
-      if (item && parent && !item.recycled && !parent.recycled && currentBody !== undefined) {
+      if (editing) {
+        menu.append(button("插入正文", () => {
+          if (edit === editing) editing.editor.chain().focus().insertContent(textFragmentHtml(file.ocrText!)).run();
+        }));
+      } else if (item && parent && !item.recycled && !parent.recycled && currentBody !== undefined) {
         menu.append(button("插入正文", () => {
           showEditor(parent, item, currentBody!);
           if (edit) edit.editor.chain().focus().insertContent(textFragmentHtml(file.ocrText!)).run();
@@ -1163,20 +1181,24 @@ export function mountNotes(
       actions.append(retry);
     }
     marker.append(caption, content);
+    return caption;
   }
 
   function refreshOcrPanels() {
-    if (edit) return;
-    const item = note(selectedNote);
-    if (!item) return;
+    const editing = edit;
+    if (editing && (!workspace || editing.epoch !== index.epoch)) return;
+    const item = note(editing?.id ?? selectedNote);
     for (const marker of detail.querySelectorAll<HTMLElement>("[data-note-file]")) {
-      const file = item.files.find(entry => entry.id === marker.dataset.noteFile);
-      if (!file?.mime.startsWith("image/") || marker.dataset.ocrEditing) continue;
+      const id = marker.dataset.noteFile!;
+      const file = item?.files.find(entry => entry.id === id) ?? editing?.files.get(id);
       const previous = marker.querySelector<HTMLElement>(".notes-ocr-content");
-      const open = Boolean(previous && !previous.hidden);
-      previous?.remove();
-      marker.querySelector(".notes-attachment-caption")?.remove();
-      appendOcr(marker, file, open);
+      const caption = marker.querySelector<HTMLElement>(".notes-ocr-caption");
+      if (!file?.mime.startsWith("image/") || !previous || !caption || marker.dataset.ocrEditing) continue;
+      const remove = caption.querySelector(".notes-ocr-remove-attachment");
+      previous.remove();
+      caption.remove();
+      const updated = appendOcr(marker, file, !previous.hidden, editing);
+      if (remove) updated.append(remove);
     }
     syncImageMatches?.();
   }
@@ -1539,7 +1561,7 @@ export function mountNotes(
     const editor = createNotesEditor({
       content: initialBody.innerHTML,
       renderAttachment: (marker, id, remove) => {
-        const file = files.get(id);
+        const file = note(session.id)?.files.find(entry => entry.id === id) ?? files.get(id);
         if (file) fillMarker(marker, file, session, remove);
       },
       onUpdate: () => changed(session),
@@ -1604,7 +1626,7 @@ export function mountNotes(
       });
       rail.setAttribute("aria-expanded", String(!root.classList.contains("notes-rail-hidden")));
       rail.textContent = root.classList.contains("notes-rail-hidden") ? "展开目录" : "收起目录";
-      rail.classList.add("notes-editor-rail");
+      rail.classList.add("notes-editor-utility");
       actions.prepend(rail);
       const post = button("脱敏写成帖子", () => void withTransition(async () => {
         if (!(await flush(session))) return;
@@ -1657,7 +1679,10 @@ export function mountNotes(
     }, { capture: true });
     editor.commands.focus("end", { scrollIntoView: !workspace });
     if (!item) changed(session);
-    else notify("已保存");
+    else {
+      notify("已保存");
+      if (workspace) queueOcr(item);
+    }
   }
 
   function notebookPicker(session: Edit) {
@@ -1900,6 +1925,7 @@ export function mountNotes(
             await refreshIndex();
             const saved = note(session.id);
             if (saved) queueOcr(saved);
+            if (uploads.length) refreshOcrPanels();
           } catch (error) { notify(`已保存，刷新列表失败：${describeDialogError(error)}`, true); }
         }
         return true;
