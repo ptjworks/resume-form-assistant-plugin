@@ -126,6 +126,20 @@ test("the main toolbar action opens store reviews while the browser settings act
   ]);
 });
 
+test("the topbar brand support link opens the about panel and focuses its support heading", async () => {
+  await start();
+  const link = document.querySelector<HTMLAnchorElement>(".topbar .brand .support-link")!;
+  const heading = document.querySelector<HTMLElement>(link.hash)!;
+  heading.scrollIntoView = vi.fn();
+  fireEvent.click(link);
+  await settle();
+  expect(document.getElementById("view-settings")!.classList.contains("hidden")).toBe(false);
+  expect(document.getElementById("settings-about")!.hidden).toBe(false);
+  expect(document.activeElement).toBe(heading);
+  expect(heading.scrollIntoView).toHaveBeenCalledOnce();
+  expect(heading.querySelectorAll('.support-hearts[aria-hidden="true"] > span')).toHaveLength(5);
+});
+
 test("registration retry without a desktop host explains why it cannot run", async () => {
   await start();
   const retry = document.getElementById("link-retry")!;

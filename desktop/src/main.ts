@@ -167,6 +167,21 @@ async function navigate(route: string | undefined, refreshApplications = true): 
   return true;
 }
 
+must("support-link").addEventListener("click", async (event) => {
+  event.preventDefault();
+  if (!(await navigate("settings"))) return;
+  settingsNavigation.select("about");
+  const heading = must("support-payment-title");
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: "start" });
+  const hearts = heading.querySelector(".support-hearts")!;
+  hearts.replaceChildren(...Array.from({ length: 5 }, () => {
+    const heart = document.createElement("span");
+    heart.textContent = "♥";
+    return heart;
+  }));
+});
+
 must("cloud-auto-open").addEventListener("click", async () => {
   if (!(await navigate("settings"))) return;
   settingsNavigation.select("data");
