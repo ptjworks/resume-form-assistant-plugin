@@ -7,6 +7,7 @@ import {
   ExtractCancelledError,
   extractPdfPages,
   extractPdfPagesText,
+  PdfNoTextError,
   PdfOcrLimitError,
   type PdfDocumentLike,
   type PdfOcrAdapter,
@@ -116,22 +117,62 @@ test("显式关闭 OCR（ocr: false）时不触发识别", async () => {
   assert.equal(text, "");
 });
 
-test("扫描页数超过上限时在识别前直接拦截并报错", async () => {
-  const doc = makePdfDoc([[], [], []]);
-  let started = false;
+test("稀疏页超过上限时只识别前 maxPages 页，剩余保留文字层并标为未识别；全无可用正文才报错", async () => {
+  // 1. 12 个空白页 + 3 个有字页（默认 maxPages=10）：只对前 10 个空白页跑 OCR，返回 3 页文字并列出未识别页
+  const textPage = (n: number) => [
+    lineItem(`第${n}段正文：陈明｜资深后端工程师｜负责分布式存储与高并发交易系统建设，熟悉 Go、Rust 与 MySQL 内核优化。`, 700),
+  ];
+  const mixedPages: PdfTextItem[][] = [
+    ...Array.from({ length: 12 }, () => []),
+    textPage(13),
+    textPage(14),
+    textPage(15),
+  ];
+  const ocrCalledPages: number[] = [];
+  const res = await extractPdfPages(makePdfDoc(mixedPages), {
+    ocr: {
+      async recognizePage(_page, ctx) {
+        ocrCalledPages.push(ctx.pageNumber);
+        return "";
+      },
+    },
+  });
+  assert.deepEqual(ocrCalledPages, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.ok(res.text.includes("第13段正文"));
+  assert.ok(res.text.includes("第14段正文"));
+  assert.ok(res.text.includes("第15段正文"));
+  assert.deepEqual(res.ocrFailedPages, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+  // 前 10 页 OCR 成功时，仅超出上限的第 11、12 页记为未识别
+  const okCalledPages: number[] = [];
+  const okRes = await extractPdfPages(makePdfDoc(mixedPages), {
+    ocr: {
+      async recognizePage(_page, ctx) {
+        okCalledPages.push(ctx.pageNumber);
+        return `扫描第${ctx.pageNumber}页完整正文内容`;
+      },
+    },
+  });
+  assert.deepEqual(okCalledPages, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.ok(okRes.text.includes("扫描第1页完整正文内容"));
+  assert.ok(okRes.text.includes("第15段正文"));
+  assert.deepEqual(okRes.ocrFailedPages, [11, 12]);
+
+  // 2. 全部页面都无可用文字且超上限：前 maxPages 页跑完仍无正文，抛 PdfOcrLimitError
+  const allBlankCalled: number[] = [];
   await assert.rejects(
-    extractPdfPagesText(doc, {
+    extractPdfPages(makePdfDoc([[], [], []]), {
       ocrLimits: { maxPages: 2 },
       ocr: {
-        async recognizePage() {
-          started = true;
-          return "不应执行";
+        async recognizePage(_page, ctx) {
+          allBlankCalled.push(ctx.pageNumber);
+          return "";
         },
       },
     }),
     (err: unknown) => err instanceof PdfOcrLimitError && /扫描页超过 2 页/.test(err.message),
   );
-  assert.equal(started, false);
+  assert.deepEqual(allBlankCalled, [1, 2]);
 });
 
 test("OCR 识别中途取消会立刻停止后续页并释放 worker", async () => {
@@ -275,19 +316,46 @@ test("单页 OCR / 取页 / 渲染出错或识别字数不足时保留其余页�
   assert.ok(mixed.text.includes("附页标题"));
   assert.ok(mixed.text.includes("第三页扫描识别出的完整项目经历"));
 
-  // 2. OCR 正常跑完读到了字但没比文字层更好、未采用时，保留原文字层且不记入 ocrFailedPages；
-  //    只有真正出错或超时的页才记入 ocrFailedPages。
+  // 2. 三种情况分清：OCR 正常返回但未采用（不记）、OCR 返回有效字数为 0 如空白/页码（记入）、OCR 抛错（记入）
   const shortTail = [lineItem("证书：CET-6、计算机二级", 700)];
-  const notAdoptedVsError = await extractPdfPages(makePdfDoc([richPage, shortTail, pureScan]), {
+  const threeCases = await extractPdfPages(makePdfDoc([richPage, shortTail, pureScan, pureScan, pureScan]), {
     ocr: {
       async recognizePage(_page, ctx) {
-        if (ctx.pageNumber === 2) return "证书 CET-6";
-        throw new Error("page 3 failed");
+        if (ctx.pageNumber === 2) return "证书 CET-6"; // 读到了字但没比文字层好，不采用、不记失败
+        if (ctx.pageNumber === 3) return "   "; // 空白（有效字数 0），记失败
+        if (ctx.pageNumber === 4) return "第 4 页 / 共 5 页"; // 仅页码（有效字数 0），记失败
+        throw new Error("page 5 failed"); // 出错，记失败
       },
     },
   });
-  assert.ok(notAdoptedVsError.text.includes("证书：CET-6、计算机二级"));
-  assert.deepEqual(notAdoptedVsError.ocrFailedPages, [3]);
+  assert.ok(threeCases.text.includes("证书：CET-6、计算机二级"));
+  assert.deepEqual(threeCases.ocrFailedPages, [3, 4, 5]);
+
+  // 2b. 所有页合起来只剩页码和旋转水印（无可用正文）：OCR 出错抛原错，没出错抛 PdfNoTextError，不能当简历返回
+  const pageNumAndWatermarkDoc = makePdfDoc([
+    [lineItem("第 1 页 / 共 2 页", 20), lineItem("样例水印 www.example.com", 400, { rotated: true })],
+    [lineItem("第 2 页 / 共 2 页", 20)],
+  ]);
+  await assert.rejects(
+    extractPdfPages(pageNumAndWatermarkDoc, {
+      ocr: {
+        async recognizePage() {
+          throw new Error("worker crashed on watermark pdf");
+        },
+      },
+    }),
+    /worker crashed on watermark pdf/,
+  );
+  await assert.rejects(
+    extractPdfPages(pageNumAndWatermarkDoc, {
+      ocr: {
+        async recognizePage() {
+          return "第 1 页";
+        },
+      },
+    }),
+    (err: unknown) => err instanceof PdfNoTextError && /未检测到可提取文字/.test(err.message),
+  );
 
   // 3. 只有一页、文字层 30 字（低于 50 字触发阈值）、OCR 又失败：按「有非空文字」返回这 30 字并标出第 1 页未识别，不报错
   const thirtyChars = "张三前端工程师负责核心页面与组件库开发并维护构建流水线和文档";

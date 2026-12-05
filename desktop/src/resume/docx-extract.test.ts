@@ -471,3 +471,57 @@ test("VML 备用文本框为空或位于 mammoth 不读的 v:oval 时仍补提 D
   const result = await inspectDocxArchive(data);
   assert.deepEqual(result.missingTextboxLines, ["空VML备用应补提", "椭圆VML备用应补提"]);
 });
+
+test("跳过跟踪修订历史容器（w:pPrChange / w:sectPrChange）里的旧节页眉引用", async () => {
+  const data = await makeDocx({
+    bodyXml:
+      "<w:p><w:pPr><w:pPrChange w:id=\"1\" w:author=\"A\"><w:pPr><w:sectPr>"
+      + '<w:headerReference w:type="default" r:id="rIdOld1"/>'
+      + "</w:sectPr></w:pPr></w:pPrChange></w:pPr><w:r><w:t>正文</w:t></w:r></w:p>",
+    headerXml: "<w:p><w:r><w:t>当前有效页眉</w:t></w:r></w:p>",
+    extraRels: [
+      '<Relationship Id="rIdOld1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headerOld1.xml"/>',
+      '<Relationship Id="rIdOld2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="headerOld2.xml"/>',
+    ],
+    extraSectXml:
+      '<w:sectPrChange w:id="2" w:author="A"><w:sectPr><w:headerReference w:type="default" r:id="rIdOld2"/></w:sectPr></w:sectPrChange>',
+    extraFiles: {
+      "word/headerOld1.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>旧修订页眉1</w:t></w:r></w:p></w:hdr>`,
+      "word/headerOld2.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>旧修订页眉2</w:t></w:r></w:p></w:hdr>`,
+    },
+  });
+  const result = await inspectDocxArchive(data);
+  assert.deepEqual(result.headerLines, ["当前有效页眉"]);
+});
+
+test("条目数上限计入目录条目，且断言 JSZip 条目暴露 _data.compressedSize 与 _data.uncompressedSize", async () => {
+  // 1. 目录条目计入 maxEntries，大量空目录同样被拦截
+  const base = await makeDocx({ bodyXml: "<w:p><w:r><w:t>ok</w:t></w:r></w:p>" });
+  const zipWithDirs = await JSZip.loadAsync(base);
+  for (let i = 0; i < 6; i += 1) {
+    zipWithDirs.folder(`empty-dir-${i}`);
+  }
+  const withDirsBuf = await zipWithDirs.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
+  const reloaded = await JSZip.loadAsync(withDirsBuf);
+  const nonDirCount = Object.values(reloaded.files).filter((e) => !e.dir).length;
+  const totalCount = Object.values(reloaded.files).length;
+  assert.ok(totalCount > nonDirCount);
+  await assert.rejects(
+    inspectDocxArchive(withDirsBuf, { maxEntries: nonDirCount }),
+    (err: unknown) => err instanceof DocxLimitError && /条目过多/.test(err.message),
+  );
+
+  // 2. 守卫 JSZip 内部 _data.compressedSize / uncompressedSize 字段存在，防止升级后静默跳过压缩比检查
+  const compressible = await makeDocx({
+    bodyXml: `<w:p><w:r><w:t>${"A".repeat(4_000)}</w:t></w:r></w:p>`,
+    compression: "DEFLATE",
+  });
+  const loaded = await JSZip.loadAsync(compressible);
+  const docEntry = loaded.file("word/document.xml");
+  assert.ok(docEntry);
+  const meta = (docEntry as unknown as { _data?: { compressedSize?: number; uncompressedSize?: number } })._data;
+  assert.equal(typeof meta?.compressedSize, "number");
+  assert.equal(typeof meta?.uncompressedSize, "number");
+  assert.ok((meta?.compressedSize ?? 0) > 0);
+  assert.ok((meta?.uncompressedSize ?? 0) > (meta?.compressedSize ?? 0));
+});

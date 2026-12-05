@@ -4,7 +4,7 @@ import type JSZip from "jszip";
 export const MAX_DOCX_PART_BYTES = 10 * 1024 * 1024;
 /** 整个 DOCX 解压后的累计最大字节数（30 MiB）。 */
 export const MAX_DOCX_TOTAL_BYTES = 30 * 1024 * 1024;
-/** DOCX 压缩包内允许的最大非目录条目数。 */
+/** DOCX 压缩包内允许的最大条目数（含目录条目）。 */
 export const MAX_DOCX_ENTRIES = 1_000;
 /** 解压后超过 1 MiB 的部件允许的最大压缩比（防高压缩比 zip 炸弹）。 */
 export const MAX_DOCX_COMPRESSION_RATIO = 100;
@@ -539,12 +539,25 @@ type SectionHeaderRef = {
   titlePg: boolean;
 };
 
-/** 收集位于 w:sectPr 下的有效 w:headerReference（跳过已删除内容，记录各节是否开启 w:titlePg）。 */
+const TRACKED_CHANGE_HISTORY_ELEMENTS = new Set([
+  "del",
+  "moveFrom",
+  "pPrChange",
+  "sectPrChange",
+  "rPrChange",
+  "tblPrChange",
+  "trPrChange",
+  "tcPrChange",
+  "tblGridChange",
+  "tblPrExChange",
+]);
+
+/** 收集位于 w:sectPr 下的有效 w:headerReference（跳过已删除内容与跟踪修订历史容器，记录各节是否开启 w:titlePg）。 */
 function collectSectionHeaderRefs(docRoot: XmlElement): SectionHeaderRef[] {
   const refs: SectionHeaderRef[] = [];
   const walk = (el: XmlElement) => {
     const name = localNameOf(el);
-    if (name === "del") return;
+    if (TRACKED_CHANGE_HISTORY_ELEMENTS.has(name)) return;
     if (name === "sectPr") {
       const titlePg = isOnOffEnabled(firstChildElement(el, "titlePg"));
       for (const child of elementChildren(el)) {
@@ -637,12 +650,12 @@ export async function inspectDocxArchive(
   const XmlSer = xmldom.XMLSerializer as unknown as new () => { serializeToString(node: XmlNode): string };
 
   const zip = await JSZipCtor.loadAsync(data);
-  const entries = Object.values(zip.files).filter((entry) => !entry.dir);
-  if (entries.length > maxEntries) {
+  const allEntries = Object.values(zip.files);
+  if (allEntries.length > maxEntries) {
     throw new DocxLimitError("Word 文件内部条目过多，无法读取。请另存为精简版或 PDF / TXT 再试。");
   }
 
-  for (const entry of Object.values(zip.files)) {
+  for (const entry of allEntries) {
     const rawName = (entry as unknown as { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name;
     if (UNSAFE_ENTRY_RE.test(rawName)) {
       throw new Error("Word 文件包含非法路径条目，无法读取。");

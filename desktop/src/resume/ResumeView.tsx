@@ -7,7 +7,7 @@ import type { ProfileProbe } from "./ProfileForm.tsx";
 import { DialogQueueProvider, ResumeDialog } from "./ResumeDialog.tsx";
 import { ResumeFiles } from "./ResumeFiles.tsx";
 import { useResumeParse } from "./ResumeParse.tsx";
-import type { ExtractTextOptions } from "./extract-text.ts";
+import type { ExtractResult, ExtractTextOptions } from "./extract-text.ts";
 import { SiteAnswers } from "./SiteAnswers.tsx";
 import { TemplateList } from "./TemplateList.tsx";
 import type { TemplateEditorProbe } from "./TemplateFields.tsx";
@@ -40,7 +40,7 @@ export function ResumeView(props: {
   /** 变了就重新读模板列表，并让「我的信息」从已保存的档案重新开始（恢复备份、重新进入简历页）。 */
   generation?: number;
   gate?: MutableRefObject<ResumeLeaveGate>;
-  extract?: (file: File, options?: ExtractTextOptions) => Promise<string>;
+  extract?: (file: File, options?: ExtractTextOptions) => Promise<string | ExtractResult>;
 }) {
   return (
     <DialogQueueProvider>
@@ -60,7 +60,7 @@ function ResumeWorkspace({
   listen?: Listen;
   generation?: number;
   gate?: MutableRefObject<ResumeLeaveGate>;
-  extract?: (file: File, options?: ExtractTextOptions) => Promise<string>;
+  extract?: (file: File, options?: ExtractTextOptions) => Promise<string | ExtractResult>;
 }) {
   const [view, setView] = useState<ResumeSubview>("templates");
   const [listSignal, setListSignal] = useState<ReloadSignal>({ token: 0 });

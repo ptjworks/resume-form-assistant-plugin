@@ -6,6 +6,8 @@ import {
   ExtractCancelledError,
   extractPdfPages,
   MAX_OCR_TOTAL_MS,
+  PDF_NO_TEXT_ERROR,
+  PdfNoTextError,
   PdfOcrLimitError,
   raceWithPdfDeadline,
   type ExtractPdfPagesOptions,
@@ -70,7 +72,7 @@ const PLUGIN_PDF_COMPONENT_ERROR = "PDF 解析组件加载失败，请在扩展�
 const DESKTOP_PDF_COMPONENT_ERROR = "PDF 解析组件加载失败，请重启应用后重试。";
 
 function pdfErrorMessageFor(error: unknown): string {
-  if (error instanceof PdfOcrLimitError) return error.message;
+  if (error instanceof PdfOcrLimitError || error instanceof PdfNoTextError) return error.message;
   if (error instanceof Error && /识别超时/.test(error.message)) return error.message;
   const message = parseHelpers.getPdfExtractionErrorMessage(error);
   return message === PLUGIN_PDF_COMPONENT_ERROR ? DESKTOP_PDF_COMPONENT_ERROR : message;
@@ -239,7 +241,7 @@ export async function extractResume(
     }
     if (options.signal?.aborted) throw new ExtractCancelledError();
     if (!text) {
-      throw new Error("PDF 未检测到可提取文字，可能是扫描版。请改用 Word / TXT，或先用 OCR 转成文字。");
+      throw new Error(PDF_NO_TEXT_ERROR);
     }
   }
   if (options.signal?.aborted) throw new ExtractCancelledError();
