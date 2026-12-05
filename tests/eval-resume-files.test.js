@@ -434,6 +434,77 @@ test("长简历分段流程：走产品分段与跨段合并去重，模拟模�
   assert.equal(bigScored.ceiling.failure, null);
   assert.equal(bigScored.ceiling.overBytes, true);
   assert.equal(bigScored.full.overBytes, true);
+
+  // 第 1、3 段成功且第 2 段失败时按原段号留空数组占位：第 3 段无锚点描述不并进第 1 段工作经历，独立成第 2 条工作经历。
+  const gapScored = m.scoreSegmentedReplies(item, [
+    {
+      ok: true,
+      text: JSON.stringify([
+        { group: "工作经历", key: "工作1公司", value: "示例数据科技有限公司" },
+        { group: "工作经历", key: "工作1职位", value: "后端工程师" },
+      ]),
+    },
+    { ok: false, text: "" },
+    {
+      ok: true,
+      text: JSON.stringify([
+        { group: "工作经历", key: "工作1工作内容", value: "主导多活容灾与存储引擎重构优化" },
+      ]),
+    },
+  ]);
+  assert.equal(gapScored.ceiling.ok, true);
+  assert.equal(gapScored.ceiling.entries.work.model, 2, "第 3 段无锚点内容不并进第 1 段，按原槽位保留为独立条目");
+});
+
+test("评测单段分支：原文含 CRLF 超 2 万字但归一后只有 1 段时，发给模型的是产品 chunks[0].text 且重算一致", async (t) => {
+  const m = await load();
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const root = writeMiniCorpus(t);
+  const dir = path.join(root, "resume-files");
+  const crlfSingleExpected = {
+    id: "05-crlf-single",
+    file: "05-crlf-single.txt",
+    format: "txt",
+    layout: "单栏",
+    description: "CRLF 归一单段测试",
+    facts: [
+      { id: "basic.姓名", group: "基本信息", key: "姓名", value: "林晓舟", exactKeys: ["姓名"] },
+    ],
+  };
+  const crlfSingleText = [
+    "林晓舟",
+    ...Array.from({ length: 24 }, (_, i) => `项目${String(i + 1).padStart(2, "0")}：${"甲".repeat(827)}`),
+  ].join("\r\n");
+  assert.ok([...crlfSingleText].length > 20_000);
+  assert.ok([...crlfSingleText.replace(/\r\n/g, "\n")].length <= 20_000);
+
+  fs.writeFileSync(path.join(dir, "05-crlf-single.expected.json"), JSON.stringify(crlfSingleExpected));
+  const base = miniFileInputs().get("01-mini");
+  const inputs = new Map([
+    ["05-crlf-single", { info: { ...base.info, id: "05-crlf-single", file: "05-crlf-single.txt", chars: [...crlfSingleText].length, userChars: [...crlfSingleText].length + 20 }, text: crlfSingleText, ocrText: null }],
+  ]);
+  const version = { name: "bench-mini-crlf", version: "test", key: "fedcba987654" };
+  const corpus = await m.loadCorpus(dir, { inputs, version });
+  const item = corpus[0];
+  assert.equal(item.segmented, false);
+  assert.equal(item.chunks.length, 1);
+  assert.equal(item.chunks[0].text.includes("\r"), false);
+
+  const fake = fakeOpenCode({
+    reply: () => chatReply(JSON.stringify([{ group: "基本信息", key: "姓名", value: "林晓舟" }])),
+  });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const raw = tempDir(t, "resume-files-crlf-single-");
+  const bench = await m.runBenchTask({ model: "chat-model", client, rawDir: raw, corpus });
+  assert.equal(bench.score.primary, 1);
+  const sentUser = fake.posts()[0].body.messages.find((msg) => msg.role === "user").content;
+  assert.equal(sentUser.includes("\r"), false, "单段发送时用产品归一后的 chunks[0].text");
+  assert.ok(sentUser.endsWith(item.chunks[0].text));
+
+  const rawText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.jsonl"), "utf8");
+  const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
+  const rescored = await m.rescoreFromRaw({ result: bench, rawText, inputsText, dir, version, now: "t" });
+  assert.deepEqual(rescored.score, { ...bench.score, details: { ...bench.score.details, missingReplies: 0 } });
 });
 
 test("难版语料：用这一份代码现提取，18 份文件都有结果，09 与 10 号走产品分段合并且照能拿到的事实答满分", async (t) => {

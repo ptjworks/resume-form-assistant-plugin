@@ -34,7 +34,9 @@ export function parseRawModelReply(reply: string): ParsedField[] {
     if (!group || !key) continue;
     fields.push({ group, key, value });
   }
-  if (!fields.length) throw new Error("AI 未能提取到有效信息，请检查文件内容。");
+  if (!fields.length || !fields.some((f) => f.value.trim())) {
+    throw new Error("AI 未能提取到有效信息，请检查文件内容。");
+  }
   return fields;
 }
 

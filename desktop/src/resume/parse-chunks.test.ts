@@ -372,3 +372,108 @@ test("续段只有明细没有锚点时并入前一段最后一条同类经历�
     [{ group: "项目经历", key: "项目1项目描述", value: "独立续段项目说明" }],
   );
 });
+
+test("失败分段用空数组占位时，第 3 段无锚点描述不会跨过空段并进第 1 段经历，基本信息归属也不受影响", () => {
+  const seg0 = [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1工作内容", value: "第一段职责" },
+  ];
+  const seg2 = [
+    { group: "基本信息", key: "姓名", value: "马立人" },
+    { group: "工作经历", key: "工作1工作内容", value: "第三段续接描述" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, [], seg2]);
+  assert.deepEqual(
+    merged.filter((f) => f.group === "工作经历"),
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲公司" },
+      { group: "工作经历", key: "工作1工作内容", value: "第一段职责" },
+      { group: "工作经历", key: "工作2工作内容", value: "第三段续接描述" },
+    ],
+  );
+  assert.deepEqual(
+    merged.filter((f) => f.group === "基本信息"),
+    [{ group: "基本信息", key: "姓名", value: "马立人" }],
+  );
+
+  // 第 1 段失败（空数组）、第 2 段带基本信息时，第 2 段正常作为基本信息来源段，第 3 段重复基本信息被跳过。
+  const basicFromSecond = mergeRawParsedSegments([
+    [],
+    [{ group: "基本信息", key: "姓名", value: "李明" }],
+    [{ group: "基本信息", key: "姓名", value: "李明（页眉）" }],
+  ]);
+  assert.deepEqual(basicFromSecond, [{ group: "基本信息", key: "姓名", value: "李明" }]);
+});
+
+test("简单编号条目跨段去重同时比对前缀和值，不同前缀同值不丢", () => {
+  const seg0 = [
+    { group: "获奖情况", key: "奖学金1", value: "一等奖" },
+  ];
+  const seg1 = [
+    { group: "获奖情况", key: "竞赛奖1", value: "一等奖" },
+    { group: "获奖情况", key: "奖学金1", value: "一等奖" },
+    { group: "获奖情况", key: "奖学金2", value: "二等奖" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, seg1]);
+  assert.deepEqual(merged, [
+    { group: "获奖情况", key: "奖学金1", value: "一等奖" },
+    { group: "获奖情况", key: "竞赛奖1", value: "一等奖" },
+    { group: "获奖情况", key: "奖学金2", value: "二等奖" },
+  ]);
+});
+
+test("教育类将「学院」识别为锚点，不并进上一段的学校", () => {
+  const seg0 = [
+    { group: "教育背景", key: "教育1学校", value: "甲大学" },
+    { group: "教育背景", key: "教育1专业", value: "计算机科学" },
+  ];
+  const seg1 = [
+    { group: "教育背景", key: "教育1学院", value: "乙学院" },
+    { group: "教育背景", key: "教育1专业", value: "应用数学" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, seg1]);
+  assert.deepEqual(merged, [
+    { group: "教育背景", key: "教育1学校", value: "甲大学" },
+    { group: "教育背景", key: "教育1专业", value: "计算机科学" },
+    { group: "教育背景", key: "教育2学院", value: "乙学院" },
+    { group: "教育背景", key: "教育2专业", value: "应用数学" },
+  ]);
+});
+
+test("续段无锚点条目若职位或学历与上一段最后一条同类经历冲突则不合并，仅带描述仍可合并", () => {
+  // 工作经历：上一段「甲公司 / 工程师」，下一段开头「会计 / 负责审计」→ 不并，单独成条。
+  const workConflict = mergeRawParsedSegments([
+    [
+      { group: "工作经历", key: "工作1公司", value: "甲公司" },
+      { group: "工作经历", key: "工作1职位", value: "工程师" },
+    ],
+    [
+      { group: "工作经历", key: "工作1职位", value: "会计" },
+      { group: "工作经历", key: "工作1工作内容", value: "负责审计" },
+    ],
+  ]);
+  assert.deepEqual(workConflict, [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1职位", value: "工程师" },
+    { group: "工作经历", key: "工作2职位", value: "会计" },
+    { group: "工作经历", key: "工作2工作内容", value: "负责审计" },
+  ]);
+
+  // 教育经历：上一段「甲大学 / 本科」，下一段开头「硕士 / 机器学习」→ 学历冲突不并。
+  const degreeConflict = mergeRawParsedSegments([
+    [
+      { group: "教育背景", key: "教育1学校", value: "甲大学" },
+      { group: "教育背景", key: "教育1学历", value: "本科" },
+    ],
+    [
+      { group: "教育背景", key: "教育1学历", value: "硕士" },
+      { group: "教育背景", key: "教育1专业", value: "机器学习" },
+    ],
+  ]);
+  assert.deepEqual(degreeConflict, [
+    { group: "教育背景", key: "教育1学校", value: "甲大学" },
+    { group: "教育背景", key: "教育1学历", value: "本科" },
+    { group: "教育背景", key: "教育2学历", value: "硕士" },
+    { group: "教育背景", key: "教育2专业", value: "机器学习" },
+  ]);
+});

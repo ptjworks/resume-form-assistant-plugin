@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { AiSettingsView, Invoke } from "../api.ts";
 import { InvokeProvider } from "../react/invoke.tsx";
 import { MAX_TEMPLATE_BYTES } from "./parse-limits.ts";
+import { splitResumeText } from "./parse-resume.ts";
 import { templateBytes } from "./parse-trim.ts";
 import { ResumeParse } from "./ResumeParse.tsx";
 import { ResumeView } from "./ResumeView.tsx";
@@ -848,7 +849,8 @@ test("长简历超过分段阈值：确认框说明共发几次请求，确认�
 
   await upload(user);
   const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
-  expect(within(dialog).getByText(/分成 3 段，依次发送 3 次请求/)).toBeTruthy();
+  const expectedSentChars = splitResumeText(longText).reduce((sum, chunk) => sum + chunk.charCount, 0);
+  expect(within(dialog).getByText(new RegExp(`共 ${expectedSentChars} 字，将按经历分成 3 段，依次发送 3 次请求`))).toBeTruthy();
   expect(within(dialog).getByText("共 3 次")).toBeTruthy();
   expect(calls.some((c) => c.command === "ai_complete_cmd")).toBe(false);
 
@@ -1106,11 +1108,12 @@ test("分段途中同一服务商改了地址：停下不发，弹「发往的�
   await upload(user);
   await user.click(await screen.findByRole("button", { name: "发送并解析" }));
 
-  // 第 2 段发送前发现地址变了：停下不发第 2 段，弹窗展示新主机与新模型
+  // 第 2 段发送前发现地址变了：停下不发第 2 段，弹窗展示新主机、新地址与新模型
   const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
   expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(1);
   expect(within(reconfirm).getByText("DeepSeek")).toBeTruthy();
   expect(within(reconfirm).getByText("proxy.example.com")).toBeTruthy();
+  expect(within(reconfirm).getByText("https://proxy.example.com/v1/chat/completions")).toBeTruthy();
   expect(within(reconfirm).getByText("deepseek-v3")).toBeTruthy();
   expect(within(reconfirm).getByText("共 2 次")).toBeTruthy();
   expect(within(reconfirm).getByText(/已完成 1 \/ 3 段，已保留/)).toBeTruthy();
@@ -1381,4 +1384,291 @@ test("get_ai_settings_cmd 返回前连点两次「发送并解析」：每一段
   expect(aiCalls).toHaveLength(3);
   const sentUsers = aiCalls.map((c) => String(c.args?.user ?? ""));
   expect(new Set(sentUsers).size).toBe(3);
+});
+
+test("第 1、3 段成功且第 2 段失败时仅保存已完成部分：按原始段号留空占位，第 3 段无锚点描述不并进第 1 段经历", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let callNo = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      callNo += 1;
+      if (callNo === 1) {
+        return JSON.stringify([
+          { group: "基本信息", key: "姓名", value: "马立人" },
+          { group: "工作经历", key: "工作1公司", value: "甲公司" },
+          { group: "工作经历", key: "工作1工作内容", value: "第一段职责" },
+        ]);
+      }
+      if (callNo === 2) throw { code: "AI_TIMEOUT", message: "请求超时，没有收到完整回复。" };
+      return JSON.stringify([
+        { group: "工作经历", key: "工作1工作内容", value: "第三段续接描述" },
+      ]);
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-gap-slot", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  await user.click(within(failDialog).getByRole("button", { name: "仅保存已完成部分" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-gap-slot"));
+
+  const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
+  const work = saved.find((g) => g.name === "工作经历")!;
+  expect(work.fields.some((f) => f.value.includes("第一段职责") && f.value.includes("第三段续接描述"))).toBe(false);
+  expect(work.fields.some((f) => f.value === "第一段职责")).toBe(true);
+  expect(work.fields.some((f) => f.value === "第三段续接描述")).toBe(true);
+});
+
+test("多段简历含 CRLF 与续段补标题时，确认弹窗显示各段实际发送字数之和", async () => {
+  const user = userEvent.setup();
+  const crlfLongText = makeLongResumeText().replace(/\n/g, "\r\n");
+  const expectedChunks = splitResumeText(crlfLongText);
+  const expectedSentChars = expectedChunks.reduce((sum, chunk) => sum + chunk.charCount, 0);
+  expect(expectedSentChars).not.toBe([...crlfLongText].length);
+
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => crlfLongText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
+  expect(within(dialog).getByText(new RegExp(`共 ${expectedSentChars} 字，将按经历分成 ${expectedChunks.length} 段`))).toBeTruthy();
+});
+
+test("单段回复里所有字段值都为空时记为失败并允许单独重试", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let callNo = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      callNo += 1;
+      if (callNo === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      if (callNo === 2) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "" }]);
+      if (callNo === 3) return JSON.stringify([{ group: "论文", key: "论文1标题", value: "论文A" }]);
+      return JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "甲公司" }]);
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-empty-retry", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(within(failDialog).getByText(/已完成 2 段/)).toBeTruthy();
+  await user.click(within(failDialog).getByRole("button", { name: "重试第 2 段" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-empty-retry"));
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(4);
+});
+
+test("读取设置等待期间点「不发送」，设置返回后一次也不调用 ai_complete_cmd", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  let settingsCalls = 0;
+  let resolveRunSettings: (value: AiSettingsView) => void = () => {};
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") {
+      settingsCalls += 1;
+      if (settingsCalls === 1) return settings;
+      return new Promise<AiSettingsView>((resolve) => {
+        resolveRunSettings = resolve;
+      });
+    }
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
+  await user.click(within(dialog).getByRole("button", { name: "发送并解析" }));
+  await user.click(within(dialog).getByRole("button", { name: "不发送" }));
+
+  await act(async () => {
+    resolveRunSettings(settings);
+    await flush();
+  });
+
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(0);
+});
+
+test("重试某段读取设置等待期间点「仅保存已完成部分」，只保存一个模板且不再发请求", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let holdNextSettings = false;
+  let resolveRetrySettings: (value: AiSettingsView) => void = () => {};
+  let aiCallNo = 0;
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") {
+      if (holdNextSettings) {
+        return new Promise<AiSettingsView>((resolve) => {
+          resolveRetrySettings = resolve;
+        });
+      }
+      return settings;
+    }
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiCallNo += 1;
+      if (aiCallNo === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      if (aiCallNo === 2) throw { code: "AI_HTTP_502", message: "服务暂时不可用。" };
+      return JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "甲公司" }]);
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-save-once", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(2);
+
+  holdNextSettings = true;
+  await user.click(within(failDialog).getByRole("button", { name: "重试第 2 段" }));
+  await user.click(within(failDialog).getByRole("button", { name: "仅保存已完成部分" }));
+
+  await act(async () => {
+    resolveRetrySettings(settings);
+    await flush();
+  });
+
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-save-once"));
+  expect(calls.filter((c) => c.command === "create_resume_template_cmd")).toHaveLength(1);
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(2);
+});
+
+test("改地址确认弹窗展示协议、主机、端口和路径，不显示凭据、查询参数和片段；地址不可解析时不显示这一行", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  let currentSettings: AiSettingsView = settings;
+  let aiIndex = 0;
+
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return currentSettings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) {
+        currentSettings = {
+          providers: [{
+            id: "p1",
+            name: "DeepSeek",
+            apiUrl: "http://user:secret@api.deepseek.com:8443/v2/chat?token=abc#frag",
+            model: "deepseek-chat",
+            host: "api.deepseek.com",
+            keyConfigured: true,
+          }],
+          activeProviderId: "p1",
+          strongProviderId: null,
+          credentialError: null,
+        };
+        return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      }
+      throw { code: "AI_TIMEOUT", message: "请求超时。" };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(within(reconfirm).getByText("地址")).toBeTruthy();
+  expect(within(reconfirm).getByText("http://api.deepseek.com:8443/v2/chat")).toBeTruthy();
+  expect(reconfirm.textContent).not.toContain("secret");
+  expect(reconfirm.textContent).not.toContain("token=abc");
+  expect(reconfirm.textContent).not.toContain("#frag");
+
+  // 改成不可解析的地址后暂不发送再点发送第 2 段：不展示「地址」行。
+  await user.click(within(reconfirm).getByRole("button", { name: "暂不发送" }));
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  currentSettings = {
+    providers: [{
+      id: "p1",
+      name: "DeepSeek",
+      apiUrl: "not-a-valid-url",
+      model: "deepseek-chat",
+      host: "api.deepseek.com",
+      keyConfigured: true,
+    }],
+    activeProviderId: "p1",
+    strongProviderId: null,
+    credentialError: null,
+  };
+  await user.click(within(failDialog).getByRole("button", { name: "发送第 2 段" }));
+  const reconfirmInvalid = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(within(reconfirmInvalid).queryByText("地址")).toBeNull();
 });

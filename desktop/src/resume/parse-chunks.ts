@@ -366,7 +366,7 @@ function isAnchorDetail(category: string, detail: string): boolean {
   if (!trimmed || NON_ANCHOR_DETAIL_RE.test(trimmed)) return false;
   switch (category) {
     case "education":
-      return /(?:学校|院校|大学|school|university)/i.test(trimmed);
+      return /(?:学校|院校|大学|学院|school|university|college)/i.test(trimmed);
     case "work":
       return /(?:公司|单位|企业|组织|机构|雇主|company|employer)/i.test(trimmed);
     case "research":
@@ -422,6 +422,7 @@ interface KeptSimpleItem {
   group: string;
   category: string;
   prefix: string;
+  prefixLoose: string;
   globalIndex: number;
   value: string;
   valueLoose: string;
@@ -682,6 +683,8 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
               && !datesConflict(prevLast.endDate, candidate.endDate)
               && !datesConflict(prevLast.dateRange, candidate.dateRange)
               && !(prevLast.category === "paper" && datesConflict(prevLast.year, candidate.year))
+              && !(prevLast.role && candidate.role && prevLast.role !== candidate.role)
+              && !(prevLast.degree && candidate.degree && prevLast.degree !== candidate.degree)
             ) {
               mergeIntoKeptEntry(prevLast, candidate.fields);
               prevLast.lastSegmentIndex = segIdx;
@@ -715,11 +718,13 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
       }
 
       if (item.kind === "simple") {
+        const prefixLoose = looseText(item.prefix);
         const valueLoose = looseText(item.value);
         const dup = valueLoose
           ? keptSimple.some(
               (existing) => existing.segmentIndex < segIdx
                 && existing.category === item.category
+                && existing.prefixLoose === prefixLoose
                 && existing.valueLoose === valueLoose,
             )
           : false;
@@ -730,6 +735,7 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
           group: item.group,
           category: item.category,
           prefix: item.prefix,
+          prefixLoose,
           globalIndex: allocSimpleIndex(item.group, item.prefix),
           value: item.value,
           valueLoose,

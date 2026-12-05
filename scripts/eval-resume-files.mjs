@@ -522,39 +522,44 @@ function desktopErrorCode(res, reply) {
 
 /** 用产品的 parseRawModelReply + mergeRawParsedSegments 合并多段回复并打分。 */
 export function scoreSegmentedReplies(item, segmentReplies, { totalSegments = segmentReplies.length, skippedSegments = [] } = {}) {
-  const succeeded = [];
+  const bySlot = [];
+  let okCount = 0;
   let firstFailure = FAILURES.REQUEST;
   let failedCount = 0;
   for (const seg of segmentReplies) {
     if (!seg || !seg.ok || typeof seg.text !== "string") {
       failedCount += 1;
       if (firstFailure === FAILURES.REQUEST && seg?.failure) firstFailure = seg.failure;
+      bySlot.push([]);
       continue;
     }
     if (chars(seg.text) > MAX_OUTPUT_CHARS) {
       failedCount += 1;
       if (failedCount === 1) firstFailure = FAILURES.TOO_LARGE;
+      bySlot.push([]);
       continue;
     }
     try {
-      succeeded.push(parseRawModelReply(seg.text));
+      bySlot.push(parseRawModelReply(seg.text));
+      okCount += 1;
     } catch (error) {
       failedCount += 1;
       const code = /格式异常/.test(error?.message || "") ? FAILURES.BAD_JSON : FAILURES.EMPTY;
       if (failedCount === 1) firstFailure = code;
+      bySlot.push([]);
     }
   }
   const segSummary = {
     total: totalSegments,
-    ok: succeeded.length,
+    ok: okCount,
     failed: failedCount,
     skipped: skippedSegments.length,
     ...(skippedSegments.length ? { skippedSegments: [...skippedSegments] } : {}),
   };
-  if (!succeeded.length) {
+  if (!okCount) {
     return { ...failedRows(item, firstFailure), segments: segSummary };
   }
-  const merged = mergeRawParsedSegments(succeeded);
+  const merged = mergeRawParsedSegments(bySlot);
   return {
     ...scoreMergedItem(item, merged),
     segments: segSummary,
@@ -569,7 +574,7 @@ export function scoreSegmentedReplies(item, segmentReplies, { totalSegments = se
 export async function evaluateItemSegmented(item, { run = 1, mock = null, model = null, client = null, signal = null, onRaw = null, log = () => {} } = {}) {
   if (!item.segmented) {
     if (mock) return { rows: scoreItem(item, mockReply(mock, item)), requests: [requestRow(item.id, run, { ok: true })], protocol: "mock" };
-    const req = requestFor(item.rawText);
+    const req = requestFor(item.chunks[0]?.text ?? item.rawText);
     const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
     onRaw?.({ item: item.id, run, ...rawStatus(res, reply), errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
       ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
@@ -777,7 +782,7 @@ export function tokenEstimate(corpus, { baseline = TOKEN_BASELINE } = {}) {
   const sent = corpus.filter((item) => !item.blocked).flatMap((item) =>
     item.segmented
       ? item.chunks.map((chunk, i) => ({ id: `${item.id}#${i + 1}`, in: requestChars(chunk.text), out: chars(mockChunkReply("expected", chunk)) }))
-      : [{ id: item.id, in: requestChars(item.rawText), out: chars(mockReply("expected", item)) }]);
+      : [{ id: item.id, in: requestChars(item.chunks[0]?.text ?? item.rawText), out: chars(mockReply("expected", item)) }]);
   if (!sent.length) return null;
   const largest = sent.reduce((a, b) => (b.out > a.out ? b : a));
   const totalIn = sent.reduce((t, s) => t + s.in, 0), totalOut = sent.reduce((t, s) => t + s.out, 0);

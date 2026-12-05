@@ -131,6 +131,18 @@ function sameProviderTarget(a: ConfirmedProvider, b: ConfirmedProvider): boolean
   return a.id === b.id && a.host === b.host && a.model === b.model && a.apiUrl === b.apiUrl;
 }
 
+function formatProviderAddress(apiUrl: string): string | null {
+  const trimmed = apiUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.origin || parsed.origin === "null") return null;
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
 const ACTIVE_STAGES = new Set(["reading", "confirm", "sending", "segments-reconfirm", "segments-failed", "saving", "save-failed", "trim"]);
 
 export interface ResumeParseOptions {
@@ -248,7 +260,9 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
       const rawCharCount = charLength(text);
       const tooLong = rawCharCount > MAX_RESUME_CHARS;
       const chunks = tooLong ? [] : splitResumeText(text);
-      const charCount = chunks.length === 1 ? chunks[0].charCount : rawCharCount;
+      const charCount = chunks.length > 0
+        ? chunks.reduce((sum, chunk) => sum + chunk.charCount, 0)
+        : rawCharCount;
       setStage({
         kind: "confirm",
         fileName: file.name,
@@ -649,14 +663,13 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
   };
 
   const saveCompletedSegments = async () => {
+    runTokenRef.current += 1;
     if (stage.kind !== "segments-failed") return;
-    const doneFields = stage.segments
-      .filter((seg): seg is Extract<SegmentStatus, { status: "done" }> => seg.status === "done")
-      .map((seg) => seg.fields);
-    if (!doneFields.length) return;
+    if (!stage.segments.some((seg) => seg.status === "done")) return;
+    const segmentsBySlot = stage.segments.map((seg) => (seg.status === "done" ? seg.fields : []));
     let groups: TemplateGroupView[];
     try {
-      groups = mergeSegmentsToGroups(doneFields);
+      groups = mergeSegmentsToGroups(segmentsBySlot);
     } catch (error) {
       fail(errorText(error));
       return;
@@ -676,6 +689,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
   };
 
   const dismiss = () => {
+    runTokenRef.current += 1;
     readAbortRef.current?.abort();
     readAbortRef.current = null;
     pickToken.current += 1;
@@ -894,6 +908,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
       const total = stage.chunks.length;
       const remaining = stage.remainingIndices.length;
       const hasProgress = stage.segments.some((s) => s.status === "done" || s.status === "failed");
+      const address = stage.currentProvider ? formatProviderAddress(stage.currentProvider.apiUrl) : null;
       return (
         <ResumeDialog
           open
@@ -933,6 +948,12 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
                 <dd>{stage.currentProvider.name}</dd>
                 <dt>主机</dt>
                 <dd>{stage.currentProvider.host}</dd>
+                {address ? (
+                  <>
+                    <dt>地址</dt>
+                    <dd>{address}</dd>
+                  </>
+                ) : null}
                 <dt>模型</dt>
                 <dd>{stage.currentProvider.model}</dd>
                 <dt>请求次数</dt>

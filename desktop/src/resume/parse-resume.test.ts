@@ -14,6 +14,18 @@ test("parseRawModelReply 保留原始带序号字段名，错误提示与 parseM
   assert.throws(() => parseRawModelReply("[]"), /AI 未能提取到有效信息/);
 });
 
+test("parseRawModelReply 全部字段值为空时按空回复报错，只要有任一非空字段就保留全部字段", () => {
+  assert.throws(
+    () => parseRawModelReply('[{"group":"基本信息","key":"姓名","value":""},{"group":"基本信息","key":"邮箱","value":"   "}]'),
+    /AI 未能提取到有效信息/,
+  );
+  const mixed = parseRawModelReply('[{"group":"基本信息","key":"姓名","value":"张三"},{"group":"基本信息","key":"邮箱","value":""}]');
+  assert.deepEqual(mixed, [
+    { group: "基本信息", key: "姓名", value: "张三" },
+    { group: "基本信息", key: "邮箱", value: "" },
+  ]);
+});
+
 test("返回不是 JSON 数组时给出插件同款提示", () => {
   assert.throws(() => parseModelReply("抱歉，我无法处理"), /AI 返回格式异常，无法解析/);
   assert.throws(() => parseModelReply("[]"), /AI 未能提取到有效信息/);
