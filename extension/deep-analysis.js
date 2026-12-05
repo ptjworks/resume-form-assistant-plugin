@@ -477,7 +477,7 @@
       state.notes = [];
       state.progress = null;
       state.result = null;
-      state.report = { mode, outlineChars: 0, parts: 0, truncated: false, truncatedControls: 0, collapsed: 0, reusedParts: 0,
+      state.report = { mode, outlineChars: 0, parts: 0, analysedParts: 0, truncated: false, truncatedControls: 0, collapsed: 0, reusedParts: 0,
         specFields: 0, usedFields: 0, overridden: 0, validation: "", tierUsed: "", calls: 0, analysisCalls: 0, limit: MAX_CALLS,
         budgetExhausted: false, budgetShort: false, errorCode: "", rounds: 0, actions: null, recipe: null };
       deps.acquire?.();
@@ -611,7 +611,7 @@
       const first = round > 1 ? run.firstRound : null;
       let outline;
       try {
-        outline = deps.buildOutline(run.resumeValues, first ? { previous: first.outline } : undefined);
+        outline = deps.buildOutline(run.resumeValues, { forModel: true, previous: first ? first.outline : null });
       } catch {
         set(run, "failed", `${after}没能读取这个网页的结构，${round > 1 ? "没有填写。" : "网页没有改动。"}`);
         return null;
@@ -661,6 +661,7 @@
             return null;
           }
           report.calls = run.budget.used();
+          report.analysedParts += 1;
           const which = parts.length > 1 ? `（第 ${index + 1}/${parts.length} 部分）` : "";
           set(run, "analyzing", round > 1 ? `操作已完成，AI 正在重新分析页面${which}…` : `AI 正在分析页面结构${which}…`,
             { progress: { part: index + 1, parts: parts.length, round } });
@@ -812,14 +813,15 @@
         return;
       }
       if (stopped(run)) { abandon(run); return; }
-      if (run.mode === "recipe") {
-        await recipeFill(run, { after: doneSummary(report.actions.done), scopes: result.scopes || [] });
-        return;
-      }
-      // #649 点之前就说过次数不够：点完就停，不重新分析。
+      // #649 点之前就说过次数不够：点完就停，不重新分析、不填写。放在所有填写之前（#653 评审 C2）。
+      // 只有深度分析的预览会设 reanalyze；按配方填写的一次不分析页面，6 次全给填写，不受它影响。
       if (run.plan.reanalyze === false) {
         report.budgetShort = true;
         set(run, "needs_action", `${doneSummary(report.actions.done)}这次剩下的模型调用次数不够重新分析和填写，没有填写。请再点一次「深度分析本页」。`);
+        return;
+      }
+      if (run.mode === "recipe") {
+        await recipeFill(run, { after: doneSummary(report.actions.done), scopes: result.scopes || [] });
         return;
       }
       // 动作之后的网页已经不是第一次分析时那样：重新生成大纲（新的编号），再分析有变化的部分。

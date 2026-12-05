@@ -140,6 +140,8 @@ test("analyse → strong-tier fill through the normal flow: spec fields go out w
   // The resume values were handed to the outline for redaction, not sent anywhere.
   assert.ok(page.outlineCalls[0].resumeValues.includes("测试用户"));
   assert.ok(!JSON.stringify(analysis).includes("测试用户"));
+  // #653 评审 A2：只有发给模型的这份大纲才要宽松规则；build 不传就是严格规则。
+  assert.equal(page.outlineCalls[0].modelOutline, true);
 });
 
 test("BOSS deep analysis supplies locally recognized dates and cascaders even when the model omits them", async () => {
@@ -432,6 +434,7 @@ test("#225 the preview reaches the side panel; the page acts only on 确认 with
   assert.equal(page.aiCalls("AI_FILL")[0].maxCalls, 4);
   assert.match(page.diagnosticsText.value, /前置动作：计划 编辑 1、展开 0、新增 0；已完成 编辑 1、展开 0、新增 0/);
   assert.match(page.diagnosticsText.value, /分析轮数：2/);
+  assert.match(page.diagnosticsText.value, /分 2 次分析/, "both rounds' sends are counted (#653 B2)");
 });
 
 test("#225 hover asks the page to outline the target; cancel clears it and nothing is clicked", async () => {

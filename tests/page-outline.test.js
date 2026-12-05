@@ -284,15 +284,18 @@ test("an editor whose content lives in its own open Shadow DOM or a same-origin 
 // ---- #649 脱敏只对题目标签放行常见两字词；Cookie 只藏凭据写法 -------------------------------------------
 
 test("#649 a two-character resume value that is a common question word passes only in a confirmed question label", () => {
-  const redact = outline.createRedactor(["本科", "英语", "健康", "同意", "李娜"]);
+  const redact = outline.createRedactor(["本科", "英语", "健康", "同意", "李娜"], { labelWords: true });
+  // 不开 labelWords（默认，错误报告这些地方）：传了 LABEL 也照原来的规则遮。
+  const strict = outline.createRedactor(["本科", "英语", "健康", "同意", "李娜"]);
   for (const label of ["本科毕业时间", "英语等级", "健康状况", "是否同意背景调查", "英语"]) {
     assert.equal(redact(label, 40, outline.LABEL), label, label);
     assert.equal(redact(label), outline.REDACTED, `${label} outside a label stays hidden`);
+    assert.equal(strict(label, 40, outline.LABEL), outline.REDACTED, `${label}: the default redactor ignores LABEL`);
   }
   assert.equal(redact("李娜的紧急联系人", 40, outline.LABEL), outline.REDACTED, "a two-character name is still hidden in a label");
   assert.equal(redact("欢迎你，李娜", 40, outline.LABEL), outline.REDACTED);
   // 题目就是放行的词本身时，资料里更长的值（英语六级）不让它被遮；不是题目时照遮。
-  const longer = outline.createRedactor(["英语六级"]);
+  const longer = outline.createRedactor(["英语六级"], { labelWords: true });
   assert.equal(longer("英语", 40, outline.LABEL), "英语");
   assert.equal(longer("英语"), outline.REDACTED);
   assert.equal(longer("英语六级成绩", 40, outline.LABEL), outline.REDACTED, "a longer value is never let through");
@@ -308,14 +311,22 @@ test("#649 in the outline only a control's own label from a reliable source is a
     <table><tr><th>日语</th></tr><tr><td><input id="t"></td></tr></table>
     <div class="row"><span>英语成绩</span><input id="loose"></div>
     <label for="n">紧急联系人李娜</label><input id="n">
-    <dl><dt>健康</dt></dl>`);
-  const all = text(build(doc, { resumeValues: ["本科", "英语", "日语", "同意", "健康", "李娜"] }));
+    <dl><dt>健康</dt></dl>
+    <div class="q"><span>最高学历</span><label><input type="checkbox" name="d"> 本科</label><label><input type="checkbox" name="d"> 硕士</label></div>`);
+  const values = ["本科", "硕士", "英语", "日语", "同意", "健康", "李娜"];
+  const all = text(build(doc, { resumeValues: values, modelOutline: true }));
+  // #653 评审 B4：每个选项各包一个 label 的勾选框，label 就是选项文字，照原来的规则遮。
+  assert.ok(!/checkbox ← (本科|硕士)/.test(all), all);
+  assert.match(all, /checkbox ← 〔内容〕\n\s+e\d+ checkbox ← 〔内容〕/);
   assert.match(all, /input\[text\] ph="〔内容〕" ← 本科毕业时间/, "the label passes, the placeholder does not");
   assert.match(all, /← 英语等级/);
   assert.match(all, /radio-group 选项="〔内容〕\/〔内容〕" ← 是否同意背景调查/, "options are not labels");
   assert.match(all, /← 日语$/m, "a table header is a reliable label");
   assert.match(all, /← 〔内容〕\n.*← 〔内容〕/, "text beside an input (a guess) and a name stay hidden");
   assert.ok(!/本科阶段|紧急联系人李娜|英语成绩|文字 "健康"/.test(all), all);
+  // 不是发给模型的大纲（默认，配方在本机找字段用）：题目也照原来的规则遮。
+  const local = text(build(doc, { resumeValues: values }));
+  assert.ok(!/本科毕业时间|英语等级|← 日语$/m.test(local), local);
 });
 
 test("#649 the error report's page excerpt keeps the stricter rule", () => {
@@ -352,10 +363,13 @@ test("#649 the outline sent to the model shows Cookie wording and hides Cookie v
     <label for="k">Cookie: sessionid=FAKEabc</label><input id="k">
     <label for="s">Cookie sessionid=FAKE</label><input id="s">
     <p>{"cookie":"FAKEquoted"}</p><label for="q">备注</label><input id="q">`);
-  const all = text(build(doc));
+  const all = text(build(doc, { modelOutline: true }));
   assert.match(all, /checkbox ← 分析类 Cookie/);
   assert.match(all, /button "Cookie 设置"/);
   assert.ok(!/sessionid|FAKE/.test(all), all);
+  // 不传 modelOutline（默认）就是原来的规则：Cookie 一词就藏。
+  const local = text(build(doc));
+  assert.ok(!/Cookie/.test(local), local);
 });
 
 // ---- #649 大页面：先按区块拆最多 3 份，放不下才折叠；超长单个区块接着写进下一份；截断计数 ---------------------
@@ -504,4 +518,16 @@ test("#649 a block that ran over two parts in round one is cut at the same place
   const base = build(fresh, { maxChars: 3000 });
   fresh.getElementById("big").insertAdjacentHTML("beforeend", `<div><label>又一道测评题<input></label></div>`);
   assert.deepEqual(build(fresh, { maxChars: 3000, previous: base }).parts.map((part) => part.same), [0, undefined, 2]);
+});
+
+test("#649 a radio group's label is the group's question, never an option's own label", () => {
+  // #653 评审 B4：单选框的选项各包一个 label 时，field-scan 不拿选项文字当整组的题目。
+  for (const html of [`<label><input type="radio" name="x"> 本科</label><label><input type="radio" name="x"> 硕士</label>`,
+    `<input type="radio" name="v" id="v1"><label for="v1">本科</label><input type="radio" name="v" id="v2"><label for="v2">硕士</label>`]) {
+    const result = build(load(html), { resumeValues: ["本科", "硕士"], modelOutline: true });
+    const [node] = [...result.nodes.values()];
+    assert.equal(node.domKind, "radio");
+    assert.equal(node.control.label, "");
+    assert.match(text(result), /radio-group 选项="〔内容〕\/〔内容〕"$/m);
+  }
 });

@@ -80,17 +80,19 @@
   // 这时 LABEL_WORDS 里的两字值不算重叠（「本科毕业时间」不因为资料里有「本科」被遮）；其余文字不传，照旧。
   const LABEL = "label";
   const labelWord = text => chars(text).length === 2 && LABEL_WORDS.has(text);
-  // options.cookieWording：发给模型的大纲用，见 cookieCredential；默认不开（错误报告、配方）。
+  // options（#649，都只给发给模型的大纲用，默认不开：错误报告、配方等其余地方按原来的规则）：
+  // labelWords：认 kind = LABEL；cookieWording：Cookie 设置这类文案不藏，见 cookieCredential。
   function createRedactor(resumeValues = [], options = {}) {
     const values = Array.from(new Set((resumeValues || []).map(normalizeForOverlap).filter(value => value.length >= 2)));
     const outsideLabels = values.filter(value => !labelWord(value));
     const shape = { cookieWording: options.cookieWording === true };
+    const labelWords = options.labelWords === true;
     return function redact(text, max = MAX_SEGMENT, kind = "") {
       const value = squash(text);
       if (!value) return "";
       if (sensitiveShape(value, shape)) return REDACTED;
       const normalized = normalizeForOverlap(value);
-      const label = kind === LABEL;
+      const label = labelWords && kind === LABEL;
       // 题目本身就是一个放行的词（「英语」）时，也不按「被资料值包含」遮（资料是「英语六级」）。
       const list = label ? outsideLabels : values;
       const contained = !(label && labelWord(normalized));
@@ -422,8 +424,12 @@
 
   // #649 确认是题目标签的：field-scan 从 <label>、aria-label、表单项标题、表头读到的题目（它自己也算「可靠来源」的那几种），
   // 没有题目时网页写的 aria-label。挨着控件的零散文字、按位置猜的题目不算。
+  // 勾选框的 label 常常就是选项文字（「□本科 □硕士」各包一个 label，field-scan 记成 explicit）：一律不算（#653 评审 B4）。
+  // 单选框不在此列：field-scan 只给整组取题目（aria-label、legend、表单项标题），选项单独列在「选项=」里、照原来的规则遮。
   const CONFIRMED_LABEL_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
-  function confirmedLabel(control) {
+  function confirmedLabel(item) {
+    const control = item.control;
+    if (item.domKind === "checkbox") return false;
     return control.label ? CONFIRMED_LABEL_SOURCES.has(control.labelSource) : Boolean(attr(control.element, "aria-label"));
   }
 
@@ -457,7 +463,7 @@
     if (control.chrome) parts.push("页头");
     if (item.domKind === "unsupported") parts.push("暂不支持");
     const label = control.label || attr(el, "aria-label");
-    return `${parts.join(" ")}${label ? ` ← ${labelRedact && confirmedLabel(control) ? labelRedact(label, MAX_SEGMENT) : redact(label, MAX_SEGMENT)}` : ""}`;
+    return `${parts.join(" ")}${label ? ` ← ${labelRedact && confirmedLabel(item) ? labelRedact(label, MAX_SEGMENT) : redact(label, MAX_SEGMENT)}` : ""}`;
   }
 
   // 把候选排成区块。区块标题取最近的标题文字，字段自己的区块（field-scan 判断的）优先。
@@ -705,13 +711,13 @@
 
   // 生成大纲。options：isVisible、exclude（跳过插件自己的界面）、resumeValues（脱敏用）、
   // fieldScan（content 里是 self.ResumeProFieldScan）、maxChars、maxParts；
-  // strict（默认关，#649）：按原来的规则脱敏，错误报告的页面片段用。不开时（发给模型的大纲）确认是题目标签的文字
-  // 放行常见两字题目词，Cookie 设置这类文案照常发送（见 createRedactor、cookieCredential）；
+  // modelOutline（默认关，#649）：这份大纲要发给模型（content.js 深度分析的 buildOutline 传）。开了才放行题目里的
+  // 常见两字题目词、Cookie 设置这类文案（见 createRedactor、cookieCredential）；不开就是原来的规则（配方、错误报告）。
   // previous：动作之前那一轮的大纲（#649），没变的整份标 same，见 anchoredParts。
   function build(doc, options = {}) {
-    const strict = options.strict === true;
-    const redact = createRedactor(options.resumeValues || [], { cookieWording: !strict });
-    const labelRedact = strict ? null : (text, max) => redact(text, max, LABEL);
+    const model = options.modelOutline === true;
+    const redact = createRedactor(options.resumeValues || [], { labelWords: model, cookieWording: model });
+    const labelRedact = model ? (text, max) => redact(text, max, LABEL) : null;
     const stats = { candidates: 0, controls: 0, buttons: 0, frames: 0, crossOriginFrames: 0, shadowRoots: 0,
       skippedSecret: 0, skippedFile: 0, droppedText: 0, collapsed: 0, droppedParts: 0, truncated: false, truncatedControls: 0,
       splitBlocks: 0, reusedParts: 0, elementCapped: false, chars: 0, parts: 0 };
@@ -788,7 +794,7 @@
     const wanted = new Set(Array.from(targets || []).filter(Boolean));
     if (!wanted.size) return "";
     // 错误报告不放行题目里的两字词（#649 只放开深度分析发给模型的大纲），也不沿用上一轮。
-    const built = build(doc, { ...options, maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1, strict: true, previous: null });
+    const built = build(doc, { ...options, maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1, modelOutline: false, previous: null });
     const refs = new Set();
     for (const [ref, item] of built.nodes) {
       if (item.type !== "control") continue;

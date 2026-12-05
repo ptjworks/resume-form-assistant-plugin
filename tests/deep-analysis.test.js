@@ -154,7 +154,7 @@ test("injected page text and personal data in labels are redacted and cut to 30 
 
 test("#649 a label the model sends back uses the question-label rule; the group stays strict", () => {
   const { refs, built } = page();
-  const outlineWithValues = outline.build(built.nodes.get(refs.name).element.ownerDocument, { isVisible, fieldScan, resumeValues: ["本科", "李娜"] });
+  const outlineWithValues = outline.build(built.nodes.get(refs.name).element.ownerDocument, { isVisible, fieldScan, resumeValues: ["本科", "李娜"], modelOutline: true });
   const context = { nodes: outlineWithValues.nodes, refs: new Set(outlineWithValues.parts[0].refs), redact: outlineWithValues.redact };
   const result = deep.validateSpec({ pageState: "editing", fields: [
     field(refs.name, { label: "本科毕业时间", group: "本科" }),
@@ -876,6 +876,7 @@ test("first 2 parts, 3 after the actions: only the 2 changed parts are re-analys
   assert.equal(done.phase, "completed", done.message);
   assert.deepEqual(h.calls.analyze.map((call) => [call.round, call.part, call.parts]), [[1, 1, 2], [1, 2, 2], [2, 1, 3], [2, 2, 3]]);
   assert.equal(h.outlines[1].previous.parts.length, 2, "round two is built against round one's outline");
+  assert.ok(h.outlines.every((extra) => extra.forModel === true), "both rounds are sent to the model (#653 A2)");
   assert.deepEqual(h.calls.fill[0].fields.map((field) => field.fieldId), ["deep-e11", "deep-e12", "deep-e13", "deep-e14", "deep-e15"],
     "the reused part's fields come back under this round's refs");
   assert.equal(h.calls.fill[0].maxCalls, 2, "2 + 2 analyses leave 2 of 6 for the fill");
@@ -896,6 +897,8 @@ test("first 3 parts, 3 after the actions: one changed part costs one call and th
   assert.deepEqual(h.calls.fill[0].fields.map((field) => field.fieldId), ["deep-e11", "deep-e13", "deep-e14"]);
   assert.equal(h.calls.fill[0].maxCalls, 2);
   assert.deepEqual(done.budget, { used: 5, limit: 6 });
+  // #653 评审 B2：诊断里的分析次数按轮累计实际发出的份（3 + 1），不是最后一轮的 3 - 2。
+  assert.equal(h.controller.report().analysedParts, 4);
 });
 
 test("first 3 parts with a button in every part: before any click the user is told the calls will not stretch, and it stops after the clicks", async () => {
@@ -912,6 +915,51 @@ test("first 3 parts with a button in every part: before any click the user is to
   assert.equal(h.calls.analyze.length, 3);
   assert.equal(h.calls.fill.length, 0);
   assert.equal(h.controller.report().budgetShort, true);
+});
+
+test("#653 C2 too few calls while this site has a recipe: it still stops after the clicks and never fills by the recipe", async () => {
+  const h = budgetHarness({
+    parts1: [{ refs: ["e1", "e7"] }, { refs: ["e2", "e8"] }, { refs: ["e3", "e9"] }],
+    parts2: [{ refs: ["e11"] }, { refs: ["e12"] }, { refs: ["e13"] }],
+    items: ["e7", "e8", "e9"].map((ref) => ({ kind: "edit", ref, element: { isConnected: true }, label: ref }))
+  });
+  const recipe = [];
+  h.deps.recipeActions = () => { recipe.push("actions"); return { ok: true, preActions: [], sections: [], missingSections: [] }; };
+  h.deps.recipeFillInput = () => { recipe.push("fill"); return { recipe: { status: "hit" }, input: { fields: [{ fieldId: "r1" }], fieldMap: {} } }; };
+  const { preview, done } = await confirmPlan(h);
+  assert.match(preview.message, /点完就停/);
+  assert.equal(done.phase, "needs_action");
+  assert.match(done.message, /没有填写。请再点一次「深度分析本页」。$/);
+  assert.deepEqual(recipe, [], "a deep-analysis run never switches to the recipe");
+  assert.equal(h.calls.fill.length, 0);
+  assert.equal(h.controller.report().budgetShort, true);
+});
+
+test("#653 C2 a recipe run that clicks first is not held back by the deep-analysis estimate: no analysis, then it fills by the recipe", async () => {
+  const nodes = nodesFor(2);
+  nodes.set("e8", { type: "button", text: "编辑", submit: false, leaves: false, element: { isConnected: true } });
+  const extras = [];
+  const h = harness({
+    buildOutline: (values, extra) => {
+      extras.push(extra);
+      return { parts: [{ text: "x", refs: ["e1", "e2", "e8"] }], nodes, redact: outline.createRedactor([]), stats: { chars: 1, parts: 1, controls: 2 } };
+    },
+    recipeActions: () => ({ ok: true, preActions: [{ ref: "e8", kind: "edit" }], sections: [], missingSections: [] }),
+    planActions: () => ({ items: [{ kind: "edit", ref: "e8", element: nodes.get("e8").element, label: "基本信息：编辑" }], manual: [], blocked: [], adds: {} }),
+    executeActions: async () => ({ ok: true, done: { edit: 1, expand: 0, add: 0 }, scopes: [] }),
+    recipeFillInput: () => ({ recipe: { status: "hit" }, input: { fields: [{ fieldId: "r1" }], fieldMap: {} } })
+  });
+  const { requestId } = h.controller.startRecipe({ recipe: { fields: [] } });
+  const state = await h.settle(previewing);
+  assert.doesNotMatch(state.message, /点完就停/);
+  assert.deepEqual(h.controller.confirm(requestId, state.planId), { ok: true });
+  const done = await h.settle(finished);
+  assert.equal(done.phase, "completed", done.message);
+  assert.match(done.message, /按本站配方填写/);
+  assert.equal(h.calls.analyze.length, 0);
+  assert.equal(h.calls.fill.length, 1);
+  assert.equal(h.calls.fill[0].mode, "recipe");
+  assert.deepEqual(extras, [undefined, undefined], "the recipe's outlines stay local: strict rules (#653 A2)");
 });
 
 test("a button the outline cannot place counts as the whole page: three parts leave too little, so the preview says so first", async () => {

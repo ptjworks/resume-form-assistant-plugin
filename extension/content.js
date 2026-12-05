@@ -2079,11 +2079,13 @@
         return { ok: true, resumeValues: deepResumeValues(resumeFields), templateFields };
       },
       // #649 previous：动作之前那一轮的大纲，没变的份标出来，第二轮沿用不再发。
+      // forModel：这份大纲要发给模型（分析的每一轮）；按配方填写时只在本机找字段，不传，按原来的规则。
       buildOutline: (resumeValues, extra = {}) => self.ResumeProPageOutline.build(document, {
         isVisible: isVisibleInOwnDocument,
         exclude: element => Boolean(element.closest?.(`#${SIDEBAR_ID}`)),
         resumeValues,
         fieldScan: self.ResumeProFieldScan,
+        modelOutline: extra?.forModel === true,
         previous: extra?.previous || null
       }),
       emptyHint: () => {
@@ -5298,8 +5300,8 @@
     }
     const tier = ({ strong: "强", default: "日常（未设置强模型）" })[report.tierUsed] || "未取得";
     const validation = /^(?:通过|analyze_invalid（[a-z_]{1,32}）)$/.test(report.validation || "") ? report.validation : "未执行";
-    // #649 第二轮沿用的份不算一次分析；折叠和截断按输入框计数。
-    const analysed = Math.max(0, count(report.parts) - count(report.reusedParts));
+    // #649 分析次数按轮累计实际发出的份（第二轮沿用的份不算）；折叠和截断按输入框计数。
+    const analysed = count(report.analysedParts);
     const lost = [count(report.collapsed) ? `折叠 ${count(report.collapsed)} 行` : "", count(report.truncatedControls) ? `截断 ${count(report.truncatedControls)} 个输入框` : ""]
       .filter(Boolean).join("、");
     return [
