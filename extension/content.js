@@ -4177,6 +4177,22 @@
           aiStopReason = d.stopReason;
         }
       };
+      // 各轮发了没拿到结果、停下后没发出去的题里，现在还没填上的（answered 是拿到了结果的）：重试提示里列出来，请用户再点一次。
+      // 要先改设置的和用户取消的，worker 的提示已经说清楚了；深度分析、辅助新增有自己的入口，这里不说。
+      const aiRetryFields = (answered) => {
+        if (assisted || deep || ["setup", "cancelled"].includes(aiStopReason)) return [];
+        return [...new Set([...aiLostIds, ...aiUnsentIds])].filter(id => !answered.has(id)).map(id => fieldMetaMap.get(id)).filter(field => {
+          if (!field) return false;
+          if (!newFieldIds.has(field.fieldId)) return true;
+          // 新出现的字段和 grownLeft 一样，只提还在网页上的。
+          const entry = fieldMap.get(field.fieldId);
+          return isFieldBindingCurrent(entry) || Boolean(rebindFieldEntry(entry));
+        });
+      };
+      const aiRetryText = (left, limited) => (left.length
+        ? `${left.length} 题这次没拿到 AI 的结果：${summarizeLabels(left.map(field => field.label || field.placeholder || field.name || "未命名字段"))}。` : "")
+        + (limited ? "这次填写的 AI 请求次数或时间已经用完，新出现的字段没有再补填。" : "")
+        + "可以再点一次「一键填写」，只会把还空着的题发给 AI。";
       // #402 先填阶段：同一对里还在等 AI 的另一半（Moka 起止时间），和选完后页面带出值、已重新批准的字段。
       let waitingAi = false;
       let awaiting = [];
@@ -4472,7 +4488,9 @@
           await openManager("settings-ai");
         }
         if (!response?.success) {
-          throw new Error(response?.error || "AI 填写失败。");
+          // 整页 AI 都没拿到结果、本地也没有能填的（#649 B）：失败的题照样列出来，请用户再点一次。
+          const left = aiRetryFields(new Set());
+          throw new Error((response?.error || "AI 填写失败。") + (left.length ? aiRetryText(left, false) : ""));
         }
         // 等 AI 时字段所在的同源框架换了页或被删掉（#400）：和顶层换页一样算页面变了，不往旧文档里写。
         if (framesGone()) {
@@ -4895,19 +4913,7 @@
         const entry = fieldMap.get(field.fieldId);
         return isFieldBindingCurrent(entry) || Boolean(rebindFieldEntry(entry));
       });
-      // #649 B 各轮（首轮和补填）发了没拿到结果、停下后没发出去的题，现在还没填上的：列进重试提示，请用户再点一次。
-      // 要先改设置的和用户取消的，worker 的提示已经说清楚了；深度分析、辅助新增有自己的入口，这里不说。
-      const retryLeft = (() => {
-        if (!plain || ["setup", "cancelled"].includes(aiStopReason)) return [];
-        const answered = new Set([...response.matches.filter(match => !match.blocked).map(match => match.fieldId), ...grownMatchedIds]);
-        return [...new Set([...aiLostIds, ...aiUnsentIds])].filter(id => !answered.has(id)).map(id => fieldMetaMap.get(id)).filter(field => {
-          if (!field) return false;
-          if (!newFieldIds.has(field.fieldId)) return true;
-          // 新出现的字段和 grownLeft 一样，只提还在网页上的。
-          const entry = fieldMap.get(field.fieldId);
-          return isFieldBindingCurrent(entry) || Boolean(rebindFieldEntry(entry));
-        });
-      })();
+      const retryLeft = aiRetryFields(new Set([...response.matches.filter(match => !match.blocked).map(match => match.fieldId), ...grownMatchedIds]));
       const agent = self.ResumeProFormAgent;
       if (plain && self.ResumeProIsBossCampus(location.hostname) && agent?.campusGroups) {
         const { candidates } = agent.collectSpec(agent.campusGroups(document), templateFields, { isVisible: isVisibleInOwnDocument });
@@ -4926,14 +4932,8 @@
         + (missingWorkRows ? `工作/实习经历还差 ${missingWorkRows} 条，可点「辅助新增经历」预览并添加。` : "");
       // 补填自己失败、没有列进「请手动补上」的：补填请求的警告放在这几题前面（首轮的警告已经在状态行里）。
       const grownNote = grownWarning && grownWarning !== response.warning ? grownWarning : "";
-      const retryNote = (() => {
-        if (!retryLeft.length && !catchUpLimited) return "";
-        const lead = !grownLeft.length && retryLeft.some(field => newFieldIds.has(field.fieldId)) ? grownNote : "";
-        return lead
-          + (retryLeft.length ? `${retryLeft.length} 题这次没拿到 AI 的结果：${summarizeLabels(retryLeft.map(field => field.label || field.placeholder || field.name || "未命名字段"))}。` : "")
-          + (catchUpLimited ? "这次填写的 AI 请求次数或时间已经用完，新出现的字段没有再补填。" : "")
-          + "可以再点一次「一键填写」，只会把还空着的题发给 AI。";
-      })();
+      const retryNote = retryLeft.length || catchUpLimited
+        ? (!grownLeft.length && retryLeft.some(field => newFieldIds.has(field.fieldId)) ? grownNote : "") + aiRetryText(retryLeft, catchUpLimited) : "";
       // AI 有一部分批次拿到了结果时，填上的不全是本地匹配的。
       const filledLead = Number(diagnostics.aiMatches) > 0 || grown.aiMatches > 0 ? "已填写" : "本地已填写";
       const emptyHint = viewModeHint();
@@ -4946,7 +4946,7 @@
         // 一个都没填上：提示放最后，AI 的提醒和没填上的字段照旧列出。
         // 状态已经说要先点「编辑」了，诊断和留档就不能再写「完成」；已经是部分完成的保持不变。
         if (outcome === "success") outcome = "failed";
-        showStatus(`${recipeLead}已填写 0 个字段。${unfilledNote}${response.warning || ""}${emptyHint}${recipeTail}`, "error", true);
+        showStatus(`${recipeLead}已填写 0 个字段。${unfilledNote}${response.warning || ""}${retryNote}${emptyHint}${recipeTail}`, "error", true);
       } else if (response.warning) {
         showStatus(`${recipeLead}${filledLead} ${filledCount} 项${supplementNote}；${unfilledNote}${response.warning}${retryNote}${recipeTail}`, "error", true);
       } else if (unfilledNote || retryNote) {

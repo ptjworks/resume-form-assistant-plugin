@@ -245,6 +245,16 @@ test("cancel, rate limits and a used-up quota send no further batch", async () =
   assert.equal(after.diagnostics.errorCode, "cancelled");
 });
 
+test("an empty resume sends nothing and tells the page to stop (no catch-up either)", async () => {
+  const env = worker(ok);
+  const result = await env.run({ formFields: questions(3), resumeFields: [] });
+  assert.equal(env.calls.length, 0);
+  assert.equal(result.success, false);
+  assert.equal(result.diagnostics.errorCode, "no_resume_fields");
+  assert.equal(result.diagnostics.requests, 0);
+  assert.equal(result.diagnostics.stopReason, "setup");
+});
+
 test("one fill sends at most 10 requests and none after 8 minutes", async () => {
   const many = worker(ok);
   const capped = await many.run({ formFields: questions(480), resumeFields });

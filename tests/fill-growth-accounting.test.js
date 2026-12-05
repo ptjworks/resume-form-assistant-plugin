@@ -368,6 +368,26 @@ test("a catch-up that runs out of requests or time halfway lists the questions i
   }
 });
 
+test("the whole page's AI timed out and nothing was filled locally: the status names the questions and says to click again", async () => {
+  const h = grownForm({ first: [{ label: "籍贯" }, { label: "民族" }], generations: [],
+    firstReply: (message) => ({ success: false, matches: [], warning: TIMEOUT, error: TIMEOUT,
+      diagnostics: diag({ aiFields: 2, errorCode: "timeout", apiMs: 120000, requests: 1, timeoutsInRow: 1,
+        failedIds: message.formFields.map((field) => field.fieldId), unsentIds: [] }) }) });
+  const { result, status, error } = await h.run();
+  assert.equal(h.requests.length, 1);
+  assert.equal(result.filledCount, 0);
+  assert.equal(error, true);
+  assert.equal(status, `${TIMEOUT}2 题这次没拿到 AI 的结果：籍贯、民族。可以再点一次「一键填写」，只会把还空着的题发给 AI。`);
+});
+
+test("an empty resume stops the fill: no catch-up and no click-again note", async () => {
+  const h = grownForm({ firstReply: () => ({ success: false, error: "当前模板没有可用字段。",
+    diagnostics: { errorCode: "no_resume_fields", secretFormFields: 0, requests: 0, stopReason: "setup" } }) });
+  const { status } = await h.run();
+  assert.equal(h.requests.length, 1, "no catch-up request");
+  assert.equal(status, "当前模板没有可用字段。");
+});
+
 test("a first round whose diagnostics were lost sends no catch-up: the requests it used are unknown", async () => {
   const h = grownForm({ firstReply: (message) => ({ ...answer({ 学历: "本科" })(message), diagnostics: undefined }) });
   const { result, status } = await h.run();

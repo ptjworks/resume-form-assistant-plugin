@@ -474,7 +474,8 @@ async function handleAiFill(message, controller = new AbortController()) {
     ? "表单里只有像密码的字段，没有发给 AI。" : "没找到可填写的输入框。",
     diagnostics: { errorCode: incomingFormFields.length ? "secret_only" : "none", secretFormFields, requests: 0 } };
   if (!resumeFields.length) return { success: false, error: "当前模板没有可用字段。",
-    diagnostics: { errorCode: "no_resume_fields", secretFormFields, requests: 0 } };
+    // 资料是空的：补填也一样没得填，stopReason 记 setup，网页不再补填。
+    diagnostics: { errorCode: "no_resume_fields", secretFormFields, requests: 0, stopReason: "setup" } };
 
   // 和网页先填的字段同一份口径（#402），包括补充字段里题目原样对得上的回答（#429）。
   // 补填新出现的字段时网页带上整张表的题目（pageLabels），同名的题和页面上原有的一起数。
