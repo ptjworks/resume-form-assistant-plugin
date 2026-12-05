@@ -16,7 +16,7 @@ node scripts/eval-fill.mjs --mock empty
 ```
 
 真实模型**计入 OpenCode Go 额度**，只在改提示词或推荐模型时手动运行，不进 CI。请求走 `scripts/lib/model-client.mjs`
-（只接 OpenCode Go，和桌面的默认档一样非流式、120 秒），Key 和地址只从环境变量 `OPENCODE_API_KEY`、`OPENCODE_BASE_URL` 读，用 1Password 注入：
+（只接 OpenCode Go），照桌面的日常档流式发（`scripts/lib/desktop-standin.mjs`：等响应头 120 秒、空闲 60 秒、总共 240 秒），Key 和地址只从环境变量 `OPENCODE_API_KEY`、`OPENCODE_BASE_URL` 读，用 1Password 注入：
 
 ```bash
 op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（用 __DEFAULT__ 时再加 OPENCODE_DEFAULT_MODEL）op:// 引用的仓库外文件> -- node scripts/eval-fill.mjs --model <id 或 __DEFAULT__> --confirm-paid --runs 3 --out eval-fill.json
