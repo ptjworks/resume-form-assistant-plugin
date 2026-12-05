@@ -152,18 +152,58 @@ test("injected page text and personal data in labels are redacted and cut to 30 
   assert.equal(Array.from(result.spec.fields[1].group).length, 30);
 });
 
-test("#649 a label the model sends back uses the question-label rule; the group stays strict", () => {
-  const { refs, built } = page();
-  const outlineWithValues = outline.build(built.nodes.get(refs.name).element.ownerDocument, { isVisible, fieldScan, resumeValues: ["本科", "李娜"], modelOutline: true });
-  const context = { nodes: outlineWithValues.nodes, refs: new Set(outlineWithValues.parts[0].refs), redact: outlineWithValues.redact };
+// #653 评审 A3：模型回来的题目只有和这个编号在大纲里确认过的题目一字不差，才放行常见两字题目词。
+function labelPage() {
+  const doc = new JSDOM(`<!doctype html><body>
+    <label for="grad">本科毕业时间</label><input id="grad">
+    <label for="lang">英语</label><input id="lang">
+    <label for="name">姓名</label><input id="name">
+    <div class="q"><label><input type="radio" name="x"> 本科</label><label><input type="radio" name="x"> 硕士</label></div>
+  </body>`, { url: "https://jobs.example.test/apply" }).window.document;
+  const options = { isVisible, fieldScan, resumeValues: ["本科", "英语", "李娜"] };
+  const built = outline.build(doc, { ...options, modelOutline: true });
+  const refOf = (predicate) => [...built.nodes.entries()].find(([, node]) => predicate(node))?.[0];
+  const refs = {
+    grad: refOf((n) => n.element === doc.getElementById("grad")),
+    lang: refOf((n) => n.element === doc.getElementById("lang")),
+    name: refOf((n) => n.element === doc.getElementById("name")),
+    radio: refOf((n) => n.type === "control" && n.domKind === "radio")
+  };
+  const context = { nodes: built.nodes, refs: new Set(built.parts[0].refs), redact: built.redact, labels: built.labels };
+  return { doc, options, built, refs, context };
+}
+
+test("#653 a label the model sends back keeps two-character question words only when it matches the page's confirmed question", () => {
+  const { doc, options, built, refs, context } = labelPage();
+  assert.equal(built.labels.get(refs.grad), "本科毕业时间");
+  assert.equal(built.labels.get(refs.lang), "英语");
   const result = deep.validateSpec({ pageState: "editing", fields: [
-    field(refs.name, { label: "本科毕业时间", group: "本科" }),
-    field(refs.degree, { label: "李娜的紧急联系人" })
+    field(refs.grad, { label: " 本科毕业时间 ", group: "本科" }),
+    field(refs.lang, { label: "英语" }),
+    // 网页上这题是「姓名」：模型换成别的题目，按严格规则。
+    field(refs.name, { label: "本科毕业时间" })
   ] }, context);
   assert.equal(result.ok, true);
   assert.equal(result.spec.fields[0].label, "本科毕业时间");
   assert.equal(result.spec.fields[0].group, outline.REDACTED);
-  assert.equal(result.spec.fields[1].label, outline.REDACTED);
+  assert.equal(result.spec.fields[1].label, "英语");
+  assert.equal(result.spec.fields[2].label, outline.REDACTED);
+  // 不发给模型的大纲没有确认过的题目，全按严格规则。
+  assert.equal(outline.build(doc, options).labels.size, 0);
+  assert.equal(deep.validateSpec({ pageState: "editing", fields: [field(refs.grad, { label: "本科毕业时间" })] },
+    { ...context, labels: undefined }).spec.fields[0].label, outline.REDACTED);
+});
+
+test("#653 when the page's question was hidden, a two-character word the model writes itself is hidden too", () => {
+  const { built, refs, context } = labelPage();
+  // 单选组没有整组题目，选项文字「本科」按严格规则遮了，也不记成确认过的题目。
+  assert.equal(built.labels.has(refs.radio), false);
+  const line = built.parts[0].text.split("\n").find((text) => text.trim().startsWith(`${refs.radio} `));
+  assert.match(line, /〔内容〕/);
+  assert.doesNotMatch(line, /本科/);
+  const result = deep.validateSpec({ pageState: "editing", fields: [field(refs.radio, { label: "本科", control: "radio" })] }, context);
+  assert.equal(result.ok, true);
+  assert.equal(result.spec.fields[0].label, outline.REDACTED);
 });
 
 test("the analysis prompt treats page text as data and never contains wording the desktop's secret check rejects", () => {

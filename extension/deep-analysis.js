@@ -97,8 +97,9 @@
   }
 
   // 校验一份说明书。任何一项不通过，整份作废（不做部分采纳）。不认识的键丢弃。
-  // context：nodes（大纲编号 → 候选）、refs（本次这一部分大纲里出现的编号）、redact（大纲同一套脱敏）。
-  function validateSpec(raw, { nodes, refs, redact }) {
+  // context：nodes（大纲编号 → 候选）、refs（本次这一部分大纲里出现的编号）、redact（大纲同一套脱敏）、
+  // labels（大纲的 labels：编号 → 按题目规则发出去的题目文字，没有就全按严格规则）。
+  function validateSpec(raw, { nodes, refs, redact, labels = null }) {
     if (!plainObject(raw)) return invalid("bad_structure");
     const known = ref => refs.has(ref) && nodes.has(ref);
     if (!PAGE_STATES.has(raw.pageState)) return invalid("bad_page_state");
@@ -164,10 +165,13 @@
       if (control !== field.control) overridden += 1;
       const groupIndex = Number.isInteger(field.groupIndex) && field.groupIndex >= 1 && field.groupIndex <= MAX_GROUP_INDEX
         ? field.groupIndex : null;
+      // label 是这个字段的题目（提示词规则 4）。和这个编号在大纲里确认过的题目一字不差时才放行常见两字题目词（#649）；
+      // 模型自己写的、网页那题被遮了的，都按严格规则（#653 评审 A3）。group 照旧。
+      const label = String(field.label || "");
+      const confirmed = labels?.get(ref);
       fields.push({
         ref,
-        // label 是这个字段的题目（提示词规则 4）：和大纲里控件的题目一样，放行常见两字题目词（#649）。group 照旧。
-        label: redact(field.label || "", MAX_LABEL, "label"),
+        label: redact(label, MAX_LABEL, confirmed && label.replace(/\s+/g, " ").trim() === confirmed ? "label" : ""),
         group: redact(field.group || "", MAX_LABEL),
         groupIndex,
         control,
@@ -215,7 +219,7 @@
         rowRefs: section.rowRefs.map(map) })),
       fields: spec.fields.map(field => ({ ...field, ref: map(field.ref) }))
     };
-    const checked = validateSpec(raw, { nodes: outline.nodes, refs: new Set(part.refs), redact: outline.redact });
+    const checked = validateSpec(raw, { nodes: outline.nodes, refs: new Set(part.refs), redact: outline.redact, labels: outline.labels });
     return checked.ok ? { ...checked, overridden: 0 } : null;
   }
 
@@ -675,7 +679,8 @@
             set(run, "failed", `${after}${reply?.error || (round > 1 ? "AI 没有给出页面说明，没有填写。" : "AI 没有给出页面说明，网页没有改动。")}`);
             return null;
           }
-          checked = validateSpec(reply.spec, { nodes: outline.nodes, refs: new Set(parts[index].refs), redact: outline.redact });
+          checked = validateSpec(reply.spec, { nodes: outline.nodes, refs: new Set(parts[index].refs), redact: outline.redact,
+            labels: outline.labels });
           if (!checked.ok) {
             report.validation = `${checked.code}（${checked.reason}）`;
             report.errorCode = checked.code;

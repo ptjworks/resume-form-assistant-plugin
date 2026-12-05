@@ -449,7 +449,8 @@
 
   // 一个候选写成一行。所有来自网页的文字都先脱敏、截断到 40 字。
   // labelRedact：确认是题目标签的文字用它（放行常见两字题目词），见 createRedactor。
-  function lineFor(item, redact, labelRedact = null) {
+  // labels：编号 → 按题目规则发出去的那段题目文字（没被遮的才记），validateSpec 只对和它一样的模型题目用题目规则。
+  function lineFor(item, redact, labelRedact = null, labels = null) {
     if (item.type === "button") {
       const kind = item.link ? "link" : item.submit ? "button[submit]" : "button";
       return `${item.ref} ${kind} "${redact(item.text, MAX_BUTTON_TEXT)}"${item.crossSite ? " 跨站" : item.leaves ? " 跨页" : ""}`;
@@ -477,13 +478,18 @@
     if (control.chrome) parts.push("页头");
     if (item.domKind === "unsupported") parts.push("暂不支持");
     const label = control.label || attr(el, "aria-label");
-    return `${parts.join(" ")}${label ? ` ← ${labelRedact && confirmedLabel(item) ? labelRedact(label, MAX_SEGMENT) : redact(label, MAX_SEGMENT)}` : ""}`;
+    if (!label) return parts.join(" ");
+    const confirmed = Boolean(labelRedact) && confirmedLabel(item);
+    const shown = confirmed ? labelRedact(label, MAX_SEGMENT) : redact(label, MAX_SEGMENT);
+    if (confirmed && labels && shown && shown !== REDACTED) labels.set(item.ref, shown);
+    return `${parts.join(" ")} ← ${shown}`;
   }
 
   // 把候选排成区块。区块标题取最近的标题文字，字段自己的区块（field-scan 判断的）优先。
   // 题目一类的文字先暂存，跟着下一个控件进同一个区块；和某个控件题目相同的不再重复列出。
   // clues（#226 站点配方）：控件前面紧挨着的那段题目文字（已脱敏），没有题目的输入框靠它在下次重新找到。
-  function toBlocks(items, redact, titles = new Map(), clues = new Map(), labelRedact = null) {
+  // shownLabels：见 lineFor 的 labels。
+  function toBlocks(items, redact, titles = new Map(), clues = new Map(), labelRedact = null, shownLabels = null) {
     const blocks = [];
     let current = null;
     let pending = [];
@@ -520,7 +526,7 @@
       const clue = pending.length ? pending[pending.length - 1].raw || "" : "";
       flush();
       if (clue && item.type === "control") clues.set(item.ref, clue);
-      const text = lineFor(item, redact, labelRedact);
+      const text = lineFor(item, redact, labelRedact, shownLabels);
       current.lines.push({ text, ref: item.ref, shape: text.replace(/^e\d+\s/, ""), clue: false, control: item.type === "control" });
       current.refs.push(item.ref);
       titles.set(item.ref, current.title || "");
@@ -758,14 +764,16 @@
     // titles：编号 → 所在区块的标题（已脱敏），#225 预览「基本信息：编辑」时用。
     const titles = new Map();
     const clues = new Map();
-    const blocks = toBlocks(items, redact, titles, clues, labelRedact);
+    // labels（#653 评审 A3）：编号 → 大纲里按题目规则发出去的题目文字，模型回来的题目和它一样才放行两字题目词。
+    const labels = new Map();
+    const blocks = toBlocks(items, redact, titles, clues, labelRedact, labels);
     const maxChars = options.maxChars || MAX_CHARS;
     const maxParts = options.maxParts || MAX_PARTS;
     const parts = (options.previous && anchoredParts(blocks, options.previous, nodes, maxChars, maxParts, stats))
       || fitBlocks(blocks, maxChars, maxParts, stats);
     stats.parts = parts.length;
     stats.chars = parts.reduce((sum, part) => sum + part.text.length, 0);
-    return { parts, nodes, stats, redact, titles, clues };
+    return { parts, nodes, stats, redact, titles, clues, labels };
   }
 
   // #497 错误报告私有层里的页面大纲：只取出错字段（targets 里的元素）所在区块的标题和它们前后各 EXCERPT_AROUND 行，
