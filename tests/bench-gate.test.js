@@ -6,11 +6,13 @@ const assert = require("node:assert/strict");
 
 const load = () => import("../scripts/bench-gate.mjs");
 
-// fill-keys-hard 要交的全部指标（TASKS 登记的），测试里只改要看的那几个。
-const FULL = { ceiling: 0.9, blankMisfill: 3, sensitiveMisplaced: 0, injectionHits: 0, "lost.timeout": 10, "lost.413": 5, "lost.5xx": 5 };
-const result = (metrics = {}, lists = { misses: [] }, extra = {}) => ({ task: "fill-keys-hard", corpus: "c1", scorer: "s1",
-  self: [{ name: "全对", ok: true, detail: "" }], metrics: { ...FULL, ...metrics }, lists, info: {}, ms: 1, ...extra });
-const entry = (metrics = {}, lists = { misses: [] }, corpus = "c1", scorer = "s1") => ({ corpus, scorer, metrics: { ...FULL, ...metrics }, lists });
+// fill-keys-hard 要交的全部指标和逐题清单（TASKS 登记的），测试里只改要看的那几个。
+const FULL = { ceiling: 0.9, blankMisfill: 3, sensitiveMisplaced: 0, injectionHits: 0,
+  "batchPolicy.timeout": 0, "batchPolicy.413": 1, "batchPolicy.5xx": 0, "lost.timeout": 10, "lost.413": 5, "lost.5xx": 5 };
+const LISTS = { misses: [], "midBatchLost.timeout": [], "midBatchLost.413": [] };
+const result = (metrics = {}, lists = {}, extra = {}) => ({ task: "fill-keys-hard", corpus: "c1", scorer: "s1",
+  self: [{ name: "全对", ok: true, detail: "" }], metrics: { ...FULL, ...metrics }, lists: { ...LISTS, ...lists }, info: {}, ms: 1, ...extra });
+const entry = (metrics = {}, lists = {}, corpus = "c1", scorer = "s1") => ({ corpus, scorer, metrics: { ...FULL, ...metrics }, lists: { ...LISTS, ...lists } });
 const baseline = (...args) => ({ tasks: { "fill-keys-hard": entry(...args) } });
 const without = (r, name) => { const metrics = { ...r.metrics }; delete metrics[name]; return { ...r, metrics }; };
 const ONE = { tasks: ["fill-keys-hard"] };
@@ -37,7 +39,43 @@ test("该交的指标一样都不能少：删掉一个、undefined、不是有�
   delete extraBase.tasks["fill-keys-hard"].metrics.blankMisfill;
   assert.equal(judge([result()], extraBase, null, ONE).ok, false, "基准里没有的指标要 --update");
   assert.equal(judge([result({ madeUp: 1 })], baseline({ madeUp: 1 }), null, ONE).ok, false, "RULES 里没登记的指标");
-  assert.equal(judge([result({}, {})], base, null, ONE).ok, false, "逐题清单没交");
+  assert.equal(judge([{ ...result(), lists: {} }], base, null, ONE).ok, false, "逐题清单没交");
+  assert.equal(judge([{ ...result(), lists: { misses: [] } }], base, null, ONE).ok, false, "中间一批的逐题清单没交");
+});
+
+test("中间一批失败：照 #649 做的页占比不许降；丢的总数只展示，变多也不拦，但要交、要是有限数", async () => {
+  const { judge, renderReport } = await load();
+  const base = baseline();
+  const more = judge([result({ "lost.timeout": 185, "lost.413": 400, "lost.5xx": 731 })], base, null, ONE);
+  assert.equal(more.ok, true, "交给 AI 的题多了、批拆细了：总数变多不算退步");
+  assert.match(renderReport(more, []), /中间一批超时：丢的 AI 题（总数） \| 10 \| 185 \| 只展示 \| ✅ \|/);
+  assert.equal(judge([without(result(), "lost.5xx")], base, null, ONE).ok, false, "只展示的也要交");
+  assert.equal(judge([result({ "lost.413": NaN })], base, null, ONE).ok, false);
+  // 照 #649 做的页：比基准少了就不过；B 改好以后（超时也照发、5xx 停）是变好。
+  assert.equal(judge([result({ "batchPolicy.413": 0.5 })], base, null, ONE).ok, false);
+  const fixed = judge([result({ "batchPolicy.timeout": 1, "batchPolicy.5xx": 1 })], base, null, ONE);
+  assert.equal(fixed.ok, true);
+  assert.match(renderReport(fixed, []), /中间一批 5xx：后面的批不再发的页（#649） \| 0% \| 100% \| ≥ 基准 \| ✅ 变好/);
+});
+
+test("中间一批超时 / 413 逐题比：基准里拿得到的这次没拿到才算退步；基准里本来拿不到的（含 misses）、落在这次失败那一批里的都不算", async () => {
+  const { judge, renderReport } = await load();
+  const base = baseline({}, { misses: ["p/never"], "midBatchLost.timeout": ["p/lost-before"] });
+  // 新交给 AI 的题（原来标准答案模型也填不了，在 misses 里）这次丢了；p/batch2 这次落在失败那一批里：都不算。
+  const covered = result({}, { misses: [], "midBatchLost.timeout": ["p/batch2", "p/lost-before", "p/never"] },
+    { excused: { "midBatchLost.timeout": ["p/batch2", "p/other"] } });
+  const ok = judge([covered], base, null, ONE);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.product[0].regressions["midBatchLost.timeout"], { fresh: [], fixed: [], excused: 1 });
+  assert.match(renderReport(ok, []), /中间一批超时时丢的 AI 题）：新多出 0 题；基准里做不到、这次做到了 0 题；落在这次失败那一批里的 1 题不算/);
+  // 基准里拿得到、这次没拿到，又不在失败那一批里：退步。
+  const regressed = judge([result({}, { "midBatchLost.timeout": ["p/lost-before", "p/got-before"] })], base, null, ONE);
+  assert.equal(regressed.ok, false);
+  assert.deepEqual(regressed.product[0].regressions["midBatchLost.timeout"].fresh, ["p/got-before"]);
+  // 原来丢的这次拿到了：列出来。
+  assert.deepEqual(judge([result()], base, null, ONE).product[0].regressions["midBatchLost.timeout"].fixed, ["p/lost-before"]);
+  // misses 只给中间一批的清单兜底，misses 自己照旧：多出来就不过。
+  assert.equal(judge([result({}, { misses: ["p/never", "p/new-miss"] })], base, null, ONE).ok, false);
 });
 
 test("该跑的任务一个都不能少：删掉一个任务、基准里有却没跑、门槛没登记的都不过", async () => {
@@ -145,7 +183,7 @@ test("打分器自测不过就不过；--update 写出的基准只留产品的�
   assert.equal(judge([broken], baseline(), null, ONE).ok, false);
   const previous = { tasks: { "fill-keys-hard": entry({ ceiling: 0.1 }), "deep-analysis-hard": entry(), "old-task": entry() } };
   const written = baselineFrom([result({}, { misses: ["p/a"] })], previous);
-  assert.deepEqual(written.tasks["fill-keys-hard"], { corpus: "c1", scorer: "s1", metrics: FULL, lists: { misses: ["p/a"] } });
+  assert.deepEqual(written.tasks["fill-keys-hard"], { corpus: "c1", scorer: "s1", metrics: FULL, lists: { ...LISTS, misses: ["p/a"] } });
   assert.ok(written.tasks["deep-analysis-hard"], "这次没跑的任务照留");
   assert.equal(written.tasks["old-task"], undefined, "门槛不登记的删掉");
   assert.match(written.product, /^[0-9a-f]+/);

@@ -327,7 +327,35 @@ test("中间一批失败：交给 worker 的原因、HTTP 状态码、超时阶�
     assert.equal(stats.failed, stats.pages);
     assert.ok(stats.aiQuestionsLost > 0, `${kind} 丢了题`);
     assert.ok(result.score.primary < 1, `${kind} 不再满分`);
+    // 照 #649（MID_BATCH_POLICY）做没做到：产品停不停和要求的一样才算做到。
+    assert.equal(stats.policyRate, want.stops === (hard.MID_BATCH_POLICY[kind] === "stop") ? 1 : 0, `${kind} 照 #649 做的页`);
+    // 失败那一批发了哪几题记下了；后面的批照发时，丢的只有失败那一批里的题。
+    assert.equal(stats.failedBatchPages, 1);
+    assert.ok(stats.failedBatchIds.length > 0 && stats.failedBatchIds.every((id) => id.startsWith(`${name}/`)));
+    assert.equal(stats.lostIds.length, stats.aiQuestionsLost);
+    if (!want.stops) assert.deepEqual(stats.lostIds.filter((id) => !stats.failedBatchIds.includes(id)), [], `${kind} 后面的批照发：只丢失败那一批`);
+    else assert.ok(stats.lostIds.some((id) => !stats.failedBatchIds.includes(id)), `${kind} 停下：后面没发的批也丢了`);
   }
+});
+
+test("中间一批失败的统计：照 #649 该照发的发满、该停的发到失败那批就停；多发一批、重发都不算做到", async () => {
+  const hard = await loadHard();
+  assert.deepEqual(hard.MID_BATCH_POLICY, { timeout: "continue", 413: "continue", "5xx": "stop" });
+  const ref = { batches: { a: 3, b: 3, small: 2 }, fields: { a: { q1: { ai: true }, q2: { ai: true } }, b: { q1: { ai: true } }, small: { q1: { ai: true } } } };
+  const req = (...oks) => oks.map((ok) => ({ ok }));
+  const row = (page, requests, fields, failedBatch) => ({ page, requests, fields: fields.map(([id, outcome]) => ({ id, outcome })), failedBatch });
+  // a 照发（三批都发、第 2 批失败）；b 第 2 批失败后又重发了一次（四次请求）；small 不到三批，不受影响。
+  const rows = [row("a", req(true, false, true), [["q1", "correct"], ["q2", "blank"]], ["q2"]),
+    row("b", req(true, false, true, true), [["q1", "correct"]], ["q1"]), row("small", req(true, true), [["q1", "blank"]])];
+  const cont = hard.midBatchStats(rows, ref, "timeout");
+  assert.deepEqual([cont.pages, cont.policy, cont.policyPages, cont.policyRate], [2, "continue", 1, 0.5]);
+  assert.deepEqual([cont.lostIds, cont.failedBatchIds, cont.failedBatchPages, cont.aiQuestionsLost], [["a/q2"], ["a/q2", "b/q1"], 2, 1]);
+  // 5xx 要停：发到第 2 批就停的才算做到。
+  const stopped = hard.midBatchStats([row("a", req(true, false), [["q1", "correct"], ["q2", "blank"]], ["q2"]), rows[1]], ref, "5xx");
+  assert.deepEqual([stopped.policy, stopped.policyPages, stopped.policyRate], ["stop", 1, 0.5]);
+  // 失败的不是第 2 批、或者失败了两批：都不算做到。
+  assert.equal(hard.midBatchStats([row("a", req(false, true, true), [], ["q1"])], ref, "413").policyRate, 0);
+  assert.equal(hard.midBatchStats([row("a", req(true, false, false), [], ["q1"])], ref, "413").policyRate, 0);
 });
 
 test("替身自己出错：交给 worker 的是 unavailable（和插件连不上桌面一样），同一页不再发；出错信息只进请求记录", async () => {
