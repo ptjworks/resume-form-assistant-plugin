@@ -2413,6 +2413,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             platform_account::platform_account_config,
             platform_account::platform_account_action,
+            platform_account::platform_community_action,
+            platform_account::platform_prepare_community_image,
             mailbox_commands::mailbox_view,
             mailbox_commands::mailbox_connect,
             mailbox_commands::mailbox_discover,

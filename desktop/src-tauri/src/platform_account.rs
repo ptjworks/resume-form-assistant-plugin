@@ -19,16 +19,19 @@ pub const DISMISS_EVENT: &str = "platform-account-dismiss";
 pub struct AccountConfig {
     enabled: bool,
     region: Option<String>,
+    community_enabled: bool,
 }
 
 #[derive(Serialize)]
 pub struct AccountError {
     code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    word: Option<String>,
 }
 
 impl AccountError {
     const fn new(code: &'static str) -> Self {
-        Self { code }
+        Self { code, word: None }
     }
 }
 
@@ -41,7 +44,7 @@ fn time_now() -> u64 {
         .as_secs()
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Session {
     access_token: String,
     refresh_token: String,
@@ -105,6 +108,7 @@ struct Remote {
     base: Url,
     key: HeaderValue,
     region: String,
+    community_enabled: bool,
     client: Client,
 }
 
@@ -169,6 +173,8 @@ impl Remote {
             base,
             key: header,
             region: region.to_owned(),
+            community_enabled: std::env::var("RESUME_PLATFORM_TEST_COMMUNITY").as_deref()
+                == Ok("1"),
             client,
         })
     }
@@ -216,11 +222,12 @@ impl Remote {
             .base
             .join(path)
             .map_err(|_| AccountError::new("platform_unavailable"))?;
-        let mut request = self
-            .client
-            .post(url)
-            .header("apikey", self.key.clone())
-            .json(&body);
+        let mut request = if body.is_null() {
+            self.client.get(url)
+        } else {
+            self.client.post(url).json(&body)
+        }
+        .header("apikey", self.key.clone());
         if let Some(session) = session {
             request = request.bearer_auth(&session.access_token);
         }
@@ -236,7 +243,7 @@ impl Remote {
                 .and_then(Value::as_str)
                 .or_else(|| body.get("code").and_then(Value::as_str))
                 .or_else(|| body.get("error").and_then(Value::as_str));
-            return Err(AccountError::new(match code {
+            let mut error = AccountError::new(match code {
                 _ if status.as_u16() == 429 => "rate_limited",
                 _ if status.is_client_error() && path.starts_with("/auth/v1/token") => {
                     "login_required"
@@ -253,9 +260,37 @@ impl Remote {
                 Some("account_unavailable") => "account_unavailable",
                 Some("account_pending") => "account_pending",
                 Some("mail_unavailable") => "mail_unavailable",
+                Some("invalid_post") => "invalid_post",
+                Some("invalid_comment") => "invalid_comment",
+                _ if status.as_u16() == 404
+                    && path.starts_with("/functions/v1/platform-interactions") =>
+                {
+                    "interactions_unavailable"
+                }
+                _ if path.starts_with("/rest/v1/platform_comments")
+                    && status.is_client_error()
+                    && status.as_u16() != 401 =>
+                {
+                    "interactions_unavailable"
+                }
+                _ if status.as_u16() == 404
+                    && path.ends_with("/platform_community_member_state") =>
+                {
+                    "interactions_unavailable"
+                }
+                Some("blocked_word") => "blocked_word",
+                Some("personal_information") => "personal_information",
+                Some("duplicate_post") => "duplicate_post",
+                Some("post_not_found") => "post_not_found",
+                Some("post_changed") => "post_changed",
+                Some("consent_required") => "consent_required",
                 _ if status.as_u16() == 401 => "login_required",
                 _ => "platform_unavailable",
-            }));
+            });
+            if error.code == "blocked_word" {
+                error.word = body.get("word").and_then(Value::as_str).map(str::to_owned);
+            }
+            return Err(error);
         }
         response
             .json::<T>()
@@ -346,7 +381,12 @@ impl Remote {
         Ok(state.profile.clone())
     }
 
-    async fn avatar(&self, id: uuid::Uuid) -> Result<String> {
+    async fn signed_image(
+        &self,
+        id: uuid::Uuid,
+        session: &Session,
+        bucket: &str,
+    ) -> Result<String> {
         let url = self
             .base
             .join(&format!("/functions/v1/platform-media?id={id}"))
@@ -355,9 +395,13 @@ impl Remote {
             .client
             .get(url)
             .header("apikey", self.key.clone())
+            .bearer_auth(&session.access_token)
             .send()
             .await
             .map_err(|_| AccountError::new("network_unavailable"))?;
+        if result.status().as_u16() == 401 {
+            return Err(AccountError::new("login_required"));
+        }
         if !result.status().is_success() {
             return Err(AccountError::new("invalid_image"));
         }
@@ -365,7 +409,7 @@ impl Remote {
             .json()
             .await
             .map_err(|_| AccountError::new("invalid_image"))?;
-        let prefix = format!("/storage/v1/object/sign/platform-avatars/{id}?token=");
+        let prefix = format!("/storage/v1/object/sign/{bucket}/{id}?token=");
         let path = signed
             .get("path")
             .and_then(Value::as_str)
@@ -513,6 +557,10 @@ pub fn platform_account_config(state: tauri::State<'_, PlatformAccount>) -> Acco
     AccountConfig {
         enabled: state.remote.is_some(),
         region: state.remote.as_ref().map(|remote| remote.region.clone()),
+        community_enabled: state
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.community_enabled),
     }
 }
 
@@ -636,7 +684,6 @@ pub async fn platform_account_action(
             }
             return Ok(Value::Null);
         }
-        AccountAction::ReadAvatar { id } => return remote.avatar(id).await.map(|data| json!(data)),
         _ => {}
     }
 
@@ -645,6 +692,17 @@ pub async fn platform_account_action(
         .await?
         .ok_or(AccountError::new("login_required"))?;
     match action {
+        AccountAction::ReadAvatar { id } => {
+            let session = state
+                .session
+                .clone()
+                .ok_or(AccountError::new("login_required"))?;
+            drop(state);
+            remote
+                .signed_image(id, &session, "platform-avatars")
+                .await
+                .map(|data| json!(data))
+        }
         AccountAction::Nickname { nickname } => {
             let profile: Profile = remote
                 .request(
@@ -712,5 +770,301 @@ pub async fn platform_account_action(
                 .await
         }
         _ => unreachable!("public account action was handled above"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CommunityCursor {
+    rank: i32,
+    time: String,
+    id: uuid::Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CommunityAction {
+    Preview,
+    PreviewImage {
+        id: uuid::Uuid,
+    },
+    Feed {
+        keyword: String,
+        related: bool,
+        own: bool,
+        cursor: Option<CommunityCursor>,
+    },
+    Comments {
+        id: uuid::Uuid,
+        offset: u32,
+    },
+    Notifications {
+        offset: u32,
+        unread: bool,
+    },
+    MemberState {
+        id: uuid::Uuid,
+    },
+    Interact {
+        owner: uuid::Uuid,
+        interaction: Value,
+    },
+    Bookmarks {
+        company: String,
+        cursor: Option<CommunityCursor>,
+    },
+    PostActions {
+        ids: Vec<uuid::Uuid>,
+    },
+    Favorite {
+        owner: uuid::Uuid,
+        id: uuid::Uuid,
+        active: bool,
+    },
+    Detail {
+        id: uuid::Uuid,
+    },
+    Image {
+        id: uuid::Uuid,
+        full: bool,
+    },
+    Rules {
+        owner: uuid::Uuid,
+    },
+    Save {
+        owner: uuid::Uuid,
+        submission: Value,
+    },
+    Delete {
+        owner: uuid::Uuid,
+        id: uuid::Uuid,
+    },
+}
+
+#[tauri::command]
+pub async fn platform_community_action(
+    account: tauri::State<'_, PlatformAccount>,
+    action: CommunityAction,
+) -> Result<Value> {
+    let remote = account
+        .remote
+        .as_ref()
+        .filter(|remote| remote.community_enabled)
+        .ok_or(AccountError::new("platform_unavailable"))?;
+    if let CommunityAction::Image { id, full: true } = action {
+        let mut state = account.state.lock().await;
+        remote.restore(&mut state).await?;
+        let session = state
+            .session
+            .clone()
+            .ok_or(AccountError::new("login_required"))?;
+        drop(state);
+        return remote
+            .signed_image(id, &session, "platform-post-images")
+            .await
+            .map(|data| json!(data));
+    }
+    let lookup;
+    let (path, body, needs_session, owner) = match action {
+        CommunityAction::Preview => (
+            "/rest/v1/rpc/platform_community_preview",
+            json!({}),
+            false,
+            None,
+        ),
+        CommunityAction::PreviewImage { id } => (
+            "/rest/v1/rpc/platform_community_preview_image",
+            json!({"target":id}),
+            false,
+            None,
+        ),
+        CommunityAction::Feed {
+            keyword,
+            related,
+            own,
+            cursor,
+        } => (
+            "/rest/v1/rpc/platform_community_feed",
+            json!({
+                "keyword": keyword, "sort_order": if related { "related" } else { "latest" },
+                "own_only": own, "after_rank": cursor.as_ref().map(|item| item.rank),
+                "after_time": cursor.as_ref().map(|item| &item.time),
+                "after_id": cursor.as_ref().map(|item| item.id),
+            }),
+            true,
+            None,
+        ),
+        CommunityAction::Comments { id, offset } => {
+            lookup = format!("/rest/v1/platform_comments?select=id,parent_id,reply_to_comment_id,author_id,body,created_at,author:platform_profiles!platform_comments_author_id_fkey(nickname)&post_id=eq.{id}&order=created_at.asc,id.asc&limit=100&offset={offset}");
+            (lookup.as_str(), Value::Null, true, None)
+        }
+        CommunityAction::Notifications { offset, unread } => {
+            lookup = format!("/rest/v1/platform_notifications?select=id,event,post_id,comment_id,read_at,created_at,actor:platform_profiles!platform_notifications_actor_id_fkey(nickname)&order=created_at.desc,id.desc&limit=100&offset={offset}{}", if unread { "&read_at=is.null" } else { "" });
+            (lookup.as_str(), Value::Null, true, None)
+        }
+        CommunityAction::MemberState { id } => (
+            "/rest/v1/rpc/platform_community_member_state",
+            json!({"target":id}),
+            true,
+            None,
+        ),
+        CommunityAction::Interact { owner, interaction } => {
+            if !interaction.is_object() {
+                return Err(AccountError::new("invalid_comment"));
+            }
+            (
+                "/functions/v1/platform-interactions",
+                interaction,
+                true,
+                Some(owner),
+            )
+        }
+        CommunityAction::Bookmarks { company, cursor } => (
+            "/rest/v1/rpc/platform_community_bookmarks",
+            json!({"company":company, "after_time":cursor.as_ref().map(|item| &item.time), "after_id":cursor.as_ref().map(|item| item.id)}),
+            true,
+            None,
+        ),
+        CommunityAction::PostActions { ids } => (
+            "/rest/v1/rpc/platform_community_post_actions",
+            json!({"targets":ids}),
+            true,
+            None,
+        ),
+        CommunityAction::Favorite { owner, id, active } => (
+            "/functions/v1/platform-publish",
+            json!({"operation":"favorite","post_id":id,"active":active}),
+            true,
+            Some(owner),
+        ),
+        CommunityAction::Detail { id } => (
+            "/rest/v1/rpc/platform_community_detail",
+            json!({"target":id}),
+            true,
+            None,
+        ),
+        CommunityAction::Image { id, .. } => (
+            "/rest/v1/rpc/platform_community_image",
+            json!({"target":id}),
+            true,
+            None,
+        ),
+        CommunityAction::Rules { owner } => (
+            "/functions/v1/platform-publish",
+            json!({"operation":"rules"}),
+            true,
+            Some(owner),
+        ),
+        CommunityAction::Save { owner, submission } => (
+            "/functions/v1/platform-publish",
+            json!({"operation":"save","submission":submission}),
+            true,
+            Some(owner),
+        ),
+        CommunityAction::Delete { owner, id } => (
+            "/functions/v1/platform-publish",
+            json!({"operation":"delete","post_id":id}),
+            true,
+            Some(owner),
+        ),
+    };
+    let session = if needs_session {
+        let mut state = account.state.lock().await;
+        let profile = remote
+            .restore(&mut state)
+            .await?
+            .ok_or(AccountError::new("login_required"))?;
+        if owner.is_some_and(|id| profile.id != id.to_string()) {
+            return Err(AccountError::new("login_required"));
+        }
+        state.session.clone()
+    } else {
+        None
+    };
+    remote.request(path, body, session.as_ref()).await
+}
+
+#[derive(Serialize)]
+pub struct PreparedCommunityImage {
+    image: String,
+    thumbnail: String,
+}
+
+fn encode_community_jpeg(
+    source: &image::DynamicImage,
+    side: u32,
+    max_bytes: usize,
+) -> Result<String> {
+    let mut size = side.min(source.width().max(source.height()));
+    for quality in [85, 75, 65, 60] {
+        let pixels = source.resize(size, size, FilterType::Lanczos3).to_rgb8();
+        let mut buffer = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buffer, quality)
+            .encode_image(&pixels)
+            .map_err(|_| AccountError::new("invalid_image"))?;
+        if buffer.len() <= max_bytes {
+            return Ok(STANDARD.encode(buffer));
+        }
+        size = size * 4 / 5;
+    }
+    Err(AccountError::new("invalid_image"))
+}
+
+#[tauri::command]
+pub async fn platform_prepare_community_image(
+    account: tauri::State<'_, PlatformAccount>,
+    png: String,
+) -> Result<PreparedCommunityImage> {
+    if !account
+        .remote
+        .as_ref()
+        .is_some_and(|remote| remote.community_enabled)
+    {
+        return Err(AccountError::new("platform_unavailable"));
+    }
+    if png.len() > 14 * 1024 * 1024 {
+        return Err(AccountError::new("invalid_image"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = STANDARD
+            .decode(png)
+            .map_err(|_| AccountError::new("invalid_image"))?;
+        let mut reader =
+            image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(1600);
+        limits.max_image_height = Some(1600);
+        limits.max_alloc = Some(24 * 1024 * 1024);
+        reader.limits(limits);
+        let image = reader
+            .decode()
+            .map_err(|_| AccountError::new("invalid_image"))?;
+        Ok(PreparedCommunityImage {
+            image: encode_community_jpeg(&image, 1600, 393_216)?,
+            thumbnail: encode_community_jpeg(&image, 320, 49_152)?,
+        })
+    })
+    .await
+    .map_err(|_| AccountError::new("invalid_image"))?
+}
+
+#[cfg(test)]
+mod community_image_tests {
+    use super::*;
+
+    #[test]
+    fn community_jpeg_scales_down_without_enlarging_small_sources() {
+        let source = image::DynamicImage::new_rgb8(125, 79);
+        let encode = |side, max_bytes| {
+            let jpeg = encode_community_jpeg(&source, side, max_bytes)
+                .ok()
+                .expect("encode processed community image");
+            let bytes = STANDARD.decode(jpeg).expect("base64 JPEG");
+            assert!(bytes.len() <= max_bytes);
+            image::load_from_memory(&bytes).expect("decode processed JPEG")
+        };
+        let full = encode(1600, 393_216);
+        assert_eq!((full.width(), full.height()), (125, 79));
+        let thumbnail = encode(64, 49_152);
+        assert_eq!((thumbnail.width(), thumbnail.height()), (64, 40));
     }
 }

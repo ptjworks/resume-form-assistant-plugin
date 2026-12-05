@@ -18,10 +18,12 @@ test("index.html 与样式表不引入远程脚本、字体或样式（#545 第 
   assert.doesNotMatch(css, /@import|url\(\s*["']?https?:/);
 });
 
-test("顶栏中间是 6 个文字 Tab，发现岗位紧跟投递，心得前有分隔线，route 名不变", () => {
+test("开发版社区复用顶栏的心得位置，正式版默认显示心得", () => {
   const nav = html.slice(html.indexOf('<nav class="nav"'), html.indexOf("</nav>"));
   const routes = [...nav.matchAll(/data-route="([a-z]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(routes, ["applications", "discovery", "todos", "inbox", "resume", "notes"]);
+  assert.deepEqual(routes, ["applications", "discovery", "todos", "inbox", "resume", "notes", "community"]);
+  assert.match(nav, /data-route="community" data-platform="community-remote" data-platform-off>社区</);
+  assert.equal((html.match(/data-route="community"/g) ?? []).length, 1);
   assert.ok(nav.indexOf('class="nav-sep"') < nav.indexOf('data-route="notes"'));
   assert.ok(nav.indexOf('class="nav-sep"') > nav.indexOf('data-route="resume"'));
 });
