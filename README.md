@@ -4,7 +4,7 @@
 
 **少填重复信息，集中管理求职进度。**
 
-网申快填是一款免费、源码公开的本地优先求职助手，由 **桌面应用 + 浏览器扩展** 组成：在招聘网站辅助填写网申，在电脑上集中管理简历、岗位、申请进度和相关材料。
+网申快填是一款个人使用完全免费、源码公开的本地优先求职助手，由 **桌面应用 + 浏览器扩展** 组成：在招聘网站辅助填写网申，在电脑上集中管理简历、岗位、申请进度和相关材料。
 
 准备好简历，在不同网站重复使用；看到合适的岗位，确认后保存；提交申请后，记录进度、整理通知，再安排下一步。
 
@@ -179,12 +179,8 @@
 
 ## 许可证
 
-网申快填的源码公开，采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，非商业用途免费：
+网申快填个人使用完全免费，源码公开，许可证是 [PolyForm Noncommercial License 1.0.0](LICENSE)。
 
-- 个人求职可以免费使用，包括学生用它填写、投递自己的网申。
-- 可以阅读和修改源码，也可以出于非商业目的分享修改后的版本，但要附上 [LICENSE](LICENSE) 和里面的版权声明。
-- 下面这些用途需要事先取得书面授权：出售或倒卖（包括改名、换包装后出售），用它收费代填、代投，把它打包进收费的产品或服务，以及其他商业用途。商业授权请通过 [Issue](https://github.com/ptjworks/resume-form-assistant-plugin/issues) 联系。
-
-这次更换许可证之前公开的代码，包括 v0.5.2 及更早的发布，按 [MIT License](https://github.com/ptjworks/resume-form-assistant-plugin/blob/v0.5.2/LICENSE) 授权，仍按 MIT 适用。仓库里收录的第三方代码和数据按它们各自的许可，原文在文件开头或 `scripts/licenses/`。
+换许可证之前公开的代码（包括 v0.5.2 及更早的发布）仍按 [MIT License](https://github.com/ptjworks/resume-form-assistant-plugin/blob/v0.5.2/LICENSE) 适用。仓库里收录的第三方代码和数据按它们各自的许可，原文在文件开头或 `scripts/licenses/`。
 
 欢迎反馈问题、贡献适配和改进文档，提交前请先看[贡献说明](CONTRIBUTING.md)。这个工具对你有帮助的话，也欢迎点一个 Star。

@@ -38,7 +38,7 @@
 
 现有插件文档 [../ai-repeat-validation.md](../ai-repeat-validation.md) **不在本次修改范围**，仍是 v0.3.0 填写/辅助新增的验证记录。
 
-仓库根目录的 [`LICENSE`](../../LICENSE) 是 PolyForm Noncommercial License 1.0.0，插件和桌面端都适用：源码公开，非商业用途免费，商业用途要书面授权。v0.5.2 及更早的发布仍按 MIT 适用。说明见根目录 [README](../../README.md#许可证)。
+仓库根目录的 [`LICENSE`](../../LICENSE) 是 PolyForm Noncommercial License 1.0.0，插件和桌面端都适用，个人使用完全免费，源码公开。换许可证之前公开的代码（包括 v0.5.2 及更早的发布）仍按 MIT 适用。说明见根目录 [README](../../README.md#许可证)。
 
 ## 现状（以仓库代码为准，不以 README 宣传为准）
 
