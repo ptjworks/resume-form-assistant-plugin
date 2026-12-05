@@ -96,6 +96,9 @@ test("the entry is a quiet button on the 填写 page under 一键 AI 填写, plu
   assert.match(consent, /不发送输入框里已有的内容/);
   assert.match(consent, /和「一键 AI 填写」一样/);
   assert.match(consent, /你确认后才点；不会提交、保存、删除或投递/);
+  // #649 题目里的常见词照常发送；动作后只重新分析变了的部分，次数不够先提示。
+  assert.match(consent, /题目里的本科、英语、同意这类常见词照常发送，见隐私政策/);
+  assert.match(consent, /点完通常只重新分析有变化的部分；每次分析最多调用 6 次模型，次数不够就停下并提示/);
   const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
   assert.ok(!/resume-pro-deep|深度分析本页<\/button>/.test(content), "the page's old overlay gets no deep-analysis entry");
 });
