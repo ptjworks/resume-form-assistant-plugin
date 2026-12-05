@@ -1320,3 +1320,65 @@ test("首轮解析第 1 段尚未完成时取消：直接回到空闲并提示�
   expect(await screen.findByText(/已取消，AI 返回的结果没有保存/)).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("get_ai_settings_cmd 返回前连点两次「发送并解析」：每一段的 ai_complete_cmd 只调用一次", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let settingsCalls = 0;
+  const pendingSettings: Array<(value: AiSettingsView) => void> = [];
+  let aiIndex = 0;
+  const replies = [
+    JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]),
+    JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "青山虚构大学" }]),
+    JSON.stringify([{ group: "论文", key: "论文1标题", value: "论文A" }]),
+  ];
+
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") {
+      settingsCalls += 1;
+      // 第 1 次在 pick() 期间直接返回；第 2、3 次对应连点两次「发送并解析」，先挂起等两次点击都发出。
+      if (settingsCalls === 2 || settingsCalls === 3) {
+        return new Promise<AiSettingsView>((resolve) => {
+          pendingSettings.push(resolve);
+        });
+      }
+      return settings;
+    }
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") return replies[aiIndex++];
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-double-click", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const sendButton = await screen.findByRole("button", { name: "发送并解析" });
+  await user.click(sendButton);
+  await user.click(sendButton);
+  expect(pendingSettings).toHaveLength(2);
+
+  // 两次 get_ai_settings_cmd 依次返回：旧的一次运行直接退出，只有新的一次运行发送 3 段。
+  await act(async () => {
+    pendingSettings[0](settings);
+    pendingSettings[1](settings);
+    await flush();
+  });
+
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-double-click"));
+  const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
+  expect(aiCalls).toHaveLength(3);
+  const sentUsers = aiCalls.map((c) => String(c.args?.user ?? ""));
+  expect(new Set(sentUsers).size).toBe(3);
+});

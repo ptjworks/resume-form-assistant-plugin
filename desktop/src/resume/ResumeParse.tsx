@@ -402,7 +402,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
       let settingsReadError: string | null = null;
       try {
         const latestSettings = await invoke<AiSettingsView>("get_ai_settings_cmd");
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || runTokenRef.current !== runToken) return;
         if (cancelledRunTokenRef.current === runToken) {
           cancelled = true;
           cancelledSegIndex = segIndex;
@@ -410,7 +410,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
         }
         latestProvider = activeConfirmedProvider(latestSettings);
       } catch (error) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || runTokenRef.current !== runToken) return;
         if (cancelledRunTokenRef.current === runToken) {
           cancelled = true;
           cancelledSegIndex = segIndex;
@@ -469,10 +469,10 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
           let readErr: string | null = null;
           try {
             const freshSettings = await invoke<AiSettingsView>("get_ai_settings_cmd");
-            if (!mountedRef.current) return;
+            if (!mountedRef.current || runTokenRef.current !== runToken) return;
             currentProvider = activeConfirmedProvider(freshSettings);
           } catch (err) {
-            if (!mountedRef.current) return;
+            if (!mountedRef.current || runTokenRef.current !== runToken) return;
             readErr = errorText(err);
           }
           reconfirmState = {
