@@ -46,6 +46,7 @@ function fixture(
       items: query.keyword === "无结果" ? [] : query.keyword ? rows.slice(0, 2) : rows, next_cursor: null,
     })),
     detail: vi.fn(async () => post),
+    poll: vi.fn(async () => null),
     rules: vi.fn(async () => ({ version: "community-rules-v1", agreed: false })),
     save: vi.fn(async (_owner: string, _submission: CommunitySubmission) => ({ id: post.id })),
     ...overrides,
@@ -174,16 +175,14 @@ test("note publication confirms a sanitized copy, retries the identical request 
 
 test("opening a note's linked post loads comments and member actions without fetching the body twice", async () => {
   const comments = vi.fn<CommunityService["comments"]>().mockResolvedValue([]);
-  const actions = vi.fn<CommunityService["postActions"]>().mockResolvedValue([{ id: post.id, favorited: true, likes: 1, comments: 0 }]);
-  const memberState = vi.fn<CommunityService["memberState"]>().mockResolvedValue({ liked: true });
-  const { app, root, service, links } = fixture({ comments, postActions: actions, memberState }, member);
+  const actions = vi.fn<CommunityService["postActions"]>().mockResolvedValue([{ id: post.id, favorited: true, likes: 1, liked: true, comments: 0 }]);
+  const { app, root, service, links } = fixture({ comments, postActions: actions }, member);
   links.set("author-1/note-1", post.id);
   await app.openFromNote(note.id);
   expect(await screen.findByRole("heading", { name: "全部评论（0）" })).toBeDefined();
   expect(service.detail).toHaveBeenCalledExactlyOnceWith(post.id);
   expect(comments).toHaveBeenCalledExactlyOnceWith(post.id, 0);
   expect(actions).toHaveBeenCalledExactlyOnceWith([post.id]);
-  expect(memberState).toHaveBeenCalledExactlyOnceWith(post.id);
   expect(root.querySelector("[data-post-favorite]")?.getAttribute("aria-pressed")).toBe("true");
   expect(root.querySelector("[data-post-like]")?.getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
@@ -423,4 +422,144 @@ test("unread notifications disappear from the bell and highlight the exact neste
     if (restoreScrolling) Object.defineProperty(Element.prototype, "scrollIntoView", restoreScrolling);
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   }
+});
+
+test("Offer polls require confirmation and publish the sanitized draft with the selected deadline", async () => {
+  const { app, service } = fixture({}, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "写帖子" }));
+  fireEvent.input(await screen.findByRole("textbox", { name: "帖子正文" }), { target: { value: "想比较两份 Offer。" } });
+  fireEvent.click(screen.getByRole("button", { name: "添加帮选 Offer 投票" }));
+  fireEvent.input(screen.getByRole("textbox", { name: "投票问题" }), { target: { value: "请帮忙选一份 Offer" } });
+  fireEvent.input(screen.getByRole("textbox", { name: "选项 1" }), { target: { value: "甲公司" } });
+  fireEvent.input(screen.getByRole("textbox", { name: "选项 2" }), { target: { value: "乙公司 sample@example.test" } });
+  const deadline = "2099-06-25T10:00";
+  fireEvent.input(screen.getByLabelText("截止时间"), { target: { value: deadline } });
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+  await screen.findByRole("heading", { name: "发布前确认" });
+  expect(screen.getByText("乙公司 ［已遮盖］")).toBeDefined();
+  fireEvent.click(screen.getByRole("checkbox", { name: "我同意社区规范" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认发布" }));
+  await waitFor(() => expect(service.save).toHaveBeenCalledWith(member.user?.id, expect.objectContaining({
+    poll: { question: "请帮忙选一份 Offer", options: ["甲公司", "乙公司 ［已遮盖］"],
+      closes_at: new Date(deadline).toISOString() },
+  })));
+  app.leave();
+});
+
+test("detail shows poll totals only when returned by the server and removes only the viewer's comment", async () => {
+  const options = [{ id: "offer-a", label: "甲公司" }, { id: "offer-b", label: "乙公司" }];
+  let voted = false;
+  let removed = false;
+  const interact = vi.fn<CommunityService["interact"]>(async (_owner, interaction) => {
+    if (interaction.operation === "vote") voted = true;
+    if (interaction.operation === "comment_delete") removed = true;
+  });
+  const { app, root } = fixture({
+    interact,
+    poll: async () => ({
+      question: "去哪里？", options, closes_at: "2099-06-25T10:00:00Z", closed: false,
+      voted_option_id: voted ? "offer-b" : null, vote_totals: voted ? { "offer-a": 0, "offer-b": 1 } : null,
+    }),
+    comments: async () => [{
+      id: "older", parent_id: null, reply_to_comment_id: null, author_id: member.user!.id,
+      author: { nickname: "合成读者" }, body: removed ? null : "较早的评论", created_at: post.created_at,
+    }, {
+      id: "older-child", parent_id: "older", reply_to_comment_id: "older", author_id: "other",
+      author: { nickname: "另一个账号" }, body: "保留下来的回复", created_at: post.created_at,
+    }, {
+      id: "newest", parent_id: null, reply_to_comment_id: null, author_id: "other",
+      author: { nickname: "另一个账号" }, body: "最新一级评论", created_at: "2026-10-02T08:00:00Z",
+    }],
+  }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  fireEvent.click(await screen.findByRole("button", { name: "乙公司" }));
+  expect(await screen.findByText("乙公司（你已选择） · 1 票")).toBeDefined();
+  expect(interact).toHaveBeenCalledWith(member.user?.id, { operation: "vote", post_id: post.id, option_id: "offer-b" });
+  expect([...root.querySelectorAll("#community-comments > article")].map(item => item.id))
+    .toEqual(["comment-newest", "comment-older"]);
+  fireEvent.click(screen.getByRole("button", { name: "删除评论" }));
+  const confirm = await screen.findByRole("dialog");
+  fireEvent.click(within(confirm).getByRole("button", { name: "删除" }));
+  expect(await screen.findByText("该评论已删除")).toBeDefined();
+  expect(screen.getByText("保留下来的回复")).toBeDefined();
+  expect(interact).toHaveBeenCalledWith(member.user?.id,
+    { operation: "comment_delete", post_id: post.id, comment_id: "older" });
+  app.leave();
+});
+
+test("a poll read finished while a second detail is open is retained when returning", async () => {
+  const getPoll = vi.fn<CommunityService["poll"]>();
+  let resolveFirst!: (value: Awaited<ReturnType<CommunityService["poll"]>>) => void;
+  getPoll.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; })).mockResolvedValue(null);
+  const { app } = fixture({
+    poll: getPoll,
+    interact: async () => {},
+    notifications: async () => [{
+      id: "alert-new", read_at: null, post_id: post.id, comment_id: null, event: "post_comment",
+      created_at: post.created_at, actor: { nickname: "新读者" },
+    }],
+  }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  await waitFor(() => expect(getPoll).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+  fireEvent.click(await screen.findByRole("button", { name: /评论了你的帖子/ }));
+  await waitFor(() => expect(getPoll).toHaveBeenCalledTimes(2));
+  resolveFirst({
+    question: "返回后仍有投票", options: [], closes_at: "2099-01-01T00:00:00Z", closed: false,
+    voted_option_id: null, vote_totals: null,
+  });
+  await Promise.resolve();
+  expect(screen.queryByText("返回后仍有投票")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(await screen.findByText("返回后仍有投票")).toBeDefined();
+  app.leave();
+});
+
+test("a pending deadline read cannot overwrite a successful vote", async () => {
+  const open = {
+    question: "保留投票状态", options: [{ id: "a", label: "选项甲" }, { id: "b", label: "选项乙" }],
+    closes_at: new Date(Date.now() - 1_000).toISOString(), closed: false, voted_option_id: null, vote_totals: null,
+  };
+  const getPoll = vi.fn<CommunityService["poll"]>();
+  let resolveStale!: (value: Awaited<ReturnType<CommunityService["poll"]>>) => void;
+  getPoll.mockResolvedValueOnce(open)
+    .mockImplementationOnce(() => new Promise(resolve => { resolveStale = resolve; }))
+    .mockResolvedValue({ ...open, closed: true, voted_option_id: "a", vote_totals: { a: 1, b: 0 } });
+  const { app } = fixture({ poll: getPoll, interact: async () => {} }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  await waitFor(() => expect(getPoll).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+  fireEvent.click(screen.getByRole("button", { name: "选项甲" }));
+  expect(await screen.findByText("选项甲（你已选择） · 1 票")).toBeDefined();
+  resolveStale(open);
+  await Promise.resolve();
+  expect(screen.getByText("选项甲（你已选择） · 1 票")).toBeDefined();
+  app.leave();
+});
+
+test("a favorite write remains visible when an older detail read finishes last", async () => {
+  const unfavorited = [{ id: post.id, favorited: false, likes: 0, comments: 0 }];
+  const actions = vi.fn<CommunityService["postActions"]>();
+  let resolveDetail!: (value: typeof unfavorited) => void;
+  actions.mockResolvedValueOnce(unfavorited)
+    .mockImplementationOnce(() => new Promise(resolve => { resolveDetail = resolve; }));
+  const favorite = vi.fn<CommunityService["favorite"]>();
+  let resolveFavorite!: (value: { active: boolean }) => void;
+  favorite.mockImplementation(() => new Promise(resolve => { resolveFavorite = resolve; }));
+  const { app, root } = fixture({ postActions: actions, favorite }, member);
+  await app.activate();
+  const title = await screen.findByRole("button", { name: rows[0].title! });
+  fireEvent.click(root.querySelector(`[data-post-favorite="${post.id}"]`)!);
+  await waitFor(() => expect(favorite).toHaveBeenCalled());
+  fireEvent.click(title);
+  await waitFor(() => expect(actions).toHaveBeenCalledTimes(2));
+  resolveFavorite({ active: true });
+  await screen.findByRole("button", { name: "已收藏" });
+  resolveDetail(unfavorited);
+  await Promise.resolve();
+  expect(screen.getByRole("button", { name: "已收藏" }).getAttribute("aria-pressed")).toBe("true");
+  app.leave();
 });

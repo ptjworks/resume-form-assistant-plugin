@@ -46,6 +46,7 @@ function localCommunity(): CommunityService {
     comments: () => unavailable("评论"),
     notifications: () => unavailable("消息"),
     memberState: () => unavailable("互动"),
+    poll: () => unavailable("投票"),
     interact: () => unavailable("互动"),
     bookmarks: () => unavailable("查看收藏"),
     postActions: () => unavailable("查看收藏"),

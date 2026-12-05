@@ -52,3 +52,7 @@ jobs:
         run: |
           status_file="$RUNNER_TEMP/resume-platform-status.json"
           npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost tests/community-integration.ts "$status_file"
+      - name: Verify two-account community interactions
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost tests/interactions-integration.ts "$status_file"

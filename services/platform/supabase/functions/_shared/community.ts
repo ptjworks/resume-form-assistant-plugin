@@ -25,11 +25,12 @@ function boundedInteger(env: Dependencies["env"], name: string, max: number) {
   return value;
 }
 
-async function input(
+export async function communityInput(
   request: Request,
+  maxBytes: number,
 ): Promise<Record<string, unknown> | null> {
   if (
-    !request.body || Number(request.headers.get("content-length")) > bytesLimit
+    !request.body || Number(request.headers.get("content-length")) > maxBytes
   ) return null;
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -40,7 +41,7 @@ async function input(
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > bytesLimit) {
+      if (total > maxBytes) {
         await reader.cancel();
         return null;
       }
@@ -55,10 +56,86 @@ async function input(
   }
 }
 
-function validText(value: unknown, min: number, max: number): value is string {
+export function validText(
+  value: unknown,
+  min: number,
+  max: number,
+): value is string {
   return typeof value === "string" && value === value.trim() &&
     Array.from(value).length >= min && Array.from(value).length <= max &&
     !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uD800-\uDFFF]/u.test(value);
+}
+
+export function hasPersonalInformation(text: string) {
+  return textPatterns.some((pattern) => pattern.test(text.normalize("NFKC")));
+}
+
+export function communityServer(deps: Dependencies) {
+  const apiKey = key(
+    deps.env,
+    "SUPABASE_SECRET_KEYS",
+    "SUPABASE_SERVICE_ROLE_KEY",
+  );
+  const auth = apiKey.startsWith("eyJ") ? `Bearer ${apiKey}` : undefined;
+  async function rpc<T>(name: string, params: object): Promise<T> {
+    const result = await call(
+      deps,
+      "/rest/v1/rpc/" + name,
+      apiKey,
+      auth,
+      params,
+    );
+    if (!result.ok) throw new Error("Community write failed");
+    return result.status === 204 ? null as T : await result.json();
+  }
+  return { apiKey, auth, rpc };
+}
+
+export function communityReply(result: Record<string, unknown>) {
+  switch (result.error) {
+    case undefined:
+      return response(200, result);
+    case "invalid_poll":
+    case "invalid_option":
+    case "invalid_interaction":
+      return response(400, result);
+    case "account_unavailable":
+      return response(403, result);
+    case "post_not_found":
+    case "comment_not_found":
+    case "notification_not_found":
+    case "poll_not_found":
+      return response(404, result);
+    case "post_changed":
+    case "duplicate_post":
+    case "comment_changed":
+    case "poll_closed":
+    case "already_voted":
+      return response(409, result);
+    case "invalid_image":
+    case "blocked_word":
+    case "consent_required":
+      return response(422, result);
+    case "rate_limited":
+      return response(429, result);
+    default:
+      throw new Error("Unknown community result");
+  }
+}
+
+function parsePoll(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { question, options, closes_at } = value as Record<string, unknown>;
+  if (
+    !validText(question, 1, 120) || !Array.isArray(options) ||
+    options.length < 2 || options.length > 4 ||
+    !options.every((option) => validText(option, 1, 80)) ||
+    typeof closes_at !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/
+      .test(closes_at) ||
+    !Number.isFinite(Date.parse(closes_at))
+  ) return null;
+  return { question, options, closes_at: new Date(closes_at).toISOString() };
 }
 
 // Accept only the baseline, metadata-free JPEGs emitted by the desktop encoder.
@@ -164,28 +241,12 @@ export async function publishCommunity(
   request: Request,
   actor: string,
 ) {
-  const body = await input(request);
+  const body = await communityInput(request, bytesLimit);
   if (!body) return response(400, { error: "invalid_post" });
-  const apiKey = key(
-    deps.env,
-    "SUPABASE_SECRET_KEYS",
-    "SUPABASE_SERVICE_ROLE_KEY",
-  );
-  const auth = apiKey.startsWith("eyJ") ? `Bearer ${apiKey}` : undefined;
+  const { apiKey, auth, rpc } = communityServer(deps);
   const base = deps.env("SUPABASE_URL")?.replace(/\/$/, "");
   if (!base) throw new Error("Project URL unavailable");
   const storage = `${base}/storage/v1/object/${bucket}`;
-  async function rpc<T>(name: string, params: object): Promise<T> {
-    const result = await call(
-      deps,
-      "/rest/v1/rpc/" + name,
-      apiKey,
-      auth,
-      params,
-    );
-    if (!result.ok) throw new Error("Community write failed");
-    return result.status === 204 ? null as T : await result.json();
-  }
   async function cleanup(priority: string) {
     try {
       const objects = await rpc<{ id: string }[]>(
@@ -211,36 +272,17 @@ export async function publishCommunity(
       // Retain the durable cleanup records for the next request.
     }
   }
-  function reply(result: Record<string, unknown>) {
-    switch (result.error) {
-      case undefined:
-        return response(200, result);
-      case "invalid_image":
-      case "blocked_word":
-      case "consent_required":
-        return response(422, result);
-      case "account_unavailable":
-        return response(403, result);
-      case "post_not_found":
-        return response(404, result);
-      case "post_changed":
-      case "duplicate_post":
-        return response(409, result);
-      case "rate_limited":
-        return response(429, result);
-      default:
-        throw new Error("Unknown community result");
-    }
-  }
-
   if (body.operation === "favorite") {
-    if (typeof body.post_id !== "string" || !uuid.test(body.post_id) || typeof body.active !== "boolean") {
-      return response(400, { error: "invalid_post" });
-    }
-    return reply(await rpc<Record<string, unknown>>(
-      "platform_community_set_favorite",
-      { actor, target: body.post_id, active: body.active },
-    ));
+    if (
+      typeof body.post_id !== "string" || !uuid.test(body.post_id) ||
+      typeof body.active !== "boolean"
+    ) return response(400, { error: "invalid_post" });
+    return communityReply(
+      await rpc<Record<string, unknown>>(
+        "platform_community_set_favorite",
+        { actor, target: body.post_id, active: body.active },
+      ),
+    );
   }
   if (body.operation === "rules") {
     const result = await call(
@@ -262,10 +304,11 @@ export async function publishCommunity(
       { actor, target: body.post_id },
     );
     await cleanup(body.post_id);
-    return reply(result);
+    return communityReply(result);
   }
+  const createPoll = body.operation === "save_poll";
   if (
-    body.operation !== "save" || !body.submission ||
+    (!createPoll && body.operation !== "save") || !body.submission ||
     typeof body.submission !== "object"
   ) {
     return response(400, { error: "invalid_post" });
@@ -280,6 +323,7 @@ export async function publishCommunity(
     tags,
     images,
     agreed_version,
+    poll: submittedPoll,
   } = body.submission as Record<string, unknown>;
   if (
     typeof request_id !== "string" || !uuid.test(request_id) ||
@@ -297,10 +341,13 @@ export async function publishCommunity(
   ) {
     return response(400, { error: "invalid_post" });
   }
+  const poll = submittedPoll == null ? null : parsePoll(submittedPoll);
+  if (createPoll ? (!poll || post_id !== null) : submittedPoll != null) {
+    return response(400, { error: "invalid_poll" });
+  }
   if (
-    [title, content, ...tags].some((text) =>
-      textPatterns.some((pattern) => pattern.test(text.normalize("NFKC")))
-    )
+    [title, content, ...tags, ...(poll ? [poll.question, ...poll.options] : [])]
+      .some(hasPersonalInformation)
   ) {
     return response(422, { error: "personal_information" });
   }
@@ -317,6 +364,7 @@ export async function publishCommunity(
         tags,
         images,
         agreed_version,
+        ...(poll ? { poll } : {}),
       })),
     ),
     (byte) => byte.toString(16).padStart(2, "0"),
@@ -365,17 +413,21 @@ export async function publishCommunity(
       86_400,
     ),
   };
+  const deadline = poll ? Date.parse(poll.closes_at) : Number.POSITIVE_INFINITY;
   const prepared = await rpc<Record<string, unknown>>(
     "platform_community_prepare",
     {
       actor,
       request_id,
       fingerprint,
-      object_ids: assets.map((item) => item.id),
+      object_ids: deadline > Date.now() ? assets.map((item) => item.id) : [],
       max_pending: settings.max_saves * 3,
     },
   );
-  if (prepared.error || prepared.id) return reply(prepared);
+  if (prepared.error || prepared.id) return communityReply(prepared);
+  if (deadline <= Date.now()) {
+    return communityReply({ error: "invalid_poll" });
+  }
   for (const { id, bytes } of assets) {
     const headers = storageHeaders(apiKey, auth);
     headers.set("content-type", "image/jpeg");
@@ -399,7 +451,7 @@ export async function publishCommunity(
     }
   }
   const saved = await rpc<Record<string, unknown>>(
-    "platform_community_commit",
+    poll ? "platform_community_commit_poll" : "platform_community_commit",
     {
       actor,
       request_id,
@@ -413,8 +465,15 @@ export async function publishCommunity(
       rules_version: rulesVersion,
       accepted_version: agreed_version,
       ...settings,
+      ...(poll
+        ? {
+          question: poll.question,
+          labels: poll.options,
+          closes_at: poll.closes_at,
+        }
+        : {}),
     },
   );
   await cleanup(request_id);
-  return reply(saved);
+  return communityReply(saved);
 }

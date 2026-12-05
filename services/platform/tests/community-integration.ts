@@ -1,101 +1,20 @@
-import { createHandler } from "../supabase/functions/_shared/handlers.ts";
+import {
+  base,
+  call,
+  cleanCommunityFixtures,
+  createUser,
+  ensure,
+  localHandler,
+  posts,
+} from "./community-fixture.ts";
 
-const status = JSON.parse(await Deno.readTextFile(Deno.args[0]));
-const { API_URL: base, SECRET_KEY: secret, PUBLISHABLE_KEY: publishable } =
-  status.env ?? status;
-if (
-  !["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname) ||
-  !secret?.startsWith("sb_secret_") ||
-  !publishable?.startsWith("sb_publishable_")
-) {
-  throw new Error("Use a disposable local Supabase stack.");
-}
-const env: Record<string, string> = {
-  SUPABASE_URL: base,
-  SUPABASE_SECRET_KEYS: JSON.stringify({ default: secret }),
-  SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: publishable }),
-  PLATFORM_COMMUNITY_POSTS_PER_WINDOW: "3",
-  PLATFORM_COMMUNITY_POST_WINDOW_SECONDS: "60",
-  PLATFORM_COMMUNITY_DUPLICATE_WINDOW_SECONDS: "60",
-};
+const publish = localHandler("publish");
+const signer = localHandler("media");
+const sign = (id: string, session?: string) =>
+  signer(session, undefined, "/?id=" + id);
 
-function ensure(condition: unknown, reason: string): asserts condition {
-  if (!condition) throw new Error(reason);
-}
-
-function call(
-  path: string,
-  options: {
-    method?: string;
-    write?: object;
-    session?: string;
-    admin?: boolean;
-  } = {},
-) {
-  const headers = new Headers({ apikey: options.admin ? secret : publishable });
-  if (options.session) {
-    headers.set("authorization", "Bearer " + options.session);
-  }
-  if (options.write) headers.set("content-type", "application/json");
-  return fetch(base + path, {
-    method: options.method ?? (options.write ? "POST" : "GET"),
-    headers,
-    body: options.write ? JSON.stringify(options.write) : undefined,
-  });
-}
-
-async function createUser(label: string) {
-  const email = `community-${crypto.randomUUID()}@example.test`;
-  const password = crypto.randomUUID();
-  const created = await call("/auth/v1/admin/users", {
-    admin: true,
-    write: { email, password, email_confirm: true },
-  });
-  ensure(created.ok, "Local test account creation failed");
-  const { id } = await created.json();
-  users.push(id);
-  ensure(
-    (await call("/rest/v1/platform_profiles", {
-      admin: true,
-      write: { id, nickname: `${label}-${id.slice(0, 8)}` },
-    })).ok,
-    "Local account profile creation failed",
-  );
-  ensure(
-    (await call("/rest/v1/platform_account_details", {
-      admin: true,
-      write: { user_id: id },
-    })).ok,
-    "Local account status creation failed",
-  );
-  const loggedIn = await call("/auth/v1/token?grant_type=password", {
-    write: { email, password },
-  });
-  ensure(loggedIn.ok, "Local test auth session could not be created");
-  return { id, session: (await loggedIn.json()).access_token as string };
-}
-
-const deps = { fetch, env: (name: string) => env[name] };
-const publisher = createHandler("publish", deps);
-const signer = createHandler("media", deps);
-const users: string[] = [];
-const posts: string[] = [];
 const jpeg =
   "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAOABIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDqPEGr39rrdxDB4u0TT4124trq4jWRPlB5BUnnr9CKW0i8ZX9sl1ZeI9MuYHzslh2ujYODgiPB5BFX9W+HvhbXNSl1LUtL8+6mx5kn2iVc4AUcKwHQCtjSdJsdD02LTdNg8i1h3eXHvZsZJY8sSepNaqT7Gbgn1ZcoooqCz//Z";
-const publish = (session: string, body: object) =>
-  publisher(
-    new Request(base, {
-      method: "POST",
-      headers: { authorization: "Bearer " + session },
-      body: JSON.stringify(body),
-    }),
-  );
-const sign = (id: string, session?: string) =>
-  signer(
-    new Request(base + "/?id=" + id, {
-      headers: session ? { authorization: "Bearer " + session } : {},
-    }),
-  );
 
 try {
   const author = await createUser("合成作者");
@@ -253,13 +172,5 @@ try {
     "Community access, publish, upload, retry, edit and delete passed against local Supabase.",
   );
 } finally {
-  for (const id of posts) {
-    await call(`/rest/v1/platform_posts?id=eq.${id}`, {
-      admin: true,
-      method: "DELETE",
-    });
-  }
-  for (const id of users) {
-    await call(`/auth/v1/admin/users/${id}`, { admin: true, method: "DELETE" });
-  }
+  await cleanCommunityFixtures();
 }

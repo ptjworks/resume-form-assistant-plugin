@@ -1,4 +1,5 @@
 import { publishCommunity } from "./community.ts";
+import { interact } from "./interactions.ts";
 import {
   call,
   type Dependencies,
@@ -7,7 +8,7 @@ import {
   uuid,
 } from "./supabase-http.ts";
 
-export type Handler = "publish" | "media" | "moderation";
+export type Handler = "publish" | "interactions" | "media" | "moderation";
 
 type MediaTarget = {
   bucket: "platform-post-images" | "platform-avatars";
@@ -118,6 +119,9 @@ export function createHandler(
       if (isMediaRead) return await signMedia(deps, request);
       if (handler === "publish") {
         return await publishCommunity(deps, request, user.id);
+      }
+      if (handler === "interactions") {
+        return await interact(deps, request, user.id);
       }
 
       if (handler === "moderation") {

@@ -15,6 +15,7 @@
 | 入口 | 行为 |
 | --- | --- |
 | `POST platform-publish` | 检查社区规范状态，过滤、发布、编辑和删除帖子 |
+| `POST platform-interactions` | 校验会话，提交或删除评论、标记提醒已读、投票和设置点赞 |
 | `GET platform-media` | 校验会话和图片可见性，签发临时路径 |
 | `POST platform-media` | 校验用户会话，其他上传能力暂未接入 |
 | `POST platform-moderation` | 校验用户会话和管理员权限，管理操作由 #604 实现 |
@@ -68,3 +69,31 @@ npx --yes supabase@3.4.0 stop
 图片先以固定的请求标识写入私有桶。提交事务记录对应的媒体和缩略图，按相同请求重试可以取回原结果。删除帖子时，同一事务移除媒体记录、缩略图和评论并登记待删除的文件，由发布函数通过 Storage API 删除对象。暂时无法删除的文件和过期的暂存对象会在后续社区写入时重试。
 
 `tests/community.sql` 验证 12 条合成帖的匿名权限、匹配次序和事务。后端 CI 的 `tests/community-integration.ts` 另外连接本机 Auth、Data API 和 Storage，验证公开读取、图片签名、发布重试和删除。
+
+## 社区互动接口（#602）
+
+独立测试项目需应用互动迁移并部署 `platform-interactions` 和更新后的 `platform-publish`。桌面端通过现有 Rust 请求通道携带登录会话。下表的写入均向 `/functions/v1/platform-interactions` 提交 JSON，以 `operation` 选动作。服务器根据会话确定操作账号，根据帖子和实际回复目标确定提醒收件人。
+
+| 操作 | 参数 | 成功响应 |
+| --- | --- | --- |
+| `comment_create` | `post_id`、`request_id`（客户端生成 UUID）、`content`（1–2000 字符）、可选 `reply_to`（被回复的评论 ID） | `{id}`。重试时使用同一个请求 ID 和原内容 |
+| `comment_delete` | `post_id`、`comment_id` | `{kept_placeholder}` |
+| `notification_read` | `notification_id` | `{read_at}` |
+| `vote` | `post_id`、`option_id` | `{option_id}` |
+| `like` | `post_id`、`active`（布尔值） | `{active}` |
+
+读取使用登录会话访问下列 Data API。评论和提醒列表按指定顺序分页。
+
+| 用途 | 路径和字段 |
+| --- | --- |
+| 读一级评论 | `GET /rest/v1/platform_comments`。按 `post_id` 和 `parent_id=is.null` 筛选，使用 `order=created_at.desc,id.desc` |
+| 读楼内回复 | 同一张表，以 `parent_id=eq.<楼主 ID>` 筛选，使用 `order=created_at.asc,id.asc`。回复楼内回复时，用 `reply_to_user_id` 关联公开昵称显示 @，用 `reply_to_comment_id` 标识实际被回复的评论 |
+| 收件箱与定位 | `GET /rest/v1/platform_notifications?order=created_at.desc,id.desc`。用 `comment_id` 调用 `POST /rest/v1/rpc/platform_community_comment_anchor`，请求 `{target}`，返回 `{post_id, root, comment}`。目标不可见或已移除时返回 `null`。评论 `status=deleted` 时显示占位 |
+| 投票详情 | `POST /rest/v1/rpc/platform_community_poll`，请求 `{target}`，返回问题、按顺序排列的选项、截止状态、本人选项和当前可见票数 |
+| 票数和点赞总数 | `POST /rest/v1/rpc/platform_post_stats`，请求 `{target}`（帖子 ID）。`vote_totals` 在投过票或截止后返回以选项 ID 为键的票数 |
+| 本人状态 | `POST /rest/v1/rpc/platform_community_member_state`，请求 `{target}`（帖子 ID），返回 `{liked, favorited, voted_option_id}` |
+| 私有收藏 | 沿用 `platform-publish` 的 `favorite` 操作，以及 `platform_community_bookmarks` 读取 |
+
+新建带投票的帖子时，`platform-publish` 使用 `save_poll` 操作，`submission.poll` 包含 `question`、2–4 个字符串 `options` 和带时区的 ISO 时间 `closes_at`。问题最多 120 字符，每个选项最多 80 字符，截止时间须在未来。普通发布和编辑使用 `save`，编辑保留原投票。重复投票和投票截止分别返回 `409 already_voted` 和 `409 poll_closed`。评论和投票文案走发布过滤，过滤失败使用现有 `422 personal_information` 或 `422 blocked_word`。
+
+`tests/interactions-integration.ts` 用两个本机账号验证跨账号评论和提醒、定位、删除与并发、投票可见时机、公开点赞总数和私有收藏。为本机 Edge Runtime 设置本页的三个 `PLATFORM_COMMUNITY_*WINDOW*` 发布参数后，可用 `--edge-http` 参数经网关运行同一套用例。

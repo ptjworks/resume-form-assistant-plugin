@@ -35,7 +35,7 @@ const verified = () => Promise.resolve(Response.json({ id }));
 
 Deno.test("each write endpoint requires a real authenticated user", async () => {
   for (
-    const name of ["publish", "media", "moderation"] as const
+    const name of ["publish", "interactions", "media", "moderation"] as const
   ) {
     const deny = handler(name, () => {
       throw new Error("Unexpected fetch");
