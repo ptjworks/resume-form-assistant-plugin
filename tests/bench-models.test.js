@@ -93,6 +93,76 @@ test("every model, task and pass gets its own result file; passes go breadth-fir
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "_models.json"), "utf8")).models.map((model) => model.model), ["a", "b", "c"]);
 });
 
+test("with versions given, only results from the same product, scorer and corpus are reused; a cut task leaves a .partial.json", async (t) => {
+  const { runBench, resultFile, partialFile } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys"];
+  const version = (product) => ({ product: { commit: product, dirty: false, dirtyHash: null, tree: "t", key: product }, scorer: { key: "s1" }, corpus: { name: "public", version: "repo", key: "c1" } });
+  const versions = { "fill-keys": version("p2") };
+  // a：同一个版本跑过 → 复用；b：别的产品提交跑的 → 不复用；c：没记版本（旧文件）→ 不复用。
+  fs.writeFileSync(resultFile(dir, "a", "fill-keys", 1), JSON.stringify({ task: "fill-keys", model: "a", marker: "same", versions: version("p2") }));
+  fs.writeFileSync(resultFile(dir, "b", "fill-keys", 1), JSON.stringify({ task: "fill-keys", model: "b", marker: "old", versions: version("p1") }));
+  fs.writeFileSync(resultFile(dir, "c", "fill-keys", 1), JSON.stringify({ task: "fill-keys", model: "c", marker: "legacy" }));
+  const client = fakeClient();
+  const status = await runBench({ models: ["a", "b", "c"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0, versions });
+  assert.equal(status.skipped, 1);
+  assert.equal(status.stale, 2);
+  assert.equal(status.completed, 2);
+  assert.equal(JSON.parse(fs.readFileSync(resultFile(dir, "a", "fill-keys", 1), "utf8")).marker, "same");
+  for (const model of ["b", "c"]) {
+    const fresh = JSON.parse(fs.readFileSync(resultFile(dir, model, "fill-keys", 1), "utf8"));
+    assert.equal(fresh.marker, undefined, `${model} is run again`);
+    assert.deepEqual(fresh.versions, version("p2"), "a new result records its versions");
+    assert.equal(fs.readdirSync(dir).filter((name) => name.startsWith(`${model}__fill-keys__r1.stale-`)).length, 1, "the old file is kept aside");
+  }
+  // 撞限额中途停下：不写正式结果，另存 .partial.json，标明停在中途。
+  const cut = tempDir(t);
+  const quota = fakeClient({ reply: (model, args) => (args.user.endsWith("#1") ? quotaReply() : okReply(model)) });
+  const stopped = await runBench({ models: ["a"], tasks, runs: 1, client: quota, resultsDir: cut, runners: await fakeRunners(tasks), log: quiet, pollMs: 0, versions });
+  assert.equal(stopped.incomplete.length, 1);
+  assert.ok(!fs.existsSync(resultFile(cut, "a", "fill-keys", 1)));
+  const partial = JSON.parse(fs.readFileSync(partialFile(cut, "a", "fill-keys", 1), "utf8"));
+  assert.equal(partial.progress.stoppedEarly, true);
+  assert.equal(partial.progress.stopReason, "quota_exhausted");
+  assert.deepEqual(partial.versions, version("p2"));
+});
+
+test("versionedDir splits results by the hard corpus when one is given", async () => {
+  const { versionedDir } = await loadBench();
+  const { versionDirName } = await import("../scripts/lib/bench-version.mjs");
+  const { PUBLIC_CORPUS } = await import("../scripts/lib/hard-corpus.mjs");
+  const pub = { product: { key: "abc1234" }, scorer: { key: "s1" }, corpus: PUBLIC_CORPUS };
+  const hard = { product: { key: "abc1234" }, scorer: { key: "s1" }, corpus: { name: "hard", version: "2026-12-05", key: "c0ffee" } };
+  assert.equal(versionedDir("/r", { "fill-keys": pub }), path.join("/r", versionDirName(pub)));
+  assert.equal(versionedDir("/r", { "fill-keys": pub, "fill-keys-hard": hard }), path.join("/r", versionDirName(hard)));
+});
+
+test("a resume-files run limited to some files gets its own corpus key, so a full run never reuses it", async () => {
+  const { versionsByTask } = await loadBench();
+  const { sameVersions } = await import("../scripts/lib/bench-version.mjs");
+  const full = versionsByTask(["resume-parse-files", "fill-keys-hard"], "", {});
+  const some = versionsByTask(["resume-parse-files", "fill-keys-hard"], "", { RESUME_FILES_ITEMS: "12, 01" });
+  assert.equal(some["resume-parse-files"].corpus.subset, "01,12");
+  assert.match(some["resume-parse-files"].corpus.key, new RegExp(`^${full["resume-parse-files"].corpus.key}-only-[0-9a-f]{12}$`));
+  assert.equal(sameVersions(full["resume-parse-files"], some["resume-parse-files"]), false);
+  assert.equal(sameVersions(full["fill-keys-hard"], some["fill-keys-hard"]), true, "other tasks are not affected");
+  // 长清单只差最后一份也要分开（以前截到 40 个字会撞成同一个版本）。
+  const list = (last) => [...Array.from({ length: 13 }, (_, i) => String(i + 1).padStart(2, "0")), last].join(",");
+  const a = versionsByTask(["resume-parse-files"], "", { RESUME_FILES_ITEMS: list("14") });
+  const b = versionsByTask(["resume-parse-files"], "", { RESUME_FILES_ITEMS: list("15") });
+  assert.notEqual(a["resume-parse-files"].corpus.key, b["resume-parse-files"].corpus.key);
+});
+
+test("bench-rescore reads the versioned raw folder even when an old r1/ sits at the root", async (t) => {
+  const { rawRoot } = await import("../scripts/bench-rescore.mjs");
+  const raw = tempDir(t);
+  const results = path.join(tempDir(t), "p-a__s-b__c-c");
+  assert.equal(rawRoot(raw, results), raw, "no versioned folder: the root itself");
+  fs.mkdirSync(path.join(raw, "r1"));
+  fs.mkdirSync(path.join(raw, "p-a__s-b__c-c", "r1"), { recursive: true });
+  assert.equal(rawRoot(raw, results), path.join(raw, "p-a__s-b__c-c"));
+});
+
 test("no more than 8 requests in flight in all and no more than 3 per model", async (t) => {
   const { runBench } = await loadBench();
   const dir = tempDir(t);
@@ -280,7 +350,7 @@ test("the real evaluations plug in: fill-keys through a model client against a f
   assert.equal(fake.calls.filter((call) => call.url.endsWith("/usage")).length, 4 + 1, "before and after each model in each pass, and once at the end");
 });
 
-test("resume-parse plugs in: the product's non-streamed request through the bench client, scored, raw text in the pass's raw dir", async (t) => {
+test("resume-parse plugs in: the product's streamed request (#651) through the bench client, scored, raw text in the pass's raw dir", async (t) => {
   const { runBench, resultFile } = await loadBench();
   const { createModelClient } = await import("../scripts/lib/model-client.mjs");
   const { loadCorpus, mockReply } = await import("../scripts/eval-resume-parse.mjs");
@@ -302,7 +372,7 @@ test("resume-parse plugs in: the product's non-streamed request through the benc
   assert.ok(result.requests.every((request) => request.ok && request.input === 2500 && request.output === 900));
   const posts = fake.posts();
   assert.equal(posts.length, corpus.length);
-  assert.ok(posts.every((post) => post.body.stream !== true && post.body.temperature === 0), "non-streamed with temperature 0, like the product");
+  assert.ok(posts.every((post) => post.body.stream === true && post.body.temperature === 0), "streamed with temperature 0, like the product since #651");
   const lines = fs.readFileSync(path.join(raw, "r1", "chat-model__resume-parse.jsonl"), "utf8").trim().split("\n");
   assert.equal(lines.length, corpus.length);
   assert.ok(!fs.readFileSync(resultFile(dir, "chat-model", "resume-parse", 1), "utf8").includes(corpus[0].expected.facts[0].value), "no resume text in the result");
@@ -632,4 +702,30 @@ test("the command line drops repeated --models and --tasks, keeping their order"
   assert.equal(run.status, 2);
   assert.doesNotMatch(run.stderr, /同一个结果文件名/, "a repeated name is dropped, not reported as a clash");
   assert.match(run.stderr, /2 个模型各跑 1 个任务/);
+});
+
+test("the report groups rescored results by the scorer that produced their scores", async () => {
+  const { buildReport } = await loadReport();
+  const versions = { product: { commit: "abc1234", key: "abc1234" }, scorer: { key: "s-old" }, corpus: { name: "repo", key: "c1" } };
+  const result = (model, extra = {}) => ({ task: "fill-keys-hard", model, protocol: "chat-completions", runs: 1, at: "t", versions,
+    score: { primary: 0.5, label: "AI 填对率", details: {} }, requests: [], ...extra });
+  const same = buildReport({ results: [result("a"), result("b")], prices: { models: {} } });
+  assert.equal(same.versions.length, 1);
+  const mixed = buildReport({ results: [result("a", { scorerAtRescore: { key: "s-new" } }), result("b")], prices: { models: {} } });
+  assert.equal(mixed.versions.length, 2, "rescored and not-rescored results are flagged as different versions");
+  assert.ok(mixed.versions.some((v) => v.dir.includes("s-new") && v.text.includes("重新打过分")));
+});
+
+test("a corpus directory with a noncanonical name is versioned by its own contents", async (t) => {
+  const { resolveCorpus } = await import("../scripts/lib/hard-corpus.mjs");
+  const root = tempDir(t);
+  fs.writeFileSync(path.join(root, "corpus.json"), JSON.stringify({ name: "holdout" }));
+  const candidate = path.join(root, "candidate");
+  fs.mkdirSync(candidate);
+  fs.writeFileSync(path.join(candidate, "resume.json"), "{}");
+  fs.writeFileSync(path.join(candidate, "pages.json"), '{"pages":[]}');
+  const before = resolveCorpus(candidate, "fill");
+  assert.equal(before.root, null);
+  fs.writeFileSync(path.join(candidate, "pages.json"), '{"pages":[1]}');
+  assert.notEqual(resolveCorpus(candidate, "fill").version.key, before.version.key);
 });

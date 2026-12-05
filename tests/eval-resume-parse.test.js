@@ -331,7 +331,7 @@ test("the unified report format, and the paid mode refuses to start unless confi
   }
 });
 
-test("the paid path sends the product's request non-streaming with the product's timeout, scores the text, and keeps model text out of the report", async () => {
+test("the paid path sends the product's request streamed with the product's three limits (#651), scores the text, and keeps model text out of the report", async () => {
   const { m, corpus } = await fixture();
   const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), "resume-parse-raw-"));
   const calls = [];
@@ -354,8 +354,8 @@ test("the paid path sends the product's request non-streaming with the product's
     for (const call of calls) {
       assert.equal(call.model, "fake-model");
       assert.equal(call.system, RESUME_PARSE_SYSTEM_PROMPT);
-      assert.equal(call.stream, false);
-      assert.equal(call.timeoutMs, 120000);
+      assert.equal(call.stream, true);
+      assert.deepEqual([call.firstReplyMs, call.idleMs, call.timeoutMs], [180000, 60000, 600000], "RESUME_STREAM_LIMITS");
       assert.match(call.user, /^请提取以下简历中的所有信息：\n\n/);
     }
     assert.equal(report.model, "fake-model");
@@ -374,7 +374,9 @@ test("the paid path sends the product's request non-streaming with the product's
     const lines = fs.readFileSync(path.join(rawDir, "fake-model__resume-parse.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(lines.length, corpus.length * 2);
     assert.equal(lines.filter((line) => line.text).length, corpus.length * 2 - 2);
-    assert.deepEqual(lines.filter((line) => !line.ok).map((line) => [line.item, line.errorCode]), [["02-master-research", "TIMEOUT"], ["02-master-research", "TIMEOUT"]]);
+    // 原文的 ok、errorCode 按桌面交给插件的回复记（这个假错误码桌面认不出，是 bad_response）；model-client 的错误码另记（#658 A3）。
+    assert.deepEqual(lines.filter((line) => !line.ok).map((line) => [line.item, line.errorCode, line.clientErrorCode]),
+      [["02-master-research", "bad_response", "TIMEOUT"], ["02-master-research", "bad_response", "TIMEOUT"]]);
     assert.ok(!JSON.stringify(report).includes("张三"));
   } finally {
     fs.rmSync(rawDir, { recursive: true, force: true });

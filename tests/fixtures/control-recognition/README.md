@@ -78,7 +78,7 @@ node scripts/eval-control-recognition.mjs --mock expected        # 模拟模型�
 node scripts/eval-control-recognition.mjs --show moka-select~v --step 2   # 看发给模型的大纲
 ```
 
-真实模型计入 OpenCode Go 额度，只手动运行。请求走 `scripts/lib/model-client.mjs`（只接 OpenCode Go，和桌面的默认档一样非流式），
+真实模型计入 OpenCode Go 额度，只手动运行。请求走 `scripts/lib/model-client.mjs`（只接 OpenCode Go），照桌面的日常档流式发（`scripts/lib/desktop-standin.mjs`：等响应头 120 秒、空闲 60 秒、总共 240 秒），
 Key 和地址只从环境变量 `OPENCODE_API_KEY`、`OPENCODE_BASE_URL` 读，用 1Password 注入；`--raw-dir` 必须在仓库外：
 
 ```bash

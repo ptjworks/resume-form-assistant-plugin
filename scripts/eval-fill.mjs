@@ -8,7 +8,8 @@
 // 下拉要落到选项上，日期按题目取开始或结束，级联要认得出地区。
 //
 // 模拟模型（不联网，CI 里也跑）：node scripts/eval-fill.mjs --mock empty
-// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs（只接 OpenCode Go，和桌面一样非流式、120 秒），
+// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs（只接 OpenCode Go），照桌面流式发（lib/desktop-standin.mjs：
+// 日常档等响应头 120 秒、空闲 60 秒、总共 240 秒），
 // Key 和地址只从环境变量读，用 1Password 注入，不出现在命令行和结果里：
 //   op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（和 OPENCODE_DEFAULT_MODEL）op:// 引用的文件> -- \
 //     node scripts/eval-fill.mjs --model <id 或 __DEFAULT__> --confirm-paid [--runs 3] [--modes keys,values] [--concurrency 3] \
@@ -22,7 +23,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
-import { defaultModelClient, NON_STREAM_TIMEOUT_MS } from "./lib/model-client.mjs";
+import { defaultModelClient } from "./lib/model-client.mjs";
+import { desktopComplete, desktopReply, rawStatus } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
@@ -39,20 +41,31 @@ const SITE_GROUP = profileApi.SITE_GROUP;
 
 // 和 content.js 一样拼资料：模板（桌面解析的字段按 semanticizeParsedFields 改过名）在前，「我的信息」里没重名的在后；
 // 本网站存过的回答（#452）放最后。
+// 模板 + 我的信息（content.js 深度分析交给脱敏器的就是这些，不含本网站存过的回答）。
+export function templateProfileFields(resume) {
+  return profileApi.mergeResumeFields(helpers.semanticizeParsedFields(resume.template), profileApi.profileToResumeFields(resume.profile));
+}
+
+export function buildResumeFields(resume) {
+  return [
+    ...templateProfileFields(resume),
+    ...(resume.siteAnswers || []).map(({ key, value }) => ({ group: SITE_GROUP, key, value }))
+  ];
+}
+
 export function loadCorpus(dir = join(ROOT, "tests", "fixtures", "fill-eval")) {
   const resume = JSON.parse(readFileSync(join(dir, "resume.json"), "utf8"));
   const { pages } = JSON.parse(readFileSync(join(dir, "pages.json"), "utf8"));
-  const resumeFields = [
-    ...profileApi.mergeResumeFields(helpers.semanticizeParsedFields(resume.template), profileApi.profileToResumeFields(resume.profile)),
-    ...(resume.siteAnswers || []).map(({ key, value }) => ({ group: SITE_GROUP, key, value }))
-  ];
-  return { resumeFields, pages: pages.map((page) => ({ ...page, formFields: page.fields.map(formField) })) };
+  return { resumeFields: buildResumeFields(resume), pages: pages.map((page) => ({ ...page, formFields: page.fields.map(formField) })) };
 }
 
 // pages.json 的简写展开成 content.js 交给 worker 的字段（addScannedControls）。
+// 网页扫描另会带上的几项（同名题的重复序号、整条记录的行号、aria-label、name、id）写了就照带。
 export function formField(spec) {
-  const base = { fieldId: spec.id, label: spec.label, placeholder: spec.placeholder || "", ariaLabel: "", group: spec.group || "",
-    name: "", idAttr: "" };
+  const base = { fieldId: spec.id, label: spec.label, placeholder: spec.placeholder || "", ariaLabel: spec.ariaLabel || "", group: spec.group || "",
+    ...(spec.recordIndex ? { recordIndex: spec.recordIndex } : {}),
+    ...(spec.repeatIndex ? { repeatIndex: spec.repeatIndex, repeatCount: spec.repeatCount } : {}),
+    name: spec.name || "", idAttr: spec.idAttr || "" };
   switch (spec.kind) {
     case "select":
       return { ...base, controlKind: "native-select", tagName: "select", inputType: "select", options: spec.options || [], dynamicOptions: false,
@@ -130,9 +143,13 @@ export function scoreField(spec, value) {
   return [spec.expect, ...(spec.anyOf || [])].some((want) => same(value, want)) ? "correct" : "wrong";
 }
 
-// 真实的 ai-worker.js：mode 是 keys 或 values；complete(system, user, { page, mode, run }) 代替桌面，
-// 返回 model-client 的结果（{ ok, text, errorCode, usage, timing, … }），或者模拟模型的 { ok, text } / { ok: false, reason }。
-export async function runPage(page, resumeFields, { mode, complete, run = 0 }) {
+// 真实的 ai-worker.js：mode 是 keys 或 values；complete(system, user, { page, mode, run, purpose, tier }) 代替桌面，
+// 返回 clientComplete 的结果（model-client 的结果，desktop 是照桌面换好、交给插件的回复），
+// 或者模拟模型的 { ok, text } / { ok: false, reason 或 errorCode, httpStatus, timeoutStage }。
+// 交给 worker 的和插件从桌面收到的一样（lib/desktop-standin.mjs 的 desktopReply）：原因、HTTP 状态码、超时停在哪一步、多久收到响应头。
+// worker 按这些决定同一页后面的批次还发不发（BATCH_LOCAL_FAILURES），所以不能只交一个原因。
+// onContext(context)：拿到这次跑的 worker 上下文（难版评测的标准答案模型要用 worker 自己的 buildCatalog、refMatches 核对）。
+export async function runPage(page, resumeFields, { mode, complete, run = 0, onContext = null }) {
   const requests = [];
   const context = vm.createContext({
     importScripts() {}, ResumeProAIHelpers: helpers, ResumeProProfile: profileApi, ResumeProRegions: regions,
@@ -142,27 +159,37 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0 }) {
     postMessage(message) {
       if (message.kind !== "desktop-complete") return;
       const started = performance.now();
-      Promise.resolve().then(() => complete(message.system, message.user, { page: page.name, mode, run }))
-        .catch((error) => ({ ok: false, reason: String(error?.message || "request_failed").slice(0, 40) }))
+      Promise.resolve().then(() => complete(message.system, message.user, { page: page.name, mode, run, purpose: message.purpose || "fill", tier: message.tier || null }))
+        // 替身自己出错：和插件连不上桌面一样，交给 worker 的是 unavailable（同一页不再发）；出错信息只进请求记录。
+        .catch((error) => ({ ok: false, errorCode: String(error?.message || "request_failed").slice(0, 40), desktop: { ok: false, reason: "unavailable" } }))
         .then((reply) => {
-          const ok = Boolean(reply?.ok);
-          const reason = ok ? "" : reply?.errorCode || reply?.reason || "request_failed";
+          const answer = reply?.desktop || desktopReply(reply);
+          const ok = Boolean(answer.ok);
+          // reason：请求记录里的失败原因，真实模型记 model-client 的错误码（http_502、quota_exhausted……），desktopReason 是交给插件的。
+          const reason = ok ? "" : reply?.errorCode || answer.reason || "request_failed";
           requests.push({ ms: reply?.timing?.totalMs ?? Math.round(performance.now() - started), bytes: Buffer.byteLength(message.user), ok, reason,
-            usage: reply?.usage || null, httpStatus: reply?.httpStatus ?? null, ttfbMs: reply?.timing?.ttfbMs ?? null });
-          // 桌面交给插件的只有正文或失败原因。
-          const answer = ok ? { ok: true, text: reply.text } : { ok: false, reason };
+            ...(ok ? {} : { desktopReason: answer.reason }), ...(answer.timeoutStage ? { timeoutStage: answer.timeoutStage } : {}),
+            usage: reply?.usage || null, httpStatus: reply?.httpStatus ?? answer.httpStatus ?? null, ttfbMs: reply?.timing?.ttfbMs ?? null,
+            ...(reply?.retried ? { retried: true } : {}), ...(reply?.skipped ? { skipped: true } : {}) });
           context.self.onmessage({ data: { kind: "desktop-result", callId: message.callId, reply: answer } });
         });
     }
   };
   vm.runInContext(WORKER, context);
+  onContext?.(context);
+  const started = performance.now();
   const result = JSON.parse(JSON.stringify(await context.handleAiFill({ formFields: page.formFields, resumeFields, sendValues: mode === "values" })));
-  const values = new Map(result.matches.filter((match) => !match.blocked).map((match) => [match.fieldId, match.value]));
+  const wallMs = Math.round(performance.now() - started);
+  // 资料是空的这类 worker 早退（no_resume_fields）没有 matches：当作一题没填，原因留在 diagnostics。
+  const matches = Array.isArray(result.matches) ? result.matches : [];
+  const diagnostics = result.diagnostics || {};
+  const values = new Map(matches.filter((match) => !match.blocked).map((match) => [match.fieldId, match.value]));
   // value 只给 --verbose 在控制台看（资料是虚构的），不写进结果文件。
   const fields = page.fields.map((spec) => ({ id: spec.id, label: spec.label, type: fieldType(spec), outcome: scoreField(spec, values.get(spec.id)),
     value: values.get(spec.id) ?? "" }));
-  return { page: page.name, mode, fields, requests, ruleMatches: result.diagnostics.ruleMatches, aiFields: result.diagnostics.aiFields,
-    aiMatches: result.diagnostics.aiMatches, errorCode: result.diagnostics.errorCode };
+  // wallMs：这一页从交给 worker 到拿回结果用了多久（几批请求一个接一个发，和插件一样）。diagnostics 给难版评测看分批、跳过的原因。
+  return { page: page.name, mode, fields, requests, ruleMatches: diagnostics.ruleMatches ?? 0, aiFields: diagnostics.aiFields ?? 0,
+    aiMatches: diagnostics.aiMatches ?? 0, errorCode: diagnostics.errorCode, wallMs, diagnostics };
 }
 
 const OUTCOMES = ["correct", "wrong", "missed", "empty", "written"];
@@ -206,14 +233,17 @@ export function mockModel(kind) {
   return async () => ({ ok: true, text: "[]" });
 }
 
-// 用 model-client 问真实模型：和桌面的默认档一样非流式、120 秒。onRaw 拿到原文（只写到仓库外）。
+// 用 model-client 问真实模型：照桌面（lib/desktop-standin.mjs）流式发，日常档等响应头 120 秒、空闲 60 秒、总共 240 秒（强档 600 秒），
+// 超过 6 万字不发。返回 model-client 的结果，另带 desktop：交给插件的回复。onRaw 拿到原文（只写到仓库外）。
 export function clientComplete({ client = defaultModelClient, model, onRaw = null, seen = {} }) {
   return async (system, user, meta) => {
-    const result = await client.complete({ model, system, user, stream: false, timeoutMs: NON_STREAM_TIMEOUT_MS });
+    const { result, reply } = await desktopComplete(client, { model, system, user, purpose: meta.purpose || "fill", strong: meta.tier === "strong", tier: meta.tier || null });
     seen.protocol ||= result.protocol;
-    onRaw?.({ item: meta.page, mode: meta.mode, run: meta.run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
-      finishReason: result.finishReason ?? null, usage: result.usage, text: result.text });
-    return result;
+    if (!result.skipped) {
+      onRaw?.({ item: meta.page, mode: meta.mode, run: meta.run + 1, ...rawStatus(result, reply), errorDetail: result.errorDetail || "",
+        ...(result.timeoutStage ? { timeoutStage: result.timeoutStage } : {}), finishReason: result.finishReason ?? null, usage: result.usage, text: result.text });
+    }
+    return { ...result, desktop: reply };
   };
 }
 
