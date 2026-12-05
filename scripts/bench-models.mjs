@@ -97,11 +97,16 @@ export const resultFile = (dir, model, task, run) => join(dir, `${safeName(model
 export const partialFile = (dir, model, task, run) => join(dir, `${safeName(model)}__${task}__r${run}.partial.json`);
 
 // 每个任务这一次应有的三个版本：难版任务的语料是 --corpus（没给就用仓库里的 tests/fixtures），别的任务用仓库里的公开语料。
-export function versionsByTask(tasks, corpusDir = "") {
+// 只跑语料里几份的环境变量（任务 → 变量名）。设了的话语料版本带上这几份，和全量的结果分开，续跑时不会把几份的结果当成全量。
+const SUBSET_ENV = { "resume-parse-files": "RESUME_FILES_ITEMS" };
+
+export function versionsByTask(tasks, corpusDir = "", env = process.env) {
   const out = {};
   for (const task of tasks) {
     const kind = TASK_KIND[task];
-    out[task] = currentVersions(kind ? resolveCorpus(corpusDir, kind).version : PUBLIC_CORPUS);
+    const corpus = kind ? resolveCorpus(corpusDir, kind).version : PUBLIC_CORPUS;
+    const subset = SUBSET_ENV[task] ? String(env[SUBSET_ENV[task]] || "").split(",").map((x) => x.trim()).filter(Boolean).sort().join(",") : "";
+    out[task] = currentVersions(subset ? { ...corpus, subset, key: `${corpus.key}-only-${subset.replace(/[^\w.-]+/g, "_").slice(0, 40)}` } : corpus);
   }
   return out;
 }

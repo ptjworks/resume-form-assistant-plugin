@@ -21,7 +21,8 @@ const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
 
 // 语料版本核对：结果里记了语料版本、这次给的语料版本不一样，就不能拿来重新打分。
 function checkCorpus(result, version) {
-  const recorded = result.versions?.corpus?.key;
+  // 只跑了几份的（bench-models 在语料版本后面加 -only-<几份>）：比前面那段。
+  const recorded = result.versions?.corpus?.subset ? String(result.versions.corpus.key).replace(/-only-.*$/, "") : result.versions?.corpus?.key;
   if (recorded && version?.key && recorded !== version.key) {
     throw new Error(`${result.model} · ${result.task}：跑分时的语料版本 ${recorded}，这次给的是 ${version.key}。用跑分时的那份语料（--corpus）。`);
   }
@@ -87,11 +88,10 @@ const RESCORERS = {
 };
 export const RESCORABLE = Object.keys(RESCORERS);
 
-// 原文目录：直接有 r1/ 的就是它；否则看有没有和结果目录同名的子目录（bench-models 按版本分的）。
+// 原文目录：有和结果目录同名的子目录（bench-models 按版本分的）就用它，哪怕根目录下还留着旧的 r1/；否则就是 rawDir 本身。
 export function rawRoot(rawDir, resultsDir) {
   const nested = join(rawDir, basename(resultsDir));
-  if (!existsSync(join(rawDir, "r1")) && existsSync(nested)) return nested;
-  return rawDir;
+  return existsSync(nested) ? nested : rawDir;
 }
 
 export async function rescoreDir({ resultsDir, rawDir, corpusDir = "", cacheDir = undefined, log = console.log }) {

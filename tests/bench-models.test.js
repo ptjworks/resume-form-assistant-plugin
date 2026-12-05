@@ -137,6 +137,27 @@ test("versionedDir splits results by the hard corpus when one is given", async (
   assert.equal(versionedDir("/r", { "fill-keys": pub, "fill-keys-hard": hard }), path.join("/r", versionDirName(hard)));
 });
 
+test("a resume-files run limited to some files gets its own corpus key, so a full run never reuses it", async () => {
+  const { versionsByTask } = await loadBench();
+  const { sameVersions } = await import("../scripts/lib/bench-version.mjs");
+  const full = versionsByTask(["resume-parse-files", "fill-keys-hard"], "", {});
+  const some = versionsByTask(["resume-parse-files", "fill-keys-hard"], "", { RESUME_FILES_ITEMS: "12, 01" });
+  assert.equal(some["resume-parse-files"].corpus.subset, "01,12");
+  assert.equal(some["resume-parse-files"].corpus.key, `${full["resume-parse-files"].corpus.key}-only-01_12`);
+  assert.equal(sameVersions(full["resume-parse-files"], some["resume-parse-files"]), false);
+  assert.equal(sameVersions(full["fill-keys-hard"], some["fill-keys-hard"]), true, "other tasks are not affected");
+});
+
+test("bench-rescore reads the versioned raw folder even when an old r1/ sits at the root", async (t) => {
+  const { rawRoot } = await import("../scripts/bench-rescore.mjs");
+  const raw = tempDir(t);
+  const results = path.join(tempDir(t), "p-a__s-b__c-c");
+  assert.equal(rawRoot(raw, results), raw, "no versioned folder: the root itself");
+  fs.mkdirSync(path.join(raw, "r1"));
+  fs.mkdirSync(path.join(raw, "p-a__s-b__c-c", "r1"), { recursive: true });
+  assert.equal(rawRoot(raw, results), path.join(raw, "p-a__s-b__c-c"));
+});
+
 test("no more than 8 requests in flight in all and no more than 3 per model", async (t) => {
   const { runBench } = await loadBench();
   const dir = tempDir(t);

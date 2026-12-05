@@ -40,6 +40,13 @@ function dirtyHash(paths = []) {
   return { dirty: true, hash: sha(parts.join("")) };
 }
 
+// 一个文件或目录（整棵，跳过 node_modules）的内容散列；不存在给空串。
+function contentHash(path) {
+  if (!existsSync(path)) return "";
+  if (statSync(path).isFile()) return sha(readFileSync(path));
+  return dirHash(path, { skip: (rel) => /(^|\/)node_modules\//.test(rel) }).hash;
+}
+
 let productCache = null;
 // 产品版本。commit 是 null 时（不在 git 里跑）只能靠 tree 区分。
 export function productVersion({ refresh = false } = {}) {
@@ -47,7 +54,10 @@ export function productVersion({ refresh = false } = {}) {
   const commit = (git(["rev-parse", "HEAD"]) || "").trim() || null;
   const all = dirtyHash();
   const product = dirtyHash(PRODUCT_PATHS);
-  const trees = PRODUCT_PATHS.map((path) => `${path}:${(git(["rev-parse", `HEAD:${path}`]) || "").trim()}`).join("\n");
+  // 不在 git 里（比如解压的源码包）拿不到 tree：直接按文件内容算，改了产品代码缓存就换一份。
+  const trees = commit
+    ? PRODUCT_PATHS.map((path) => `${path}:${(git(["rev-parse", `HEAD:${path}`]) || "").trim()}`).join("\n")
+    : PRODUCT_PATHS.map((path) => `${path}:${contentHash(join(ROOT, path))}`).join("\n");
   const tree = short(sha(`${trees}\n${product.hash || ""}`), 16);
   productCache = {
     commit, dirty: all.dirty, dirtyHash: all.hash ? short(all.hash, 16) : null,
@@ -121,7 +131,8 @@ export function sameVersions(a, b) {
 export function currentVersions(corpus) {
   const product = productVersion();
   return { product: { commit: product.commit, dirty: product.dirty, dirtyHash: product.dirtyHash, tree: product.tree, key: product.key },
-    scorer: scorerVersion(), corpus: corpus ? { name: corpus.name, version: corpus.version ?? null, key: corpus.key } : { name: "public", version: null, key: "public" } };
+    scorer: scorerVersion(), corpus: corpus ? { name: corpus.name, version: corpus.version ?? null, key: corpus.key, ...(corpus.subset ? { subset: corpus.subset } : {}) }
+      : { name: "public", version: null, key: "public" } };
 }
 
 export function describeVersions(versions) {

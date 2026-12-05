@@ -130,6 +130,8 @@ const memoryCache = new Map();
 export function cachedOutline(page, corpus, { cacheDir = DEFAULT_CACHE_DIR } = {}) {
   const key = sha([productVersion().tree, page.htmlSha, corpus.resumeSha, "deep-outline-v1"].join("\n")).slice(0, 24);
   if (memoryCache.has(key)) return memoryCache.get(key);
+  // 读之前就查：仓库里的缓存不读也不写。
+  if (cacheDir && insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
   const file = cacheDir ? join(cacheDir, "deep-outline", `${page.name}-${key}.json`) : "";
   let outline = null;
   if (file && existsSync(file)) {
@@ -138,7 +140,6 @@ export function cachedOutline(page, corpus, { cacheDir = DEFAULT_CACHE_DIR } = {
   if (!outline) {
     outline = buildPageOutline(page, corpus.resumeValues);
     if (file) {
-      if (insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
       mkdirSync(join(cacheDir, "deep-outline"), { recursive: true });
       writeFileSync(`${file}.tmp`, JSON.stringify(outline));
       renameSync(`${file}.tmp`, file);

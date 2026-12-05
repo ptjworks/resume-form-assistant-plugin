@@ -52,7 +52,11 @@ const round = (x) => (Number.isFinite(x) ? Math.round(x * 10000) / 10000 : null)
 
 // ---- 提取上限、阅读顺序 ----
 
-/** 标准答案里哪些事实在这段文字里找得到（和打分判断「原文里有没有」同一套规则），找得到时是哪种写法；strict 是原样连着出现的个数。 */
+/**
+ * 标准答案里哪些事实在这段文字里找得到（和打分判断「原文里有没有」同一套规则），找得到时是哪种写法；strict 是原样连着出现的个数。
+ * 日期事实按日期规则找得到就算 strict：简历里本来就有 2022.09、2022年9月、2022/9 各种写法，标准答案只记一种，比字面没有意义。
+ * 所以 strict 只看非日期事实有没有被拆开、夹了别的字；12-05 校准时也是这个口径。
+ */
 export function reachability(expected, text) {
   const ctx = contextFor(foldRadicals(text));
   const facts = [];
@@ -272,7 +276,9 @@ export async function runEval({ corpus, mock = null, model = null, runs = 1, raw
   const onInput = mock ? null : rawWriter(rawDir || "", model, `${TASK}.inputs`);
   for (const input of onInput ? corpus.inputs || [] : []) onInput({ item: input.id, ...input });
   const planned = corpus.filter((item) => !item.blocked).length * runs;
+  let runsStarted = 0;
   for (let run = 1; run <= runs && !signal?.aborted; run++) {
+    runsStarted = run;
     client?.newSession?.();
     const done = await pool(corpus, concurrency, async (item) => {
       if (signal?.aborted || item.blocked) return null;
@@ -297,7 +303,8 @@ export async function runEval({ corpus, mock = null, model = null, runs = 1, raw
     versions: currentVersions(corpus.version || null),
     progress: progressOf({ items: planned, itemsDone: results.length, questions: main.reduce((sum, item) => sum + item.expected.facts.length, 0) * runs,
       questionsDone: results.filter((r) => !r.item.endsWith(".ocr")).reduce((sum, r) => sum + (main.find((item) => item.id === r.item)?.expected.facts.length || 0), 0)
-        + main.filter((item) => item.blocked).reduce((sum, item) => sum + item.expected.facts.length, 0) * runs,
+        // 被拦下的不发请求，跑到的那几遍算做完了；中途停下时后面没跑的遍不算。
+        + main.filter((item) => item.blocked).reduce((sum, item) => sum + item.expected.facts.length, 0) * runsStarted,
       stoppedEarly: Boolean(signal?.aborted) || results.length < planned, stopReason: signal?.aborted ? "aborted" : null }) });
 }
 
@@ -313,6 +320,11 @@ export async function runBenchTask({ task = TASK, model, runs = 1, client, rawDi
 export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = new Date().toISOString(), version = null }) {
   const inputs = new Map();
   for (const entry of parseJsonl(inputsText, { source: "inputs.jsonl" }).records) inputs.set(entry.item, { info: entry.info, text: entry.text, ocrText: entry.ocrText });
+  // 跑分时的每一份（含被拦下、没发请求的）都要有提取文字，缺了就停：少一份分母就变小，分数会虚高。
+  const wanted = new Set([...Object.keys(result.score?.details?.items || {}), ...(result.requests || []).map((r) => r.item)].map((id) => String(id).replace(/\.ocr$/, "")));
+  const lacking = [...wanted].filter((id) => !inputs.has(id));
+  if (lacking.length) throw new Error(`inputs.jsonl 缺这几份的提取文字：${lacking.join("、")}。旁注不完整，不能重新打分。`);
+  for (const id of [...inputs.keys()]) if (wanted.size && !wanted.has(id)) inputs.delete(id);
   const corpus = await loadCorpus(dir, { version, inputs });
   const replies = new Map();
   for (const entry of parseJsonl(rawText, { source: "raw.jsonl" }).records) replies.set(`${entry.run}|${entry.item}`, entry);

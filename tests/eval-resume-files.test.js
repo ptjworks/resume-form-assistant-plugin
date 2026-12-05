@@ -127,6 +127,10 @@ test("接进跑分：产品的请求、非流式，原文和发出去的提取�
   assert.equal(inputsText.trim().split("\n").length, 3, "三份的提取文字都记下（拦下的也记）");
   const again = await m.rescoreFromRaw({ result, rawText, inputsText, dir, version, now: "t" });
   assert.deepEqual(again.score, { ...result.score, details: { ...result.score.details, missingReplies: 0 } });
+  // 旁注少了一份（哪怕是被拦下、没发请求的）：停下，不拿缩小的分母重新打分。
+  const lacking = inputsText.trim().split("\n").filter((line) => !line.includes('"item":"03-')).join("\n");
+  assert.equal(lacking.split("\n").length, 2);
+  await assert.rejects(m.rescoreFromRaw({ result, rawText, inputsText: lacking, dir, version }), /缺这几份的提取文字：03-/);
   // bench-models 分遍跑：结果里第 2 遍，原文里第 1 遍。
   const second = { ...result, requests: result.requests.map((r) => ({ ...r, run: 2 })) };
   assert.equal((await m.rescoreFromRaw({ result: second, rawText, inputsText, dir, version })).score.details.missingReplies, 0);

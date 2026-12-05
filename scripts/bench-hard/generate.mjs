@@ -22,6 +22,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const DEFAULT_SEED = 20261205;
 export const FILL_DIR = join(ROOT, "tests", "fixtures", "fill-hard");
 export const DEEP_DIR = join(ROOT, "tests", "fixtures", "deep-hard");
+// 每个深度分析页面目录里的全部文件。
+export const DEEP_PAGE_FILES = new Set(["page.html", "questions.json"]);
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 // canary 放在 _note 后面（没有 _note 就放最前面）。
@@ -74,17 +76,21 @@ function main(argv) {
   const names = new Set(DEEP_SPECS.map((spec) => spec.name));
   const deepDirs = !fillOnly && existsSync(DEEP_DIR) ? readdirSync(DEEP_DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) : [];
   const extra = deepDirs.filter((name) => !names.has(name));
+  // 页面目录里只该有网页和标准答案：旧的大纲、expected.json 这类中间产物留着会被当成标准答案。
+  const extraFiles = deepDirs.filter((name) => names.has(name))
+    .flatMap((name) => readdirSync(join(DEEP_DIR, name)).filter((file) => !DEEP_PAGE_FILES.has(file)).map((file) => `${name}/${file}`));
   if (argv.includes("--check")) {
     const stale = [...files].filter(([path, content]) => !existsSync(join(ROOT, path)) || readFileSync(join(ROOT, path), "utf8") !== content).map(([path]) => path);
-    if (stale.length || extra.length) {
-      console.error(`语料和生成结果不一致：${[...stale, ...extra.map((name) => `deep-hard/${name}（多出来的）`)].join("、")}`);
+    if (stale.length || extra.length || extraFiles.length) {
+      console.error(`语料和生成结果不一致：${[...stale, ...[...extra, ...extraFiles].map((name) => `deep-hard/${name}（多出来的）`)].join("、")}`);
       process.exit(1);
     }
     console.log(`语料和种子 ${seed} 的生成结果一致（${files.size} 个文件，${seconds} 秒）。`);
     return;
   }
-  // 页面改名、删掉时不留旧目录。
+  // 页面改名、删掉时不留旧目录；页面目录里不留别的文件。
   for (const name of extra) rmSync(join(DEEP_DIR, name), { recursive: true });
+  for (const name of extraFiles) rmSync(join(DEEP_DIR, name), { recursive: true });
   for (const [path, content] of files) {
     mkdirSync(dirname(join(ROOT, path)), { recursive: true });
     writeFileSync(join(ROOT, path), content);

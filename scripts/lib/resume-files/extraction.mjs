@@ -1,6 +1,8 @@
 // 简历文件语料的提取：跑分时用这一份代码里桌面端的 extractText（product-extract.mjs）从 PDF / Word 现提取，不读预先存好的文字。
-// 按「产品代码版本（extension/、desktop/src/、desktop 依赖锁，含没提交的改动）+ 文件散列」缓存到仓库外：同一份代码再跑不用重新提取。
-// 扫描件另有「假设简历入口接上 OCR」的一份（笔记那套 tesseract.js 配置），按 tesseract.js 版本 + 文件散列缓存。
+// 按「产品代码版本（extension/、desktop/src/、desktop 依赖锁，含没提交的改动）+ 调用产品的这层代码（product-extract.mjs）+ 文件散列」
+// 缓存到仓库外：同一份代码再跑不用重新提取。
+// 扫描件另有「假设简历入口接上 OCR」的一份（笔记那套 tesseract.js 配置，写在 product-extract.mjs 里），
+// 按 tesseract.js 版本 + product-extract.mjs + 文件散列缓存：改了语言、识别模式、后处理就重新识别。
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +14,8 @@ import { extractFile, loadProduct, ocrPdf } from "./product-extract.mjs";
 
 export const DEFAULT_CACHE_DIR = join(tmpdir(), "resume-pro-bench", "cache");
 const CACHE_FORMAT = "resume-extract-v1";
+// 调用产品提取、做 OCR 的这层代码（换行统一成 LF）：它改了，缓存也要换。
+const WRAPPER_SHA = createHash("sha256").update(readFileSync(new URL("./product-extract.mjs", import.meta.url), "utf8").replace(/\r\n?/g, "\n")).digest("hex");
 
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 const lf = (text) => String(text).replace(/\r\n?/g, "\n");
@@ -50,7 +54,7 @@ export async function extractSpec(dir, spec, { cacheDir = DEFAULT_CACHE_DIR, ocr
   const bytes = readFileSync(path);
   const fileSha = sha(bytes);
   const product = productVersion();
-  const key = sha([CACHE_FORMAT, product.tree, fileSha].join("\n")).slice(0, 24);
+  const key = sha([CACHE_FORMAT, product.tree, WRAPPER_SHA, fileSha].join("\n")).slice(0, 24);
   const cacheFile = cacheDir ? join(cacheDir, "resume-extract", `${spec.id}-${key}.json`) : "";
   let cached = readCache(cacheFile);
   const fromCache = Boolean(cached);
@@ -70,7 +74,7 @@ export async function extractSpec(dir, spec, { cacheDir = DEFAULT_CACHE_DIR, ocr
   };
   let ocrText = null;
   if (spec.scanned && ocr) {
-    const ocrKey = sha(["resume-ocr-v1", versions["tesseract.js"] || "", fileSha].join("\n")).slice(0, 24);
+    const ocrKey = sha(["resume-ocr-v1", versions["tesseract.js"] || "", WRAPPER_SHA, fileSha].join("\n")).slice(0, 24);
     const ocrFile = cacheDir ? join(cacheDir, "resume-ocr", `${spec.id}-${ocrKey}.json`) : "";
     let o = readCache(ocrFile);
     if (!o) {

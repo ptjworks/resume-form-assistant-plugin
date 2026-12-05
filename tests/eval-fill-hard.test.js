@@ -159,6 +159,9 @@ test("结果里记下产品提交、打分器、语料三个版本和实际跑�
   assert.deepEqual(again.score, output.score);
   assert.equal(again.rescoredAt, "t");
   assert.deepEqual(again.versions, output.versions, "versions 记的是跑分时的版本");
+  // 旁注少了一页：停下，不拿缩小的分母重新打分。
+  const short = pagesText.trim().split("\n").slice(0, -1).join("\n");
+  assert.throws(() => hard.rescoreFromRaw({ result: output, pagesText: short, corpus }), /只有 1 页，跑分时做完了 2 页/);
 
   // bench-rescore：结果目录 + 原文目录 + --corpus。
   const { rescoreDir } = await import("../scripts/bench-rescore.mjs");

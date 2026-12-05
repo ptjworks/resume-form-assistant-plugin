@@ -10,7 +10,7 @@ const path = require("node:path");
 const ROOT = path.join(__dirname, "..");
 
 test("填表语料、深度分析的资料和网页和生成器按固定种子生成的一字不差；没有多出来的页面目录", async () => {
-  const { generate, DEFAULT_SEED, DEEP_DIR } = await import("../scripts/bench-hard/generate.mjs");
+  const { generate, DEFAULT_SEED, DEEP_DIR, DEEP_PAGE_FILES } = await import("../scripts/bench-hard/generate.mjs");
   const { DEEP_SPECS } = await import("../scripts/bench-hard/deep.mjs");
   const files = generate(DEFAULT_SEED, { deep: true });
   assert.equal(files.size, 2 + 1 + DEEP_SPECS.length);
@@ -22,7 +22,7 @@ test("填表语料、深度分析的资料和网页和生成器按固定种子�
   const dirs = fs.readdirSync(DEEP_DIR, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   assert.deepEqual(dirs, DEEP_SPECS.map((spec) => spec.name).sort());
   for (const name of dirs) {
-    assert.deepEqual(fs.readdirSync(path.join(DEEP_DIR, name)).sort(), ["page.html", "questions.json"], `${name} 里只放网页和标准答案（大纲跑分时现生成）`);
+    assert.deepEqual(fs.readdirSync(path.join(DEEP_DIR, name)).sort(), [...DEEP_PAGE_FILES].sort(), `${name} 里只放网页和标准答案（大纲跑分时现生成）`);
     const gold = JSON.parse(fs.readFileSync(path.join(DEEP_DIR, name, "questions.json"), "utf8"));
     assert.equal(gold.page, name);
     assert.equal(gold.seed, DEFAULT_SEED);

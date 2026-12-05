@@ -438,6 +438,11 @@ export function rescoreFromRaw({ result, pagesText, corpus, now = new Date().toI
   const byName = new Map(corpus.pages.map((page) => [page.name, page]));
   const latest = new Map();
   for (const entry of records) if (entry.item !== "__references__") latest.set(`${entry.run}|${entry.item}`, entry);
+  // 跑分时做完了几页（每遍每页一行），旁注就该有几行；少了分母就变小，分数会虚高。
+  const doneBefore = result.progress?.items?.done;
+  if (Number.isInteger(doneBefore) && latest.size < doneBefore) {
+    throw new Error(`pages.jsonl 只有 ${latest.size} 页，跑分时做完了 ${doneBefore} 页：旁注不完整，不能重新打分。`);
+  }
   const rows = [...latest.values()].map((entry) => {
     const page = byName.get(entry.item);
     if (!page) throw new Error(`语料里没有 ${entry.item}：用跑分时的那份语料（--corpus）`);

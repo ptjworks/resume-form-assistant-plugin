@@ -28,18 +28,13 @@ const LOOKS_LIKE = {
   files: (dir) => !existsSync(join(dir, "pages.json")) && !existsSync(join(dir, "resume.json"))
 };
 
-const cache = new Map();
-
-// 语料根目录的版本：三个任务子目录合在一起的散列。
+// 语料根目录的版本：三个任务子目录合在一起的散列。每次都按当前文件算（几 MB，几十毫秒），改了一个字版本就变。
 export function corpusRootVersion(root) {
   const key = resolve(root);
-  if (cache.has(key)) return cache.get(key);
   const manifest = existsSync(join(root, "corpus.json")) ? JSON.parse(readFileSync(join(root, "corpus.json"), "utf8")) : {};
   const parts = Object.values(CORPUS_KINDS).filter((sub) => existsSync(join(root, sub))).map((sub) => `${sub}:${dirHash(join(root, sub)).hash}`);
   const hash = createHash("sha256").update(parts.join("\n")).digest("hex");
-  const version = { name: manifest.name || (key === REPO_CORPUS ? "repo" : basename(key)), version: manifest.version || null, key: hash.slice(0, 12) };
-  cache.set(key, version);
-  return version;
+  return { name: manifest.name || (key === REPO_CORPUS ? "repo" : basename(key)), version: manifest.version || null, key: hash.slice(0, 12) };
 }
 
 // 找到某一种任务的语料目录和版本。arg 没给时读环境变量 BENCH_CORPUS；都没有就用仓库里的 tests/fixtures。
