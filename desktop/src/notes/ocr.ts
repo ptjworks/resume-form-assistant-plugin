@@ -64,36 +64,88 @@ export function cleanOcrText(text: string): string {
   return text.replace(/(\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, "$1").replace(/[\r\n]+$/, "");
 }
 
-function buildWorkerOptions(
+const LOCAL_ASSET_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "tauri.localhost", "asset.localhost"]);
+
+function isLocalAssetPath(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("//")) return false;
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return true;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      if (url.protocol === "file:" || url.protocol === "tauri:" || url.protocol === "asset:") {
+        return true;
+      }
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        return LOCAL_ASSET_HOSTS.has(url.hostname.toLowerCase());
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function joinLocalBase(base: string, child: string): string {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(base) && !/^[a-zA-Z]:[\\/]/.test(base)) {
+    const normalized = base.endsWith("/") ? base : `${base}/`;
+    return new URL(child, normalized).href;
+  }
+  return `${base.replace(/[/\\]+$/, "")}/${child}`;
+}
+
+function resolveLocalAssetsBase(assetsUrl: string | URL | undefined): string | null {
+  if (assetsUrl !== undefined) {
+    const raw = (assetsUrl instanceof URL ? assetsUrl.href : assetsUrl).trim();
+    if (!isLocalAssetPath(raw)) {
+      throw new Error("OCR 资源目录必须是本地路径，不允许使用远程地址。");
+    }
+    return raw;
+  }
+  if (typeof document !== "undefined" && document.baseURI) {
+    try {
+      const candidate = new URL("./ocr/", document.baseURI).href;
+      if (isLocalAssetPath(candidate)) return candidate;
+    } catch {
+      // about:blank 等非法基准地址不回落到远程 CDN
+    }
+  }
+  return null;
+}
+
+export function buildWorkerOptions(
   options: OcrSessionOptions,
   errorHandler: (error: unknown) => void,
 ): Partial<WorkerOptions> {
-  if (options.langPath) {
-    return {
-      langPath: options.langPath.replace(/[/\\]+$/, ""),
-      ...(options.workerPath ? { workerPath: options.workerPath } : {}),
-      ...(options.corePath ? { corePath: options.corePath } : {}),
-      ...(options.workerBlobURL !== undefined ? { workerBlobURL: options.workerBlobURL } : {}),
-      ...(options.gzip !== undefined ? { gzip: options.gzip } : {}),
-      cacheMethod: "none",
-      errorHandler,
-    };
+  const base = resolveLocalAssetsBase(options.assetsUrl);
+  const langPath = options.langPath !== undefined
+    ? options.langPath.trim().replace(/[/\\]+$/, "")
+    : base
+      ? joinLocalBase(base, "lang/").replace(/[/\\]+$/, "")
+      : undefined;
+  const workerPath = options.workerPath !== undefined
+    ? options.workerPath.trim()
+    : base
+      ? joinLocalBase(base, "worker.min.js")
+      : undefined;
+  const corePath = options.corePath !== undefined
+    ? options.corePath.trim()
+    : base
+      ? joinLocalBase(base, "core/")
+      : undefined;
+
+  if (!langPath || !workerPath || !corePath) {
+    throw new Error("缺少本地 OCR 资源路径（langPath / workerPath / corePath），已拒绝回落到远程地址。");
   }
-  const base = options.assetsUrl
-    ? new URL(options.assetsUrl instanceof URL ? options.assetsUrl.href : options.assetsUrl)
-    : typeof document !== "undefined" && document.baseURI
-      ? new URL("./ocr/", document.baseURI)
-      : null;
-  if (!base && !options.createWorker) {
-    throw new Error("当前环境缺少本地 OCR 语言包目录，已跳过自动下载。");
+  if (!isLocalAssetPath(langPath) || !isLocalAssetPath(workerPath) || !isLocalAssetPath(corePath)) {
+    throw new Error("OCR 资源路径（langPath / workerPath / corePath）必须全部为本地路径，不允许使用远程地址。");
   }
-  if (!base) {
-    return { cacheMethod: "none", errorHandler };
-  }
+
   return {
-    workerPath: options.workerPath ?? new URL("worker.min.js", base).href,
-    corePath: options.corePath ?? new URL("core/", base).href,
-    langPath: new URL("lang/", base).href.replace(/\/$/, ""),
+    workerPath,
+    corePath,
+    langPath,
     workerBlobURL: options.workerBlobURL ?? false,
     ...(options.gzip !== undefined ? { gzip: options.gzip } : {}),
     cacheMethod: "none",
@@ -167,10 +219,6 @@ export async function createOcrSession(options: OcrSessionOptions = {}): Promise
   // 避免未捕获的 rejection 警告（在没有活跃任务时若 worker 异步报错）。
   workerFailure.catch(() => {});
 
-  const workerOptions = buildWorkerOptions(options, (error) => {
-    rejectWorker(error instanceof Error ? error : new Error(String(error)));
-  });
-
   let worker: OcrWorkerLike | undefined;
   let terminated = false;
   let lastDpi: number | null = null;
@@ -184,6 +232,11 @@ export async function createOcrSession(options: OcrSessionOptions = {}): Promise
     terminating = current ? Promise.resolve(current.terminate()).then(() => {}).catch(() => {}) : Promise.resolve();
     return terminating;
   };
+
+  const workerOptions = buildWorkerOptions(options, (error) => {
+    void terminate();
+    rejectWorker(error instanceof Error ? error : new Error(String(error)));
+  });
 
   const initPromise = makeWorker(langs, OEM.LSTM_ONLY, workerOptions).then(async (created) => {
     if (terminated) {

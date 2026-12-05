@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { createOcrSession, OcrCancelledError, OcrTimeoutError, recognizeImage } from "./ocr.ts";
+import { buildWorkerOptions, createOcrSession, OcrCancelledError, OcrTimeoutError, recognizeImage } from "./ocr.ts";
 
 const { recognize, setParameters, terminate, createWorker } = vi.hoisted(() => {
   const recognize = vi.fn();
@@ -84,4 +84,50 @@ test("createOcrSession 超时会抛 OcrTimeoutError 并终止 worker", async () 
   const session = await createOcrSession({ timeoutMs: 5000 });
   await expect(session.recognize("slow-page", { timeoutMs: 15 })).rejects.toBeInstanceOf(OcrTimeoutError);
   expect(terminate).toHaveBeenCalledTimes(1);
+});
+
+test("buildWorkerOptions 传 langPath 时 workerPath/corePath 必须为本地路径，绝不回落远程 CDN", () => {
+  // 1. 传 langPath + assetsUrl 时，workerPath / corePath 默认取 assetsUrl 下的本地文件
+  const withAssets = buildWorkerOptions(
+    { langPath: "/local/lang/", assetsUrl: "http://localhost:1420/ocr" },
+    () => {},
+  );
+  expect(withAssets.langPath).toBe("/local/lang");
+  expect(withAssets.workerPath).toBe("http://localhost:1420/ocr/worker.min.js");
+  expect(withAssets.corePath).toBe("http://localhost:1420/ocr/core/");
+  expect(withAssets.workerBlobURL).toBe(false);
+
+  // 2. 传了全部三个本地路径时直接采用
+  const allLocal = buildWorkerOptions(
+    { langPath: "/local/lang", workerPath: "/local/worker.min.js", corePath: "/local/core/" },
+    () => {},
+  );
+  expect(allLocal.langPath).toBe("/local/lang");
+  expect(allLocal.workerPath).toBe("/local/worker.min.js");
+  expect(allLocal.corePath).toBe("/local/core/");
+
+  // 3. 传远程 workerPath / corePath / langPath / assetsUrl 一律拒绝
+  expect(() =>
+    buildWorkerOptions(
+      { langPath: "/local/lang", workerPath: "https://cdn.jsdelivr.net/worker.min.js", corePath: "/local/core/" },
+      () => {},
+    ),
+  ).toThrow(/本地路径/);
+  expect(() =>
+    buildWorkerOptions(
+      { langPath: "/local/lang", workerPath: "/local/worker.min.js", corePath: "https://cdn.example.com/core/" },
+      () => {},
+    ),
+  ).toThrow(/本地路径/);
+  expect(() => buildWorkerOptions({ assetsUrl: "https://cdn.example.com/ocr/" }, () => {})).toThrow(/本地路径/);
+
+  // 4. 只传 langPath 且没有本地 assetsUrl / document.baseURI 时直接报错，不回落 CDN
+  const origDocument = globalThis.document;
+  Object.defineProperty(globalThis, "document", { value: undefined, configurable: true });
+  try {
+    expect(() => buildWorkerOptions({ langPath: "/local/lang" }, () => {})).toThrow(/缺少本地 OCR 资源路径/);
+    expect(() => buildWorkerOptions({}, () => {})).toThrow(/缺少本地 OCR 资源路径/);
+  } finally {
+    Object.defineProperty(globalThis, "document", { value: origDocument, configurable: true });
+  }
 });
