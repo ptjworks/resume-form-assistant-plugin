@@ -191,19 +191,27 @@ test("dates: any written form counts for recall, only the forms the product's pa
   const { m, byId, fields } = await fixture();
   const item = byId("01");
   const english = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const reply = fields(item).map((f) => {
+  const inEnglish = (monthFirst) => fields(item).map((f) => {
     const hit = /^(\d{4})\.(\d{2})$/.exec(f.value);
-    return hit ? { ...f, value: `${english[Number(hit[2]) - 1]} ${hit[1]}` } : f;
+    if (!hit) return f;
+    const month = english[Number(hit[2]) - 1];
+    return { ...f, value: monthFirst ? `${month} ${hit[1]}` : `${hit[1]} ${month}` };
   });
-  const row = m.scoreReply(item, JSON.stringify(reply));
+  // 年份在前的英文写法（2023 Sep）产品不认，只剩出生年月（2002年8月）算认得。
+  const row = m.scoreReply(item, JSON.stringify(inEnglish(false)));
   assert.equal(row.fn, 0, "the same months written in English are still the right dates");
   assert.equal(row.fabricated, 0);
   assert.ok(row.dates.fields >= 8);
   assert.equal(row.dates.unified, 1, "only the birth month, written 2002年8月, is left in a form the product reads");
+  // #645 起产品认月份在前的英文写法（Sep 2023），这些日期都算认得。
+  const monthFirst = m.scoreReply(item, JSON.stringify(inEnglish(true)));
+  assert.equal(monthFirst.fn, 0);
+  assert.equal(monthFirst.dates.unified, monthFirst.dates.fields, "since #645 the product reads Sep 2023");
 
   assert.ok(m.productParsesDate("2023.09") && m.productParsesDate("2023年9月") && m.productParsesDate("2023-09"));
   assert.ok(m.productParsesDate("2023.09-2024.06") && m.productParsesDate("2023.09-至今") && m.productParsesDate("至今"));
-  assert.ok(!m.productParsesDate("Sep 2023") && !m.productParsesDate("Sep 2023 - Present") && !m.productParsesDate("2023"));
+  assert.ok(m.productParsesDate("Sep 2023") && m.productParsesDate("Sep 2023 - Present"));
+  assert.ok(!m.productParsesDate("2023 Sep") && !m.productParsesDate("2023"));
   assert.deepEqual(m.dateTokens("Sep 2023 – Jan 2024，2022年10月，2019.09 - 至今，2023 Sep"), ["2023-09", "2024-01", "2022-10", "2019-09", "present", "2023-09"]);
 
   // 日期写错：不是标准答案里的月份，原文里也没有，算编造。
