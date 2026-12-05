@@ -232,7 +232,7 @@ test("StrictMode 下挂载后仍能进入确认外发这一步", async () => {
   expect(await screen.findByRole("button", { name: "发送并解析" })).toBeTruthy();
 });
 
-test("文字超过 6 万字时不让发送", async () => {
+test("整份文字超过 20 万字时不让发送", async () => {
   const user = userEvent.setup();
   const onCreated = vi.fn();
   const invoke = (async (command: string) => {
@@ -242,11 +242,11 @@ test("文字超过 6 万字时不让发送", async () => {
   }) as Invoke;
   render(
     <InvokeProvider invoke={invoke}>
-      <ResumeParse onCreated={onCreated} extract={async () => "字".repeat(61_000)} />
+      <ResumeParse onCreated={onCreated} extract={async () => "字".repeat(205_000)} />
     </InvokeProvider>,
   );
   await upload(user);
-  expect(await screen.findByText(/超过 6 万字/)).toBeTruthy();
+  expect(await screen.findByText(/超过 20 万字/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "发送并解析" })).toHaveProperty("disabled", true);
 });
 
@@ -780,4 +780,260 @@ test("ResumeView 的 extract prop 接受返回 ExtractResult 并展示未识别�
   await upload(user);
   const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
   expect(within(dialog).getByText("第 3 页没能识别。")).toBeTruthy();
+});
+
+// 构造一份超过分段阈值（约 4.6 万字）的长简历，稳定拆成 3 段：第 1 段（基本信息 + 教育）、第 2 段（工作经历）、第 3 段（论文发表）。
+function makeLongResumeText(): string {
+  const sec1 = [
+    "马立人",
+    "手机：13800000039  邮箱：ma.liren@example.com",
+    "教育背景",
+    `虚构理工大学 计算机科学 博士 2014.09-2019.06 ${"参与大规模图学习系统研发。".repeat(1200)}`,
+  ].join("\n");
+  const sec2 = [
+    "工作经历",
+    `青山虚构大学 副教授 2021.07-至今 ${"主持多项国家与省部级科研课题。".repeat(1100)}`,
+  ].join("\n");
+  const sec3 = [
+    "论文发表",
+    ...Array.from({ length: 120 }, (_, i) => `${i + 1}. Ma L.*, Author ${i + 1}. Research Paper ${i + 1} on Distributed Systems. Journal of Example Computing, 2025.`),
+  ].join("\n");
+  return `${sec1}\n${sec2}\n${sec3}`;
+}
+
+test("长简历超过分段阈值：确认框说明共发几次请求，确认后依次发送并合并去重", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let aiIndex = 0;
+  const replies = [
+    JSON.stringify([
+      { group: "基本信息", key: "姓名", value: "马立人" },
+      { group: "基本信息", key: "手机", value: "13800000039" },
+      { group: "教育背景", key: "教育1学校", value: "虚构理工大学" },
+      { group: "工作经历", key: "工作1公司", value: "青山虚构大学" },
+      { group: "工作经历", key: "工作1职位", value: "副教授" },
+    ]),
+    JSON.stringify([
+      { group: "基本信息", key: "姓名", value: "马立人（页眉重复）" },
+      { group: "基本信息", key: "邮箱", value: "ignored@example.com" },
+      { group: "工作经历", key: "工作1公司", value: "青山虚构大学" },
+      { group: "工作经历", key: "工作1职位", value: "副教授" },
+      { group: "工作经历", key: "工作1工作内容", value: "主持科研课题" },
+    ]),
+    JSON.stringify([
+      { group: "论文", key: "论文1标题", value: "Research Paper 1" },
+      { group: "论文", key: "论文1发表年份", value: "2025" },
+    ]),
+  ];
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") return replies[aiIndex++];
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-long", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
+  expect(within(dialog).getByText(/分成 3 段，依次发送 3 次请求/)).toBeTruthy();
+  expect(within(dialog).getByText(/共 3 次/)).toBeTruthy();
+  expect(calls.some((c) => c.command === "ai_complete_cmd")).toBe(false);
+
+  await user.click(within(dialog).getByRole("button", { name: "发送并解析" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-long"));
+
+  const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
+  expect(aiCalls).toHaveLength(3);
+  for (const call of aiCalls) {
+    expect(call.args?.providerId).toBe("p1");
+    expect([...String(call.args?.user ?? "")].length).toBeLessThanOrEqual(60_000);
+  }
+  const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
+  // 基本信息只取第一段，第二段的重复页眉信息不并入。
+  const basic = saved.find((g) => g.name === "基本信息")!;
+  expect(basic.fields).toEqual([
+    { key: "姓名", value: "马立人" },
+    { key: "手机", value: "13800000039" },
+  ]);
+  // 跨段重复的工作经历去重为 1 条并保留后段补全的工作内容。
+  const work = saved.find((g) => g.name === "工作经历")!;
+  expect(work.fields.filter((f) => f.value === "青山虚构大学")).toHaveLength(1);
+  expect(work.fields.some((f) => f.value === "主持科研课题")).toBe(true);
+});
+
+test("长简历单段失败：保留已成功分段，不自动重发，用户可只重试失败的那一段", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let callNo = 0;
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      callNo += 1;
+      if (callNo === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      if (callNo === 2) throw { code: "AI_TIMEOUT", message: "请求超时，没有收到完整回复。" };
+      if (callNo === 3) return JSON.stringify([{ group: "论文", key: "论文1标题", value: "论文A" }]);
+      // 第 4 次调用必须是用户手动点重试第 2 段
+      return JSON.stringify([{ group: "工作经历", key: "工作1公司", value: "青山虚构大学" }]);
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-retry", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(within(failDialog).getByText(/共 3 段，已完成 2 段/)).toBeTruthy();
+  expect(within(failDialog).getByRole("alert").textContent).toBe("请求超时，没有收到完整回复。");
+  // 不自动重发：首轮正好 3 次请求。
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(3);
+  expect(calls.some((c) => c.command === "create_resume_template_cmd")).toBe(false);
+
+  // 只重试第 2 段：只多发 1 次请求，完成后自动合并 3 段保存。
+  await user.click(within(failDialog).getByRole("button", { name: "重试第 2 段" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-retry"));
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(4);
+  const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
+  expect(saved.map((g) => g.name)).toEqual(["基本信息", "工作经历", "论文"]);
+});
+
+test("长简历单段失败后也可选择仅保存已完成部分，或在取消单段重试时保留已成功的分段", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let callNo = 0;
+  let rejectRetry: (reason?: unknown) => void = () => {};
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      callNo += 1;
+      if (callNo === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      if (callNo === 2) throw { code: "AI_HTTP_502", message: "api.deepseek.com 返回 HTTP 502，服务商那边出错了。" };
+      // 重试第 2 段时挂起，等待取消
+      return new Promise((_res, rej) => { rejectRetry = rej; });
+    }
+    if (command === "cancel_analysis_cmd") {
+      rejectRetry({ code: "AI_CANCELLED", message: "已取消。取消不保证对方停止计算或停止计费。" });
+      return true;
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-partial", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  // 遇到 502 后停下，不发第 3 段：第 1 段已完成，第 2 段失败，第 3 段尚未发送。
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(2);
+  expect(within(failDialog).getByText("尚未发送")).toBeTruthy();
+  expect(within(failDialog).getByRole("button", { name: "发送第 3 段" })).toBeTruthy();
+
+  // 点重试第 2 段后再取消：回到分段状态对话框，第 1 段依然保留。
+  await user.click(within(failDialog).getByRole("button", { name: "重试第 2 段" }));
+  await user.click(await screen.findByRole("button", { name: "取消解析" }));
+  const afterCancel = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(within(afterCancel).getByText(/已完成 1 段/)).toBeTruthy();
+
+  // 选择仅保存已完成部分：只存第 1 段，不重调 AI。
+  await user.click(within(afterCancel).getByRole("button", { name: "仅保存已完成部分" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-partial"));
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(3);
+  const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
+  expect(saved).toEqual([{ name: "基本信息", fields: [{ key: "姓名", value: "马立人" }] }]);
+});
+
+test("长简历合并结果超过 24 KB 模板上限时，进入现有删减对话框删减后保存", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const onCreated = vi.fn();
+  let callNo = 0;
+  const invoke = (async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      callNo += 1;
+      if (callNo === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      if (callNo === 2) {
+        return JSON.stringify(
+          Array.from({ length: 20 }, (_, i) => ({ group: "科研经历", key: `科研${i + 1}内容`, value: "负责算法设计与实验验证".repeat(25) })),
+        );
+      }
+      return JSON.stringify(
+        Array.from({ length: 20 }, (_, i) => ({ group: "论文", key: `论文${i + 1}标题`, value: "基于深度表征学习的分布式系统建模方法研究".repeat(12) })),
+      );
+    }
+    if (command === "create_resume_template_cmd") {
+      const groups = args?.groups as Groups;
+      const bytes = templateBytes(groups);
+      if (bytes > MAX_TEMPLATE_BYTES) {
+        throw { code: "TEMPLATE_TOO_LARGE", message: `模板太大：${bytes} 字节，上限 ${MAX_TEMPLATE_BYTES} 字节（24 KB）。` };
+      }
+      const fieldCount = groups.reduce((sum, g) => sum + g.fields.length, 0);
+      return { template: { id: "t-trim", name: "张三简历（AI 解析）", fieldCount, updatedAt: "" }, previousFieldCount: null, skippedSecretFields: 0 };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={onCreated} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  const trimDialog = await screen.findByRole("dialog", { name: "解析结果超过模板大小上限" });
+  expect(within(trimDialog).getByText(/还要减少/)).toBeTruthy();
+  await user.click(within(trimDialog).getByRole("checkbox", { name: "论文" }));
+  await user.click(within(trimDialog).getByRole("checkbox", { name: "科研经历" }));
+  await user.click(within(trimDialog).getByRole("button", { name: "保存为模板" }));
+
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("t-trim"));
+  expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(3);
+  const creates = calls.filter((c) => c.command === "create_resume_template_cmd");
+  expect(creates).toHaveLength(2);
 });

@@ -45,7 +45,8 @@
   /**
    * 合并同行分散对齐的单个汉字（如「陈  晓  明」「姓  名」）：
    * - 先在调用前把紧邻碎片拼成词，避免把「示范大学」「人工智能」边界的单字误合并；
-   * - 连续 3 字及以上且字距均匀（约 <= 2 倍字高）直接合并；混有更宽词间空隙时按空隙分段再判；
+   * - 下一个字前面已判成制表符（栏间分隔）时不合并；
+   * - 连续 3 字及以上且字距均匀（小于 2 倍字高）直接合并；混有更宽词间空隙时按空隙分段再判；
    * - 刚好 2 个单字时要求左右为行边、标点、不同字号或更宽间隔，避免合并紧邻单字字段。
    */
   function mergeDistributedHanTokens(tokens) {
@@ -153,6 +154,7 @@
         if (
           !isSingleHanToken(next)
           || !isSameFontHeight(prev.fontHeight, next.fontHeight)
+          || next.sepBefore === "\t"
           || !Number.isFinite(next.gapBefore)
           || next.gapBefore < 0
           || next.gapBefore > Math.max(2, refHeight * 2.05)

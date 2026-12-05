@@ -753,6 +753,14 @@ dialog.resume-dialog.tone-danger { border-color: #edc5c5; }
 .parse-trim-fields { margin-top: 10px; }
 .parse-trim-fields label { display: flex; align-items: center; gap: 8px; }
 .parse-trim-fields textarea { margin-top: 4px; resize: vertical; }
+/* 长简历分段解析失败时的分段状态与单段重试列表（#649 A2）。 */
+.parse-segments { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.parse-segment { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.parse-segment.is-done { background: var(--bg); }
+.parse-segment.is-failed { border-color: #edc5c5; }
+.parse-segment-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.parse-segment-head button { min-height: 28px; padding: 2px 12px; border-radius: 8px; font-size: 12px; }
+.parse-segment .note { margin: 0; }
 .legacy-preview-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 12px 12px 12px 30px; border-radius: 8px; background: var(--bg); }
 .legacy-choice { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; }
 .legacy-choice legend { margin-bottom: 6px; padding: 0; font-weight: 500; }

@@ -558,3 +558,43 @@ test("跟踪移动修订（w:moveFrom）在页眉和文本框补提的所有入�
   assert.equal(combined.includes("旧正文移出文本框"), false);
   assert.equal(combined.includes("旧备用VML移出内容"), false);
 });
+
+test("同一个 mc:AlternateContent 含多个文本框且 mc:Fallback 只覆盖部分时，补提未覆盖的文本框", async () => {
+  const multiChoice =
+    "<w:drawing><wp:anchor><a:graphic><a:graphicData>"
+    + "<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+    + "<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>专业证书</w:t></w:r></w:p><w:p><w:r><w:t>系统架构设计师</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+    + "</a:graphicData></a:graphic></wp:anchor></w:drawing>";
+
+  // 1. VML Fallback 只有第一个文本框，第二个完全缺失
+  const partialMissing =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group><v:shape><v:textbox><w:txbxContent>"
+    + "<w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p>"
+    + "</w:txbxContent></v:textbox></v:shape></v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+  // 2. VML Fallback 第一个放在可读 v:shape，第二个放在 mammoth 不读的 v:oval
+  const partialOval =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group>"
+    + "<v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"
+    + "<v:oval><v:textbox><w:txbxContent><w:p><w:r><w:t>专业证书</w:t></w:r></w:p><w:p><w:r><w:t>系统架构设计师</w:t></w:r></w:p></w:txbxContent></v:textbox></v:oval>"
+    + "</v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+  // 3. VML Fallback 覆盖了全部两个文本框，不重复补提
+  const fullyCovered =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group>"
+    + "<v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"
+    + "<v:rect><v:textbox><w:txbxContent><w:p><w:r><w:t>专业证书</w:t></w:r></w:p><w:p><w:r><w:t>系统架构设计师</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect>"
+    + "</v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+  const res1 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${partialMissing}</w:p>` }));
+  assert.deepEqual(res1.missingTextboxLines, ["专业证书", "系统架构设计师"]);
+
+  const res2 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${partialOval}</w:p>` }));
+  assert.deepEqual(res2.missingTextboxLines, ["专业证书", "系统架构设计师"]);
+
+  const res3 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${fullyCovered}</w:p>` }));
+  assert.deepEqual(res3.missingTextboxLines, []);
+});

@@ -4,14 +4,30 @@ import type { AiProviderView, AiSettingsView, ImportResultView, ResumeOverview, 
 import { useInvoke } from "../react/invoke.tsx";
 import { extractResume } from "./extract-text.ts";
 import type { ExtractProgress, ExtractResult, ExtractTextOptions } from "./extract-text.ts";
-import { MAX_TEMPLATE_BYTES, MAX_TEMPLATES, MAX_USER_CHARS } from "./parse-limits.ts";
-import { buildRequest, fieldsToGroups, parseModelReply, templateNameFor } from "./parse-resume.ts";
+import type { ParsedField } from "./parse-helpers.ts";
+import { MAX_RESUME_CHARS, MAX_TEMPLATE_BYTES, MAX_TEMPLATES, MAX_USER_CHARS } from "./parse-limits.ts";
+import {
+  buildRequest,
+  charLength,
+  fieldsToGroups,
+  mergeSegmentsToGroups,
+  parseModelReply,
+  parseRawModelReply,
+  splitResumeText,
+  templateNameFor,
+} from "./parse-resume.ts";
+import type { ResumeChunk } from "./parse-resume.ts";
 import { fieldCountOf, formatBytes, groupBytes, secretCountOf, setGroupKept, templateBytes, trimDraft, trimmedGroups, updateField } from "./parse-trim.ts";
 import type { TrimGroup } from "./parse-trim.ts";
 import { ResumeDialog } from "./ResumeDialog.tsx";
 import { exportFileName } from "./resume-text.ts";
 import type { Notice } from "./resume-text.ts";
 import type { FilePickers } from "./TemplateList.tsx";
+
+type SegmentStatus =
+  | { status: "pending" }
+  | { status: "done"; fields: ParsedField[] }
+  | { status: "failed"; error: string; code: string };
 
 type Stage =
   | { kind: "idle" }
@@ -20,16 +36,34 @@ type Stage =
       kind: "confirm";
       fileName: string;
       text: string;
+      chunks: ResumeChunk[];
       provider: AiProviderView | null;
       templateCount: number;
-      // 简历全文与「实际发出去的那串（前缀 + 全文）」各数一次，存下来渲染时直接用，
-      // 不在每次渲染时重新展开字符串数一遍。
+      // 简历全文字符数与分段结果在读取完成时算好，渲染时直接使用。
       charCount: number;
-      userCharCount: number;
+      tooLong: boolean;
       /** 本次未能识别的扫描页页码（1-based）；为空表示没有遗漏页。 */
       ocrFailedPages: number[];
     }
-  | { kind: "sending"; requestId: string; fileName: string; startedAt: number; cancelling: boolean }
+  | {
+      kind: "sending";
+      requestId: string;
+      fileName: string;
+      startedAt: number;
+      cancelling: boolean;
+      totalSegments: number;
+      currentSegment: number;
+      completedSegments: number;
+      retryingSingle: boolean;
+    }
+  // 多段解析中至少有一段失败：保留所有已成功的段，由用户决定只重试某一段或仅保存已完成部分。
+  | {
+      kind: "segments-failed";
+      fileName: string;
+      providerId: string;
+      chunks: ResumeChunk[];
+      segments: SegmentStatus[];
+    }
   // result 是 AI 返回的原样结果，之后每一步都带着它：删减、导出都从它出发，不再调用 AI。
   | { kind: "saving"; fileName: string; result: TemplateGroupView[] }
   | { kind: "save-failed"; fileName: string; result: TemplateGroupView[]; error: string; code: string }
@@ -58,7 +92,23 @@ function errorCode(error: unknown): string {
   return (error as { code?: string } | null)?.code ?? "";
 }
 
-const ACTIVE_STAGES = new Set(["reading", "confirm", "sending", "saving", "save-failed", "trim"]);
+const STOP_REMAINING_CODES = new Set([
+  "AI_PROVIDER_CHANGED",
+  "AI_NOT_CONFIGURED",
+  "AI_NETWORK",
+  "AI_CLIENT_INIT_FAILED",
+  "AI_HTTP_401",
+  "AI_HTTP_402",
+  "AI_HTTP_403",
+  "AI_HTTP_404",
+  "AI_HTTP_429",
+]);
+
+function shouldStopRemainingSegments(code: string): boolean {
+  return STOP_REMAINING_CODES.has(code) || /^AI_HTTP_5\d\d$/.test(code);
+}
+
+const ACTIVE_STAGES = new Set(["reading", "confirm", "sending", "segments-failed", "saving", "save-failed", "trim"]);
 
 export interface ResumeParseOptions {
   /** 新模板已建好并设为当前，带上它的 id，列表据此刷新并选中它。 */
@@ -102,8 +152,10 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
   // 之后（哪怕这份 promise 稍后才落地）也不能再悄悄建模板、悄悄提示、或者叫 onCreated。
   const mountedRef = useRef(true);
   const inflightRequestId = useRef<string | null>(null);
-  // 点过「取消解析」的那次请求。取消命令和 AI 成功回复会赛跑：回复先到也不能再建模板。
+  // 点过「取消解析」的那次请求 / 分段轮次。取消命令和 AI 成功回复会赛跑：回复先到也不能再继续或建模板。
   const cancelledRequestId = useRef<string | null>(null);
+  const runTokenRef = useRef(0);
+  const cancelledRunTokenRef = useRef<number | null>(null);
   // invoke 来自 context，不必是 effect 的依赖：镜像进 ref，让下面这个 effect
   // 只在真正的挂载/卸载时跑一次，不会因为 context 值的引用变化而重新注册。
   const invokeRef = useRef(invoke);
@@ -170,14 +222,18 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
       const text = typeof extracted === "string" ? extracted : extracted.text;
       const ocrFailedPages = typeof extracted === "string" ? [] : extracted.ocrFailedPages;
       const provider = settings.providers.find((p) => p.id === settings.activeProviderId && p.keyConfigured) ?? null;
+      const charCount = charLength(text);
+      const tooLong = charCount > MAX_RESUME_CHARS;
+      const chunks = tooLong ? [] : splitResumeText(text);
       setStage({
         kind: "confirm",
         fileName: file.name,
         text,
+        chunks,
         provider,
         templateCount: overview.templates.length,
-        charCount: [...text].length,
-        userCharCount: [...buildRequest(text).user].length,
+        charCount,
+        tooLong,
         ocrFailedPages,
       });
     } catch (error) {
@@ -281,12 +337,157 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
     }
   };
 
-  const send = async (fileName: string, text: string, providerId: string) => {
+  const runSegmented = async (
+    fileName: string,
+    chunks: ResumeChunk[],
+    providerId: string,
+    initialSegments: SegmentStatus[],
+    indicesToRun: number[],
+    retryingSingle: boolean,
+  ) => {
     if (!invoke) return;
+    const runToken = ++runTokenRef.current;
+    cancelledRunTokenRef.current = null;
+    const segments: SegmentStatus[] = initialSegments.map((seg) => ({ ...seg }));
+    let cancelled = false;
+    let providerChangedError: string | null = null;
+
+    for (const segIndex of indicesToRun) {
+      if (!mountedRef.current || cancelledRunTokenRef.current === runToken) {
+        cancelled = true;
+        break;
+      }
+      const requestId = `resume-parse-${Date.now()}-${++counter.current}`;
+      inflightRequestId.current = requestId;
+      const completedSegments = segments.filter((s) => s.status === "done").length;
+      const startedAt = Date.now();
+      setNow(startedAt);
+      setStage({
+        kind: "sending",
+        requestId,
+        fileName,
+        startedAt,
+        cancelling: false,
+        totalSegments: chunks.length,
+        currentSegment: segIndex,
+        completedSegments,
+        retryingSingle,
+      });
+
+      let reply: string;
+      try {
+        const { system, user } = buildRequest(chunks[segIndex].text);
+        reply = await invoke<string>("ai_complete_cmd", { system, user, requestId, providerId });
+      } catch (error) {
+        inflightRequestId.current = null;
+        if (!mountedRef.current) return;
+        const code = errorCode(error);
+        const message = errorText(error);
+        if (cancelledRunTokenRef.current === runToken || cancelledRequestId.current === requestId || code === "AI_CANCELLED") {
+          cancelled = true;
+          break;
+        }
+        segments[segIndex] = { status: "failed", error: message, code };
+        if (code === "AI_PROVIDER_CHANGED") {
+          providerChangedError = message;
+          break;
+        }
+        if (shouldStopRemainingSegments(code)) {
+          break;
+        }
+        continue;
+      }
+
+      inflightRequestId.current = null;
+      if (!mountedRef.current) return;
+      if (cancelledRunTokenRef.current === runToken || cancelledRequestId.current === requestId) {
+        cancelled = true;
+        break;
+      }
+      try {
+        const fields = parseRawModelReply(reply);
+        segments[segIndex] = { status: "done", fields };
+      } catch (error) {
+        segments[segIndex] = { status: "failed", error: errorText(error), code: "PARSE_ERROR" };
+      }
+    }
+
+    if (!mountedRef.current) return;
+    if (cancelled) {
+      cancelledRequestId.current = null;
+      cancelledRunTokenRef.current = null;
+      if (retryingSingle) {
+        const idx = indicesToRun[0];
+        if (idx !== undefined && segments[idx]?.status !== "done") {
+          segments[idx] = { status: "failed", error: "已取消。取消不保证对方停止计算或停止计费。", code: "AI_CANCELLED" };
+        }
+        setStage({ kind: "segments-failed", fileName, providerId, chunks, segments });
+        return;
+      }
+      const doneCount = segments.filter((s) => s.status === "done").length;
+      setStage({ kind: "idle" });
+      setDialogOpen(false);
+      setNotice({
+        tone: "warn",
+        text: doneCount > 0
+          ? `已取消，已解析的 ${doneCount} 段结果没有保存。取消不保证对方停止计算或停止计费。`
+          : "已取消，AI 返回的结果没有保存。取消不保证对方停止计算或停止计费。",
+      });
+      return;
+    }
+
+    const allDone = segments.every((s) => s.status === "done");
+    if (allDone) {
+      const doneFields = segments.map((s) => (s.status === "done" ? s.fields : []));
+      let groups: TemplateGroupView[];
+      try {
+        groups = mergeSegmentsToGroups(doneFields);
+      } catch (error) {
+        fail(errorText(error));
+        return;
+      }
+      await trySave(fileName, groups);
+      return;
+    }
+
+    const doneCount = segments.filter((s) => s.status === "done").length;
+    if (providerChangedError && doneCount === 0) {
+      fail(providerChangedError);
+      return;
+    }
+
+    setStage({ kind: "segments-failed", fileName, providerId, chunks, segments });
+  };
+
+  const send = async (fileName: string, text: string, chunks: ResumeChunk[], providerId: string) => {
+    if (!invoke) return;
+    if (chunks.length > 1) {
+      const initialSegments: SegmentStatus[] = chunks.map(() => ({ status: "pending" }));
+      await runSegmented(
+        fileName,
+        chunks,
+        providerId,
+        initialSegments,
+        chunks.map((c) => c.index),
+        false,
+      );
+      return;
+    }
     const requestId = `resume-parse-${Date.now()}-${++counter.current}`;
     inflightRequestId.current = requestId;
-    setNow(Date.now());
-    setStage({ kind: "sending", requestId, fileName, startedAt: Date.now(), cancelling: false });
+    const startedAt = Date.now();
+    setNow(startedAt);
+    setStage({
+      kind: "sending",
+      requestId,
+      fileName,
+      startedAt,
+      cancelling: false,
+      totalSegments: 1,
+      currentSegment: 0,
+      completedSegments: 0,
+      retryingSingle: false,
+    });
     let reply: string;
     try {
       const { system, user } = buildRequest(text);
@@ -319,9 +520,31 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
     await trySave(fileName, groups);
   };
 
+  const retrySegment = (index: number) => {
+    if (stage.kind !== "segments-failed") return;
+    void runSegmented(stage.fileName, stage.chunks, stage.providerId, stage.segments, [index], true);
+  };
+
+  const saveCompletedSegments = async () => {
+    if (stage.kind !== "segments-failed") return;
+    const doneFields = stage.segments
+      .filter((seg): seg is Extract<SegmentStatus, { status: "done" }> => seg.status === "done")
+      .map((seg) => seg.fields);
+    if (!doneFields.length) return;
+    let groups: TemplateGroupView[];
+    try {
+      groups = mergeSegmentsToGroups(doneFields);
+    } catch (error) {
+      fail(errorText(error));
+      return;
+    }
+    await trySave(stage.fileName, groups);
+  };
+
   const cancel = () => {
     if (stage.kind !== "sending" || stage.cancelling || !invoke) return;
     cancelledRequestId.current = stage.requestId;
+    cancelledRunTokenRef.current = runTokenRef.current;
     setStage({ ...stage, cancelling: true });
     void invoke("cancel_analysis_cmd", { requestId: stage.requestId }).catch(() => {});
   };
@@ -355,9 +578,10 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
 
   const waited = stage.kind === "sending" ? Math.max(0, Math.round((now - stage.startedAt) / 1000)) : 0;
   const background =
-    !dialogOpen && (stage.kind === "sending" || stage.kind === "saving" || stage.kind === "save-failed" || stage.kind === "trim");
+    !dialogOpen
+    && (stage.kind === "sending" || stage.kind === "segments-failed" || stage.kind === "saving" || stage.kind === "save-failed" || stage.kind === "trim");
   const trimSaving = stage.kind === "trim" && stage.saving;
-  const unsaved = stage.kind === "save-failed" || (stage.kind === "trim" && !stage.saving);
+  const unsaved = stage.kind === "save-failed" || stage.kind === "segments-failed" || (stage.kind === "trim" && !stage.saving);
 
   const panel = (
     <>
@@ -367,16 +591,34 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
             {stage.kind === "sending"
               ? stage.cancelling
                 ? `正在取消《${stage.fileName}》的解析…`
-                : `AI 正在解析《${stage.fileName}》，已等待 ${waited} 秒。`
-              : stage.kind === "saving" || trimSaving
-                ? "正在保存解析出的模板…"
-                : stage.kind === "trim"
-                  ? "解析结果超过模板大小上限，还没存成模板。删减后才能保存。"
-                  : "解析结果还没存成模板。可以重新保存，不会再次发送简历。"}
+                : stage.totalSegments > 1
+                  ? `AI 正在解析《${stage.fileName}》（第 ${stage.currentSegment + 1} / ${stage.totalSegments} 段），已等待 ${waited} 秒。`
+                  : `AI 正在解析《${stage.fileName}》，已等待 ${waited} 秒。`
+              : stage.kind === "segments-failed"
+                ? (() => {
+                    const doneCount = stage.segments.filter((s) => s.status === "done").length;
+                    const failedNos = stage.segments
+                      .map((s, idx) => (s.status === "failed" ? idx + 1 : null))
+                      .filter((n): n is number => n !== null);
+                    return failedNos.length
+                      ? `《${stage.fileName}》已完成 ${doneCount} / ${stage.chunks.length} 段，第 ${failedNos.join("、")} 段未成功。`
+                      : `《${stage.fileName}》已完成 ${doneCount} / ${stage.chunks.length} 段，还有未发送的分段。`;
+                  })()
+                : stage.kind === "saving" || trimSaving
+                  ? "正在保存解析出的模板…"
+                  : stage.kind === "trim"
+                    ? "解析结果超过模板大小上限，还没存成模板。删减后才能保存。"
+                    : "解析结果还没存成模板。可以重新保存，不会再次发送简历。"}
           </p>
           <div className="row">
             <button type="button" onClick={() => setDialogOpen(true)}>
-              {stage.kind === "save-failed" ? "查看" : stage.kind === "trim" && !stage.saving ? "删减后保存" : "查看进度"}
+              {stage.kind === "save-failed"
+                ? "查看"
+                : stage.kind === "segments-failed"
+                  ? "查看分段"
+                  : stage.kind === "trim" && !stage.saving
+                    ? "删减后保存"
+                    : "查看进度"}
             </button>
             {stage.kind === "sending" ? (
               <button type="button" disabled={stage.cancelling} onClick={cancel}>取消解析</button>
@@ -415,14 +657,18 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
       );
     }
     if (stage.kind === "confirm") {
-      const { provider, templateCount, charCount, userCharCount, ocrFailedPages } = stage;
+      const { provider, templateCount, charCount, chunks, tooLong, ocrFailedPages } = stage;
+      const segmented = chunks.length > 1;
+      const chunkOverSingleLimit = chunks.some((chunk) => charLength(buildRequest(chunk.text).user) > MAX_USER_CHARS);
       const blocked = !provider
         ? "还没有可用的 AI 服务商（或它还没有 Key）。先在「设置 → AI」添加服务商并填好 Key，再重新选择文件。"
         : templateCount >= MAX_TEMPLATES
           ? `模板已经有 ${MAX_TEMPLATES} 个，先删掉用不上的再解析。`
-          : userCharCount > MAX_USER_CHARS
-            ? "简历文字太长（超过 6 万字），像是选错了文件。请换一份简历再试。"
-            : null;
+          : tooLong
+            ? "简历文字太长（超过 20 万字），像选错了文件。请换一份简历再试。"
+            : chunkOverSingleLimit
+              ? "单个分段超过 6 万字上限，无法发送。请换一份简历再试。"
+              : null;
       const ocrWarn = ocrFailedPages.length ? `第 ${ocrFailedPages.join("、")} 页没能识别。` : null;
       return (
         <ResumeDialog
@@ -437,14 +683,18 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
                 type="button"
                 className="primary"
                 disabled={Boolean(blocked) || !provider}
-                onClick={() => provider && void send(stage.fileName, stage.text, provider.id)}
+                onClick={() => provider && void send(stage.fileName, stage.text, stage.chunks, provider.id)}
               >
                 发送并解析
               </button>
             </>
           }
         >
-          <p>将把《{stage.fileName}》的全文（{charCount} 字）发送给：</p>
+          <p>
+            {segmented
+              ? `《${stage.fileName}》共 ${charCount} 字，将按经历分成 ${chunks.length} 段，依次发送 ${chunks.length} 次请求给：`
+              : `将把《${stage.fileName}》的全文（${charCount} 字）发送给：`}
+          </p>
           {ocrWarn ? <p className="note warn">{ocrWarn}</p> : null}
           {provider ? (
             <dl className="resume-dialog-facts">
@@ -454,16 +704,32 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
               <dd>{provider.host}</dd>
               <dt>模型</dt>
               <dd>{provider.model}</dd>
+              {segmented ? (
+                <>
+                  <dt>请求次数</dt>
+                  <dd>共 {chunks.length} 次（每段不超过 6 万字）</dd>
+                </>
+              ) : null}
             </dl>
           ) : null}
           {provider ? (
-            <p className="resume-dialog-warn">对方可能留存这些内容。解析成功后会直接新建模板并设为当前，可在模板列表里查看或删除。</p>
+            <p className="resume-dialog-warn">
+              {segmented
+                ? "对方可能留存这些内容。全部解析完成后会合并结果并新建模板，若超过模板大小上限，可先删减再保存。"
+                : "对方可能留存这些内容。解析成功后会直接新建模板并设为当前，可在模板列表里查看或删除。"}
+            </p>
           ) : null}
           {blocked ? <p className="note error">{blocked}</p> : null}
         </ResumeDialog>
       );
     }
     if (stage.kind === "sending") {
+      const multi = stage.totalSegments > 1;
+      const progressLine = multi
+        ? stage.retryingSingle
+          ? `正在重试《${stage.fileName}》第 ${stage.currentSegment + 1} / ${stage.totalSegments} 段，已等待 ${waited} 秒。已保留 ${stage.completedSegments} / ${stage.totalSegments} 段结果。`
+          : `正在解析《${stage.fileName}》第 ${stage.currentSegment + 1} / ${stage.totalSegments} 段，已等待 ${waited} 秒。已完成 ${stage.completedSegments} / ${stage.totalSegments} 段。`
+        : `正在等待 AI 解析《${stage.fileName}》，已等待 ${waited} 秒。长简历可能要一两分钟。`;
       return (
         <ResumeDialog
           open
@@ -479,8 +745,71 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
             </>
           }
         >
-          <p>正在等待 AI 解析《{stage.fileName}》，已等待 {waited} 秒。长简历可能要一两分钟。</p>
+          <p>{progressLine}</p>
           <p className="muted">在后台继续时可以切到「我的信息」，回到「简历模板」仍能查看或取消。取消只是不再等待结果，不保证对方停止计算或计费。</p>
+        </ResumeDialog>
+      );
+    }
+    if (stage.kind === "segments-failed") {
+      const doneCount = stage.segments.filter((s) => s.status === "done").length;
+      const total = stage.chunks.length;
+      return (
+        <ResumeDialog
+          open
+          wide
+          tone="warn"
+          title={doneCount > 0 ? "部分分段未能解析" : "分段解析未能完成"}
+          focusKey="segments-failed"
+          onCancel={() => setDialogOpen(false)}
+          footer={
+            <>
+              <button type="button" onClick={dismiss}>放弃这次结果</button>
+              <button type="button" data-autofocus onClick={() => setDialogOpen(false)}>稍后处理</button>
+              {doneCount > 0 ? (
+                <button type="button" className="primary" onClick={() => void saveCompletedSegments()}>
+                  仅保存已完成部分
+                </button>
+              ) : null}
+            </>
+          }
+        >
+          <p>
+            {doneCount > 0
+              ? `《${stage.fileName}》共 ${total} 段，已完成 ${doneCount} 段。已成功的分段已保留，可以只重试失败的段，不会自动重发。`
+              : `《${stage.fileName}》共 ${total} 段，解析未能完成。可以逐段重试，不会自动重发。`}
+          </p>
+          <ul className="parse-segments" aria-label="分段解析状态">
+            {stage.chunks.map((chunk, idx) => {
+              const seg = stage.segments[idx];
+              const label = chunk.sectionHeading ? `第 ${idx + 1} 段 · ${chunk.sectionHeading}` : `第 ${idx + 1} 段`;
+              return (
+                <li key={idx} className={`parse-segment is-${seg.status}`}>
+                  <div className="parse-segment-head">
+                    <span>
+                      <strong>{label}</strong>
+                      <span className="muted">（{chunk.charCount} 字）</span>
+                    </span>
+                    {seg.status === "done" ? (
+                      <span className="muted">已完成（{seg.fields.length} 个字段）</span>
+                    ) : seg.status === "failed" ? (
+                      <button type="button" className="primary" onClick={() => retrySegment(idx)}>
+                        重试第 {idx + 1} 段
+                      </button>
+                    ) : (
+                      <button type="button" onClick={() => retrySegment(idx)}>
+                        发送第 {idx + 1} 段
+                      </button>
+                    )}
+                  </div>
+                  {seg.status === "failed" ? (
+                    <p className="note error" role="alert">{seg.error}</p>
+                  ) : seg.status === "pending" ? (
+                    <p className="muted">尚未发送</p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
         </ResumeDialog>
       );
     }
