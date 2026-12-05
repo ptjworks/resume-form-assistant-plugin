@@ -111,10 +111,39 @@ test("正常短尾页在 OCR 未识别出更多内容时保留原嵌入文字", 
   assert.equal(text, "证书：CET-6、计算机二级");
 });
 
-test("显式关闭 OCR（ocr: false）时不触发识别", async () => {
-  const doc = makePdfDoc([[]]);
-  const text = await extractPdfPagesText(doc, { ocr: false });
-  assert.equal(text, "");
+test("OCR 不可用（ocr: false 或无画布环境）时：不触发识别，稀疏页记入 ocrFailedPages，无可用正文直接报 PdfNoTextError", async () => {
+  const richPage = [
+    lineItem("林小雅｜高级前端工程师｜负责核心组件库架构与性能优化，主导多个中大型项目落地，熟悉 TypeScript、React 与 Vite 工程体系。", 700),
+  ];
+  const watermarkAndPageNum: PdfTextItem[] = [
+    lineItem("样例水印 www.example.com", 400, { rotated: true }),
+    lineItem("第 2 页 / 共 3 页", 20),
+  ];
+
+  // 1. 显式 ocr: false：纯空白或仅剩页码/水印，没有可用正文，直接抛 PdfNoTextError
+  await assert.rejects(
+    extractPdfPages(makePdfDoc([[]]), { ocr: false }),
+    (err: unknown) => err instanceof PdfNoTextError,
+  );
+  await assert.rejects(
+    extractPdfPages(makePdfDoc([watermarkAndPageNum]), { ocr: false }),
+    (err: unknown) => err instanceof PdfNoTextError,
+  );
+
+  // 2. 显式 ocr: false：混合文档返回有字页正文，并把稀疏页记入 ocrFailedPages
+  const disabledMixed = await extractPdfPages(makePdfDoc([richPage, [], watermarkAndPageNum]), { ocr: false });
+  assert.ok(disabledMixed.text.includes("林小雅｜高级前端工程师"));
+  assert.deepEqual(disabledMixed.ocrFailedPages, [2, 3]);
+
+  // 3. 无画布环境（Node 下不传 ocr，canRunOcr=false）：同样检查可用正文并记录稀疏页
+  assert.equal((globalThis as { document?: unknown }).document, undefined);
+  const noCanvasMixed = await extractPdfPages(makePdfDoc([richPage, []]));
+  assert.ok(noCanvasMixed.text.includes("林小雅｜高级前端工程师"));
+  assert.deepEqual(noCanvasMixed.ocrFailedPages, [2]);
+  await assert.rejects(
+    extractPdfPages(makePdfDoc([watermarkAndPageNum])),
+    (err: unknown) => err instanceof PdfNoTextError,
+  );
 });
 
 test("稀疏页超过上限时只识别前 maxPages 页，剩余保留文字层并标为未识别；全无可用正文才报错", async () => {

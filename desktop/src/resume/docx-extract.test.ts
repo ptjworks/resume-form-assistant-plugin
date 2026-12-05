@@ -525,3 +525,36 @@ test("条目数上限计入目录条目，且断言 JSZip 条目暴露 _data.com
   assert.ok((meta?.compressedSize ?? 0) > 0);
   assert.ok((meta?.uncompressedSize ?? 0) > (meta?.compressedSize ?? 0));
 });
+
+test("跟踪移动修订（w:moveFrom）在页眉和文本框补提的所有入口均被跳过，旧内容不出现在结果中", async () => {
+  const headerXml =
+    "<w:moveFrom w:id=\"1\" w:author=\"A\"><w:p><w:r><w:t>旧页眉整段内容</w:t></w:r></w:p></w:moveFrom>"
+    + "<w:p>"
+    + "<w:moveFrom w:id=\"2\" w:author=\"A\"><w:r><w:t>旧页眉行内内容</w:t></w:r></w:moveFrom>"
+    + "<w:r><w:moveFrom w:id=\"3\" w:author=\"A\">" + drawingBox("旧页眉嵌套文本框") + "</w:moveFrom></w:r>"
+    + "<w:moveTo w:id=\"4\" w:author=\"A\"><w:r><w:t>新页眉姓名：林小雅</w:t></w:r></w:moveTo>"
+    + "</w:p>";
+
+  const bodyXml =
+    "<w:p><w:r><w:t>正文内容</w:t></w:r></w:p>"
+    + "<w:moveFrom w:id=\"5\" w:author=\"A\"><w:p><w:r>" + drawingBox("旧正文移出文本框") + "</w:r></w:p></w:moveFrom>"
+    + "<w:moveTo w:id=\"6\" w:author=\"A\"><w:p><w:r>" + drawingBox("新正文移入文本框") + "</w:r></w:p></w:moveTo>"
+    + "<w:p><w:r><mc:AlternateContent>"
+    + "<mc:Choice Requires=\"wps\">" + drawingBox("有效备用对比文本框") + "</mc:Choice>"
+    + "<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>"
+    + "<w:moveFrom w:id=\"7\" w:author=\"A\"><w:p><w:r><w:t>旧备用VML移出内容</w:t></w:r></w:p></w:moveFrom>"
+    + "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>"
+    + "</mc:AlternateContent></w:r></w:p>";
+
+  const data = await makeDocx({ headerXml, bodyXml });
+  const result = await inspectDocxArchive(data);
+
+  assert.deepEqual(result.headerLines, ["新页眉姓名：林小雅"]);
+  assert.deepEqual(result.missingTextboxLines, ["新正文移入文本框", "有效备用对比文本框"]);
+  const combined = [...result.headerLines, ...result.missingTextboxLines].join("\n");
+  assert.equal(combined.includes("旧页眉整段内容"), false);
+  assert.equal(combined.includes("旧页眉行内内容"), false);
+  assert.equal(combined.includes("旧页眉嵌套文本框"), false);
+  assert.equal(combined.includes("旧正文移出文本框"), false);
+  assert.equal(combined.includes("旧备用VML移出内容"), false);
+});

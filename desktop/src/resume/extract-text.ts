@@ -39,7 +39,7 @@ export function extensionOf(name: string): ResumeExtension | null {
 export interface Extractors {
   docxToHtml(data: ArrayBuffer): Promise<string>;
   pdfToText(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<string>;
-  pdfToResult?(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<PdfExtractResult>;
+  pdfToResult?(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<{ text: string; ocrFailedPages?: number[] }>;
 }
 
 export interface ExtractTextOptions {
@@ -227,13 +227,13 @@ export async function extractResume(
       if (customPdfToResult) {
         const result = await customPdfToResult.method.call(customPdfToResult.owner, buffer, pdfOptions);
         text = normalizeRadicals(result.text).trim();
-        ocrFailedPages = result.ocrFailedPages;
+        ocrFailedPages = Array.isArray(result.ocrFailedPages) ? result.ocrFailedPages : [];
       } else if (customPdfToText) {
         text = normalizeRadicals(await customPdfToText.method.call(customPdfToText.owner, buffer, pdfOptions)).trim();
       } else {
         const result = await browserExtractors.pdfToResult!(buffer, pdfOptions);
         text = normalizeRadicals(result.text).trim();
-        ocrFailedPages = result.ocrFailedPages;
+        ocrFailedPages = Array.isArray(result.ocrFailedPages) ? result.ocrFailedPages : [];
       }
     } catch (error) {
       if (error instanceof ExtractCancelledError) throw error;

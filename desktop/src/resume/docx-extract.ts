@@ -83,6 +83,7 @@ const SKIP_XML_ELEMENTS = new Set([
   "tcPr",
   "sectPr",
   "del",
+  "moveFrom",
   "instrText",
   "delInstrText",
   "delText",
@@ -244,7 +245,7 @@ function extractBlockLines(root: XmlElement): string[] {
 
   const collectNestedTextboxes = (el: XmlElement) => {
     const name = localNameOf(el);
-    if (name === "del") return;
+    if (name === "del" || name === "moveFrom") return;
     if (name === "AlternateContent") {
       const choice = firstChildElement(el, "Choice");
       const fallback = firstChildElement(el, "Fallback");
@@ -264,7 +265,7 @@ function extractBlockLines(root: XmlElement): string[] {
 
   const walkBlocks = (el: XmlElement) => {
     const name = localNameOf(el);
-    if (name === "del" || name === "pPr" || name === "rPr" || name === "tblPr" || name === "tblGrid" || name === "trPr" || name === "tcPr" || name === "sectPr") {
+    if (name === "del" || name === "moveFrom" || name === "pPr" || name === "rPr" || name === "tblPr" || name === "tblGrid" || name === "trPr" || name === "tcPr" || name === "sectPr") {
       return;
     }
     if (name === "sdt") {
@@ -317,7 +318,7 @@ function extractBlockLines(root: XmlElement): string[] {
 function fallbackHasReadableVmlTextbox(fallback: XmlElement): boolean {
   const walk = (el: XmlElement, inReadableShape: boolean): boolean => {
     const name = localNameOf(el);
-    if (name === "del") return false;
+    if (name === "del" || name === "moveFrom") return false;
     if (name === "sdt") {
       if (isPlaceholderSdt(el)) return false;
       const content = firstChildElement(el, "sdtContent");
@@ -349,7 +350,7 @@ function extractMissingDrawingMlTextboxes(root: XmlElement): string[] {
 
   const walk = (el: XmlElement, insideDrawing: boolean) => {
     const name = localNameOf(el);
-    if (name === "del" || name === "pict") return;
+    if (name === "del" || name === "moveFrom" || name === "pict") return;
     if (name === "sdt" && isPlaceholderSdt(el)) return;
     if (name === "AlternateContent") {
       const fallback = firstChildElement(el, "Fallback");

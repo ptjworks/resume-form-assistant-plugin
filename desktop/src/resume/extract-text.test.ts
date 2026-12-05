@@ -163,3 +163,29 @@ test("120 秒总时限从 extractResume 开始读 File 算起：加载阶段耗�
   );
   assert.equal(pdfCalled, false);
 });
+
+test("自定义 pdfToResult 未返回 ocrFailedPages 时按空数组处理", async () => {
+  const withoutField = await extractResume(file("custom.pdf", "pdf-bytes"), {
+    deps: {
+      async pdfToResult() {
+        return { text: "⻢⻓⻘简历正文" };
+      },
+    },
+  });
+  assert.deepEqual(withoutField, {
+    text: "马长青简历正文",
+    ocrFailedPages: [],
+  });
+
+  const withUndefined = await extractResume(file("custom2.pdf", "pdf-bytes"), {
+    deps: {
+      async pdfToResult() {
+        return { text: "林小雅", ocrFailedPages: undefined };
+      },
+    },
+  });
+  assert.deepEqual(withUndefined, {
+    text: "林小雅",
+    ocrFailedPages: [],
+  });
+});

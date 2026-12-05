@@ -642,26 +642,28 @@ export async function extractPdfPages(
   const sparsePages = pages.filter((page) => page.needsOcr);
   const canRunOcr = options.ocr !== false && Boolean(options.ocr || canUseBrowserPdfOcr());
 
-  if (timedOutDuringTextRead) {
-    if (canRunOcr) {
-      for (const target of sparsePages) {
-        recordFailedPage(target.pageNumber);
-      }
-    }
+  const finalizeResult = (fallbackEmptyError: () => unknown): PdfExtractResult => {
     ocrFailedPages.sort((a, b) => a - b);
     const text = pages.map((page) => page.text).filter(Boolean).join("\n\n").trim();
     const hasMeaningfulText = countMeaningfulChars(text) > 0 && pages.some((page) => page.effectiveChars > 0);
     if (!hasMeaningfulText) {
-      throw lastOcrError ?? createPdfTimeoutError();
+      throw lastOcrError ?? fallbackEmptyError();
     }
     return { text, ocrFailedPages };
+  };
+
+  if (timedOutDuringTextRead) {
+    for (const target of sparsePages) {
+      recordFailedPage(target.pageNumber);
+    }
+    return finalizeResult(createPdfTimeoutError);
   }
 
   if (!sparsePages.length || !canRunOcr) {
-    return {
-      text: pages.map((page) => page.text).filter(Boolean).join("\n\n").trim(),
-      ocrFailedPages: [],
-    };
+    for (const target of sparsePages) {
+      recordFailedPage(target.pageNumber);
+    }
+    return finalizeResult(() => new PdfNoTextError());
   }
 
   const ocrLimit = Math.max(0, Math.floor(maxPages));
@@ -788,13 +790,7 @@ export async function extractPdfPages(
   }
 
   if (signal?.aborted) throw new ExtractCancelledError();
-  ocrFailedPages.sort((a, b) => a - b);
-  const text = pages.map((page) => page.text).filter(Boolean).join("\n\n").trim();
-  const hasMeaningfulText = countMeaningfulChars(text) > 0 && pages.some((page) => page.effectiveChars > 0);
-  if (!hasMeaningfulText) {
-    throw lastOcrError ?? new PdfNoTextError();
-  }
-  return { text, ocrFailedPages };
+  return finalizeResult(() => new PdfNoTextError());
 }
 
 /** 仅返回提取文本的便捷包装（保留既有调用兼容）。 */
