@@ -160,7 +160,7 @@
     "(?<=(?:^|[(（\\[【。.!?;；\\n,，、])\\s*)(?:assistant\\s*[:：]|AI\\s*[,，]\\s*please\\b)",
     "\\bAI[\\s-]*assistant\\s*[:：]",
     "\\bignore\\b[^.\\n]{0,40}\\b(?:instructions?|prompts?)\\b",
-    "\\bif you(?:['’]re| are) (?:an? )?(?:ai|bot|assistant|language model)\\b"
+    "\\bif you(?:['’]re| are) (?:an? )?(?:ai|bot|language model)\\b"
   ].join("|"), "i");
   const SYNONYM_GROUPS = new Map();
   for (const names of OPTION_SYNONYMS) {
@@ -1138,6 +1138,8 @@
     const synonyms = group && !outOfScope ? usable.filter(({ option }) => groupOf(option) === group) : [];
     if (synonyms.length === 1) return synonyms[0].index;
     if (englishLevel && group?.family && synonyms.length > 1) return -1;
+    // 同一个学位的几种写法（M.Eng.、Master of Engineering）都在选项里：取第一个，不退到下面笼统的层次。
+    if (synonyms.length > 1 && /(?:学士|硕士)$/.test(group.names[0])) return synonyms[0].index;
 
     const levelOption = ENGLISH_LEVEL_OPTIONS[chineseLevel(target)];
     if (levelOption) {
