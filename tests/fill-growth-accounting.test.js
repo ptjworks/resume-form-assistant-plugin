@@ -247,11 +247,11 @@ test("new fields still waiting after two catch-up rounds are counted as not sent
   assert.equal(lineOf(report, "drop_reasons"), "not_sent=1");
 });
 
-test("after a first-round timeout no catch-up request is sent and the new field counts as not sent", async () => {
+test("after the first round stopped (two batches timed out in a row) no catch-up request is sent and the new field counts as not sent", async () => {
   const h = grownForm({ first: [{ label: "学历", option: "本科" }, { label: "籍贯" }],
-    // The worker's shape when its rules matched 学历 and the AI batch for 籍贯 timed out.
+    // The worker's shape when its rules matched 学历 and it stopped sending after the AI batches timed out (#649 B).
     firstReply: (message) => ({ success: true, matches: [{ fieldId: message.formFields[0].fieldId, value: "本科" }], warning: TIMEOUT, error: TIMEOUT,
-      diagnostics: diag({ ruleMatches: 1, aiFields: 1, errorCode: "timeout", apiMs: 120000 }) }),
+      diagnostics: diag({ ruleMatches: 1, aiFields: 1, errorCode: "timeout", apiMs: 120000, stopReason: "timeouts" }) }),
     catchUp: () => { throw new Error("no catch-up request expected"); } });
   const { result, report, auto, status } = await h.run();
   assert.equal(h.requests.length, 1);
@@ -263,6 +263,63 @@ test("after a first-round timeout no catch-up request is sent and the new field 
   assert.deepEqual(auto.map((message) => message.report.kind), ["fill_partial"]);
   assert.equal(lineOf(auto[0].report.diagnostics, "error_category"), "timeout");
   assert.equal(lineOf(auto[0].report.diagnostics, "first_failing_stage"), "match");
+});
+
+// #649 B：首轮只有个别批次失败（一批超时）时，新出现的字段照常补填；补填和首轮合计算这次填写的请求次数和时间上限。
+test("after one first-round batch timed out, new fields are still caught up within the fill's request limit", async () => {
+  let firstIds = null;
+  const h = grownForm({ first: [{ label: "学历", option: "本科" }, { label: "籍贯" }],
+    // The worker's shape: rules matched 学历; of three batches the one with 籍贯 timed out and the others answered.
+    firstReply: (message) => {
+      firstIds = message.formFields.map((field) => field.fieldId);
+      return { success: true, matches: [{ fieldId: firstIds[0], value: "本科" }], warning: TIMEOUT, error: TIMEOUT,
+        diagnostics: diag({ ruleMatches: 1, aiFields: 1, errorCode: "timeout", apiMs: 120000, requests: 3, timeoutsInRow: 1,
+          failedIds: [firstIds[1]], unsentIds: [] }) };
+    },
+    catchUp: (message) => ({ ...answer({ 研究方向: "示例方向" })(message),
+      diagnostics: diag({ aiFields: 1, aiMatches: 1, requests: 1, timeoutsInRow: 0 }) }) });
+  const { result, status } = await h.run();
+  assert.equal(h.requests.length, 2, "the catch-up is sent");
+  assert.equal(h.requests[0].maxRequests, 10);
+  assert.equal(h.requests[0].timeLimitMs, 8 * 60_000);
+  assert.equal(h.requests[1].maxRequests, 7, "10 per fill, 3 already used");
+  assert.ok(h.requests[1].timeLimitMs > 0 && h.requests[1].timeLimitMs <= 8 * 60_000);
+  assert.equal(h.requests[1].priorTimeouts, 1, "a timeout right after the first round's would make two in a row");
+  assert.equal(h.gens[0][0].el.value, "示例方向");
+  assert.equal(result.outcome, "partial");
+  assert.equal(status, `已填写 2 项（其中新出现的字段补填 1 项）；${TIMEOUT}1 题这次没拿到 AI 的结果：籍贯。可以再点一次「一键填写」，只会把还空着的题发给 AI。`);
+});
+
+test("the first round and its catch-ups together send at most 10 requests", async () => {
+  const h = grownForm({ generations: [[{ label: "培养类别", option: "学术型" }], [{ label: "研究方向" }]],
+    firstReply: (message) => ({ ...answer({ 学历: "本科" })(message), diagnostics: diag({ aiFields: 1, aiMatches: 1, requests: 9 }) }),
+    catchUp: (message) => ({ ...answer({ 培养类别: "学术型", 研究方向: "示例方向" })(message),
+      diagnostics: diag({ aiFields: 1, aiMatches: 1, requests: 1 }) }) });
+  const { result, status } = await h.run();
+  assert.equal(h.requests.length, 2, "the second catch-up would be the 11th request");
+  assert.equal(h.requests[1].maxRequests, 1);
+  assert.equal(h.gens[0][0].el.value, "a");
+  assert.equal(h.gens[1][0].el.value, "");
+  assert.equal(result.outcome, "partial");
+  assert.equal(status, "已填写 2 个字段（其中新出现的字段补填 1 项）。新出现的 1 项没有补填：研究方向，请手动补上。"
+    + "这次填写的 AI 请求次数或时间已经用完，新出现的字段没有再补填。可以再点一次「一键填写」，只会把还空着的题发给 AI。");
+});
+
+test("clicking again: fields the AI was asked about that now show a value are listed in filledIds, so the AI only gets the empty ones", async () => {
+  const h = grownForm({ first: [{ label: "学历", option: "本科" }, { label: "籍贯" }, { label: "民族" }], generations: [] });
+  h.firsts[1].el.value = "虚构省";
+  await h.run();
+  assert.equal(h.requests[0].filledIds, undefined, "on the first click a field with content still goes to the AI (#577 asks before overwriting)");
+  await h.run();
+  assert.equal(h.requests.length, 2);
+  const ids = Object.fromEntries(h.requests[1].formFields.map((field) => [field.label, field.fieldId]));
+  assert.deepEqual(h.requests[1].filledIds, [ids["学历"], ids["籍贯"]], "the select the first click chose and the box with text");
+
+  const fresh = grownForm({ first: [{ label: "学历", option: "本科" }, { label: "民族" }], generations: [] });
+  await fresh.run();
+  fresh.firsts[0].el.selectedIndex = 0;
+  await fresh.run();
+  assert.equal(fresh.requests[1].filledIds, undefined, "a select set back to its placeholder counts as empty again");
 });
 
 test("a new field that left the page before the catch-up answered is not listed for the user", async () => {

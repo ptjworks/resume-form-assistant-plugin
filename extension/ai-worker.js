@@ -4,6 +4,14 @@ importScripts("feedback-core.js", "ai-helpers.js", "profile-fields.js", "region-
 self.ResumeProFeedback?.install(report => self.postMessage({ kind: "feedback-error", report }), { captureErrors: false, origin: self.location.href.slice(0, self.location.href.lastIndexOf("/") + 1) });
 
 const AI_USER_BUDGET = 50_000;
+// #649 B：日常档每批最多 40 题，一批慢了只丢这一批。深度分析的填写不按题数拆，拆多了会占掉它的调用次数。
+const DAILY_BATCH_FIELDS = 40;
+// 一次一键填写（首轮加最多两轮补填）最多发 10 次请求；从第一次请求算起 8 分钟后不再发新的请求，已经发出的那一批照常等它返回。
+// 补填时 content.js 按剩下的次数和时间传 maxRequests、timeLimitMs；没传的按这两个数算。深度分析只按它自己的 maxCalls。
+const PAGE_MAX_REQUESTS = 10;
+const PAGE_TIME_LIMIT_MS = 8 * 60_000;
+// 连着两批超时就不再发后面的批次。补填接着首轮数（priorTimeouts）。
+const TIMEOUTS_IN_ROW = 2;
 
 // #429 第 11 项：发给 AI 的只有题目、选项和简历资料的编号、分组、字段名，不带资料的值。
 // AI 回「字段 → 资料编号」，值在这里按编号取资料原文（refMatches），AI 写不出资料里没有的值。
@@ -186,7 +194,7 @@ function aiFailureMessage(result) {
     case "rate_limited": return "AI 服务商限流了，请稍后再试。";
     case "timeout": return timeoutMessage(result);
     case "network": return "桌面连不上 AI 服务商，请检查网络或代理。";
-    case "http": return `AI 服务商返回 HTTP ${result.httpStatus ?? "错误"}。`;
+    case "http": return httpFailureMessage(result.httpStatus);
     case "bad_response": return "AI 返回的内容无法使用。";
     case "input_too_large": return "这次要发给 AI 的内容太多了。";
     case "response_too_large": return "AI 返回的内容过长，没有采用。";
@@ -197,6 +205,15 @@ function aiFailureMessage(result) {
     case "incompatible": return "桌面程序版本太旧，请更新桌面。";
     default: return "无法连接桌面程序，请检查程序是否运行。";
   }
+}
+
+// #649 B：5xx 是服务商那边出了问题；413 是这一批太大被拒收；402 多半是额度或余额用完了。
+function httpFailureMessage(status) {
+  if (!Number.isInteger(status)) return "AI 服务商返回 HTTP 错误。";
+  if (status >= 500) return `AI 服务商出错了（HTTP ${status}），请稍后再试。`;
+  if (status === 413) return "这一批内容太多，AI 服务商拒收了（HTTP 413）。";
+  if (status === 402) return "AI 服务商提示额度或余额不足（HTTP 402），请到服务商那边查看。";
+  return `AI 服务商返回 HTTP ${status}。`;
 }
 
 // #283：说清是哪一档、哪家服务商、等了多久。强模型多半是带深度思考的模型在大页面上生成太久，
@@ -212,8 +229,9 @@ function timeoutMessage(result) {
   // #402：桌面记下了超时停在哪一步（#299）就按那一步说；旧桌面不给，照旧。
   if (result?.timeoutStage === "connect") return `日常模型${waited}还没连上服务商${host}，请检查网络或代理。`;
   if (result?.timeoutStage === "first_byte") return `日常模型${waited}没有回复，服务商可能太忙或模型太慢，可以稍后重试，或在桌面设置换模型。`;
-  // 日常档不走流式：body 只说明响应头到了，模型可能还在生成，不归给网络。
-  if (result?.timeoutStage === "body") return `日常模型的服务商已经响应，但${waited}还没收到完整结果，可能是模型太慢或网络慢，可以稍后重试，或在桌面设置换模型。`;
+  // #651 起日常档也是流式接收：首次回复最多等 120 秒，之后 60 秒没有新内容、或者总共超过 240 秒都算超时，停在 body。
+  // 模型可能还在生成，也可能是网络断断续续，两种都说。
+  if (result?.timeoutStage === "body") return `日常模型的服务商已经开始返回，但${waited}还没收完：中途 60 秒没有新内容，或者总共超过了 4 分钟。可能是模型太慢或网络不稳，可以稍后重试，或在桌面设置换模型。`;
   return `日常模型${waited}没有返回，可在桌面设置换模型后重试。`;
 }
 
@@ -260,7 +278,8 @@ function promptBytes(fields, candidates, partial = false, withValues = false) {
 // 目录先放这批题目 fits 里的项、再放和题目相关的项，放到装不下为止（relevantEntries）：一批只问一次，请求数只随题目的批数增长。
 // 编号仍是整份目录里的；fits 只留这一批目录里有的，留不下一项的题不发：是资料被裁掉了，不是题目太大，
 // 记进 trimmedOut（诊断算作 trimmedUnanswered），不算 skippedOversized。trimmed 是哪一批都没发出去的资料项数。
-function makePromptBatches(formFields, entries, withValues = false) {
+// maxFields：一批最多几题（日常档 DAILY_BATCH_FIELDS），字节和题数哪个先到就在哪里切，发之前就切好，不靠服务商的 413 再拆。
+function makePromptBatches(formFields, entries, withValues = false, maxFields = Infinity) {
   const batches = [];
   let skippedOversized = 0;
   let partial = false;
@@ -296,7 +315,7 @@ function makePromptBatches(formFields, entries, withValues = false) {
     current = [];
   };
   for (const field of formFields) {
-    if (current.length && !roomy([...current, field])) flush();
+    if (current.length && (current.length >= maxFields || !roomy([...current, field]))) flush();
     current.push(field);
   }
   flush();
@@ -347,7 +366,32 @@ function relevantEntries(fields, entries, withValues = false) {
   return chosen;
 }
 
-const BATCH_LOCAL_FAILURES = new Set(["http", "bad_response", "input_too_large", "response_too_large", "secret_in_prompt"]);
+const BATCH_LOCAL_FAILURES = new Set(["bad_response", "input_too_large", "response_too_large", "secret_in_prompt"]);
+
+// #649 B：一批失败以后，后面的批次发不发。失败的这一批都不自动重发：重发等于重复计费，要再试由用户再点一次一键填写。
+//   timeout：等首次回复、收正文时超时，后面照常发，连着两批超时才停；连服务商时就超时的和连不上一样。
+//   skip：只和这一批的内容有关（413 和别的 4xx、返回的内容用不了或太长、像密码），后面照常发。
+//   stop：连不上、5xx、限流、额度用完（402）、Key 不对、没配置、桌面不在、用户取消：后面的批次多半一样失败，不再发。
+function batchOutcome(result) {
+  const reason = result?.reason ?? "unavailable";
+  if (reason === "timeout") return result.timeoutStage === "connect" ? "stop" : "timeout";
+  if (reason === "http") {
+    const status = result.httpStatus;
+    return Number.isInteger(status) && (status >= 500 || status === 402) ? "stop" : "skip";
+  }
+  return BATCH_LOCAL_FAILURES.has(reason) ? "skip" : "stop";
+}
+
+// 停下来的原因（diagnostics.stopReason），网页按它决定还补不补填、提示里带不带「再点一次」：
+// provider 服务商有问题（连不上、5xx），rate_limited 限流或额度用完，setup 要先改设置（Key、配置、桌面），cancelled 用户取消。
+// 超时、次数和时间用完另记 timeouts、requests、time；深度分析的调用次数用完记 budget。
+function stopReasonOf(result) {
+  const reason = result?.reason ?? "unavailable";
+  if (reason === "cancelled") return "cancelled";
+  if (reason === "rate_limited" || (reason === "http" && result.httpStatus === 402)) return "rate_limited";
+  if (reason === "network" || reason === "timeout" || reason === "http") return "provider";
+  return "setup";
+}
 // Codes that only say some fields were skipped before any request. A failed request replaces
 // them, so errorCode tells a failed AI request from one that matched nothing (#301).
 const SKIP_CODES = new Set(["none", "no_context", "input_too_large"]);
@@ -423,7 +467,18 @@ async function handleAiFill(message, controller = new AbortController()) {
     ...formFields.map(field => experienceSection(String(field.group ?? "").replace(/\s*\d+$/, "")))].filter(type => type === "internship" || type === "employment"));
   const ruleMatches = ResumeProAIHelpers.localRuleMatches(formFields, resumeFields, ResumeProProfile, pageFields);
   const matchedFieldIds = new Set(ruleMatches.map(match => match.fieldId));
-  const remainingFormFields = formFields.filter(field => !matchedFieldIds.has(field.fieldId));
+  // #649 B：网页上已经有内容的字段（filledIds，网页按当时的样子算）照旧走本地规则，不交给 AI。
+  // 一次没填完、用户再点一次一键填写时，AI 只收到还空着的题。
+  const pageFilled = new Set(Array.isArray(message.filledIds) ? message.filledIds.filter(id => typeof id === "string") : []);
+  const remainingFormFields = formFields.filter(field => !matchedFieldIds.has(field.fieldId) && !pageFilled.has(field.fieldId));
+  const filledSkipped = formFields.filter(field => !matchedFieldIds.has(field.fieldId) && pageFilled.has(field.fieldId)).length;
+  // 每批题数、请求次数和时间的上限只管日常档；深度分析（带 maxCalls）只按它自己的调用次数。
+  const daily = maxCalls === undefined;
+  const maxRequests = !daily ? Infinity
+    : Number.isInteger(message.maxRequests) && message.maxRequests >= 0 ? Math.min(message.maxRequests, PAGE_MAX_REQUESTS) : PAGE_MAX_REQUESTS;
+  const timeLimitMs = !daily ? Infinity
+    : Number.isFinite(message.timeLimitMs) && message.timeLimitMs >= 0 ? Math.min(message.timeLimitMs, PAGE_TIME_LIMIT_MS) : PAGE_TIME_LIMIT_MS;
+  const priorTimeouts = Number.isInteger(message.priorTimeouts) && message.priorTimeouts > 0 ? Math.min(message.priorTimeouts, TIMEOUTS_IN_ROW - 1) : 0;
   const catalog = buildCatalog(resumeFields);
   const selectedCandidates = remainingFormFields.length ? catalog.entries : [];
   const diagnostics = {
@@ -433,9 +488,14 @@ async function handleAiFill(message, controller = new AbortController()) {
     skippedSecret: incomingFormFields.length - formFields.length + incomingResumeFields.length - resumeFields.length,
     secretFormFields,
     skippedOversized: 0, skippedNoContext: 0,
+    ...(filledSkipped ? { filledSkipped } : {}),
     ...(tier ? { tierRequested: tier } : {}),
     ...(maxCalls === undefined ? {} : { calls: 0 })
   };
+  // #649 B：请求失败那几批的题（failedIds）、停下来以后没发出去的题（unsentIds），网页列出来请用户再点一次。
+  const failedIds = [];
+  const unsentIds = [];
+  let timeoutsInRow = priorTimeouts;
   const aiMatches = [];
   const warnings = [];
   let openView;
@@ -449,7 +509,8 @@ async function handleAiFill(message, controller = new AbortController()) {
     // 选项读得到、却没有一项资料填得进去的下拉不发，记作没有对应的资料，不算 AI 没匹配上。
     const prompt = promptFields(remainingFormFields, catalog, withValues);
     const entries = withValues ? catalog.entries.map(entry => ({ ...entry, value: catalog.values.get(entry.ref) })) : catalog.entries;
-    const { batches, skippedOversized, skippedNoContext, trimmed, trimmedOut } = makePromptBatches(prompt.fields, entries, withValues);
+    const { batches, skippedOversized, skippedNoContext, trimmed, trimmedOut } = makePromptBatches(prompt.fields, entries, withValues,
+      daily ? DAILY_BATCH_FIELDS : Infinity);
     trimmedOut.forEach(fieldId => trimmedFields.add(fieldId));
     diagnostics.catalogTrimmed = trimmed;
     diagnostics.skippedOversized = skippedOversized;
@@ -462,11 +523,32 @@ async function handleAiFill(message, controller = new AbortController()) {
       if (diagnostics.errorCode === "none") diagnostics.errorCode = "no_context";
       warnings.push("简历里没有能对应这些网页字段的资料，已跳过 AI 填写。");
     }
-    for (const batch of batches) {
-      if (controller.signal.aborted) break;
+    const warnedKinds = new Set();
+    // 停下来：这一批和后面的批次都不发，题目记进 unsentIds。
+    const stopAt = (index, reason, note) => {
+      diagnostics.stopReason = reason;
+      const left = batches.slice(index).flatMap(batch => batch.fields.map(field => field.fieldId));
+      unsentIds.push(...left);
+      if (note && left.length) warnings.push(note(left.length));
+    };
+    for (let index = 0; index < batches.length; index += 1) {
+      const batch = batches[index];
+      if (controller.signal.aborted) {
+        stopAt(index, "cancelled");
+        break;
+      }
       if (maxCalls !== undefined && diagnostics.calls >= maxCalls) {
         diagnostics.budgetExhausted = true;
         warnings.push("已达到本次深度分析的模型调用上限，部分字段没有交给 AI。");
+        stopAt(index, "budget");
+        break;
+      }
+      if (diagnostics.requests >= maxRequests) {
+        stopAt(index, "requests", left => `这次填写已经发了 ${PAGE_MAX_REQUESTS} 次 AI 请求，后面 ${left} 题没有再发。`);
+        break;
+      }
+      if (performance.now() - apiStart >= timeLimitMs) {
+        stopAt(index, "time", left => `这次填写等 AI 已经超过 ${PAGE_TIME_LIMIT_MS / 60_000} 分钟，后面 ${left} 题没有再发。`);
         break;
       }
       if (maxCalls !== undefined) diagnostics.calls += 1;
@@ -483,16 +565,36 @@ async function handleAiFill(message, controller = new AbortController()) {
       if (!result?.ok) {
         const reason = result?.reason ?? "unavailable";
         if (SKIP_CODES.has(diagnostics.errorCode)) diagnostics.errorCode = diagnosticErrorCode(result);
-        warnings.push(fillFailureMessage(tier, result, remainingFormFields.length));
+        // 同一种失败只说一次（两批都超时，等的秒数不同，也只留第一条）。
+        const kind = `${diagnosticErrorCode(result)}:${result?.timeoutStage ?? ""}`;
+        if (!warnedKinds.has(kind)) warnings.push(fillFailureMessage(tier, result, remainingFormFields.length));
+        warnedKinds.add(kind);
         if (reason === "not_configured") openView = "settings-ai";
-        // Only a failure tied to this batch's content is worth trying the next batch for.
-        // Everything else (desktop gone, not paired, no key, slow or unreachable provider)
-        // will fail the same way again, and each attempt costs a native round trip or a
-        // full provider timeout.
-        if (!BATCH_LOCAL_FAILURES.has(reason)) break;
+        if (reason !== "cancelled") failedIds.push(...batch.fields.map(field => field.fieldId));
+        // 按失败的原因决定后面的批次（batchOutcome）。这一批不重发。
+        const outcome = batchOutcome(result);
+        if (outcome === "timeout") {
+          timeoutsInRow += 1;
+          if (timeoutsInRow >= TIMEOUTS_IN_ROW) {
+            stopAt(index + 1, "timeouts", left => `连着两批都超时，后面 ${left} 题没有再发。`);
+            break;
+          }
+          continue;
+        }
+        timeoutsInRow = 0;
+        if (outcome === "stop") {
+          // 要先改设置的（Key、配置、桌面）和取消的，上面的提示已经说清楚了，不再报后面几题。
+          const stopReason = stopReasonOf(result);
+          stopAt(index + 1, stopReason, ["provider", "rate_limited"].includes(stopReason) ? left => `后面 ${left} 题没有再发。` : null);
+          break;
+        }
         continue;
       }
-      if (controller.signal.aborted) break;
+      timeoutsInRow = 0;
+      if (controller.signal.aborted) {
+        stopAt(index + 1, "cancelled");
+        break;
+      }
       if (batch.partial) batch.fields.forEach(field => trimmedFields.add(field.fieldId));
       try {
         const found = refMatches(parseJsonContent(result.text), batch.fields, catalog, new Set(batch.candidates.map(entry => entry.ref)), withValues, rejectedReasons, pageSections);
@@ -506,14 +608,20 @@ async function handleAiFill(message, controller = new AbortController()) {
       } catch {
         if (SKIP_CODES.has(diagnostics.errorCode)) diagnostics.errorCode = "bad_response";
         warnings.push(aiFailureMessage({ reason: "bad_response" }));
+        failedIds.push(...batch.fields.map(field => field.fieldId));
       }
     }
     diagnostics.apiMs = performance.now() - apiStart;
   }
-  if (controller.signal.aborted && diagnostics.errorCode === "none") {
+  // 用户取消了：前面哪一批出过错都一样报取消，网页靠它知道 worker 停下了、本地匹配和已拿到的结果可以照常填。
+  if (controller.signal.aborted) {
+    if (diagnostics.errorCode !== "cancelled") warnings.push(aiFailureMessage({ reason: "cancelled" }));
     diagnostics.errorCode = "cancelled";
-    warnings.push(aiFailureMessage({ reason: "cancelled" }));
+    diagnostics.stopReason ??= "cancelled";
   }
+  diagnostics.failedIds = failedIds;
+  diagnostics.unsentIds = unsentIds;
+  diagnostics.timeoutsInRow = timeoutsInRow;
   const seenMatchIds = new Set();
   // 开放题（见 isOpinionField）的回答被拦下时（资料项太多、同一个回复里给了不同的值），和没有现成回答一样算开放题，不报成没写上。
   const opinion = isOpinionField;
@@ -1107,9 +1215,13 @@ function answersOnTopic(field, tokens, catalog) {
   const same = ResumeProAIHelpers.looseText(question);
   // 只认得出是单行叙述题、认不出问的是哪件事的（不是多行文本框，也没有问动机、看法的词）：只认字段名和题目一模一样的。
   const narrativeOnly = !isOpenQuestion(field) && !asksOpinion(field);
+  // #649 B 经历里的描述题（「项目简介」「主要职责与业绩」「Role Description」）：同一类经历的描述直接算对题。
+  const experience = asksExperienceDescription(field.label) ? askedExperienceType(field) : "";
   return tokens.every(token => {
-    const item = catalog.items.get(REF_TOKEN.exec(token)?.[1]);
+    const ref = REF_TOKEN.exec(token)?.[1];
+    const item = catalog.items.get(ref);
     if (!item) return false;
+    if (experience && descriptionItemType(catalog, ref) === experience) return true;
     // 题目和字段名一模一样（存过的原题「你的优势和不足」去掉通用词就什么都不剩）直接算。
     const names = [item.key, ...(aliasesOf(item.key) || [])];
     if (names.some(name => ResumeProAIHelpers.looseText(name) === same)) return true;
@@ -1117,6 +1229,55 @@ function answersOnTopic(field, tokens, catalog) {
     const hits = new Set(topic(names.join(" ")).filter(word => asked.includes(word)));
     return hits.size >= 2 || (hits.size === 1 && coveredBy(question, hits));
   });
+}
+
+// #649 B 经历里问「这段做了什么」的题：去掉说是哪类经历的词（项目、工作、实习、岗位、主要；英文 role、job、key 这类）和连接词以后，
+// 只剩描述类的词（内容、描述、简介、职责、业绩；description、responsibilities、duties、achievements）。
+// 「个人简介」「自我介绍」「实习收获」「Describe your greatest accomplishment」剩下别的字，不算，照旧按词比。
+const DESCRIPTION_HAN = /内容|描述|简介|介绍|概述|简述|职责|业绩|成果|成绩/g;
+const DESCRIPTION_HAN_FILLER = /项目|工作|实习|岗位|职位|任职|本人|主要|经历|经验|以及|[与和及、/／&＆]/g;
+const DESCRIPTION_ENGLISH = new Set(["description", "descriptions", "responsibility", "responsibilities", "duties", "achievement", "achievements",
+  "accomplishments", "summary"]);
+const DESCRIPTION_ENGLISH_FILLER = new Set(["role", "job", "project", "work", "position", "internship", "key", "main", "major", "your", "the",
+  "of", "and", "in", "this", "brief", "short", "detailed"]);
+function asksExperienceDescription(label) {
+  const text = String(label ?? "").normalize("NFKC").toLowerCase().replace(/[\s:：*（）()\[\]【】,，.。;；?？!！"'“”‘’-]+/g, "");
+  const words = String(label ?? "").normalize("NFKC").toLowerCase().match(/[a-z]+/g) || [];
+  const han = text.replace(/[a-z0-9]+/g, "");
+  const hanDescribes = (han.match(DESCRIPTION_HAN) || []).length > 0;
+  const hanLeft = han.replace(DESCRIPTION_HAN, "").replace(DESCRIPTION_HAN_FILLER, "");
+  const englishDescribes = words.some(word => DESCRIPTION_ENGLISH.has(word));
+  const englishLeft = words.filter(word => !DESCRIPTION_ENGLISH.has(word) && !DESCRIPTION_ENGLISH_FILLER.has(word));
+  return (hanDescribes || englishDescribes) && !hanLeft && !englishLeft.length;
+}
+
+// 题目问的是哪一类经历：先看分组（「项目经历」「Work Experience」「实习及工作经历」），分组看不出再看题目。
+// 实习和工作算同一类（只有一栏经历时实习照样能填进工作经历，分两栏时 refMatches 先按栏拦过）；同时说着两类的不算。
+function askedExperienceType(field) {
+  const kinds = text => {
+    const source = String(text ?? "").normalize("NFKC").toLowerCase();
+    const found = new Set();
+    if (/项目|\bprojects?\b/.test(source)) found.add("project");
+    if (/实习|工作|任职|职位|岗位|\b(?:work|employment|internships?|jobs?|role|position|professional)\b/.test(source)) found.add("work");
+    return found;
+  };
+  for (const text of [field.group, field.label]) {
+    const found = kinds(text);
+    if (found.size) return found.size === 1 ? [...found][0] : "";
+  }
+  return "";
+}
+
+// 资料项是哪一类经历的描述（「项目1描述」「工作1内容」「工作经历2-主要工作职责1」）：project 或 work，不是经历描述的给空串。
+// 和经历补全（experienceRecords）一样按本地配对用的字段名（recordKeys）认。
+function descriptionItemType(catalog, ref) {
+  const index = catalog.entries.findIndex(entry => entry.ref === ref);
+  if (index < 0) return "";
+  const key = String(catalog.recordKeys?.[index] ?? catalog.items.get(ref)?.key ?? "");
+  const numbered = /^(实习|工作|项目)(?:经历)?(\d+)[\s\-_:：]*(.+)$/.exec(key);
+  const type = numbered ? experienceSection(numbered[1]) : experienceSection(catalog.items.get(ref)?.group);
+  if (!type || experiencePart(numbered?.[3] || key, type) !== "description") return "";
+  return type === "project" ? "project" : "work";
 }
 
 // 题目去掉通用词以后剩下的字，是不是都落在相同的词上：按两个字一段比，一段和相同的词一样，这两个字就算落上了

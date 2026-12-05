@@ -243,6 +243,19 @@ test("fields the AI never saw are not counted as AI misses", () => {
     promptBytes: 300, aiMatches: 1, aiBlocked: 1, skippedNoContext: 0 } }), [["ai_unmatched", 1], ["not_written", 1]]);
 });
 
+// #649 B：worker 分批以后只有失败那几批的题没拿到结果，停下后没发的算没送 AI，别的批次里没答上的照旧算 AI 未匹配。
+test("with the worker's failed and unsent lists, only those fields lose their result", () => {
+  const base = { ...IFRAME_PAGE, fieldCount: 10, matched: 2, requested: true, stats: null };
+  const d = { errorCode: "timeout", ruleMatches: 0, aiFields: 10, promptBytes: 900, aiMatches: 2, skippedNoContext: 0, openUnanswered: 1 };
+  assert.deepEqual(core.fillDrops({ ...base, diagnostics: { ...d, failedIds: ["f3", "f4", "f5"], unsentIds: ["f9", "f10"] } }),
+    [["ai_unmatched", 2], ["open_question", 1], ["no_result", 3], ["not_sent", 2]]);
+  // 没有清单（旧 worker）：一次请求失败，送出去的都算没拿到结果。
+  assert.deepEqual(core.fillDrops({ ...base, diagnostics: d }), [["no_result", 8]]);
+  // 都答了的：清单为空，和以前一样。
+  assert.deepEqual(core.fillDrops({ ...base, diagnostics: { ...d, errorCode: "none", failedIds: [], unsentIds: [] } }),
+    [["ai_unmatched", 7], ["open_question", 1]]);
+});
+
 test("the longest valid lines still pass the allowlist instead of being dropped whole", () => {
   const big = 999999;
   const report = core.fillReport({ ...IFRAME_PAGE,
