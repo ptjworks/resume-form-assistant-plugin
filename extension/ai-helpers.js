@@ -219,6 +219,7 @@
     semanticizeParsedFields,
     normalizeParsedFields,
     normalizeDateValue,
+    numericDateText,
     pickerDate,
     rangeDateValue,
     rangeDateParts,
@@ -634,7 +635,7 @@
 
   function educationDate(value, allowPresent = false) {
     if (allowPresent && isPresentDate(value)) return "至今";
-    const raw = String(value).trim();
+    const raw = numericDateText(value).trim();
     if (!/^\d{4}(?:\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\s*[-/.]\s*\d{1,2}(?:\s*[-/.]\s*\d{1,2})?)$/.test(raw)) return "";
     const { year, month, day } = parseDateParts(raw) || {};
     const y = Number(year), m = Number(month), d = Number(day || 1), date = new Date(y, m - 1, d);
@@ -1538,7 +1539,7 @@
       case "phone":
         return /^[+\d][\d\s-]{6,}$/.test(text) && !CN_ID_VALUE.test(unspaced.replace(/-/g, ""));
       case "birth_date":
-        return /(\d{4}[-/.年]\d{1,2}([-/.\月]\d{1,2}日?)?)/.test(text);
+        return /(\d{4}[-/.年]\d{1,2}([-/.\月]\d{1,2}日?)?)/.test(numericDateText(text));
       case "gender":
         // 只写首字母的 M、F 只在选项里真有这一项时算（choiceValue 按选项换出来的）；选项要点开才看得到的，交给填写层。
         return /(男|女|male|female)/i.test(text)
@@ -1709,9 +1710,36 @@
     return validCalendarDate(month) ? month : "";
   }
 
+  // 英文简历的日期按原文存（「Sep 2023」「Sept. 2019」「5 Sep 2023」「Sep 5, 2023」）。月份名写全称、三字母缩写或 Sept，
+  // 可带点，不分大小写；必须是整个词（Marketing、Mayor 不算）。月份名在年前面，后面隔着点、逗号或空格接四位年份。
+  const EN_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const EN_MONTH_NAME = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])";
+  const EN_GAP = "(?:(?<=\\.)\\s*|\\s*,\\s*|\\s+)";
+  // 分组依次是：月份名前的日、月份名、月份名后的日、年。
+  const EN_DATE = `(?<![a-z0-9.])(?:(\\d{1,2})\\s+)?(${EN_MONTH_NAME})\\.?${EN_GAP}(?:(\\d{1,2})(?!\\d)(?:\\s*,\\s*|\\s+))?((?:19|20)\\d{2})(?!\\d)`;
+  const EN_DATE_ONLY = new RegExp(`^\\s*${EN_DATE}\\s*$`, "i");
+
+  function englishDateParts(raw) {
+    const hit = EN_DATE_ONLY.exec(String(raw ?? ""));
+    if (!hit) return null;
+    const [, dayBefore, name, dayAfter, year] = hit;
+    if (dayBefore && dayAfter) return null;
+    const month = String(EN_MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1);
+    return { year, month, day: dayBefore || dayAfter || null, hour: null, minute: null };
+  }
+
+  // 给只认数字写法的地方（教育经历、出生日期核对、按占位提示改写、日历）用：英文月份名的日期换成「2023-09」「2023-09-05」，
+  // 别的原样返回。
+  function numericDateText(value) {
+    const parsed = englishDateParts(value);
+    if (!parsed) return String(value ?? "");
+    const { year, month, day } = parsed;
+    return day ? `${year}-${pad2(month)}-${pad2(day)}` : `${year}-${pad2(month)}`;
+  }
+
   // 日期题收到一段起止（「2019.09-2023.06」，#301 北森）：题目或占位提示写明开始还是结束，就取前一个或后一个日期。
   // 「2023.09-至今」的结束取「至今」（#429）。两样都写了（起止时间）、都没写，或不是一段起止的，原样交回，由日期控件报日期不对。
-  const SPAN_DATE = /(?:19|20)\d{2}(?:\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\s*[\/\-.]\s*\d{1,2}(?!\d)(?:\s*[\/\-.]\s*\d{1,2}(?!\d))?|\s*年)?/g;
+  const SPAN_DATE = new RegExp(`${EN_DATE}|${/(?:19|20)\d{2}(?:\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\s*[\/\-.]\s*\d{1,2}(?!\d)(?:\s*[\/\-.]\s*\d{1,2}(?!\d))?|\s*年)?/.source}`, "gi");
   // 「起」「止」单独成词才算（「在校时间（起）」「在校时间：止」）：「发起」「起薪」「禁止」里的不算。
   const SPAN_START = /开始|起始|入学|入职|(?:^|[\s(（【\[:：])起(?=$|[\s)）】\]:：])|\b(?:start|from|begin|enrol|admission)/i;
   const SPAN_END = /结束|截止|终止|毕业|离职|(?:^|[\s(（【\[:：])止(?=$|[\s)）】\]:：])|\b(?:end|until)\b|\bgraduat/i;
@@ -1755,6 +1783,9 @@
 
   function parseDateParts(raw) {
     if (/(19|20)\d{2}.+(19|20)\d{2}/.test(raw)) return null;
+
+    const english = englishDateParts(raw);
+    if (english) return english;
 
     const chineseMatch = raw.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?(?:[T\s](\d{1,2}):(\d{1,2}))?/);
     if (chineseMatch) {
@@ -1809,7 +1840,7 @@
     if (/^https?:\/\//i.test(text)) return "网址";
     if (rangeDateParts(text)) return "起止日期";
     if (cetResult(text)) return "大学英语考试等级及成绩";
-    if (/^[\d\s年月日\/\-.:T]+$/.test(text) && parseDateParts(text)?.year) return "日期";
+    if (/^[\d\s年月日\/\-.:T]+$/.test(numericDateText(text)) && parseDateParts(text)?.year) return "日期";
     if (/^\d+$/.test(compact)) return `${compact.length} 位数字`;
     return text.length > 60 ? "长文本" : "";
   }
