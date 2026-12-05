@@ -2,6 +2,8 @@ import { installDesktopLink } from "./link/worker.mjs";
 import { installFeedback } from "./link/feedback.mjs";
 // #226 站点配方的存储规则（和内容脚本是同一份文件）：这些脚本只把接口挂到 self 上。
 // page-outline.js 用到 boss-campus.js 的站点判断，要先加载。
+import "./store-review.js";
+import "./update-reminder.js";
 import "./boss-campus.js";
 import "./page-outline.js";
 import "./deep-analysis.js";
@@ -93,6 +95,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   return false;
+});
+
+// 多个网页同时填完时，由后台串行更新本机填写次数。
+let reviewWrite = Promise.resolve();
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender?.id !== chrome.runtime.id) return false;
+  if (message?.type === "STORE_REVIEW_OPEN" && sender.url === chrome.runtime.getURL("sidepanel.html")) {
+    self.ResumeProStoreReview.open(chrome.storage.local, navigator.locks, () =>
+      chrome.tabs.create({ url: `${self.ResumeProUpdateReminder.STORE_URL}/reviews` })
+    ).then(sendResponse, () => sendResponse({ opened: false }));
+    return true;
+  }
+  if (message?.type !== "STORE_REVIEW_FILL_COMPLETED" || !sender.tab || sender.frameId !== 0) return false;
+  const update = reviewWrite.then(() => self.ResumeProStoreReview.completed(chrome.storage.local));
+  reviewWrite = update.then(() => {}, () => {});
+  update.then(due => sendResponse({ due }), () => sendResponse({ due: false }));
+  return true;
 });
 
 // 「AI 填写时发送资料原文」（#429，插件状态页的开关，默认关）只在这里读写，存在本机的 chrome.storage.local。

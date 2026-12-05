@@ -27,6 +27,9 @@
         </nav>
         <div class="topbar-status">
           <button type="button" id="runtime-pill" class="status-pill" data-tone="pending">正在读取浏览器注册…</button>
+          <button type="button" id="review-extension" class="topbar-review" title="在 Chrome 应用商店评价插件">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg>评价插件
+          </button>
           <button type="button" id="platform-account-open" class="topbar-gear platform-account-trigger" aria-label="账号" title="账号" data-platform="auth" data-platform-off>
             <span id="platform-account-top-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
           </button>
@@ -54,6 +57,7 @@
         <button type="button" id="update-notice-close" class="update-notice-close" aria-label="收起，下次打开还会提示" title="收起，下次打开还会提示"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
       <main>
+        <p id="review-extension-msg" class="settings-inline-msg" role="status"></p>
         <div id="feedback-consent"></div>
         <div id="usage-notice"></div>
         <div id="cloud-auto-notice" class="settings-callout" role="status" hidden><p id="cloud-auto-notice-text"></p><button id="cloud-auto-open" type="button">查看云备份计划</button></div>
