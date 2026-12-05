@@ -1,5 +1,5 @@
 import type { CommunityComment, CommunityNotification } from "../platform/community.ts";
-import { avatarTint, button, element, formatMoment, row } from "./elements.ts";
+import { button, element, formatMoment, row } from "./elements.ts";
 
 const name = (item: CommunityComment) => item.author?.nickname ?? "已删除用户";
 
@@ -25,6 +25,7 @@ export function paintDiscussion(options: {
   viewerId?: string;
   showAll?: () => void;
   loading?: boolean;
+  author: (item: CommunityComment) => HTMLElement;
   respond: (body: string, reply?: string, request?: string) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
   retry: () => void;
@@ -88,14 +89,11 @@ export function paintDiscussion(options: {
     const block = element("article", "", "community-comment");
     block.id = `comment-${item.id}`;
     block.tabIndex = -1;
-    const authorName = name(item);
-    const avatar = element("span", Array.from(authorName.trim())[0] || "友", "comment-avatar");
-    avatar.dataset.tint = avatarTint(authorName);
-    avatar.setAttribute("aria-hidden", "true");
     const { label, full } = formatMoment(item.created_at);
     const time = element("time", label);
     if (full) time.title = full;
-    const meta = row(avatar, element("strong", authorName), time);
+    const meta = options.author(item);
+    meta.append(time);
     if (item.author_id && item.author_id === options.authorId) meta.append(element("span", "作者", "comment-badge-author"));
     if (item.id === options.highlight) {
       block.classList.add("community-comment-highlight");

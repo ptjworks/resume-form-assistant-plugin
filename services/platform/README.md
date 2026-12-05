@@ -122,3 +122,13 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 ```
 
 使用原生 Supabase stack 时，用 `supabase stack status --output-format json` 生成同一个状态文件。
+
+## 关注、个人主页和拉黑（#603）
+
+在 #602 合并后，维护者验收版使用独立测试项目。应用社交迁移并更新 `platform-interactions`。开发版仍使用本页的社区开关。
+
+- `platform_community_feed` 增加可选的 `author` 和 `following_only`。关注页按帖子发布时间向后翻页，包含关注前已公开的帖子。游客预览继续使用独立入口。
+- `platform_community_profile` 接收 `{target}`，返回公开资料和关注、粉丝计数，以及当前账号对该用户的关注、拉黑状态。关注、粉丝名单使用 `platform_community_connections`，仅根据会话账号和 `followers` 方向查询，支持 `after_id` 分页。收藏继续使用本人收藏接口。
+- `platform-interactions` 的 `follow` 和 `block` 接收 `{profile_id, active}`。新增关注时写一条提醒。拉黑移除对方已有的关注关系，并阻止对方继续关注和在自己的帖子下发评论或回复。解除拉黑后可重新关注。
+
+双账号验收沿用 `tests/interactions-integration.ts`。桌面端从帖子或评论打开作者主页，关注后在「关注」页查看该作者的新旧公开帖，再检查自己的关注、粉丝名单和收藏。用第二个账号拉黑后，检查关注和评论均被服务器拒绝。

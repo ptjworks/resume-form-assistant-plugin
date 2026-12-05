@@ -270,6 +270,10 @@ impl Remote {
                 Some("invalid_option") => "invalid_option",
                 Some("poll_not_found") => "poll_not_found",
                 Some("poll_closed") => "poll_closed",
+                Some("interaction_blocked") => "interaction_blocked",
+                Some("profile_not_found") => "profile_not_found",
+                Some("invalid_interaction") => "invalid_interaction",
+                Some("account_unavailable") => "account_unavailable",
                 Some("already_voted") => "already_voted",
                 Some("post_not_found") => "post_not_found",
                 _ if status.as_u16() == 404
@@ -802,6 +806,16 @@ pub enum CommunityAction {
         related: bool,
         own: bool,
         cursor: Option<CommunityCursor>,
+        author: Option<uuid::Uuid>,
+        #[serde(default)]
+        following: bool,
+    },
+    Profile {
+        id: uuid::Uuid,
+    },
+    Connections {
+        followers: bool,
+        after: Option<uuid::Uuid>,
     },
     Comments {
         id: uuid::Uuid,
@@ -898,19 +912,37 @@ pub async fn platform_community_action(
             related,
             own,
             cursor,
-        } => (
-            "/rest/v1/rpc/platform_community_feed",
-            json!({
+            author,
+            following,
+        } => {
+            let mut filters = json!({
                 "keyword": keyword, "sort_order": if related { "related" } else { "latest" },
                 "own_only": own, "after_rank": cursor.as_ref().map(|item| item.rank),
                 "after_time": cursor.as_ref().map(|item| &item.time),
                 "after_id": cursor.as_ref().map(|item| item.id),
-            }),
+            });
+            if let Some(author) = author {
+                filters["author"] = json!(author);
+            }
+            if following {
+                filters["following_only"] = json!(true);
+            }
+            ("/rest/v1/rpc/platform_community_feed", filters, true, None)
+        }
+        CommunityAction::Profile { id } => (
+            "/rest/v1/rpc/platform_community_profile",
+            json!({"target":id}),
+            true,
+            None,
+        ),
+        CommunityAction::Connections { followers, after } => (
+            "/rest/v1/rpc/platform_community_connections",
+            json!({"followers":followers,"after_id":after}),
             true,
             None,
         ),
         CommunityAction::Comments { id, offset } => {
-            lookup = format!("/rest/v1/platform_comments?select=id,parent_id,reply_to_comment_id,author_id,body,created_at,author:platform_profiles!platform_comments_author_id_fkey(nickname),reply_to:platform_profiles!platform_comments_reply_to_user_id_fkey(nickname)&post_id=eq.{id}&order=created_at.asc,id.asc&limit=100&offset={offset}");
+            lookup = format!("/rest/v1/platform_comments?select=id,parent_id,reply_to_comment_id,author_id,body,created_at,author:platform_profiles!platform_comments_author_id_fkey(nickname,avatar_preset,avatar:platform_media!platform_media_profile_id_fkey(id)),reply_to:platform_profiles!platform_comments_reply_to_user_id_fkey(nickname)&post_id=eq.{id}&order=created_at.asc,id.asc&limit=100&offset={offset}");
             (lookup.as_str(), Value::Null, true, None)
         }
         CommunityAction::CommentAnchor { id } => (
@@ -920,7 +952,7 @@ pub async fn platform_community_action(
             None,
         ),
         CommunityAction::Notifications { offset, unread } => {
-            lookup = format!("/rest/v1/platform_notifications?select=id,event,post_id,comment_id,read_at,created_at,actor:platform_profiles!platform_notifications_actor_id_fkey(nickname)&order=created_at.desc,id.desc&limit=100&offset={offset}{}", if unread { "&read_at=is.null" } else { "" });
+            lookup = format!("/rest/v1/platform_notifications?select=id,event,post_id,comment_id,read_at,created_at,actor:platform_profiles!platform_notifications_actor_id_fkey(id,nickname)&order=created_at.desc,id.desc&limit=100&offset={offset}{}", if unread { "&read_at=is.null" } else { "" });
             (lookup.as_str(), Value::Null, true, None)
         }
         CommunityAction::MemberState { id } => (

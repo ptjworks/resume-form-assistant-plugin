@@ -24,6 +24,9 @@ export function codeOf(error: unknown) {
 
 const errors: Record<string, string> = {
   login_required: "登录状态已失效，请重新登录。",
+  profile_not_found: "该用户的主页已不可见。",
+  interaction_blocked: "对方已限制这项互动。",
+  invalid_interaction: "无法执行这项社区操作。",
   post_not_found: "这篇帖子已删除或不可见。",
   post_changed: "帖子版本已变化，请返回帖子重新打开后再编辑。",
   invalid_post: "请检查标题、正文和公司标签的长度。",

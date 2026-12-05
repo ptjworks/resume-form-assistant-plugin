@@ -127,7 +127,7 @@ begin
         or has_function_privilege(current_user, 'public.platform_community_detail(uuid)', 'execute')
         or has_function_privilege(current_user, 'public.platform_community_image(uuid)', 'execute')
         or has_function_privilege(current_user,
-            'public.platform_community_feed(text,text,boolean,integer,timestamptz,uuid)', 'execute') then
+            'public.platform_community_feed(text,text,boolean,integer,timestamptz,uuid,uuid,boolean)', 'execute') then
         raise exception 'Anonymous community RPC privilege leak';
     end if;
 end

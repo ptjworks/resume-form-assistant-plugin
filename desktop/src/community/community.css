@@ -332,31 +332,6 @@ main[data-view="community"] { display: flex; flex-direction: column; overflow: h
 .community-reading .community-copy { color: #27272a; font-size: 15px; }
 .community-reading-actions { border-top: 1px solid var(--community-line); padding-top: 12px; }
 
-.community-following-empty {
-  border: 1px solid var(--community-line);
-  border-radius: 14px;
-  background: #fff;
-  padding: 46px 24px;
-  text-align: center;
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
-}
-.community-following-icon {
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
-  background: #eef7f4;
-  color: #2f7a6c;
-  display: grid;
-  place-items: center;
-}
-.community-following-icon .icon { width: 24px; height: 24px; }
-.community-following-empty h3 { margin: 4px 0 0; font-size: 16px; color: #18181b; }
-.community-following-empty p { margin: 0; color: #71717a; font-size: 13.5px; max-width: 340px; }
-.community-following-cta { margin-top: 4px; border-radius: 999px; padding: 7px 18px; }
-
 .community-composer-lock { min-width: 0; margin: 0; padding: 0; border: 0; }
 .community-composer { display: grid; gap: 14px; }
 .community-composer > button { justify-self: start; }
@@ -601,3 +576,21 @@ main[data-view="community"] { display: flex; flex-direction: column; overflow: h
 .community-unread-dot { position: absolute; inset: 5px 5px auto auto; width: 8px; height: 8px; background: #e11d48; border: 1.5px solid #fff; border-radius: 50%; }
 .community-unread-count { border-radius: 999px; background: #fff1f2; padding: 0 7px; color: #e11d48; font-size: 12px; font-weight: 600; }
 .notif-popover-heading { justify-content: space-between; }
+
+button.community-person-link {
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+button.community-author.community-person-link {
+  background: transparent;
+  text-align: left;
+}
+button.community-author.community-person-link:hover,
+button.community-author.community-person-link:focus-visible {
+  text-decoration: underline;
+}
+.community-avatar, .comment-avatar { overflow: hidden; }
+.community-avatar img, .comment-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.community-profile-counts { gap: 16px; margin: 8px 0; }
+.community-connection { align-items: center; gap: 10px; padding: 10px 0; }

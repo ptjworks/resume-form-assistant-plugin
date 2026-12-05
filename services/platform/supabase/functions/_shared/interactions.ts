@@ -65,6 +65,20 @@ export async function interact(
         args: { target: post_id, choice: body.option_id },
       };
       break;
+    case "follow":
+    case "block":
+      if (!validId(body.profile_id) || typeof body.active !== "boolean") {
+        return response(400, { error: "invalid_interaction" });
+      }
+      action = {
+        rpc: "platform_community_set_relationship",
+        args: {
+          target: body.profile_id,
+          relationship: operation,
+          active: body.active,
+        },
+      };
+      break;
     case "like":
       if (!validId(post_id) || typeof body.active !== "boolean") {
         return response(400, { error: "invalid_interaction" });

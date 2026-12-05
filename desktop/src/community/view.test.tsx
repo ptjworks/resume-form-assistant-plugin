@@ -389,7 +389,7 @@ test("unread notifications disappear from the bell and highlight the exact neste
     id: "root-1", parent_id: null, reply_to_comment_id: null, author_id: "owner", author: { nickname: "面试者" },
     body: "面试问了什么？", created_at: post.created_at,
   }, {
-    id: "reply-1", parent_id: "root-1", reply_to_comment_id: "root-1", author_id: "owner", author: { nickname: "面试者" },
+    id: "reply-1", parent_id: "root-1", reply_to_comment_id: "root-1", author_id: "owner", author: { nickname: "面试者", avatar_preset: "leaf" },
     body: "主要是系统设计。", created_at: post.created_at,
   }];
   const notifications = vi.fn(async (_offset: number, unread: boolean) =>
@@ -406,7 +406,9 @@ test("unread notifications disappear from the bell and highlight the exact neste
   const scroll = vi.fn();
   Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
   try {
-    const { app } = fixture({ notifications, interact, comments, commentAnchor }, member);
+    const profile = vi.fn(async () => ({ id: thread[1].author_id, nickname: "面试者", avatar_preset: "leaf",
+      following_count: 0, follower_count: 0, following: false, blocked: false }));
+    const { app } = fixture({ notifications, interact, comments, commentAnchor, profile }, member);
     await app.activate();
     fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
     const popup = await screen.findByRole("region", { name: "未读提醒" });
@@ -422,6 +424,16 @@ test("unread notifications disappear from the bell and highlight the exact neste
     expect(interact).toHaveBeenCalledWith(member.user?.id, {
       operation: "notification_read", notification_id: "alert-1",
     });
+    const profileLink = within(comment).getByRole("button", { name: "查看 面试者 的主页" });
+    expect(profileLink.textContent).toBe("◆");
+    fireEvent.click(profileLink);
+    expect(await screen.findByRole("heading", { name: "面试者" })).toBeDefined();
+    expect(profile).toHaveBeenCalledExactlyOnceWith(thread[1].author_id);
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    expect(await screen.findByRole("heading", { name: "提醒关联评论" })).toBeDefined();
+    expect(document.getElementById("comment-reply-1")?.classList.contains("community-comment-highlight")).toBe(true);
+    expect(commentAnchor).toHaveBeenCalledTimes(1);
+    expect(comments).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "查看全部评论" }));
     expect(await screen.findByRole("heading", { name: "全部评论（102）" })).toBeDefined();
     expect(comments.mock.calls).toEqual([[post.id, 0], [post.id, 100]]);
@@ -631,5 +643,124 @@ test("a favorite write remains visible when an older detail read finishes last",
   resolveDetail(unfavorited);
   await Promise.resolve();
   expect(screen.getByRole("button", { name: "已收藏" }).getAttribute("aria-pressed")).toBe("true");
+  app.leave();
+});
+
+test("a guest can cancel opening a post author or continue to their profile after login", async () => {
+  const author = { id: "remote-author", nickname: "合成作者", avatar_preset: "leaf",
+    following_count: 2, follower_count: 3, following: false, blocked: false };
+  const profile = vi.fn(async () => author);
+  const { app, resolve, service, requestLogin, root } = fixture({
+    profile, detail: vi.fn(async () => ({ ...post, author_id: author.id })),
+  });
+  await app.activate();
+
+  fireEvent.click(within(root.querySelector(".post-card")!).getByRole("button", { name: "查看 合成作者 的主页" }));
+  await waitFor(() => expect(requestLogin).toHaveBeenCalledTimes(1));
+  resolve(guest);
+  await waitFor(() => expect(root.querySelector('[data-screen="home"]')).not.toBeNull());
+  expect(profile).not.toHaveBeenCalled();
+
+  fireEvent.click(within(root.querySelector(".post-card")!).getByRole("button", { name: "合成作者" }));
+  await waitFor(() => expect(requestLogin).toHaveBeenCalledTimes(2));
+  resolve(member);
+  expect(await screen.findByRole("heading", { name: "合成作者" })).toBeDefined();
+  expect(service.detail).toHaveBeenCalledWith(post.id);
+  expect(service.feed).toHaveBeenCalledWith(expect.objectContaining({ author: author.id }));
+  expect(screen.getByText("粉丝 3")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "粉丝 3" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "收藏帖子" })).toBeNull();
+  app.leave();
+});
+
+test("comment identity opens a profile with follow and block actions and the following tab uses the feed", async () => {
+  const author = { id: "commenter-id", nickname: "楼中作者", following_count: 0, follower_count: 0,
+    following: false, blocked: false };
+  const item = { id: "comment-1", parent_id: null, reply_to_comment_id: null, author_id: author.id,
+    author: { nickname: author.nickname }, body: "合成评论", created_at: post.created_at };
+  const interact = vi.fn<CommunityService["interact"]>(async (_owner, interaction) => {
+    if (interaction.operation === "follow") {
+      author.following = interaction.active;
+      author.follower_count = Number(interaction.active);
+    } else if (interaction.operation === "block") author.blocked = interaction.active;
+  });
+  const { app, service, root } = fixture({
+    interact, profile: vi.fn(async () => ({ ...author })), comments: vi.fn(async () => [item]),
+  }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: post.title! }));
+  const comment = await screen.findByText("合成评论");
+  fireEvent.click(within(comment.closest("article")!).getByRole("button", { name: "查看 楼中作者 的主页" }));
+  fireEvent.click(await screen.findByRole("button", { name: "关注此人" }));
+  expect(await screen.findByRole("button", { name: "取消关注" })).toBeDefined();
+  expect(screen.getByText("粉丝 1")).toBeDefined();
+  expect(interact).toHaveBeenCalledWith(member.user?.id, { operation: "follow", profile_id: author.id, active: true });
+
+  fireEvent.click(screen.getByRole("button", { name: "拉黑" }));
+  fireEvent.click(await screen.findByRole("button", { name: "解除拉黑" }));
+  expect(await screen.findByRole("button", { name: "拉黑" })).toBeDefined();
+  expect(interact).toHaveBeenLastCalledWith(member.user?.id, { operation: "block", profile_id: author.id, active: false });
+
+  fireEvent.click(screen.getByRole("button", { name: "取消关注" }));
+  expect(await screen.findByRole("button", { name: "关注此人" })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "关注" }));
+  await waitFor(() => expect(service.feed).toHaveBeenCalledWith(expect.objectContaining({ following: true, sort: "latest" })));
+  expect(root.querySelector('[data-screen="following"] .community-post')).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "关注此人" })).toBeNull();
+  app.leave();
+});
+
+test("one's own profile exposes connections and bookmarks, and clears them on sign-out", async () => {
+  const id = member.user!.id;
+  const followed = { id: "remote-author", nickname: "合成作者" };
+  const profile = vi.fn(async () => ({ id, nickname: "合成读者", following_count: 1, follower_count: 2,
+    following: false, blocked: false }));
+  const connections = vi.fn(async () => [followed]);
+  const bookmarks = vi.fn(async () => ({ items: [], next_cursor: null }));
+  const { app, resolve, root } = fixture({
+    profile, connections, bookmarks, detail: vi.fn(async () => ({ ...post, author_id: id, author_name: "合成读者" })),
+  }, member);
+  await app.activate();
+
+  fireEvent.click(await screen.findByRole("button", { name: post.title! }));
+  fireEvent.click(await screen.findByRole("button", { name: "合成读者" }));
+  fireEvent.click(await screen.findByRole("button", { name: "关注 1" }));
+  expect(await screen.findByRole("heading", { name: "我的关注" })).toBeDefined();
+  expect(await screen.findByRole("button", { name: "合成作者" })).toBeDefined();
+  expect(connections).toHaveBeenCalledWith(false, undefined);
+
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  fireEvent.click(await screen.findByRole("button", { name: "粉丝 2" }));
+  expect(await screen.findByRole("heading", { name: "我的粉丝" })).toBeDefined();
+  expect(connections).toHaveBeenLastCalledWith(true, undefined);
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  fireEvent.click(await screen.findByRole("button", { name: "收藏帖子" }));
+  expect(await screen.findByText("没有收藏帖子。")).toBeDefined();
+  expect(bookmarks).toHaveBeenCalledWith("", undefined);
+  expect(screen.queryByRole("button", { name: "关注此人" })).toBeNull();
+  resolve(guest);
+  await waitFor(() => expect(root.querySelector('[data-screen="home"]')).not.toBeNull());
+  expect(screen.queryByRole("button", { name: "粉丝 2" })).toBeNull();
+  app.leave();
+});
+
+test("a follow notification opens the follower's profile and marks the notice read", async () => {
+  const follower = { id: "follower-id", nickname: "新关注读者", following_count: 1, follower_count: 0,
+    following: false, blocked: false };
+  const item = { id: "follow-alert", event: "follow" as const, post_id: null, comment_id: null,
+    read_at: null, created_at: post.created_at, actor: { id: follower.id, nickname: follower.nickname } };
+  const profile = vi.fn(async () => follower);
+  const interact = vi.fn(async () => {});
+  const { app, service } = fixture({ profile, interact, notifications: async () => [item] }, member);
+  await app.activate();
+  fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+  const popup = await screen.findByRole("region", { name: "未读提醒" });
+  fireEvent.click(await within(popup).findByRole("button", { name: /新关注读者.*关注了你/ }));
+  expect(await screen.findByRole("heading", { name: "新关注读者" })).toBeDefined();
+  expect(profile).toHaveBeenCalledWith(follower.id);
+  expect(interact).toHaveBeenCalledWith(member.user?.id, {
+    operation: "notification_read", notification_id: item.id,
+  });
+  expect(service.detail).not.toHaveBeenCalled();
   app.leave();
 });

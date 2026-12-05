@@ -2,7 +2,25 @@ import type { Invoke } from "../api.ts";
 
 export type CommunitySort = "related" | "latest";
 
-interface PostHeading {
+export interface CommunityAvatar {
+  avatar_preset?: string | null;
+  avatar_id?: string | null;
+}
+
+export interface CommunityIdentity extends CommunityAvatar {
+  id: string;
+  nickname: string;
+}
+
+export interface CommunityProfile extends CommunityIdentity {
+  following_count: number;
+  follower_count: number;
+  following: boolean;
+  blocked: boolean;
+}
+
+interface PostHeading extends CommunityAvatar {
+  author_id?: string | null;
   id: string;
   author_name: string;
   title: string | null;
@@ -18,7 +36,6 @@ export interface CommunityPreview extends PostHeading {
 }
 
 export interface CommunityPost extends PostHeading {
-  author_id?: string | null;
   body: string;
   can_edit: boolean;
 }
@@ -69,7 +86,7 @@ export interface CommunityComment {
   parent_id: string | null;
   reply_to_comment_id: string | null;
   author_id: string | null;
-  author: { nickname: string } | null;
+  author: (CommunityAvatar & { nickname: string; avatar?: { id: string } | null }) | null;
   reply_to?: { nickname: string } | null;
   body: string | null;
   created_at: string;
@@ -86,9 +103,10 @@ export interface CommunityNotification {
   comment_id: string | null;
   read_at: string | null;
   created_at: string;
-  actor: { nickname: string } | null;
+  actor: { id?: string; nickname: string } | null;
 }
 export type CommunityInteraction =
+  | { operation: "follow" | "block"; profile_id: string; active: boolean }
   | { operation: "like"; post_id: string; active: boolean }
   | { operation: "notification_read"; notification_id: string }
   | { operation: "comment_delete"; post_id: string; comment_id: string }
@@ -97,7 +115,12 @@ export type CommunityInteraction =
 
 export interface CommunityService {
   preview(): Promise<{ items: CommunityPreview[]; has_more: boolean }>;
-  feed(query: { keyword?: string; sort?: CommunitySort; own?: boolean; cursor?: CommunityCursor }): Promise<CommunityPage>;
+  feed(query: {
+    keyword?: string; sort?: CommunitySort; own?: boolean; cursor?: CommunityCursor;
+    author?: string; following?: boolean;
+  }): Promise<CommunityPage>;
+  profile(id: string): Promise<CommunityProfile | null>;
+  connections(followers: boolean, after?: string): Promise<CommunityIdentity[]>;
   comments(id: string, offset: number): Promise<CommunityComment[]>;
   commentAnchor(id: string): Promise<CommunityCommentAnchor | null>;
   notifications(offset: number, unread: boolean): Promise<CommunityNotification[]>;
@@ -119,8 +142,10 @@ export function createRemoteCommunity(invoke: Invoke): CommunityService {
     invoke<T>("platform_community_action", { action: { kind, ...parameters } });
   return {
     preview: () => operate("preview"),
-    feed: ({ keyword = "", sort = "latest", own = false, cursor = null }) =>
-      operate("feed", { keyword, related: sort === "related", own, cursor }),
+    feed: ({ keyword = "", sort = "latest", own = false, cursor = null, author, following }) =>
+      operate("feed", { keyword, related: sort === "related", own, cursor, author, following }),
+    profile: id => operate("profile", { id }),
+    connections: (followers, after) => operate("connections", { followers, after: after ?? null }),
     comments: (id, offset) => operate("comments", { id, offset }),
     commentAnchor: id => operate("comment_anchor", { id }),
     notifications: (offset, unread) => operate("notifications", { offset, unread }),
