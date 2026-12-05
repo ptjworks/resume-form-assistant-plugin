@@ -95,7 +95,7 @@ Sidecar（[Embedding External Binaries](https://v2.tauri.app/develop/sidecar/)�
 
 插件与桌面 **版本号不必相等**；共享 `protocolVersion`。产品名建议 **Resume Pro Desktop**。NM host 名建议 `com.resumepro.desktop`（Chrome `name` 规则）。
 
-当前插件 [`LICENSE`](../../LICENSE) 为 MIT。桌面模块许可 **未定案**。
+插件和桌面端都按 [`LICENSE`](../../LICENSE)（PolyForm Noncommercial License 1.0.0）发布；v0.5.2 及更早的发布仍按 MIT 适用。
 
 ### 3.4 进程角色（平台无关契约）
 

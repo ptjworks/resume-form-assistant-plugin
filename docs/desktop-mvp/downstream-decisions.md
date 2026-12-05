@@ -119,7 +119,7 @@ flowchart TB
 13. 插件 Key 留扩展存储；桌面 Key 进 OS 凭据库。
 14. 填写留档默认元数据；业务信封 64 KiB；快照文件 ≤ 2 MiB。
 15. 备份不加密；Windows NSIS per-user；macOS dmg。
-16. 当前插件 MIT ≠ 未来桌面模块许可已定。
+16. 当前插件 MIT ≠ 未来桌面模块许可已定。（2026-12 起插件和桌面端都改为 PolyForm Noncommercial License 1.0.0，见根目录 README「许可证」。）
 
 ---
 
