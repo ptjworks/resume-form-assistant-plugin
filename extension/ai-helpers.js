@@ -331,15 +331,16 @@
     + "|(?:1[0-2]|0?[1-9])\\s*[-/.]\\s*(?:(?:3[01]|[12]\\d|0?[1-9])\\s*[-/.]\\s*)?(?:19|20)\\d{2})";
   const DATE_TOKEN = new RegExp(`(?<![\\dA-Za-z])(?<!\\d\\s*[-—–/.·_]\\s*)${WHOLE_DATE}(?:\\s*[-—–~～至到]\\s*${WHOLE_DATE})?`
     + "(?![\\dA-Za-z])(?!\\s*[-—–/.·_]\\s*\\d)", "g");
-  // 网址：带 http、www.，或域名后面跟着路径。只收网址里会有的字符，紧跟着的中文和逗号后面的内容照查。
-  const URL_TOKEN = /(?:https?:\/\/|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[a-z0-9\-._~\/?#=&%:+]*/gi;
+  // 网址：带 http、www.，或域名后面跟着路径（邮箱 @ 后面的域名不从中间当网址起点）。只收网址里会有的字符，
+  // 紧跟着的中文和逗号后面的内容照查。
+  const URL_TOKEN = /(?:https?:\/\/|www\.|(?<![@a-z0-9.-])(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[a-z0-9\-._~\/?#=&%:+@]*/gi;
 
-  // 号码或邮箱：和 profile-fields.js 的 looksLikeIdentifier 同一口径（不含网址）。邮箱，或网址和日期以外的地方
-  // 连着（中间只隔分隔符）5 位以上数字（手机号、证件号、银行卡号）。
+  // 号码或邮箱：和 profile-fields.js 的 looksLikeIdentifier 同一口径（不含网址）。先去掉网址，剩下的里面有邮箱地址，
+  // 或日期以外的地方连着（中间只隔分隔符）5 位以上数字（手机号、证件号、银行卡号）。
   function looksPrivate(value) {
-    const text = String(value ?? "").normalize("NFKC");
-    return text.includes("@")
-      || /\d{5,}/.test(text.replace(URL_TOKEN, "|").replace(DATE_TOKEN, "|").replace(/[\s\-—–().·+/,_]/g, ""));
+    const text = String(value ?? "").normalize("NFKC").replace(URL_TOKEN, "#");
+    return /[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)
+      || /\d{5,}/.test(text.replace(DATE_TOKEN, "#").replace(/[\s\-—–().·+/,_:;|、]/g, ""));
   }
 
   // 只看字段自己的文字：group 是所属区块（「联系方式」「家庭成员」），会把「地址」「QQ」也带成电话。
@@ -2001,7 +2002,7 @@
       .flatMap((option) => (typeof option === "object" && option !== null ? [option.text, option.value] : [option]))
       .map(normalizeText).filter(Boolean);
     const form = forms.find((item) => written.includes(normalizeText(item)));
-    if (form || part !== "month") return form || "";
+    if (form || part !== "month" || number < 1 || number > 12) return form || "";
     // #649 英文月份名的下拉：给选项上的写法（「September」「Sep」）。月份名可能只写在 value 上。
     const named = offered.flatMap((option) => (typeof option === "object" && option !== null ? [option.text, option.value] : [option]))
       .map((text) => String(text ?? "").trim()).find((text) => englishMonth(text) === number);

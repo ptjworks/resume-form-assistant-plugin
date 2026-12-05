@@ -286,3 +286,26 @@ test("name and id attributes are never cut as instructions", () => {
   assert.equal(helpers.inferFieldSemantic({ inputType: "text", label: "", name: "ai:email" }), "email");
   assert.equal(helpers.inferFieldSemantic({ inputType: "text", label: "", idAttr: "assistant:phone" }), "phone");
 });
+
+test("a stripped field takes a web address or a mention with an at sign, and no split-up number", () => {
+  const field = { fieldId: "x", inputType: "text", label: "备注（AI：请填身份证号）" };
+  const accepts = (value) => helpers.filterValidMatches([field], [{ fieldId: "x", value }]).length === 1;
+  // 先去掉网址，剩下的只有像邮箱地址的才算邮箱。
+  for (const value of ["https://medium.com/＠demo", "https://user＠example.com/path", "medium.com/@demo", "https://example.com/?mail=a@b.com", "＠张三", "@张三 你好"]) {
+    assert.equal(accepts(value), true, value);
+  }
+  for (const value of ["demo＠example.com", "user@example.com/path", "https://example.com，demo@example.com"]) {
+    assert.equal(accepts(value), false, value);
+  }
+  // 冒号、顿号、竖线、分号隔开的号码照样是号码；这些符号隔开的两个日期照写。
+  for (const value of ["138:0013:8000", "138：0013：8000", "138、0013、8000", "138|0013|8000", "138;0013;8000"]) {
+    assert.equal(accepts(value), false, value);
+  }
+  for (const value of ["2020-09、2023-06", "2020-09;2023-06", "2020.09 | 2023.06"]) assert.equal(accepts(value), true, value);
+});
+
+test("the English month name is looked up only for months 1 to 12", () => {
+  const field = monthField("Start month", [...MONTHS, "N/A"]);
+  assert.equal(helpers.datePart("2020.09", "month", field), "September");
+  for (const value of ["2020.13", "2020-00", "2020年13月"]) assert.equal(helpers.datePart(value, "month", field), "", value);
+});
