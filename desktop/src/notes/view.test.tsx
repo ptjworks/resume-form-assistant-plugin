@@ -424,6 +424,14 @@ test("the community card opens the complete inline editor and the notebook form 
   await vi.waitFor(() => expect(root.querySelector('.ProseMirror[aria-label="心得正文"]')).not.toBeNull());
   expect(root.querySelector(".notes-sidebar")).toBe(rail);
   expect(root.querySelector(".notes-edit-header [aria-label='字体']")).not.toBeNull();
+  const details = root.querySelector(".notes-editor-details")!;
+  const date = details.querySelector(".notes-edit-date")!;
+  expect(date.querySelector(".icon")).not.toBeNull();
+  expect(date.querySelector('input[aria-label="记录日期"]')).not.toBeNull();
+  expect(details.querySelector(".notes-actions > :last-child")?.textContent).toBe("返回列表");
+  const toolbarEnd = root.querySelector(".notes-format-end")!;
+  expect(toolbarEnd.querySelector('[aria-label="插入图片"]')).not.toBeNull();
+  expect(toolbarEnd.querySelector('[aria-label="更多编辑工具"]')).not.toBeNull();
   const picker = root.querySelector<HTMLButtonElement>(".notes-picker-trigger")!;
   picker.click();
   button("新建心得本…", root).click();

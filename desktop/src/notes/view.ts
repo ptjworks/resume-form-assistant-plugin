@@ -1378,6 +1378,7 @@ export function mountNotes(
       container.append(...items.map(entry => entry.control));
       toolbar.append(container);
       groups.push({ element: container, items });
+      return container;
     }
 
     group(
@@ -1437,7 +1438,7 @@ export function mountNotes(
       item("ordered", "编号列表", tool("编号列表", () => editor.chain().focus().toggleOrderedList().run(), notesIcon("numbered"), () => editor.isActive("orderedList"))),
     );
     const imagePicker = fileInput(imageTypes, files => queueFiles(session, () => loadImages(files)));
-    group(
+    const insertTools = group(
       item("image", "插入图片", tool("插入图片", () => imagePicker.click(), notesIcon("image"))),
       item("code", "插入代码示例", tool("插入代码示例", () => {
         if (!insertCodeExample(editor)) notify("无法插入代码示例，请换一个位置重试。", true);
@@ -1505,7 +1506,11 @@ export function mountNotes(
       more.open = false;
       summary.focus();
     });
-    toolbar.append(more);
+    if (workspace) {
+      const end = element("div", undefined, "notes-format-end");
+      insertTools.after(end);
+      end.append(insertTools, more);
+    } else toolbar.append(more);
     updatePinned();
     const update = () => controls.forEach(control => control());
     editor.on("transaction", update);
@@ -1599,22 +1604,31 @@ export function mountNotes(
       });
       rail.setAttribute("aria-expanded", String(!root.classList.contains("notes-rail-hidden")));
       rail.textContent = root.classList.contains("notes-rail-hidden") ? "展开目录" : "收起目录";
+      rail.classList.add("notes-editor-rail");
       actions.prepend(rail);
       const post = button("脱敏写成帖子", () => void withTransition(async () => {
         if (!(await flush(session))) return;
         openCommunityNote?.(session.id);
-      }));
-      actions.append(post);
+      }), "notes-editor-post");
+      done.before(post);
       metadata.append(notebookPicker(session));
     } else metadata.append(notesBreadcrumb(parent));
-    metadata.append(notesIcon("calendar"), date);
+    const recordDate = element("span", undefined, "notes-edit-date");
+    recordDate.append(notesIcon("calendar"), date);
+    metadata.append(recordDate);
     const application = element("span");
     const showApplication = () => { application.replaceChildren(); appendApplication(application, session.folder); };
     showApplication();
     metadata.addEventListener("notes-notebook-changed", showApplication);
     metadata.append(application);
-    context.append(title, metadata);
-    heading.append(context, actions);
+    if (workspace) {
+      context.classList.add("notes-editor-details");
+      context.append(metadata, actions);
+      heading.append(title, context);
+    } else {
+      context.append(title, metadata);
+      heading.append(context, actions);
+    }
     header.append(heading, editorToolbar(session));
     const footer = element("p", "正文自动保存 · 可粘贴或把截图拖入正文", "notes-document-footer");
     footer.append(pasteNotice);
@@ -1650,7 +1664,7 @@ export function mountNotes(
     const field = element("span", "收入心得本：", "notes-picker");
     const anchor = element("span", undefined, "picker-anchor");
     let outside: AbortController | undefined;
-    const trigger = button(session.folder.name, () => {
+    const trigger = button("", () => {
       if (!panel.hidden) { close(); return; }
       panel.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
@@ -1667,7 +1681,8 @@ export function mountNotes(
       paint();
       panel.querySelector("button")?.focus();
     }, "notes-picker-trigger");
-    trigger.append(notesIcon("chevron"));
+    const triggerName = element("span", session.folder.name);
+    trigger.append(triggerName, notesIcon("chevron"));
     trigger.setAttribute("aria-haspopup", "dialog");
     trigger.setAttribute("aria-expanded", "false");
     const panel = element("div", undefined, "notes-picker-popover");
@@ -1696,7 +1711,7 @@ export function mountNotes(
           await change({ kind: "move", id: session.id, folderId: target.id }, session.epoch);
           session.folder = target;
           selectedFolder = target.id;
-          trigger.replaceChildren(target.name, notesIcon("chevron"));
+          triggerName.textContent = target.name;
           field.dispatchEvent(new Event("notes-notebook-changed", { bubbles: true }));
         });
         session.loading = move.then(() => {}, () => {});

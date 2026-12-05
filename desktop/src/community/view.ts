@@ -7,7 +7,7 @@ import type { PlatformServices } from "../platform/registry.ts";
 import type { AuthSession } from "../platform/types.ts";
 import { paintComposer, type ComposerState } from "./composer.ts";
 import { communityDraftStore, type CommunityDrafts, type Draft } from "./drafts.ts";
-import { button, codeOf, element, errorText, imageSource, row, showPicture, tagsOf } from "./elements.ts";
+import { avatarTint, button, codeOf, element, errorText, formatMoment, imageSource, row, showPicture, tagsOf } from "./elements.ts";
 import { paintDiscussion, paintNotification } from "./discussion.ts";
 import { isPicture, readLocalPicture, readSourceNotes, type SourceNote } from "./local.ts";
 
@@ -482,6 +482,7 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function thumbnails(frame: Frame, post: { id: string; images: string[] }) {
     const strip = element("div", "", "community-thumbnails");
+    strip.dataset.count = String(Math.min(post.images.length, 3));
     post.images.forEach((id, index) => {
       const picture = element("img");
       picture.alt = "";
@@ -505,16 +506,14 @@ export function mountCommunity(root: HTMLElement, options: {
   function metadata(post: { author_name: string; created_at: string; edited_at: string | null }) {
     const line = element("div", "", "community-post-meta");
     const avatar = element("span", Array.from(post.author_name.trim())[0] || "访", "community-avatar");
-    const color = Array.from(post.author_name).reduce((sum, char) => sum + (char.codePointAt(0) ?? 0), 0);
-    avatar.dataset.tint = String(color % 4);
+    avatar.dataset.tint = avatarTint(post.author_name);
     avatar.setAttribute("aria-hidden", "true");
     const identity = element("div", "", "community-identity");
     const byline = element("div", "", "community-byline");
-    const date = new Date(post.created_at);
-    const timestamp = element("time", Number.isNaN(date.valueOf()) ? "" : date.toLocaleString("zh-CN", {
-      month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-    }));
+    const { label, full } = formatMoment(post.created_at);
+    const timestamp = element("time", label);
     timestamp.dateTime = post.created_at;
+    if (full) timestamp.title = full;
     byline.append(timestamp);
     if (post.edited_at) byline.append(element("span", "已编辑"));
     identity.append(element("span", post.author_name, "community-author"), byline);
@@ -531,6 +530,7 @@ export function mountCommunity(root: HTMLElement, options: {
     comment: '<path d="M20 11a7.8 7.8 0 0 1-8 7 8.9 8.9 0 0 1-3.3-.6L4 19l1-4A6.6 6.6 0 0 1 4 11a8.1 8.1 0 0 1 16 0Z"/>',
     bookmark: '<path d="M6.5 4.5h11v15L12 16l-5.5 3.5Z"/>',
     history: '<path d="M3 11a9 9 0 1 1 3 7m-3-7V5m0 6h6m3-4v5l3 2"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>',
   };
 
   function icon(name: keyof typeof iconPaths) {
@@ -819,6 +819,7 @@ export function mountCommunity(root: HTMLElement, options: {
       })();
     }), "post-action");
     like.dataset.postLike = "";
+    like.dataset.actionKind = "like";
     (like.lastElementChild as HTMLElement).dataset.likes = "";
     like.setAttribute("aria-pressed", String(liked.get(id) ?? false));
     const comments = iconButton(stats ? `${stats.comments} 条讨论` : "讨论", "comment", () => {
@@ -826,10 +827,12 @@ export function mountCommunity(root: HTMLElement, options: {
         document.getElementById("community-comments")?.scrollIntoView({ block: "start" });
       } else openPost(frame, id);
     }, "post-action");
+    comments.dataset.actionKind = "comment";
     (comments.lastElementChild as HTMLElement).dataset.comments = "";
     const active = favorites.has(id);
     const bookmark = iconButton(active ? "已收藏" : "收藏", "bookmark", () => void toggleFavorite(frame, id), "post-action");
     bookmark.dataset.postFavorite = id;
+    bookmark.dataset.actionKind = "bookmark";
     bookmark.setAttribute("aria-pressed", String(active));
     group.append(like, comments, bookmark);
     actions.append(group);
@@ -889,6 +892,22 @@ export function mountCommunity(root: HTMLElement, options: {
       companies.classList.add("community-bookmark-filters");
       box.append(companies);
     }
+    if (frame.kind === "home") {
+      const startCompose = () => gated(frame, account => {
+        void leaveWorkspace().then(ok => { if (ok && isCurrent(frame)) openComposer(newDraft(account.id)); });
+      });
+      const promptName = user?.displayName?.trim() || "我";
+      const quickAvatar = element("span", Array.from(promptName)[0], "community-avatar");
+      quickAvatar.dataset.tint = avatarTint(promptName);
+      quickAvatar.setAttribute("aria-hidden", "true");
+      const quickPrompt = element("div", "", "community-quick-prompt");
+      quickPrompt.append(
+        quickAvatar,
+        button("刚面完一场？顺手分享一道真题或复盘心得…", startCompose, "community-quick-prompt-input"),
+        button("发一条", startCompose, "community-quick-prompt-cta"),
+      );
+      box.append(quickPrompt);
+    }
     const list = element("div", "", "community-list community-stream");
     for (const item of frame.rows) {
       const own = frame.kind === "posts";
@@ -908,6 +927,27 @@ export function mountCommunity(root: HTMLElement, options: {
         head.append(menu);
       }
       card.append(head);
+
+      const body = element("div", "", own || saved ? "mine-item-body-row" : "community-post-text");
+      const text = element("div", "", "community-post-text");
+      const excerpt = item.excerpt.trim() + (item.truncated ? "…" : "");
+      const label = item.title?.trim();
+      const open = button(label || excerpt || "查看详情", read,
+        label ? "community-post-link" : own || saved ? "community-post-link community-excerpt-link" : "community-post-link community-excerpt-link community-excerpt-clamped");
+      const preview = label ? element("p", excerpt, own || saved ? "community-excerpt" : "community-excerpt community-excerpt-clamped") : open;
+      if (label) {
+        const title = element("h2", "", "community-post-title");
+        title.append(open);
+        text.append(title, preview);
+      } else text.append(open);
+      const expandedText = element("p", "", "community-excerpt");
+      expandedText.hidden = true;
+      text.append(expandedText);
+      body.append(text);
+      if ((own || saved) && item.images.length) body.append(thumbnails(frame, { ...item, images: item.images.slice(0, 1) }));
+      card.append(body);
+      if (!own && !saved && item.images.length) card.append(thumbnails(frame, item));
+
       const tags = element("div", "", "community-tags");
       for (const tag of item.company_tags) {
         const company = button(tag, () => {
@@ -922,25 +962,6 @@ export function mountCommunity(root: HTMLElement, options: {
         tags.append(company);
       }
       if (tags.children.length) card.append(tags);
-
-      const body = element("div", "", own || saved ? "mine-item-body-row" : "community-post-text");
-      const text = element("div", "", "community-post-text");
-      const excerpt = item.excerpt.trim() + (item.truncated ? "…" : "");
-      const label = item.title?.trim();
-      const open = button(label || excerpt || "查看详情", read, label ? "community-post-link" : "community-post-link community-excerpt-link");
-      const preview = label ? element("p", excerpt, "community-excerpt") : open;
-      if (label) {
-        const title = element("h2", "", "community-post-title");
-        title.append(open);
-        text.append(title, preview);
-      } else text.append(open);
-      const expandedText = element("p", "", "community-excerpt");
-      expandedText.hidden = true;
-      text.append(expandedText);
-      body.append(text);
-      if ((own || saved) && item.images.length) body.append(thumbnails(frame, { ...item, images: item.images.slice(0, 1) }));
-      card.append(body);
-      if (!own && !saved && item.images.length) card.append(thumbnails(frame, item));
 
       if (own || saved) {
         const footer = row();
@@ -998,7 +1019,23 @@ export function mountCommunity(root: HTMLElement, options: {
         bottom.append(element("p", frame.kind === "search" ? "没有找到相关帖子，试试其他关键词。"
           : frame.kind === "posts" ? "你还没有发布帖子。" : frame.kind === "bookmarks" ? "没有收藏帖子。" : "暂无公开帖子。", "community-end"));
       } else if (atEnd(frame)) {
-        bottom.append(element("p", "已到底", "community-end"));
+        if (frame.kind === "home") {
+          const end = element("div", "", "community-end community-end-row");
+          end.append(
+            element("span", "已到底"),
+            (() => {
+              const sep = element("span", "·", "community-end-sep");
+              sep.setAttribute("aria-hidden", "true");
+              return sep;
+            })(),
+            button("不如去分享一篇你的面经？", () => gated(frame, account => {
+              void leaveWorkspace().then(ok => { if (ok && isCurrent(frame)) openComposer(newDraft(account.id)); });
+            }), "community-end-cta"),
+          );
+          bottom.append(end);
+        } else {
+          bottom.append(element("p", "已到底", "community-end"));
+        }
       } else if (user) {
         bottom.append(button("加载更多", () => void loadFeed(frame, true), "community-load-more"));
       } else {
@@ -1227,10 +1264,10 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function paintMineHeader(tab: Mine, box: HTMLElement) {
     const header = element("header", "", "community-mine-header");
-    const backButton = button("返回", () => void back(), "community-back");
     const identity = element("div", "", "community-profile-identity");
     const name = user?.displayName || "我的空间";
     const avatar = element("span", Array.from(name)[0], "community-avatar");
+    avatar.dataset.tint = avatarTint(name);
     avatar.setAttribute("aria-hidden", "true");
     identity.append(avatar, element("h1", name));
     const historyButton = iconButton("历史消息", "history", () => {
@@ -1241,7 +1278,7 @@ export function mountCommunity(root: HTMLElement, options: {
     count.dataset.unreadIndicator = "";
     count.hidden = !unread?.length;
     historyButton.append(count);
-    const head = row(backButton, identity, historyButton);
+    const head = row(identity, historyButton);
     head.classList.add("community-profile-top");
     header.append(head, mineTabs(tab));
     box.append(header);
@@ -1408,8 +1445,21 @@ export function mountCommunity(root: HTMLElement, options: {
         break;
       case "history": paintHistory(frame, box); break;
       case "later":
-        box.append(row(button("返回", back), element("h1", frame.label)),
-          element("p", frame.label === "关注" ? "关注动态将在关注功能接入后显示。" : "历史消息服务待接入。", "community-end"));
+        if (frame.label === "关注") {
+          const emptyCard = element("div", "", "community-following-empty");
+          const badge = element("div", "", "community-following-icon");
+          badge.append(icon("users"));
+          emptyCard.append(
+            badge,
+            element("h3", "还没有关注任何同行"),
+            element("p", "关注功能即将上线。去「最新」逛逛，看看大家最近分享的真实面经吧。"),
+            button("去最新广场逛逛", () => void switchCommunity(frame, "home"), "primary community-following-cta"),
+          );
+          box.append(emptyCard);
+        } else {
+          box.append(row(button("返回", back), element("h1", frame.label)),
+            element("p", "历史消息服务待接入。", "community-end"));
+        }
         break;
     }
     const workspace = box.querySelector(".community-local-workspace");

@@ -184,10 +184,10 @@ test("My mounts the existing workspace under local notes and guards unsaved edit
   expect([...tabs.querySelectorAll("button")].map(tab => tab.textContent)).toEqual([
     "本机心得", "已发布帖子", "收藏帖子", "草稿箱",
   ]);
-  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  fireEvent.click(screen.getByRole("button", { name: "最新" }));
   await waitFor(() => expect(confirmLeave).toHaveBeenCalledTimes(1));
   expect(root.contains(notes)).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  fireEvent.click(screen.getByRole("button", { name: "最新" }));
   await waitFor(() => expect(root.contains(notes)).toBe(false));
   expect(notes.parentElement).toBe(document.body);
   expect(notes.classList.contains("hidden")).toBe(true);

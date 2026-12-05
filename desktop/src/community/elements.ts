@@ -65,3 +65,26 @@ export function showPicture(bytes: string, alt: string, mime = "image/jpeg") {
   document.body.append(dialog);
   dialog.showModal();
 }
+
+export function avatarTint(name: string): string {
+  const sum = Array.from(name).reduce((total, char) => total + (char.codePointAt(0) ?? 0), 0);
+  return String(sum % 6);
+}
+
+export function formatMoment(value: string): { label: string; full: string } {
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return { label: "", full: "" };
+  const full = date.toLocaleString("zh-CN", {
+    month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+  });
+  const diffSec = Math.floor((Date.now() - date.valueOf()) / 1000);
+  let label: string;
+  if (diffSec < 0 || diffSec >= 7 * 86400) label = full;
+  else if (diffSec < 60) label = "刚刚";
+  else if (diffSec < 3600) label = `${Math.floor(diffSec / 60)} 分钟前`;
+  else if (diffSec < 86400) label = `${Math.floor(diffSec / 3600)} 小时前`;
+  else if (diffSec < 48 * 3600) {
+    label = `昨天 ${date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`;
+  } else label = `${Math.floor(diffSec / 86400)} 天前`;
+  return { label, full };
+}

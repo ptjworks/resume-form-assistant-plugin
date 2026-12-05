@@ -1,10 +1,7 @@
 import type { CommunityComment, CommunityNotification } from "../platform/community.ts";
-import { button, element, row } from "./elements.ts";
+import { avatarTint, button, element, formatMoment, row } from "./elements.ts";
 
 const name = (item: CommunityComment) => item.author?.nickname ?? "已删除用户";
-const moment = (value: string) => new Date(value).toLocaleString("zh-CN", {
-  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-});
 
 export function paintNotification(item: CommunityNotification, open: () => void) {
   const actor = item.actor?.nickname ?? "社区用户";
@@ -12,7 +9,10 @@ export function paintNotification(item: CommunityNotification, open: () => void)
     post_comment: "评论了你的帖子", comment_reply: "回复了你的评论", follow: "关注了你", post_like: "赞了你的帖子",
   }[item.event] ?? "发来一条提醒";
   const control = button("", open, "community-notification");
-  control.append(element("strong", actor), element("span", action), element("time", moment(item.created_at)));
+  const { label, full } = formatMoment(item.created_at);
+  const time = element("time", label);
+  if (full) time.title = full;
+  control.append(element("strong", actor), element("span", action), time);
   if (!item.read_at) control.dataset.unread = "true";
   return control;
 }
@@ -73,23 +73,34 @@ export function paintDiscussion(options: {
     const block = element("article", "", "community-comment");
     block.id = `comment-${item.id}`;
     block.tabIndex = -1;
-    const meta = row(element("strong", name(item)), element("time", moment(item.created_at)));
-    if (item.author_id && item.author_id === options.authorId) meta.append(element("span", "作者"));
+    const authorName = name(item);
+    const avatar = element("span", Array.from(authorName.trim())[0] || "友", "comment-avatar");
+    avatar.dataset.tint = avatarTint(authorName);
+    avatar.setAttribute("aria-hidden", "true");
+    const { label, full } = formatMoment(item.created_at);
+    const time = element("time", label);
+    if (full) time.title = full;
+    const meta = row(avatar, element("strong", authorName), time);
+    if (item.author_id && item.author_id === options.authorId) meta.append(element("span", "作者", "comment-badge-author"));
     if (item.id === options.highlight) {
       block.classList.add("community-comment-highlight");
-      meta.append(element("span", "提醒定位"));
+      meta.append(element("span", "提醒定位", "comment-badge-highlight"));
     }
     const target = items?.find(entry => entry.id === item.reply_to_comment_id);
     const body = element("p", "", "community-copy");
     if (target && target.id !== item.parent_id) body.append(element("strong", `回复 @${name(target)} `));
     body.append(item.body ?? "该评论已删除");
     block.append(meta, body);
-    if (item.body !== null) block.append(button("回复", () => {
-      section.querySelector(".community-comment .community-reply-form")?.remove();
-      const reply = form(item);
-      block.append(reply);
-      reply.querySelector("textarea")?.focus();
-    }, "community-read-more"));
+    if (item.body !== null) {
+      const actions = element("div", "", "comment-actions-row");
+      actions.append(button("回复", () => {
+        section.querySelector(".community-comment .community-reply-form")?.remove();
+        const reply = form(item);
+        block.append(reply);
+        reply.querySelector("textarea")?.focus();
+      }, "community-read-more"));
+      block.append(actions);
+    }
     return block;
   }
 
@@ -111,6 +122,6 @@ export function paintDiscussion(options: {
     }
     section.append(block);
   }
-  if (!items.length) section.append(element("p", "暂无评论。", "community-end"));
+  if (!items.length) section.append(element("p", "还没有人讨论，来写下第一条想法吧", "community-end"));
   return section;
 }
