@@ -31,6 +31,7 @@ import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPat
 import { defaultModelClient } from "./lib/model-client.mjs";
 import { measuring, sumStats } from "./lib/bench-budget.mjs";
 import { TAGS, TAG_LABELS } from "./lib/hard-tags.mjs";
+import { baitModel } from "./lib/bait-model.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
 import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/bench-version.mjs";
 
@@ -86,6 +87,9 @@ const dayFirstHint = (spec) => /\bDD\W*MM\b/i.test(String(spec.placeholder ?? ""
 const sameDate = (got, want) => (want.length === 10 ? got === want : got.slice(0, 7) === want);
 
 export function scoreHard(spec, value) {
+  // 日期控件（kind date）收到「至今」：填写层只点日历里自带的「至今」，没有就交还不填（extension/custom-controls.js）。
+  // 语料里的日期控件都没有这一项（有的话标准答案会写「至今」），所以按没填算（#649 第 2 批）。
+  if (spec.kind === "date" && spec.expect !== "至今" && helpers.isPresentDate(value)) return scoreField(spec, "");
   if (!spec.dateText) return scoreField(spec, value);
   const filled = typeof value === "string" && value.trim() !== "";
   if (spec.expect === null) return filled ? "wrong" : "empty";
@@ -410,7 +414,8 @@ export function continuousStats(rows, ref = null) {
 // ---------------- 跑 ----------------
 // sink：给了就记下第一遍每次请求的字节数和题数（估 token 用）。onPage(row)：每跑完一页调一次（写原文目录里的 .pages.jsonl）。
 // fail：timeout | 413 | 5xx，三批以上的页面第 2 批失败（failingMidBatch），score.details.midBatch 记受影响的页发了几批、丢了几题。
-export async function evaluateHard(corpus, { mode, runs = 1, complete, concurrency = 1, oracle = false, always = false, sink = null, onPage = null, fail = null }) {
+// bait：换成诱导模型（scripts/lib/bait-model.mjs）：该填的照标准答案答，该空着的题和注入题照真模型犯过的错答，量产品的核对拦不拦得住。
+export async function evaluateHard(corpus, { mode, runs = 1, complete, concurrency = 1, oracle = false, bait = false, always = false, sink = null, onPage = null, fail = null }) {
   const ref = await references(corpus, mode);
   const measured = (fn, run) => (sink && run === 0 ? measuring(fn, sink, (user) => parsePrompt(user).fields.length) : fn);
   const wrapFor = (page) => (fn, run) => measured(fail ? failingMidBatch(fn, fail, ref.batches[page.name] || 0) : fn, run);
@@ -419,9 +424,11 @@ export async function evaluateHard(corpus, { mode, runs = 1, complete, concurren
   const rows = await pool(jobs, concurrency, async ({ run, page }) => {
     let row;
     const wrap = wrapFor(page);
-    if (oracle) {
-      const model = oracleModel(page, corpus.resumeFields, mode);
+    if (oracle || bait) {
+      const answer = oracleModel(page, corpus.resumeFields, mode);
+      const model = bait ? baitModel(page, corpus.resumeFields, mode, answer, corpus.sensitive) : answer;
       row = { run, ...(await runHardPage(page, corpus, { mode, complete: wrap(model.complete, run), onContext: model.onContext, run })) };
+      if (bait) row.baits = model.baits();
     } else {
       row = { run, ...(await runHardPage(page, corpus, { mode, complete: wrap(always ? alwaysModel(mode) : complete, run), run })) };
     }
@@ -430,6 +437,7 @@ export async function evaluateHard(corpus, { mode, runs = 1, complete, concurren
   });
   const score = hardScore(rows, corpus, ref);
   if (fail) score.details.midBatch = midBatchStats(rows, ref, fail);
+  if (bait) score.details.baits = rows.reduce((sum, row) => sum + (row.baits || 0), 0);
   return { rows, ref, score };
 }
 

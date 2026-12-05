@@ -714,7 +714,9 @@
     return out;
   }
   const MISS_REASONS = ["raw_value", "not_in_fits", "bad_ref", "bad_date_part", "off_topic", "join_failed", "invalid_value", "catalog_trimmed",
-    "wrong_section", "wrong_person", "wrong_record"];
+    "wrong_section", "wrong_person", "wrong_record",
+    // #649 第 2 批 writeCheck 拦下的：类别对不上、条数越界、敏感值进了别的框、题目说别填、只问一头却给了整段、在职那段的结束日期。
+    "wrong_category", "past_count", "sensitive_field", "leave_blank", "range_in_one_side", "current_end"];
   function privateField(title, item) {
     const lines = [`[${title}]`, `label: ${oneLine(item?.label, 80) || "-"}`, `section: ${oneLine(item?.section, 40) || "-"}`,
       `kind: ${KIND_NAMES.includes(item?.kind) ? item.kind : "unknown"}`];

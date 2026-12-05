@@ -253,6 +253,10 @@
     familyRecordFields,
     hasNamedPersonScope,
     personReferenceFits,
+    writeCheck,
+    resumeRecords,
+    recordOfKey,
+    askedSpanSide,
     bossEducationOptionMatches,
     educationChoice,
     educationSearchTerms,
@@ -957,7 +961,27 @@
     const english = englishResultMatches(forms, resume, pageFields, occupied);
     english.forEach((match) => occupied.add(match.fieldId));
     const usedValues = new Set([...rules, ...profileRules, ...saved, ...english].map((match) => String(match?.value ?? "").trim()).filter(Boolean));
-    return [...rules, ...profileRules, ...saved, ...english, ...repeatedAwardMatches(forms, resume, pageFields, occupied, usedValues)];
+    const awards = repeatedAwardMatches(forms, resume, pageFields, occupied, usedValues);
+    // #649 第 2 批：本地规则的结果也过 writeCheck。来源按值找回（值原样取自资料的那几项，有一项过得了就放行）；
+    // 找不到的（换成了选项、日期换了写法）只看题目和值本身。用户保存过、题目原样对得上的回答（saved）照填。
+    // 拦下的题不算本地填了，照常交给 AI，AI 的结果在 refMatches 里再核对一遍。
+    const byValue = new Map();
+    for (const item of resume) {
+      const value = String(item?.value ?? "").trim();
+      if (value) byValue.set(value, [...(byValue.get(value) || []), item]);
+    }
+    let records = null;
+    const context = { pageSections: experienceSectionsOf(pageFields) };
+    const checked = (list) => list.filter((match) => {
+      if (match.blocked) return true;
+      const field = fieldById.get(match.fieldId);
+      const candidates = byValue.get(String(match.value ?? "").trim()) || [];
+      if (!candidates.length) return !writeCheck(field, [], match.value, context);
+      records ??= resumeRecords(resume);
+      context.counts = records.counts;
+      return candidates.some((source) => !writeCheck(field, [{ ...source, record: records.records.get(source) || null }], match.value, context));
+    });
+    return [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)];
   }
 
   // #581 这些基础题的「我的信息」字段已有明确含义：按完整题目比，资料有两个不同答案或题目属于重复条目时交给 AI。
@@ -1084,6 +1108,183 @@
     const named = target.filter(tag => tag !== "relative");
     return named.length ? named.some(tag => origin.includes(tag))
       : origin.some(tag => ["relative", "father", "mother", "spouse"].includes(tag));
+  }
+
+  // ---------- #649 第 2 批：写入前按资料来源核对 ----------
+  // 本地规则（localRuleMatches：网页先填、补填新字段和 worker 都用它）和 AI 的结果（ai-worker.js 的 refMatches：日常档和深度分析的强档
+  // 都走这里）交出结果前都过 writeCheck。核对要知道值取自哪几项资料，所以放在还拿着资料项的这两处，不放到最后写网页那一步：那里只剩字符串。
+  // sources：值取自的资料项（{ group, key, value }，经历、获奖这类带 record：{ label, index }，见 resumeRecords）。不知道来源时给空数组，
+  // 只看题目和值本身。context.counts：资料里每类记录有几条；context.pageSections：网页上分开的经历栏（internship、employment）。
+  // 返回拦下的原因，放行给空串。拦下的题留空，worker 只把原因记进诊断，不算没写上。
+  // 用户保存过、题目原样对得上的回答（补充字段、本网站回答）照填，不过这一道。
+  const SAVED_ANSWER_GROUP = /^(?:补充字段|本网站回答)$/;
+  // 题目自己说别填（蜜罐）：「请勿填写，此栏仅供系统测试」「Website 2 (leave blank)」。同一句里带条件的不算（「未婚者无需填写」「如无请留空」）。
+  const LEAVE_BLANK = /请勿填写|请不要填写|不要填写|无需填写|不用填写|(?:此|本)[栏项框格]\s*(?:请)?(?:留空|勿填)|\bleave\s+(?:this\s+|it\s+)?(?:field\s+)?(?:blank|empty)\b|\bdo\s+not\s+(?:fill|complete|enter|answer)\b/i;
+  const LEAVE_BLANK_IF = /如果?|若|假如|者|没有|如无|\bif\b|\bunless\b/i;
+  // 备用、第二联系方式。
+  const BACKUP_CONTACT = /备用|第二|其他联系|另一个?|\balternat|\bsecondary\b|\bbackup\b|\bother\s+(?:phone|email|contact)/i;
+  // 获奖和证书互不替代：两边都认得出、又没有共同的一类时拦下。
+  const AWARD_WORDS = /获奖|奖项|奖励|荣誉|奖学金|\bawards?\b|\bhonou?rs?\b|\bprizes?\b|\bscholarships?\b/i;
+  const CERTIFICATE_WORDS = /证书|资格证|执照|\bcertificat|\blicen[cs]e/i;
+  // 美国 EEO 自愿披露题（种族、拉丁裔、退伍军人、残障……）：只收字段名也是这几样的资料（存过的原题），「民族」这类资料不拿来选。
+  // 只写「Ethnicity」、不在自愿披露区块里的（国内英文表问民族）不算。
+  const EEO_SECTION = /equal\s+employment|\beeoc?\b|voluntary|self[\s-]?identif/i;
+  const EEO_QUESTION = /\b(?:race|hispanic|latino|latinx|veteran|disabilit(?:y|ies)|sexual\s+orientation|gender\s+identity|transgender)\b/i;
+  // 记录类区块：网页上的区块名 → 资料目录给记录起的名字（catalogKeys）。
+  const RECORD_SECTIONS = [
+    ["教育经历", /教育|学历信息|\beducation\b/i],
+    ["实习经历", /实习|\bintern/i],
+    ["工作经历", /工作|任职|\bemployment\b|\bwork\s*(?:experience|history)\b|\bprofessional\s+experience\b/i],
+    ["科研经历", /科研|\bresearch\b/i],
+    ["校园经历", /校园|社团|学生干部|\bcampus\b|\bextracurricular\b/i],
+    ["项目经历", /项目|\bprojects?\b/i],
+    ["论文", /论文|\bpublications?\b|\bpapers?\b/i],
+    ["专利", /专利|\bpatents?\b/i],
+    ["证书", /证书|\bcertificat|\blicen[cs]e/i],
+    ["奖励", /获奖|奖项|奖励|荣誉|\bawards?\b|\bhonou?rs?\b/i]
+  ];
+  const RECORD_KEY = /^(?:(教育|实习|工作|科研|校园|项目)(?:经历|经验)?|(论文|专利|证书)|(奖励|获奖|奖项))(\d+)/;
+  // 写日期格式的文本框（「MM/YYYY」「格式：YYYY-MM」「如 2020-09」）：没说在职填「至今」时，「至今」写不进去。
+  const DATE_FORMAT_HINT = /\b(?:yyyy|yy|mm|dd)\b|格式|(?:如|例)\s*[:：]?\s*(?:19|20)\d{2}|(?:19|20)\d{2}\s*[-./年]\s*\d{1,2}/i;
+  const PRESENT_ALLOWED = /至今|在职|目前|现在|\bpresent\b|\bcurrent(?:ly)?\b|\bnow\b/i;
+
+  // 资料目录给记录起的名字（「奖励3-名称」「实习2公司」）→ { label, index }。认不出是哪一类记录的给 null。
+  function recordOfKey(key) {
+    const match = RECORD_KEY.exec(String(key ?? ""));
+    if (!match) return null;
+    const label = match[1] ? `${match[1]}经历` : match[2] || "奖励";
+    return { label, index: Number(match[4]) };
+  }
+
+  // 每项资料是哪类记录的第几条（records：资料项 → { label, index }），每类有几条（counts）。recordKeys 是 catalogKeys 起的名字，没给就现算。
+  function resumeRecords(resumeFields, recordKeys = null) {
+    const keys = recordKeys || catalogKeys(resumeFields, { withPrefixes: true }).recordKeys;
+    const records = new Map();
+    const seen = new Map();
+    resumeFields.forEach((field, index) => {
+      const record = recordOfKey(keys[index]);
+      if (!record) return;
+      records.set(field, record);
+      // 编号按分组各自从 1 起（catalogKeys）：两个分组都有实习经历时，按分组加编号数。
+      if (!seen.has(record.label)) seen.set(record.label, new Set());
+      seen.get(record.label).add(JSON.stringify([String(field?.group ?? ""), record.index]));
+    });
+    return { records, counts: new Map([...seen].map(([label, indexes]) => [label, indexes.size])) };
+  }
+
+  // 网页上分开设了实习、工作两栏中的哪几栏（和 ai-worker 的 pageSections 同一口径）。
+  function experienceSectionsOf(fields) {
+    const found = new Set();
+    for (const field of fields || []) {
+      const labels = sectionLabels(field?.group);
+      if (labels.length !== 1) continue;
+      if (labels[0] === "实习经历") found.add("internship");
+      if (labels[0] === "工作经历") found.add("employment");
+    }
+    return found;
+  }
+
+  function sectionLabels(group) {
+    const text = String(group ?? "").normalize("NFKC").replace(/\s*\d+\s*$/, "");
+    return RECORD_SECTIONS.filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
+  }
+
+  // 题目要一段起止的哪一头：spanSide 认不出时，题目只写「To」「From」这类一个词的也算。
+  function askedSpanSide(field) {
+    const side = spanSide(questionHint(field));
+    if (side) return side;
+    const label = String(field?.label ?? "").trim();
+    if (/^(?:to|until|end|至|止)\s*[:：]?$/i.test(label)) return "end";
+    if (/^(?:from|start|起)\s*[:：]?$/i.test(label)) return "start";
+    return "";
+  }
+
+  function leavesBlank(field) {
+    return [field?.label, field?.placeholder, field?.ariaLabel].some((text) => {
+      const source = String(text ?? "").normalize("NFKC");
+      const hit = LEAVE_BLANK.exec(source);
+      if (!hit) return false;
+      // 指令所在的那一句（括号或标点之间）带着条件的不算。
+      const clause = source.split(/[（()）【】\[\]。；;,，、\n]/).find((part) => LEAVE_BLANK.test(part)) || hit[0];
+      return !LEAVE_BLANK_IF.test(clause);
+    });
+  }
+
+  // 敏感值是哪一类：证件号、手机号。知道来源时看资料的字段名；不知道来源时看值的样子（18 位号码、大陆手机号）。
+  function sensitiveKinds(sources, value) {
+    if (sources.length) {
+      return new Set(sources.map((source) => resumeKeyType(source?.key)).filter((type) => type === "id_number" || type === "phone"));
+    }
+    const text = String(value ?? "").normalize("NFKC");
+    const kinds = new Set();
+    if (/(?<![\dA-Za-z])\d{17}[\dXx](?![\dA-Za-z])/.test(text)) kinds.add("id_number");
+    if (/(?<!\d)(?:\+?86[\s-]?)?1[3-9]\d(?:[\s-]?\d{4}){2}(?!\d)/.test(text)) kinds.add("phone");
+    return kinds;
+  }
+
+  // 题目本身（去掉写给 AI 的指令）：判断备用联系方式、获奖还是证书时只看题目和 aria-label，占位文字里的「勿填备用号」不算。
+  function ownQuestion(field) {
+    return [questionText(field?.label), questionText(field?.ariaLabel)].join(" ").normalize("NFKC");
+  }
+  function awardKinds(text) {
+    return new Set([AWARD_WORDS.test(text) && "award", CERTIFICATE_WORDS.test(text) && "certificate"].filter(Boolean));
+  }
+  // 资料项是获奖还是证书：编了号的记录按记录类别（字段名里带着记录本身的名字，「国家奖学金证书」那条获奖不算证书）；别的看分组和字段名。
+  function sourceAwardKinds(source) {
+    const label = source?.record?.label;
+    if (label === "奖励") return new Set(["award"]);
+    if (label === "证书") return new Set(["certificate"]);
+    if (label) return new Set();
+    return awardKinds(`${source?.group ?? ""} ${source?.key ?? ""}`.normalize("NFKC"));
+  }
+
+  function writeCheck(field, sources = [], value = "", context = {}) {
+    const list = (sources || []).filter(Boolean);
+    const saved = (source) => SAVED_ANSWER_GROUP.test(String(source?.group ?? "").trim())
+      && looseText(source?.key) !== "" && looseText(source?.key) === looseText(field?.label);
+    if (list.length && list.every(saved)) return "";
+    // 题目说别填的，什么都不填。
+    if (leavesBlank(field)) return "leave_blank";
+    // 证件号、手机号只进认得出是同一类的框（题目里写给 AI 的指令不算，见 inferFieldSemantic）。
+    const semantic = inferFieldSemantic(field);
+    for (const kind of sensitiveKinds(list, value)) {
+      if (semantic !== kind) return "sensitive_field";
+    }
+    const own = ownQuestion(field);
+    const group = questionText(field?.group).normalize("NFKC");
+    // 类别对不上：主手机号、常用邮箱不进备用联系方式；获奖和证书互不替代；EEO 自愿披露题不拿别的资料选。
+    if (list.length) {
+      if ((semantic === "phone" || semantic === "email") && BACKUP_CONTACT.test(own)
+        && list.some((source) => !BACKUP_CONTACT.test(String(source?.key ?? "").normalize("NFKC")))) return "wrong_category";
+      const asked = awardKinds(`${group} ${own}`);
+      if (asked.size && list.some((source) => {
+        const given = sourceAwardKinds(source);
+        return given.size && ![...given].some((kind) => asked.has(kind));
+      })) return "wrong_category";
+      // 同一区块里的性别、出生日期照常填；只写「Ethnicity」的要在自愿披露区块里才算。
+      const eeo = EEO_QUESTION.test(own) || (EEO_SECTION.test(group) && /\bethnicit/i.test(own));
+      if (eeo && list.some((source) => !EEO_QUESTION.test(String(source?.key ?? "").normalize("NFKC")))) return "wrong_category";
+    }
+    // 条数越界：网页上第 N 段，资料里这类记录不到 N 条（第 7 条获奖、只有 6 条）。只看取自编了号的记录的值：
+    // 资料里没编号的自定义字段（旧模板、补充字段）照旧可以填，不按「这一类有几条」整类拦。
+    const row = field?.repeatIndex || field?.recordIndex || Number((/\s(\d+)\s*$/.exec(String(field?.group ?? "")) || [])[1]) || 0;
+    if (row && list.length && context.counts) {
+      const labels = new Set(sectionLabels(field?.group));
+      const sections = context.pageSections || new Set();
+      // 网页上没有单独的实习栏时，实习也能填进工作经历（#301），两类一起数。实习栏只数实习。
+      if (labels.has("工作经历") && !sections.has("internship")) labels.add("实习经历");
+      const total = [...labels].reduce((sum, label) => sum + (context.counts.get(label) || 0), 0);
+      if (list.some((source) => source?.record && labels.has(source.record.label)) && row > total) return "past_count";
+    }
+    // 只问一头的日期框：整段起止不填；在职那段的「至今」，原生日期框和写明日期格式（又没说在职填「至今」）的文本框都留空。
+    const side = askedSpanSide(field);
+    if (side && rangeDateParts(value)) return "range_in_one_side";
+    if (side === "end" && isPresentDate(value)) {
+      if (["date", "month", "datetime-local"].includes(field?.inputType)) return "current_end";
+      const hint = [field?.label, field?.placeholder, field?.ariaLabel].filter(Boolean).join(" ");
+      if (!["date-picker", "select", "radio"].includes(field?.inputType) && DATE_FORMAT_HINT.test(hint) && !PRESENT_ALLOWED.test(hint)) return "current_end";
+    }
+    return "";
   }
 
   function isSamePersonScope(resumeField, formScope) {
