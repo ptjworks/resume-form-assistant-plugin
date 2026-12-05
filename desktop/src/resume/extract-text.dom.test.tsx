@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import JSZip from "jszip";
 import { extractText } from "./extract-text.ts";
+import { DocxLimitError } from "./docx-extract.ts";
 
 // docx 分支用 DOMParser 把 mammoth 出的 HTML 转成纯文字（见 extract-text.ts 的 textFromHtml）。
 // node --test 没有全局 DOMParser，这条用例挪到这里用 jsdom 跑；其余纯逻辑用例留在 extract-text.test.ts。
@@ -58,5 +60,77 @@ describe("extractText docx（jsdom）", () => {
     };
     const file = new File(["x"], "r.docx");
     await expect(extractText(file, deps)).rejects.toThrow("Word 解析组件加载失败，请重启应用后重试。");
+  });
+
+  it("docx 解压超限时透传超限提示而不是报成文件损坏", async () => {
+    const deps = {
+      docxToHtml: async () => {
+        throw new DocxLimitError("Word 文件内部内容解压后超过大小上限，无法读取。");
+      },
+      pdfToText: async () => {
+        throw new Error("not used");
+      },
+    };
+    const file = new File(["x"], "bomb.docx");
+    await expect(extractText(file, deps)).rejects.toThrow("超过大小上限");
+  });
+
+  it("端到端真实 DOCX：补页眉、补纯 DrawingML 文本框、不重复带 VML 备用文本框、去 showingPlcHdr 占位", async () => {
+    const ns = [
+      'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"',
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+      'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"',
+      'xmlns:v="urn:schemas-microsoft-com:vml"',
+      'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"',
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"',
+      'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"',
+    ].join(" ");
+    const draw = (t: string) =>
+      `<w:drawing><wp:anchor><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>`;
+    const withFallback = `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${draw("荣誉一等奖")}</mc:Choice>`
+      + "<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>荣誉一等奖</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+    const drawingOnly = `<w:r>${draw("技能：TypeScript")}</w:r>`;
+    const placeholder = "<w:sdt><w:sdtPr><w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>单击或点击此处输入文字。</w:t></w:r></w:sdtContent></w:sdt>";
+    const filledSdt = "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>汉族</w:t></w:r></w:sdtContent></w:sdt>";
+
+    const zip = new JSZip();
+    zip.file(
+      "[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        + '<Default Extension="xml" ContentType="application/xml"/>'
+        + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    );
+    zip.file(
+      "_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    );
+    zip.file(
+      "word/_rels/document.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>'
+        + '<Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>',
+    );
+    zip.file("word/header1.xml", `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${ns}><w:p><w:r><w:t>周明 13800009999</w:t></w:r></w:p></w:hdr>`);
+    zip.file("word/footer1.xml", `<?xml version="1.0" encoding="UTF-8"?><w:ftr ${ns}><w:p><w:r><w:t>第 1 页</w:t></w:r></w:p></w:ftr>`);
+    zip.file(
+      "word/document.xml",
+      `<?xml version="1.0" encoding="UTF-8"?><w:document ${ns}><w:body>`
+        + `<w:p><w:r><w:t>正文段落</w:t></w:r>${withFallback}${drawingOnly}</w:p>`
+        + `<w:p>${placeholder}</w:p>`
+        + `<w:p>${filledSdt}</w:p>`
+        + '<w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/></w:sectPr>'
+        + "</w:body></w:document>",
+    );
+
+    const bytes = await zip.generateAsync({ type: "arraybuffer" });
+    const text = await extractText(new File([bytes], "resume.docx"));
+    expect(text).toContain("周明 13800009999");
+    expect(text).not.toContain("第 1 页");
+    expect(text).toContain("技能：TypeScript");
+    expect(text).toContain("汉族");
+    expect(text).not.toContain("单击或点击此处输入文字");
+    expect(text.match(/荣誉一等奖/g)).toHaveLength(1);
   });
 });

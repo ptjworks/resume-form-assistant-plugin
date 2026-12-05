@@ -1,3 +1,4 @@
+import { DocxLimitError, extractDocxHtml } from "./docx-extract.ts";
 import { parseHelpers } from "./parse-helpers.ts";
 import { ensureReadableStreamAsyncIterator } from "./readable-stream-iterator.ts";
 
@@ -48,6 +49,7 @@ const DOCX_GENERIC_ERROR = "Word 文件读取失败，确认它能正常打开�
 const DOCX_COMPONENT_ERROR = "Word 解析组件加载失败，请重启应用后重试。";
 
 function docxErrorMessageFor(error: unknown): string {
+  if (error instanceof DocxLimitError) return error.message;
   const message = error instanceof Error ? error.message : String(error);
   return MODULE_LOAD_ERROR.test(message) ? DOCX_COMPONENT_ERROR : DOCX_GENERIC_ERROR;
 }
@@ -62,9 +64,7 @@ function docxErrorMessageFor(error: unknown): string {
  */
 export const browserExtractors: Extractors = {
   async docxToHtml(data) {
-    const mammoth = await import("mammoth");
-    const result = await (mammoth.default ?? mammoth).convertToHtml({ arrayBuffer: data });
-    return result.value;
+    return extractDocxHtml(data);
   },
   async pdfToText(data) {
     ensureReadableStreamAsyncIterator();
