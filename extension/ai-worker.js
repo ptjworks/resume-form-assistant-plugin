@@ -1268,9 +1268,17 @@ const DESCRIPTION_ENGLISH = new Set(["description", "descriptions", "responsibil
   "accomplishments", "summary"]);
 const DESCRIPTION_ENGLISH_FILLER = new Set(["role", "job", "project", "work", "position", "internship", "key", "main", "major", "your", "the",
   "of", "and", "in", "this", "brief", "short", "detailed"]);
+// 括号里只是字数、必填这类限定的（「（200字以内）」「（限300字）」「（必填）」「(Required)」「(max 500 words)」）：先去掉再判断。
+// 全角括号经 NFKC 已经是半角。括号里有别的字的（「（请写明担任的角色）」）不去掉，照旧按字比。
+// 一个括号里可以有几条，用逗号、分号、顿号隔开（「(Required, max 500 words)」）。
+const QUALIFIER = String.raw`(?:(?:限|不超过|不多于|最多|至多)?\s*\d+\s*个?字(?:以内|以下|之内)?|\d+\s*[-~～至到]\s*\d+\s*个?字|必填|选填|非必填|可选`
+  + String.raw`|required|optional|(?:max(?:imum)?|up\s+to|no\s+more\s+than)\.?\s*\d+\s*(?:words?|characters?|chars?)`
+  + String.raw`|\d+\s*(?:words?|characters?|chars?)(?:\s*(?:max(?:imum)?|or\s+less|or\s+fewer))?)`;
+const LABEL_QUALIFIER = new RegExp(String.raw`[(\[【]\s*${QUALIFIER}(?:\s*[,;、/]\s*${QUALIFIER})*\s*[)\]】]`, "gi");
 function asksExperienceDescription(label) {
-  const text = String(label ?? "").normalize("NFKC").toLowerCase().replace(/[\s:：*（）()\[\]【】,，.。;；?？!！"'“”‘’-]+/g, "");
-  const words = String(label ?? "").normalize("NFKC").toLowerCase().match(/[a-z]+/g) || [];
+  const plain = String(label ?? "").normalize("NFKC").replace(LABEL_QUALIFIER, " ");
+  const text = plain.toLowerCase().replace(/[\s:：*（）()\[\]【】,，.。;；?？!！"'“”‘’-]+/g, "");
+  const words = plain.toLowerCase().match(/[a-z]+/g) || [];
   const han = text.replace(/[a-z0-9]+/g, "");
   const hanDescribes = (han.match(DESCRIPTION_HAN) || []).length > 0;
   const hanLeft = han.replace(DESCRIPTION_HAN, "").replace(DESCRIPTION_HAN_FILLER, "");
