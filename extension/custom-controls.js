@@ -1194,18 +1194,21 @@
     const want = { ...target, d: target.d || 1 };
     const expected = mode === 'date' ? `${want.y}-${pad2(want.m)}-${pad2(want.d)}` : mode === 'month' ? `${want.y}-${pad2(want.m)}` : String(want.y);
     const preciseCells = info.library === 'boss-date' || info.library === 'iview';
-    const accepted = () => info.library === 'boss-date' ? shownDate(info.el.value, mode) === expected && (!layer.isConnected || !h.visible(layer))
-      : info.library === 'iview' ? shownDate(info.el.value, mode) === expected && !current()
-      : (selectedTexts(info) || []).some(text => shownDate(text, mode) === expected)
-        || (info.el.tagName === 'INPUT' && shownDate(info.el.value, mode) === expected);
+    // 有的组件选完按英文月份名显示（「Sep 2023」），先换成数字写法再读（PR #645 审查）。
+    const numeric = text => h.helpers.numericDateText?.(text) ?? text;
+    const read = text => shownDate(numeric(text), mode);
+    const accepted = () => info.library === 'boss-date' ? read(info.el.value) === expected && (!layer.isConnected || !h.visible(layer))
+      : info.library === 'iview' ? read(info.el.value) === expected && !current()
+      : (selectedTexts(info) || []).some(text => read(text) === expected)
+        || (info.el.tagName === 'INPUT' && read(info.el.value) === expected);
     ctx.observed = { ...ctx.observed, calendarMode: mode };
     // 没选上时框里换成了别的日子（既不是要填的，也不是点开前的）：回车交出了日历原来指着的日子（#418 是今天）。
     // 照没选上报，诊断里写明框里是别的（after=other），侧栏也不说成只是没选上。
     const shownNow = () => info.library === 'boss-date' ? info.el.value
-      : [...(selectedTexts(info) || []), info.el.tagName === 'INPUT' ? info.el.value : ''].join(' ');
-    const original = shownDate(shownNow(), mode);
+      : [...(selectedTexts(info) || []), info.el.tagName === 'INPUT' ? info.el.value : ''].map(numeric).join(' ');
+    const original = read(shownNow());
     const missed = () => {
-      const now = shownDate(shownNow(), mode);
+      const now = read(shownNow());
       if (now && now !== expected && now !== original) ctx.observed = { ...ctx.observed, after: 'other' };
       return { reason: 'selection_not_committed' };
     };

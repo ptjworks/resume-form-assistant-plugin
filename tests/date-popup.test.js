@@ -436,7 +436,8 @@ test("a failed Element UI el-cascader inside a dialog keeps the dialog open and 
 // ---- 日期写法 ----
 
 // 北森日期题：phoenix-select 当触发框，点开日历，按年 → 月 → 日点。
-function beisenDate(label, mode = "date") {
+function beisenDate(label, mode = "date", { format } = {}) {
+  const written = (...parts) => format ? format(...parts) : parts.map((part, i) => (i ? pad(part) : part)).join("-");
   const h = load(`<div class="form-item"><label class="form-item__text">${label}</label><div class="form-item__control">
     <div class="phoenix-select phoenix-select--editable"><ul class="phoenix-select__content"><li class="phoenix-select__selected"></li><li class="phoenix-select__inputWrapper"><input class="phoenix-select__input"></li></ul></div></div></div>`);
   const { doc } = h;
@@ -461,10 +462,10 @@ function beisenDate(label, mode = "date") {
       else if (el.closest("td[data-year]")) { year = Number(el.closest("td").dataset.year); panel = "month"; }
       else if (el.closest("td[data-month]")) {
         month = Number(el.closest("td").dataset.month);
-        if (mode === "month") { shown.textContent = `${year}-${pad(month)}`; layer.remove(); layer = null; return; }
+        if (mode === "month") { shown.textContent = written(year, month); layer.remove(); layer = null; return; }
         panel = "date";
       }
-      else if (el.closest("td[data-day]")) { shown.textContent = `${year}-${pad(month)}-${pad(el.closest("td").dataset.day)}`; layer.remove(); layer = null; return; }
+      else if (el.closest("td[data-day]")) { shown.textContent = written(year, month, Number(el.closest("td").dataset.day)); layer.remove(); layer = null; return; }
       else return;
       draw();
     });
@@ -505,6 +506,33 @@ test("a Beisen date given with an English month name is chosen", async () => {
     assert.equal(h.shown.textContent, shown, value);
     assert.equal(result.observed.popupRole, "calendar", value);
   }
+});
+
+// PR #645 审查：选完以后组件按英文月份名显示（「Sep 2023」），回读要认得出是同一天；数字写法的回读照旧。
+const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const englishShown = (year, month, day) => (day ? `${MONTH_ABBR[month - 1]} ${day}, ${year}` : `${MONTH_ABBR[month - 1]} ${year}`);
+
+test("a calendar that shows an English month-name date after the pick counts as committed", async () => {
+  for (const [mode, value, shown] of [["month", "Sep 2023", "Sep 2023"], ["month", "2023-09", "Sep 2023"], ["date", "Sep 5, 2023", "Sep 5, 2023"]]) {
+    const h = beisenDate("开始时间", mode, { format: englishShown });
+    const result = await h.api.operate(h.target, value);
+    assert.equal(result.ok, true, `${value}: ${JSON.stringify(result)}`);
+    assert.equal(h.shown.textContent, shown, value);
+  }
+});
+
+test("a numeric read-back still commits an English month-name value", async () => {
+  const h = beisenDate("开始时间", "month");
+  const result = await h.api.operate(h.target, "Sep 2023");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.shown.textContent, "2023-09");
+});
+
+test("a calendar that shows another English month after the pick is not committed", async () => {
+  const h = beisenDate("开始时间", "month", { format: () => "Jan 2020" });
+  const result = await h.api.operate(h.target, "Sep 2023");
+  assert.equal(result.reason, "selection_not_committed", JSON.stringify(result));
+  assert.equal(result.observed.after, "other");
 });
 
 test("a span of two dates gives the start or the end only when the question says which", () => {
