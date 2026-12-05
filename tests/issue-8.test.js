@@ -205,3 +205,79 @@ test("PDF text extraction preserves page and line boundaries with a mocked docum
   assert.equal("disableFontFace" in receivedOptions, false);
   assert.equal("useSystemFonts" in receivedOptions, false);
 });
+
+test("PDF page text separates same-line columns and wide CJK gaps without splitting normal CJK words", () => {
+  const text = utils.extractPageText([
+    // 紧挨着的中文（含部首码位）与标题字距（0.5 倍字高）不拆开
+    { str: "个", transform: [18, 0, 0, 18, 240, 780], width: 18, height: 18 },
+    { str: "人", transform: [18, 0, 0, 18, 267, 780], width: 18, height: 18 },
+    { str: "简", transform: [18, 0, 0, 18, 294, 780], width: 18, height: 18 },
+    { str: "历", transform: [18, 0, 0, 18, 321, 780], width: 18, height: 18 },
+    // 同一行两栏 / 表格单元格（大间距用制表符，约 1 倍字高的字段间隔用空格）
+    { str: "示范大学", transform: [10, 0, 0, 10, 40, 740], width: 40, height: 10 },
+    { str: "软件工程", transform: [10, 0, 0, 10, 90, 740], width: 40, height: 10 },
+    { str: "2022.09 - 2026.06", transform: [10, 0, 0, 10, 440, 740], width: 85, height: 10 },
+    // 表格同行四格
+    { str: "姓名", transform: [10, 0, 0, 10, 40, 710], width: 20, height: 10 },
+    { str: "张三", transform: [10, 0, 0, 10, 100, 710], width: 20, height: 10 },
+    { str: "性别", transform: [10, 0, 0, 10, 260, 710], width: 20, height: 10 },
+    { str: "女", transform: [10, 0, 0, 10, 320, 710], width: 10, height: 10 },
+    // 同一高度从右栏跳回左栏（如跨行照片格接下一行左栏）：强制换行，不粘成一行
+    { str: "照片", transform: [10, 0, 0, 10, 500, 680], width: 20, height: 10 },
+    { str: "出生年月", transform: [10, 0, 0, 10, 40, 682], width: 40, height: 10 },
+    { str: "2004年3月", transform: [10, 0, 0, 10, 120, 682], width: 46, height: 10 }
+  ]);
+
+  assert.equal(
+    text,
+    [
+      "个人简历",
+      "示范大学 软件工程\t2022.09 - 2026.06",
+      "姓名\t张三\t性别\t女",
+      "照片",
+      "出生年月\t2004年3月"
+    ].join("\n")
+  );
+});
+
+test("PDF page text keeps distributed-aligned Chinese words together without merging field gaps", () => {
+  const text = utils.extractPageText([
+    // 同一行分散对齐（字距约等于字高）：「陈晓明」不拆出空格
+    { str: "陈", transform: [12, 0, 0, 12, 40, 780], width: 12, height: 12 },
+    { str: "晓", transform: [12, 0, 0, 12, 64, 780], width: 12, height: 12 },
+    { str: "明", transform: [12, 0, 0, 12, 88, 780], width: 12, height: 12 },
+    // 表头分散对齐「姓  名」+ 栏间宽间隔 + 分散对齐姓名「陈  晓  明」
+    { str: "姓", transform: [10, 0, 0, 10, 40, 750], width: 10, height: 10 },
+    { str: "名", transform: [10, 0, 0, 10, 60, 750], width: 10, height: 10 },
+    { str: "陈", transform: [10, 0, 0, 10, 110, 750], width: 10, height: 10 },
+    { str: "晓", transform: [10, 0, 0, 10, 130, 750], width: 10, height: 10 },
+    { str: "明", transform: [10, 0, 0, 10, 150, 750], width: 10, height: 10 },
+    // 4 字宽单元格里的 2 字分散表头（字距 = 2 倍字高）+ 宽栏间隔 + 值
+    { str: "民", transform: [10, 0, 0, 10, 40, 720], width: 10, height: 10 },
+    { str: "族", transform: [10, 0, 0, 10, 70, 720], width: 10, height: 10 },
+    { str: "汉族", transform: [10, 0, 0, 10, 120, 720], width: 20, height: 10 },
+    // 字段与单字值、并排单字字段之间不误合并
+    { str: "性别", transform: [10, 0, 0, 10, 40, 690], width: 20, height: 10 },
+    { str: "女", transform: [10, 0, 0, 10, 69, 690], width: 10, height: 10 },
+    { str: "男", transform: [10, 0, 0, 10, 120, 690], width: 10, height: 10 },
+    { str: "汉", transform: [10, 0, 0, 10, 140, 690], width: 10, height: 10 },
+    { str: "本科", transform: [10, 0, 0, 10, 160, 690], width: 20, height: 10 },
+    // 紧邻部首碎片先拼词，词间 1 倍字高空隙保持空格
+    { str: "⻰", transform: [10, 0, 0, 10, 40, 660], width: 10, height: 10 },
+    { str: "⻔", transform: [10, 0, 0, 10, 50, 660], width: 10, height: 10 },
+    { str: "学", transform: [10, 0, 0, 10, 60, 660], width: 10, height: 10 },
+    { str: "⼈", transform: [10, 0, 0, 10, 80, 660], width: 10, height: 10 },
+    { str: "⼯", transform: [10, 0, 0, 10, 90, 660], width: 10, height: 10 }
+  ]);
+
+  assert.equal(
+    text,
+    [
+      "陈晓明",
+      "姓名\t陈晓明",
+      "民族\t汉族",
+      "性别 女\t男 汉 本科",
+      "⻰⻔学 ⼈⼯"
+    ].join("\n")
+  );
+});

@@ -218,7 +218,8 @@ test('a daily-tier timeout says where the request stopped', async () => {
   const cases = [
     ['connect', '日常模型等了 120 秒还没连上服务商（api.example.com），请检查网络或代理。'],
     ['first_byte', '日常模型等了 120 秒没有回复，服务商可能太忙或模型太慢，可以稍后重试，或在桌面设置换模型。'],
-    ['body', '日常模型的服务商已经响应，但等了 120 秒还没收到完整结果，可能是模型太慢或网络慢，可以稍后重试，或在桌面设置换模型。'],
+    // #651 起日常档也是流式接收：读回复阶段超时是中途 60 秒没有新内容，或者一次超过 240 秒。
+    ['body', '日常模型的服务商已经开始返回，但等了 120 秒还没收完：中途 60 秒没有新内容，或者总共超过了 4 分钟。可能是模型太慢或网络不稳，可以稍后重试，或在桌面设置换模型。'],
     ['dns', '日常模型等了 120 秒没有返回，可在桌面设置换模型后重试。'],
     [undefined, '日常模型等了 120 秒没有返回，可在桌面设置换模型后重试。']
   ];
@@ -578,12 +579,18 @@ test('the worker no longer parses resumes; the host does not forward the request
 
 test('a desktop or provider connection failure stops later batches; a bad batch does not', async () => {
   const fields = Array.from({ length: 20 }, (_, i) => ({ fieldId: `f${i}`, label: `问题${i}` + '甲'.repeat(1000) }));
-  for (const reason of ['unavailable', 'not_paired', 'never_paired', 'network', 'timeout']) {
+  for (const reason of ['unavailable', 'not_paired', 'never_paired', 'network']) {
     let calls = 0;
     const env = worker(() => { calls += 1; return { ok: false, reason }; });
     await env.run({ formFields: fields, resumeFields: [{ group: '自定义', key: '说明', value: '合成资料' }] });
     assert.equal(calls, 1, `${reason} must not be retried batch by batch`);
   }
+  // #649 B：一批超时后面的批次照常发，连着两批超时才停；超时的那一批不重发。
+  let timeouts = 0;
+  const slow = worker(() => { timeouts += 1; return { ok: false, reason: 'timeout' }; });
+  const stopped = await slow.run({ formFields: fields, resumeFields: [{ group: '自定义', key: '说明', value: '合成资料' }] });
+  assert.equal(timeouts, 2, 'two timeouts in a row stop the rest');
+  assert.equal(stopped.diagnostics.stopReason, 'timeouts');
   let calls = 0;
   const env = worker(() => { calls += 1; return { ok: false, reason: 'bad_response' }; });
   await env.run({ formFields: fields, resumeFields: [{ group: '自定义', key: '说明', value: '合成资料' }] });

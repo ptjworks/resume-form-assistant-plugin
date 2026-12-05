@@ -243,7 +243,8 @@
   // `scan_error` (#408): controls whose title or section could not be read, skipped one by one.
   const DROPS = ["type_hidden", "non_fillable", "disabled", "invisible", "popup_internal", "grouped", "page_chrome",
     "site_search", "outside_form", "no_label", "scan_error", "out_of_scope", "secret",
-    "no_resume_mapping", "ai_unmatched", "open_question", "no_result", "not_sent", "changed_while_waiting", "not_written", "unconfirmed", "unsynced"];
+    "no_resume_mapping", "already_filled", "ai_unmatched", "open_question", "no_result", "not_sent", "changed_while_waiting", "not_written", "unconfirmed",
+    "unsynced"];
   // Where each scanned field's title came from, and why a field was not offered for 我的信息 (#228).
   const LABEL_SOURCES = ["explicit", "item", "table", "sibling", "placeholder"];
   const OFFER_SKIPS = ["ambiguous", "entry"];
@@ -434,20 +435,33 @@
     const answered = n(d?.aiMatches) + n(d?.aiBlocked);
     const rest = d ? Math.max(0, firstRound - secret - n(d.ruleMatches) - noMapping - answered)
       : input.requested ? firstRound : 0;
-    const sent = d && aiCalled(input) ? Math.min(rest, Math.max(0, n(d.aiFields) - noMapping - answered)) : 0;
+    const handed = d && aiCalled(input) ? Math.min(rest, Math.max(0, n(d.aiFields) - noMapping - answered)) : 0;
+    // #649 B: the worker lists the fields of the batches that were sent but brought back no usable result (failedIds:
+    // failed requests, unparsable replies, and the batch in flight when the user cancelled) and of those it stopped
+    // before sending (unsentIds). Then only those got no result or were not sent; the other batches' leftovers are AI misses.
+    // Without the lists (older workers), one failed request means none of the fields got a result.
+    const split = Boolean(d) && Array.isArray(d.failedIds) && Array.isArray(d.unsentIds);
+    const unsent = split ? Math.min(handed, new Set(d.unsentIds).size) : 0;
+    const sent = handed - unsent;
+    const lost = split ? Math.min(sent, new Set(d.failedIds).size) : failed ? sent : 0;
     // Of those, open questions with no ready answer in the resume (#429): the AI no longer writes one, so they get their own reason.
-    const open = Math.min(sent, n(d?.openUnanswered));
+    // The worker counts openUnanswered only in the batches that answered, so an open question in a failed batch is
+    // no_result: the three reasons never share a field.
+    const open = Math.min(sent - lost, n(d?.openUnanswered));
+    // #649 B: on a second click, fields that already showed a value (filledIds) went through the local rules only and
+    // were not handed to the AI. They are counted on their own, not as not_sent.
+    const already = d ? Math.min(Math.max(0, rest - handed), n(d.filledSkipped)) : 0;
     const counts = {
       type_hidden: n(s?.typeHidden), non_fillable: n(s?.nonFillable), disabled: n(s?.disabled), invisible: n(s?.invisible),
       popup_internal: n(s?.popup), grouped: n(s?.grouped), page_chrome: n(s?.pageChrome), site_search: n(s?.siteSearch),
       outside_form: n(s?.outsideForm), no_label: n(s?.noLabel), scan_error: n(s?.scanError), out_of_scope: n(s?.outOfScope),
-      secret, no_resume_mapping: noMapping,
-      ai_unmatched: failed ? 0 : sent - open, open_question: failed ? 0 : open, no_result: d ? (failed ? sent : 0) : rest, not_sent: 0,
+      secret, no_resume_mapping: noMapping, already_filled: already,
+      ai_unmatched: sent - lost - open, open_question: open, no_result: d ? lost : rest, not_sent: unsent,
       // Matches left alone because the user or the page changed the field while the AI worked (#402).
       changed_while_waiting: n(input.keptCount),
       not_written: n(input.unfilledCount), unconfirmed: n(input.unconfirmedCount), unsynced: n(input.unsyncedCount)
     };
-    if (d) counts[d.errorCode === "no_resume_fields" ? "no_resume_mapping" : "not_sent"] += rest - sent;
+    if (d) counts[d.errorCode === "no_resume_fields" ? "no_resume_mapping" : "not_sent"] += rest - handed - already;
     for (const key of DROPS) counts[key] += n(g.drops?.[key]);
     return DROPS.filter(key => counts[key] > 0).map(key => [key, counts[key]]);
   }

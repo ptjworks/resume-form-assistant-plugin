@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AiProviderView, AiSettingsView, ImportResultView, ResumeOverview, TemplateGroupView } from "../api.ts";
 import { useInvoke } from "../react/invoke.tsx";
-import { extractText } from "./extract-text.ts";
+import { extractResume } from "./extract-text.ts";
+import type { ExtractProgress, ExtractResult, ExtractTextOptions } from "./extract-text.ts";
 import { MAX_TEMPLATE_BYTES, MAX_TEMPLATES, MAX_USER_CHARS } from "./parse-limits.ts";
 import { buildRequest, fieldsToGroups, parseModelReply, templateNameFor } from "./parse-resume.ts";
 import { fieldCountOf, formatBytes, groupBytes, secretCountOf, setGroupKept, templateBytes, trimDraft, trimmedGroups, updateField } from "./parse-trim.ts";
@@ -14,7 +15,7 @@ import type { FilePickers } from "./TemplateList.tsx";
 
 type Stage =
   | { kind: "idle" }
-  | { kind: "reading"; fileName: string }
+  | { kind: "reading"; fileName: string; progress?: ExtractProgress }
   | {
       kind: "confirm";
       fileName: string;
@@ -25,6 +26,8 @@ type Stage =
       // 不在每次渲染时重新展开字符串数一遍。
       charCount: number;
       userCharCount: number;
+      /** 本次未能识别的扫描页页码（1-based）；为空表示没有遗漏页。 */
+      ocrFailedPages: number[];
     }
   | { kind: "sending"; requestId: string; fileName: string; startedAt: number; cancelling: boolean }
   // result 是 AI 返回的原样结果，之后每一步都带着它：删减、导出都从它出发，不再调用 AI。
@@ -60,7 +63,7 @@ const ACTIVE_STAGES = new Set(["reading", "confirm", "sending", "saving", "save-
 export interface ResumeParseOptions {
   /** 新模板已建好并设为当前，带上它的 id，列表据此刷新并选中它。 */
   onCreated(templateId: string): void;
-  extract?: (file: File) => Promise<string>;
+  extract?: (file: File, options?: ExtractTextOptions) => Promise<string | ExtractResult>;
   /** 导出解析结果要用系统的保存窗口；没有（浏览器里直接打开）时不显示导出。 */
   pickers?: FilePickers | null;
 }
@@ -81,7 +84,7 @@ export interface ResumeParseControls {
  *
  * 状态放在简历页这一层（#257）：切到「我的信息」再切回来，进行中的解析仍在，可以接着看或取消。
  */
-export function useResumeParse({ onCreated, extract = extractText, pickers = null }: ResumeParseOptions): ResumeParseControls {
+export function useResumeParse({ onCreated, extract = extractResume, pickers = null }: ResumeParseOptions): ResumeParseControls {
   const invoke = useInvoke();
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -92,8 +95,9 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
   const [now, setNow] = useState(() => Date.now());
   const input = useRef<HTMLInputElement>(null);
   const counter = useRef(0);
-  // 读文件时点了「取消」：那次读取晚点落地也要作废，不能再弹出确认。
+  // 读文件时点了「取消」：中止正在跑的读取/OCR，晚点落地也要作废，不能再弹出确认。
   const pickToken = useRef(0);
+  const readAbortRef = useRef<AbortController | null>(null);
   // 整个简历页被卸载时，正在等的那次 AI 请求不能假装还有界面在等它——卸载时把它取消，
   // 之后（哪怕这份 promise 稍后才落地）也不能再悄悄建模板、悄悄提示、或者叫 onCreated。
   const mountedRef = useRef(true);
@@ -116,6 +120,8 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
       const requestId = inflightRequestId.current;
       if (requestId && invokeRef.current) {
         void invokeRef.current("cancel_analysis_cmd", { requestId }).catch(() => {});
@@ -139,18 +145,30 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
   const pick = async (file: File | undefined) => {
     if (input.current) input.current.value = "";
     if (!file || !invoke) return;
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+    readAbortRef.current = controller;
     const token = ++pickToken.current;
     setNotice(null);
     setExportNote(null);
     setStage({ kind: "reading", fileName: file.name });
     setDialogOpen(true);
     try {
-      const [text, settings, overview] = await Promise.all([
-        extract(file),
+      const [extracted, settings, overview] = await Promise.all([
+        extract(file, {
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (!mountedRef.current || token !== pickToken.current) return;
+            setStage((current) => (current.kind === "reading" ? { ...current, progress } : current));
+          },
+        }),
         invoke<AiSettingsView>("get_ai_settings_cmd"),
         invoke<ResumeOverview>("resume_overview_cmd"),
       ]);
-      if (!mountedRef.current || token !== pickToken.current) return;
+      if (readAbortRef.current === controller) readAbortRef.current = null;
+      if (!mountedRef.current || token !== pickToken.current || controller.signal.aborted) return;
+      const text = typeof extracted === "string" ? extracted : extracted.text;
+      const ocrFailedPages = typeof extracted === "string" ? [] : extracted.ocrFailedPages;
       const provider = settings.providers.find((p) => p.id === settings.activeProviderId && p.keyConfigured) ?? null;
       setStage({
         kind: "confirm",
@@ -160,9 +178,13 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
         templateCount: overview.templates.length,
         charCount: [...text].length,
         userCharCount: [...buildRequest(text).user].length,
+        ocrFailedPages,
       });
     } catch (error) {
-      if (!mountedRef.current || token !== pickToken.current) return;
+      const wasCancelled = controller.signal.aborted;
+      if (!wasCancelled) controller.abort();
+      if (readAbortRef.current === controller) readAbortRef.current = null;
+      if (!mountedRef.current || token !== pickToken.current || wasCancelled) return;
       fail(errorText(error));
     }
   };
@@ -305,6 +327,8 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
   };
 
   const dismiss = () => {
+    readAbortRef.current?.abort();
+    readAbortRef.current = null;
     pickToken.current += 1;
     setStage({ kind: "idle" });
     setDialogOpen(false);
@@ -377,15 +401,21 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
   const dialog = (() => {
     if (!dialogOpen) return null;
     if (stage.kind === "reading") {
+      const ocr = stage.progress?.phase === "ocr" ? stage.progress : null;
+      const readingText = ocr
+        ? ocr.ocrTotalPages && ocr.ocrTotalPages > 1
+          ? `正在识别《${stage.fileName}》第 ${ocr.ocrPage ?? 1} / ${ocr.ocrTotalPages} 页的扫描文字，识别只在本机进行。`
+          : `正在识别《${stage.fileName}》的扫描文字，识别只在本机进行。`
+        : `正在本机读取《${stage.fileName}》的文字，读取完成后会先请你确认，再决定是否发送。`;
       return (
         <ResumeDialog open title="正在读取简历"
           focusKey="reading" onCancel={dismiss} footer={<button type="button" data-autofocus onClick={dismiss}>取消</button>}>
-          <p className="muted">正在本机读取《{stage.fileName}》的文字，读取完成后会先请你确认，再决定是否发送。</p>
+          <p className="muted">{readingText}</p>
         </ResumeDialog>
       );
     }
     if (stage.kind === "confirm") {
-      const { provider, templateCount, charCount, userCharCount } = stage;
+      const { provider, templateCount, charCount, userCharCount, ocrFailedPages } = stage;
       const blocked = !provider
         ? "还没有可用的 AI 服务商（或它还没有 Key）。先在「设置 → AI」添加服务商并填好 Key，再重新选择文件。"
         : templateCount >= MAX_TEMPLATES
@@ -393,6 +423,7 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
           : userCharCount > MAX_USER_CHARS
             ? "简历文字太长（超过 6 万字），像是选错了文件。请换一份简历再试。"
             : null;
+      const ocrWarn = ocrFailedPages.length ? `第 ${ocrFailedPages.join("、")} 页没能识别。` : null;
       return (
         <ResumeDialog
           open
@@ -414,6 +445,7 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
           }
         >
           <p>将把《{stage.fileName}》的全文（{charCount} 字）发送给：</p>
+          {ocrWarn ? <p className="note warn">{ocrWarn}</p> : null}
           {provider ? (
             <dl className="resume-dialog-facts">
               <dt>服务商</dt>

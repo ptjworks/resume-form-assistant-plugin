@@ -25,6 +25,11 @@
   };
   const DENY = /提交|保存|确认|确定|删除|移除|下一步|上一步|投递|退出|返回|取消|登录|注销|发送|支付|清空|重置|submit|save|confirm|delete|remove|next|prev|apply|logout|signout|login|signin|cancel|back|reset|send|pay/i;
   const BARE = value => String(value ?? "").replace(/[\s\p{P}\p{S}\p{Co}\p{M}\p{Cf}]/gu, "");
+  // 和 page-outline 脱敏时的 squash + clip 一样：压掉空白，超过 MAX_LABEL 个字就留前 MAX_LABEL - 1 个加「…」。
+  const clipLabel = value => {
+    const list = Array.from(String(value ?? "").replace(/\s+/g, " ").trim());
+    return list.length > MAX_LABEL ? `${list.slice(0, MAX_LABEL - 1).join("")}…` : list.join("");
+  };
 
   // 提示词里不能出现协议密钥检查拦截的写法（例如「某某: 值」形式的凭据字样）。
   const ANALYZE_SYSTEM_PROMPT = [
@@ -97,8 +102,9 @@
   }
 
   // 校验一份说明书。任何一项不通过，整份作废（不做部分采纳）。不认识的键丢弃。
-  // context：nodes（大纲编号 → 候选）、refs（本次这一部分大纲里出现的编号）、redact（大纲同一套脱敏）。
-  function validateSpec(raw, { nodes, refs, redact }) {
+  // context：nodes（大纲编号 → 候选）、refs（本次这一部分大纲里出现的编号）、redact（大纲同一套脱敏）、
+  // labels（大纲的 labels：编号 → 按题目规则发出去的题目文字，没有就全按严格规则）。
+  function validateSpec(raw, { nodes, refs, redact, labels = null }) {
     if (!plainObject(raw)) return invalid("bad_structure");
     const known = ref => refs.has(ref) && nodes.has(ref);
     if (!PAGE_STATES.has(raw.pageState)) return invalid("bad_page_state");
@@ -164,9 +170,15 @@
       if (control !== field.control) overridden += 1;
       const groupIndex = Number.isInteger(field.groupIndex) && field.groupIndex >= 1 && field.groupIndex <= MAX_GROUP_INDEX
         ? field.groupIndex : null;
+      // label 是这个字段的题目（提示词规则 4）。和这个编号在大纲里确认过的题目一字不差时才放行常见两字题目词（#649）；
+      // 模型自己写的、网页那题被遮了的，都按严格规则（#653 评审 A3）。group 照旧。
+      // 第二轮沿用的份里，label 已经按 MAX_LABEL 截过：两边都截到 MAX_LABEL 再比，31～40 字的题目才不会被当成没确认（#649 D 跟进 C11）。
+      const label = String(field.label || "");
+      const confirmed = labels?.get(ref);
+      const sameAsPage = Boolean(confirmed) && clipLabel(label) === clipLabel(confirmed);
       fields.push({
         ref,
-        label: redact(field.label || "", MAX_LABEL),
+        label: redact(label, MAX_LABEL, sameAsPage ? "label" : ""),
         group: redact(field.group || "", MAX_LABEL),
         groupIndex,
         control,
@@ -177,6 +189,8 @@
   }
 
   // 一次深度分析的模型调用预算：分析、匹配和以后的修复轮共用，分块、阶段切换或重试都不重置。
+  // 谁扣（#649，B 块沿用）：分析每发一份之前由这里 take(1)，沿用上一轮结果的份不扣；填写把 remaining() 作为 maxCalls
+  // 交给 worker，worker 每发一批之前计一次（失败、超时也算），到 maxCalls 就停，回来的 calls 由这里 record()。
   function createBudget(limit = MAX_CALLS) {
     let used = 0;
     return {
@@ -194,6 +208,51 @@
       used: () => used,
       exhausted: () => used >= limit
     };
+  }
+
+  const count = value => (Number.isInteger(value) && value > 0 ? value : 0);
+
+  // #649 第二轮里和第一轮逐字相同的一份（part.same）：沿用第一轮那一份校验过的说明书，编号按 refMap 换成这一轮的，
+  // 再按这一轮的大纲校验一次。对不上（编号缺了、校验不过）就返回 null，照常发给模型。
+  function reusedSpec(part, first, outline) {
+    if (!Number.isInteger(part?.same) || !(part.refMap instanceof Map)) return null;
+    const spec = first?.specs?.[part.same];
+    if (!spec) return null;
+    const map = ref => part.refMap.get(ref) || null;
+    const raw = {
+      pageState: spec.pageState,
+      preActions: spec.preActions.map(action => ({ ref: map(action.ref), kind: action.kind })),
+      sections: spec.sections.map(section => ({ domain: section.domain, addRef: section.addRef ? map(section.addRef) : null,
+        rowRefs: section.rowRefs.map(map) })),
+      fields: spec.fields.map(field => ({ ...field, ref: map(field.ref) }))
+    };
+    const checked = validateSpec(raw, { nodes: outline.nodes, refs: new Set(part.refs), redact: outline.redact, labels: outline.labels });
+    return checked.ok ? { ...checked, overridden: 0 } : null;
+  }
+
+  // #649 点按钮之前估一下点完要重新分析几份：要点的按钮所在的那几份。第一轮去掉过文字、折叠过或丢过份时，
+  // 第二轮没法沿用，整页都要重新分析；有按钮找不到在哪一份的，也按整页算。
+  function reanalysisEstimate(plan, outline) {
+    const parts = outline?.parts || [];
+    const stats = outline?.stats || {};
+    if (stats.droppedText || stats.collapsed || stats.droppedParts) return parts.length;
+    const partOfRef = new Map();
+    parts.forEach((part, index) => part.refs.forEach(ref => partOfRef.set(ref, index)));
+    const touched = new Set();
+    for (const item of plan.items || []) {
+      let index = item.ref ? partOfRef.get(item.ref) : undefined;
+      if (index === undefined && item.element) {
+        for (const [ref, node] of outline.nodes || []) {
+          if (partOfRef.has(ref) && [node.element, node.root, ...(node.elements || [])].includes(item.element)) {
+            index = partOfRef.get(ref);
+            break;
+          }
+        }
+      }
+      if (index === undefined) return parts.length;
+      touched.add(index);
+    }
+    return Math.max(1, touched.size);
   }
 
   const SERVICE_ERRORS = new Set(["auth", "network", "not_configured", "credential_unavailable", "unavailable", "not_installed",
@@ -347,6 +406,7 @@
   // 用户停止、网址变化、run 被替换后，迟到的回包一律丢弃，不再改网页或覆盖新状态。
   // #225：说明书要求「编辑 / 展开 / 新增」时先给出动作计划，用户确认后逐个执行并核验，
   // 再重新生成大纲、重新分析一次（这一轮提出的动作一律不执行），最后照常填写。分析、匹配共用一份 6 次的预算。
+  // #649：重新分析只发有变化的份，没变的沿用第一轮；点之前估计次数不够时先告诉用户，点完就停。
   function createController(deps) {
     const state = { phase: "idle", mode: "analyze", requestId: "", message: "", since: 0, notes: [], progress: null, result: null, run: null, report: null };
     const now = deps.now || (() => Date.now());
@@ -376,6 +436,7 @@
         run.actionLocators = null;
         run.sectionLocators = null;
         run.recipeDraft = null;
+        run.firstRound = null;
         deps.highlight?.(null);
         deps.release?.();
         deps.onFinish?.(state.report);
@@ -427,9 +488,9 @@
       state.notes = [];
       state.progress = null;
       state.result = null;
-      state.report = { mode, outlineChars: 0, parts: 0, truncated: false, specFields: 0, usedFields: 0, overridden: 0,
-        validation: "", tierUsed: "", calls: 0, analysisCalls: 0, limit: MAX_CALLS, budgetExhausted: false, errorCode: "",
-        rounds: 0, actions: null, recipe: null };
+      state.report = { mode, outlineChars: 0, parts: 0, analysedParts: 0, truncated: false, truncatedControls: 0, clippedControls: 0, collapsed: 0, reusedParts: 0,
+        specFields: 0, usedFields: 0, overridden: 0, validation: "", tierUsed: "", calls: 0, analysisCalls: 0, limit: MAX_CALLS,
+        budgetExhausted: false, budgetShort: false, errorCode: "", rounds: 0, actions: null, recipe: null };
       deps.acquire?.();
       return run;
     }
@@ -553,12 +614,15 @@
 
     // 生成大纲并逐份分析、校验。返回合并后的说明书和这份大纲；中途结束（失败、停止、预算用完）返回 null。
     // round 2 是动作之后的再分析：沿用同一份预算，文案说明前面的操作已经完成。
+    // #649 第二轮只发变了的份：大纲把和第一轮逐字相同的份标成 same（见 page-outline.js anchoredParts），
+    // 这些份沿用第一轮校验过的结果（编号换成这一轮的，再校验一次），不调用模型。
     async function analyzeRound(run, round) {
       const report = state.report;
       const after = round > 1 ? "前面的操作已经完成，" : "";
+      const first = round > 1 ? run.firstRound : null;
       let outline;
       try {
-        outline = deps.buildOutline(run.resumeValues);
+        outline = deps.buildOutline(run.resumeValues, { forModel: true, previous: first ? first.outline : null });
       } catch {
         set(run, "failed", `${after}没能读取这个网页的结构，${round > 1 ? "没有填写。" : "网页没有改动。"}`);
         return null;
@@ -568,6 +632,9 @@
       report.outlineChars = outline.stats.chars;
       report.parts = outline.stats.parts;
       report.truncated = Boolean(outline.stats.truncated);
+      report.truncatedControls = count(outline.stats.truncatedControls);
+      report.clippedControls = count(outline.stats.clippedControls);
+      report.collapsed = count(outline.stats.collapsed);
       // 查看态的页面常常一个输入框都没有，只有「编辑」「展开」：这种页面也要交给模型给出前置动作（只限第一轮）。
       const actionable = round === 1 && [...outline.nodes.values()].some(node => node.type === "button"
         && (buttonAllowed(node, ALLOW.edit, { crossPageOk: true }) || buttonAllowed(node, ALLOW.expand, { crossPageOk: true })));
@@ -576,42 +643,64 @@
         set(run, "failed", `${after}这个页面上没有找到可以分析的输入框。${hint}`);
         return null;
       }
-      if (outline.stats.truncated && !state.notes.some(note => note.startsWith("页面太长"))) state.notes.push("页面太长，这次只分析了前面的部分，后面的字段不会填写。");
+      if (outline.stats.truncated && !state.notes.some(note => note.startsWith("页面太长"))) {
+        state.notes.push(report.truncatedControls
+          ? `页面太长，后面 ${report.truncatedControls} 个输入框这次没有分析，不会填写。`
+          : "页面太长，这次只分析了前面的部分，后面的字段不会填写。");
+      }
       // 超长页面会把结构相同的重复行、重复分组缩成第一条：被缩掉的不分析也不填写，要告诉用户。
       if (outline.stats.collapsed > 0 && !state.notes.some(note => note.startsWith("页面上重复"))) state.notes.push("页面上重复的条目较多，这次只分析了每类的第一条，其余的没有填写，请手动补上。");
 
-      const merged = { pageState: [], preActions: [], sections: [], fields: [] };
       const parts = outline.parts;
+      // 先把沿用的份全部按这一轮的大纲重新校验（reusedSpec），校验不过的算进要发的份，再做下面的次数预检（#653 评审 C7）。
+      const reused = parts.map(part => (first ? reusedSpec(part, first, outline) : null));
+      const toAnalyze = reused.filter(item => !item).length;
+      report.reusedParts = parts.length - toAnalyze;
+      // 第二轮至少给填写留一次：留不出来就不发，告诉用户再点一次（重新开始有完整的次数）。
+      if (round > 1 && toAnalyze + 1 > run.budget.remaining()) {
+        report.budgetShort = true;
+        set(run, "needs_action", `前面的操作已经完成。重新分析有变化的部分要 ${toAnalyze} 次模型调用，这次只剩 ${run.budget.remaining()} 次，`
+          + "不够再填写，没有继续分析，也没有填写。请再点一次「深度分析本页」。");
+        return null;
+      }
+      const merged = { pageState: [], preActions: [], sections: [], fields: [] };
+      const specs = [];
       for (let index = 0; index < parts.length; index += 1) {
-        if (!run.budget.take(1)) {
-          report.budgetExhausted = true;
-          set(run, "failed", `已达到本次深度分析的模型调用上限，已停止，${round > 1 ? "前面的操作已经完成，新出现的输入框没有填写。" : "网页没有改动。"}`);
-          return null;
+        let checked = reused[index];
+        if (!checked) {
+          if (!run.budget.take(1)) {
+            report.budgetExhausted = true;
+            set(run, "failed", `已达到本次深度分析的模型调用上限，已停止，${round > 1 ? "前面的操作已经完成，新出现的输入框没有填写。" : "网页没有改动。"}`);
+            return null;
+          }
+          report.calls = run.budget.used();
+          report.analysedParts += 1;
+          const which = parts.length > 1 ? `（第 ${index + 1}/${parts.length} 部分）` : "";
+          set(run, "analyzing", round > 1 ? `操作已完成，AI 正在重新分析页面${which}…` : `AI 正在分析页面结构${which}…`,
+            { progress: { part: index + 1, parts: parts.length, round } });
+          const reply = await deps.analyze({ requestId: run.requestId, text: parts[index].text, part: index + 1, parts: parts.length });
+          // 停止、换页或新的一次分析之后才到的回包：不校验、不填写、不点击。
+          if (stopped(run)) { abandon(run); return null; }
+          if (reply?.tierUsed) report.tierUsed = reply.tierUsed;
+          if (!reply?.success) {
+            report.errorCode = reply?.errorCode || "unavailable";
+            if (report.errorCode === "analyze_invalid") report.validation = "analyze_invalid（bad_json）";
+            set(run, "failed", `${after}${reply?.error || (round > 1 ? "AI 没有给出页面说明，没有填写。" : "AI 没有给出页面说明，网页没有改动。")}`);
+            return null;
+          }
+          checked = validateSpec(reply.spec, { nodes: outline.nodes, refs: new Set(parts[index].refs), redact: outline.redact,
+            labels: outline.labels });
+          if (!checked.ok) {
+            report.validation = `${checked.code}（${checked.reason}）`;
+            report.errorCode = checked.code;
+            set(run, "failed", round > 1
+              ? "前面的操作已经完成，但 AI 重新给出的页面说明没有通过校验，已全部作废，没有填写。可以稍后重新分析。"
+              : "AI 给出的页面说明没有通过校验，已全部作废，网页没有改动。可以稍后重试，或换一个更强的模型。");
+            return null;
+          }
+          report.overridden += checked.overridden;
         }
-        report.calls = run.budget.used();
-        const which = parts.length > 1 ? `（第 ${index + 1}/${parts.length} 部分）` : "";
-        set(run, "analyzing", round > 1 ? `操作已完成，AI 正在重新分析页面${which}…` : `AI 正在分析页面结构${which}…`,
-          { progress: { part: index + 1, parts: parts.length, round } });
-        const reply = await deps.analyze({ requestId: run.requestId, text: parts[index].text, part: index + 1, parts: parts.length });
-        // 停止、换页或新的一次分析之后才到的回包：不校验、不填写、不点击。
-        if (stopped(run)) { abandon(run); return null; }
-        if (reply?.tierUsed) report.tierUsed = reply.tierUsed;
-        if (!reply?.success) {
-          report.errorCode = reply?.errorCode || "unavailable";
-          if (report.errorCode === "analyze_invalid") report.validation = "analyze_invalid（bad_json）";
-          set(run, "failed", `${after}${reply?.error || (round > 1 ? "AI 没有给出页面说明，没有填写。" : "AI 没有给出页面说明，网页没有改动。")}`);
-          return null;
-        }
-        const checked = validateSpec(reply.spec, { nodes: outline.nodes, refs: new Set(parts[index].refs), redact: outline.redact });
-        if (!checked.ok) {
-          report.validation = `${checked.code}（${checked.reason}）`;
-          report.errorCode = checked.code;
-          set(run, "failed", round > 1
-            ? "前面的操作已经完成，但 AI 重新给出的页面说明没有通过校验，已全部作废，没有填写。可以稍后重新分析。"
-            : "AI 给出的页面说明没有通过校验，已全部作废，网页没有改动。可以稍后重试，或换一个更强的模型。");
-          return null;
-        }
-        report.overridden += checked.overridden;
+        specs.push(checked.spec);
         merged.pageState.push(checked.spec.pageState);
         merged.preActions.push(...checked.spec.preActions);
         merged.sections.push(...checked.spec.sections);
@@ -622,7 +711,7 @@
       report.validation = "通过";
       report.specFields = merged.fields.length;
       report.controlKinds = merged.fields.reduce((counts, field) => ({ ...counts, [field.control]: (counts[field.control] || 0) + 1 }), {});
-      return { merged, outline };
+      return { merged, outline, specs };
     }
 
     async function execute(run) {
@@ -634,6 +723,8 @@
       const analysed = await analyzeRound(run, 1);
       if (!analysed) return;
       const { merged, outline } = analysed;
+      // #649 第二轮按它找没变的份。
+      run.firstRound = { outline, specs: analysed.specs };
 
       const wantsAdd = merged.sections.some(section => section.addRef);
       if (deps.planActions && (merged.preActions.length || wantsAdd || deps.hasLocalSections?.(run.templateFields))) {
@@ -668,9 +759,14 @@
           state.notes.splice(0, Math.max(0, state.notes.length - 3));
           run.plan = { id: deps.newRequestId(), ...plan };
           run.merged = merged;
-          set(run, "preview", plan.items.length
-            ? "确认后会依次点击下面的按钮，每点一下都核对网页确实出现了新的输入框，然后重新分析并填写。不会保存、提交或删除。"
-            : "有的条目不能自动新增（原因见下方）。可以继续填写网页上现有的字段，也可以取消后手动处理。", { progress: null });
+          // #649 点之前先看剩下的次数够不够：点完要重新分析的份数，再给填写留一次。不够就先说清楚，点完就停。
+          run.plan.reanalyze = !plan.items.length || reanalysisEstimate(plan, outline) + 1 <= run.budget.remaining();
+          set(run, "preview", !plan.items.length
+            ? "有的条目不能自动新增（原因见下方）。可以继续填写网页上现有的字段，也可以取消后手动处理。"
+            : run.plan.reanalyze
+              ? "确认后会依次点击下面的按钮，每点一下都核对网页确实出现了新的输入框，然后重新分析并填写。不会保存、提交或删除。"
+              : "这一页内容多，这次剩下的模型调用次数不够点完后重新分析和填写：确认后只依次点击下面的按钮（每点一下都核对网页确实出现了新的输入框），点完就停，请再点一次「深度分析本页」来填写。不会保存、提交或删除。",
+          { progress: null });
           return;
         }
       } else if (merged.preActions.length) {
@@ -731,11 +827,31 @@
         return;
       }
       if (stopped(run)) { abandon(run); return; }
+      // 取消勾选了、但没能接着补条目：说清楚是哪一组、为什么没补，免得以为已经补齐了（PR #539 审查）。
+      // 点完以后不管从哪个出口停下（次数不够、重新分析失败），都要看得到，所以先记上（#653 评审）。
+      const notFollowed = Array.isArray(result.notFollowed) ? result.notFollowed.filter(entry => FOLLOW_SKIP_NOTES[entry?.reason]) : [];
+      const followNote = notFollowed.length
+        ? `${notFollowed.map(entry => `${entry.label.replace(/，再把.*$/, "")}后：${FOLLOW_SKIP_NOTES[entry.reason]}`).join("；")}，没有自动补条目；请手动点「添加」补齐后，再点一次「深度分析本页」。`
+        : "";
+      if (followNote) {
+        report.actions.notFollowed = notFollowed.map(entry => entry.reason);
+        state.notes.push(followNote);
+        state.notes.splice(0, Math.max(0, state.notes.length - 3));
+      }
+      // #649 点之前就说过次数不够：点完就停，不重新分析、不填写。放在所有填写之前（#653 评审 C2）。
+      // 只有深度分析的预览会设 reanalyze；按配方填写的一次不分析页面，6 次全给填写，不受它影响。
+      // run.plan 在这里总是有的（confirm 要求有 plan，结束一次分析才清掉它，而结束都会让上面的 stopped(run) 成立）；
+      // 仍用 ?. 防以后改动（#649 D 跟进 B8）。
+      if (run.plan?.reanalyze === false) {
+        report.budgetShort = true;
+        set(run, "needs_action", `${doneSummary(report.actions.done)}这次剩下的模型调用次数不够重新分析和填写，没有填写。请再点一次「深度分析本页」。`);
+        return;
+      }
       if (run.mode === "recipe") {
         await recipeFill(run, { after: doneSummary(report.actions.done), scopes: result.scopes || [] });
         return;
       }
-      // 动作之后的网页已经不是第一次分析时那样：重新生成大纲（新的编号），再分析一次。
+      // 动作之后的网页已经不是第一次分析时那样：重新生成大纲（新的编号），再分析有变化的部分。
       run.outline = null;
       const analysed = await analyzeRound(run, 2);
       if (!analysed) return;
@@ -755,11 +871,11 @@
         const adds = (again?.items || []).filter(item => item.kind === "add").map(item => item.label);
         if (adds.length) state.notes.push(`网页上的经历条目比简历少（${adds.join("、")}），这一次不再自动新增；填写完成后可以再点一次「深度分析本页」来新增。`);
       }
-      // 取消勾选了、但没能接着补条目：说清楚是哪一组、为什么没补，免得以为已经补齐了（PR #539 审查）。
-      const notFollowed = Array.isArray(result.notFollowed) ? result.notFollowed.filter(entry => FOLLOW_SKIP_NOTES[entry?.reason]) : [];
-      if (notFollowed.length) {
-        report.actions.notFollowed = notFollowed.map(entry => entry.reason);
-        state.notes.push(`${notFollowed.map(entry => `${entry.label.replace(/，再把.*$/, "")}后：${FOLLOW_SKIP_NOTES[entry.reason]}`).join("；")}，没有自动补条目；请手动点「添加」补齐后，再点一次「深度分析本页」。`);
+      // 没补条目的那条放回最后，后面几条提示再多也不会把它挤掉（和原来一样）。
+      if (followNote) {
+        const at = state.notes.indexOf(followNote);
+        if (at >= 0) state.notes.splice(at, 1);
+        state.notes.push(followNote);
       }
       state.notes.splice(0, Math.max(0, state.notes.length - 3));
       await fillWith(run, merged, outline, { after: doneSummary(report.actions.done) });
