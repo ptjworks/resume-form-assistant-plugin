@@ -1,6 +1,19 @@
 import { DocxLimitError, extractDocxHtml } from "./docx-extract.ts";
 import { parseHelpers } from "./parse-helpers.ts";
+import {
+  ExtractCancelledError,
+  extractPdfPagesText,
+  PdfOcrLimitError,
+  type ExtractPdfPagesOptions,
+  type PdfDocumentLike,
+  type PdfOcrAdapter,
+  type PdfOcrLimits,
+  type PdfOcrProgress,
+} from "./pdf-ocr.ts";
 import { ensureReadableStreamAsyncIterator } from "./readable-stream-iterator.ts";
+
+export { ExtractCancelledError, PdfOcrLimitError };
+export type { PdfOcrAdapter, PdfOcrLimits, PdfOcrProgress as ExtractProgress };
 
 export const MAX_RESUME_BYTES = 10 * 1024 * 1024;
 export type ResumeExtension = "pdf" | "docx" | "txt";
@@ -12,7 +25,15 @@ export function extensionOf(name: string): ResumeExtension | null {
 
 export interface Extractors {
   docxToHtml(data: ArrayBuffer): Promise<string>;
-  pdfToText(data: ArrayBuffer): Promise<string>;
+  pdfToText(data: ArrayBuffer, options?: ExtractPdfPagesOptions): Promise<string>;
+}
+
+export interface ExtractTextOptions {
+  deps?: Partial<Extractors>;
+  signal?: AbortSignal;
+  onProgress?: (progress: PdfOcrProgress) => void;
+  ocr?: ExtractPdfPagesOptions["ocr"];
+  ocrLimits?: PdfOcrLimits;
 }
 
 // 与插件 popup.js extractTextFromHtml 基本一致，多了下面这一步块级换行补丁。
@@ -35,6 +56,8 @@ const PLUGIN_PDF_COMPONENT_ERROR = "PDF 解析组件加载失败，请在扩展�
 const DESKTOP_PDF_COMPONENT_ERROR = "PDF 解析组件加载失败，请重启应用后重试。";
 
 function pdfErrorMessageFor(error: unknown): string {
+  if (error instanceof PdfOcrLimitError) return error.message;
+  if (error instanceof Error && /识别超时/.test(error.message)) return error.message;
   const message = parseHelpers.getPdfExtractionErrorMessage(error);
   return message === PLUGIN_PDF_COMPONENT_ERROR ? DESKTOP_PDF_COMPONENT_ERROR : message;
 }
@@ -66,35 +89,75 @@ export const browserExtractors: Extractors = {
   async docxToHtml(data) {
     return extractDocxHtml(data);
   },
-  async pdfToText(data) {
+  async pdfToText(data, options) {
     ensureReadableStreamAsyncIterator();
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const workerUrl = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-    return parseHelpers.extractPdfText(pdfjs as never, data, {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    const loadingTask = pdfjs.getDocument({
+      data: bytes,
       cMapPacked: true,
       cMapUrl: `${import.meta.env?.BASE_URL ?? "/"}pdfjs/cmaps/`,
     });
+    try {
+      const document = await loadingTask.promise;
+      try {
+        return await extractPdfPagesText(document as unknown as PdfDocumentLike, options);
+      } finally {
+        document.cleanup?.();
+      }
+    } finally {
+      await loadingTask.destroy?.();
+    }
   },
 };
 
-export async function extractText(file: File, deps: Extractors = browserExtractors): Promise<string> {
+function isExtractorsArg(arg: Extractors | ExtractTextOptions | undefined): arg is Extractors {
+  return Boolean(arg && ("docxToHtml" in arg || "pdfToText" in arg));
+}
+
+export async function extractText(
+  file: File,
+  depsOrOptions?: Extractors | ExtractTextOptions,
+  maybeOptions?: ExtractTextOptions,
+): Promise<string> {
+  const options: ExtractTextOptions = isExtractorsArg(depsOrOptions)
+    ? { ...maybeOptions, deps: { ...depsOrOptions, ...maybeOptions?.deps } }
+    : (depsOrOptions ?? {});
+  const deps: Extractors = { ...browserExtractors, ...options.deps };
+
+  if (options.signal?.aborted) throw new ExtractCancelledError();
   const ext = extensionOf(file.name);
   if (!ext) throw new Error("只支持 PDF、Word（.docx）或 TXT 简历。");
   if (file.size > MAX_RESUME_BYTES) throw new Error("文件超过 10 MB，不像是简历，确认选对了文件。");
   let text: string;
   if (ext === "txt") {
     text = (await file.text()).trim();
+    if (options.signal?.aborted) throw new ExtractCancelledError();
   } else if (ext === "docx") {
     try {
-      text = textFromHtml(await deps.docxToHtml(await file.arrayBuffer()));
+      const buffer = await file.arrayBuffer();
+      if (options.signal?.aborted) throw new ExtractCancelledError();
+      text = textFromHtml(await deps.docxToHtml(buffer));
     } catch (error) {
+      if (error instanceof ExtractCancelledError) throw error;
       throw new Error(docxErrorMessageFor(error));
     }
   } else {
     try {
-      text = (await deps.pdfToText(await file.arrayBuffer())).trim();
+      const buffer = await file.arrayBuffer();
+      if (options.signal?.aborted) throw new ExtractCancelledError();
+      text = (
+        await deps.pdfToText(buffer, {
+          signal: options.signal,
+          onProgress: options.onProgress,
+          ocr: options.ocr,
+          ocrLimits: options.ocrLimits,
+        })
+      ).trim();
     } catch (error) {
+      if (error instanceof ExtractCancelledError) throw error;
       throw new Error(pdfErrorMessageFor(error));
     }
     if (!text) {

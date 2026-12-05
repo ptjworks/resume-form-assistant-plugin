@@ -358,6 +358,44 @@ test("读取文件时可以取消，晚到的读取结果作废", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test("扫描件 OCR 时显示页码进度，点取消会中止读取信号并不弹报错", async () => {
+  const user = userEvent.setup();
+  let capturedSignal: AbortSignal | undefined;
+  let emitProgress: ((p: { phase: "reading" | "ocr"; page?: number; totalPages?: number; ocrPage?: number; ocrTotalPages?: number }) => void) | undefined;
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    return null;
+  }) as Invoke;
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse
+        onCreated={() => {}}
+        extract={(_file, options) => {
+          capturedSignal = options?.signal;
+          emitProgress = options?.onProgress;
+          return new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () => reject(new Error("已取消读取。")));
+          });
+        }}
+      />
+    </InvokeProvider>,
+  );
+  await upload(user);
+  const reading = await screen.findByRole("dialog", { name: "正在读取简历" });
+  act(() => {
+    emitProgress?.({ phase: "ocr", page: 2, totalPages: 3, ocrPage: 1, ocrTotalPages: 2 });
+  });
+  expect(within(reading).getByText("正在识别《张三简历.pdf》第 1 / 2 页的扫描文字，识别只在本机进行。")).toBeTruthy();
+  expect(capturedSignal?.aborted).toBe(false);
+
+  await user.click(within(reading).getByRole("button", { name: "取消" }));
+  expect(capturedSignal?.aborted).toBe(true);
+  await flush();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
 test("点了取消后 AI 仍成功返回：不建模板，如实说明没有保存", async () => {
   const user = userEvent.setup();
   let resolveAi: (value: unknown) => void = () => {};
