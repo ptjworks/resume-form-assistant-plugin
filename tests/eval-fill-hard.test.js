@@ -304,9 +304,9 @@ test("中间一批失败：交给 worker 的原因、HTTP 状态码、超时阶�
   const corpus = { ...full, pages: full.pages.filter((page) => page.name === name) };
   const planned = ref.batches[name];
   const expected = {
-    timeout: { desktopReason: "timeout", timeoutStage: "body", httpStatus: null, stops: true },
+    timeout: { desktopReason: "timeout", timeoutStage: "body", httpStatus: null, stops: false },
     413: { desktopReason: "http", httpStatus: 413, stops: false },
-    "5xx": { desktopReason: "http", httpStatus: 502, stops: false }
+    "5xx": { desktopReason: "http", httpStatus: 502, stops: true }
   };
   for (const [kind, want] of Object.entries(expected)) {
     const result = await hard.evaluateHard(corpus, { mode: "keys", oracle: true, fail: kind });
@@ -317,7 +317,7 @@ test("中间一批失败：交给 worker 的原因、HTTP 状态码、超时阶�
     assert.equal(failed[0].desktopReason, want.desktopReason, `${kind} 交给 worker 的原因`);
     assert.equal(failed[0].httpStatus, want.httpStatus, `${kind} 的 HTTP 状态码`);
     assert.equal(failed[0].timeoutStage, want.timeoutStage, `${kind} 的超时阶段`);
-    // worker 的规则：http 类接着发后面的批，超时停下（extension/ai-worker.js 的 BATCH_LOCAL_FAILURES）。
+    // worker 的规则（#649 B，extension/ai-worker.js 的 batchOutcome）：读回复时超时一批、413 接着发后面的批，5xx 停下。
     assert.equal(row.requests.length, want.stops ? hard.FAIL_AT_BATCH : planned, `${kind} 发了几批`);
     const stats = result.score.details.midBatch;
     assert.equal(stats.kind, kind);
