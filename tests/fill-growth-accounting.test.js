@@ -434,6 +434,25 @@ test("clicking again: a single-choice list box (size above 1) counts as empty on
     ["first", "second"]);
 });
 
+test("clicking again: a select still on an option the user cannot pick (disabled later, or every option disabled) counts as empty", () => {
+  const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback });
+  // 占位项带非空的 value（不然前面按空值就算空着了）。
+  const select = (texts, disabled, selectedIndex) => {
+    const options = texts.map((text, index) => ({ value: `v${index}`, text, defaultSelected: false, disabled: disabled.includes(index) }));
+    return Object.assign(new ctx.HTMLSelectElement(), { tagName: "SELECT", options, selectedIndex, value: options[selectedIndex]?.value ?? "" });
+  };
+  const degrees = ["请选择", "本科", "硕士"];
+  const entries = new Map([
+    // 一开始选中占位项，页面后来把它设成 disabled，选中项没变。
+    ["placeholderDisabledLater", control(select(degrees, [0], 0))],
+    ["allDisabled", control(select(degrees, [0, 1, 2], 0))],
+    ["pickedAfterPlaceholder", control(select(degrees, [0], 2))]]);
+  const fields = [...entries.keys()].map((fieldId) => ({ fieldId }));
+  ctx.helpers.rememberAskedAi(fields, entries);
+  assert.deepEqual(fields.filter((field) => ctx.helpers.filledBeforeAi(entries.get(field.fieldId))).map((field) => field.fieldId),
+    ["pickedAfterPlaceholder"]);
+});
+
 test("clicking again: a multiple select counts as empty while its chosen options are the page's default ones", () => {
   const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback });
   const multiple = (selected, defaults) => Object.assign(new ctx.HTMLSelectElement(), { tagName: "SELECT", multiple: true,
