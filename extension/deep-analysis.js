@@ -25,6 +25,11 @@
   };
   const DENY = /提交|保存|确认|确定|删除|移除|下一步|上一步|投递|退出|返回|取消|登录|注销|发送|支付|清空|重置|submit|save|confirm|delete|remove|next|prev|apply|logout|signout|login|signin|cancel|back|reset|send|pay/i;
   const BARE = value => String(value ?? "").replace(/[\s\p{P}\p{S}\p{Co}\p{M}\p{Cf}]/gu, "");
+  // 和 page-outline 脱敏时的 squash + clip 一样：压掉空白，超过 MAX_LABEL 个字就留前 MAX_LABEL - 1 个加「…」。
+  const clipLabel = value => {
+    const list = Array.from(String(value ?? "").replace(/\s+/g, " ").trim());
+    return list.length > MAX_LABEL ? `${list.slice(0, MAX_LABEL - 1).join("")}…` : list.join("");
+  };
 
   // 提示词里不能出现协议密钥检查拦截的写法（例如「某某: 值」形式的凭据字样）。
   const ANALYZE_SYSTEM_PROMPT = [
@@ -167,11 +172,13 @@
         ? field.groupIndex : null;
       // label 是这个字段的题目（提示词规则 4）。和这个编号在大纲里确认过的题目一字不差时才放行常见两字题目词（#649）；
       // 模型自己写的、网页那题被遮了的，都按严格规则（#653 评审 A3）。group 照旧。
+      // 第二轮沿用的份里，label 已经按 MAX_LABEL 截过：两边都截到 MAX_LABEL 再比，31～40 字的题目才不会被当成没确认（#649 D 跟进 C11）。
       const label = String(field.label || "");
       const confirmed = labels?.get(ref);
+      const sameAsPage = Boolean(confirmed) && clipLabel(label) === clipLabel(confirmed);
       fields.push({
         ref,
-        label: redact(label, MAX_LABEL, confirmed && label.replace(/\s+/g, " ").trim() === confirmed ? "label" : ""),
+        label: redact(label, MAX_LABEL, sameAsPage ? "label" : ""),
         group: redact(field.group || "", MAX_LABEL),
         groupIndex,
         control,
@@ -833,7 +840,9 @@
       }
       // #649 点之前就说过次数不够：点完就停，不重新分析、不填写。放在所有填写之前（#653 评审 C2）。
       // 只有深度分析的预览会设 reanalyze；按配方填写的一次不分析页面，6 次全给填写，不受它影响。
-      if (run.plan.reanalyze === false) {
+      // run.plan 在这里总是有的（confirm 要求有 plan，结束一次分析才清掉它，而结束都会让上面的 stopped(run) 成立）；
+      // 仍用 ?. 防以后改动（#649 D 跟进 B8）。
+      if (run.plan?.reanalyze === false) {
         report.budgetShort = true;
         set(run, "needs_action", `${doneSummary(report.actions.done)}这次剩下的模型调用次数不够重新分析和填写，没有填写。请再点一次「深度分析本页」。`);
         return;

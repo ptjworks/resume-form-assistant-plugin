@@ -613,17 +613,20 @@
 
   // 一行就比一份的上限还长（#653 评审 C5）：截到一份正好放得下，装份时它就单独占一份。截过的控件还会发出去，
   // 单独计进 clippedControls（#653 评审 B6）；truncatedControls 只算丢掉的份里没发出去的。
-  // 现在每一行里网页写的文字都截过（每段 40 字、选项最多 6 个），这里只是兜底。
-  function clipLongLines(blocks, maxChars, stats) {
+  // 现在每一行里网页写的文字都截过（每段 40 字、选项最多 6 个），这里只是兜底。返回截过的控件编号，
+  // build 装完份以后只数留下来的份里的（#649 D 跟进 B7）：落在丢掉的份、折叠掉的行里的，已经算进 truncatedControls / collapsed。
+  function clipLongLines(blocks, maxChars) {
+    const clipped = new Set();
     for (const block of blocks) {
       const header = Math.max(blockText({ title: block.title, lines: [] }).length, blockText({ title: continued(block.title), lines: [] }).length) + 1;
       const room = maxChars - header - 3;
       for (const line of block.lines) {
         if (line.text.length <= room) continue;
         line.text = `${line.text.slice(0, Math.max(0, room - 1)).replace(/[\uD800-\uDBFF]$/, "")}…`;
-        if (line.control) stats.clippedControls += 1;
+        if (line.control && line.ref) clipped.add(line.ref);
       }
     }
+    return clipped;
   }
 
   // #649 先按区块拆成最多 maxParts 份；整块装超过份数时把每一份填满（区块可以接着写进下一份）；
@@ -801,9 +804,10 @@
     const blocks = toBlocks(items, redact, titles, clues, labelRedact, labels);
     const maxChars = options.maxChars || MAX_CHARS;
     const maxParts = options.maxParts || MAX_PARTS;
-    clipLongLines(blocks, maxChars, stats);
+    const clipped = clipLongLines(blocks, maxChars);
     const parts = (options.previous && anchoredParts(blocks, options.previous, nodes, maxChars, maxParts, stats))
       || fitBlocks(blocks, maxChars, maxParts, stats);
+    stats.clippedControls = parts.reduce((sum, part) => sum + part.refs.filter(ref => clipped.has(ref)).length, 0);
     stats.parts = parts.length;
     stats.chars = parts.reduce((sum, part) => sum + part.text.length, 0);
     return { parts, nodes, stats, redact, titles, clues, labels };

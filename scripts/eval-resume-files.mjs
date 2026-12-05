@@ -343,8 +343,12 @@ export function buildFilesScore(corpus, results) {
       undetermined: acc.undetermined + item.readingOrder.undetermined.length };
   }, { checked: 0, intact: 0, undetermined: 0 });
   const ocr = corpus.filter((item) => item.hypothetical).map((item) => ({ id: item.id, ...items[item.id] }));
+  // 主指标逐份平均：先算每份几遍回答的平均 F1，再对各份取平均。多遍跑中途停下时各份的回答数不一样，
+  // 直接对全部回答取平均就成了按回答数加权（跑到的遍多的那几份更重）。被拦下的、一遍都没跑到的不算。
+  const perFile = main.map((item) => mainResults.filter((r) => r.item === item.id)).filter((rows) => rows.length)
+    .map((rows) => mean(rows.map((r) => rowF1(r.rows.ceiling))));
   return {
-    primary: round(mean(mainResults.map((r) => rowF1(r.rows.ceiling)))),
+    primary: round(mean(perFile)),
     label: "字段F1（对提取上限，逐份平均）",
     details: {
       ...base.details,
@@ -549,12 +553,31 @@ export async function runBenchTask({ task = TASK, model, runs = 1, client, rawDi
   return runEval({ corpus, model, runs, rawDir, client, concurrency });
 }
 
+// 一次跑分里，提取文字每份一行、原文每遍每份一行。同一个键有两行，多半是同一个原文目录跑过不止一次（两次的记录追加在一起），
+// 分不清哪行是这个结果的：直接拒绝，不挑一行凑合用。
+function byUniqueKey(records, keyOf, describe) {
+  const map = new Map();
+  for (const entry of records) {
+    const key = keyOf(entry);
+    if (map.has(key)) {
+      throw new Error(`${describe(entry)}有不止一行：这个原文目录多半跑过不止一次，分不清哪行是这次的，不能重新打分。`
+        + "要重新跑分，让结果和原文成对重新生成：换一个新的 --raw-dir；用 bench-models 跑的，--results-dir 也换新的"
+        + "（或者先删掉这一份结果），不然它会跳过版本对得上的已有结果、新原文目录里就没有这一份。");
+    }
+    map.set(key, entry);
+  }
+  return map;
+}
+
 // 用存下的原文重新打分：不发请求、不重新提取（提取文字用 .inputs.jsonl 里跑分时的那份）。
-// 原文每行 { item, run, ok, errorCode, text }，同一份同一遍有几行时取最后一行；分段请求按 <id>#1、<id>#2 归组并用产品合并函数重算。
+// 原文每行 { item, run, ok, errorCode, text }；同一份同一遍有几行（或者同一份有几行提取文字）就拒绝；
+// 分段请求按 <id>#1、<id>#2 归组并用产品合并函数重算。
 export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = new Date().toISOString(), version = null }) {
   checkRescoreCorpus(result, version);
   const inputs = new Map();
-  for (const entry of parseJsonl(inputsText, { source: "inputs.jsonl" }).records) inputs.set(entry.item, { info: entry.info, text: entry.text, ocrText: entry.ocrText });
+  const inputRecords = byUniqueKey(parseJsonl(inputsText, { source: "inputs.jsonl" }).records, (entry) => entry.item,
+    (entry) => `inputs.jsonl 里 ${entry.item} 的提取文字`);
+  for (const [item, entry] of inputRecords) inputs.set(item, { info: entry.info, text: entry.text, ocrText: entry.ocrText });
   const stripSuffix = (id) => String(id).replace(/#\d+$/, "").replace(/\.ocr$/, "");
   // 跑分时的每一份（含被拦下、没发请求的）都要有提取文字，缺了就停：少一份分母就变小，分数会虚高。
   const wanted = new Set([...Object.keys(result.score?.details?.items || {}), ...(result.requests || []).map((r) => r.item)].map(stripSuffix));
@@ -566,8 +589,8 @@ export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = n
   const rebuilt = new Set(corpus.map((item) => item.id));
   const dropped = [...wanted].filter((id) => !rebuilt.has(id));
   if (dropped.length) throw new Error(`语料里没有这几份：${dropped.join("、")}。用跑分时的那份语料（--corpus）。`);
-  const replies = new Map();
-  for (const entry of parseJsonl(rawText, { source: "raw.jsonl" }).records) replies.set(`${entry.run}|${entry.item}`, entry);
+  const replies = byUniqueKey(parseJsonl(rawText, { source: "raw.jsonl" }).records, (entry) => `${entry.run}|${entry.item}`,
+    (entry) => `原文里第 ${entry.run} 遍的 ${entry.item} `);
   const byId = new Map(corpus.map((item) => [item.id, item]));
   const results = [];
   let missing = 0;

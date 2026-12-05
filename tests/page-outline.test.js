@@ -599,6 +599,22 @@ test("#653 C9 a radio group's question that is only an option written another wa
   assert.match(text(build(load(html), { resumeValues: values, modelOutline: true })), /radio-group 选项="[^"]*" ← 是否同意背景调查$/m);
 });
 
+test("#649 D follow-up B7: a cut-short line counts as clipped only if its part is sent; in a dropped part it counts as truncated only", () => {
+  const long = `<label for="b">${"很长的题目".repeat(8)}</label><input id="b" placeholder="${"请输入".repeat(14)}" required>`;
+  const short = `<label for="a">姓名</label><input id="a"><label for="c">城市</label><input id="c">`;
+  // 长的那行在后面：只留 1 份时它落在丢掉的份里，只算截断，不算截短。
+  const dropped = build(load(`<section><h3>基本信息</h3>${short}${long}</section>`), { maxChars: 100, maxParts: 1 });
+  assert.equal(dropped.stats.truncated, true);
+  assert.equal(dropped.stats.clippedControls, 0);
+  assert.equal(dropped.stats.truncatedControls, 3 - dropped.parts.flatMap((part) => part.refs).length);
+  // 长的那行在前面：留下来的那一份就是它，算截短；后面丢掉的两行算截断，两个数不重叠。
+  const kept = build(load(`<section><h3>基本信息</h3>${long}${short}</section>`), { maxChars: 100, maxParts: 1 });
+  assert.equal(kept.parts.length, 1);
+  assert.equal(kept.parts[0].refs.length, 1);
+  assert.equal(kept.stats.clippedControls, 1);
+  assert.equal(kept.stats.truncatedControls, 2);
+});
+
 test("#653 C5 a line longer than a whole part is cut to fit, sits in a part of its own and is counted as clipped, not truncated", () => {
   // 网页写的 type 不进大纲：只写常见写法，再长也不会撑破一份。
   const huge = build(load(`<label for="t">题目</label><input id="t" type="${"x".repeat(50000)}">`));

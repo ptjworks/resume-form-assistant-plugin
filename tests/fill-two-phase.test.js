@@ -294,7 +294,7 @@ test("the fields local rules can fill are on the page before the AI answers; the
 for (const [stage, message] of [
   ["first_byte", "日常模型等了 120 秒没有回复，服务商可能太忙或模型太慢，可以稍后重试，或在桌面设置换模型。"],
   ["connect", "日常模型等了 120 秒还没连上服务商（api.example.com），请检查网络或代理。"],
-  ["body", "日常模型的服务商已经响应，但等了 120 秒还没收到完整结果，可能是模型太慢或网络慢，可以稍后重试，或在桌面设置换模型。"]
+  ["body", "日常模型的服务商已经开始返回，但等了 120 秒还没收完：中途 60 秒没有新内容，或者总共超过了 4 分钟。可能是模型太慢或网络不稳，可以稍后重试，或在桌面设置换模型。"]
 ]) {
   test(`an AI timeout (${stage}) leaves the early local fill in place and says where the request stopped`, async (t) => {
     const p = page(t, BASIC);
@@ -307,7 +307,9 @@ for (const [stage, message] of [
       ["测试用户", "tester@example.com", "13800138000", "", ""]);
     assert.equal(result.outcome, "partial");
     assert.equal(result.filledCount, 3);
-    assert.equal(p.ui.status.textContent, `本地已填写 3 项；${message}`);
+    // #649 B：超时那一批的题列出来，请用户再点一次。
+    assert.equal(p.ui.status.textContent,
+      `本地已填写 3 项；${message}2 题这次没拿到 AI 的结果：毕业院校、专业。可以再点一次「一键填写」，只会把还空着的题发给 AI。`);
     const report = (await p.report()).diagnosticsReport;
     assert.equal(lineOf(report, "error_code"), "timeout");
     assert.equal(lineOf(report, "ai_timeout_stage"), stage);

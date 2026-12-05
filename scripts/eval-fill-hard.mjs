@@ -230,26 +230,47 @@ export const FAILURES_MID_BATCH = {
 };
 export const FAIL_MIN_BATCHES = 3;
 export const FAIL_AT_BATCH = 2;
+// #649 要的：中间一批失败以后，同一页后面的批还发不发。超时、413 照发（只丢失败那一批），5xx 不再发。
+export const MID_BATCH_POLICY = { timeout: "continue", 413: "continue", "5xx": "stop" };
 
-export function failingMidBatch(complete, kind, batches) {
+// onFail(ids)：失败的那一批里发了哪几题（题号），算「失败那一批里的题本来就拿不到」用。
+export function failingMidBatch(complete, kind, batches, onFail = null) {
   const failure = FAILURES_MID_BATCH[kind];
   if (!failure) throw new Error(`--fail 只有 ${Object.keys(FAILURES_MID_BATCH).join("、")}，收到 ${kind}`);
   if (batches < FAIL_MIN_BATCHES) return complete;
   let calls = 0;
   return async (...args) => {
     calls += 1;
-    return calls === FAIL_AT_BATCH ? structuredClone(failure) : complete(...args);
+    if (calls !== FAIL_AT_BATCH) return complete(...args);
+    onFail?.(parsePrompt(args[1]).fields.map((field) => field.fieldId));
+    return structuredClone(failure);
   };
 }
 
-// 中间一批失败时，受影响的页发了几批、没发几批，失败那批和没发的批里该 AI 填的题丢了几题。
+/**
+ * 中间一批失败时受影响的页（三批以上）：
+ * - 发了几批、没发几批、失败几批；按 MID_BATCH_POLICY 该照发的页是不是每批都发了（一批不多）、该停的页是不是发到失败那批就停了（policyRate）。
+ * - 该 AI 填的题丢了几题（aiQuestionsLost），逐题记在 lostIds（「页/题号」）；失败那一批里发了的题记在 failedBatchIds，
+ *   失败那一批最多几题记在 failedBatchMax（门槛逐题比时不算失败那批里的题，所以要另看这一批有多大：每批题数调大，失败时一次丢的就多）。
+ * 门槛（bench-gate.mjs）按 policyRate 拦、按 lostIds 逐题比；丢的总数只展示：交给 AI 的题多了、批拆细了，总数都会跟着变。
+ */
 export function midBatchStats(rows, ref, kind) {
   const affected = rows.filter((row) => (ref.batches[row.page] || 0) >= FAIL_MIN_BATCHES);
   const planned = affected.reduce((sum, row) => sum + ref.batches[row.page], 0);
   const sent = affected.reduce((sum, row) => sum + row.requests.length, 0);
-  const lost = affected.reduce((sum, row) => sum + row.fields.filter((field) => ref.fields[row.page][field.id].ai && field.outcome !== "correct").length, 0);
-  return { kind, failAt: FAIL_AT_BATCH, pages: affected.length, batchesPlanned: planned, batchesSent: sent, batchesNotSent: planned - sent,
-    failed: affected.reduce((sum, row) => sum + row.requests.filter((request) => !request.ok).length, 0), aiQuestionsLost: lost };
+  const failedOf = (row) => row.requests.filter((request) => !request.ok).length;
+  const lostIds = affected.flatMap((row) => row.fields.filter((field) => ref.fields[row.page][field.id].ai && field.outcome !== "correct")
+    .map((field) => `${row.page}/${field.id}`)).sort();
+  const policy = MID_BATCH_POLICY[kind];
+  // 失败的正好是第 FAIL_AT_BATCH 批、只失败这一批；照发：发满计划的批数；停下：发到失败那批为止。
+  const followsPolicy = (row) => failedOf(row) === 1 && row.requests[FAIL_AT_BATCH - 1]?.ok === false
+    && row.requests.length === (policy === "stop" ? FAIL_AT_BATCH : ref.batches[row.page]);
+  const failedBatchIds = affected.flatMap((row) => (row.failedBatch || []).map((id) => `${row.page}/${id}`)).sort();
+  return { kind, failAt: FAIL_AT_BATCH, policy, pages: affected.length, batchesPlanned: planned, batchesSent: sent, batchesNotSent: planned - sent,
+    failed: affected.reduce((sum, row) => sum + failedOf(row), 0), aiQuestionsLost: lostIds.length,
+    policyPages: affected.filter(followsPolicy).length, policyRate: affected.length ? affected.filter(followsPolicy).length / affected.length : null,
+    failedBatchPages: affected.filter((row) => row.failedBatch?.length).length,
+    failedBatchMax: affected.reduce((max, row) => Math.max(max, row.failedBatch?.length || 0), 0), lostIds, failedBatchIds };
 }
 
 // ---------------- 跑一页 ----------------
@@ -413,7 +434,10 @@ export function continuousStats(rows, ref = null) {
 export async function evaluateHard(corpus, { mode, runs = 1, complete, concurrency = 1, oracle = false, always = false, sink = null, onPage = null, fail = null }) {
   const ref = await references(corpus, mode);
   const measured = (fn, run) => (sink && run === 0 ? measuring(fn, sink, (user) => parsePrompt(user).fields.length) : fn);
-  const wrapFor = (page) => (fn, run) => measured(fail ? failingMidBatch(fn, fail, ref.batches[page.name] || 0) : fn, run);
+  // 中间一批失败时，失败那一批里发了哪几题（每遍每页）：记到这一页的结果里（row.failedBatch）。
+  const failedBatch = new Map();
+  const wrapFor = (page) => (fn, run) => measured(fail
+    ? failingMidBatch(fn, fail, ref.batches[page.name] || 0, (ids) => failedBatch.set(`${run}|${page.name}`, ids)) : fn, run);
   const jobs = [];
   for (let run = 0; run < runs; run++) for (const page of corpus.pages) jobs.push({ run, page });
   const rows = await pool(jobs, concurrency, async ({ run, page }) => {
@@ -425,6 +449,7 @@ export async function evaluateHard(corpus, { mode, runs = 1, complete, concurren
     } else {
       row = { run, ...(await runHardPage(page, corpus, { mode, complete: wrap(always ? alwaysModel(mode) : complete, run), run })) };
     }
+    if (fail && failedBatch.has(`${run}|${page.name}`)) row.failedBatch = failedBatch.get(`${run}|${page.name}`);
     onPage?.(row);
     return row;
   });
@@ -601,7 +626,8 @@ async function main(argv) {
     printScore(mode, label, result.score);
     if (result.score.details.midBatch) {
       const b = result.score.details.midBatch;
-      console.log(`  中间一批${b.kind}：${b.pages} 张页计划 ${b.batchesPlanned} 批，发了 ${b.batchesSent} 批（失败 ${b.failed}），没发 ${b.batchesNotSent} 批；该 AI 填的题丢了 ${b.aiQuestionsLost} 题`);
+      console.log(`  中间一批${b.kind}：${b.pages} 张页计划 ${b.batchesPlanned} 批，发了 ${b.batchesSent} 批（失败 ${b.failed}），没发 ${b.batchesNotSent} 批；该 AI 填的题丢了 ${b.aiQuestionsLost} 题`
+        + `；照 #649 后面的批该${b.policy === "stop" ? "停" : "照发"}，做到的页 ${b.policyPages}/${b.pages}`);
     }
     if (continuous) console.log(JSON.stringify(continuousStats(result.rows, result.ref), null, 2));
     if (argv.includes("--verbose")) {
