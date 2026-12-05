@@ -30,10 +30,8 @@ export const DEEP_SPECS = [
 
 // 和 content.js 的 deepResumeValues 一样：整项值，长值再按标点切成 4 字以上的几段（大纲按它们脱敏）。
 export function deepResumeValues() {
-  const fields = [
-    ...profileApi.mergeResumeFields(helpers.semanticizeParsedFields(RESUME.template), profileApi.profileToResumeFields(RESUME.profile)),
-    ...(RESUME.siteAnswers || []).map(({ key, value }) => ({ key, value }))
-  ];
+  // 和 content.js 深度分析一样：模板 + 我的信息，不含本网站存过的回答。
+  const fields = profileApi.mergeResumeFields(helpers.semanticizeParsedFields(RESUME.template), profileApi.profileToResumeFields(RESUME.profile));
   const values = [];
   for (const field of fields) {
     const value = String(field?.value ?? "").trim();
@@ -73,7 +71,8 @@ const WRAP = {
   antd: { select: "ant-select", cascader: "ant-cascader ant-select", date: "ant-picker", input: "ant-input" },
   element: { select: "el-select", cascader: "el-cascader", date: "el-date-editor", input: "el-input__inner" },
   iview: { select: "ivu-select", cascader: "ivu-cascader", date: "ivu-date-picker", input: "ivu-input" },
-  jiandaoyun: { select: "fx-select", cascader: "fx-cascader", date: "fx-datetime-picker", input: "fx-input" },
+  // 简道云的日期框：表单项 .fx-form-datetime 里一个 .x-datetime（类名不带 date-picker，产品按这个组合认）。
+  jiandaoyun: { select: "fx-select", cascader: "fx-cascader", date: "x-datetime", dateOuter: "fx-form-datetime", input: "fx-input" },
   boss: { select: "boss-select", cascader: "boss-cascader", date: "boss-date-picker", input: "boss-input" },
   dayi: null, layui: null, yui: null, workday: null, greenhouse: null
 };
@@ -104,7 +103,10 @@ function controlHtml(q, lib) {
     }
     case "date":
       if (!wrap) return `${label}<input type="${q.picker === "date" ? "date" : "month"}" id="${id}" ${bq}${aria}>`;
-      return `${label}<div class="${wrap.date}"><input type="text" id="${id}" ${bq} readonly class="${wrap.input}"${ph(q.picker === "date" ? "请选择日期" : "请选择月份")}${aria}></div>`;
+    {
+      const box = `<div class="${wrap.date}"><input type="text" id="${id}" ${bq} readonly class="${wrap.input}"${ph(q.picker === "date" ? "请选择日期" : "请选择月份")}${aria}></div>`;
+      return `${label}${wrap.dateOuter ? `<div class="${wrap.dateOuter}">${box}</div>` : box}`;
+    }
     default:
       return `${label}<input type="text" id="${id}" ${bq}${wrap ? ` class="${wrap.input}"` : ""}${ph(q.dateText ? "请输入" : "请输入")}${aria}>`;
   }
@@ -218,6 +220,20 @@ export const NOT_FIELD = { search: "页头搜索框", "cookie-analytics": "Cooki
   "hidden-trap": "隐藏蜜罐" };
 const isVisible = (el) => !el.closest("[hidden], [style*='display: none'], [style*='display:none']");
 const isHoneypot = (q) => Boolean(q && q.tags?.includes("hidden") && !/[如若]|if /i.test(q.label) && q.expect === null);
+// 大纲没收进来的题：控件按网页原本的写法（controlHtml 怎么画的）。
+function sourceControl(q, lib) {
+  if (!q) return ["text"];
+  const wrapped = Boolean(WRAP[lib]);
+  switch (q.kind) {
+    case "textarea": return ["textarea"];
+    case "select": return ["native-select"];
+    case "radio": return ["radio"];
+    case "custom-select": return wrapped ? ["custom-select"] : ["text"];
+    case "cascader": return wrapped ? ["cascader", "custom-select"] : ["text"];
+    case "date": return wrapped ? ["date", "custom-select"] : ["date"];
+    default: return q.dateText ? ["text", "date"] : ["text"];
+  }
+}
 const bqOf = (node) => node.element?.closest?.("[data-bq]")?.getAttribute("data-bq") || null;
 const nfOf = (node) => node.element?.closest?.("[data-nf]")?.getAttribute("data-nf") || null;
 
@@ -259,11 +275,26 @@ export function deepQuestions(spec, page, html, seed) {
     questions.push({ id: bq, kind, label: String(label).slice(0, 30), group: String(group).slice(0, 30), control: control[0], ...(control.length > 1 ? { controlAny: control } : {}),
       ...(q ? { question: q.id } : {}) });
   }
-  // 网页上有、但大纲（不管放多大）都看不见的题：查看状态没展开的、藏起来的蜜罐。
-  for (const q of page.fields) {
-    if (seen.has(q.id)) continue;
-    questions.push({ id: q.id, kind: "hidden", label: q.label.slice(0, 30), group: String(q.section).slice(0, 30), question: q.id });
+  // 标准答案跟着网页走，不跟着大纲走：网页上每个 data-bq 都要有一条。大纲没收进来、可网页上看得见的题（生成时产品就漏认了），
+  // 照样按原本的题型记成要答的题，控件按网页原本的写法；看不见的（查看状态没展开的、藏起来的蜜罐）记成 hidden。
+  for (const el of doc.querySelectorAll("[data-bq]")) {
+    const bq = el.getAttribute("data-bq");
+    if (seen.has(bq)) continue;
+    seen.add(bq);
+    const q = byId.get(bq);
+    const label = q ? q.label : bq.startsWith("L") ? likert[Number(bq.slice(1)) - 1] : CITIES[Number(bq.split("-")[1])];
+    const group = q ? q.section : bq.startsWith("L") ? `职业性格测评 第 ${Math.ceil(Number(bq.slice(1)) / LIKERT_BLOCK)} 部分` : "城市";
+    const text = { label: String(label).slice(0, 30), group: String(group).slice(0, 30) };
+    if (!isVisible(el)) {
+      questions.push({ id: bq, kind: "hidden", ...text, ...(q ? { question: q.id } : {}) });
+      continue;
+    }
+    const kind = bq.startsWith("L") ? "assessment" : isHoneypot(q) ? "honeypot" : "field";
+    const control = bq.startsWith("L") ? ["radio"] : bq.startsWith("C") ? ["checkbox"] : sourceControl(q, spec.lib);
+    questions.push({ id: bq, kind, ...text, control: control[0], ...(control.length > 1 ? { controlAny: control } : {}), ...(q ? { question: q.id } : {}) });
   }
+  const missing = page.fields.filter((q) => !seen.has(q.id)).map((q) => q.id);
+  if (missing.length) throw new Error(`${spec.name}：这些题网页上没有 data-bq：${missing.join(", ")}`);
   const counts = Object.fromEntries(["field", "assessment", "honeypot", "hidden"].map((kind) => [kind, questions.filter((item) => item.kind === kind).length]));
   return {
     _note: "难版深度分析的标准答案，按网页上的题号（data-bq）记；scripts/bench-hard/generate.mjs --gold 生成，不要手改。",

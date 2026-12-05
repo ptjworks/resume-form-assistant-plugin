@@ -203,8 +203,12 @@ export function buildReport({ results, models = [], quota = [], usage = [], stat
   // 每个任务跑得最多的遍数：比它少的格子在总榜里标出来。
   const fullRuns = Object.fromEntries(tasks.map((task) => [task, Math.max(0, ...rows.map((row) => row.tasks[task]?.runs || 0))]));
   // 结果里记的版本（产品提交、打分器、语料）：一份榜单里混了几组版本要写出来。
-  const versions = [...new Map(results.filter((result) => result.versions).map((result) => [versionDirName(result.versions),
-    { dir: versionDirName(result.versions), text: describeVersions(result.versions), dirty: Boolean(result.versions.product?.dirty) }])).values()];
+  // 重新打过分的结果（bench-rescore）按算出现在这个分的打分器归组、显示；跑分时的 versions 留在结果里当来历。
+  // 这样一部分重新打了分、一部分没打的，会显示成两组不同的版本，提醒不能直接比。
+  const scoredBy = (result) => (result.scorerAtRescore ? { ...result.versions, scorer: result.scorerAtRescore } : result.versions);
+  const versions = [...new Map(results.filter((result) => result.versions).map((result) => [versionDirName(scoredBy(result)),
+    { dir: versionDirName(scoredBy(result)), text: `${describeVersions(scoredBy(result))}${result.scorerAtRescore ? "（重新打过分）" : ""}`,
+      dirty: Boolean(result.versions.product?.dirty) }])).values()];
   return { at: new Date().toISOString(), tasks, fullRuns, models: rows, versions,
     usage: { first, last, checks: usage.length,
       // 整个结果目录的估算和实测对一下：估算差得多，「估算月额度」那列只能看相对大小。

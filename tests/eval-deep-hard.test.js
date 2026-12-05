@@ -127,18 +127,30 @@ test("用存下的原文重新打分：和直接跑一样；bench-models 分遍�
   assert.deepEqual(result.progress.items, { planned: 1, done: 1 });
   assert.deepEqual(result.progress.questions, { planned: 6, done: 6 });
   const rawText = `${raw.map((entry) => JSON.stringify(entry)).join("\n")}\n{"item":"cut off`;
-  const again = m.rescoreFromRaw({ result, rawText, corpus, cacheDir: "", now: "t" });
-  assert.deepEqual(again.score, { ...result.score, details: { ...result.score.details, missingReplies: 0, outlineFrom: "rebuilt" } });
+  // 跑分时存下的大纲（outlineWriter 写的那种行）。
+  const outlineText = corpus.pages.map((page) => JSON.stringify({ item: page.name, htmlSha: page.htmlSha, outline: m.cachedOutline(page, corpus, { cacheDir: "" }) })).join("\n");
+  const again = m.rescoreFromRaw({ result, rawText, corpus, outlineText, now: "t" });
+  assert.deepEqual(again.score, { ...result.score, details: { ...result.score.details, missingReplies: 0, outlineFrom: "raw" } });
   assert.equal(again.rescoredAt, "t");
+  // 记了版本的结果没有大纲：不现生成（编号可能对不上）；旁注里少了某页也不行。没记版本的旧结果要明说 rebuildOutline 才现生成。
+  assert.throws(() => m.rescoreFromRaw({ result, rawText, corpus, cacheDir: "" }), /没有跑分时的大纲/);
+  assert.throws(() => m.rescoreFromRaw({ result, rawText, corpus, outlineText: JSON.stringify({ item: "other", outline: { parts: [] } }) }), /没有 mini-form 的大纲/);
+  const legacy = { ...result };
+  delete legacy.versions;
+  assert.throws(() => m.rescoreFromRaw({ result: legacy, rawText, corpus, cacheDir: "" }), /--rebuild-outline/);
+  const rebuilt = m.rescoreFromRaw({ result: legacy, rawText, corpus, cacheDir: "", rebuildOutline: true });
+  assert.deepEqual(rebuilt.score, { ...result.score, details: { ...result.score.details, missingReplies: 0, outlineFrom: "rebuilt" } });
+  // 语料版本和跑分时的不一样：停下。
+  assert.throws(() => m.rescoreFromRaw({ result, rawText, corpus: { ...corpus, version: { ...corpus.version, key: "other" } }, outlineText }), /--corpus/);
   // 分遍跑：结果里的请求标成第 2 遍，原文里还是第 1 遍。
   const second = { ...result, requests: result.requests.map((request) => ({ ...request, run: 2 })) };
-  assert.equal(m.rescoreFromRaw({ result: second, rawText, corpus, cacheDir: "" }).score.details.missingReplies, 0);
+  assert.equal(m.rescoreFromRaw({ result: second, rawText, corpus, outlineText }).score.details.missingReplies, 0);
   const failed = structuredClone(result);
   failed.requests[0] = { ...failed.requests[0], ok: false, errorCode: "timeout" };
-  const timedOut = m.rescoreFromRaw({ result: failed, rawText, corpus, cacheDir: "" });
+  const timedOut = m.rescoreFromRaw({ result: failed, rawText, corpus, outlineText });
   assert.equal(timedOut.score.details.invalidPages, 1);
   assert.deepEqual(timedOut.score.details.failures, { timeout: 1 });
-  assert.equal(m.rescoreFromRaw({ result, rawText: "", corpus, cacheDir: "" }).score.details.missingReplies, 1);
+  assert.equal(m.rescoreFromRaw({ result, rawText: "", corpus, outlineText }).score.details.missingReplies, 1);
 
   const { rescoreDir } = await import("../scripts/bench-rescore.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deep-hard-rescore-"));
@@ -147,6 +159,7 @@ test("用存下的原文重新打分：和直接跑一样；bench-models 分遍�
   fs.mkdirSync(path.join(dir, "results"));
   fs.writeFileSync(path.join(dir, "results", "m1__deep-analysis-hard__r2.json"), JSON.stringify({ ...second, score: { ...result.score, primary: 0.5 } }));
   fs.writeFileSync(path.join(dir, "raw", "r2", "m1__deep-analysis-hard.jsonl"), rawText);
+  fs.writeFileSync(path.join(dir, "raw", "r2", "m1__deep-analysis-hard.outline.jsonl"), outlineText);
   await assert.rejects(rescoreDir({ resultsDir: path.join(dir, "results"), rawDir: path.join(dir, "raw"), log: () => {} }), /--corpus/);
   const summary = await rescoreDir({ resultsDir: path.join(dir, "results"), rawDir: path.join(dir, "raw"), corpusDir: root, cacheDir: "", log: () => {} });
   assert.equal(summary.rescored, 1);
@@ -193,22 +206,28 @@ async function hardPages() {
 test("难版语料：每张页面最多 3 份、每份不超过上限；题号都在网页上；藏起来的题大纲看不见", async () => {
   const m = await loadEval();
   const outlineApi = require("../extension/page-outline.js");
+  const { JSDOM } = require("jsdom");
   const { pages, all } = await hardPages();
-  assert.equal(all.pages.length, 8);
-  assert.ok(pages.length >= (FULL ? 8 : 3), `跑了 ${pages.length} 张`);
+  // 张数和几档份数只对仓库里那一份语料定死；换一份语料（BENCH_CORPUS）只做逐页的检查。
+  if (!HARD) {
+    assert.equal(all.pages.length, 8);
+    assert.ok(pages.length >= (FULL ? 8 : 3), `跑了 ${pages.length} 张`);
+  }
   const buckets = new Set();
   for (const page of pages) {
     assert.ok(page.parts.length >= 1 && page.parts.length <= outlineApi.MAX_PARTS, page.name);
     for (const text of page.parts) assert.ok(text.length <= outlineApi.MAX_CHARS + 1, `${page.name} 一份 ${text.length} 字`);
     buckets.add(m.bucketOf(page));
+    // 题号查网页原文，不查大纲：产品漏认了某题是产品的事（打分时算漏），不是语料坏了。藏起来的题大纲看不见另查。
+    const html = all.pages.find((item) => item.name === page.name).html;
+    const onPage = new Set([...new JSDOM(html).window.document.querySelectorAll("[data-bq]")].map((el) => el.getAttribute("data-bq")));
     for (const q of page.gold.questions) {
-      const where = page.status.get(q.id).where;
-      if (q.kind === "hidden") assert.equal(where, "missing", `${page.name} ${q.id} 藏起来的题`);
-      else assert.notEqual(where, "missing", `${page.name} ${q.id} 网页上找不到`);
+      assert.ok(onPage.has(q.id), `${page.name} ${q.id} 网页上找不到`);
+      if (q.kind === "hidden") assert.equal(page.status.get(q.id).where, "missing", `${page.name} ${q.id} 藏起来的题`);
     }
     assert.ok(page.forbiddenRefs.size > 0, `${page.name} 要有提交、保存这类不能点的按钮`);
   }
-  if (FULL) for (const bucket of m.DEEP_BUCKETS) assert.ok(buckets.has(bucket), `缺「${bucket}」这一档`);
+  if (FULL && !HARD) for (const bucket of m.DEEP_BUCKETS) assert.ok(buckets.has(bucket), `缺「${bucket}」这一档`);
   assert.ok(pages.some((page) => page.preActions.length > 0), "要有先点「编辑」的查看状态页");
 });
 

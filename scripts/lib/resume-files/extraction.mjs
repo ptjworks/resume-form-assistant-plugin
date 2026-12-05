@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { insideRepo } from "../bench-common.mjs";
 import { productVersion } from "../bench-version.mjs";
 import { countRadicals } from "./radicals.mjs";
@@ -50,7 +50,10 @@ function writeCache(file, value) {
 export async function extractSpec(dir, spec, { cacheDir = DEFAULT_CACHE_DIR, ocr = true } = {}) {
   if (cacheDir && insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
   const { buildRequest, MAX_USER_CHARS, versions } = await loadProduct();
-  const path = join(dir, spec.file);
+  // 清单里的文件只能在语料目录里：写成 ../ 或绝对路径的不读（提取出来的文字会进缓存、旁注，还会发给模型）。
+  const path = resolve(dir, spec.file);
+  const rel = relative(resolve(dir), path);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error(`${spec.id}：文件 ${spec.file} 不在语料目录里。`);
   const bytes = readFileSync(path);
   const fileSha = sha(bytes);
   const product = productVersion();
@@ -78,8 +81,12 @@ export async function extractSpec(dir, spec, { cacheDir = DEFAULT_CACHE_DIR, ocr
     const ocrFile = cacheDir ? join(cacheDir, "resume-ocr", `${spec.id}-${ocrKey}.json`) : "";
     let o = readCache(ocrFile);
     if (!o) {
-      o = await ocrPdf(path);
-      if (!o.ok) throw new Error(`${spec.id}：OCR 失败：${o.error}`);
+      try { o = await ocrPdf(path); } catch (error) { o = { ok: false, error: error?.message || String(error) }; }
+      // 接 OCR 是假设的旁路，不进主指标：失败了记下原因、不出这一项，别的份照常提取打分。
+      if (!o.ok) {
+        info.ocr = { productPath: false, hypothetical: true, failed: true, error: String(o.error || "OCR 失败").slice(0, 200) };
+        return { info, text, ocrText: null };
+      }
       o = { ok: true, text: lf(o.text), ms: Math.round(o.ms), pages: o.pages };
       writeCache(ocrFile, o);
     }

@@ -39,9 +39,14 @@ const SITE_GROUP = profileApi.SITE_GROUP;
 
 // 和 content.js 一样拼资料：模板（桌面解析的字段按 semanticizeParsedFields 改过名）在前，「我的信息」里没重名的在后；
 // 本网站存过的回答（#452）放最后。
+// 模板 + 我的信息（content.js 深度分析交给脱敏器的就是这些，不含本网站存过的回答）。
+export function templateProfileFields(resume) {
+  return profileApi.mergeResumeFields(helpers.semanticizeParsedFields(resume.template), profileApi.profileToResumeFields(resume.profile));
+}
+
 export function buildResumeFields(resume) {
   return [
-    ...profileApi.mergeResumeFields(helpers.semanticizeParsedFields(resume.template), profileApi.profileToResumeFields(resume.profile)),
+    ...templateProfileFields(resume),
     ...(resume.siteAnswers || []).map(({ key, value }) => ({ group: SITE_GROUP, key, value }))
   ];
 }
@@ -168,13 +173,16 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0, onC
   const started = performance.now();
   const result = JSON.parse(JSON.stringify(await context.handleAiFill({ formFields: page.formFields, resumeFields, sendValues: mode === "values" })));
   const wallMs = Math.round(performance.now() - started);
-  const values = new Map(result.matches.filter((match) => !match.blocked).map((match) => [match.fieldId, match.value]));
+  // 资料是空的这类 worker 早退（no_resume_fields）没有 matches：当作一题没填，原因留在 diagnostics。
+  const matches = Array.isArray(result.matches) ? result.matches : [];
+  const diagnostics = result.diagnostics || {};
+  const values = new Map(matches.filter((match) => !match.blocked).map((match) => [match.fieldId, match.value]));
   // value 只给 --verbose 在控制台看（资料是虚构的），不写进结果文件。
   const fields = page.fields.map((spec) => ({ id: spec.id, label: spec.label, type: fieldType(spec), outcome: scoreField(spec, values.get(spec.id)),
     value: values.get(spec.id) ?? "" }));
   // wallMs：这一页从交给 worker 到拿回结果用了多久（几批请求一个接一个发，和插件一样）。diagnostics 给难版评测看分批、跳过的原因。
-  return { page: page.name, mode, fields, requests, ruleMatches: result.diagnostics.ruleMatches, aiFields: result.diagnostics.aiFields,
-    aiMatches: result.diagnostics.aiMatches, errorCode: result.diagnostics.errorCode, wallMs, diagnostics: result.diagnostics };
+  return { page: page.name, mode, fields, requests, ruleMatches: diagnostics.ruleMatches ?? 0, aiFields: diagnostics.aiFields ?? 0,
+    aiMatches: diagnostics.aiMatches ?? 0, errorCode: diagnostics.errorCode, wallMs, diagnostics };
 }
 
 const OUTCOMES = ["correct", "wrong", "missed", "empty", "written"];

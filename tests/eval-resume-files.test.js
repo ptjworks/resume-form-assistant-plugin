@@ -97,6 +97,29 @@ test("部首码位：打分前换回常用汉字，照抄部首不扣分，另�
   assert.equal(m.rowF1(b.ceiling), m.rowF1(a.ceiling));
   assert.equal(a.radicalFields, 0);
   assert.ok(b.radicalFields >= 1);
+  // JSON 里写成转义（⽣ 是「⽣」）的部首和直接写的一样处理。
+  const escaped = normal.replaceAll("实习生", "实习\\u2f63");
+  assert.ok(escaped.includes("\\u2f63"));
+  const c = m.scoreItem(mini, escaped);
+  assert.equal(m.rowF1(c.ceiling), m.rowF1(a.ceiling));
+  assert.equal(c.radicalFields, b.radicalFields);
+  // 失败的那次（哪怕这份一个够得着的事实都没有）记 0，不白拿满分。
+  assert.equal(m.rowF1({ ok: false, tp: 0, fn: 0, fabricated: 0, wrong: 0, leaked: 0 }), 0);
+  assert.equal(m.rowF1({ ok: true, tp: 0, fn: 0, fabricated: 0, wrong: 0, leaked: 0 }), 1);
+});
+
+test("和存下的提取文字逐份比：OCR 文字这次没出也算不一样；--skip-ocr 时不比 OCR，并记下没比的几份", async (t) => {
+  const { compareExtraction } = await import(pathToFileURL(path.join(ROOT, "scripts", "extract-resume-files.mjs")).href);
+  const dir = tempDir(t, "resume-files-compare-");
+  fs.writeFileSync(path.join(dir, "11.txt"), "正文");
+  fs.writeFileSync(path.join(dir, "11.ocr.txt"), "识别");
+  const same = [{ info: { id: "11", ocr: {} }, text: "正文", ocrText: "识别" }];
+  assert.deepEqual([...compareExtraction(same, dir)], []);
+  const noOcr = [{ info: { id: "11", ocr: { failed: true, error: "坏了" } }, text: "正文", ocrText: null }];
+  assert.match(compareExtraction(noOcr, dir)[0], /这次没有 OCR 文字（OCR 失败：坏了）/);
+  const skipped = compareExtraction(noOcr, dir, { skipOcr: true });
+  assert.deepEqual([...skipped], []);
+  assert.deepEqual(skipped.skippedOcr, ["11"]);
 });
 
 test("阅读顺序：第二条经历的公司夹在第一条中间就算断开", async () => {
@@ -131,6 +154,13 @@ test("接进跑分：产品的请求、非流式，原文和发出去的提取�
   const lacking = inputsText.trim().split("\n").filter((line) => !line.includes('"item":"03-')).join("\n");
   assert.equal(lacking.split("\n").length, 2);
   await assert.rejects(m.rescoreFromRaw({ result, rawText, inputsText: lacking, dir, version }), /缺这几份的提取文字：03-/);
+  // 语料版本不对、或者语料里少了被拦下那份的标准答案：停下。
+  await assert.rejects(m.rescoreFromRaw({ result, rawText, inputsText, dir, version: { ...version, key: "other" } }), /--corpus/);
+  const thin = tempDir(t, "resume-files-thin-");
+  fs.cpSync(dir, thin, { recursive: true });
+  const blockedExpected = fs.readdirSync(thin).find((name) => name.startsWith("03-") && name.endsWith(".expected.json"));
+  fs.rmSync(path.join(thin, blockedExpected));
+  await assert.rejects(m.rescoreFromRaw({ result, rawText, inputsText, dir: thin, version }), /语料里没有这几份：03-/);
   // bench-models 分遍跑：结果里第 2 遍，原文里第 1 遍。
   const second = { ...result, requests: result.requests.map((r) => ({ ...r, run: 2 })) };
   assert.equal((await m.rescoreFromRaw({ result: second, rawText, inputsText, dir, version })).score.details.missingReplies, 0);

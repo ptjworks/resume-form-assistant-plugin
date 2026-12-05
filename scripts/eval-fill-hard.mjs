@@ -22,7 +22,7 @@
 // 模拟时会估算每个任务每个模型跑一遍的输入、输出 token（scripts/lib/bench-budget.mjs）。
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildResumeFields, formField, runPage, scoreField, fieldType, clientComplete } from "./eval-fill.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath, parseRuns, progressOf, parseJsonl } from "./lib/bench-common.mjs";
@@ -30,7 +30,7 @@ import { defaultModelClient } from "./lib/model-client.mjs";
 import { measuring, sumStats } from "./lib/bench-budget.mjs";
 import { TAGS, TAG_LABELS } from "./lib/hard-tags.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
-import { currentVersions, describeVersions } from "./lib/bench-version.mjs";
+import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/bench-version.mjs";
 
 const require = createRequire(import.meta.url);
 const helpers = require("../extension/ai-helpers.js");
@@ -58,10 +58,11 @@ export function loadHardCorpusFrom(corpusArg) {
 // 写日期的文本框（dateText）：按日期比，资料原文的写法（2021.09、2017年9月、Feb 2023、2024/07）都认；一段起止（range）两头都要对。
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const pad = (n) => String(n).padStart(2, "0");
-export function textDates(value) {
+// 日、月都写数字的完整日期（12/05/2000）：题目提示写着 DD/MM 就按日在前读，否则按月在前（MM/DD/YYYY）。
+export function textDates(value, { dayFirst = false } = {}) {
   const text = String(value ?? "");
   const out = [];
-  const pattern = /(\d{4})\s*[-./年]\s*(\d{1,2})(?!\d)(?:\s*[-./月]\s*(\d{1,2})(?!\d)\s*日?)?\s*月?|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:(\d{1,2}),?\s+)?(\d{4})|\b(\d{1,2})\/(\d{4})\b|(至今|今|present|now)/gi;
+  const pattern = /(\d{4})\s*[-./年]\s*(\d{1,2})(?!\d)(?:\s*[-./月]\s*(\d{1,2})(?!\d)\s*日?)?\s*月?|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:(\d{1,2}),?\s+)?(\d{4})|\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b|\b(\d{1,2})\/(\d{4})\b|(至今|今|present|now)/gi;
   for (const m of text.matchAll(pattern)) {
     if (m[1]) {
       const month = Number(m[2]);
@@ -70,12 +71,16 @@ export function textDates(value) {
     } else if (m[4]) {
       out.push(m[5] ? `${m[6]}-${pad(MONTH_NAMES.indexOf(m[4].toLowerCase()) + 1)}-${pad(Number(m[5]))}` : `${m[6]}-${pad(MONTH_NAMES.indexOf(m[4].toLowerCase()) + 1)}`);
     } else if (m[7]) {
-      const month = Number(m[7]);
-      if (month >= 1 && month <= 12) out.push(`${m[8]}-${pad(month)}`);
+      const [day, month] = dayFirst ? [Number(m[7]), Number(m[8])] : [Number(m[8]), Number(m[7])];
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) out.push(`${m[9]}-${pad(month)}-${pad(day)}`);
+    } else if (m[10]) {
+      const month = Number(m[10]);
+      if (month >= 1 && month <= 12) out.push(`${m[11]}-${pad(month)}`);
     } else out.push("至今");
   }
   return out;
 }
+const dayFirstHint = (spec) => /\bDD\W*MM\b/i.test(String(spec.placeholder ?? ""));
 const sameDate = (got, want) => (want.length === 10 ? got === want : got.slice(0, 7) === want);
 
 export function scoreHard(spec, value) {
@@ -83,7 +88,7 @@ export function scoreHard(spec, value) {
   const filled = typeof value === "string" && value.trim() !== "";
   if (spec.expect === null) return filled ? "wrong" : "empty";
   if (!filled) return "missed";
-  const got = textDates(value);
+  const got = textDates(value, { dayFirst: dayFirstHint(spec) });
   if (spec.dateText === "range") {
     const [start, end] = spec.expect.split("~");
     return got.length === 2 && sameDate(got[0], start) && sameDate(got[1], end) ? "correct" : "wrong";
@@ -430,30 +435,47 @@ export async function runBenchTask({ task, model, runs = 1, client = defaultMode
 }
 
 // 用原文目录里的 .pages.jsonl 重新打分：不发请求，也不跑产品（填进去的值、本地基线和上限都用跑分时记下的）。
-// 同一页同一遍有几行时取最后一行。语料要用跑分时那一份（题目、标准答案按题号对）。
+// 每次跑分先写一行 __references__，再每遍每页一行：只看最后一行 __references__ 之后的（同一个文件以前跑的、别的遍数、别的页面子集都不算）。
+// 这一次的页 × 遍要一行不少、一行不多，每行要记着每道题（空着的题记空串）；发法（keys / values）要和结果的任务一样。语料要用跑分时那一份。
+// 本地基线和上限（references）是跑分时按当时的打分规则算的：改了打分规则就要重跑，不能只重新打分（结果里记 referencesFrom: "run"）。
 export function rescoreFromRaw({ result, pagesText, corpus, now = new Date().toISOString() }) {
+  checkRescoreCorpus(result, corpus.version);
   const { records } = parseJsonl(pagesText, { source: "pages.jsonl" });
-  const refLine = records.filter((entry) => entry.item === "__references__").at(-1);
-  if (!refLine) throw new Error("pages.jsonl 里没有本地基线和上限（__references__）：这份原文不能重新打分");
+  const refAt = records.findLastIndex((entry) => entry.item === "__references__");
+  if (refAt < 0) throw new Error("pages.jsonl 里没有本地基线和上限（__references__）：这份原文不能重新打分");
+  const refLine = records[refAt];
+  const mode = TASK_MODES[result.task];
+  if (mode && refLine.mode !== mode) throw new Error(`pages.jsonl 是 ${refLine.mode} 发法的，结果是 ${result.task}（${mode}）：旁注不是这份结果的。`);
   const byName = new Map(corpus.pages.map((page) => [page.name, page]));
+  const runs = Number(result.runs) || 1;
+  const pageNames = Object.keys(refLine.ref?.batches || {});
+  const expected = new Set(pageNames.flatMap((name) => Array.from({ length: runs }, (_, i) => `${i + 1}|${name}`)));
   const latest = new Map();
-  for (const entry of records) if (entry.item !== "__references__") latest.set(`${entry.run}|${entry.item}`, entry);
+  for (const entry of records.slice(refAt + 1)) {
+    if (entry.item === "__references__") continue;
+    const key = `${entry.run}|${entry.item}`;
+    if (!expected.has(key)) throw new Error(`pages.jsonl 里第 ${entry.run} 遍的 ${entry.item} 不在这次跑分里（${runs} 遍、${pageNames.length} 页）：旁注混进了别的跑分。`);
+    if (mode && entry.mode !== mode) throw new Error(`pages.jsonl 里 ${entry.item} 是 ${entry.mode} 发法的，结果是 ${mode}。`);
+    latest.set(key, entry);
+  }
   // 跑分时做完了几页（每遍每页一行），旁注就该有几行；少了分母就变小，分数会虚高。
   const doneBefore = result.progress?.items?.done;
-  if (Number.isInteger(doneBefore) && latest.size < doneBefore) {
-    throw new Error(`pages.jsonl 只有 ${latest.size} 页，跑分时做完了 ${doneBefore} 页：旁注不完整，不能重新打分。`);
+  if (Number.isInteger(doneBefore) && latest.size !== doneBefore) {
+    throw new Error(`pages.jsonl 有 ${latest.size} 页，跑分时做完了 ${doneBefore} 页：旁注和结果对不上，不能重新打分。`);
   }
   const rows = [...latest.values()].map((entry) => {
     const page = byName.get(entry.item);
     if (!page) throw new Error(`语料里没有 ${entry.item}：用跑分时的那份语料（--corpus）`);
     const values = new Map(entry.fields.map((field) => [field.id, field.value]));
+    const lost = page.fields.filter((spec) => !values.has(spec.id)).map((spec) => spec.id);
+    if (lost.length) throw new Error(`pages.jsonl 里第 ${entry.run} 遍的 ${entry.item} 少了这些题：${lost.slice(0, 5).join(", ")}${lost.length > 5 ? " 等" : ""}：旁注不完整。`);
     return { run: entry.run - 1, page: entry.item, mode: entry.mode, errorCode: entry.errorCode, wallMs: entry.wallMs, requests: entry.requests,
       fields: page.fields.map((spec) => ({ id: spec.id, label: spec.label, type: fieldType(spec), value: values.get(spec.id) ?? "", outcome: scoreHard(spec, values.get(spec.id)) })) };
   });
   const score = hardScore(rows, corpus, refLine.ref);
   const continuous = result.task === "fill-hard-continuous";
   return { ...result, score: continuous ? { ...score, label: `连续使用：${score.label}`, details: { ...score.details, continuous: continuousStats(rows, refLine.ref) } } : score,
-    scorerAtRescore: currentVersions(corpus.version).scorer, rescoredAt: now };
+    scorerAtRescore: currentVersions(corpus.version).scorer, referencesFrom: "run", rescoredAt: now };
 }
 
 function printScore(mode, label, score) {
@@ -475,6 +497,7 @@ async function main(argv) {
   if (option("--rescore")) {
     // 重新打分：--rescore <结果.json> --raw-pages <同一次的 .pages.jsonl> --out <新文件>（不覆盖原来的结果）。
     if (!option("--raw-pages") || !option("--out")) { console.error("--rescore 要配 --raw-pages 和 --out。"); process.exit(2); }
+    if (resolve(option("--out")) === resolve(option("--rescore"))) { console.error("--out 不能是 --rescore 那个文件：重新打分不覆盖原来的结果。"); process.exit(2); }
     const before = JSON.parse(readFileSync(option("--rescore"), "utf8"));
     const after = rescoreFromRaw({ result: before, pagesText: readFileSync(option("--raw-pages"), "utf8"), corpus });
     writeFileSync(option("--out"), `${JSON.stringify(after, null, 2)}\n`);

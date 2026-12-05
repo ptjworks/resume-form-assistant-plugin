@@ -26,8 +26,13 @@ export function yesNo(p, label, expect, fact, extra = {}) {
 }
 
 // 日期题：picker 用日期控件，text 用写日期的文本框（占位提示格式），mixed 一半一半。
+// mixed 页面每个日期题挑一次是日期控件还是文本框（按区块 + 题目名记住，再问一次还是同一个）。
+export function dateStyle(p, label) {
+  return p.style.date === "mixed" ? p.once(["picker", "text"], label) : p.style.date;
+}
+
 export function when(p, label, fact, picker = "month", extra = {}) {
-  const style = p.style.date === "mixed" ? p.once(["picker", "text"], label) : p.style.date;
+  const style = dateStyle(p, label);
   if (style === "text") {
     const placeholder = extra.placeholder || (picker === "date" ? p.once(["格式：YYYY-MM-DD", "如 2000-01-01", "yyyy-mm-dd"], label) : p.once(["格式：YYYY-MM", "如 2020-09", "yyyy.mm", "例：2019年9月"], label));
     return p.textDate(label, fact, picker, { ...extra, placeholder });
@@ -201,9 +206,11 @@ export function work(p, { blocks = 3, title = "工作经历", extended = true } 
     p.text("所在部门", w?.dept || null, { tags });
     p.text(p.once(["职位名称", "担任职务", "岗位"]), w?.title || null, { tags });
     when(p, p.once(["入职时间", "开始时间"]), w?.start || null, "month", { tags: [...tags, "near-dup"] });
-    // 在职的那一段：日期控件选不出「至今」，留空；文本框照写「至今」。
-    const endFact = w ? (w.end.current ? (p.style.date === "text" ? { date: "至今", src: w.end.src } : null) : w.end) : null;
-    when(p, p.once(["离职时间", "结束时间"]), endFact, "month", { tags, ...(w?.end.current && p.style.date === "text" ? { placeholder: "在职请填写「至今」" } : {}) });
+    // 在职的那一段：日期控件选不出「至今」，留空；文本框照写「至今」（mixed 页面按这道题实际挑到的控件算）。
+    const endLabel = p.once(["离职时间", "结束时间"]);
+    const endText = dateStyle(p, endLabel) === "text";
+    const endFact = w ? (w.end.current ? (endText ? { date: "至今", src: w.end.src } : null) : w.end) : null;
+    when(p, endLabel, endFact, "month", { tags, ...(w?.end.current && endText ? { placeholder: "在职请填写「至今」" } : {}) });
     p.area(p.once(["工作内容", "工作描述", "主要职责与业绩"]), w?.desc || null, { tags });
     if (extended) {
       choose(p, "单位性质", COMPANY_TYPES, null, null, { tags });

@@ -63,7 +63,8 @@ export function productVersion({ refresh = false } = {}) {
     commit, dirty: all.dirty, dirtyHash: all.hash ? short(all.hash, 16) : null,
     // 只看产品代码的版本：测评脚本改了不变。缓存（简历提取、页面大纲）按它分。
     tree, productDirty: product.dirty,
-    key: commit ? `${short(commit)}${all.dirty ? `-dirty-${short(all.hash, 8)}` : ""}` : `nogit-${short(tree)}`
+    // key 只看产品代码的改动：仓库里别处没提交的文件（比如放在仓库里的结果目录）不换版本，不然每跑一次版本就变一次。
+    key: commit ? `${short(commit)}${product.dirty ? `-dirty-${short(product.hash, 8)}` : ""}` : `nogit-${short(tree)}`
   };
   return productCache;
 }
@@ -138,4 +139,13 @@ export function currentVersions(corpus) {
 export function describeVersions(versions) {
   const p = versions.product || {};
   return `产品 ${p.commit ? short(p.commit) : "（不在 git 里）"}${p.dirty ? "（有没提交的改动）" : ""}，打分器 ${versions.scorer?.key || "—"}，语料 ${versions.corpus?.name || "公开语料"} ${versions.corpus?.key || ""}`.trim();
+}
+
+// 重新打分前核对语料：跑分时记的语料版本和这次给的要一样（只跑了几份的，比 -only- 前面那段）。两个入口（bench-rescore 和各任务的 --rescore）都走这里。
+// 没记语料版本的旧结果不拦。
+export function checkRescoreCorpus(result, version) {
+  const recorded = result.versions?.corpus?.subset ? String(result.versions.corpus.key).replace(/-only-.*$/, "") : result.versions?.corpus?.key;
+  if (recorded && version?.key && recorded !== version.key) {
+    throw new Error(`${result.model} · ${result.task}：跑分时的语料版本 ${recorded}，这次给的是 ${version.key}。用跑分时的那份语料（--corpus）。`);
+  }
 }
