@@ -324,19 +324,38 @@ test("#649 the error report's page excerpt keeps the stricter rule", () => {
   assert.match(excerpt, /^> {1}e1 input\[text\] ← 〔内容〕$/m);
 });
 
-test("#649 Cookie is hidden only when it is written like a credential", () => {
-  for (const shown of ["Cookie 设置", "分析类 Cookie", "接受所有 Cookies", "Cookie 偏好", "本站使用 Cookie 改善体验"]) {
-    assert.equal(outline.sensitiveShape(shown), false, shown);
+test("#649 in the model's outline Cookie wording passes, but any Cookie text that carries a value is hidden", () => {
+  const model = { cookieWording: true };
+  for (const shown of ["Cookie 设置", "分析类 Cookie", "接受所有 Cookies", "Cookie 偏好", "本站使用 Cookie 改善体验", "Cookie Settings", "Accept all cookies"]) {
+    assert.equal(outline.sensitiveShape(shown, model), false, shown);
   }
-  for (const hidden of ["Cookie: sessionid=FAKE", "cookie=FAKEsession", "Set-Cookie 头", "set-cookie", "cookie：abc", "Authorization: Bearer FAKE"]) {
-    assert.equal(outline.sensitiveShape(hidden), true, hidden);
+  // #653 评审 B1：空格分隔、带引号的键、值没有分隔符但像会话编号的，都要藏。凭据全是假的。
+  for (const hidden of ["Cookie: sessionid=FAKE", "cookie=FAKEsession", "Set-Cookie 头", "set-cookie", "cookie：abc", "Authorization: Bearer FAKE",
+    "Cookie sessionid=FAKE", "Cookie 值：FAKE", "Cookie 值 FAKE; path=/", '{"cookie":"FAKEvalue"}', "'cookie': 'FAKE'", "cookie “FAKE”",
+    "Cookie FAKEs3ss10n", "Cookie FAKEsessionvaluelong", "Cookies JSESSIONID FAKE1234"]) {
+    assert.equal(outline.sensitiveShape(hidden, model), true, hidden);
   }
+});
+
+test("#649 the error report and site recipes keep the old Cookie rule: the word alone hides the text", () => {
+  for (const word of ["Cookie 设置", "分析类 Cookie", "Cookie 偏好"]) {
+    assert.equal(outline.sensitiveShape(word), true, word);
+    assert.equal(outline.createRedactor([])(word), outline.REDACTED, word);
+  }
+  for (const hidden of ["Cookie sessionid=FAKE", '{"cookie":"FAKEvalue"}', "Cookies: FAKE"]) assert.equal(outline.sensitiveShape(hidden), true, hidden);
+  const doc = load(`<label for="c">Cookie 偏好</label><input id="c">`);
+  assert.match(outline.excerpt(doc, [doc.getElementById("c")], { isVisible, fieldScan }), /← 〔内容〕$/m);
+});
+
+test("#649 the outline sent to the model shows Cookie wording and hides Cookie values", () => {
   const doc = load(`<label><input type="checkbox"> 分析类 Cookie</label><button type="button">Cookie 设置</button>
-    <label for="k">Cookie: sessionid=FAKEabc</label><input id="k">`);
+    <label for="k">Cookie: sessionid=FAKEabc</label><input id="k">
+    <label for="s">Cookie sessionid=FAKE</label><input id="s">
+    <p>{"cookie":"FAKEquoted"}</p><label for="q">备注</label><input id="q">`);
   const all = text(build(doc));
   assert.match(all, /checkbox ← 分析类 Cookie/);
   assert.match(all, /button "Cookie 设置"/);
-  assert.ok(!all.includes("sessionid"), all);
+  assert.ok(!/sessionid|FAKE/.test(all), all);
 });
 
 // ---- #649 大页面：先按区块拆最多 3 份，放不下才折叠；超长单个区块接着写进下一份；截断计数 ---------------------
@@ -449,4 +468,40 @@ test("#649 when whole blocks need more than three parts, each part is filled up 
   assert.match(text(result), /\[区块\] 教育经历 \d（续）/);
   assert.deepEqual(result.parts.flatMap((part) => part.refs), [...result.nodes.keys()]);
   for (const part of result.parts) assert.ok(part.text.length <= 1000, `part is ${part.text.length}`);
+});
+
+test("#649 a continued title stays within 40 characters", () => {
+  const long = "职业性格测评".repeat(10);
+  const doc = load(`<section><h3>${long}</h3>${Array.from({ length: 150 }, (_, i) =>
+    `<div><label>测评第${i}题的题目文字<input placeholder="请输入"></label></div>`).join("")}</section>`);
+  const result = build(doc, { maxChars: 4000 });
+  const titles = result.parts.flatMap((part) => part.text.split("\n").filter((line) => line.startsWith("[区块]")).map((line) => line.slice("[区块] ".length)));
+  assert.ok(titles.some((title) => title.endsWith("（续）")), titles.join("|"));
+  for (const title of titles) assert.ok(Array.from(title).length <= 40, `${title} is ${Array.from(title).length}`);
+});
+
+test("#649 a block that ran over two parts in round one is cut at the same place in round two, so both parts are reused", () => {
+  // 一个长区块占第一、二份，第三份是另一个区块；点了第三份里的按钮，只有第三份变了。
+  const doc = load(`<section id="big"><h3>职业性格测评</h3>${Array.from({ length: 135 }, (_, i) =>
+    `<div><label>测评第${i}题的题目文字<input placeholder="请输入"></label></div>`).join("")}</section>
+    <section id="tail"><h3>自我评价</h3>${Array.from({ length: 20 }, (_, i) => `<div><label>评价问题${i}<input></label></div>`).join("")}</section>`);
+  const first = build(doc, { maxChars: 3000 });
+  assert.equal(first.parts.length, 3);
+  assert.match(first.parts[1].text, /^\[区块\] 职业性格测评（续）\n/);
+  doc.getElementById("tail").insertAdjacentHTML("beforeend", `<div><label>新出现的题目<input></label></div>`);
+  const second = build(doc, { maxChars: 3000, previous: first });
+  assert.deepEqual(second.parts.map((part) => part.same), [0, 1, undefined]);
+  assert.equal(second.stats.reusedParts, 2);
+  for (const part of second.parts.slice(0, 2)) {
+    for (const [oldRef, newRef] of part.refMap) assert.equal(second.nodes.get(newRef).element, first.nodes.get(oldRef).element);
+  }
+  // 长区块末尾多了一题（落在第二份）：第一份沿用，第二份重新分析；第三份这时也变了（多了上面那题），重新分析。
+  doc.getElementById("big").insertAdjacentHTML("beforeend", `<div><label>新增测评题<input></label></div>`);
+  const third = build(doc, { maxChars: 3000, previous: first });
+  assert.deepEqual(third.parts.map((part) => part.same), [0, undefined, undefined]);
+  // 只有长区块变了、第三份没动：第一、三份沿用。
+  const fresh = load(doc.body.innerHTML.replace(/<div><label>新出现的题目<input><\/label><\/div>/, ""));
+  const base = build(fresh, { maxChars: 3000 });
+  fresh.getElementById("big").insertAdjacentHTML("beforeend", `<div><label>又一道测评题<input></label></div>`);
+  assert.deepEqual(build(fresh, { maxChars: 3000, previous: base }).parts.map((part) => part.same), [0, undefined, 2]);
 });

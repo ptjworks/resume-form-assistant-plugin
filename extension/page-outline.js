@@ -41,8 +41,17 @@
   // 关掉浏览器自动填充的写法（#224 Moka 真机：姓名、邮箱都带它），不算敏感；真正的密码框是 type=password，
   // 题目里带「密码」「验证码」的照样按 SECRET_LABEL 跳过。
   const SENSITIVE_AUTOCOMPLETE = /one-time-code|cc-|current-password/i;
-  // #649「Cookie」只在像凭据的写法（cookie: / cookie= / set-cookie）时才藏：「Cookie 设置」「分析类 Cookie」是网页的设置文案。
-  const CREDENTIAL_TEXT = /(?:^|[^a-z0-9])(?:(?:sk-[a-z0-9_-]{8,}|bearer\s|apikey|api[_-]key|authorization|set-cookie|password|passwd|pwd|otp|token|secret)\b|cookie\s*[:=：])/i;
+  const CREDENTIAL_TEXT = /(?:^|[^a-z0-9])(?:sk-[a-z0-9_-]{8,}|bearer\s|apikey|api[_-]key|authorization|set-cookie|password|passwd|pwd|otp|token|secret)\b/i;
+  // Cookie：原来的规则是单独一个 Cookie 词就整段藏，错误报告私有层和站点配方仍这样（cookieWording 不开）。
+  // #649 发给模型的大纲（cookieWording 开）：「Cookie 设置」「分析类 Cookie」这类设置文案照常发送；
+  // 带 Cookie 的文字里有 = : ； 引号，或者有像会话编号的长串（16 位以上，或 8 位以上夹着数字）的，整段藏。
+  const COOKIE_WORD = /(?:^|[^a-z0-9])cookie\b/i;
+  const COOKIE_VALUE = /[=:：;；"'`“”‘’]|[a-z0-9_%.+/-]{16,}|(?=[a-z_%.+/-]*\d)[a-z0-9_%.+/-]{8,}/i;
+  function cookieCredential(value, wording) {
+    if (!/cookie/i.test(value)) return false;
+    const valueLike = COOKIE_VALUE.test(value.replace(/cookies?/gi, " "));
+    return wording ? valueLike : valueLike || COOKIE_WORD.test(value);
+  }
   const SECRET_VALUE = /(密码|口令|验证码|校验码|授权码|密钥|令牌|password|passwd|pwd|token|secret)\s*[:=：]\s*\S/i;
   // #649 两个字的简历值（本科、英语、健康……）常常就是题目里的词：确认是题目标签的文字里出现这些词时不遮。
   // 只放行这张表里的词，两字姓名和别的两字值照遮；题目以外的文字（选项、提示、标题、按钮）照遮。
@@ -71,13 +80,15 @@
   // 这时 LABEL_WORDS 里的两字值不算重叠（「本科毕业时间」不因为资料里有「本科」被遮）；其余文字不传，照旧。
   const LABEL = "label";
   const labelWord = text => chars(text).length === 2 && LABEL_WORDS.has(text);
-  function createRedactor(resumeValues = []) {
+  // options.cookieWording：发给模型的大纲用，见 cookieCredential；默认不开（错误报告、配方）。
+  function createRedactor(resumeValues = [], options = {}) {
     const values = Array.from(new Set((resumeValues || []).map(normalizeForOverlap).filter(value => value.length >= 2)));
     const outsideLabels = values.filter(value => !labelWord(value));
+    const shape = { cookieWording: options.cookieWording === true };
     return function redact(text, max = MAX_SEGMENT, kind = "") {
       const value = squash(text);
       if (!value) return "";
-      if (sensitiveShape(value)) return REDACTED;
+      if (sensitiveShape(value, shape)) return REDACTED;
       const normalized = normalizeForOverlap(value);
       const label = kind === LABEL;
       // 题目本身就是一个放行的词（「英语」）时，也不按「被资料值包含」遮（资料是「英语六级」）。
@@ -91,7 +102,8 @@
     };
   }
 
-  function sensitiveShape(value) {
+  function sensitiveShape(value, { cookieWording = false } = {}) {
+    if (cookieCredential(value, cookieWording)) return true;
     if (/[@＠]|(?:https?|wss?|ftp):\/\/|www\./i.test(value)) return true;
     // 去掉空白和标点后连着 5 位以上数字（手机号、证件号、学号、银行卡），全角数字也算。
     if (/[0-9０-９]{5,}/.test(value.replace(/[\s\p{P}\p{S}]/gu, ""))) return true;
@@ -504,12 +516,14 @@
 
   // 单个区块就超过一份的上限：按行切成几段，后面几段的标题加「（续）」，各自当一个区块装份（不截断）。
   // room：当前这一份还剩的地方，第一段先把它填满；连第一行都放不下就从下一份开始。
+  // 续写的标题连「（续）」也不超过 40 字。
+  const continued = title => `${clip(title, MAX_SEGMENT - 3)}（续）`;
   function splitBlock(block, maxChars, room = maxChars) {
     const pieces = [];
     let lines = [];
     let length = 0;
     let limit = room;
-    const title = () => (pieces.length ? `${block.title}（续）` : block.title);
+    const title = () => (pieces.length ? continued(block.title) : block.title);
     const header = () => blockText({ title: title(), lines: [] }).length + 1;
     const close = () => {
       pieces.push({ ...block, title: title(), lines, refs: lines.filter(item => item.ref).map(item => item.ref) });
@@ -625,7 +639,8 @@
   }
 
   // #649 动作之后的第二轮：第一轮的每一份里，元素和文字都没变的整份沿用第一轮的分析，只有变了的要重新分析。
-  // 区块按第一轮的份分组：区块里第一个第一轮就有的元素在哪一份，就归哪一份；新出现的区块跟着前一个区块。
+  // 按第一轮的份分组：每一行跟着它的元素在第一轮所在的那一份走，新出现的行跟着前一行；第一轮被拆到几份里的区块
+  // 在同样的地方切开，后面几段的标题加「（续）」，和第一轮一样。
   // 每组和第一轮那一份逐字相同（编号换回第一轮的）就标 same 和编号对照 refMap，否则这一组单独装份。
   // 第一轮去掉过文字、折叠过或丢过份时，两轮的内容对不上，不这样做；分组后超过 maxParts 份也不这样做（返回 null）。
   function anchoredParts(blocks, previous, nodes, maxChars, maxParts, stats) {
@@ -645,9 +660,27 @@
     const groups = previous.parts.map(() => []);
     let group = 0;
     for (const block of blocks) {
-      const hit = block.refs.map(ref => oldPart.get(elementOf(ref))).find(index => index !== undefined);
-      if (hit !== undefined && hit > group) group = hit;
-      groups[group].push(block);
+      let piece = null;
+      let pieces = 0;
+      for (const line of block.lines) {
+        const hit = line.ref ? oldPart.get(elementOf(line.ref)) : undefined;
+        if (hit !== undefined && hit > group) {
+          // 这一段已经有第一轮前一份的元素：从这一行起是下一段。还没有的（只有题目文字）整段跟过去。
+          if (piece?.refs.length) piece = null;
+          group = hit;
+        }
+        if (!piece) {
+          piece = { ...block, title: pieces ? continued(block.title) : block.title, lines: [], refs: [] };
+          pieces += 1;
+          groups[group].push(piece);
+        } else if (!piece.refs.length && piece.group !== group) {
+          groups[piece.group].splice(groups[piece.group].indexOf(piece), 1);
+          groups[group].push(piece);
+        }
+        piece.group = group;
+        piece.lines.push(line);
+        if (line.ref) piece.refs.push(line.ref);
+      }
     }
     const parts = [];
     let split = 0;
@@ -672,11 +705,13 @@
 
   // 生成大纲。options：isVisible、exclude（跳过插件自己的界面）、resumeValues（脱敏用）、
   // fieldScan（content 里是 self.ResumeProFieldScan）、maxChars、maxParts；
-  // labelWords（默认开）：确认是题目标签的文字放行常见两字题目词（#649）；
+  // strict（默认关，#649）：按原来的规则脱敏，错误报告的页面片段用。不开时（发给模型的大纲）确认是题目标签的文字
+  // 放行常见两字题目词，Cookie 设置这类文案照常发送（见 createRedactor、cookieCredential）；
   // previous：动作之前那一轮的大纲（#649），没变的整份标 same，见 anchoredParts。
   function build(doc, options = {}) {
-    const redact = createRedactor(options.resumeValues || []);
-    const labelRedact = options.labelWords === false ? null : (text, max) => redact(text, max, LABEL);
+    const strict = options.strict === true;
+    const redact = createRedactor(options.resumeValues || [], { cookieWording: !strict });
+    const labelRedact = strict ? null : (text, max) => redact(text, max, LABEL);
     const stats = { candidates: 0, controls: 0, buttons: 0, frames: 0, crossOriginFrames: 0, shadowRoots: 0,
       skippedSecret: 0, skippedFile: 0, droppedText: 0, collapsed: 0, droppedParts: 0, truncated: false, truncatedControls: 0,
       splitBlocks: 0, reusedParts: 0, elementCapped: false, chars: 0, parts: 0 };
@@ -753,7 +788,7 @@
     const wanted = new Set(Array.from(targets || []).filter(Boolean));
     if (!wanted.size) return "";
     // 错误报告不放行题目里的两字词（#649 只放开深度分析发给模型的大纲），也不沿用上一轮。
-    const built = build(doc, { ...options, maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1, labelWords: false, previous: null });
+    const built = build(doc, { ...options, maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1, strict: true, previous: null });
     const refs = new Set();
     for (const [ref, item] of built.nodes) {
       if (item.type !== "control") continue;
