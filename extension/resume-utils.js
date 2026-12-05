@@ -22,40 +22,68 @@
   }
 
   function isCjkCharacter(value) {
-    return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/u.test(value);
+    return /[\u2e80-\u2fdf\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/u.test(value);
   }
 
-  function shouldInsertSpace(previousText, nextText, gap, fontHeight) {
-    if (!previousText || !nextText || /\s$/u.test(previousText) || /^\s/u.test(nextText)) {
-      return false;
+  function horizontalSeparator(previousText, nextText, gap, fontHeight, lastFontHeight) {
+    if (!previousText || !nextText || !Number.isFinite(gap)) {
+      return "";
+    }
+
+    const refHeight = Math.max(Math.abs(fontHeight || 0), Math.abs(lastFontHeight || 0));
+
+    // 同行大幅横向间隔（两栏、表格单元格、右对齐日期等）：无论是否汉字都用制表符隔开。
+    if (refHeight > 0 && gap >= Math.max(8, refHeight * 2)) {
+      return "\t";
+    }
+
+    if (/\s$/u.test(previousText) || /^\s/u.test(nextText)) {
+      return "";
+    }
+
+    // 同行中等间隔（字段与内容、并排标签之间，大于约 0.75 倍字高）：中文也要补空格，避免粘连；
+    // 标题字距（约 0.5 倍字高）不会误拆。
+    if (refHeight > 0 && gap > refHeight * 0.75) {
+      return " ";
     }
 
     const previousCharacter = previousText.at(-1);
     const nextCharacter = nextText.at(0);
 
     if (isCjkCharacter(previousCharacter) || isCjkCharacter(nextCharacter)) {
-      return false;
+      return "";
     }
 
-    return Number.isFinite(gap) && gap > Math.max(1, Math.abs(fontHeight || 0) * 0.08);
+    return gap > Math.max(1, Math.abs(fontHeight || 0) * 0.08) ? " " : "";
   }
 
   function extractPageText(items) {
     const lines = [];
-    let line = "";
+    let segments = [];
+    let segment = "";
     let lastY = null;
+    let lastItemX = null;
     let lastEndX = null;
     let lastFontHeight = 0;
 
     const flushLine = () => {
-      const normalized = normalizeWhitespace(line);
+      if (segment) {
+        segments.push(segment);
+      }
+
+      const normalized = segments
+        .map((part) => normalizeWhitespace(part))
+        .filter(Boolean)
+        .join("\t");
 
       if (normalized) {
         lines.push(normalized);
       }
 
-      line = "";
+      segments = [];
+      segment = "";
       lastY = null;
+      lastItemX = null;
       lastEndX = null;
       lastFontHeight = 0;
     };
@@ -74,19 +102,35 @@
       const x = Number(transform[4]);
       const y = Number(transform[5]);
       const fontHeight = Number(item?.height) || Math.abs(Number(transform[3])) || 0;
+      const refHeight = Math.max(fontHeight, lastFontHeight);
       const yThreshold = Math.max(2, fontHeight * 0.35, lastFontHeight * 0.35);
+      const hasLine = Boolean(segment || segments.length);
+      const yChanged = Number.isFinite(y) && Number.isFinite(lastY) && Math.abs(y - lastY) > yThreshold;
+      const movedLeft = Number.isFinite(x)
+        && Number.isFinite(lastEndX)
+        && Number.isFinite(lastItemX)
+        && (x - lastEndX) < -Math.max(4, refHeight)
+        && x < lastItemX - Math.max(2, refHeight * 0.5);
 
-      if (line && Number.isFinite(y) && Number.isFinite(lastY) && Math.abs(y - lastY) > yThreshold) {
+      if (hasLine && (yChanged || movedLeft)) {
         flushLine();
       }
 
       const gap = Number.isFinite(x) && Number.isFinite(lastEndX) ? x - lastEndX : Number.NaN;
-      if (line && shouldInsertSpace(line, text, gap, fontHeight)) {
-        line += " ";
+      if (segment) {
+        const separator = horizontalSeparator(segment, text, gap, fontHeight, lastFontHeight);
+        if (separator === "\t") {
+          segments.push(segment);
+          segment = text;
+        } else {
+          segment += separator + text;
+        }
+      } else {
+        segment = text;
       }
 
-      line += text;
       lastY = Number.isFinite(y) ? y : lastY;
+      lastItemX = Number.isFinite(x) ? x : lastItemX;
       lastEndX = Number.isFinite(x) ? x + (Number(item?.width) || 0) : null;
       lastFontHeight = fontHeight;
 

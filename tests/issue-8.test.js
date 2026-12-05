@@ -205,3 +205,37 @@ test("PDF text extraction preserves page and line boundaries with a mocked docum
   assert.equal("disableFontFace" in receivedOptions, false);
   assert.equal("useSystemFonts" in receivedOptions, false);
 });
+
+test("PDF page text separates same-line columns and wide CJK gaps without splitting normal CJK words", () => {
+  const text = utils.extractPageText([
+    // 紧挨着的中文（含部首码位）与标题字距（0.5 倍字高）不拆开
+    { str: "个", transform: [18, 0, 0, 18, 240, 780], width: 18, height: 18 },
+    { str: "人", transform: [18, 0, 0, 18, 267, 780], width: 18, height: 18 },
+    { str: "简", transform: [18, 0, 0, 18, 294, 780], width: 18, height: 18 },
+    { str: "历", transform: [18, 0, 0, 18, 321, 780], width: 18, height: 18 },
+    // 同一行两栏 / 表格单元格（大间距用制表符，约 1 倍字高的字段间隔用空格）
+    { str: "示范大学", transform: [10, 0, 0, 10, 40, 740], width: 40, height: 10 },
+    { str: "软件工程", transform: [10, 0, 0, 10, 90, 740], width: 40, height: 10 },
+    { str: "2022.09 - 2026.06", transform: [10, 0, 0, 10, 440, 740], width: 85, height: 10 },
+    // 表格同行四格
+    { str: "姓名", transform: [10, 0, 0, 10, 40, 710], width: 20, height: 10 },
+    { str: "张三", transform: [10, 0, 0, 10, 100, 710], width: 20, height: 10 },
+    { str: "性别", transform: [10, 0, 0, 10, 260, 710], width: 20, height: 10 },
+    { str: "女", transform: [10, 0, 0, 10, 320, 710], width: 10, height: 10 },
+    // 同一高度从右栏跳回左栏（如跨行照片格接下一行左栏）：强制换行，不粘成一行
+    { str: "照片", transform: [10, 0, 0, 10, 500, 680], width: 20, height: 10 },
+    { str: "出生年月", transform: [10, 0, 0, 10, 40, 682], width: 40, height: 10 },
+    { str: "2004年3月", transform: [10, 0, 0, 10, 120, 682], width: 46, height: 10 }
+  ]);
+
+  assert.equal(
+    text,
+    [
+      "个人简历",
+      "示范大学 软件工程\t2022.09 - 2026.06",
+      "姓名\t张三\t性别\t女",
+      "照片",
+      "出生年月\t2004年3月"
+    ].join("\n")
+  );
+});
