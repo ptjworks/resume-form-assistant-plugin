@@ -426,7 +426,7 @@ Cloudflare 中转暂存脱敏报告，Muse 进一步脱敏整理为 GitHub issue
 ## 12. Observability 与合规口径
 
 - 不做云遥测。
-- 仓库按 PolyForm Noncommercial License 1.0.0 发布（[`LICENSE`](../../LICENSE)），v0.5.2 及更早的发布仍按 MIT 适用。测试夹具必须合成或脱敏。
+- 仓库按 PolyForm Noncommercial License 1.0.0 发布（[`LICENSE`](../../LICENSE)），换许可证之前公开的代码（包括 v0.5.2 及更早的发布）仍按 MIT 适用。测试夹具必须合成或脱敏。
 - 不宣称 GDPR 认证；产品是单机工具。若未来加云，另开 Epic。
 
 ---

@@ -181,6 +181,6 @@
 
 网申快填个人使用完全免费，源码公开，许可证是 [PolyForm Noncommercial License 1.0.0](LICENSE)。
 
-v0.5.2 及更早的发布仍按 [MIT License](https://github.com/ptjworks/resume-form-assistant-plugin/blob/v0.5.2/LICENSE) 适用。仓库里收录的第三方代码和数据按它们各自的许可，原文在文件开头或 `scripts/licenses/`。
+换许可证之前公开的代码（包括 v0.5.2 及更早的发布）仍按 [MIT License](https://github.com/ptjworks/resume-form-assistant-plugin/blob/v0.5.2/LICENSE) 适用。仓库里收录的第三方代码和数据按它们各自的许可，原文在文件开头或 `scripts/licenses/`。
 
 欢迎反馈问题、贡献适配和改进文档，提交前请先看[贡献说明](CONTRIBUTING.md)。这个工具对你有帮助的话，也欢迎点一个 Star。
