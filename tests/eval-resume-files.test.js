@@ -109,7 +109,7 @@ test("阅读顺序：第二条经历的公司夹在第一条中间就算断开",
   assert.deepEqual(m.readingOrder(expected, "甲示例科技有限公司\n乙虚构网络有限公司\n负责订单服务开发\n负责库存系统重构").broken, ["work:0", "work:1"]);
 });
 
-test("接进跑分：产品的请求、非流式，原文和发出去的提取文字都在原文目录；用原文重新打分和直接跑一样", async (t) => {
+test("接进跑分：产品的请求、照桌面流式发（#651），原文和发出去的提取文字都在原文目录；用原文重新打分和直接跑一样", async (t) => {
   const { m, corpus, dir, version, root } = await miniFiles(t);
   const { createModelClient } = await import("../scripts/lib/model-client.mjs");
   const item = corpus.find((c) => c.id === "01-mini");
@@ -121,7 +121,7 @@ test("接进跑分：产品的请求、非流式，原文和发出去的提取�
   assert.deepEqual(result.requests.map((r) => r.item), ["01-mini"]);
   const posts = fake.posts();
   assert.equal(posts.length, 1);
-  assert.ok(posts[0].body.stream !== true && posts[0].body.temperature === 0, "和产品一样非流式、温度 0");
+  assert.ok(posts[0].body.stream === true && posts[0].body.temperature === 0, "和 #651 以后的产品一样流式、温度 0");
   const rawText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.jsonl"), "utf8");
   const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
   assert.equal(inputsText.trim().split("\n").length, 3, "三份的提取文字都记下（拦下的也记）");

@@ -28,6 +28,7 @@ import { relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ROOT, benchResult, pool, rawWriter, requestRow, progressOf, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
+import { desktopComplete } from "./lib/desktop-standin.mjs";
 import { resolveCorpus } from "./lib/hard-corpus.mjs";
 import { currentVersions, describeVersions } from "./lib/bench-version.mjs";
 import { DEFAULT_CACHE_DIR, extractCorpus } from "./lib/resume-files/extraction.mjs";
@@ -261,7 +262,8 @@ export function mockReply(kind, item) {
 }
 
 /**
- * 跑一遍或几遍，交回统一格式（scripts/lib/bench-common.mjs）。和 eval-resume-parse 一样：产品的请求、非流式、整次 120 秒。
+ * 跑一遍或几遍，交回统一格式（scripts/lib/bench-common.mjs）。和 eval-resume-parse 一样：产品的请求，照桌面流式发
+ * （lib/desktop-standin.mjs：等响应头 180 秒、空闲 60 秒、总共 600 秒），正文超过 20 万字算失败。
  * 被产品拦下的文件不发请求，不进 requests。模型原文逐条追加到 rawDir/<模型>__resume-parse-files.jsonl，
  * 发出去的提取文字写到 rawDir/<模型>__resume-parse-files.inputs.jsonl（重新打分用）。
  */
@@ -284,13 +286,13 @@ export async function runEval({ corpus, mock = null, model = null, runs = 1, raw
       if (signal?.aborted || item.blocked) return null;
       if (mock) return { rows: scoreItem(item, mockReply(mock, item)), request: requestRow(item.id, run, { ok: true }) };
       const req = requestFor(item.rawText);
-      const res = await client.complete({ model, system: req.system, user: req.user, stream: false, timeoutMs: COMPLETE_TIMEOUT_MS, signal });
+      const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
       protocol ||= res.protocol || null;
       onRaw?.({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
-        usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
-      const rows = res.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
+        ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
+      const rows = reply.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
       log(`${item.id} run${run}: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}（${res.errorCode ?? ""}）`}`);
-      return { rows, request: requestRow(item.id, run, res) };
+      return { rows, request: requestRow(item.id, run, reply.ok ? res : { ...res, ok: false, errorCode: res.errorCode || reply.reason }) };
     });
     done.forEach((entry, index) => {
       if (!entry) return;
@@ -351,7 +353,7 @@ export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = n
  * 每个模型跑一遍这份语料大概多少 token：2026-12-05 跑分里简历解析（tests/fixtures/resume-parse 的 8 份）每个模型的
  * 实测平均输入 / 输出 token，除以那 8 份平均的请求字数 / 标准答案 JSON 字数，得到每字多少 token；乘上这里每份的字数。
  * 输出按「把能拿到的事实都写出来」的 JSON 字数估，含思考的部分（实测 output 里就含）。只看量级。
- * largest：输出最多的那一份，按实测速度（输出 token ÷ 耗时 p50）要多久；产品是非流式、整次 120 秒。
+ * largest：输出最多的那一份，按实测速度（输出 token ÷ 耗时 p50）要多久；产品流式，总共 600 秒。
  */
 export function tokenEstimate(corpus, { baseline = TOKEN_BASELINE } = {}) {
   if (!existsSync(baseline)) return null;
@@ -387,7 +389,7 @@ function printEstimate(estimate) {
     + `（只跑别的几份用 ${ITEMS_ENV} / --item）。`);
   console.log(`  ${"模型".padEnd(28)}${"输入 token".padStart(11)}${"输出 token".padStart(11)}${"不含最大一份：输入".padStart(14)}${"输出".padStart(9)}${"最大一份输出".padStart(10)}  按实测速度`);
   for (const m of estimate.models) {
-    const slow = Number.isFinite(m.largestSeconds) && m.largestSeconds * 1000 > COMPLETE_TIMEOUT_MS ? "  超过产品的 120 秒" : "";
+    const slow = Number.isFinite(m.largestSeconds) && m.largestSeconds * 1000 > COMPLETE_TIMEOUT_MS ? `  超过产品的 ${COMPLETE_TIMEOUT_MS / 1000} 秒` : "";
     console.log(`  ${m.model.padEnd(28)}${String(m.input).padStart(11)}${String(m.output).padStart(11)}${String(m.inputWithoutLargest).padStart(14)}`
       + `${String(m.outputWithoutLargest).padStart(9)}${String(m.largestOutput).padStart(10)}  ${m.largestSeconds ?? "—"} 秒${slow}`);
   }

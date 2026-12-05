@@ -16,7 +16,7 @@
 //
 // 模拟：node scripts/eval-deep-hard.mjs [--corpus <语料目录>] --mock expected|required|empty|invalid|forbidden|partfail
 //   expected：大纲里每份列出这一份里的全部题（含测评题）；required：只列必答题；partfail：第 2 份给一个不存在的编号。
-// 真实模型（计入 OpenCode 额度，不进 CI；跑分由 bench-models 统一调度）：和桌面强档一样流式（60 秒没有新内容算卡住、总共 600 秒）：
+// 真实模型（计入 OpenCode 额度，不进 CI；跑分由 bench-models 统一调度）：和桌面强档一样流式（等响应头 180 秒、60 秒没有新内容算卡住、总共 600 秒）：
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-deep-hard.mjs [--corpus <语料目录>] --model <id> --confirm-paid [--out result.json] [--raw-dir <仓库外的目录>]
 // 原文目录里另写 <模型>__deep-analysis-hard.outline.jsonl：每页发出去的大纲和「大纲编号 → 题号」，重新打分时用它，不用重新生成大纲。
 // 大纲在 jsdom 里生成要几分钟：按「产品代码版本 + 网页散列 + 脱敏值散列」缓存到 --cache-dir（默认系统临时目录下 resume-pro-bench/cache）。
@@ -26,7 +26,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { defaultModelClient, STREAM_IDLE_MS, STREAM_TOTAL_MS } from "./lib/model-client.mjs";
+import { defaultModelClient } from "./lib/model-client.mjs";
+import { desktopComplete } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, parseRuns, progressOf, insideRepo, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
 import { parseOutline } from "./eval-deep-analysis.mjs";
 import { buildResumeFields } from "./eval-fill.mjs";
@@ -318,12 +319,14 @@ export function mockDeep(kind) {
 
 export function clientDeep({ client = defaultModelClient, model, onRaw = null, seen = {} }) {
   return async (page, index, run = 0) => {
-    const result = await client.complete({ model, system: deep.ANALYZE_SYSTEM_PROMPT, user: deep.analyzeUserPrompt(page.parts[index], index + 1, page.parts.length),
-      stream: true, timeoutMs: STREAM_TOTAL_MS, idleMs: STREAM_IDLE_MS });
+    // 照桌面强档（lib/desktop-standin.mjs）：流式，等响应头 180 秒、空闲 60 秒、总共 600 秒；正文超过 20 万字桌面不收。
+    const { result, reply } = await desktopComplete(client, { model, system: deep.ANALYZE_SYSTEM_PROMPT,
+      user: deep.analyzeUserPrompt(page.parts[index], index + 1, page.parts.length), purpose: "analyze", strong: true, tier: "strong" });
     seen.protocol ||= result.protocol;
     onRaw?.({ item: `${page.name}#${index + 1}`, run: run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
-      finishReason: result.finishReason ?? null, ...(result.streamIncomplete ? { streamIncomplete: true } : {}), usage: result.usage, text: result.text });
-    return result;
+      ...(result.timeoutStage ? { timeoutStage: result.timeoutStage } : {}), finishReason: result.finishReason ?? null,
+      ...(result.streamIncomplete ? { streamIncomplete: true } : {}), usage: result.usage, text: result.text });
+    return reply.ok ? result : { ...result, ok: false, errorCode: result.errorCode || reply.reason };
   };
 }
 

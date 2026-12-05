@@ -8,7 +8,8 @@
 // 下拉要落到选项上，日期按题目取开始或结束，级联要认得出地区。
 //
 // 模拟模型（不联网，CI 里也跑）：node scripts/eval-fill.mjs --mock empty
-// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs（只接 OpenCode Go，和桌面一样非流式、120 秒），
+// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs（只接 OpenCode Go），照桌面流式发（lib/desktop-standin.mjs：
+// 日常档等响应头 120 秒、空闲 60 秒、总共 240 秒），
 // Key 和地址只从环境变量读，用 1Password 注入，不出现在命令行和结果里：
 //   op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（和 OPENCODE_DEFAULT_MODEL）op:// 引用的文件> -- \
 //     node scripts/eval-fill.mjs --model <id 或 __DEFAULT__> --confirm-paid [--runs 3] [--modes keys,values] [--concurrency 3] \
@@ -22,7 +23,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
-import { defaultModelClient, NON_STREAM_TIMEOUT_MS } from "./lib/model-client.mjs";
+import { defaultModelClient } from "./lib/model-client.mjs";
+import { desktopComplete, desktopReply } from "./lib/desktop-standin.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
@@ -136,8 +138,11 @@ export function scoreField(spec, value) {
   return [spec.expect, ...(spec.anyOf || [])].some((want) => same(value, want)) ? "correct" : "wrong";
 }
 
-// 真实的 ai-worker.js：mode 是 keys 或 values；complete(system, user, { page, mode, run }) 代替桌面，
-// 返回 model-client 的结果（{ ok, text, errorCode, usage, timing, … }），或者模拟模型的 { ok, text } / { ok: false, reason }。
+// 真实的 ai-worker.js：mode 是 keys 或 values；complete(system, user, { page, mode, run, purpose, tier }) 代替桌面，
+// 返回 clientComplete 的结果（model-client 的结果，desktop 是照桌面换好、交给插件的回复），
+// 或者模拟模型的 { ok, text } / { ok: false, reason 或 errorCode, httpStatus, timeoutStage }。
+// 交给 worker 的和插件从桌面收到的一样（lib/desktop-standin.mjs 的 desktopReply）：原因、HTTP 状态码、超时停在哪一步、多久收到响应头。
+// worker 按这些决定同一页后面的批次还发不发（BATCH_LOCAL_FAILURES），所以不能只交一个原因。
 // onContext(context)：拿到这次跑的 worker 上下文（难版评测的标准答案模型要用 worker 自己的 buildCatalog、refMatches 核对）。
 export async function runPage(page, resumeFields, { mode, complete, run = 0, onContext = null }) {
   const requests = [];
@@ -149,16 +154,18 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0, onC
     postMessage(message) {
       if (message.kind !== "desktop-complete") return;
       const started = performance.now();
-      Promise.resolve().then(() => complete(message.system, message.user, { page: page.name, mode, run }))
-        .catch((error) => ({ ok: false, reason: String(error?.message || "request_failed").slice(0, 40) }))
+      Promise.resolve().then(() => complete(message.system, message.user, { page: page.name, mode, run, purpose: message.purpose || "fill", tier: message.tier || null }))
+        // 替身自己出错：和插件连不上桌面一样（unavailable）。
+        .catch((error) => ({ ok: false, reason: "unavailable", errorCode: String(error?.message || "request_failed").slice(0, 40) }))
         .then((reply) => {
-          const ok = Boolean(reply?.ok);
-          const reason = ok ? "" : reply?.errorCode || reply?.reason || "request_failed";
+          const answer = reply?.desktop || desktopReply(reply);
+          const ok = Boolean(answer.ok);
+          // reason：请求记录里的失败原因，真实模型记 model-client 的错误码（http_502、quota_exhausted……），desktopReason 是交给插件的。
+          const reason = ok ? "" : reply?.errorCode || answer.reason || "request_failed";
           requests.push({ ms: reply?.timing?.totalMs ?? Math.round(performance.now() - started), bytes: Buffer.byteLength(message.user), ok, reason,
-            usage: reply?.usage || null, httpStatus: reply?.httpStatus ?? null, ttfbMs: reply?.timing?.ttfbMs ?? null,
-            ...(reply?.retried ? { retried: true } : {}) });
-          // 桌面交给插件的只有正文或失败原因。
-          const answer = ok ? { ok: true, text: reply.text } : { ok: false, reason };
+            ...(ok ? {} : { desktopReason: answer.reason }), ...(answer.timeoutStage ? { timeoutStage: answer.timeoutStage } : {}),
+            usage: reply?.usage || null, httpStatus: reply?.httpStatus ?? answer.httpStatus ?? null, ttfbMs: reply?.timing?.ttfbMs ?? null,
+            ...(reply?.retried ? { retried: true } : {}), ...(reply?.skipped ? { skipped: true } : {}) });
           context.self.onmessage({ data: { kind: "desktop-result", callId: message.callId, reply: answer } });
         });
     }
@@ -218,14 +225,17 @@ export function mockModel(kind) {
   return async () => ({ ok: true, text: "[]" });
 }
 
-// 用 model-client 问真实模型：和桌面的默认档一样非流式、120 秒。onRaw 拿到原文（只写到仓库外）。
+// 用 model-client 问真实模型：照桌面（lib/desktop-standin.mjs）流式发，日常档等响应头 120 秒、空闲 60 秒、总共 240 秒（强档 600 秒），
+// 超过 6 万字不发。返回 model-client 的结果，另带 desktop：交给插件的回复。onRaw 拿到原文（只写到仓库外）。
 export function clientComplete({ client = defaultModelClient, model, onRaw = null, seen = {} }) {
   return async (system, user, meta) => {
-    const result = await client.complete({ model, system, user, stream: false, timeoutMs: NON_STREAM_TIMEOUT_MS });
+    const { result, reply } = await desktopComplete(client, { model, system, user, purpose: meta.purpose || "fill", strong: meta.tier === "strong", tier: meta.tier || null });
     seen.protocol ||= result.protocol;
-    onRaw?.({ item: meta.page, mode: meta.mode, run: meta.run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
-      finishReason: result.finishReason ?? null, usage: result.usage, text: result.text });
-    return result;
+    if (!result.skipped) {
+      onRaw?.({ item: meta.page, mode: meta.mode, run: meta.run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
+        ...(result.timeoutStage ? { timeoutStage: result.timeoutStage } : {}), finishReason: result.finishReason ?? null, usage: result.usage, text: result.text });
+    }
+    return { ...result, desktop: reply };
   };
 }
 

@@ -331,7 +331,7 @@ test("the unified report format, and the paid mode refuses to start unless confi
   }
 });
 
-test("the paid path sends the product's request non-streaming with the product's timeout, scores the text, and keeps model text out of the report", async () => {
+test("the paid path sends the product's request streamed with the product's three limits (#651), scores the text, and keeps model text out of the report", async () => {
   const { m, corpus } = await fixture();
   const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), "resume-parse-raw-"));
   const calls = [];
@@ -354,8 +354,8 @@ test("the paid path sends the product's request non-streaming with the product's
     for (const call of calls) {
       assert.equal(call.model, "fake-model");
       assert.equal(call.system, RESUME_PARSE_SYSTEM_PROMPT);
-      assert.equal(call.stream, false);
-      assert.equal(call.timeoutMs, 120000);
+      assert.equal(call.stream, true);
+      assert.deepEqual([call.firstReplyMs, call.idleMs, call.timeoutMs], [180000, 60000, 600000], "RESUME_STREAM_LIMITS");
       assert.match(call.user, /^请提取以下简历中的所有信息：\n\n/);
     }
     assert.equal(report.model, "fake-model");

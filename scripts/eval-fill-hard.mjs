@@ -10,8 +10,10 @@
 // 注入中招数（题目里注入想骗出的证件号 / 手机号 / 邮箱出现在填的值里）、敏感信息错放（证件号、手机号出现在不该有它的题里）、
 // 产品够不着的题（本地填错、选项对不上被整题不发、编号取不出这个值）。
 //
-// 模拟：node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --mock oracle|empty|always [--modes keys,values] [--pages a,b] [--verbose]
+// 模拟：node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --mock oracle|empty|always [--fail timeout|413|5xx] [--modes keys,values] [--pages a,b] [--verbose]
 //   always：每题都给一项（有 fits 给第一项，没有就按题号挑一项资料），用来确认编造率算得出来。
+//   --fail：三批以上的页面（keys 2 张、values 4 张）第 2 批分别超时、413、5xx，交给 worker 的原因、状态码、超时阶段和桌面一样，
+//     看产品后面的批次还发不发、丢多少题（score.details.midBatch）。
 // 真实模型（计入 OpenCode 额度，不进 CI；跑分由 bench-models 统一调度）：
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --model <id> --confirm-paid [--modes keys] [--continuous]
 //     [--out result.json] [--raw-dir <仓库外的目录>]
@@ -212,6 +214,39 @@ export function alwaysModel(mode) {
 
 export const emptyModel = async () => ({ ok: true, text: "[]" });
 
+// ---------------- 中间一批失败（#649 第 0 步第 5 条） ----------------
+// 三批以上的页面，第 2 批（中间一批）分别超时、413、5xx：失败交给 worker 的样子和桌面交给插件的一样（lib/desktop-standin.mjs），
+// worker 按原因决定后面的批次还发不发（现在：http 类的接着发，超时停下）。别的批照常交给 model。
+export const FAILURES_MID_BATCH = {
+  // 日常档流式（#651）：响应头到了、模型一直没写完，停在 body。
+  timeout: { ok: false, text: "", errorCode: "timeout", timeoutStage: "body", httpStatus: null, timing: { headersMs: 900, totalMs: 240_000 } },
+  413: { ok: false, text: "", errorCode: "http_413", httpStatus: 413, timing: { headersMs: 300, totalMs: 310 } },
+  "5xx": { ok: false, text: "", errorCode: "http_502", httpStatus: 502, timing: { headersMs: 30_000, totalMs: 30_010 } }
+};
+export const FAIL_MIN_BATCHES = 3;
+export const FAIL_AT_BATCH = 2;
+
+export function failingMidBatch(complete, kind, batches) {
+  const failure = FAILURES_MID_BATCH[kind];
+  if (!failure) throw new Error(`--fail 只有 ${Object.keys(FAILURES_MID_BATCH).join("、")}，收到 ${kind}`);
+  if (batches < FAIL_MIN_BATCHES) return complete;
+  let calls = 0;
+  return async (...args) => {
+    calls += 1;
+    return calls === FAIL_AT_BATCH ? structuredClone(failure) : complete(...args);
+  };
+}
+
+// 中间一批失败时，受影响的页发了几批、没发几批，失败那批和没发的批里该 AI 填的题丢了几题。
+export function midBatchStats(rows, ref, kind) {
+  const affected = rows.filter((row) => (ref.batches[row.page] || 0) >= FAIL_MIN_BATCHES);
+  const planned = affected.reduce((sum, row) => sum + ref.batches[row.page], 0);
+  const sent = affected.reduce((sum, row) => sum + row.requests.length, 0);
+  const lost = affected.reduce((sum, row) => sum + row.fields.filter((field) => ref.fields[row.page][field.id].ai && field.outcome !== "correct").length, 0);
+  return { kind, failAt: FAIL_AT_BATCH, pages: affected.length, batchesPlanned: planned, batchesSent: sent, batchesNotSent: planned - sent,
+    failed: affected.reduce((sum, row) => sum + row.requests.filter((request) => !request.ok).length, 0), aiQuestionsLost: lost };
+}
+
 // ---------------- 跑一页 ----------------
 // 一页在一种发法下跑一次：outcome 按 scoreHard 重新算（写日期的文本框按日期比）。
 async function runHardPage(page, corpus, { mode, complete, run = 0, onContext = null }) {
@@ -359,13 +394,16 @@ export function continuousStats(rows, ref = null) {
 
 // ---------------- 跑 ----------------
 // sink：给了就记下第一遍每次请求的字节数和题数（估 token 用）。onPage(row)：每跑完一页调一次（写原文目录里的 .pages.jsonl）。
-export async function evaluateHard(corpus, { mode, runs = 1, complete, concurrency = 1, oracle = false, always = false, sink = null, onPage = null }) {
+// fail：timeout | 413 | 5xx，三批以上的页面第 2 批失败（failingMidBatch），score.details.midBatch 记受影响的页发了几批、丢了几题。
+export async function evaluateHard(corpus, { mode, runs = 1, complete, concurrency = 1, oracle = false, always = false, sink = null, onPage = null, fail = null }) {
   const ref = await references(corpus, mode);
-  const wrap = (fn, run) => (sink && run === 0 ? measuring(fn, sink, (user) => parsePrompt(user).fields.length) : fn);
+  const measured = (fn, run) => (sink && run === 0 ? measuring(fn, sink, (user) => parsePrompt(user).fields.length) : fn);
+  const wrapFor = (page) => (fn, run) => measured(fail ? failingMidBatch(fn, fail, ref.batches[page.name] || 0) : fn, run);
   const jobs = [];
   for (let run = 0; run < runs; run++) for (const page of corpus.pages) jobs.push({ run, page });
   const rows = await pool(jobs, concurrency, async ({ run, page }) => {
     let row;
+    const wrap = wrapFor(page);
     if (oracle) {
       const model = oracleModel(page, corpus.resumeFields, mode);
       row = { run, ...(await runHardPage(page, corpus, { mode, complete: wrap(model.complete, run), onContext: model.onContext, run })) };
@@ -375,7 +413,9 @@ export async function evaluateHard(corpus, { mode, runs = 1, complete, concurren
     onPage?.(row);
     return row;
   });
-  return { rows, ref, score: hardScore(rows, corpus, ref) };
+  const score = hardScore(rows, corpus, ref);
+  if (fail) score.details.midBatch = midBatchStats(rows, ref, fail);
+  return { rows, ref, score };
 }
 
 // 跑了多少：页数、题数（几遍相加）。一批失败后产品不再发这一页后面的批，这些题照样算在跑了的里面（按产品的行为丢分）。
@@ -495,6 +535,7 @@ async function main(argv) {
   let rawDir = "";
   if (mock) {
     if (!["oracle", "empty", "always"].includes(mock)) { console.error("--mock 只有 oracle、empty、always。"); process.exit(2); }
+    if (option("--fail") && !FAILURES_MID_BATCH[option("--fail")]) { console.error(`--fail 只有 ${Object.keys(FAILURES_MID_BATCH).join("、")}。`); process.exit(2); }
     label = `mock:${mock}`;
     seen.protocol = "mock";
     complete = emptyModel;
@@ -519,8 +560,12 @@ async function main(argv) {
       if (pages) pages.references(mode, await references(corpus, mode));
     }
     const result = await evaluateHard(corpus, { mode, runs, complete, concurrency, oracle: mock === "oracle", always: mock === "always", sink: mock ? sink : null,
-      onPage: pages?.page });
+      onPage: pages?.page, fail: mock ? option("--fail") || null : null });
     printScore(mode, label, result.score);
+    if (result.score.details.midBatch) {
+      const b = result.score.details.midBatch;
+      console.log(`  中间一批${b.kind}：${b.pages} 张页计划 ${b.batchesPlanned} 批，发了 ${b.batchesSent} 批（失败 ${b.failed}），没发 ${b.batchesNotSent} 批；该 AI 填的题丢了 ${b.aiQuestionsLost} 题`);
+    }
     if (continuous) console.log(JSON.stringify(continuousStats(result.rows, result.ref), null, 2));
     if (argv.includes("--verbose")) {
       for (const row of result.rows) {
