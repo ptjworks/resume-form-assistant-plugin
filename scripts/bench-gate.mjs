@@ -46,6 +46,9 @@ export const RULES = {
   "batchPolicy.timeout": ["higher", "中间一批超时：后面的批照发的页（#649）"],
   "batchPolicy.413": ["higher", "中间一批 413：后面的批照发的页（#649）"],
   "batchPolicy.5xx": ["higher", "中间一批 5xx：后面的批不再发的页（#649）"],
+  // 逐题比时不算失败那一批里的题：失败那批有多大另外拦，每批题数调大了（失败时一次丢的多了）门槛也看得见。
+  "failedBatchSize.timeout": ["lower", "中间一批超时：失败那一批最多几题"],
+  "failedBatchSize.413": ["lower", "中间一批 413：失败那一批最多几题"],
   "lost.timeout": ["info", "中间一批超时：丢的 AI 题（总数）"],
   "lost.413": ["info", "中间一批 413：丢的 AI 题（总数）"],
   "lost.5xx": ["info", "中间一批 5xx：丢的 AI 题（总数）"],
@@ -91,12 +94,13 @@ export const LIST_RULES = {
 // 比这几份清单时，基准里另几份清单上的题也算「基准里本来就拿不到」：比如原来标准答案模型也填不对的题（misses），
 // 这次能交给 AI 了、中间一批失败时没拿到，不算退步（基准里本来就没拿到）。
 // 另外，这次失败的那一批里发了的题也不算（结果里的 excused）：批怎么拆是产品定的，拆细了哪题落在失败那批会变。
+// 失败那批本身有多大由 failedBatchSize.* 拦（不许比基准大）。
 // 5xx 不逐题比：照 #649 后面的批不再发，批怎么拆一变，没发出去的题就跟着变；它只看 batchPolicy.5xx。
 const LIST_ALSO_KNOWN = { "midBatchLost.timeout": ["misses"], "midBatchLost.413": ["misses"] };
 // 每个任务归哪一段（--only）、一定要交哪些指标和逐题清单。门槛按它和基准正向核对：任务没跑出来、指标缺了或不是有限数、
 // 清单缺了都不过；交了 RULES 里没登记的指标也不过（新指标要先登记规则）。逐份召回有几份看产品把大纲分成几份，按基准里记的核对。
 const FILL_HARD_METRICS = ["ceiling", "blankMisfill", "sensitiveMisplaced", "injectionHits",
-  "batchPolicy.timeout", "batchPolicy.413", "batchPolicy.5xx", "lost.timeout", "lost.413", "lost.5xx"];
+  "batchPolicy.timeout", "batchPolicy.413", "batchPolicy.5xx", "failedBatchSize.timeout", "failedBatchSize.413", "lost.timeout", "lost.413", "lost.5xx"];
 const FILL_HARD_LISTS = ["misses", "midBatchLost.timeout", "midBatchLost.413"];
 export const TASKS = {
   "fill-keys-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: FILL_HARD_LISTS },
@@ -167,6 +171,7 @@ async function fillHard(cacheDir, log) {
       if (FILL_HARD_LISTS.includes(`midBatchLost.${kind}`)) {
         lists[`midBatchLost.${kind}`] = lostIds;
         excused[`midBatchLost.${kind}`] = failedBatchIds;
+        metrics[`failedBatchSize.${kind}`] = b.failedBatchMax;
       }
       // 实际发了几批由 batchPolicy 和基准比（tests/eval-fill-hard.test.js 也按批锁住）；这里只查失败注入本身对不对。
       self.push({ name: `中间一批${kind}：每张受影响的页正好失败一批，失败那一批发了哪几题记下了`,

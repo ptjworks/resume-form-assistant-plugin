@@ -353,7 +353,8 @@ function byUniqueKey(records, keyOf, describe) {
     const key = keyOf(entry);
     if (map.has(key)) {
       throw new Error(`${describe(entry)}有不止一行：这个原文目录多半跑过不止一次，分不清哪行是这次的，不能重新打分。`
-        + "换一个新的 --raw-dir 重新跑分。");
+        + "要重新跑分，让结果和原文成对重新生成：换一个新的 --raw-dir；用 bench-models 跑的，--results-dir 也换新的"
+        + "（或者先删掉这一份结果），不然它会跳过版本对得上的已有结果、新原文目录里就没有这一份。");
     }
     map.set(key, entry);
   }

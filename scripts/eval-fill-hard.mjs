@@ -250,7 +250,8 @@ export function failingMidBatch(complete, kind, batches, onFail = null) {
 /**
  * 中间一批失败时受影响的页（三批以上）：
  * - 发了几批、没发几批、失败几批；按 MID_BATCH_POLICY 该照发的页是不是每批都发了（一批不多）、该停的页是不是发到失败那批就停了（policyRate）。
- * - 该 AI 填的题丢了几题（aiQuestionsLost），逐题记在 lostIds（「页/题号」）；失败那一批里发了的题记在 failedBatchIds。
+ * - 该 AI 填的题丢了几题（aiQuestionsLost），逐题记在 lostIds（「页/题号」）；失败那一批里发了的题记在 failedBatchIds，
+ *   失败那一批最多几题记在 failedBatchMax（门槛逐题比时不算失败那批里的题，所以要另看这一批有多大：每批题数调大，失败时一次丢的就多）。
  * 门槛（bench-gate.mjs）按 policyRate 拦、按 lostIds 逐题比；丢的总数只展示：交给 AI 的题多了、批拆细了，总数都会跟着变。
  */
 export function midBatchStats(rows, ref, kind) {
@@ -268,7 +269,8 @@ export function midBatchStats(rows, ref, kind) {
   return { kind, failAt: FAIL_AT_BATCH, policy, pages: affected.length, batchesPlanned: planned, batchesSent: sent, batchesNotSent: planned - sent,
     failed: affected.reduce((sum, row) => sum + failedOf(row), 0), aiQuestionsLost: lostIds.length,
     policyPages: affected.filter(followsPolicy).length, policyRate: affected.length ? affected.filter(followsPolicy).length / affected.length : null,
-    failedBatchPages: affected.filter((row) => row.failedBatch?.length).length, lostIds, failedBatchIds };
+    failedBatchPages: affected.filter((row) => row.failedBatch?.length).length,
+    failedBatchMax: affected.reduce((max, row) => Math.max(max, row.failedBatch?.length || 0), 0), lostIds, failedBatchIds };
 }
 
 // ---------------- 跑一页 ----------------

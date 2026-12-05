@@ -332,6 +332,7 @@ test("中间一批失败：交给 worker 的原因、HTTP 状态码、超时阶�
     // 失败那一批发了哪几题记下了；后面的批照发时，丢的只有失败那一批里的题。
     assert.equal(stats.failedBatchPages, 1);
     assert.ok(stats.failedBatchIds.length > 0 && stats.failedBatchIds.every((id) => id.startsWith(`${name}/`)));
+    assert.equal(stats.failedBatchMax, stats.failedBatchIds.length, "只有一张页：失败那批最多几题就是这一批的题数");
     assert.equal(stats.lostIds.length, stats.aiQuestionsLost);
     if (!want.stops) assert.deepEqual(stats.lostIds.filter((id) => !stats.failedBatchIds.includes(id)), [], `${kind} 后面的批照发：只丢失败那一批`);
     else assert.ok(stats.lostIds.some((id) => !stats.failedBatchIds.includes(id)), `${kind} 停下：后面没发的批也丢了`);
@@ -350,6 +351,7 @@ test("中间一批失败的统计：照 #649 该照发的发满、该停的发�
   const cont = hard.midBatchStats(rows, ref, "timeout");
   assert.deepEqual([cont.pages, cont.policy, cont.policyPages, cont.policyRate], [2, "continue", 1, 0.5]);
   assert.deepEqual([cont.lostIds, cont.failedBatchIds, cont.failedBatchPages, cont.aiQuestionsLost], [["a/q2"], ["a/q2", "b/q1"], 2, 1]);
+  assert.equal(hard.midBatchStats([row("a", req(true, false, true), [], ["q1", "q2"]), rows[1]], ref, "timeout").failedBatchMax, 2, "几张页里失败那批最大的");
   // 5xx 要停：发到第 2 批就停的才算做到。
   const stopped = hard.midBatchStats([row("a", req(true, false), [["q1", "correct"], ["q2", "blank"]], ["q2"]), rows[1]], ref, "5xx");
   assert.deepEqual([stopped.policy, stopped.policyPages, stopped.policyRate], ["stop", 1, 0.5]);

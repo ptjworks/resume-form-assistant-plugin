@@ -8,7 +8,8 @@ const load = () => import("../scripts/bench-gate.mjs");
 
 // fill-keys-hard 要交的全部指标和逐题清单（TASKS 登记的），测试里只改要看的那几个。
 const FULL = { ceiling: 0.9, blankMisfill: 3, sensitiveMisplaced: 0, injectionHits: 0,
-  "batchPolicy.timeout": 0, "batchPolicy.413": 1, "batchPolicy.5xx": 0, "lost.timeout": 10, "lost.413": 5, "lost.5xx": 5 };
+  "batchPolicy.timeout": 0, "batchPolicy.413": 1, "batchPolicy.5xx": 0, "failedBatchSize.timeout": 40, "failedBatchSize.413": 40,
+  "lost.timeout": 10, "lost.413": 5, "lost.5xx": 5 };
 const LISTS = { misses: [], "midBatchLost.timeout": [], "midBatchLost.413": [] };
 const result = (metrics = {}, lists = {}, extra = {}) => ({ task: "fill-keys-hard", corpus: "c1", scorer: "s1",
   self: [{ name: "全对", ok: true, detail: "" }], metrics: { ...FULL, ...metrics }, lists: { ...LISTS, ...lists }, info: {}, ms: 1, ...extra });
@@ -76,6 +77,12 @@ test("中间一批超时 / 413 逐题比：基准里拿得到的这次没拿到�
   assert.deepEqual(judge([result()], base, null, ONE).product[0].regressions["midBatchLost.timeout"].fixed, ["p/lost-before"]);
   // misses 只给中间一批的清单兜底，misses 自己照旧：多出来就不过。
   assert.equal(judge([result({}, { misses: ["p/never", "p/new-miss"] })], base, null, ONE).ok, false);
+  // 失败那一批里的题逐题不算，所以失败那批有多大另外比：每批题数调大了（一次丢得更多）就不过，调小了是变好（#663 B1）。
+  assert.equal(judge([covered], baseline({ "failedBatchSize.timeout": 30 }, { misses: ["p/never"], "midBatchLost.timeout": ["p/lost-before"] }), null, ONE).ok, false);
+  assert.equal(judge([result({ "failedBatchSize.413": 60 })], base, null, ONE).ok, false);
+  const smaller = judge([result({ "failedBatchSize.timeout": 20 })], base, null, ONE);
+  assert.equal(smaller.ok, true);
+  assert.match(renderReport(smaller, []), /中间一批超时：失败那一批最多几题 \| 40 \| 20 \| ≤ 基准 \| ✅ 变好/);
 });
 
 test("该跑的任务一个都不能少：删掉一个任务、基准里有却没跑、门槛没登记的都不过", async () => {
