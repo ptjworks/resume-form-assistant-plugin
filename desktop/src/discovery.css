@@ -1,7 +1,12 @@
 #view-discovery { height: 100%; background: var(--ui-canvas); color: var(--ui-ink); font-family: var(--ui-font); }
 .discovery-shell { height: 100%; min-height: 0; max-width: 1180px; margin: 0 auto; padding: 22px 24px 14px; display: flex; flex-direction: column; }
-.discovery-filter { flex: none; display: grid; align-items: stretch; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 232px auto auto; gap: 8px; padding: 12px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 10px; }
-.discovery-filter .search-field { width: 100%; }
+.discovery-source-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.discovery-filter { flex: none; display: grid; align-items: stretch; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(200px, .9fr); gap: 8px; padding: 12px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 10px; }
+.discovery-search-actions { grid-column: 1 / -1; display: flex; align-items: stretch; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.discovery-source-selector { min-height: 38px; }
+.discovery-search-options { display: flex; align-items: stretch; gap: 8px; margin-inline-start: auto; }
+.discovery-search-hint { grid-column: 1 / -1; margin: 0; color: var(--ui-muted); font-size: 12px; }
+.discovery-filter .search-field { width: 100%; min-width: 0; }
 .discovery-filter .search-field input { min-height: 38px; }
 .discovery-query span { position: absolute; inset-inline-start: 10px; color: var(--ui-sub); font-size: 12px; pointer-events: none; }
 .discovery-query input { padding-inline-start: 44px; }
@@ -59,6 +64,7 @@
 .discovery-pager nav { display: flex; align-items: center; gap: 5px; }
 .discovery-pager button { min-width: 31px; }
 .discovery-pager button[aria-current="page"] { color: var(--ui-brand-hover); background: var(--ui-brand-pale); border-color: var(--ui-brand-line); font-weight: 650; }
+#discovery-online-pager { justify-content: flex-end; }
 
 @media (max-width: 900px) {
   .discovery-shell { padding-inline: 18px; }
@@ -68,8 +74,6 @@
 @media (max-width: 670px) {
   .discovery-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .discovery-city { grid-column: 1 / -1; }
-  .discovery-segments { justify-self: start; }
-  .discovery-filter button.primary { justify-self: end; }
   .discovery-columns { display: none; }
   .discovery-job { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "title title" "employer dates" "actions actions"; gap: 8px 12px; }
   .discovery-job-title { grid-area: title; }

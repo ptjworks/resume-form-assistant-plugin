@@ -17,7 +17,10 @@
 // 另带 errorDetail（服务商的错误说明，截短，已去掉 Key）、limitName（额度用完时是哪一档）、finishReason、retried，
 // 流没有正常结束却拿到了正文时另有 streamIncomplete: true（和桌面一样算成功）。
 //   usage 拿不到的写 null，不估。messages 的 input 是 input_tokens + 缓存读 + 缓存写（和另两种协议一样含缓存），cached 是缓存读。
-//   timing：非流式只记 totalMs；流式另记 ttfbMs = 收到第一段正文或推理内容的时间。
+//   timing：totalMs；headersMs = 收到响应头的时间（桌面的 firstByteMs）；流式另记 ttfbMs = 收到第一段正文或推理内容的时间。
+//   超时（errorCode timeout）另有 timeoutStage：没收到响应头是 first_byte，收到了是 body（桌面的 TimeoutStage；connect 这里分不出）。
+// 流式的时限和桌面一样分三个（ai_client.rs 的 StreamLimits）：firstReplyMs 等响应头、idleMs 两段数据最多隔多久、timeoutMs 从发出算的总时长。
+//   各用途的数在 lib/desktop-standin.mjs（照 ai_complete.rs）。
 // errorCode：http_<状态码>、rate_limited（429）、quota_exhausted（正文里说额度、限额用完，不论状态码）、timeout、empty、
 //   network、aborted、redirect、bad_response、upstream_error（200 里或流里报的错）、too_large、not_configured、models_unavailable、unknown_model、
 //   unsupported_protocol、untrusted_endpoint。bad_format（回答格式不对）由各评测自己判断。
@@ -302,7 +305,7 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
     return { text, tooLarge: false };
   }
 
-  async function attempt(route, { system, user, stream, timeoutMs, idleMs, signal, noTemperature }) {
+  async function attempt(route, { system, user, stream, timeoutMs, idleMs, firstReplyMs, signal, noTemperature }) {
     const { protocol } = route;
     const controller = new AbortController();
     let why = "";
@@ -314,14 +317,25 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
     const elapsed = () => Math.round(now() - started);
     const total = setTimeout(() => stop("timeout"), timeoutMs ?? (stream ? STREAM_TOTAL_MS : NON_STREAM_TIMEOUT_MS));
     const idleLimit = idleMs ?? STREAM_IDLE_MS;
-    let idle = stream ? setTimeout(() => stop("timeout"), idleLimit) : null;
-    const touch = () => { if (stream) { clearTimeout(idle); idle = setTimeout(() => stop("timeout"), idleLimit); } };
+    // 给了 firstReplyMs（桌面的 StreamLimits.first_reply，ai_client.rs 的 chat_streamed）：响应头要在这个时限里到；到了以后事件流按 idleMs 算卡住，
+    // 服务商不理会 stream、整段回 JSON 时，整段正文也要在 firstReplyMs 里收完（从发出算）。没给：和以前一样，从发出就按 idleMs 算。
+    let idle = null;
+    let firstReply = stream && firstReplyMs ? setTimeout(() => stop("timeout"), firstReplyMs) : null;
+    let streaming = !firstReplyMs;
+    const armIdle = () => { clearTimeout(idle); idle = setTimeout(() => stop("timeout"), idleLimit); };
+    if (stream && !firstReplyMs) armIdle();
+    const touch = () => { if (stream && streaming) armIdle(); };
     let ttfbMs = null;
+    // headersMs：多久收到响应头（桌面的 firstByteMs）。超时的话停在哪一步：没收到响应头是 first_byte，收到了是 body。
+    // 桌面另分得出 connect（还没连上），这里分不出，记成 first_byte。
+    let headersMs = null;
     const base = { protocol, usage: emptyUsage(), text: "", httpStatus: null, errorCode: null, errorDetail: "", limitName: null, finishReason: null };
-    const done = (fields) => ({ ...base, ...fields, timing: { ttfbMs: stream ? ttfbMs : null, totalMs: elapsed() } });
+    const done = (fields) => ({ ...base, ...fields, ...(fields.errorCode === "timeout" ? { timeoutStage: headersMs === null ? "first_byte" : "body" } : {}),
+      timing: { ttfbMs: stream ? ttfbMs : null, headersMs, totalMs: elapsed() } });
     try {
       const request = requestOf(route, { system, user, stream, noTemperature });
       const response = await fetchImpl(route.url, { method: "POST", headers: request.headers, body: JSON.stringify(request.body), redirect: "manual", signal: controller.signal });
+      headersMs = elapsed();
       touch();
       const httpStatus = response.status;
       if (response.type === "opaqueredirect" || (httpStatus >= 300 && httpStatus < 400)) return done({ ok: false, errorCode: "redirect", httpStatus });
@@ -330,6 +344,12 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
         return done({ ok: false, httpStatus, ...classifyError(httpStatus, text, route.cfg.key) });
       }
       const eventStream = /^text\/event-stream/i.test(response.headers.get("content-type") || "");
+      if (stream && eventStream && !streaming) {
+        clearTimeout(firstReply);
+        firstReply = null;
+        streaming = true;
+        armIdle();
+      }
       if (stream && eventStream) {
         const reader = createStreamReader(protocol);
         const { tooLarge } = await readCapped(response, MAX_BODY, (piece) => { touch(); if (reader.feed(piece) && ttfbMs === null) ttfbMs = elapsed(); });
@@ -363,17 +383,18 @@ export function createModelClient({ env = process.env, fetchImpl = (...args) => 
     } finally {
       clearTimeout(total);
       clearTimeout(idle);
+      clearTimeout(firstReply);
       signal?.removeEventListener("abort", onAbort);
     }
   }
 
-  async function complete({ model, system, user, stream = false, timeoutMs, idleMs, signal } = {}) {
+  async function complete({ model, system, user, stream = false, timeoutMs, idleMs, firstReplyMs, signal } = {}) {
     const route = await resolve(model);
     if (route.errorCode) {
       return { ok: false, text: "", errorCode: route.errorCode, httpStatus: null, protocol: route.protocol || null, usage: emptyUsage(),
         timing: { ttfbMs: null, totalMs: 0 }, errorDetail: "", limitName: null, finishReason: null, retried: false };
     }
-    const options = { system: String(system ?? ""), user: String(user ?? ""), stream, timeoutMs, idleMs, signal };
+    const options = { system: String(system ?? ""), user: String(user ?? ""), stream, timeoutMs, idleMs, firstReplyMs, signal };
     let result = await attempt(route, options);
     let retried = false;
     // 只对适配的协议：产品的 chat-completions 照桌面原样发，失败就是失败。
@@ -435,8 +456,8 @@ export function usageComplete(usage) {
 
 const defaultClient = createModelClient();
 
-export async function complete({ model, system, user, stream = false, timeoutMs, idleMs, signal } = {}) {
-  return defaultClient.complete({ model, system, user, stream, timeoutMs, idleMs, signal });
+export async function complete({ model, system, user, stream = false, timeoutMs, idleMs, firstReplyMs, signal } = {}) {
+  return defaultClient.complete({ model, system, user, stream, timeoutMs, idleMs, firstReplyMs, signal });
 }
 
 export function newSession() {

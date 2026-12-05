@@ -5,3 +5,9 @@ tests/fixtures/sites/** text eol=lf
 tests/fixtures/resume-parse/** text eol=lf
 tests/fixtures/control-recognition/** text eol=lf
 tests/fixtures/fill-eval/** text eol=lf
+# #649 难版跑分语料（全部虚构）：网页、标准答案按 LF 生成和比对；PDF、Word 是二进制。
+tests/fixtures/fill-hard/** text eol=lf
+tests/fixtures/deep-hard/** text eol=lf
+tests/fixtures/resume-files/** text eol=lf
+tests/fixtures/resume-files/*.pdf binary
+tests/fixtures/resume-files/*.docx binary

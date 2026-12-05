@@ -178,6 +178,37 @@ test("timeouts: the whole request for non-streaming, no new data for streaming",
   assert.equal(tooLong.errorCode, "timeout", "steady thinking still stops at the total limit");
 });
 
+test("the desktop's three stream limits: headers within firstReplyMs, then idleMs between chunks, and where a timeout stopped", async () => {
+  const stream = { model: "chat-model", system: SYSTEM, user: USER, stream: true, timeoutMs: 5000 };
+  // 响应头一直不来：停在 first_byte，不按空闲时限（空闲时限比等响应头短也不提前停）。
+  const silent = await client((kind, body, call) => hang(call.signal));
+  const started = Date.now();
+  const noHeaders = await silent.client.complete({ ...stream, firstReplyMs: 150, idleMs: 30 });
+  assert.equal(noHeaders.errorCode, "timeout");
+  assert.equal(noHeaders.timeoutStage, "first_byte");
+  assert.equal(noHeaders.timing.headersMs, null);
+  assert.ok(Date.now() - started >= 140, "waited for the first-reply limit, not the idle one");
+  // 响应头到了、流卡住：按空闲时限停，停在 body，记下响应头用了多久。
+  const stalled = await client((kind, body, call) => sse([{ choices: [{ delta: { content: "[" } }] }], { signal: call.signal, stallAfter: 1 }));
+  const stuck = await stalled.client.complete({ ...stream, firstReplyMs: 5000, idleMs: 60 });
+  assert.equal(stuck.errorCode, "timeout");
+  assert.equal(stuck.timeoutStage, "body");
+  assert.ok(Number.isInteger(stuck.timing.headersMs));
+  // 服务商不理会 stream、整段回 JSON：整段要在等响应头的时限里收完（照桌面按非流式读）。
+  const whole = await client((kind, body, call) => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"choices":[')); call.signal.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError"))); }
+  }), { status: 200, headers: { "content-type": "application/json" } }));
+  const slowBody = await whole.client.complete({ ...stream, firstReplyMs: 80, idleMs: 5000 });
+  assert.equal(slowBody.errorCode, "timeout");
+  assert.equal(slowBody.timeoutStage, "body");
+  // 正常的流：没有 timeoutStage。
+  const fine = await client((kind, body, call) => sse([{ choices: [{ delta: { content: "[]" } }] }], { signal: call.signal }));
+  const ok = await fine.client.complete({ ...stream, firstReplyMs: 1000, idleMs: 1000 });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.timeoutStage, undefined);
+  assert.equal(fine.fake.posts()[0].body.stream, true);
+});
+
 test("empty answers, redirects, upstream errors and missing configuration", async () => {
   const empty = await client(() => chatReply("   "));
   assert.equal((await empty.client.complete({ model: "chat-model", system: SYSTEM, user: USER })).errorCode, "empty");

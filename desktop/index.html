@@ -14,6 +14,10 @@
           <img class="brand-mark" src="./src-tauri/icons/64x64.png" alt="" width="32" height="32" />
           <span class="brand-name">网申快填</span>
           <span id="app-version" class="brand-version" hidden></span>
+          <a id="support-link" class="support-link" href="#support-payment-title">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>
+            支持开发
+          </a>
         </div>
         <nav class="nav" aria-label="主导航">
           <button type="button" data-route="applications" class="active" aria-current="page">投递</button>
@@ -23,10 +27,14 @@
           <button type="button" data-route="resume">简历</button>
           <span class="nav-sep" aria-hidden="true"></span>
           <button type="button" data-route="notes">心得</button>
+          <button type="button" data-route="community" data-platform="community-remote" data-platform-off>社区</button>
           <span class="nav-indicator" aria-hidden="true"></span>
         </nav>
         <div class="topbar-status">
           <button type="button" id="runtime-pill" class="status-pill" data-tone="pending">正在读取浏览器注册…</button>
+          <button type="button" id="review-extension" class="topbar-review" title="在 Chrome 应用商店评价插件">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg>评价插件
+          </button>
           <button type="button" id="platform-account-open" class="topbar-gear platform-account-trigger" aria-label="账号" title="账号" data-platform="auth" data-platform-off>
             <span id="platform-account-top-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
           </button>
@@ -54,6 +62,7 @@
         <button type="button" id="update-notice-close" class="update-notice-close" aria-label="收起，下次打开还会提示" title="收起，下次打开还会提示"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
       <main>
+        <p id="review-extension-msg" class="settings-inline-msg" role="status"></p>
         <div id="feedback-consent"></div>
         <div id="usage-notice"></div>
         <div id="cloud-auto-notice" class="settings-callout" role="status" hidden><p id="cloud-auto-notice-text"></p><button id="cloud-auto-open" type="button">查看云备份计划</button></div>
@@ -91,46 +100,73 @@
                   </footer>
                 </section>
               </div>
-              <div class="discovery-segments" role="group" aria-label="招聘类型">
-                <button type="button" data-discovery-category="" aria-pressed="true">全部</button>
-                <button type="button" data-discovery-category="campus" aria-pressed="false">校招</button>
-                <button type="button" data-discovery-category="intern" aria-pressed="false">实习</button>
-                <button type="button" data-discovery-category="social" aria-pressed="false">社招</button>
+              <div class="discovery-search-actions">
+                <div class="discovery-segments discovery-source-selector" role="group" aria-label="岗位来源">
+                  <button type="button" id="discovery-source-local" aria-controls="discovery-local" aria-pressed="true">Job Radar（本地）</button>
+                  <button type="button" id="discovery-source-online" aria-controls="discovery-online" aria-pressed="false">校招宝（在线）</button>
+                </div>
+                <div class="discovery-search-options">
+                  <div id="discovery-categories" class="discovery-segments" role="group" aria-label="招聘类型">
+                    <button type="button" data-discovery-category="" aria-pressed="true">全部</button>
+                    <button type="button" data-discovery-category="campus" aria-pressed="false">校招</button>
+                    <button type="button" data-discovery-category="intern" aria-pressed="false">实习</button>
+                    <button type="button" data-discovery-category="social" aria-pressed="false">社招</button>
+                  </div>
+                  <button class="primary" type="submit">搜索</button>
+                </div>
               </div>
-              <button class="primary" type="submit">搜索</button>
+              <p id="discovery-online-search-hint" class="discovery-search-hint" hidden>校招宝按收录的公司名称精确查询，每个框可填一个关键词。</p>
             </form>
-            <div class="discovery-summary">
-              <div>
-                <span id="discovery-status" role="status"></span>
-                <button id="discovery-reset" class="app-quiet" type="button" hidden>清空筛选</button>
+            <div id="discovery-local" class="discovery-source-view">
+              <div class="discovery-summary">
+                <div>
+                  <span id="discovery-status" role="status"></span>
+                  <button id="discovery-reset" class="app-quiet" type="button" hidden>清空筛选</button>
+                </div>
+                <div>
+                  <span id="discovery-update-status" role="status"></span>
+                  <button id="discovery-update" class="app-quiet" type="button" hidden>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M20 12a8 8 0 0 0-14-5m-2 5a8 8 0 0 0 14 5"/></svg>
+                    检查更新
+                  </button>
+                </div>
               </div>
-              <div>
-                <span id="discovery-update-status" role="status"></span>
-                <button id="discovery-update" class="app-quiet" type="button" hidden>
-                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M20 12a8 8 0 0 0-14-5m-2 5a8 8 0 0 0 14 5"/></svg>
-                  检查更新
-                </button>
+              <div class="discovery-scroll" id="discovery-scroll">
+                <ul id="discovery-list" class="discovery-list" aria-label="近期观察到的岗位" hidden></ul>
+                <section id="discovery-unconfirmed" class="discovery-unconfirmed" aria-labelledby="discovery-unconfirmed-title" hidden>
+                  <header>
+                    <h2 id="discovery-unconfirmed-title">近期未确认</h2>
+                    <span>请打开原页确认是否还可投递</span>
+                  </header>
+                  <ul id="discovery-unconfirmed-list" class="discovery-list" aria-labelledby="discovery-unconfirmed-title"></ul>
+                </section>
+                <div class="discovery-empty" id="discovery-empty" hidden>
+                  <strong>没有符合条件的岗位</strong>
+                  <p>试试缩短岗位或公司关键词，或换一个城市。</p>
+                  <button id="discovery-empty-reset" type="button">清空筛选</button>
+                </div>
               </div>
+              <footer class="discovery-pager" id="discovery-pager" hidden>
+                <span id="discovery-page-size"></span>
+                <nav id="discovery-pages" aria-label="岗位分页"></nav>
+              </footer>
             </div>
-            <div class="discovery-scroll" id="discovery-scroll">
-              <ul id="discovery-list" class="discovery-list" aria-label="近期观察到的岗位" hidden></ul>
-              <section id="discovery-unconfirmed" class="discovery-unconfirmed" aria-labelledby="discovery-unconfirmed-title" hidden>
-                <header>
-                  <h2 id="discovery-unconfirmed-title">近期未确认</h2>
-                  <span>请打开原页确认是否还可投递</span>
-                </header>
-                <ul id="discovery-unconfirmed-list" class="discovery-list" aria-labelledby="discovery-unconfirmed-title"></ul>
-              </section>
-              <div class="discovery-empty" id="discovery-empty" hidden>
-                <strong>没有符合条件的岗位</strong>
-                <p>试试缩短岗位或公司关键词，或换一个城市。</p>
-                <button id="discovery-empty-reset" type="button">清空筛选</button>
+            <div id="discovery-online" class="discovery-source-view" hidden>
+              <div class="discovery-summary">
+                <span id="discovery-online-status" role="status"></span>
+                <span>数据来源：校招宝</span>
               </div>
+              <div class="discovery-scroll" id="discovery-online-scroll">
+                <ul id="discovery-online-results" class="discovery-list" aria-label="校招宝岗位" hidden></ul>
+              </div>
+              <footer class="discovery-pager" id="discovery-online-pager" hidden>
+                <span id="discovery-online-page"></span>
+                <nav aria-label="校招宝岗位分页">
+                  <button type="button" id="discovery-online-prev">上一页</button>
+                  <button type="button" id="discovery-online-next">下一页</button>
+                </nav>
+              </footer>
             </div>
-            <footer class="discovery-pager" id="discovery-pager" hidden>
-              <span id="discovery-page-size"></span>
-              <nav id="discovery-pages" aria-label="岗位分页"></nav>
-            </footer>
           </div>
         </section>
         <section id="view-applications" class="view">
@@ -416,6 +452,7 @@
         </section>
 
         <section id="view-notes" class="view hidden"></section>
+        <section id="view-community" class="view hidden" aria-label="社区"></section>
 
         <section id="view-settings" class="view hidden">
           <div class="settings-layout">
@@ -740,7 +777,7 @@
                 </div>
                 <section class="settings-card support-card" aria-labelledby="support-payment-title">
                   <div class="support-card-head">
-                    <h2 id="support-payment-title">支持开发</h2>
+                    <h2 id="support-payment-title" tabindex="-1">支持开发<span class="support-hearts" aria-hidden="true"></span></h2>
                     <p>如果网申快填帮你省下了一点时间，欢迎请开发者喝杯咖啡。选择你常用的支付方式，金额随意。</p>
                   </div>
                   <div class="support-methods">

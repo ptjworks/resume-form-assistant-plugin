@@ -150,3 +150,60 @@ jobs:
 
       - name: Run tests
         run: node --test tests/*.test.js
+
+  # #649 第 0 步：每个 PR 跑一遍全量模拟（不调真实模型），和 main 上的基准比，不拖慢上面的 test。
+  # 门槛和基准见 scripts/bench-gate.mjs、docs/model-bench/gate-baseline.json；这个 job 不过就不能合。
+  bench-mock:
+    name: bench-mock
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # PR 和基础分支上的基准比（PR 自己把基准改低不算数，见 bench-gate.mjs）。只取这一个文件。
+      - name: Check out the base branch baseline
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.base_ref }}
+          path: .bench-base
+          sparse-checkout: docs/model-bench/gate-baseline.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      - name: Install dev dependencies
+        run: npm ci
+
+      # 简历文件的提取用桌面端的代码（pdf.js、mammoth）：只装依赖，不跑安装脚本。
+      - name: Install desktop dependencies for resume file extraction
+        working-directory: desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # 键 = 生成大纲的产品代码 + 生成脚本 + jsdom 版本 + deep-hard 语料，按文件清单自己算（lib/deep-outline.mjs 的 outlineCacheKey）。
+      - name: Compute the outline cache key
+        id: outline
+        run: echo "key=$(node scripts/bench-gate.mjs --cache-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore deep-analysis outlines
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/bench-cache
+          key: bench-outline-${{ steps.outline.outputs.key }}
+          restore-keys: bench-outline-
+
+      - name: Run the full mock bench gate
+        run: |
+          base="${GITHUB_WORKSPACE}/.bench-base/docs/model-bench/gate-baseline.json"
+          node scripts/bench-gate.mjs --cache-dir "${RUNNER_TEMP}/bench-cache" --prune-cache --base "$base"
