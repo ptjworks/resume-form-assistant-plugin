@@ -362,13 +362,30 @@ $$;
 
 set local role anon;
 do $$
+declare
+    preview_items jsonb := public.platform_community_preview() -> 'items';
 begin
-    if exists (select 1 from public.platform_posts where body = 'Banned author')
-        or exists (select 1 from public.platform_comments where body = 'Banned reply')
-        then raise exception 'Deleting a banned account exposed its hidden content'; end if;
-    if not exists (select 1 from public.platform_posts where body = 'Closed poll' and author_id is null)
-        or not exists (select 1 from public.platform_comments where body = 'Public reply' and author_id is null)
-        then raise exception 'Ordinary deletion hid public anonymized content'; end if;
+    if preview_items @> '[{"id":"10000000-0000-4000-8000-000000000003"}]'::jsonb then
+        raise exception 'Deleting a banned account exposed its hidden post in guest preview';
+    end if;
+    if (preview_items @> '[{"id":"10000000-0000-4000-8000-000000000004"}]'::jsonb) is distinct from true then
+        raise exception 'Ordinary deletion hid the anonymized post from guest preview';
+    end if;
+end
+$$;
+
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000000001","is_anonymous":false}', true);
+do $$
+begin
+    if exists (select 1 from public.platform_comments where body = 'Banned reply') then
+        raise exception 'Deleting a banned account exposed its hidden comment to members';
+    end if;
+    if not exists (select 1 from public.platform_comments where body = 'Public reply' and author_id is null) then
+        raise exception 'Ordinary deletion hid the anonymized comment from members';
+    end if;
 end
 $$;
 reset role;
