@@ -7,6 +7,7 @@ import { InvokeProvider } from "../react/invoke.tsx";
 import { MAX_TEMPLATE_BYTES } from "./parse-limits.ts";
 import { templateBytes } from "./parse-trim.ts";
 import { ResumeParse } from "./ResumeParse.tsx";
+import { ResumeView } from "./ResumeView.tsx";
 import type { FilePickers } from "./TemplateList.tsx";
 
 const settings: AiSettingsView = {
@@ -358,6 +359,44 @@ test("读取文件时可以取消，晚到的读取结果作废", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test("扫描件 OCR 时显示页码进度，点取消会中止读取信号并不弹报错", async () => {
+  const user = userEvent.setup();
+  let capturedSignal: AbortSignal | undefined;
+  let emitProgress: ((p: { phase: "reading" | "ocr"; page?: number; totalPages?: number; ocrPage?: number; ocrTotalPages?: number }) => void) | undefined;
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    return null;
+  }) as Invoke;
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse
+        onCreated={() => {}}
+        extract={(_file, options) => {
+          capturedSignal = options?.signal;
+          emitProgress = options?.onProgress;
+          return new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () => reject(new Error("已取消读取。")));
+          });
+        }}
+      />
+    </InvokeProvider>,
+  );
+  await upload(user);
+  const reading = await screen.findByRole("dialog", { name: "正在读取简历" });
+  act(() => {
+    emitProgress?.({ phase: "ocr", page: 2, totalPages: 3, ocrPage: 1, ocrTotalPages: 2 });
+  });
+  expect(within(reading).getByText("正在识别《张三简历.pdf》第 1 / 2 页的扫描文字，识别只在本机进行。")).toBeTruthy();
+  expect(capturedSignal?.aborted).toBe(false);
+
+  await user.click(within(reading).getByRole("button", { name: "取消" }));
+  expect(capturedSignal?.aborted).toBe(true);
+  await flush();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
 test("点了取消后 AI 仍成功返回：不建模板，如实说明没有保存", async () => {
   const user = userEvent.setup();
   let resolveAi: (value: unknown) => void = () => {};
@@ -671,4 +710,74 @@ test("校验没过（比如模板满了）和临时出错分开说", async () =>
   expect(within(dialog).getByText(/处理好下面的问题后再保存/)).toBeTruthy();
   expect(within(dialog).getByRole("alert").textContent).toBe("模板已经有 25 个，先删掉用不上的。");
   expect(within(dialog).getByRole("button", { name: "重新保存" })).toBeTruthy();
+});
+
+test("读取简历期间 get_ai_settings_cmd 失败时立即中止后台提取并提示原始错误", async () => {
+  const user = userEvent.setup();
+  let extractSignal: AbortSignal | undefined;
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") throw { message: "读取 AI 设置失败" };
+    if (command === "resume_overview_cmd") return emptyOverview;
+    return null;
+  }) as Invoke;
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse
+        onCreated={vi.fn()}
+        extract={(_file, options) => {
+          extractSignal = options?.signal;
+          return new Promise<string>(() => {});
+        }}
+      />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  expect(await screen.findByRole("status")).toHaveProperty("textContent", "读取 AI 设置失败");
+  expect(extractSignal?.aborted).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("PDF 部分扫描页 OCR 未能识别时，确认框里直接提示哪几页没能识别并仍可发送", async () => {
+  const user = userEvent.setup();
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    return null;
+  }) as Invoke;
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse
+        onCreated={vi.fn()}
+        extract={async () => ({ text: "张三\n资深前端工程师", ocrFailedPages: [2, 4] })}
+      />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
+  expect(within(dialog).getByText("第 2、4 页没能识别。")).toBeTruthy();
+  expect(within(dialog).getByRole("button", { name: "发送并解析" })).toHaveProperty("disabled", false);
+});
+
+test("ResumeView 的 extract prop 接受返回 ExtractResult 并展示未识别页提示", async () => {
+  const user = userEvent.setup();
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return settings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "list_resume_files_cmd") return [];
+    return null;
+  }) as Invoke;
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeView
+        pickers={null}
+        extract={async () => ({ text: "李明\n前端工程师", ocrFailedPages: [3] })}
+      />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  const dialog = await screen.findByRole("dialog", { name: "发送简历给 AI 解析？" });
+  expect(within(dialog).getByText("第 3 页没能识别。")).toBeTruthy();
 });

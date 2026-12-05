@@ -12,19 +12,33 @@ interface PdfLib {
   getDocument(options: Record<string, unknown>): { promise: Promise<unknown> };
 }
 
+export interface PdfTextItem {
+  str?: string;
+  transform?: ArrayLike<number>;
+  width?: number;
+  height?: number;
+  hasEOL?: boolean;
+}
+
 interface ParseHelpers {
   normalizeParsedFields(payload: unknown): ParsedField[];
+  extractPageText(items: readonly PdfTextItem[]): string;
   extractPdfText(pdfjsLib: PdfLib, data: ArrayBuffer | Uint8Array, options?: Record<string, unknown>): Promise<string>;
   getPdfExtractionErrorMessage(error: unknown): string;
 }
 
 const g = globalThis as unknown as {
   ResumeProAIHelpers: { normalizeParsedFields: ParseHelpers["normalizeParsedFields"] };
-  ResumeProUtils: { extractPdfText: ParseHelpers["extractPdfText"]; getPdfExtractionErrorMessage: ParseHelpers["getPdfExtractionErrorMessage"] };
+  ResumeProUtils: {
+    extractPageText: ParseHelpers["extractPageText"];
+    extractPdfText: ParseHelpers["extractPdfText"];
+    getPdfExtractionErrorMessage: ParseHelpers["getPdfExtractionErrorMessage"];
+  };
 };
 
 export const parseHelpers: ParseHelpers = {
   normalizeParsedFields: (payload) => g.ResumeProAIHelpers.normalizeParsedFields(payload),
+  extractPageText: (items) => g.ResumeProUtils.extractPageText(items),
   extractPdfText: (lib, data, options) => g.ResumeProUtils.extractPdfText(lib, data, options),
   getPdfExtractionErrorMessage: (error) => g.ResumeProUtils.getPdfExtractionErrorMessage(error),
 };
