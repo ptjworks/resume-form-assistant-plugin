@@ -9,7 +9,10 @@ import { join, dirname, basename, resolve, relative, isAbsolute, sep } from "nod
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-export const TASKS = ["fill-keys", "fill-values", "deep-analysis", "control-recognition", "resume-parse"];
+// 后面五个是难版：语料默认读仓库里的 tests/fixtures（fill-hard/、deep-hard/、resume-files/），--corpus <目录> 可换（见 docs/model-bench/README.md「难版语料」）。
+// 题多、页面大、文件真，单独成行，不和公开语料混算。
+export const TASKS = ["fill-keys", "fill-values", "deep-analysis", "control-recognition", "resume-parse",
+  "fill-keys-hard", "fill-values-hard", "fill-hard-continuous", "deep-analysis-hard", "resume-parse-files"];
 
 export const ratio = (a, b) => (b ? Math.round((a / b) * 1000) / 1000 : null);
 export const safeName = (text) => String(text).replace(/[^\w.-]+/g, "_");
@@ -96,8 +99,24 @@ export function requestRow(item, run, r = {}) {
   };
 }
 
-export function benchResult({ task, model, protocol = null, runs, score, requests, at = new Date().toISOString() }) {
-  return { task, model, protocol, runs, at, score, requests };
+// versions：产品、打分器、语料三个版本（scripts/lib/bench-version.mjs 的 currentVersions）。
+// progress：实际跑了多少（{ items: { planned, done }, questions: { planned, done }, stoppedEarly, stopReason }）：
+// 中途停了的结果不能当正式数字用，bench-models 也不会拿它续跑。
+export function benchResult({ task, model, protocol = null, runs, score, requests, at = new Date().toISOString(), versions = null, progress = null }) {
+  return { task, model, protocol, runs, at, ...(versions ? { versions } : {}), ...(progress ? { progress } : {}), score, requests };
+}
+
+// 结果里请求的遍号 → 原文里的遍号。bench-models 每遍单独跑（原文里都是第 1 遍），再把结果里的遍号改成第几遍；
+// 单独跑评测时两边一样。按结果里出现的遍号从小到大对上 1、2、3……
+export function rawRunOf(requests) {
+  const runs = [...new Set(requests.map((request) => request.run ?? 1))].sort((a, b) => a - b);
+  const map = new Map(runs.map((run, index) => [run, index + 1]));
+  return (run) => map.get(run ?? 1) ?? run;
+}
+
+export function progressOf({ items, itemsDone = items, questions = null, questionsDone = questions, stoppedEarly = false, stopReason = null }) {
+  return { items: { planned: items, done: itemsDone }, ...(questions === null ? {} : { questions: { planned: questions, done: questionsDone } }),
+    stoppedEarly: Boolean(stoppedEarly), stopReason: stoppedEarly ? stopReason || "stopped" : null };
 }
 
 // 模型原文逐条追加到仓库外的 <rawDir>/<模型>__<任务>.jsonl。没给 rawDir 就不存。

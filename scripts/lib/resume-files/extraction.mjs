@@ -1,0 +1,99 @@
+// 简历文件语料的提取：跑分时用这一份代码里桌面端的 extractText（product-extract.mjs）从 PDF / Word 现提取，不读预先存好的文字。
+// 按「产品代码版本（extension/、desktop/src/、desktop 依赖锁，含没提交的改动）+ 文件散列」缓存到仓库外：同一份代码再跑不用重新提取。
+// 扫描件另有「假设简历入口接上 OCR」的一份（笔记那套 tesseract.js 配置），按 tesseract.js 版本 + 文件散列缓存。
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { insideRepo } from "../bench-common.mjs";
+import { productVersion } from "../bench-version.mjs";
+import { countRadicals } from "./radicals.mjs";
+import { extractFile, loadProduct, ocrPdf } from "./product-extract.mjs";
+
+export const DEFAULT_CACHE_DIR = join(tmpdir(), "resume-pro-bench", "cache");
+const CACHE_FORMAT = "resume-extract-v1";
+
+const sha = (data) => createHash("sha256").update(data).digest("hex");
+const lf = (text) => String(text).replace(/\r\n?/g, "\n");
+
+/** 语料清单：每个 <id>.expected.json 对应一个文件。 */
+export function listSpecs(dir) {
+  return readdirSync(dir).filter((name) => name.endsWith(".expected.json")).sort().map((name) => {
+    const expected = JSON.parse(readFileSync(join(dir, name), "utf8"));
+    return { id: expected.id, file: expected.file, format: expected.format, layout: expected.layout, scanned: Boolean(expected.scanned) };
+  });
+}
+
+function pdfPages(bytes) {
+  return (bytes.toString("latin1").match(/\/Type\s*\/Page(?![s\w])/g) || []).length;
+}
+
+function readCache(file) {
+  if (!file || !existsSync(file)) return null;
+  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
+}
+function writeCache(file, value) {
+  if (!file) return;
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(`${file}.tmp`, JSON.stringify(value));
+  renameSync(`${file}.tmp`, file);
+}
+
+/**
+ * 提取一份：产品的文字（或产品界面上那句报错）、产品会不会拦（超过 6 万字）、几项确定的指标。
+ * cacheDir 为空就不缓存。返回 { info, text, ocrText }，info 和以前 extraction.json 里的一项同样的字段。
+ */
+export async function extractSpec(dir, spec, { cacheDir = DEFAULT_CACHE_DIR, ocr = true } = {}) {
+  if (cacheDir && insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
+  const { buildRequest, MAX_USER_CHARS, versions } = await loadProduct();
+  const path = join(dir, spec.file);
+  const bytes = readFileSync(path);
+  const fileSha = sha(bytes);
+  const product = productVersion();
+  const key = sha([CACHE_FORMAT, product.tree, fileSha].join("\n")).slice(0, 24);
+  const cacheFile = cacheDir ? join(cacheDir, "resume-extract", `${spec.id}-${key}.json`) : "";
+  let cached = readCache(cacheFile);
+  const fromCache = Boolean(cached);
+  if (!cached) {
+    const result = await extractFile(path);
+    cached = { ok: result.ok, text: lf(result.text), error: result.error, ms: Math.round(result.ms), productTree: product.tree, fileSha };
+    writeCache(cacheFile, cached);
+  }
+  const text = cached.text;
+  const userChars = cached.ok ? [...buildRequest(text).user].length : 0;
+  const info = {
+    id: spec.id, file: spec.file, format: spec.format, layout: spec.layout, bytes: bytes.length, sha256: fileSha,
+    pages: spec.format === "pdf" ? pdfPages(bytes) : null,
+    outcome: !cached.ok ? "extract_error" : userChars > MAX_USER_CHARS ? "too_long" : "ok", error: cached.error,
+    chars: [...text].length, userChars, lines: text ? text.split("\n").length : 0, radicals: countRadicals(text),
+    ocr: { productPath: false }, extractMs: cached.ms, cachedExtraction: fromCache
+  };
+  let ocrText = null;
+  if (spec.scanned && ocr) {
+    const ocrKey = sha(["resume-ocr-v1", versions["tesseract.js"] || "", fileSha].join("\n")).slice(0, 24);
+    const ocrFile = cacheDir ? join(cacheDir, "resume-ocr", `${spec.id}-${ocrKey}.json`) : "";
+    let o = readCache(ocrFile);
+    if (!o) {
+      o = await ocrPdf(path);
+      if (!o.ok) throw new Error(`${spec.id}：OCR 失败：${o.error}`);
+      o = { ok: true, text: lf(o.text), ms: Math.round(o.ms), pages: o.pages };
+      writeCache(ocrFile, o);
+    }
+    ocrText = o.text;
+    info.ocr = { productPath: false, hypothetical: true, engine: "tesseract.js（笔记 OCR 的配置：chi_sim+eng、LSTM_ONLY）", pages: o.pages,
+      chars: [...ocrText].length, userChars: [...buildRequest(ocrText).user].length, ocrMs: o.ms };
+  }
+  return { info, text, ocrText };
+}
+
+/** 整个目录（或 only 挑出的几份）按顺序提取。 */
+export async function extractCorpus(dir, { cacheDir = DEFAULT_CACHE_DIR, ocr = true, only = null, log = () => {} } = {}) {
+  const out = [];
+  for (const spec of listSpecs(dir).filter((item) => !only || only(item.id))) {
+    const started = performance.now();
+    const result = await extractSpec(dir, spec, { cacheDir, ocr });
+    log(`  提取 ${spec.id}：${result.info.outcome}，${result.info.chars} 字${result.info.cachedExtraction ? "（缓存）" : ""}，${Math.round(performance.now() - started)} ms`);
+    out.push({ spec, ...result });
+  }
+  return out;
+}

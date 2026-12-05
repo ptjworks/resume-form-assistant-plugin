@@ -1,56 +1,122 @@
 #!/usr/bin/env node
-// 改了打分规则以后，用原文目录里已有的回答给跑分结果重新打分，不发请求。支持控件识别和简历解析。
+// 改了打分规则或标注以后，用原文目录里已有的回答给跑分结果重新打分，不发请求。
+// 支持控件识别、简历解析，和难版的填表（fill-keys-hard、fill-values-hard、fill-hard-continuous）、深度分析、简历文件。
 //
-//   node scripts/bench-rescore.mjs --results-dir <bench-models 的结果目录> --raw-dir <同一次跑分的原文目录>
+//   node scripts/bench-rescore.mjs --results-dir <bench-models 的结果目录> --raw-dir <同一次跑分的原文目录> [--corpus <难版语料目录>] [--cache-dir <仓库外>]
 //
 // 结果文件 <模型>__<任务>__r<遍>.json 对应原文 <原文目录>/r<遍>/<模型>__<任务>.jsonl。
-// 改写结果文件里的 score（requests 不动），加 rescoredAt。没有原文的结果文件跳过并列出来。
-// 原文里缺的回答算没答上，但不算格式错，个数记在 details.missingReplies。
+// bench-models 按版本分了子目录（p-…__s-…__c-…）：--results-dir 给那个子目录；--raw-dir 给原文的根目录或同名子目录都行。
+// 难版任务另要同一目录里的旁注：填表 <模型>__<任务>.pages.jsonl（填进去的值）、深度分析 .outline.jsonl（发出去的大纲，没有就用这一份代码现生成）、
+// 简历文件 .inputs.jsonl（发出去的提取文字）。语料默认读仓库里的；跑分时用的是别的语料就给 --corpus（语料版本对不上就报错）。
+// 改写结果文件里的 score（requests 不动），加 rescoredAt 和 scorerAtRescore（这次打分用的打分器版本；versions 不动，记的是跑分时的版本）。
+// 没有原文的结果文件跳过并列出来。原文里缺的回答算没答上，但不算格式错，个数记在 details.missingReplies。
 import { existsSync, readdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { safeName } from "./lib/bench-common.mjs";
 
-const TASKS = ["control-recognition", "resume-parse"];
+const fmt = (value) => (value === undefined || value === null ? "—" : value);
+const pct = (value) => (value === undefined || value === null ? "—" : `${(value * 100).toFixed(1)}%`);
+const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
 
-// 每个任务：一次性准备好语料，返回 (result, rawText) → 重新打分后的结果。
-const RESCORERS = {
-  "control-recognition": async () => {
-    const { rescoreFromRaw, buildItems, loadCases } = await import("./eval-control-recognition.mjs");
-    const items = buildItems(loadCases());
-    return (result, rawText) => rescoreFromRaw({ result, rawText, items });
+// 语料版本核对：结果里记了语料版本、这次给的语料版本不一样，就不能拿来重新打分。
+function checkCorpus(result, version) {
+  const recorded = result.versions?.corpus?.key;
+  if (recorded && version?.key && recorded !== version.key) {
+    throw new Error(`${result.model} · ${result.task}：跑分时的语料版本 ${recorded}，这次给的是 ${version.key}。用跑分时的那份语料（--corpus）。`);
+  }
+}
+
+// 每个任务：load(options) 准备好打分要的东西，返回 ({ result, rawText, sidecar }) → 新结果；sidecar 是旁注文件的后缀（没有就不要）；
+// describe 写一行前后对比。
+const fillHard = {
+  sidecar: "pages.jsonl",
+  async load({ corpusDir }) {
+    const { rescoreFromRaw, loadHardCorpusFrom } = await import("./eval-fill-hard.mjs");
+    const corpus = loadHardCorpusFrom(corpusDir);
+    return ({ result, sidecar }) => { checkCorpus(result, corpus.version); return rescoreFromRaw({ result, pagesText: sidecar, corpus }); };
   },
-  "resume-parse": async () => {
-    const { rescoreFromRaw, loadCorpus } = await import("./eval-resume-parse.mjs");
-    const corpus = loadCorpus();
-    return (result, rawText) => rescoreFromRaw({ result, rawText, corpus });
+  describe: (before, next) => `AI 填对率 ${pct(before.primary)} → ${pct(next.score.primary)}，编造率 ${pct(before.details?.fabricationRate)} → ${pct(next.score.details.fabricationRate)}`
+};
+const RESCORERS = {
+  "control-recognition": {
+    async load() {
+      const { rescoreFromRaw, buildItems, loadCases } = await import("./eval-control-recognition.mjs");
+      const items = buildItems(loadCases());
+      return ({ result, rawText }) => rescoreFromRaw({ result, rawText, items });
+    },
+    describe: (before, next) => `整条对 ${fmt(before.primary)} → ${fmt(next.score.primary)}，格式错 ${fmt(before.details.badFormatRate)} → ${fmt(next.score.details.badFormatRate)}`
+      + `，family 不在枚举 ${next.score.details.familyOutside}`
+  },
+  "resume-parse": {
+    async load() {
+      const { rescoreFromRaw, loadCorpus } = await import("./eval-resume-parse.mjs");
+      const corpus = loadCorpus();
+      return ({ result, rawText }) => rescoreFromRaw({ result, rawText, corpus });
+    },
+    describe: (before, next) => `主指标 ${fmt(before.primary)} → ${fmt(next.score.primary)}，格式错 ${fmt(before.details.badFormatRate)} → ${fmt(next.score.details.badFormatRate)}`
+      + `，日期产品认得 ${fmt(before.details.dateFormatRate)} → ${fmt(next.score.details.dateFormatRate)}`
+  },
+  "fill-keys-hard": fillHard,
+  "fill-values-hard": fillHard,
+  "fill-hard-continuous": fillHard,
+  "deep-analysis-hard": {
+    sidecar: "outline.jsonl",
+    optionalSidecar: true,
+    async load({ corpusDir, cacheDir }) {
+      const { rescoreFromRaw, loadDeepHardFrom } = await import("./eval-deep-hard.mjs");
+      const corpus = loadDeepHardFrom(corpusDir);
+      return ({ result, rawText, sidecar }) => {
+        checkCorpus(result, corpus.version);
+        return rescoreFromRaw({ result, rawText, corpus, outlineText: sidecar, ...(cacheDir !== undefined ? { cacheDir } : {}) });
+      };
+    },
+    describe: (before, next) => `字段 F1 ${pct(before.primary)} → ${pct(next.score.primary)}，召回 ${pct(before.details.fieldRecall)} → ${pct(next.score.details.fieldRecall)}`
+      + `，准确 ${pct(before.details.fieldPrecision)} → ${pct(next.score.details.fieldPrecision)}（大纲：${next.score.details.outlineFrom === "raw" ? "跑分时的" : "现生成的"}）`
+  },
+  "resume-parse-files": {
+    sidecar: "inputs.jsonl",
+    async load({ corpusDir }) {
+      const { rescoreFromRaw } = await import("./eval-resume-files.mjs");
+      const { resolveCorpus } = await import("./lib/hard-corpus.mjs");
+      const { dir, version } = resolveCorpus(corpusDir, "files");
+      return ({ result, rawText, sidecar }) => { checkCorpus(result, version); return rescoreFromRaw({ result, rawText, inputsText: sidecar, dir, version }); };
+    },
+    describe: (before, next) => `F1 ${pct(before.primary)} → ${pct(next.score.primary)}，召回 ${pct(before.details?.recall)} → ${pct(next.score.details.recall)}`
   }
 };
+export const RESCORABLE = Object.keys(RESCORERS);
 
-const fmt = (value) => (value === undefined || value === null ? "—" : value);
+// 原文目录：直接有 r1/ 的就是它；否则看有没有和结果目录同名的子目录（bench-models 按版本分的）。
+export function rawRoot(rawDir, resultsDir) {
+  const nested = join(rawDir, basename(resultsDir));
+  if (!existsSync(join(rawDir, "r1")) && existsSync(nested)) return nested;
+  return rawDir;
+}
 
-export async function rescoreDir({ resultsDir, rawDir, log = console.log }) {
-  const ready = new Map();
+export async function rescoreDir({ resultsDir, rawDir, corpusDir = "", cacheDir = undefined, log = console.log }) {
   const summary = { rescored: 0, skipped: [], missingReplies: 0 };
+  const loaded = new Map();
+  const root = rawRoot(rawDir, resultsDir);
   for (const name of readdirSync(resultsDir).sort()) {
-    const match = name.match(new RegExp(`^(.+)__(${TASKS.join("|")})__r(\\d+)\\.json$`));
+    const match = name.match(new RegExp(`^(.+)__(${RESCORABLE.join("|")})__r(\\d+)\\.json$`));
     if (!match) continue;
     const task = match[2];
+    const rescorer = RESCORERS[task];
     const file = join(resultsDir, name);
     const result = JSON.parse(readFileSync(file, "utf8"));
-    const rawFile = join(rawDir, `r${match[3]}`, `${safeName(result.model)}__${task}.jsonl`);
-    if (!existsSync(rawFile)) { summary.skipped.push(name); log(`  没有原文，跳过：${name}`); continue; }
-    if (!ready.has(task)) ready.set(task, await RESCORERS[task]());
+    const base = join(root, `r${match[3]}`, `${safeName(result.model)}__${task}`);
+    if (!existsSync(`${base}.jsonl`)) { summary.skipped.push(name); log(`  没有原文，跳过：${name}`); continue; }
+    const sidecar = rescorer.sidecar ? read(`${base}.${rescorer.sidecar}`) : "";
+    if (rescorer.sidecar && !sidecar && !rescorer.optionalSidecar) { summary.skipped.push(name); log(`  没有 .${rescorer.sidecar}，跳过：${name}`); continue; }
+    if (!loaded.has(task)) loaded.set(task, await rescorer.load({ corpusDir, cacheDir }));
     const before = result.score;
-    const next = await ready.get(task)(result, readFileSync(rawFile, "utf8"));
+    const next = await loaded.get(task)({ result, rawText: readFileSync(`${base}.jsonl`, "utf8"), sidecar });
     writeFileSync(`${file}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
     renameSync(`${file}.tmp`, file);
     summary.rescored += 1;
-    summary.missingReplies += next.score.details.missingReplies;
-    const d = next.score.details;
-    log(`  ${name}：主指标 ${fmt(before.primary)} → ${fmt(next.score.primary)}，格式错 ${fmt(before.details.badFormatRate)} → ${fmt(d.badFormatRate)}`
-      + (task === "control-recognition" ? `，family 不在枚举 ${d.familyOutside}` : `，日期产品认得 ${fmt(before.details.dateFormatRate)} → ${fmt(d.dateFormatRate)}`)
-      + (d.missingReplies ? `，缺原文 ${d.missingReplies}` : ""));
+    summary.missingReplies += next.score.details.missingReplies || 0;
+    log(`  ${name}：${rescorer.describe(before, next)}${next.score.details.missingReplies ? `，缺原文 ${next.score.details.missingReplies}` : ""}`);
   }
   return summary;
 }
@@ -63,7 +129,7 @@ async function main(argv) {
     console.error("要 --results-dir 和 --raw-dir（同一次跑分的结果目录和原文目录）。");
     process.exit(2);
   }
-  const summary = await rescoreDir({ resultsDir, rawDir });
+  const summary = await rescoreDir({ resultsDir, rawDir, corpusDir: option("--corpus"), cacheDir: option("--cache-dir") || undefined });
   console.log(`重新打分 ${summary.rescored} 个，跳过 ${summary.skipped.length} 个，缺原文的回答 ${summary.missingReplies} 条`);
 }
 

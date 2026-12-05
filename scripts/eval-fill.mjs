@@ -39,20 +39,26 @@ const SITE_GROUP = profileApi.SITE_GROUP;
 
 // 和 content.js 一样拼资料：模板（桌面解析的字段按 semanticizeParsedFields 改过名）在前，「我的信息」里没重名的在后；
 // 本网站存过的回答（#452）放最后。
-export function loadCorpus(dir = join(ROOT, "tests", "fixtures", "fill-eval")) {
-  const resume = JSON.parse(readFileSync(join(dir, "resume.json"), "utf8"));
-  const { pages } = JSON.parse(readFileSync(join(dir, "pages.json"), "utf8"));
-  const resumeFields = [
+export function buildResumeFields(resume) {
+  return [
     ...profileApi.mergeResumeFields(helpers.semanticizeParsedFields(resume.template), profileApi.profileToResumeFields(resume.profile)),
     ...(resume.siteAnswers || []).map(({ key, value }) => ({ group: SITE_GROUP, key, value }))
   ];
-  return { resumeFields, pages: pages.map((page) => ({ ...page, formFields: page.fields.map(formField) })) };
+}
+
+export function loadCorpus(dir = join(ROOT, "tests", "fixtures", "fill-eval")) {
+  const resume = JSON.parse(readFileSync(join(dir, "resume.json"), "utf8"));
+  const { pages } = JSON.parse(readFileSync(join(dir, "pages.json"), "utf8"));
+  return { resumeFields: buildResumeFields(resume), pages: pages.map((page) => ({ ...page, formFields: page.fields.map(formField) })) };
 }
 
 // pages.json 的简写展开成 content.js 交给 worker 的字段（addScannedControls）。
+// 网页扫描另会带上的几项（同名题的重复序号、整条记录的行号、aria-label、name、id）写了就照带。
 export function formField(spec) {
-  const base = { fieldId: spec.id, label: spec.label, placeholder: spec.placeholder || "", ariaLabel: "", group: spec.group || "",
-    name: "", idAttr: "" };
+  const base = { fieldId: spec.id, label: spec.label, placeholder: spec.placeholder || "", ariaLabel: spec.ariaLabel || "", group: spec.group || "",
+    ...(spec.recordIndex ? { recordIndex: spec.recordIndex } : {}),
+    ...(spec.repeatIndex ? { repeatIndex: spec.repeatIndex, repeatCount: spec.repeatCount } : {}),
+    name: spec.name || "", idAttr: spec.idAttr || "" };
   switch (spec.kind) {
     case "select":
       return { ...base, controlKind: "native-select", tagName: "select", inputType: "select", options: spec.options || [], dynamicOptions: false,
@@ -132,7 +138,8 @@ export function scoreField(spec, value) {
 
 // 真实的 ai-worker.js：mode 是 keys 或 values；complete(system, user, { page, mode, run }) 代替桌面，
 // 返回 model-client 的结果（{ ok, text, errorCode, usage, timing, … }），或者模拟模型的 { ok, text } / { ok: false, reason }。
-export async function runPage(page, resumeFields, { mode, complete, run = 0 }) {
+// onContext(context)：拿到这次跑的 worker 上下文（难版评测的标准答案模型要用 worker 自己的 buildCatalog、refMatches 核对）。
+export async function runPage(page, resumeFields, { mode, complete, run = 0, onContext = null }) {
   const requests = [];
   const context = vm.createContext({
     importScripts() {}, ResumeProAIHelpers: helpers, ResumeProProfile: profileApi, ResumeProRegions: regions,
@@ -148,7 +155,8 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0 }) {
           const ok = Boolean(reply?.ok);
           const reason = ok ? "" : reply?.errorCode || reply?.reason || "request_failed";
           requests.push({ ms: reply?.timing?.totalMs ?? Math.round(performance.now() - started), bytes: Buffer.byteLength(message.user), ok, reason,
-            usage: reply?.usage || null, httpStatus: reply?.httpStatus ?? null, ttfbMs: reply?.timing?.ttfbMs ?? null });
+            usage: reply?.usage || null, httpStatus: reply?.httpStatus ?? null, ttfbMs: reply?.timing?.ttfbMs ?? null,
+            ...(reply?.retried ? { retried: true } : {}) });
           // 桌面交给插件的只有正文或失败原因。
           const answer = ok ? { ok: true, text: reply.text } : { ok: false, reason };
           context.self.onmessage({ data: { kind: "desktop-result", callId: message.callId, reply: answer } });
@@ -156,13 +164,17 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0 }) {
     }
   };
   vm.runInContext(WORKER, context);
+  onContext?.(context);
+  const started = performance.now();
   const result = JSON.parse(JSON.stringify(await context.handleAiFill({ formFields: page.formFields, resumeFields, sendValues: mode === "values" })));
+  const wallMs = Math.round(performance.now() - started);
   const values = new Map(result.matches.filter((match) => !match.blocked).map((match) => [match.fieldId, match.value]));
   // value 只给 --verbose 在控制台看（资料是虚构的），不写进结果文件。
   const fields = page.fields.map((spec) => ({ id: spec.id, label: spec.label, type: fieldType(spec), outcome: scoreField(spec, values.get(spec.id)),
     value: values.get(spec.id) ?? "" }));
+  // wallMs：这一页从交给 worker 到拿回结果用了多久（几批请求一个接一个发，和插件一样）。diagnostics 给难版评测看分批、跳过的原因。
   return { page: page.name, mode, fields, requests, ruleMatches: result.diagnostics.ruleMatches, aiFields: result.diagnostics.aiFields,
-    aiMatches: result.diagnostics.aiMatches, errorCode: result.diagnostics.errorCode };
+    aiMatches: result.diagnostics.aiMatches, errorCode: result.diagnostics.errorCode, wallMs, diagnostics: result.diagnostics };
 }
 
 const OUTCOMES = ["correct", "wrong", "missed", "empty", "written"];

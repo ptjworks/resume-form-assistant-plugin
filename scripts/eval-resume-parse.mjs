@@ -152,7 +152,7 @@ export function appearsWithOneGap(v, src, maxGap = 80) {
   return false;
 }
 
-function supportedBySource(value, ctx) {
+export function supportedBySource(value, ctx) {
   const v = loose(value);
   if (!v) return true;
   if (isDateLike(value)) return dateCoveredBy(dateTokens(value), ctx.sourceDates);
@@ -162,14 +162,14 @@ function supportedBySource(value, ctx) {
   return degreeSupported(value, ctx.source);
 }
 
-function contextFor(source) {
+export function contextFor(source) {
   const sourceDates = new Set(dateTokens(source));
   for (const t of [...sourceDates]) if (t.length === 7) sourceDates.add(t.slice(0, 4));
   return { source, srcLoose: loose(source), sourceDates };
 }
 
 // ---- 标准答案怎么对 ----
-function valueMatches(modelValue, fact) {
+export function valueMatches(modelValue, fact) {
   const mv = loose(modelValue);
   if (!mv) return false;
   if (fact.date) {
@@ -237,7 +237,7 @@ export function rawFields(reply) {
 export const FAILURES = { BAD_JSON: "BAD_JSON", EMPTY: "EMPTY_RESULT", TOO_LARGE: "AI_OUTPUT_TOO_LARGE", REQUEST: "REQUEST_FAILED", BLOCKED: "INPUT_TOO_LONG",
   MISSING_RAW: "MISSING_RAW" };
 
-function failed(expected, code, extra = {}) {
+export function failed(expected, code, extra = {}) {
   const facts = expected.facts.length;
   return { ok: false, failure: code, tp: 0, fn: facts, fabricated: 0, wrong: 0, leaked: 0, fields: 0, facts, missing: expected.facts.map((f) => f.id),
     entries: null, dates: { fields: 0, unified: 0 }, overBytes: false, ...extra };

@@ -5,7 +5,13 @@
 //   op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL、OPENCODE_DEFAULT_MODEL 的 op:// 引用的仓库外文件> -- \
 //     node scripts/bench-models.mjs --models __DEFAULT__,hy3 --tasks fill-keys,fill-values,deep-analysis,control-recognition \
 //     --runs 3 --results-dir <目录> --raw-dir <仓库外的目录> --confirm-paid \
+//     [--corpus <难版语料目录>] [--cache-dir <仓库外的目录>] \
 //     [--concurrency 8] [--per-model 3] [--parallel-models 1] [--stop-weekly 65] [--pause-rolling 90] [--max-quota-models 3]
+//
+// 结果按三个版本分开存（scripts/lib/bench-version.mjs）：产品提交（含工作区有没有没提交的改动）、打分器（评测脚本的散列）、语料（难版语料的内容散列：默认仓库里的 tests/fixtures，--corpus 可换）。
+// 结果实际写到 <--results-dir>/p-<产品>__s-<打分器>__c-<语料>/，原文写到 <--raw-dir>/<同一个目录名>/r<遍>/；每个结果文件里记 versions。
+// 续跑时逐个核对：结果文件的 versions 和这一次的三个版本对不上（或者没记）就不复用，旧文件改名成 .stale.json 留着，重新跑。
+// 中途停下的任务另存 <模型>__<任务>__r<遍>.partial.json（progress.stoppedEarly 为 true），只留作记录，不复用、不进榜单。
 //
 // 怎么跑：
 // - 按遍数一轮一轮来（先每个模型跑第 1 遍，再第 2 遍……），一轮里按 --models 的顺序一个模型一个模型跑
@@ -27,14 +33,19 @@
 //   4 有任务出错（不是因为额度），或者一个「模型 × 任务」都没完成；1 跑分本身出错；2 参数不对、没确认。
 //
 // 任务：fill-keys、fill-values（scripts/eval-fill.mjs）、deep-analysis（eval-deep-analysis.mjs）、
-// control-recognition（eval-control-recognition.mjs）、resume-parse（eval-resume-parse.mjs）。
+// control-recognition（eval-control-recognition.mjs）、resume-parse（eval-resume-parse.mjs）；
+// 难版（语料默认读仓库里的 tests/fixtures，--corpus <目录> 可换）：fill-keys-hard、fill-values-hard、fill-hard-continuous（eval-fill-hard.mjs，continuous 一个模型
+// 把所有难版页面一张接一张填完，并发固定 1）、deep-analysis-hard（eval-deep-hard.mjs）、resume-parse-files（eval-resume-files.mjs；
+// 只跑几份用环境变量 RESUME_FILES_ITEMS=01,12）。难版一遍的请求和 token 比旧语料多得多，跑之前先用 --mock 看估算。
 // 接进来的评测要导出 runBenchTask({ task, model, runs, client, rawDir, concurrency })，用传进来的 client.complete 发请求，
 // 交回统一格式（scripts/lib/bench-common.mjs）。
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ROOT, TASKS, safeName, safeNameClashes, insideRepo, parseRuns, repairJsonlTail } from "./lib/bench-common.mjs";
 import { usageComplete } from "./lib/model-client.mjs";
+import { currentVersions, describeVersions, sameVersions, versionDirName } from "./lib/bench-version.mjs";
+import { PUBLIC_CORPUS, TASK_KIND, resolveCorpus } from "./lib/hard-corpus.mjs";
 
 export const MAX_CONCURRENCY = 8;
 export const MAX_PER_MODEL = 3;
@@ -63,7 +74,12 @@ export const RUNNERS = {
   "fill-values": evalModule("eval-fill.mjs"),
   "deep-analysis": evalModule("eval-deep-analysis.mjs"),
   "control-recognition": evalModule("eval-control-recognition.mjs"),
-  "resume-parse": evalModule("eval-resume-parse.mjs")
+  "resume-parse": evalModule("eval-resume-parse.mjs"),
+  "fill-keys-hard": evalModule("eval-fill-hard.mjs"),
+  "fill-values-hard": evalModule("eval-fill-hard.mjs"),
+  "fill-hard-continuous": evalModule("eval-fill-hard.mjs"),
+  "deep-analysis-hard": evalModule("eval-deep-hard.mjs"),
+  "resume-parse-files": evalModule("eval-resume-files.mjs")
 };
 
 // 同时最多 max 个。放出名额时直接交给排队的下一个，不会有人插队超过上限。
@@ -78,6 +94,24 @@ export function createLimiter(max) {
 const clashMessage = (clashes) => `这几个模型名落到同一个结果文件名，结果会互相覆盖：${clashes.map((group) => group.join(" / ")).join("；")}`;
 
 export const resultFile = (dir, model, task, run) => join(dir, `${safeName(model)}__${task}__r${run}.json`);
+export const partialFile = (dir, model, task, run) => join(dir, `${safeName(model)}__${task}__r${run}.partial.json`);
+
+// 每个任务这一次应有的三个版本：难版任务的语料是 --corpus（没给就用仓库里的 tests/fixtures），别的任务用仓库里的公开语料。
+export function versionsByTask(tasks, corpusDir = "") {
+  const out = {};
+  for (const task of tasks) {
+    const kind = TASK_KIND[task];
+    out[task] = currentVersions(kind ? resolveCorpus(corpusDir, kind).version : PUBLIC_CORPUS);
+  }
+  return out;
+}
+
+// 这一次的结果目录：<base>/<三个版本拼成的目录名>。几个任务的语料版本不一样时（公开 + 难版），目录名按难版语料。
+export function versionedDir(base, versions) {
+  const list = Object.values(versions);
+  const hard = list.find((v) => v.corpus.key !== PUBLIC_CORPUS.key) || list[0];
+  return join(base, versionDirName(hard));
+}
 
 const stoppedReply = (errorCode) => ({ ok: false, text: "", errorCode, httpStatus: null, protocol: null,
   usage: { input: null, output: null, reasoning: null, cached: null }, timing: { ttfbMs: null, totalMs: 0 }, errorDetail: "", limitName: null, skipped: true });
@@ -89,16 +123,33 @@ function writeJson(file, data) {
 }
 
 // client：{ complete, usage?, describe? }（model-client 的实例）。runners：任务 → 取 runBenchTask 的函数（测试里换成假的）。
+// versions：任务 → 这一次的三个版本（versionsByTask）。给了就逐个核对已有的结果文件，对不上不复用；结果文件里记下 versions。
+// corpusDir、cacheDir 原样交给评测（难版语料目录、提取和大纲的缓存目录）。
 export async function runBench({ models, tasks, runs = 3, client, resultsDir, rawDir = "", concurrency = MAX_CONCURRENCY, perModel = MAX_PER_MODEL,
   parallelModels = 1, stopWeekly = 65, pauseRolling = 90, maxQuotaModels = 3, runners = RUNNERS, log = console.log, pollMs = 60_000, now = () => new Date(),
-  sleep = defaultSleep }) {
+  sleep = defaultSleep, versions = null, corpusDir = "", cacheDir = undefined }) {
   const clashes = safeNameClashes(models);
   if (clashes.length) throw new Error(clashMessage(clashes));
   mkdirSync(resultsDir, { recursive: true });
   concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, concurrency));
   perModel = Math.max(1, Math.min(MAX_PER_MODEL, perModel));
   const startedAt = now().toISOString();
-  const state = { stopped: null, exhausted: new Map(), incomplete: [], completed: [], skipped: [], failedChecks: 0, pausing: null, pauses: [], lastUsage: null };
+  const state = { stopped: null, exhausted: new Map(), incomplete: [], completed: [], skipped: [], stale: [], failedChecks: 0, pausing: null, pauses: [], lastUsage: null };
+  // 已有的结果能不能接着用：没给 versions 时只看文件在不在（旧行为，测试用）；给了就要三个版本都对得上。
+  const reusable = (model, task, run) => {
+    const file = resultFile(resultsDir, model, task, run);
+    if (!existsSync(file)) return false;
+    if (!versions) return true;
+    let old = null;
+    try { old = JSON.parse(readFileSync(file, "utf8")); } catch { old = null; }
+    if (old && sameVersions(old.versions, versions[task])) return true;
+    // 对不上：旧文件改名留着，重新跑。
+    const stale = file.replace(/\.json$/, `.stale-${Date.now()}.json`);
+    renameSync(file, stale);
+    state.stale.push({ model, task, run, file: stale });
+    log(`  ${model} · ${task} · 第 ${run} 遍：已有结果的版本对不上（${old?.versions ? describeVersions(old.versions) : "没记版本"}），不复用`);
+    return false;
+  };
   const global = createLimiter(concurrency);
   const limiters = new Map();
   const abort = new AbortController();
@@ -234,11 +285,11 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
       const runModel = async (model) => {
         if (state.stopped) return;
         if (state.exhausted.has(model)) {
-          for (const task of tasks) if (!existsSync(resultFile(resultsDir, model, task, run))) state.incomplete.push({ model, task, run, why: "quota_exhausted" });
+          for (const task of tasks) if (!reusable(model, task, run)) state.incomplete.push({ model, task, run, why: "quota_exhausted" });
           return;
         }
         const pending = tasks.filter((task) => {
-          if (!existsSync(resultFile(resultsDir, model, task, run))) return true;
+          if (!reusable(model, task, run)) return true;
           state.skipped.push({ model, task, run });
           return false;
         });
@@ -256,14 +307,20 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
           const track = { cut: false };
           try {
             const runner = await runners[task]();
-            const result = await runner({ task, model, runs: 1, client: clientFor(model, where, track), rawDir: rawDir ? join(rawDir, `r${run}`) : "", concurrency: perModel });
-            // 只有真的因为限额或停下少拿了回答的任务算没跑完；撞限额之前已经全部拿到回答的任务照样留结果（那些请求已经付过钱）。
-            if (track.cut) {
-              state.incomplete.push({ model, task, run, why: state.exhausted.has(model) ? "quota_exhausted" : "stopped" });
-              return;
-            }
+            const result = await runner({ task, model, runs: 1, client: clientFor(model, where, track), rawDir: rawDir ? join(rawDir, `r${run}`) : "", concurrency: perModel,
+              ...(corpusDir ? { corpusDir } : {}), ...(cacheDir !== undefined ? { cacheDir } : {}) });
+            if (versions) result.versions = versions[task];
             result.runs = 1;
             for (const request of result.requests || []) request.run = run;
+            // 只有真的因为限额或停下少拿了回答的任务算没跑完；撞限额之前已经全部拿到回答的任务照样留结果（那些请求已经付过钱）。
+            // 没跑完的另存 .partial.json 留作记录（不复用、不进榜单）。
+            if (track.cut) {
+              const why = state.exhausted.has(model) ? "quota_exhausted" : "stopped";
+              state.incomplete.push({ model, task, run, why });
+              result.progress = { ...(result.progress || {}), stoppedEarly: true, stopReason: why };
+              writeJson(partialFile(resultsDir, model, task, run), result);
+              return;
+            }
             writeJson(resultFile(resultsDir, model, task, run), result);
             state.completed.push({ model, task, run });
             const failed = (result.requests || []).filter((request) => !request.ok).length;
@@ -299,7 +356,8 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
     finished.abort();
   }
   const status = { at: stamp(), startedAt, stopped: state.stopped, exhausted: Object.fromEntries(state.exhausted), completed: state.completed.length,
-    skipped: state.skipped.length, incomplete: state.incomplete, pauses: state.pauses, models, tasks, runs, stopWeekly, pauseRolling };
+    skipped: state.skipped.length, stale: state.stale.length, incomplete: state.incomplete, pauses: state.pauses, models, tasks, runs, stopWeekly, pauseRolling,
+    ...(versions ? { versions } : {}) };
   writeJson(join(resultsDir, "_status.json"), status);
   // 每次运行留一行：同一个目录分几步跑时，_status.json 只剩最后一步。
   appendFileSync(join(resultsDir, "_runs.jsonl"), `${JSON.stringify({ ...status, incomplete: status.incomplete.length })}\n`);
@@ -321,14 +379,25 @@ async function main(argv) {
   const list = (name) => [...new Set(option(name).split(",").map((item) => item.trim()).filter(Boolean))];
   const models = list("--models");
   const tasks = list("--tasks");
-  const resultsDir = option("--results-dir");
-  const rawDir = option("--raw-dir");
+  const baseResultsDir = option("--results-dir");
+  const baseRawDir = option("--raw-dir");
   const unknown = tasks.filter((task) => !TASKS.includes(task));
-  if (!models.length || !tasks.length || unknown.length || !resultsDir || !rawDir) {
+  if (!models.length || !tasks.length || unknown.length || !baseResultsDir || !baseRawDir) {
     console.error(`要 --models、--tasks（${TASKS.join("、")}）、--results-dir 和 --raw-dir。${unknown.length ? `不认识的任务：${unknown.join("、")}` : ""}`);
     process.exit(2);
   }
-  if (insideRepo(rawDir)) { console.error("--raw-dir 要放在仓库外面：模型原文不进仓库。"); process.exit(2); }
+  if (insideRepo(baseRawDir)) { console.error("--raw-dir 要放在仓库外面：模型原文不进仓库。"); process.exit(2); }
+  const corpusDir = option("--corpus");
+  const cacheDir = option("--cache-dir") ? resolve(option("--cache-dir")) : undefined;
+  if (cacheDir && insideRepo(cacheDir)) { console.error("--cache-dir 要放在仓库外面。"); process.exit(2); }
+  let versions;
+  try { versions = versionsByTask(tasks, corpusDir); } catch (error) { console.error(error.message); process.exit(2); }
+  const resultsDir = versionedDir(baseResultsDir, versions);
+  const rawDir = join(baseRawDir, versionDirName(Object.values(versions).find((v) => v.corpus.key !== PUBLIC_CORPUS.key) || Object.values(versions)[0]));
+  const sample = Object.values(versions)[0];
+  console.log(`版本：${describeVersions(Object.values(versions).find((v) => v.corpus.key !== PUBLIC_CORPUS.key) || sample)}`);
+  console.log(`结果写到 ${resultsDir}\n原文写到 ${rawDir}`);
+  if (sample.product.dirty) console.log("注意：工作区有没提交的改动，这次的结果不能当正式基线（结果里记了改动的散列）。");
   const runs = parseRuns(option("--runs"), { fallback: 3, max: 10 });
   if (runs === null) { console.error("--runs 要是 1 到 10 的整数。"); process.exit(2); }
   const clashes = safeNameClashes(models);
@@ -343,12 +412,14 @@ async function main(argv) {
   }
   const { defaultModelClient } = await import("./lib/model-client.mjs");
   defaultModelClient.newSession();
-  const status = await runBench({ models, tasks, runs, client: defaultModelClient, resultsDir, rawDir,
+  mkdirSync(resultsDir, { recursive: true });
+  writeJson(join(resultsDir, "_versions.json"), { at: new Date().toISOString(), corpusDir: corpusDir ? resolve(corpusDir) : null, byTask: versions });
+  const status = await runBench({ models, tasks, runs, client: defaultModelClient, resultsDir, rawDir, versions, corpusDir, cacheDir,
     concurrency: Number(option("--concurrency")) || MAX_CONCURRENCY, perModel: Number(option("--per-model")) || MAX_PER_MODEL,
     parallelModels: Math.max(1, Number(option("--parallel-models")) || 1), stopWeekly: Number(option("--stop-weekly")) || 65,
     pauseRolling: Number(option("--pause-rolling")) || 90, maxQuotaModels: Number(option("--max-quota-models")) || 3,
     log: (line) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${line}`) });
-  console.log(`完成 ${status.completed} 个，跳过已有 ${status.skipped} 个，没跑完 ${status.incomplete.length} 个${status.stopped ? `；停下的原因：${status.stopped}` : ""}`);
+  console.log(`完成 ${status.completed} 个，跳过已有 ${status.skipped} 个，版本对不上重跑 ${status.stale} 个，没跑完 ${status.incomplete.length} 个${status.stopped ? `；停下的原因：${status.stopped}` : ""}`);
   if (Object.keys(status.exhausted).length) console.log(`撞限额的模型：${Object.keys(status.exhausted).join("、")}`);
   process.exitCode = exitCodeOf(status);
 }

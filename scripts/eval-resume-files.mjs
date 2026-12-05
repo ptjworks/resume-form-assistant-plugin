@@ -1,0 +1,450 @@
+#!/usr/bin/env node
+// 简历文件评测（跑分任务 resume-parse-files）：从真的 PDF / Word 文件出发，走桌面端「上传简历，AI 解析」的整条路：
+//   文件 → 产品的文字提取（desktop/src/resume/extract-text.ts）→ 产品的请求（buildRequest；用户内容超过 6 万字整份拦下）→ 模型 → 打分。
+// 语料默认读仓库里的 tests/fixtures/resume-files/（<id>.pdf|.docx 和 <id>.expected.json，18 份，全部虚构），--corpus <语料目录> 可换。
+// 提取在跑分时用这一份代码里的桌面端提取（desktop/src/resume/extract-text.ts）现做，不读预先存好的文字；按「产品代码版本 + 文件散列」
+// 缓存到 --cache-dir（默认系统临时目录下 resume-pro-bench/cache）。需要 desktop/node_modules（在 desktop 下 npm ci）。
+//
+// 和 resume-parse（eval-resume-parse.mjs，直接给整理好的文字）的区别：
+// - 打分规则相同（scoreReply），但标准答案只算「提取上限」里的事实：提取出的文字里找得到的值（同一套「原文里有没有」的判断）。
+//   提取丢掉的（只写在页眉里的联系方式、扫描件整份）不怪模型，记在「提取上限」里。
+// - 主指标是逐份简历的字段 F1 取平均（不是把所有字段放一起算）：学术简历有八百多个事实，放一起算会压过别的十几份。
+// - 部首码位：Chromium 用常见中文字体打的 PDF，提取出来的「长」「门」「用户」是部首码位（⻓ ⻔ ⽤⼾），看着一样、码位不同。
+//   打分前原文和模型回答都换回常用汉字（lib/resume-files/radicals.mjs），模型照抄部首不扣分；照抄了几个字段另记（radicalFields）：
+//   这些值存进模板后按「长」搜不到，填进网页的也是部首码位。
+// - 产品拦下的文件（超过 6 万字；扫描件提取不出字）不发请求，「端到端」两项里这一份算 0。
+// - 扫描件另有一份「假设简历入口接上 OCR」的文字（<id>.ocr.txt，笔记那套 tesseract.js 配置）：照样发给模型，单独算，不进主指标。
+//
+// 模拟模型（不联网、不花钱）：
+//   node scripts/eval-resume-files.mjs [--corpus <语料目录>] --mock expected     每个能拿到的事实回答原文里找得到的写法，应满分（对提取上限）
+//   node scripts/eval-resume-files.mjs [--corpus <语料目录>] --mock empty     回空数组，应 0 分
+// 模拟模式另外打印每个模型跑一遍大概要多少输入 / 输出 token（按 2026-12-05 跑分里简历解析每个模型的实测 token 和字数之比估）。
+// 真实模型（会产生费用，不进 CI）：[--corpus <语料目录>] --model <id> --confirm-paid [--runs 3] [--concurrency 3] [--out result.json] [--raw-dir <仓库外目录>]；
+// 原文目录里另写 <模型>__resume-parse-files.inputs.jsonl：每份发给模型的提取文字，改了打分规则后 --rescore 用它重新打分（不用重新提取）。
+// 多个模型一起比用 scripts/bench-models.mjs（任务名 resume-parse-files）。
+// 只跑几份：--item 09,12（id 前缀，逗号分开）；bench-models 传不了参数，用环境变量 RESUME_FILES_ITEMS。
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { ROOT, benchResult, pool, rawWriter, requestRow, progressOf, parseJsonl, rawRunOf } from "./lib/bench-common.mjs";
+import { resolveCorpus } from "./lib/hard-corpus.mjs";
+import { currentVersions, describeVersions } from "./lib/bench-version.mjs";
+import { DEFAULT_CACHE_DIR, extractCorpus } from "./lib/resume-files/extraction.mjs";
+import {
+  COMPLETE_TIMEOUT_MS, FAILURES, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
+  mockReply as parseMockReply, rawFields, requestFor, scoreReply, supportedBySource,
+} from "./eval-resume-parse.mjs";
+import { countRadicals, foldRadicals } from "./lib/resume-files/radicals.mjs";
+
+export const TASK = "resume-parse-files";
+export const ITEMS_ENV = "RESUME_FILES_ITEMS";
+// token 粗估的基准：这一次跑分里简历解析每个模型的实测平均 token。
+export const TOKEN_BASELINE = resolve(ROOT, "docs", "model-bench", "2026-12-05", "report.json");
+// 产品拦下、不发请求的两种情况。
+export const BLOCKED = { TOO_LONG: FAILURES.BLOCKED, EXTRACT_ERROR: "EXTRACT_ERROR" };
+
+const loose = (text) => globalThis.ResumeProAIHelpers.looseText(text);
+const lf = (text) => String(text).replace(/\r\n?/g, "\n");
+const chars = (text) => [...String(text)].length;
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+const round = (x) => (Number.isFinite(x) ? Math.round(x * 10000) / 10000 : null);
+
+// ---- 提取上限、阅读顺序 ----
+
+/** 标准答案里哪些事实在这段文字里找得到（和打分判断「原文里有没有」同一套规则），找得到时是哪种写法；strict 是原样连着出现的个数。 */
+export function reachability(expected, text) {
+  const ctx = contextFor(foldRadicals(text));
+  const facts = [];
+  let strict = 0;
+  for (const fact of expected.facts) {
+    const candidates = [fact.value, ...(fact.alt || [])];
+    const value = candidates.find((candidate) => supportedBySource(candidate, ctx));
+    if (value === undefined) continue;
+    facts.push({ ...fact, reachableValue: value });
+    if (fact.date || candidates.some((candidate) => loose(candidate) && ctx.srcLoose.includes(loose(candidate)))) strict++;
+  }
+  return { facts, total: expected.facts.length, strict };
+}
+
+function occurrences(haystack, needle) {
+  const found = [];
+  for (let at = haystack.indexOf(needle); needle && at !== -1; at = haystack.indexOf(needle, at + 1)) found.push(at);
+  return found;
+}
+
+/**
+ * 每条经历（教育、工作、项目……一条）的字段在提取出的文字里是不是挨在一起。
+ * 取在文字中只出现一次、归一后至少 4 个字的字段当记号；一条经历从第一个记号到最后一个记号之间，夹着别的经历的记号、
+ * 或者不属于任何经历的字段（获奖、技能、联系方式），就算拆散了。字段有没找到的（提取丢了）也算拆散。
+ * 记号不到两个、字段又都找得到的经历判断不了，不计数。页眉页脚这种每页重复的字不止出现一次，当不了记号，查不出来。
+ */
+export function readingOrder(expected, text, reach = reachability(expected, text)) {
+  const src = loose(foldRadicals(text));
+  const reached = new Set(reach.facts.map((fact) => fact.id));
+  const entries = new Map();
+  for (const fact of expected.facts) if (fact.entry) entries.set(fact.entry, [...(entries.get(fact.entry) || []), fact]);
+  const marks = new Map(); // 经历 id（不属于经历的字段用自己的 id）→ 记号
+  for (const fact of expected.facts) {
+    const owner = fact.entry || `fact:${fact.id}`;
+    if (!marks.has(owner)) marks.set(owner, []);
+    const v = loose(fact.value);
+    if (v.length < 4) continue;
+    const at = occurrences(src, v);
+    if (at.length === 1) marks.get(owner).push({ at: at[0], end: at[0] + v.length });
+  }
+  let checked = 0, intact = 0;
+  const broken = [];
+  for (const [entry, facts] of entries) {
+    const own = marks.get(entry);
+    const allFound = facts.every((fact) => reached.has(fact.id));
+    if (allFound && own.length < 2) continue;
+    checked++;
+    const from = Math.min(...own.map((m) => m.at)), to = Math.max(...own.map((m) => m.end));
+    const intruded = own.length > 0 && [...marks].some(([other, list]) => other !== entry && list.some((m) => m.at >= from && m.at < to));
+    if (allFound && !intruded) intact++;
+    else broken.push(entry);
+  }
+  return { checked, intact, broken };
+}
+
+// ---- 语料 ----
+
+function makeItem({ id, info, expected, text, hypothetical, meta }) {
+  const reach = reachability(expected, text);
+  const request = requestFor(text);
+  const blocked = !text ? BLOCKED.EXTRACT_ERROR : request.blocked;
+  const strip = ({ reachableValue, ...fact }) => fact; // eslint-disable-line no-unused-vars
+  return {
+    id, ...meta, hypothetical, blocked,
+    rawText: text, // 发给模型的：产品提取出来的原样文字（部首码位也照发）
+    text: foldRadicals(text), // 打分时的原文：部首换回常用汉字
+    expected,
+    reachable: { ...expected, facts: reach.facts.map(strip) },
+    reachableFacts: reach.facts,
+    ceiling: reach.total ? reach.facts.length / reach.total : 0,
+    strictCeiling: reach.total ? reach.strict / reach.total : 0,
+    readingOrder: text ? readingOrder(expected, text, reach) : null,
+    sourceRadicals: countRadicals(text),
+    extraction: hypothetical
+      ? { chars: info.ocr.chars, userChars: info.ocr.userChars, ms: info.ocr.ocrMs, ocr: true }
+      : { chars: info.chars, userChars: info.userChars, ms: info.extractMs, ocr: false, outcome: info.outcome, error: info.error, pages: info.pages, bytes: info.bytes },
+  };
+}
+
+/**
+ * 读语料：每份文件用这一份代码现提取（缓存见 lib/resume-files/extraction.mjs）；扫描件另加一项「<id>.ocr」（假设接上 OCR，hypothetical）。
+ * dir：resume-files 目录。items：只要 id 以这些前缀开头的几份（"01,12"）。inputs：给了就不提取，直接用这些文字（重新打分时用跑分时记下的）。
+ */
+export async function loadCorpus(dir, { version = null, items = "", cacheDir = DEFAULT_CACHE_DIR, ocr = true, log = () => {}, inputs = null } = {}) {
+  if (!dir) throw new Error("loadCorpus 要 resume-files 语料目录。");
+  const prefixes = String(items || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const only = prefixes.length ? (id) => prefixes.some((prefix) => id.startsWith(prefix)) : null;
+  let extracted;
+  if (inputs) {
+    const { listSpecs } = await import("./lib/resume-files/extraction.mjs");
+    extracted = listSpecs(dir).filter((spec) => (!only || only(spec.id)) && inputs.has(spec.id)).map((spec) => ({ spec, ...inputs.get(spec.id) }));
+  } else {
+    extracted = await extractCorpus(dir, { cacheDir, ocr, only, log });
+  }
+  if (!extracted.length) throw new Error(prefixes.length ? `没有 id 以「${prefixes.join("、")}」开头的简历文件。` : `${dir} 里没有简历文件（<id>.expected.json）。`);
+  const corpus = [];
+  for (const { spec, info, text, ocrText } of extracted) {
+    // canary 只是语料文件上的标记，不进标准答案。
+    const { file, format, layout, scanned, canary: _canary, ...expected } = JSON.parse(readFileSync(resolve(dir, `${spec.id}.expected.json`), "utf8")); // eslint-disable-line no-unused-vars
+    const meta = { file, format, layout, scanned: Boolean(scanned) };
+    // 产品提取完已经 trim() 过；按 LF 算字数。
+    corpus.push(makeItem({ id: info.id, info, expected, text: String(text).trim(), hypothetical: false, meta }));
+    if (info.ocr?.hypothetical && ocrText !== null && ocrText !== undefined) {
+      corpus.push(makeItem({ id: `${info.id}.ocr`, info, expected, text: String(ocrText).trim(), hypothetical: true, meta }));
+    }
+  }
+  corpus.version = version;
+  corpus.inputs = extracted.map(({ info, text, ocrText }) => ({ id: info.id, info, text, ocrText: ocrText ?? null }));
+  return corpus;
+}
+
+export async function loadCorpusFrom(corpusArg, options = {}) {
+  const { dir, version } = resolveCorpus(corpusArg, "files");
+  return loadCorpus(dir, { ...options, version });
+}
+
+/** 按 id 前缀挑几份（"09,12"）；空的就是全部。 */
+export function selectItems(corpus, spec) {
+  const prefixes = String(spec || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!prefixes.length) return corpus;
+  const picked = corpus.filter((item) => prefixes.some((prefix) => item.id.startsWith(prefix)));
+  if (!picked.length) throw new Error(`没有 id 以「${prefixes.join("、")}」开头的简历文件。`);
+  return picked;
+}
+
+// ---- 打分 ----
+
+export function rowF1(row) {
+  const fp = row.fabricated + row.wrong + row.leaked;
+  const denominator = 2 * row.tp + fp + row.fn;
+  return denominator ? (2 * row.tp) / denominator : 1;
+}
+const rowRecall = (row) => (row.facts ? row.tp / row.facts : 1);
+
+/** 一次回答：对提取上限打一次（主指标），对全部标准答案打一次（端到端）；两边都先把部首换回常用汉字。 */
+export function scoreItem(item, reply) {
+  const folded = typeof reply === "string" ? foldRadicals(reply) : reply;
+  const ceiling = scoreReply({ expected: item.reachable, text: item.text }, folded);
+  const full = scoreReply({ expected: item.expected, text: item.text }, folded);
+  let radicalFields = 0;
+  if (ceiling.ok) radicalFields = rawFields(reply).filter((field) => countRadicals(field.value) > 0).length;
+  return { ceiling, full, radicalFields };
+}
+
+const failedRows = (item, code) => ({ ceiling: failed(item.reachable, code), full: failed(item.expected, code), radicalFields: 0 });
+
+/** results: [{ item: id, run, rows（scoreItem 的结果）}]，只有发了请求的。corpus 用来补上被拦下的那几份和提取上限。 */
+export function buildFilesScore(corpus, results) {
+  const byId = new Map(corpus.map((item) => [item.id, item]));
+  const main = corpus.filter((item) => !item.hypothetical);
+  const mainResults = results.filter((r) => !byId.get(r.item)?.hypothetical);
+  const base = buildScore(mainResults.map((r) => ({ item: r.item, run: r.run, row: r.rows.ceiling })));
+  const items = {};
+  for (const item of corpus) {
+    const rows = results.filter((r) => r.item === item.id).map((r) => r.rows);
+    items[item.id] = {
+      format: item.format, layout: item.layout, hypothetical: item.hypothetical, blocked: item.blocked,
+      chars: item.extraction.chars, userChars: item.extraction.userChars, extractMs: item.extraction.ms, ocr: item.extraction.ocr,
+      facts: item.expected.facts.length, ceiling: round(item.ceiling), strictCeiling: round(item.strictCeiling),
+      readingOrder: item.readingOrder && { checked: item.readingOrder.checked, intact: item.readingOrder.intact },
+      sourceRadicals: item.sourceRadicals, answers: rows.length,
+      f1: rows.length ? round(mean(rows.map((r) => rowF1(r.ceiling)))) : null,
+      endToEndRecall: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowRecall(r.full)))) : null,
+      endToEndF1: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowF1(r.full)))) : null,
+      radicalFields: rows.reduce((total, r) => total + r.radicalFields, 0),
+      missing: [...new Set(rows.flatMap((r) => r.ceiling.missing))],
+    };
+  }
+  // 端到端：每份文件一样重；拦下的算 0，没跑到的（中途停了）不算。
+  const scored = main.filter((item) => item.blocked || items[item.id].answers);
+  const order = main.reduce((acc, item) => {
+    if (!item.readingOrder) return acc;
+    return { checked: acc.checked + item.readingOrder.checked, intact: acc.intact + item.readingOrder.intact };
+  }, { checked: 0, intact: 0 });
+  const ocr = corpus.filter((item) => item.hypothetical).map((item) => ({ id: item.id, ...items[item.id] }));
+  return {
+    primary: round(mean(mainResults.map((r) => rowF1(r.rows.ceiling)))),
+    label: "字段F1（对提取上限，逐份平均）",
+    details: {
+      ...base.details,
+      microF1: base.primary,
+      ceiling: round(mean(main.map((item) => (item.blocked ? 0 : item.ceiling)))),
+      strictCeiling: round(mean(main.map((item) => (item.blocked ? 0 : item.strictCeiling)))),
+      endToEndRecall: round(mean(scored.map((item) => items[item.id].endToEndRecall))),
+      endToEndF1: round(mean(scored.map((item) => items[item.id].endToEndF1))),
+      readingOrder: { ...order, rate: round(order.checked ? order.intact / order.checked : null) },
+      sourceRadicalFiles: main.filter((item) => item.sourceRadicals > 0).length,
+      radicalFields: mainResults.reduce((total, r) => total + r.rows.radicalFields, 0),
+      blockedByLimit: main.filter((item) => item.blocked === BLOCKED.TOO_LONG).length,
+      blocked: main.filter((item) => item.blocked).map((item) => ({ id: item.id, reason: item.blocked })),
+      ocr,
+      items,
+    },
+  };
+}
+
+// ---- 模拟模型 ----
+export function mockReply(kind, item) {
+  if (kind === "expected") return JSON.stringify(item.reachableFacts.map(({ group, key, reachableValue }) => ({ group, key, value: reachableValue })));
+  if (kind === "empty") return "[]";
+  throw new Error(`--mock 只认 expected 或 empty，收到 ${kind}`);
+}
+
+/**
+ * 跑一遍或几遍，交回统一格式（scripts/lib/bench-common.mjs）。和 eval-resume-parse 一样：产品的请求、非流式、整次 120 秒。
+ * 被产品拦下的文件不发请求，不进 requests。模型原文逐条追加到 rawDir/<模型>__resume-parse-files.jsonl，
+ * 发出去的提取文字写到 rawDir/<模型>__resume-parse-files.inputs.jsonl（重新打分用）。
+ */
+export async function runEval({ corpus, mock = null, model = null, runs = 1, rawDir = null, signal, log = () => {}, client: injected = null, concurrency = 1 } = {}) {
+  if (!corpus) throw new Error("runEval 要语料（loadCorpus / loadCorpusFrom）。");
+  const results = [];
+  const requests = [];
+  let protocol = mock ? "mock" : null;
+  let client = injected;
+  if (!mock && !client) client = await import("./lib/model-client.mjs");
+  const onRaw = mock ? null : rawWriter(rawDir || "", model, TASK);
+  const onInput = mock ? null : rawWriter(rawDir || "", model, `${TASK}.inputs`);
+  for (const input of onInput ? corpus.inputs || [] : []) onInput({ item: input.id, ...input });
+  const planned = corpus.filter((item) => !item.blocked).length * runs;
+  for (let run = 1; run <= runs && !signal?.aborted; run++) {
+    client?.newSession?.();
+    const done = await pool(corpus, concurrency, async (item) => {
+      if (signal?.aborted || item.blocked) return null;
+      if (mock) return { rows: scoreItem(item, mockReply(mock, item)), request: requestRow(item.id, run, { ok: true }) };
+      const req = requestFor(item.rawText);
+      const res = await client.complete({ model, system: req.system, user: req.user, stream: false, timeoutMs: COMPLETE_TIMEOUT_MS, signal });
+      protocol ||= res.protocol || null;
+      onRaw?.({ item: item.id, run, ok: !!res.ok, errorCode: res.errorCode ?? null, errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
+        usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
+      const rows = res.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
+      log(`${item.id} run${run}: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}（${res.errorCode ?? ""}）`}`);
+      return { rows, request: requestRow(item.id, run, res) };
+    });
+    done.forEach((entry, index) => {
+      if (!entry) return;
+      results.push({ item: corpus[index].id, run, rows: entry.rows });
+      requests.push(entry.request);
+    });
+  }
+  const main = corpus.filter((item) => !item.hypothetical);
+  return benchResult({ task: TASK, model: mock ? `mock:${mock}` : model, protocol, runs, score: buildFilesScore(corpus, results), requests,
+    versions: currentVersions(corpus.version || null),
+    progress: progressOf({ items: planned, itemsDone: results.length, questions: main.reduce((sum, item) => sum + item.expected.facts.length, 0) * runs,
+      questionsDone: results.filter((r) => !r.item.endsWith(".ocr")).reduce((sum, r) => sum + (main.find((item) => item.id === r.item)?.expected.facts.length || 0), 0)
+        + main.filter((item) => item.blocked).reduce((sum, item) => sum + item.expected.facts.length, 0) * runs,
+      stoppedEarly: Boolean(signal?.aborted) || results.length < planned, stopReason: signal?.aborted ? "aborted" : null }) });
+}
+
+// 跑分（scripts/bench-models.mjs）调用：用传进来的 client 发请求，原文写到 rawDir。只跑几份用环境变量 RESUME_FILES_ITEMS。
+export async function runBenchTask({ task = TASK, model, runs = 1, client, rawDir = "", concurrency = 3, corpusDir = "", corpus = null, cacheDir = DEFAULT_CACHE_DIR }) {
+  if (task !== TASK) throw new Error(`eval-resume-files 不认识这个任务：${task}`);
+  corpus ||= await loadCorpusFrom(corpusDir, { items: process.env[ITEMS_ENV], cacheDir });
+  return runEval({ corpus, model, runs, rawDir, client, concurrency });
+}
+
+// 用存下的原文重新打分：不发请求、不重新提取（提取文字用 .inputs.jsonl 里跑分时的那份）。
+// 原文每行 { item, run, ok, errorCode, text }，同一份同一遍有几行时取最后一行。
+export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = new Date().toISOString(), version = null }) {
+  const inputs = new Map();
+  for (const entry of parseJsonl(inputsText, { source: "inputs.jsonl" }).records) inputs.set(entry.item, { info: entry.info, text: entry.text, ocrText: entry.ocrText });
+  const corpus = await loadCorpus(dir, { version, inputs });
+  const replies = new Map();
+  for (const entry of parseJsonl(rawText, { source: "raw.jsonl" }).records) replies.set(`${entry.run}|${entry.item}`, entry);
+  const byId = new Map(corpus.map((item) => [item.id, item]));
+  const results = [];
+  let missing = 0;
+  const rawRun = rawRunOf(result.requests);
+  for (const request of result.requests) {
+    const item = byId.get(request.item);
+    if (!item) throw new Error(`语料里没有 ${request.item}：用跑分时的那份语料（--corpus）`);
+    const reply = replies.get(`${rawRun(request.run)}|${request.item}`);
+    if (!reply && request.ok) missing += 1;
+    const rows = request.ok && reply ? scoreItem(item, reply.text || "") : failedRows(item, FAILURES.REQUEST);
+    results.push({ item: request.item, run: request.run, rows });
+  }
+  const score = buildFilesScore(corpus, results);
+  score.details.missingReplies = missing;
+  return { ...result, score, scorerAtRescore: currentVersions(version).scorer, rescoredAt: now };
+}
+
+// ---- token 粗估 ----
+
+/**
+ * 每个模型跑一遍这份语料大概多少 token：2026-12-05 跑分里简历解析（tests/fixtures/resume-parse 的 8 份）每个模型的
+ * 实测平均输入 / 输出 token，除以那 8 份平均的请求字数 / 标准答案 JSON 字数，得到每字多少 token；乘上这里每份的字数。
+ * 输出按「把能拿到的事实都写出来」的 JSON 字数估，含思考的部分（实测 output 里就含）。只看量级。
+ * largest：输出最多的那一份，按实测速度（输出 token ÷ 耗时 p50）要多久；产品是非流式、整次 120 秒。
+ */
+export function tokenEstimate(corpus, { baseline = TOKEN_BASELINE } = {}) {
+  if (!existsSync(baseline)) return null;
+  const report = JSON.parse(readFileSync(baseline, "utf8"));
+  const requestChars = (text) => { const { system, user } = requestFor(text); return chars(system) + chars(user); };
+  const parseCorpus = loadParseCorpus();
+  const baseIn = mean(parseCorpus.map((item) => requestChars(item.text)));
+  const baseOut = mean(parseCorpus.map((item) => chars(parseMockReply("expected", item.expected))));
+  const sent = corpus.filter((item) => !item.blocked).map((item) => ({ id: item.id, in: requestChars(item.rawText), out: chars(mockReply("expected", item)) }));
+  if (!sent.length) return null;
+  const largest = sent.reduce((a, b) => (b.out > a.out ? b : a));
+  const totalIn = sent.reduce((t, s) => t + s.in, 0), totalOut = sent.reduce((t, s) => t + s.out, 0);
+  const models = [], skipped = [];
+  for (const row of report.models || []) {
+    const t = row.tasks?.["resume-parse"];
+    if (!t?.tokens?.withUsage || !Number.isFinite(t.tokens.input) || !Number.isFinite(t.tokens.output)) continue;
+    const inRate = t.tokens.input / baseIn, outRate = t.tokens.output / baseOut;
+    // 每字不到 0.25 个输入 token 的不像真用量（系统提示词就有几千字）：不估，单独列出来。
+    if (inRate < 0.25) { skipped.push(row.model); continue; }
+    const tps = Number.isFinite(t.latency?.p50) && t.latency.p50 > 0 ? t.tokens.output / (t.latency.p50 / 1000) : null;
+    const largestOut = Math.round(outRate * largest.out);
+    models.push({ model: row.model, input: Math.round(inRate * totalIn), output: Math.round(outRate * totalOut),
+      inputWithoutLargest: Math.round(inRate * (totalIn - largest.in)), outputWithoutLargest: Math.round(outRate * (totalOut - largest.out)),
+      largestOutput: largestOut, largestSeconds: tps ? Math.round(largestOut / tps) : null });
+  }
+  return { baseline: relative(ROOT, baseline).replaceAll("\\", "/"), requests: sent.length, largest: largest.id, inputChars: totalIn, outputChars: totalOut, models, skipped };
+}
+
+function printEstimate(estimate) {
+  if (!estimate) { console.log("\n（没有 token 基准 docs/model-bench/2026-12-05/report.json，不估 token。）"); return; }
+  console.log(`\ntoken 粗估：每个模型跑一遍 ${estimate.requests} 个请求（请求 ${estimate.inputChars} 字，能拿到的事实写成 JSON ${estimate.outputChars} 字）。`);
+  console.log(`按 ${estimate.baseline} 里简历解析每个模型的实测 token ÷ 字数估，输出含思考。最大一份是输出最多的 ${estimate.largest}`
+    + `（只跑别的几份用 ${ITEMS_ENV} / --item）。`);
+  console.log(`  ${"模型".padEnd(28)}${"输入 token".padStart(11)}${"输出 token".padStart(11)}${"不含最大一份：输入".padStart(14)}${"输出".padStart(9)}${"最大一份输出".padStart(10)}  按实测速度`);
+  for (const m of estimate.models) {
+    const slow = Number.isFinite(m.largestSeconds) && m.largestSeconds * 1000 > COMPLETE_TIMEOUT_MS ? "  超过产品的 120 秒" : "";
+    console.log(`  ${m.model.padEnd(28)}${String(m.input).padStart(11)}${String(m.output).padStart(11)}${String(m.inputWithoutLargest).padStart(14)}`
+      + `${String(m.outputWithoutLargest).padStart(9)}${String(m.largestOutput).padStart(10)}  ${m.largestSeconds ?? "—"} 秒${slow}`);
+  }
+  if (estimate.skipped.length) console.log(`  不估（基准里的用量不像真的）：${estimate.skipped.join("、")}`);
+}
+
+// ---- 命令行 ----
+const pct = (x) => (Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : "—");
+
+function printSummary(report) {
+  const d = report.score.details;
+  console.log(`简历文件评测  模型 ${report.model}  ${report.runs} 轮  ${d.runsScored} 次回答`);
+  console.log(`字段 F1（对提取上限，逐份平均）${pct(report.score.primary)}  精确 ${pct(d.precision)}  召回 ${pct(d.recall)}  合起来算的 F1 ${pct(d.microF1)}`);
+  console.log(`提取上限 ${pct(d.ceiling)}（原样连着出现 ${pct(d.strictCeiling)}）  端到端召回 ${pct(d.endToEndRecall)}  端到端 F1 ${pct(d.endToEndF1)}  （产品拦下的算 0）`);
+  console.log(`编造率 ${pct(d.fabricationRate)}；条数全对 ${pct(d.entryAccuracy)}；经历字段挨在一起 ${d.readingOrder.intact}/${d.readingOrder.checked}；`
+    + `原文有部首码位的文件 ${d.sourceRadicalFiles} 份，回答里照抄部首的字段 ${d.radicalFields} 个`);
+  console.log(`产品拦下：${d.blocked.map((b) => `${b.id}（${b.reason}）`).join("、") || "无"}；JSON 解析失败 ${d.jsonFailures}，空结果 ${d.emptyResults}，请求失败 ${d.requestFailures}`);
+  console.log(`\n  ${"文件".padEnd(26)}${"字数".padStart(7)}${"提取 ms".padStart(9)}  OCR  ${"上限".padStart(6)}${"连着".padStart(7)}  顺序   部首  ${"F1".padStart(6)}${"端到端召回".padStart(8)}`);
+  for (const [id, s] of Object.entries(d.items)) {
+    const order = s.readingOrder ? `${s.readingOrder.intact}/${s.readingOrder.checked}`.padEnd(6) : "—".padEnd(6);
+    console.log(`  ${id.padEnd(26)}${String(s.chars).padStart(7)}${String(s.extractMs ?? "—").padStart(9)}  ${s.ocr ? "是" : "否"}   ${pct(s.ceiling).padStart(6)}${pct(s.strictCeiling).padStart(7)}  ${order} ${String(s.sourceRadicals).padStart(4)}  `
+      + `${(s.blocked ? "拦下" : pct(s.f1)).padStart(6)}${(s.hypothetical ? "（不计）" : pct(s.endToEndRecall)).padStart(8)}${s.blocked ? `  ${s.blocked}` : ""}`);
+  }
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      corpus: { type: "string" }, "cache-dir": { type: "string" }, "no-cache": { type: "boolean", default: false }, "skip-ocr": { type: "boolean", default: false },
+      mock: { type: "string" }, model: { type: "string" }, "confirm-paid": { type: "boolean", default: false },
+      runs: { type: "string", default: "1" }, out: { type: "string" }, "raw-dir": { type: "string" }, item: { type: "string" },
+      concurrency: { type: "string", default: "1" },
+      rescore: { type: "string" }, raw: { type: "string" }, "raw-inputs": { type: "string" },
+    },
+  });
+  const cacheDir = values["no-cache"] ? "" : resolve(values["cache-dir"] || DEFAULT_CACHE_DIR);
+  if (values.rescore) {
+    // 重新打分：--rescore <结果.json> --raw <原文 .jsonl> --raw-inputs <同一次的 .inputs.jsonl> --out <新文件>。
+    if (!values.raw || !values["raw-inputs"] || !values.out) throw new Error("--rescore 要配 --raw、--raw-inputs 和 --out。");
+    if (resolve(values.out) === resolve(values.rescore)) throw new Error("--out 不能是原来的结果文件。");
+    const { dir, version } = resolveCorpus(values.corpus, "files");
+    const before = JSON.parse(readFileSync(values.rescore, "utf8"));
+    const after = await rescoreFromRaw({ result: before, rawText: readFileSync(values.raw, "utf8"), inputsText: readFileSync(values["raw-inputs"], "utf8"), dir, version });
+    writeFileSync(values.out, `${JSON.stringify(after, null, 2)}\n`, "utf8");
+    console.log(`${before.model}：字段 F1 ${pct(before.score.primary)} → ${pct(after.score.primary)}，端到端 F1 ${pct(before.score.details.endToEndF1)} → ${pct(after.score.details.endToEndF1)}。写到 ${values.out}`);
+    return;
+  }
+  const runs = Number(values.runs);
+  if (!Number.isInteger(runs) || runs < 1 || runs > 20) throw new Error("--runs 要是 1 到 20 的整数。");
+  const concurrency = Number(values.concurrency);
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 3) throw new Error("--concurrency 要是 1 到 3 的整数。");
+  if (!values.mock && !values.model) throw new Error("用 --mock expected|empty，或 --model <id> --confirm-paid。");
+  if (values.mock && values.model) throw new Error("--mock 和 --model 不能同时用。");
+  if (values.model && !values["confirm-paid"]) throw new Error("真实模型会产生费用，确认后加 --confirm-paid。");
+  if (values["raw-dir"]) assertOutsideRepo(values["raw-dir"]);
+  const corpus = await loadCorpusFrom(values.corpus, { items: values.item ?? process.env[ITEMS_ENV], cacheDir, ocr: !values["skip-ocr"], log: (line) => console.error(line) });
+  console.log(describeVersions(currentVersions(corpus.version)));
+  const abort = new AbortController();
+  process.once("SIGINT", () => abort.abort());
+  const report = await runEval({ corpus, mock: values.mock ?? null, model: values.model ?? null, runs, rawDir: values["raw-dir"] ?? null,
+    signal: abort.signal, log: (line) => console.error(line), concurrency });
+  if (values.out) writeFileSync(values.out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  printSummary(report);
+  if (values.mock) printEstimate(tokenEstimate(corpus));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(`出错：${error.message}`);
+    process.exitCode = 1;
+  });
+}

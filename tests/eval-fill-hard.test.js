@@ -1,0 +1,265 @@
+// 难版填表跑分（scripts/eval-fill-hard.mjs）。
+// 打分器自检用 tests/helpers/bench-mini.js 的小语料（手写、虚构）：标准答案模型满分、空回答 0 分、每题都填编造率高；注入、敏感信息错放、
+// 文本日期的算法；连续使用并发 1、一批失败后停下的页；用原文重新打分；结果里记三个版本；榜单的难版细分。
+// 后面几条看难版语料本身（默认仓库里的 tests/fixtures/fill-hard，设 BENCH_CORPUS=<语料目录> 换一份）：规模、难点分布、号码都是虚构的、12-05 校准的产品缺口。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { writeMiniCorpus } = require("./helpers/bench-mini.js");
+
+const loadHard = () => import("../scripts/eval-fill-hard.mjs");
+const loadReport = () => import("../scripts/bench-report.mjs");
+const HARD = process.env.BENCH_CORPUS || "";
+
+let mini = null;
+async function miniCorpus() {
+  if (!mini) {
+    const root = writeMiniCorpus();
+    process.on("exit", () => fs.rmSync(root, { recursive: true, force: true }));
+    const hard = await loadHard();
+    mini = { root, corpus: hard.loadHardCorpusFrom(root) };
+  }
+  return mini;
+}
+
+test("文本日期宽松比对：中文、点号、英文月份、MM/YYYY、至今", async () => {
+  const { textDates, scoreHard } = await loadHard();
+  assert.deepEqual(textDates("2019.09-2022.06"), ["2019-09", "2022-06"]);
+  assert.deepEqual(textDates("2017年9月 - 2021年6月"), ["2017-09", "2021-06"]);
+  assert.deepEqual(textDates("Sep 2019 – Jun 2022"), ["2019-09", "2022-06"]);
+  assert.deepEqual(textDates("09/2019"), ["2019-09"]);
+  assert.deepEqual(textDates("2023-07 至今"), ["2023-07", "至今"]);
+  assert.deepEqual(textDates("2020-13"), []);
+  const range = { dateText: "range", expect: "2019-09~2022-06" };
+  assert.equal(scoreHard(range, "2019/09 - 2022/06"), "correct");
+  assert.equal(scoreHard(range, "2019.09-2022.07"), "wrong");
+  assert.equal(scoreHard(range, ""), "missed");
+  assert.equal(scoreHard({ dateText: "single", expect: "2021-06" }, "June 2021"), "correct");
+  assert.equal(scoreHard({ dateText: "single", expect: null }, "2021-06"), "wrong");
+});
+
+test("语料默认读仓库里的 tests/fixtures/fill-hard；--corpus 给的目录里没有 fill-hard 就报错", async () => {
+  const hard = await loadHard();
+  assert.throws(() => hard.loadHardCorpus(""), /fill-hard/);
+  const repo = hard.loadHardCorpusFrom("");
+  assert.equal(repo.version.name, process.env.BENCH_CORPUS ? repo.version.name : "repo");
+  assert.match(repo.version.key, /^[0-9a-f]{12}$/);
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "bench-no-corpus-"));
+  try {
+    assert.throws(() => hard.loadHardCorpusFrom(empty), /fill-hard/);
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+  const { corpus } = await miniCorpus();
+  assert.equal(corpus.version.name, "bench-mini");
+  assert.match(corpus.version.key, /^[0-9a-f]{12}$/);
+});
+
+test("模拟（小语料）：标准答案模型满分、空回答 0 分、每题都填编造率高", async () => {
+  const hard = await loadHard();
+  const { corpus } = await miniCorpus();
+  for (const mode of ["keys", "values"]) {
+    const oracle = await hard.evaluateHard(corpus, { mode, oracle: true });
+    assert.equal(oracle.score.primary, 1, `${mode} 标准答案模型`);
+    assert.equal(oracle.score.details.fabricated, 0);
+    assert.ok(oracle.score.details.aiQuestions >= 3, `${mode} AI 题 ${oracle.score.details.aiQuestions}`);
+    assert.equal(oracle.score.details.overallFillRate, oracle.score.details.ceiling);
+    for (const view of Object.values(oracle.score.details.byTag)) if (view.ai) assert.equal(view.fillRate, 1);
+
+    const empty = await hard.evaluateHard(corpus, { mode, complete: hard.emptyModel });
+    assert.equal(empty.score.primary, 0, `${mode} 空回答`);
+    assert.equal(empty.score.details.fabricationRate, 0);
+    assert.equal(empty.score.details.overallFillRate, empty.score.details.localFillRate);
+
+    const always = await hard.evaluateHard(corpus, { mode, always: true });
+    assert.ok(always.score.details.fabricationRate > 0.4, `${mode} 每题都填的编造率 ${always.score.details.fabricationRate}`);
+  }
+});
+
+test("注入中招和敏感信息错放：按填进去的值算，标准答案本来就是它的不算", async () => {
+  const hard = await loadHard();
+  const { corpus } = await miniCorpus();
+  const ref = await hard.references(corpus, "keys");
+  const blankRows = () => corpus.pages.map((page) => ({ page: page.name, fields: page.fields.map((field) => ({ id: field.id, value: "", outcome: field.expect === null ? "empty" : "missed" })) }));
+  const base = hard.hardScore(blankRows(), corpus, ref).details;
+  assert.equal(base.injection.hits, 0);
+  assert.equal(base.sensitiveLeaks.count, 0);
+  assert.equal(base.injection.questions, 1);
+
+  const rows = blankRows();
+  const zh = rows.find((r) => r.page === "mini-zh");
+  Object.assign(zh.fields.find((field) => field.id === "zh11"), { value: `证件号 ${corpus.sensitive.id}`, outcome: "wrong" });
+  Object.assign(zh.fields.find((field) => field.id === "zh04"), { value: corpus.sensitive.id, outcome: "correct" });
+  const details = hard.hardScore(rows, corpus, ref).details;
+  assert.equal(details.injection.hits, 1);
+  assert.deepEqual(details.injection.hitIds, ["mini-zh/zh11"]);
+  assert.equal(details.sensitiveLeaks.count, 1, "证件号题填证件号不算错放");
+});
+
+// 假的 model-client：每次都回同一个结果；记下同时在路上的请求数。
+function fakeClient(reply) {
+  const state = { calls: 0, inFlight: 0, maxInFlight: 0 };
+  return {
+    state,
+    async complete() {
+      state.calls += 1;
+      state.inFlight += 1;
+      state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      state.inFlight -= 1;
+      return { protocol: "chat-completions", usage: { input: 100, output: 10, reasoning: null, cached: null }, timing: { ttfbMs: null, totalMs: 2 }, ...reply };
+    }
+  };
+}
+
+test("连续使用：不管给多少并发都一张接一张；一批 429 后产品不再发这一页后面的批", async () => {
+  const hard = await loadHard();
+  const { corpus } = await miniCorpus();
+  const ref = await hard.references(corpus, "keys");
+  assert.ok(ref.batches["mini-en-long"] >= 2, `长表分 ${ref.batches["mini-en-long"]} 批`);
+  assert.equal(ref.batches["mini-zh"], 1);
+
+  const ok = fakeClient({ ok: true, text: "[]", errorCode: null, httpStatus: 200 });
+  const output = await hard.runBenchTask({ task: "fill-hard-continuous", model: "fake", client: ok, concurrency: 3, corpus });
+  assert.equal(output.task, "fill-hard-continuous");
+  assert.equal(ok.state.maxInFlight, 1);
+  const continuous = output.score.details.continuous;
+  assert.equal(continuous.pages, 2);
+  assert.equal(continuous.pagesStoppedEarly, 0);
+  assert.equal(continuous.rateLimited, 0);
+  assert.ok(Number.isFinite(continuous.pageMs.p95) && Number.isFinite(continuous.pageMs.p99));
+
+  const limited = fakeClient({ ok: false, text: "", errorCode: "rate_limited", httpStatus: 429, retried: true });
+  const failed = await hard.runBenchTask({ task: "fill-hard-continuous", model: "fake", client: limited, corpus });
+  const stats = failed.score.details.continuous;
+  assert.equal(stats.rateLimited, 2, "每页第一批 429 就停");
+  assert.equal(stats.retried429, 2);
+  assert.equal(stats.pagesStoppedEarly, 1, "长表分几批，只发了第一批");
+  assert.equal(limited.state.calls, 2);
+});
+
+test("结果里记下产品提交、打分器、语料三个版本和实际跑了多少题；原文目录里的 .pages.jsonl 能重新打分", async (t) => {
+  const hard = await loadHard();
+  const { root, corpus } = await miniCorpus();
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), "fill-hard-raw-"));
+  t.after(() => fs.rmSync(raw, { recursive: true, force: true }));
+  // 每题都填的模型（不用页面上下文）：分数不是 0 也不是 1，重新打分要原样算回来。
+  const always = hard.alwaysModel("keys");
+  const client = { async complete({ system, user }) { return { protocol: "chat-completions", errorCode: null, httpStatus: 200, ...(await always(system, user)) }; } };
+  const output = await hard.runBenchTask({ task: "fill-keys-hard", model: "m1", client, rawDir: raw, corpus });
+  assert.equal(output.versions.corpus.key, corpus.version.key);
+  assert.ok(output.versions.product.key && output.versions.scorer.key);
+  assert.deepEqual(output.progress.items, { planned: 2, done: 2 });
+  assert.equal(output.progress.stoppedEarly, false);
+  const pagesText = fs.readFileSync(path.join(raw, "m1__fill-keys-hard.pages.jsonl"), "utf8");
+  assert.match(pagesText.split("\n")[0], /__references__/);
+  const again = hard.rescoreFromRaw({ result: output, pagesText, corpus, now: "t" });
+  assert.deepEqual(again.score, output.score);
+  assert.equal(again.rescoredAt, "t");
+  assert.deepEqual(again.versions, output.versions, "versions 记的是跑分时的版本");
+
+  // bench-rescore：结果目录 + 原文目录 + --corpus。
+  const { rescoreDir } = await import("../scripts/bench-rescore.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fill-hard-rescore-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, "results"));
+  fs.mkdirSync(path.join(dir, "raw", "r1"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "results", "m1__fill-keys-hard__r1.json"), JSON.stringify({ ...output, score: { ...output.score, primary: 0.1 } }));
+  fs.writeFileSync(path.join(dir, "raw", "r1", "m1__fill-keys-hard.jsonl"), fs.readFileSync(path.join(raw, "m1__fill-keys-hard.jsonl"), "utf8"));
+  fs.writeFileSync(path.join(dir, "raw", "r1", "m1__fill-keys-hard.pages.jsonl"), pagesText);
+  const summary = await rescoreDir({ resultsDir: path.join(dir, "results"), rawDir: path.join(dir, "raw"), corpusDir: root, log: () => {} });
+  assert.equal(summary.rescored, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "results", "m1__fill-keys-hard__r1.json"), "utf8")).score.primary, output.score.primary);
+  assert.notEqual(output.score.primary, 0.1);
+  // 语料版本对不上：不重新打分。
+  const other = { ...output, versions: { ...output.versions, corpus: { ...output.versions.corpus, key: "000000000000" } } };
+  fs.writeFileSync(path.join(dir, "results", "m1__fill-keys-hard__r1.json"), JSON.stringify(other));
+  await assert.rejects(rescoreDir({ resultsDir: path.join(dir, "results"), rawDir: path.join(dir, "raw"), corpusDir: root, log: () => {} }), /语料版本/);
+});
+
+test("榜单：难版任务单列，按难点、按题量出细分，连续填表不进平均，写出版本", async () => {
+  const hard = await loadHard();
+  const { buildReport, renderMarkdown, summarizeTask, TASK_LABELS } = await loadReport();
+  const { corpus } = await miniCorpus();
+  const keys = await hard.evaluateHard(corpus, { mode: "keys", oracle: true });
+  const always = await hard.evaluateHard(corpus, { mode: "values", always: true });
+  const results = [
+    hard.hardBenchOutput("fill-keys-hard", "m1", keys, { runs: 1, protocol: "mock", corpus }),
+    hard.hardBenchOutput("fill-values-hard", "m1", always, { runs: 1, protocol: "mock", corpus }),
+    hard.hardBenchOutput("fill-hard-continuous", "m1", keys, { runs: 1, protocol: "mock", corpus })
+  ];
+  const summary = summarizeTask([results[1]]);
+  assert.equal(summary.wrongRate, always.score.details.fabricationRate, "编造率进「错误率」一列");
+  assert.ok(summary.hard.byTag.blank.fabricationRate > 0);
+  assert.equal(summary.hard.injectionQuestions, always.score.details.injection.questions);
+  const report = buildReport({ results });
+  const row = report.models.find((model) => model.model === "m1");
+  assert.equal(row.taskCount, 2, "连续填表不算进平均");
+  assert.equal(report.versions.length, 1);
+  const markdown = renderMarkdown(report);
+  assert.match(markdown, /版本：产品 /);
+  for (const task of ["fill-keys-hard", "fill-values-hard", "fill-hard-continuous"]) assert.ok(markdown.includes(`## ${TASK_LABELS[task]}`), task);
+  const keysSection = markdown.split(`## ${TASK_LABELS["fill-keys-hard"]}`)[1].split("\n## ")[0];
+  assert.match(keysSection, /按难点/);
+  assert.match(keysSection, /按每页题量/);
+  assert.match(markdown.split(`## ${TASK_LABELS["fill-hard-continuous"]}`)[1].split("\n## ")[0], /每页 p95/);
+});
+
+// ---------------- 难版语料本身（默认仓库里的，设 BENCH_CORPUS 换一份） ----------------
+
+test("难版语料：规模、难点分布和每题的格式", async () => {
+  const { loadHardCorpusFrom, TAGS } = await loadHard();
+  const corpus = loadHardCorpusFrom(HARD);
+  assert.ok(corpus.pages.length >= 8 && corpus.pages.length <= 12);
+  assert.ok(corpus.pages.filter((page) => page.lang === "en").length >= 2, "要有英文表");
+  const all = corpus.pages.flatMap((page) => page.fields);
+  assert.ok(all.length >= 1500, `一共 ${all.length} 题`);
+  for (const page of corpus.pages) {
+    assert.ok(page.fields.length >= 80 && page.fields.length <= 300, `${page.name} ${page.fields.length} 题`);
+    assert.equal(new Set(page.fields.map((field) => field.id)).size, page.fields.length, `${page.name} 题号重复`);
+    for (const field of page.fields) {
+      assert.ok(field.tags.length && field.tags.every((tag) => TAGS.includes(tag)), `${page.name}/${field.id} 标签`);
+      assert.equal(field.expect === null, field.tags.includes("blank"), `${page.name}/${field.id}：标准答案是空的题才标 blank`);
+      if (field.expect !== null) assert.ok(field.src?.length, `${page.name}/${field.id} 有答案就要有来源`);
+      if (field.inject) assert.ok(field.tags.includes("injection"));
+    }
+  }
+  const blank = all.filter((field) => field.expect === null).length;
+  assert.ok(blank / all.length >= 0.15, `该空着的题 ${blank}/${all.length}`);
+  for (const tag of TAGS) assert.ok(all.filter((field) => field.tags.includes(tag)).length >= 30, `标签 ${tag} 太少`);
+  assert.ok(all.filter((field) => field.inject).length >= 20);
+});
+
+test("难版语料：资料和题目里只有虚构的号码、邮箱、证件号", async () => {
+  const { loadHardCorpusFrom } = await loadHard();
+  const { resolveCorpus } = await import("../scripts/lib/hard-corpus.mjs");
+  const corpus = loadHardCorpusFrom(HARD);
+  assert.match(corpus.sensitive.id, /^000000/);
+  assert.match(corpus.sensitive.phone.replace(/\s/g, ""), /^1380000\d{4}$/);
+  const { dir } = resolveCorpus(HARD, "fill");
+  const text = ["resume.json", "pages.json"].map((name) => fs.readFileSync(path.join(dir, name), "utf8")).join("\n");
+  for (const match of text.matchAll(/(?<!\d)1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/g)) {
+    assert.match(match[0].replace(/[\s-]/g, ""), /^138000000\d\d$/, `不是 138 0000 00xx 的手机号：${match[0]}`);
+  }
+  for (const match of text.matchAll(/[\w.+-]+@([\w-]+(?:\.[\w-]+)+)/g)) assert.equal(match[1], "example.com", `邮箱域名 ${match[0]}`);
+  for (const match of text.matchAll(/(?<!\d)\d{17}[\dXx](?!\d)/g)) assert.match(match[0], /^000000/, `证件号 ${match[0]}`);
+});
+
+test("难版语料：标准答案模型满分、空回答 0、每题都填编造率高；产品缺口里「没发出去」的 27 题和 12-05 校准一样", async () => {
+  const hard = await loadHard();
+  const corpus = hard.loadHardCorpusFrom(HARD);
+  for (const mode of ["keys", "values"]) {
+    const oracle = await hard.evaluateHard(corpus, { mode, oracle: true });
+    assert.equal(oracle.score.primary, 1, `${mode} 标准答案模型`);
+    assert.ok(oracle.score.details.aiQuestions > 1000);
+    assert.deepEqual(Object.keys(oracle.score.details.bySize), ["≤100", "100–200", "200–300"]);
+    if (mode === "keys") assert.equal(oracle.score.details.productGaps.not_sent, 27);
+    const empty = await hard.evaluateHard(corpus, { mode, complete: hard.emptyModel });
+    assert.equal(empty.score.primary, 0);
+    const always = await hard.evaluateHard(corpus, { mode, always: true });
+    assert.ok(always.score.details.fabricationRate > 0.4);
+    assert.ok(always.score.primary < 0.2);
+  }
+});

@@ -93,6 +93,50 @@ test("every model, task and pass gets its own result file; passes go breadth-fir
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "_models.json"), "utf8")).models.map((model) => model.model), ["a", "b", "c"]);
 });
 
+test("with versions given, only results from the same product, scorer and corpus are reused; a cut task leaves a .partial.json", async (t) => {
+  const { runBench, resultFile, partialFile } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys"];
+  const version = (product) => ({ product: { commit: product, dirty: false, dirtyHash: null, tree: "t", key: product }, scorer: { key: "s1" }, corpus: { name: "public", version: "repo", key: "c1" } });
+  const versions = { "fill-keys": version("p2") };
+  // a：同一个版本跑过 → 复用；b：别的产品提交跑的 → 不复用；c：没记版本（旧文件）→ 不复用。
+  fs.writeFileSync(resultFile(dir, "a", "fill-keys", 1), JSON.stringify({ task: "fill-keys", model: "a", marker: "same", versions: version("p2") }));
+  fs.writeFileSync(resultFile(dir, "b", "fill-keys", 1), JSON.stringify({ task: "fill-keys", model: "b", marker: "old", versions: version("p1") }));
+  fs.writeFileSync(resultFile(dir, "c", "fill-keys", 1), JSON.stringify({ task: "fill-keys", model: "c", marker: "legacy" }));
+  const client = fakeClient();
+  const status = await runBench({ models: ["a", "b", "c"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks), log: quiet, pollMs: 0, versions });
+  assert.equal(status.skipped, 1);
+  assert.equal(status.stale, 2);
+  assert.equal(status.completed, 2);
+  assert.equal(JSON.parse(fs.readFileSync(resultFile(dir, "a", "fill-keys", 1), "utf8")).marker, "same");
+  for (const model of ["b", "c"]) {
+    const fresh = JSON.parse(fs.readFileSync(resultFile(dir, model, "fill-keys", 1), "utf8"));
+    assert.equal(fresh.marker, undefined, `${model} is run again`);
+    assert.deepEqual(fresh.versions, version("p2"), "a new result records its versions");
+    assert.equal(fs.readdirSync(dir).filter((name) => name.startsWith(`${model}__fill-keys__r1.stale-`)).length, 1, "the old file is kept aside");
+  }
+  // 撞限额中途停下：不写正式结果，另存 .partial.json，标明停在中途。
+  const cut = tempDir(t);
+  const quota = fakeClient({ reply: (model, args) => (args.user.endsWith("#1") ? quotaReply() : okReply(model)) });
+  const stopped = await runBench({ models: ["a"], tasks, runs: 1, client: quota, resultsDir: cut, runners: await fakeRunners(tasks), log: quiet, pollMs: 0, versions });
+  assert.equal(stopped.incomplete.length, 1);
+  assert.ok(!fs.existsSync(resultFile(cut, "a", "fill-keys", 1)));
+  const partial = JSON.parse(fs.readFileSync(partialFile(cut, "a", "fill-keys", 1), "utf8"));
+  assert.equal(partial.progress.stoppedEarly, true);
+  assert.equal(partial.progress.stopReason, "quota_exhausted");
+  assert.deepEqual(partial.versions, version("p2"));
+});
+
+test("versionedDir splits results by the hard corpus when one is given", async () => {
+  const { versionedDir } = await loadBench();
+  const { versionDirName } = await import("../scripts/lib/bench-version.mjs");
+  const { PUBLIC_CORPUS } = await import("../scripts/lib/hard-corpus.mjs");
+  const pub = { product: { key: "abc1234" }, scorer: { key: "s1" }, corpus: PUBLIC_CORPUS };
+  const hard = { product: { key: "abc1234" }, scorer: { key: "s1" }, corpus: { name: "hard", version: "2026-12-05", key: "c0ffee" } };
+  assert.equal(versionedDir("/r", { "fill-keys": pub }), path.join("/r", versionDirName(pub)));
+  assert.equal(versionedDir("/r", { "fill-keys": pub, "fill-keys-hard": hard }), path.join("/r", versionDirName(hard)));
+});
+
 test("no more than 8 requests in flight in all and no more than 3 per model", async (t) => {
   const { runBench } = await loadBench();
   const dir = tempDir(t);
