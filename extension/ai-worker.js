@@ -367,6 +367,17 @@ function relevantEntries(fields, entries, withValues = false) {
 }
 
 const BATCH_LOCAL_FAILURES = new Set(["bad_response", "input_too_large", "response_too_large", "secret_in_prompt"]);
+// 还没连上服务商就超时的阶段，后面的批次不再发。桌面现在把域名解析算在 connect 里；单独报 dns 的也一样停（提示照旧按没给阶段说）。
+const CONNECT_STAGES = new Set(["connect", "dns"]);
+
+// #649 B：桌面本来就把 401/403 报成 auth、429 报成 rate_limited。回的是 http 加这几个状态码时（旧桌面、别的路径）按同样的意思处理，
+// 不当成只和这一批有关的 4xx 接着发后面的批次。
+function desktopFailure(result) {
+  if (result?.ok || result?.reason !== "http") return result;
+  if (result.httpStatus === 429) return { ...result, reason: "rate_limited" };
+  if (result.httpStatus === 401 || result.httpStatus === 403) return { ...result, reason: "auth" };
+  return result;
+}
 
 // #649 B：一批失败以后，后面的批次发不发。失败的这一批都不自动重发：重发等于重复计费，要再试由用户再点一次一键填写。
 //   timeout：等首次回复、收正文时超时，后面照常发，连着两批超时才停；连服务商时就超时的和连不上一样。
@@ -374,7 +385,7 @@ const BATCH_LOCAL_FAILURES = new Set(["bad_response", "input_too_large", "respon
 //   stop：连不上、5xx、限流、额度用完（402）、Key 不对、没配置、桌面不在、用户取消：后面的批次多半一样失败，不再发。
 function batchOutcome(result) {
   const reason = result?.reason ?? "unavailable";
-  if (reason === "timeout") return result.timeoutStage === "connect" ? "stop" : "timeout";
+  if (reason === "timeout") return CONNECT_STAGES.has(result.timeoutStage) ? "stop" : "timeout";
   if (reason === "http") {
     const status = result.httpStatus;
     return Number.isInteger(status) && (status >= 500 || status === 402) ? "stop" : "skip";
@@ -555,7 +566,7 @@ async function handleAiFill(message, controller = new AbortController()) {
       diagnostics.requests += 1;
       const user = buildUserPrompt(batch.fields, batch.candidates, batch.partial, withValues, pageSections.has("internship") && pageSections.has("employment"));
       diagnostics.promptBytes += new TextEncoder().encode(user).length;
-      const result = await sendToDesktop({ purpose: "fill", tier, system: withValues ? VALUES_SYSTEM_PROMPT : AI_SYSTEM_PROMPT, user, signal: controller.signal });
+      const result = desktopFailure(await sendToDesktop({ purpose: "fill", tier, system: withValues ? VALUES_SYSTEM_PROMPT : AI_SYSTEM_PROMPT, user, signal: controller.signal }));
       if (tier && (result?.tier === "strong" || result?.tier === "default")) diagnostics.tierUsed = result.tier;
       // #299：服务商多久回了响应头（几批取最慢的），超时停在哪一步。旧桌面不给就不记。
       if (Number.isInteger(result?.firstByteMs) && result.firstByteMs >= 0) {
@@ -570,7 +581,8 @@ async function handleAiFill(message, controller = new AbortController()) {
         if (!warnedKinds.has(kind)) warnings.push(fillFailureMessage(tier, result, remainingFormFields.length));
         warnedKinds.add(kind);
         if (reason === "not_configured") openView = "settings-ai";
-        if (reason !== "cancelled") failedIds.push(...batch.fields.map(field => field.fieldId));
+        // 发出去了、没拿到结果的批次（取消时在途的这一批也算）：漏斗算 no_result。
+        failedIds.push(...batch.fields.map(field => field.fieldId));
         // 按失败的原因决定后面的批次（batchOutcome）。这一批不重发。
         const outcome = batchOutcome(result);
         if (outcome === "timeout") {
@@ -591,7 +603,9 @@ async function handleAiFill(message, controller = new AbortController()) {
         continue;
       }
       timeoutsInRow = 0;
+      // 回复到了、刚好碰上取消：这一批的结果不用，和在途被取消的一样算发了没拿到结果。
       if (controller.signal.aborted) {
+        failedIds.push(...batch.fields.map(field => field.fieldId));
         stopAt(index + 1, "cancelled");
         break;
       }
@@ -607,7 +621,9 @@ async function handleAiFill(message, controller = new AbortController()) {
         answeredFields.push(...batch.fields);
       } catch {
         if (SKIP_CODES.has(diagnostics.errorCode)) diagnostics.errorCode = "bad_response";
-        warnings.push(aiFailureMessage({ reason: "bad_response" }));
+        // 几批都解析不了也只说一次；每批的题照记。
+        if (!warnedKinds.has("bad_response:")) warnings.push(aiFailureMessage({ reason: "bad_response" }));
+        warnedKinds.add("bad_response:");
         failedIds.push(...batch.fields.map(field => field.fieldId));
       }
     }

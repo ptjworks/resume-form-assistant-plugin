@@ -322,6 +322,22 @@ test("clicking again: fields the AI was asked about that now show a value are li
   assert.equal(fresh.requests[1].filledIds, undefined, "a select set back to its placeholder counts as empty again");
 });
 
+test("clicking again: a custom radio group whose default cannot be told counts as empty and still goes to the AI", () => {
+  const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback, customControls: { isChecked: (el) => el.picked } });
+  const custom = [{ tagName: "DIV", picked: true }, { tagName: "DIV", picked: false }];
+  const native = [Object.assign(new ctx.HTMLInputElement(), { type: "radio", checked: true, defaultChecked: false }),
+    Object.assign(new ctx.HTMLInputElement(), { type: "radio", checked: false, defaultChecked: false })];
+  const atDefault = [Object.assign(new ctx.HTMLInputElement(), { type: "radio", checked: true, defaultChecked: true }),
+    Object.assign(new ctx.HTMLInputElement(), { type: "radio", checked: false, defaultChecked: false })];
+  const entries = new Map([["custom", { kind: "radio", elements: custom }], ["native", { kind: "radio", elements: native }],
+    ["default", { kind: "radio", elements: atDefault }]]);
+  const fields = [...entries.keys()].map((fieldId) => ({ fieldId }));
+  assert.deepEqual(fields.filter((field) => ctx.helpers.filledBeforeAi(entries.get(field.fieldId))), [], "nothing was asked about before");
+  ctx.helpers.rememberAskedAi(fields, entries);
+  assert.deepEqual(fields.filter((field) => ctx.helpers.filledBeforeAi(entries.get(field.fieldId))).map((field) => field.fieldId), ["native"],
+    "only the native group moved off its default; the custom one cannot be told apart and the default one is still empty");
+});
+
 test("a new field that left the page before the catch-up answered is not listed for the user", async () => {
   const h = grownForm({ generations: [[{ label: "研究方向" }, { label: "指导老师" }]],
     catchUp: (message, form) => { form.gens[0][1].el.isConnected = false; return timedOut(message); } });

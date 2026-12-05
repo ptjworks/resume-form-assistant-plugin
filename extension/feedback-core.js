@@ -435,8 +435,9 @@
     const rest = d ? Math.max(0, firstRound - secret - n(d.ruleMatches) - noMapping - answered)
       : input.requested ? firstRound : 0;
     const handed = d && aiCalled(input) ? Math.min(rest, Math.max(0, n(d.aiFields) - noMapping - answered)) : 0;
-    // #649 B: the worker lists the fields of the batches that failed (failedIds) and of those it stopped before
-    // sending (unsentIds). Then only those got no result or were not sent; the other batches' leftovers are AI misses.
+    // #649 B: the worker lists the fields of the batches that were sent but brought back no usable result (failedIds:
+    // failed requests, unparsable replies, and the batch in flight when the user cancelled) and of those it stopped
+    // before sending (unsentIds). Then only those got no result or were not sent; the other batches' leftovers are AI misses.
     // Without the lists (older workers), one failed request means none of the fields got a result.
     const split = Boolean(d) && Array.isArray(d.failedIds) && Array.isArray(d.unsentIds);
     const unsent = split ? Math.min(handed, new Set(d.unsentIds).size) : 0;

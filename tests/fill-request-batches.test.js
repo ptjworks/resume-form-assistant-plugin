@@ -9,6 +9,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "extension", "ai-worker.js"), "utf8");
 const helpers = require("../extension/ai-helpers.js");
+const feedback = require("../extension/feedback-core.js");
 const { catalogOf } = require("./helpers/ai-refs.js");
 
 // reply(message, index, env) 返回桌面的回复：{ ok: true, text } 或 { ok: false, reason, ... }；不返回（undefined）就一直不回，等取消。
@@ -106,13 +107,27 @@ test("a 413 is not split and resent; the batches after it still go", async () =>
   assert.match(result.warning, /HTTP 413/);
 });
 
+test("replies that cannot be read are reported once, and each of those batches' questions is listed", async () => {
+  const garbled = { ok: true, text: "这不是 JSON" };
+  const env = worker(failAt({ 0: garbled, 2: garbled }));
+  const result = await env.run({ formFields: questions(120), resumeFields });
+  assert.equal(env.calls.length, 3);
+  assert.equal(result.diagnostics.errorCode, "bad_response");
+  assert.deepEqual(result.diagnostics.failedIds, [...idsOf(env.calls[0]), ...idsOf(env.calls[2])]);
+  assert.equal(result.warning.match(/AI 返回的内容无法使用。/g).length, 1);
+  assert.equal(result.matches.length, 40);
+});
+
 test("a provider that cannot be reached stops at once, also when only the connection timed out", async () => {
-  for (const failure of [{ ok: false, reason: "network" }, { ok: false, reason: "timeout", timeoutStage: "connect" }]) {
+  for (const failure of [{ ok: false, reason: "network" }, { ok: false, reason: "timeout", timeoutStage: "connect" },
+    { ok: false, reason: "timeout", timeoutStage: "dns" }]) {
     const env = worker(failAt({ 1: failure }));
     const result = await env.run({ formFields: questions(120), resumeFields });
-    assert.equal(env.calls.length, 2, failure.reason);
-    assert.equal(result.diagnostics.stopReason, "provider");
-    assert.equal(result.diagnostics.unsentIds.length, 40);
+    const label = `${failure.reason}:${failure.timeoutStage ?? ""}`;
+    assert.equal(env.calls.length, 2, label);
+    assert.equal(result.diagnostics.stopReason, "provider", label);
+    assert.equal(result.diagnostics.unsentIds.length, 40, label);
+    if (failure.timeoutStage === "connect") assert.match(result.warning, /还没连上服务商/, label);
   }
 });
 
@@ -146,6 +161,10 @@ test("cancel, rate limits and a used-up quota send no further batch", async () =
     [{ ok: false, reason: "rate_limited", httpStatus: 429 }, "rate_limited", "rate_limited"],
     [{ ok: false, reason: "http", httpStatus: 402 }, "rate_limited", "http_402"],
     [{ ok: false, reason: "auth", httpStatus: 401 }, "setup", "auth"],
+    // 桌面回的是 http 加 429、401、403 时，和 rate_limited、auth 一样停下。
+    [{ ok: false, reason: "http", httpStatus: 429 }, "rate_limited", "rate_limited"],
+    [{ ok: false, reason: "http", httpStatus: 401 }, "setup", "auth"],
+    [{ ok: false, reason: "http", httpStatus: 403 }, "setup", "auth"],
     [{ ok: false, reason: "not_configured" }, "setup", "not_configured"],
     [{ ok: false, reason: "unavailable" }, "setup", "unavailable"]
   ];
@@ -167,15 +186,32 @@ test("cancel, rate limits and a used-up quota send no further batch", async () =
   assert.equal(cancelled.calls.length, 2);
   assert.equal(result.diagnostics.errorCode, "cancelled");
   assert.equal(result.diagnostics.stopReason, "cancelled");
-  assert.deepEqual(result.diagnostics.failedIds, [], "a cancelled batch is not a failed one");
+  assert.deepEqual(result.diagnostics.failedIds, idsOf(cancelled.calls[1]), "the batch in flight was sent and brought nothing back");
   assert.equal(result.diagnostics.unsentIds.length, 40);
   assert.equal(result.matches.length, 40, "the first batch's answers are kept");
   assert.match(result.warning, /已按你的操作取消 AI 等待/);
+  // 漏斗：在途被取消的那一批算没拿到结果，没发的那一批算没发，不算 AI 没匹配上。
+  assert.deepEqual(feedback.fillDrops({ fieldCount: 120, matched: 40, requested: true, stats: null, diagnostics: result.diagnostics }),
+    [["no_result", 40], ["not_sent", 40]]);
+
+  // 回复到了、刚好碰上取消：这一批的结果不用，同样算发了没拿到结果。
+  const racing = new AbortController();
+  const raced = worker((message, index) => {
+    if (index === 1) queueMicrotask(() => queueMicrotask(() => racing.abort()));
+    return ok(message);
+  });
+  const late = await raced.run({ formFields: questions(120), resumeFields }, racing);
+  assert.equal(raced.calls.length, 2);
+  assert.equal(late.diagnostics.stopReason, "cancelled");
+  assert.deepEqual(late.diagnostics.failedIds, idsOf(raced.calls[1]));
+  assert.equal(late.matches.length, 40, "the answer that met the cancel is not used");
+  assert.deepEqual(feedback.fillDrops({ fieldCount: 120, matched: 40, requested: true, stats: null, diagnostics: late.diagnostics }),
+    [["no_result", 40], ["not_sent", 40]]);
 
   // 前面一批超时、后来取消：照样报取消，网页靠它知道可以照常填已经拿到的。
-  const late = new AbortController();
-  const both = worker((message, index) => (index === 0 ? TIMEOUT : index === 1 ? (queueMicrotask(() => late.abort()), undefined) : ok(message)));
-  const after = await both.run({ formFields: questions(120), resumeFields }, late);
+  const later = new AbortController();
+  const both = worker((message, index) => (index === 0 ? TIMEOUT : index === 1 ? (queueMicrotask(() => later.abort()), undefined) : ok(message)));
+  const after = await both.run({ formFields: questions(120), resumeFields }, later);
   assert.equal(both.calls.length, 2);
   assert.equal(after.diagnostics.errorCode, "cancelled");
 });

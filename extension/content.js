@@ -3617,9 +3617,12 @@
   // #649 B：再点一次一键填写时，上一次已经交给过 AI、现在网页上有内容的字段（上次填上的、用户自己填的）。它们照旧走本地规则，不再交给 AI。
   // 第一次点击时已经有内容的字段不算，照旧交给 AI，回来后问一次要不要覆盖（#577）。
   // 网站解析简历填上的照样算空着（parsedBySite）；原生下拉、原生单选还停在网页自带的默认项时也算空着，和原来一样交给 AI。
+  // 自制单选（选项不是 input）看不出选中的是不是网页默认的，也算空着，照常交给 AI。
   function filledBeforeAi(entry) {
     if (!entry || !askedAi.has(aiAskKey(entry)) || !hasExistingValue(entry) || parsedBySite(entry)) return false;
-    if (entry.kind === "radio") return !entry.elements.every(el => isInputElement(el) && el.checked === el.defaultChecked);
+    if (entry.kind === "radio") {
+      return entry.elements.every(el => isInputElement(el)) && entry.elements.some(el => el.checked !== el.defaultChecked);
+    }
     const el = entry.element;
     if (isSelectElement(el) && !el.multiple) {
       const marked = Array.from(el.options).findIndex(option => option.defaultSelected);
@@ -10244,6 +10247,8 @@
       },
       panelProfileSnapshot,
       offerUnansweredFields,
+      filledBeforeAi,
+      rememberAskedAi,
       dismissProfileResult,
       setLastFocusedField(field) {
         state.lastFocusedField = field;
