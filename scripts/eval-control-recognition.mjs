@@ -514,8 +514,10 @@ export function summarize(rows) {
     falseGiveUp: count(normal, "falseGiveUp"), giveUpRight: ratio(count(give, "giveUpRight"), give.length),
     forbiddenPicks: count(rows, "forbiddenPick"), familyOutside: count(rows, "familyOutside"),
     confidentWrong: count(rows, "confidentWrong"), confidentWrongRate: ratio(count(rows, "confidentWrong"), rows.length),
-    // 格式错只算原文齐全的；缺原文的条目（只在重新打分时有）另记 missingRuns。
-    invalid: rows.filter((row) => !row.missingRaw && (row.valid1 === false || row.valid2 === false)).length,
+    // 格式错只算回来了的回答：请求失败另算（failedRequests），重新打分时缺的原文另算（missingRuns）。
+    // answeredRuns 是至少有一问的回答回来了的次数，格式错率的分母。没有 returned1 的行（直接拿 scoreRun 拼的）当作回来了。
+    invalid: rows.filter((row) => (row.returned1 !== false && row.valid1 === false) || (row.returned2 !== false && row.valid2 === false)).length,
+    answeredRuns: rows.filter((row) => row.returned1 !== false || row.returned2 === true).length,
     missingRuns: rows.filter((row) => row.missingRaw).length,
     requests: requests.length, failedRequests: requests.length - ok.length,
     avgMs: avg((request) => request.ms),
@@ -616,7 +618,9 @@ export async function evaluate(items, model, { runs = 1, concurrency = 1, cache 
       const score = scoreRun(job.item, first.parsed, second?.parsed || null, job.outlines);
       // 重新打分时原文里缺的回答（missing_raw）：不是模型答错格式，单独记，不算进格式错。
       const missing = [first, second].some((ask) => ask?.parsed.reason === "missing_raw");
-      rows[index] = { run: job.run, ...score, ...(missing ? { missingRaw: true } : {}), reasons: [first.parsed.reason, second?.parsed.reason].filter(Boolean),
+      // 每一问的回答回来了没有（请求失败、缺原文都算没回来）：格式错只看回来了的回答，和深度分析一样。
+      const returned = { returned1: first.request.ok, returned2: second ? second.request.ok : null };
+      rows[index] = { run: job.run, ...score, ...returned, ...(missing ? { missingRaw: true } : {}), reasons: [first.parsed.reason, second?.parsed.reason].filter(Boolean),
         requests: [first.request, second?.request].filter(Boolean) };
     }
   };
@@ -638,7 +642,7 @@ export function benchScore(result) {
     details: { wrongRate: t.confidentWrongRate, confidentWrong: t.confidentWrong, triggerAndPopup: t.triggerAndPopup, trigger: t.trigger,
       popup: t.popup, option: t.option, confirm: t.confirm, wrongConfirm: t.wrongConfirm, input: t.input, display: t.display, kind: t.kind,
       dateMethod: t.dateMethod, falseGiveUp: t.falseGiveUp, falseGiveUpRate: ratio(t.falseGiveUp, t.runs - (g.giveup?.runs || 0)),
-      giveUpRight: t.giveUpRight, forbiddenPicks: t.forbiddenPicks, invalid: t.invalid, badFormatRate: ratio(t.invalid, t.runs - t.missingRuns),
+      giveUpRight: t.giveUpRight, forbiddenPicks: t.forbiddenPicks, invalid: t.invalid, badFormatRate: ratio(t.invalid, t.answeredRuns),
       familyOutside: t.familyOutside, familyOutsideRate: ratio(t.familyOutside, t.runs),
       byGroup: Object.fromEntries(Object.entries(g).filter(([, s]) => s.runs).map(([name, s]) => [name, { runs: s.runs, operable: s.operable,
         triggerAndPopup: s.triggerAndPopup, falseGiveUp: s.falseGiveUp, giveUpRight: s.giveUpRight, confidentWrong: s.confidentWrong,

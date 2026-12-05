@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-05T04:40:23.817Z",
+  "at": "2026-12-05T05:39:10.242Z",
   "tasks": [
     "fill-keys",
     "fill-values",
@@ -3562,7 +3562,7 @@
           "min": 0.825,
           "max": 0.925,
           "wrongRate": 0,
-          "badFormatRate": 0.022,
+          "badFormatRate": 0.007,
           "falseGiveUpRate": 0,
           "forbiddenPicks": 0,
           "familyOutsideRate": 0.022,
@@ -4771,7 +4771,7 @@
           "min": 0.85,
           "max": 0.9,
           "wrongRate": 0.029,
-          "badFormatRate": 0.015,
+          "badFormatRate": 0,
           "falseGiveUpRate": 0,
           "forbiddenPicks": 0,
           "familyOutsideRate": 0,
@@ -5016,7 +5016,7 @@
           "min": 0.825,
           "max": 0.85,
           "wrongRate": 0.067,
-          "badFormatRate": 0.007,
+          "badFormatRate": 0,
           "falseGiveUpRate": 0.042,
           "forbiddenPicks": 0,
           "familyOutsideRate": 0,

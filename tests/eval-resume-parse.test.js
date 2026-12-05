@@ -117,7 +117,9 @@ test("--mock empty scores zero without crashing, and the product refuses an empt
   assert.equal(report.score.primary, 0);
   assert.equal(d.recall, 0);
   assert.equal(d.emptyResults, corpus.length, "an empty array is 'no valid information' to the product");
-  assert.equal(d.fabricationRate, 0);
+  assert.equal(d.fabricationRate, null, "no field came back: there is no fabrication rate, not a 0% one");
+  assert.equal(d.precision, null);
+  assert.equal(d.dateFormatRate, null);
   assert.throws(() => m.mockReply("nonsense", corpus[0].expected), /expected 或 empty/);
 });
 
@@ -481,4 +483,23 @@ test("rescoring from raw replies: same score as the run, cut-off last line dropp
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the paid mode without OPENCODE_API_KEY / OPENCODE_BASE_URL exits 2 instead of scoring zero", () => {
+  const run = spawnSync(process.execPath, [SCRIPT, "--model", "m", "--confirm-paid"], { encoding: "utf8",
+    env: { ...process.env, OPENCODE_API_KEY: "", OPENCODE_BASE_URL: "" } });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /OPENCODE_API_KEY/);
+  assert.doesNotMatch(run.stdout, /字段 F1/);
+});
+
+test("rescoring with every raw reply missing gives no rates, not zero rates", async () => {
+  const { m, corpus } = await fixture();
+  const result = { task: "resume-parse", model: "m", runs: 1, score: {}, requests: [] };
+  const none = m.rescoreFromRaw({ result, rawText: "", corpus });
+  const d = none.score.details;
+  const blocked = corpus.filter((item) => m.requestFor(item.text).blocked).length;
+  assert.equal(d.missingReplies, corpus.length - blocked);
+  assert.equal(d.badFormatRate, blocked ? 0 : null);
+  for (const key of ["precision", "fabricationRate", "entryAccuracy", "dateFormatRate"]) assert.equal(d[key], null, key);
 });

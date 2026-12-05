@@ -286,8 +286,9 @@ export function scoreReply(item, reply) {
 }
 
 // ---- 汇总 ----
-const ratio = (a, b) => (b ? a / b : 0);
-const round = (x) => Math.round(x * 10000) / 10000;
+// 分母是 0（比如重新打分时原文全缺、一个日期字段都没有）就没有这个比例：写 null，不写 0。
+const ratio = (a, b) => (b ? a / b : null);
+const round = (x) => (x === null ? null : Math.round(x * 10000) / 10000);
 
 function summarize(rows) {
   const sum = (key) => rows.reduce((total, r) => total + r[key], 0);
@@ -420,7 +421,7 @@ export function assertOutsideRepo(dir) {
 
 function printSummary(report) {
   const d = report.score.details;
-  const pct = (x) => `${(x * 100).toFixed(1)}%`;
+  const pct = (x) => (Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : "无数据");
   console.log(`简历解析评测  模型 ${report.model}  ${report.runs} 轮  ${d.runsScored} 次回答`);
   console.log(`字段 F1 ${pct(report.score.primary)}  精确 ${pct(d.precision)}  召回 ${pct(d.recall)}`);
   console.log(`编造 ${d.fabricated}、错填 ${d.wrong}（编造率 ${pct(d.fabricationRate)}，共 ${d.fieldsReturned} 个字段）；混入干扰文字 ${d.leaked}`);
@@ -443,6 +444,12 @@ async function main() {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 3) throw new Error("--concurrency 要是 1 到 3 的整数。");
   if (!values.mock && !values.model) throw new Error("用 --mock expected|empty，或 --model <id> --confirm-paid。");
   if (values.mock && values.model) throw new Error("--mock 和 --model 不能同时用。");
+  // 和别的评测一样：没有 Key 和地址就不跑（不然每个请求都失败，打出一个 0 分还正常退出）。
+  if (values.model && (!process.env.OPENCODE_API_KEY || !process.env.OPENCODE_BASE_URL)) {
+    console.error("真实模型评测需要环境变量 OPENCODE_API_KEY、OPENCODE_BASE_URL（用 1Password 注入）；只想检查流程请用 --mock。\n"
+      + "  op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-resume-parse.mjs --model <id> --confirm-paid");
+    process.exit(2);
+  }
   if (values.model && !values["confirm-paid"]) throw new Error("真实模型会产生费用，确认后加 --confirm-paid。");
   if (values["raw-dir"]) assertOutsideRepo(values["raw-dir"]);
   const corpus = loadCorpus().filter((c) => !values.item || c.id.includes(values.item));

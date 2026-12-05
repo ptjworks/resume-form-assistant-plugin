@@ -282,3 +282,28 @@ test("a 429 whose rate-limit text mentions quota is still a rate limit: wait and
   assert.equal(api.looksLikeQuota('{"message":"rate limited","limitName":"rolling"}'), true);
   assert.equal(api.looksLikeQuota("insufficient quota"), true, "quota wording without rate-limit wording is still quota");
 });
+
+test("a 400 about a per-request token limit is a plain http_400: no 30 s wait, no resend", async () => {
+  const tooBig = await client(() => json(400, { error: { type: "invalid_request_error", message: "This model supports at most 8192 tokens per request" } }));
+  const result = await tooBig.client.complete({ model: "chat-model", system: SYSTEM, user: USER });
+  assert.equal(result.errorCode, "http_400");
+  assert.deepEqual(tooBig.slept, []);
+  assert.equal(tooBig.fake.posts().length, 1, "the same bad request is not sent again");
+  const { classifyError } = await load();
+  // 请求本身不行的状态码按状态码算，正文怎么说都不改成限流或额度用完。
+  assert.equal(classifyError(400, "rate limit: too many tokens per minute").errorCode, "http_400");
+  assert.equal(classifyError(400, "Request token limit exceeded").errorCode, "http_400");
+  assert.equal(classifyError(413, "payload too large, quota of 4 MB").errorCode, "http_413");
+  assert.equal(classifyError(404, "Too many requests").errorCode, "http_404");
+  assert.equal(classifyError(401, "rate limit").errorCode, "http_401");
+  assert.equal(classifyError(400, '{"error":{"type":"GoUsageLimitError","limitName":"weekly"}}').errorCode, "quota_exhausted", "OpenCode's own allowance error");
+  assert.equal(classifyError(403, "本月额度已用完").errorCode, "quota_exhausted", "an account allowance on 401 / 403 is still quota");
+  // 按时间算的限流照旧重试。
+  assert.equal(classifyError(429, "Rate limit reached: 60 RPM").errorCode, "rate_limited");
+  assert.equal(classifyError(0, "too many tokens per minute").errorCode, "rate_limited");
+  assert.equal(classifyError(0, "at most 8192 tokens per request").errorCode, "upstream_error");
+  let count = 0;
+  const rpm = await client(() => (++count === 1 ? json(429, { error: { message: "Limit: 60 requests per minute (RPM)" } }) : chatReply("ok")));
+  const retried = await rpm.client.complete({ model: "chat-model", system: SYSTEM, user: USER });
+  assert.deepEqual([retried.ok, retried.retried, rpm.slept], [true, true, [30000]]);
+});

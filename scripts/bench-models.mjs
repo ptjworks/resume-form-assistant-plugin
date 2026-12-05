@@ -153,34 +153,44 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
   };
   const waitWhilePaused = async () => { while (state.pausing && !state.stopped) await state.pausing; };
 
-  // 每个模型、每个任务一份包了限流和停车的 client。
-  const clientFor = (model, where) => ({
+  // 这个回答是不是因为撞限额、全部停下才没拿到（而不是模型自己答错、超时）：有一个这样的，这个任务就没跑完。
+  const cutShort = (result) => Boolean(result.skipped) || ["quota_exhausted", "bench_stopped"].includes(result.errorCode)
+    || (result.errorCode === "aborted" && abort.signal.aborted);
+
+  // 每个模型、每个任务一份包了限流和停车的 client。track.cut：这个任务有请求因为限额或停下没拿到回答。
+  const clientFor = (model, where, track = {}) => ({
     // 原文里的模型记号（散列）：控件识别据此判断旧回答能不能接着用。
     ...(client.modelFingerprint ? { modelFingerprint: () => client.modelFingerprint(model) } : {}),
     complete: async (args) => {
-      if (!limiters.has(model)) limiters.set(model, createLimiter(perModel));
-      for (let attempt = 0; ; attempt++) {
+      const result = await askModel(model, where, args);
+      if (cutShort(result)) track.cut = true;
+      return result;
+    }
+  });
+
+  const askModel = async (model, where, args) => {
+    if (!limiters.has(model)) limiters.set(model, createLimiter(perModel));
+    for (let attempt = 0; ; attempt++) {
+      await waitWhilePaused();
+      if (state.stopped) return stoppedReply("bench_stopped");
+      if (state.exhausted.has(model)) return stoppedReply("quota_exhausted");
+      const result = await limiters.get(model)(() => global(async () => {
         await waitWhilePaused();
         if (state.stopped) return stoppedReply("bench_stopped");
         if (state.exhausted.has(model)) return stoppedReply("quota_exhausted");
-        const result = await limiters.get(model)(() => global(async () => {
-          await waitWhilePaused();
-          if (state.stopped) return stoppedReply("bench_stopped");
-          if (state.exhausted.has(model)) return stoppedReply("quota_exhausted");
-          const signal = args.signal ? AbortSignal.any([args.signal, abort.signal]) : abort.signal;
-          return client.complete({ ...args, model, signal });
-        }));
-        if (result.errorCode === "quota_exhausted" && !result.skipped && isRollingLimit(result) && !state.stopped) {
-          if (attempt >= MAX_ROLLING_RETRIES) { stopAll(`rolling 限额暂停 ${MAX_ROLLING_RETRIES} 次后还是撞限额（${model}）`); return result; }
-          // 这个请求不算数：暂停到 rolling 重置后重发。
-          pauseForRolling(`${model} 撞了 5 小时滚动额度（${result.limitName || "rolling"}）`);
-          continue;
-        }
-        if (result.errorCode === "quota_exhausted" && !result.skipped) onQuota(model, result, where);
-        return result;
+        const signal = args.signal ? AbortSignal.any([args.signal, abort.signal]) : abort.signal;
+        return client.complete({ ...args, model, signal });
+      }));
+      if (result.errorCode === "quota_exhausted" && !result.skipped && isRollingLimit(result) && !state.stopped) {
+        if (attempt >= MAX_ROLLING_RETRIES) { stopAll(`rolling 限额暂停 ${MAX_ROLLING_RETRIES} 次后还是撞限额（${model}）`); return result; }
+        // 这个请求不算数：暂停到 rolling 重置后重发。
+        pauseForRolling(`${model} 撞了 5 小时滚动额度（${result.limitName || "rolling"}）`);
+        continue;
       }
+      if (result.errorCode === "quota_exhausted" && !result.skipped) onQuota(model, result, where);
+      return result;
     }
-  });
+  };
 
   // 查一次用量，记下来；周用量到线就全部停下，rolling 到线就暂停。
   const checkUsage = async (meta, { noPause = false } = {}) => {
@@ -243,10 +253,12 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
         log(`第 ${run} 遍 · ${model} · ${pending.join("、")}${before ? `（周 ${before.weekly?.percent}%，月 ${before.monthly?.percent}%）` : ""}`);
         await Promise.all(pending.map(async (task) => {
           const where = { task, run };
+          const track = { cut: false };
           try {
             const runner = await runners[task]();
-            const result = await runner({ task, model, runs: 1, client: clientFor(model, where), rawDir: rawDir ? join(rawDir, `r${run}`) : "", concurrency: perModel });
-            if (state.stopped || state.exhausted.has(model)) {
+            const result = await runner({ task, model, runs: 1, client: clientFor(model, where, track), rawDir: rawDir ? join(rawDir, `r${run}`) : "", concurrency: perModel });
+            // 只有真的因为限额或停下少拿了回答的任务算没跑完；撞限额之前已经全部拿到回答的任务照样留结果（那些请求已经付过钱）。
+            if (track.cut) {
               state.incomplete.push({ model, task, run, why: state.exhausted.has(model) ? "quota_exhausted" : "stopped" });
               return;
             }
@@ -305,7 +317,8 @@ export function exitCodeOf(status) {
 
 async function main(argv) {
   const option = (name) => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : ""; };
-  const list = (name) => option(name).split(",").map((item) => item.trim()).filter(Boolean);
+  // 去掉重复的（保留第一次出现的顺序）：同一个模型或任务写两遍不会跑两遍、算两遍请求。
+  const list = (name) => [...new Set(option(name).split(",").map((item) => item.trim()).filter(Boolean))];
   const models = list("--models");
   const tasks = list("--tasks");
   const resultsDir = option("--results-dir");

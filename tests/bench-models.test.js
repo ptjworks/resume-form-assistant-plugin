@@ -605,3 +605,31 @@ test("bench-rescore also rescores resume-parse from its raw replies", async (t) 
   assert.equal(after.score.primary, result.score.primary);
   assert.ok(after.rescoredAt);
 });
+
+test("a model that hits its quota keeps the tasks that already finished in that pass", async (t) => {
+  const { runBench, resultFile } = await loadBench();
+  const dir = tempDir(t);
+  const tasks = ["fill-keys", "fill-values", "deep-analysis"];
+  // fill-keys 马上答完；fill-values 晚一点撞限额；deep-analysis 在撞限额之后才发，被挡下。
+  const client = fakeClient({ reply: (model, args) => {
+    if (args.user.startsWith("fill-values")) return new Promise((resolve) => setTimeout(() => resolve(quotaReply(null, "insufficient balance")), 20));
+    if (args.user.startsWith("deep-analysis")) return new Promise((resolve) => setTimeout(() => resolve(okReply(model)), 60));
+    return okReply(model);
+  } });
+  const status = await runBench({ models: ["a"], tasks, runs: 1, client, resultsDir: dir, runners: await fakeRunners(tasks, { perTask: 2 }), log: quiet, pollMs: 0 });
+  assert.ok(status.exhausted.a);
+  assert.ok(fs.existsSync(resultFile(dir, "a", "fill-keys", 1)), "finished before the quota hit: kept");
+  assert.ok(!fs.existsSync(resultFile(dir, "a", "fill-values", 1)));
+  assert.deepEqual(status.incomplete.map((entry) => [entry.task, entry.why]).sort(), [["deep-analysis", "quota_exhausted"], ["fill-values", "quota_exhausted"]]);
+  assert.equal(status.completed, 1);
+});
+
+test("the command line drops repeated --models and --tasks, keeping their order", () => {
+  const { spawnSync } = require("node:child_process");
+  const script = path.join(__dirname, "..", "scripts", "bench-models.mjs");
+  const run = spawnSync(process.execPath, [script, "--models", "b,a,b", "--tasks", "fill-keys,fill-keys", "--results-dir", path.join(os.tmpdir(), "bench-cli-never-written"),
+    "--raw-dir", path.join(os.tmpdir(), "bench-cli-raw")], { encoding: "utf8", env: { ...process.env, OPENCODE_API_KEY: "sk-test-not-real", OPENCODE_BASE_URL: "https://opencode.example.test/v1" } });
+  assert.equal(run.status, 2);
+  assert.doesNotMatch(run.stderr, /同一个结果文件名/, "a repeated name is dropped, not reported as a clash");
+  assert.match(run.stderr, /2 个模型各跑 1 个任务/);
+});

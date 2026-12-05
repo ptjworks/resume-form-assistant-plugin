@@ -479,3 +479,19 @@ test("rescoring: replies missing from the raw file are counted on their own, not
   assert.equal(bad.score.details.badFormatRate, 1);
   assert.equal(bad.score.details.missingReplies, 0);
 });
+
+test("failed requests are counted as failures, not as format errors, like deep analysis", async () => {
+  const api = await load();
+  const items = api.buildItems(api.loadCases()).filter((item) => ["antd4-select", "giveup-site-dialog"].includes(item.id));
+  const expected = api.mockModel("expected");
+  const failing = async (args) => (args.item.id === "antd4-select" ? { ok: false, errorCode: "timeout" } : expected(args));
+  const result = await api.evaluate(items, failing, { runs: 1 });
+  const score = api.benchScore(result);
+  assert.ok(score.details.failedRequests > 0);
+  assert.equal(score.details.invalid, 0);
+  assert.equal(score.details.badFormatRate, 0, "only the item that answered is rated");
+  const garbled = async (args) => (args.item.id === "antd4-select" ? { text: "不是 JSON" } : expected(args));
+  assert.equal(api.benchScore(await api.evaluate(items, garbled, { runs: 1 })).details.badFormatRate, 0.5, "a reply that came back broken is still a format error");
+  const allFailed = await api.evaluate(items, async () => ({ ok: false, errorCode: "timeout" }), { runs: 1 });
+  assert.equal(api.benchScore(allFailed).details.badFormatRate, null, "nothing came back: no rate");
+});

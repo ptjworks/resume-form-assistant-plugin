@@ -65,7 +65,13 @@ const USAGE_OF = { "chat-completions": chatUsage, responses: responsesUsage, mes
 // 普通的限流（rate limit、too many requests）不算：那种等一会儿重试。
 const QUOTA_WORDS = /GoUsageLimitError|limitName|quota|usage[ _-]?limit|allowance|subscription limit|insufficient[ _-]?(?:balance|credit|funds|quota)|out of credits|credit balance|额度|限额|配额|余额不足|用完|用尽/i;
 const LIMIT_HIT = /limit[^.\n]{0,40}(?:reached|exceeded|hit|used up)|(?:reached|exceeded|hit)[^.\n]{0,40}limit/i;
-const RATE_WORDS = /rate[ _-]?limit|too many requests|(?:requests|tokens) per|\b[RT]PM\b/i;
+// 限流只认按时间算的说法：「每分钟 / 秒 / 小时多少请求、token」、RPM、TPM。「每个请求最多 8192 token」不是限流。
+const RATE_WORDS = /rate[ _-]?limit|too many requests|(?:requests|tokens)\s+per\s+(?:minute|second|hour|min|sec)\b|\b[RT]PM\b/i;
+// 这些状态码是请求本身不行（参数、太长、没权限、没有这个地址），重发也一样：按状态码算，正文说什么都不改成限流。
+// 400、404、413 也不按正文判成额度用完（「超过 token 上限」之类的说法会误判），除非是 OpenCode 自己的 GoUsageLimitError；
+// 401、403 正文明说额度、余额用完的仍算额度用完（账号层面的，不重试）。
+const PERMANENT = new Set([400, 401, 403, 404, 413]);
+const REQUEST_ERRORS = new Set([400, 404, 413]);
 // 说明了是哪一档额度用完：limitName 字段，或者「weekly usage limit reached」这类说法。
 const NAMED_LIMIT = /"limitName"\s*:\s*"(?:rolling|weekly|monthly)"|\b(?:rolling|weekly|monthly)\s+(?:usage\s+)?(?:limit|quota|allowance)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:reached|exceeded|hit|used up|exhausted)/i;
 export function looksLikeQuota(text) {
@@ -100,7 +106,9 @@ function errorDetailOf(text, key) {
 
 export function classifyError(status, text, key = "") {
   const detail = errorDetailOf(text, key);
-  if (looksLikeQuota(text)) return { errorCode: "quota_exhausted", limitName: limitNameOf(text), errorDetail: detail };
+  const quota = REQUEST_ERRORS.has(status) ? /GoUsageLimitError/.test(String(text || "")) : looksLikeQuota(text);
+  if (quota) return { errorCode: "quota_exhausted", limitName: limitNameOf(text), errorDetail: detail };
+  if (PERMANENT.has(status)) return { errorCode: `http_${status}`, limitName: null, errorDetail: detail };
   if (status === 429 || RATE_WORDS.test(String(text || ""))) return { errorCode: "rate_limited", limitName: null, errorDetail: detail };
   return { errorCode: status ? `http_${status}` : "upstream_error", limitName: null, errorDetail: detail };
 }
