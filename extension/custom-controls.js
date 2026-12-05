@@ -1451,8 +1451,12 @@
     if (info.library === 'yui') return await pickYui(ctx, desired[0], h, info, state);
     // 日期（带月份的值、「至今」，或宿主按日期控件交来的）：只在点开的是日历时操作，见 pickDate。
     const dateWanted = info.library === 'generic' && !info.cascade
-      && (ctx.kind === 'date' || DATE_VALUE.test(h.helpers.numericDateText?.(h.helpers.rangeDateParts?.(desired[0])?.[0] ?? desired[0]) ?? desired[0])
-        || PRESENT.test(desired[0]));
+      && (ctx.kind === 'date' || DATE_VALUE.test(desired[0]) || PRESENT.test(desired[0]));
+    // 英文月份名的日期（「Sep 2023」，一段起止看开头那个）也可能就是列表里的一项，所以不算进 dateWanted（PR #645 审查）：
+    // 只用来找日历、点开的确实是日历时交给 pickDate；已显示的核对、打字搜索、按文字匹配列表照旧。
+    const firstDate = h.helpers.rangeDateParts?.(desired[0])?.[0] ?? desired[0];
+    const calendarWanted = dateWanted || (info.library === 'generic' && !info.cascade
+      && DATE_VALUE.test(h.helpers.numericDateText?.(firstDate) ?? firstDate));
     // 通用路线：组件上显示的已经就是要填的值（整段或中文部分完全相同），不再点开。
     // 「勾选 + 确定」式弹层右侧的「已选」栏会把已选项再列一遍，点开反而分不清两个同名选项（金发民族）。
     const bossLabel = String(ctx.entry?.binding?.label || '').trim();
@@ -1551,11 +1555,11 @@
     // 联想框（#404 51job 的 el-autocomplete）聚焦后没弹建议：像打字一样输入要填的字，再等它自己的建议框。
     // 一聚焦才展开的日历（Element 日期选择器）：浏览器窗口不在前台时 focus() 不派发事件，补一次 focus 再等。
     // 聚焦时就已经打开的日历不算「新出现」：找贴着这个框、带日期格子的日历面板，正好一个才用。
-    if (dateWanted && opened.reason === 'verification_timeout') {
+    if (calendarWanted && opened.reason === 'verification_timeout') {
       const open = calendarNear(info, h);
       if (open) opened = { value: { popup: open, layer: open } };
     }
-    if (dateWanted && opened.reason === 'verification_timeout' && !h.stop(ctx, true)) {
+    if (calendarWanted && opened.reason === 'verification_timeout' && !h.stop(ctx, true)) {
       const View = doc.defaultView;
       info.el.dispatchEvent(new View.FocusEvent('focus'));
       info.el.dispatchEvent(new View.FocusEvent('focusin', { bubbles: true }));
@@ -1608,7 +1612,7 @@
     if (multiplePopup()) return { reason: 'unsupported_control' };
     // 通用路径点开的是日历（北森 phoenix-date-picker）：格子分不清年月日，不当成选项列表去匹配。
     if (info.library === 'generic' && looksCalendar(ctx.popup, popup, h)) {
-      return dateWanted ? await pickDate(ctx, desired[0], h, ctx.popup, info) : { reason: 'unsupported_control' };
+      return calendarWanted ? await pickDate(ctx, desired[0], h, ctx.popup, info) : { reason: 'unsupported_control' };
     }
     // 要填日期，点开的却不是日历：不按文字去匹配列表。
     if (dateWanted) return { reason: 'unsupported_control' };

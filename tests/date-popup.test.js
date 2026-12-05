@@ -498,11 +498,12 @@ test("a Beisen date given as 2019 - 09 is chosen", async () => {
 });
 
 test("a Beisen date given with an English month name is chosen", async () => {
-  for (const [value, shown] of [["Sept. 2019", "2019-09-01"], ["Sep 5, 2019", "2019-09-05"], ["Sep 2019 – Present", "2019-09-01"]]) {
+  for (const [value, shown] of [["Sept. 2019", "2019-09-01"], ["Sep 5, 2019", "2019-09-05"], ["Sep 2023", "2023-09-01"], ["Sep 2019 – Present", "2019-09-01"]]) {
     const h = beisenDate("开始时间");
     const result = await h.api.operate(h.target, value);
     assert.equal(result.ok, true, `${value}: ${JSON.stringify(result)}`);
     assert.equal(h.shown.textContent, shown, value);
+    assert.equal(result.observed.popupRole, "calendar", value);
   }
 });
 
