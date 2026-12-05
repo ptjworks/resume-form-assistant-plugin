@@ -2,8 +2,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const http = require("node:http");
 const { pathToFileURL } = require("node:url");
+const { env, fakeOpenCode, chatReply, KEY } = require("./helpers/fake-opencode.js");
 
 const load = () => import(pathToFileURL(path.join(__dirname, "..", "scripts", "eval-fill.mjs")).href);
 
@@ -61,43 +61,49 @@ test("with a mock model that answers nothing both prompts leave only the local m
   assert.ok(result.fields.every((field) => field.keys.join() === field.values.join()));
 });
 
-test("the key goes only to https unless http is asked for by name", async () => {
-  const { baseUrlAllowed } = await load();
-  assert.equal(baseUrlAllowed("https://api.example.test/v1"), true);
-  assert.equal(baseUrlAllowed("http://api.example.test/v1"), false);
-  assert.equal(baseUrlAllowed("http://127.0.0.1:8080/v1", true), true);
-  assert.equal(baseUrlAllowed("http://localhost:8080/v1", true), true);
-  assert.equal(baseUrlAllowed("http://[::1]:8080/v1", true), true);
-  assert.equal(new URL("http://[::1]:8080/v1").hostname, "[::1]", "the hostname Node gives an IPv6 loopback");
-  assert.equal(baseUrlAllowed("http://api.example.test/v1", true), false, "http leaves this machine only never");
-  assert.equal(baseUrlAllowed("ftp://api.example.test"), false);
-  assert.equal(baseUrlAllowed("not a url"), false);
+test("real requests go through the model client non-streaming, like the desktop, and the result has the bench format", async () => {
+  const { loadCorpus, runBenchTask } = await load();
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const fake = fakeOpenCode({ reply: () => chatReply("[]", { prompt_tokens: 4000, completion_tokens: 30 }) });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const corpus = loadCorpus();
+  corpus.pages = corpus.pages.slice(0, 2);
+  const result = await runBenchTask({ task: "fill-keys", model: "chat-model", runs: 2, client, corpus });
+  const posts = fake.posts();
+  assert.ok(posts.length >= 4);
+  for (const post of posts) {
+    assert.deepEqual(Object.keys(post.body), ["model", "temperature", "messages"], "no stream flag: the default tier waits for the whole answer");
+    assert.equal(post.headers.authorization, `Bearer ${KEY}`);
+    assert.ok(!post.rawBody.includes(KEY));
+  }
+  assert.equal(result.task, "fill-keys");
+  assert.equal(result.model, "chat-model");
+  assert.equal(result.protocol, "chat-completions");
+  assert.equal(result.runs, 2);
+  assert.equal(result.score.label.startsWith("填对率"), true);
+  assert.equal(result.score.details.pageRuns, 4);
+  assert.equal(result.requests.length, posts.length);
+  assert.deepEqual(Object.keys(result.requests[0]), ["item", "run", "ok", "errorCode", "httpStatus", "input", "output", "reasoning", "cached", "ttfbMs", "totalMs"]);
+  assert.deepEqual(new Set(result.requests.map((request) => request.run)), new Set([1, 2]));
+  assert.equal(result.requests[0].input, 4000);
+  assert.ok(!JSON.stringify(result).includes(KEY));
 });
 
-test("a redirect from the model service is not followed, and no request with the key goes out after it", async () => {
-  const { realModel } = await load();
-  const seen = [];
-  const server = http.createServer((request, response) => {
-    seen.push({ url: request.url, key: request.headers.authorization || "" });
-    request.resume();
-    if (request.url.startsWith("/v1/")) {
-      response.writeHead(302, { location: `http://127.0.0.1:${server.address().port}/elsewhere/chat/completions` });
-      response.end();
-      return;
-    }
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ choices: [{ message: { content: "[]" } }] }));
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  try {
-    const complete = realModel({ baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: "fictional-model", apiKey: "fictional-test-key" });
-    assert.deepEqual(await complete("system", "user"), { ok: false, reason: "redirect" });
-    assert.deepEqual(await complete("system", "user"), { ok: false, reason: "redirect" }, "nothing more is sent after a redirect");
-    assert.equal(complete.redirected, true);
-    assert.deepEqual(seen.map((item) => item.url), ["/v1/chat/completions"]);
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
+test("the command line refuses to spend quota without a model, the key in the environment and --confirm-paid", () => {
+  const { spawnSync } = require("node:child_process");
+  const script = path.join(__dirname, "..", "scripts", "eval-fill.mjs");
+  const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8",
+    env: { ...process.env, OPENCODE_API_KEY: "", OPENCODE_BASE_URL: "", ...extra } });
+  const noKey = run(["--model", "m", "--confirm-paid"]);
+  assert.equal(noKey.status, 2);
+  assert.match(noKey.stderr, /OPENCODE_API_KEY/);
+  const unconfirmed = run(["--model", "m"], { OPENCODE_API_KEY: "sk-test-not-real", OPENCODE_BASE_URL: "https://opencode.example.test/v1" });
+  assert.equal(unconfirmed.status, 2);
+  assert.match(unconfirmed.stderr, /--confirm-paid/);
+  const inRepo = run(["--model", "m", "--confirm-paid", "--raw-dir", path.join(__dirname, "fixtures", "raw")], { OPENCODE_API_KEY: "sk-test-not-real", OPENCODE_BASE_URL: "https://opencode.example.test/v1" });
+  assert.equal(inRepo.status, 2);
+  assert.match(inRepo.stderr, /仓库外/);
+  for (const result of [noKey, unconfirmed, inRepo]) assert.doesNotMatch(result.stdout + result.stderr, /sk-test-not-real/);
 });
 
 test("padding the resume with unrelated saved questions makes the catalog too big for one request", async () => {
@@ -107,4 +113,13 @@ test("padding the resume with unrelated saved questions makes the catalog too bi
   const result = await evaluate(corpus, { modes: ["keys"], runs: 1, complete: mockModel("empty") });
   assert.equal(result.byMode.keys.requests, corpus.pages.length, "one request per page, the catalog trimmed for each");
   assert.ok(result.rows.every((row) => row.requests.every((request) => request.bytes <= 50_000)));
+});
+
+test("the command line refuses a fractional or non-positive --runs", () => {
+  const { spawnSync } = require("node:child_process");
+  for (const runs of ["0.5", "0"]) {
+    const result = spawnSync(process.execPath, [path.join(__dirname, "..", "scripts", "eval-fill.mjs"), "--mock", "empty", "--runs", runs], { encoding: "utf8" });
+    assert.equal(result.status, 2, runs);
+    assert.match(result.stderr, /--runs/);
+  }
 });

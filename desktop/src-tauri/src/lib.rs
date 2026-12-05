@@ -21,6 +21,9 @@ mod metrics_acceptance;
 #[cfg(test)]
 mod nm_register_tests;
 mod cli;
+mod discovery;
+mod discovery_online;
+mod discovery_update;
 mod commands;
 mod evidence_commands;
 mod evidence_purge;
@@ -1517,7 +1520,7 @@ async fn ai_complete_cmd(
         .begin("resume-parse", &request_id)
         .map_err(ai_complete::resume_busy_message)?;
     let outcome = tokio::select! {
-        result = ai_complete::complete(&provider, &key, &system, &user, ai_complete::Wait::Whole(ai_complete::COMPLETE_TIMEOUT)) => result,
+        result = ai_complete::complete(&provider, &key, &system, &user, ai_complete::RESUME_STREAM_LIMITS) => result,
         _ = cancelled => Err(CommandError {
             code: "AI_CANCELLED".into(),
             message: "已取消。取消不保证对方停止计算或停止计费。".into(),
@@ -2447,6 +2450,10 @@ pub fn run() {
             quit_app,
             list_applications_cmd,
             create_application_cmd,
+            discovery::search_discovery_cmd,
+            discovery::discovery_cities_cmd,
+            discovery_online::search_xiaozhaobao_jobs_cmd,
+            discovery_update::refresh_discovery_cmd,
             get_application_cmd,
             get_snapshot_cmd,
             import_evidence_cmd,

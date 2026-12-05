@@ -302,6 +302,7 @@ function loadHighlightHelpers(options = {}) {
   window.clearInterval = window.clearTimeout;
 
   const contentJs = fs.readFileSync(path.join(__dirname, "..", "..", "extension", "content.js"), "utf8");
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "boss-campus.js"), "utf8"), context);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "control-adapters.js"), "utf8"), context);
   // 假 DOM 造不出真实日历：需要时用替身代替控件层，只测 content.js 怎么用它的结果。
   if (options.controls) context.self.ResumeProControls = options.controls;

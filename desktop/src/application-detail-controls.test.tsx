@@ -854,12 +854,13 @@ test("the page text never says 简历快照 / 冻结字段 / 下载配方, and h
   expect(text).toContain("当时交的简历");
 });
 
-test("the top bar shows the five tabs, the status button and the settings gear", () => {
-  const routes = Array.from(document.querySelectorAll<HTMLElement>(".topbar [data-route]:not([data-platform-off])"), (node) => node.getAttribute("aria-label") ?? node.textContent?.trim());
-  expect(routes).toEqual(["投递", "日历", "通知", "简历", "心得", "设置"]);
+test("the top bar shows the six tabs, the status button and the settings gear", () => {
+  const visibleRoutes = document.querySelectorAll<HTMLElement>(".topbar [data-route]:not([data-platform-off])");
+  const routes = Array.from(visibleRoutes, (node) => node.getAttribute("aria-label") ?? node.textContent?.trim());
+  expect(routes).toEqual(["投递", "发现岗位", "日历", "通知", "简历", "心得", "设置"]);
   expect(document.querySelector('.topbar [data-route="community"]')?.hasAttribute("data-platform-off")).toBe(true);
-  expect(Array.from(document.querySelectorAll<HTMLElement>(".topbar [data-route]:not([data-platform-off])"), (node) => node.dataset.route))
-    .toEqual(["applications", "todos", "inbox", "resume", "notes", "settings"]);
+  expect(Array.from(visibleRoutes, (node) => node.dataset.route))
+    .toEqual(["applications", "discovery", "todos", "inbox", "resume", "notes", "settings"]);
   expect(document.getElementById("nav-support")).toBeNull();
   expect(document.getElementById("view-support")).toBeNull();
   expect(document.getElementById("nav-install-extension")).toBeNull();

@@ -1,0 +1,38 @@
+{
+  "source": "Moka 申请表下拉（sd-Select，弹层画在外框旁边的 fixed 槽位里）：照 tests/moka-select.test.js 写的页面，在 Chromium 里点开、选「女/Female」后保存",
+  "family": "moka",
+  "anchor": "#gender",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~#gender-box > label"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".sd-Dropdown-dropdown-GmA2d .sd-Menu-content-item-3BOhl",
+  "display": [
+    "#gender-box [class*='display-value']",
+    "#gender-box > label",
+    "#gender"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "女/Female",
+    "steps": [
+      {
+        "on": "click",
+        "within": "~#gender-box"
+      },
+      {
+        "on": "click",
+        "within": "~.sd-Menu-content-item-3BOhl:last-child"
+      }
+    ]
+  }
+}

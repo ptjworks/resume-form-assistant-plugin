@@ -1,5 +1,6 @@
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
 export default defineConfig({
@@ -26,6 +27,13 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: "127.0.0.1",
+    fs: {
+      allow: [
+        searchForWorkspaceRoot(process.cwd()),
+        ...["profile-fields.js", "resume-utils.js", "ai-helpers.js", "template-fields.js"]
+          .map((name) => fileURLToPath(new URL(`../extension/${name}`, import.meta.url))),
+      ],
+    },
   },
   build: {
     outDir: "dist",

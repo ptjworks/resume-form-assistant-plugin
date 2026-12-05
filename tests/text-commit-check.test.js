@@ -324,6 +324,8 @@ test("#399 the placeholder's date format is used before writing; a day the resum
     ['placeholder="yyyy-mm-dd hh:mm"', "1998-06", "1998-06"],
     ['placeholder="2019.09-2023.06"', "1998-06", "1998-06"],
     ['placeholder="YYYY-MM"', "至今", "至今"],
+    ['placeholder="YYYY-MM"', "Sept. 1998", "1998-09"],
+    ['placeholder="YYYY-MM-DD"', "Jun 15, 1998", "1998-06-15"],
     ['placeholder="YYYY-MM"', "1998.06-2002.07", "1998.06-2002.07"]
   ];
   const p = page(t, cases.map(([attrs], index) => item(`f${index}`, "毕业时间", attrs)).join(""));

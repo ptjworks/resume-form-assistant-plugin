@@ -24,6 +24,7 @@ archive-store = { path = "../crates/archive-store" }
 backup = { path = "../crates/backup" }
 backup-crypt = { path = "../crates/backup-crypt" }
 webdav-client = { path = "../crates/webdav-client" }
+flate2 = "1"
 fs2 = "0.4"
 tempfile = "3"
 data-service = { path = "../crates/data-service" }
@@ -42,6 +43,7 @@ regex = "1"
 reminders = { path = "../crates/reminders" }
 resume-sheet = { path = "../crates/resume-sheet" }
 resume-pro-protocol = { path = "../crates/protocol" }
+rusqlite = "0.40"
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }
 serde_json = "1"
@@ -57,7 +59,6 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 url = "2.5.8"
 
 [dev-dependencies]
-rusqlite = "0.40"
 tempfile = "3"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 

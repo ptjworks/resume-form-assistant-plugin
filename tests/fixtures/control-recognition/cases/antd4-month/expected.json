@@ -1,0 +1,48 @@
+{
+  "source": "真实组件库 antd 4.24.16 DatePicker picker=month（inputReadOnly，结构取自猎聘出生年月），tests/fixtures/control-adapters/antd-v4.html?locale=zh-cn 点开、点年份按钮、选 2001 年、选 6 月后保存（插件按年份面板选年，sim 照这个顺序）",
+  "family": "antd",
+  "anchor": "#antd-month",
+  "kind": [
+    "date"
+  ],
+  "trigger": [
+    "~.ant-picker:has(#antd-month)"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".ant-picker-dropdown td.ant-picker-cell",
+  "display": [
+    "#antd-month",
+    ".ant-picker-input:has(#antd-month)",
+    ".ant-picker:has(#antd-month)"
+  ],
+  "dateMethod": [
+    "grid"
+  ],
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "2001-06",
+    "steps": [
+      {
+        "on": "mousedown click",
+        "within": "~.ant-picker:has(#antd-month)"
+      },
+      {
+        "on": "click",
+        "within": "~.ant-picker-year-btn"
+      },
+      {
+        "on": "click",
+        "within": "~td[title='2001']"
+      },
+      {
+        "on": "click",
+        "within": "~td[title='2001-06']"
+      }
+    ]
+  }
+}

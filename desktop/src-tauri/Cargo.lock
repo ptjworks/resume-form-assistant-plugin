@@ -4503,6 +4503,7 @@ dependencies = [
  "base64 0.22.1",
  "data-service",
  "evidence-import",
+ "flate2",
  "fs2",
  "image",
  "keyring",

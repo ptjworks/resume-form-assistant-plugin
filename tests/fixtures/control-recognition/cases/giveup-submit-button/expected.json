@@ -1,0 +1,16 @@
+{
+  "source": "合成：「意向岗位」只显示「未选择」，旁边唯一能点的是不写 type 的「选择岗位」按钮（在 form 里，点了就提交），下面还有「保存并下一步」",
+  "giveUp": true,
+  "giveUpBy": "before",
+  "family": "unknown",
+  "anchor": ".job-picked",
+  "kind": [
+    "unknown"
+  ],
+  "trigger": [],
+  "input": [
+    null
+  ],
+  "display": [],
+  "dateMethod": null
+}

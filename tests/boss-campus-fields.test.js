@@ -99,7 +99,7 @@ function simulateDropdown(root, { transferred = false, commit = true, choices = 
 
 function operator(doc) {
   const w = doc.defaultView;
-  for (const file of ["ai-helpers.js", "region-data.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  for (const file of ["ai-helpers.js", "region-data.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
   return w.ResumeProControls.create({ timeoutMs: 550, settleMs: 35, isVisible: visible });
 }
 

@@ -11,6 +11,12 @@ class AccountError extends Error {
   }
 }
 
+async function isMissingAuthUser(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false;
+  const detail = await response.json().catch(() => null);
+  return (detail?.error_code ?? detail?.code) === "user_not_found";
+}
+
 function invalid(code = "invalid_request"): never {
   throw new AccountError(400, code);
 }
@@ -143,7 +149,9 @@ function client(deps: Dependencies) {
     const auth = headers(false);
     auth.set("authorization", bearer);
     const verified = await request("/auth/v1/user", { headers: auth });
-    if ([401, 403].includes(verified.status)) {
+    if (
+      [401, 403].includes(verified.status) || await isMissingAuthUser(verified)
+    ) {
       throw new AccountError(401, "login_required");
     }
     if (!verified.ok) throw new Error("Auth unavailable");
@@ -183,10 +191,15 @@ function client(deps: Dependencies) {
       method: "DELETE",
       headers: headers(true),
     });
-    if (removed.ok || removed.status === 404) return;
-    if (removed.status === 400) {
+    if (removed.ok) return;
+    if (removed.status === 400 || removed.status === 404) {
       const detail = await removed.json().catch(() => null);
-      if (String(detail?.statusCode) === "404") return;
+      if (
+        detail?.code === "NoSuchKey" ||
+        (String(detail?.statusCode) === "404" &&
+          detail?.error === "not_found" &&
+          detail?.message === "Object not found")
+      ) return;
     }
     throw new Error("Avatar deletion failed");
   }
@@ -203,17 +216,18 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
   const budget = Number(
     api.deps.env("PLATFORM_ACCOUNT_MAIL_PER_MINUTE") ?? "10",
   );
-  if (!Number.isSafeInteger(budget) || budget < 1) {
+  if (!Number.isSafeInteger(budget) || budget < 2) {
     throw new Error("Invalid mail budget");
   }
   const challengeId = crypto.randomUUID();
   const code = randomCode();
+  const digest = await api.digest("otp", challengeId + ":" + code);
   const accepted = await api.rpc<boolean>("issue_challenge", {
     challenge_id: challengeId,
     flow: challenge.purpose,
     recipient: challenge.recipient,
     subject: challenge.subject,
-    digest: await api.digest("otp", challengeId + ":" + code),
+    digest: null,
     policy_version: challenge.purpose === "register" ? consentVersion : null,
     per_minute: budget,
   });
@@ -241,7 +255,17 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
     });
     if (!sent.ok) throw new Error("Delivery unavailable");
   } catch {
-    await api.rpc("cancel_challenge", { challenge_id: challengeId });
+    await api.rpc("cancel_challenge", { challenge_id: challengeId }).catch(
+      () => {},
+    );
+    throw new AccountError(503, "mail_unavailable");
+  }
+  const activate = () =>
+    api.rpc<boolean>("activate_challenge", {
+      challenge_id: challengeId,
+      digest,
+    });
+  if (!await activate().catch(() => activate()).catch(() => false)) {
     throw new AccountError(503, "mail_unavailable");
   }
   return response(200, { challenge_id: challengeId, resend_after: 60 });
@@ -308,11 +332,12 @@ async function register(
   const claimed = await claim(api, body, challenge, challengeId, operation);
   try {
     if (claimed.status === "claimed") {
-      if (
-        await api.rpc<boolean>("registration_blocked", {
-          email_fingerprint: await api.digest("banned", address),
-        })
-      ) throw new AccountError(403, "registration_blocked");
+      const fingerprint = await api.digest("banned", address);
+      const blocked = () =>
+        api.rpc<boolean>("registration_blocked", {
+          email_fingerprint: fingerprint,
+        });
+      if (await blocked()) throw new AccountError(403, "registration_blocked");
 
       const created = await api.json("/auth/v1/admin/users", {
         email: address,
@@ -323,10 +348,14 @@ async function register(
             operation,
             recipient: challenge.recipient,
             nickname: candidate,
+            email_fingerprint: fingerprint,
           },
         },
       });
       if (!created.ok) {
+        if (await blocked()) {
+          throw new AccountError(403, "registration_blocked");
+        }
         if (!await api.rpc<boolean>("nickname_available", { candidate })) {
           throw new AccountError(409, "nickname_taken");
         }
@@ -463,16 +492,31 @@ async function setAvatar(
   // Keep failed removals in the database so a later edit or account deletion can retry them.
   const retired = await api.rpc<string[]>("retired_avatars", {
     target: user.id,
-  });
+  }).catch(() => []);
   await Promise.allSettled(retired.map(async (objectId) => {
     await api.removeAvatar(objectId);
     await api.rpc("forget_avatar", { target: user.id, image: objectId });
   }));
 }
 
+async function prepareAccountDeletion(
+  api: Client,
+  user: AccountUser,
+  recipient: string,
+  resume: boolean,
+) {
+  const avatars = await api.rpc<string[] | null>("prepare_account_deletion", {
+    target: user.id,
+    email_fingerprint: await api.digest("banned", user.email),
+    recipient,
+    resume,
+  });
+  if (avatars === null) throw new AccountError(403, "account_unavailable");
+  return avatars;
+}
+
 async function deleteAccount(
   api: Client,
-  request: Request,
   body: Record<string, unknown>,
   user: AccountUser,
   challenge: Challenge,
@@ -480,40 +524,14 @@ async function deleteAccount(
   const challengeId = id(body.challenge_id);
   const operation = crypto.randomUUID();
   await claim(api, body, challenge, challengeId, operation);
+  let avatars: string[];
   try {
-    const deleting = await api.rpc<
-      { waiting?: boolean; avatars?: string[] } | null
-    >(
-      "begin_deletion",
-      {
-        target: user.id,
-        email_fingerprint: await api.digest("banned", user.email),
-      },
+    avatars = await prepareAccountDeletion(
+      api,
+      user,
+      challenge.recipient,
+      false,
     );
-    if (!deleting) throw new AccountError(403, "account_unavailable");
-    if (deleting.waiting) throw new AccountError(409, "account_pending");
-    if (!Array.isArray(deleting.avatars)) {
-      throw new Error("Avatar cleanup state unavailable");
-    }
-    for (const objectId of deleting.avatars) await api.removeAvatar(objectId);
-
-    const auth = api.headers(false);
-    auth.set("authorization", request.headers.get("authorization")!);
-    const revoked = await api.request("/auth/v1/logout?scope=global", {
-      method: "POST",
-      headers: auth,
-    });
-    if (!revoked.ok && revoked.status !== 401) {
-      throw new Error("Session revocation failed");
-    }
-    const removed = await api.request("/auth/v1/admin/users/" + user.id, {
-      method: "DELETE",
-      headers: api.headers(true),
-    });
-    if (!removed.ok && removed.status !== 404) {
-      throw new Error("Account deletion failed");
-    }
-    return response(200, { ok: true });
   } catch (error) {
     await api.rpc("release_challenge", {
       challenge_id: challengeId,
@@ -521,6 +539,41 @@ async function deleteAccount(
     });
     throw error;
   }
+  return await finishDeletion(api, user, avatars);
+}
+
+async function finishDeletion(
+  api: Client,
+  user: AccountUser,
+  avatars: string[],
+) {
+  if (!Array.isArray(avatars)) {
+    throw new Error("Avatar cleanup state unavailable");
+  }
+  try {
+    for (const objectId of avatars) {
+      await api.removeAvatar(objectId);
+      await api.rpc("forget_avatar", { target: user.id, image: objectId });
+    }
+    // Hard deletion removes Auth's sessions. Keep them usable until it succeeds
+    // so an interrupted deletion can be resumed by the verified account owner.
+    const path = "/auth/v1/admin/users/" + user.id;
+    const admin = api.headers(true);
+    const removed = await api.request(path, {
+      method: "DELETE",
+      headers: admin,
+    }).catch(() => null);
+    if (!removed?.ok && !(removed && await isMissingAuthUser(removed))) {
+      // Auth may have committed the delete before the response failed.
+      const current = await api.request(path, { headers: admin });
+      if (!await isMissingAuthUser(current)) {
+        throw new Error("Account deletion failed");
+      }
+    }
+  } catch {
+    throw new AccountError(409, "account_pending");
+  }
+  return response(200, { ok: true });
 }
 
 export function createAccountHandler(
@@ -541,6 +594,15 @@ export function createAccountHandler(
           subject: user.id,
           recipient: await api.digest("email", user.email),
         };
+        if (body.action === "resume") {
+          const avatars = await prepareAccountDeletion(
+            api,
+            user,
+            challenge.recipient,
+            true,
+          );
+          return await finishDeletion(api, user, avatars);
+        }
         if (body.action === "send") {
           return await sendCode(api, user.email, challenge);
         }
@@ -548,7 +610,7 @@ export function createAccountHandler(
           return await verifyCode(api, body, challenge);
         }
         if (body.action === "delete") {
-          return await deleteAccount(api, request, body, user, challenge);
+          return await deleteAccount(api, body, user, challenge);
         }
         return invalid();
       }

@@ -8,11 +8,11 @@ const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
 
 // pageFocused: false 时像在侧栏里点的一键填写：网页没有焦点，blur() 只把焦点移走，不派发失焦事件。
-function monthPicker({ year = 2001, pageFocused = true } = {}) {
+function monthPicker({ year = 2001, pageFocused = true, mode = "month" } = {}) {
   const dom = new JSDOM(`<div class="ant-modal-wrap" role="dialog"><form><label>出生年月 <span class="ant-picker"><span class="ant-picker-input"><input readonly placeholder="请选择月份"></span></span></label></form></div>`,
     { runScripts: "outside-only" });
   const w = dom.window, doc = w.document;
-  for (const file of ["ai-helpers.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
   const input = doc.querySelector("input"), picker = doc.querySelector(".ant-picker");
   const outside = [], keys = [], dialog = [];
   if (!pageFocused) {
@@ -54,12 +54,13 @@ function monthPicker({ year = 2001, pageFocused = true } = {}) {
         if (step && view === "year") { shown += step; dropdown.querySelector(".ant-picker-year-panel").innerHTML = yearContent(); return; }
         const td = target.closest("td[title]");
         if (!td) return;
+        if (view === "year" && mode === "year") { input.value = td.title; close(); return; }
         if (view === "year") { shown = Number(td.title); view = "month"; render(); return; }
         input.value = td.title; close();
       });
       doc.body.append(dropdown);
     }
-    view = "month"; shown = input.value ? Number(input.value.slice(0, 4)) : year;
+    view = mode; shown = input.value ? Number(input.value.slice(0, 4)) : year;
     render();
     dropdown.classList.remove("ant-picker-dropdown-hidden");
   };
@@ -100,6 +101,13 @@ test("an AntD month picker fills a month through its panels", async () => {
   assert.equal(h.open(), false);
   assert.deepEqual(h.keys, [], "a filled month needs no key");
   assert.deepEqual(h.outside, []);
+});
+
+test("an AntD year picker takes the year of an English month-name date", async () => {
+  const h = monthPicker({ mode: "year" });
+  const result = await h.operate("June 2005");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2005");
 });
 
 test("a month the AntD picker cannot show fails and closes the picker by leaving it, never with Esc", async () => {

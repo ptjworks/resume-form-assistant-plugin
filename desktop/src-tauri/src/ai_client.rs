@@ -1,7 +1,7 @@
 //! 往用户自己配的 OpenAI 兼容接口发一次请求。
 //!
 //! 规矩写死在这里：**不自动重试**（重试等于重复计费，data-privacy §8）、
-//! **有硬超时**（挂死的中转服务不能让按钮永远转圈；强档请求流式接收，按多久没有新内容
+//! **有硬超时**（挂死的中转服务不能让按钮永远转圈；流式请求按多久没有新内容
 //! 判断卡住，见 `StreamLimits`）、**日志只记状态码和耗时**
 //! （§9：正文、Key、完整地址都不许进日志）、**只跟随同源跳转**（跨源的 307/308
 //! 会把请求正文——证据或简历全文——原样重发给确认页上没出现过的主机）、
@@ -51,12 +51,10 @@ fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
-/// 流式接收时的三个时限（#283）。推理模型想得久，但想的时候也在不停地往回发内容；
-/// 按「多久没收到新内容」判断卡死，慢而正常的生成就不会被总时长掐断。
+/// 流式接收时的三个时限（#283）。持续收到数据时可以继续等，直到总时限。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamLimits {
     /// 等响应头；服务商不理会 `stream`、照旧整段返回时，也是等整段正文的时限。
-    /// 和非流式的总超时取同一个值，这类服务商不会比以前等得更短。
     pub first_reply: Duration,
     /// 正文里两次收到数据最多隔多久。推理内容、心跳注释都算收到。
     pub idle: Duration,
@@ -149,8 +147,7 @@ where
 
 pub struct ChatClient {
     inner: reqwest::Client,
-    /// 超时报错的文案要说实际配的这个值，不能写死成默认的 60 秒
-    /// （简历解析用 `with_timeout(120s)`，说「等了 60 秒」是错的）。
+    /// 整段请求的总超时，或流式请求的首次回复时限。用于超时报错。
     timeout: Duration,
     /// 有值时按 SSE 流式接收；这时客户端不设总超时，时限由这里管。
     stream: Option<StreamLimits>,
@@ -343,6 +340,7 @@ fn build_client(timeout: Option<Duration>, connects: &Connects) -> Result<reqwes
     let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .redirect(redirects)
+        .retry(reqwest::retry::never())
         .connector_layer(connects.clone());
     if let Some(timeout) = timeout {
         builder = builder.timeout(timeout);
@@ -768,7 +766,7 @@ mod tests {
     #[tokio::test]
     async fn a_connection_that_never_completes_times_out_in_connect() {
         let url = accept_and_hang().replacen("http://", "https://", 1);
-        let client = ChatClient::with_timeout(Duration::from_secs(1)).unwrap();
+        let client = ChatClient::streaming(limits(1_000, 60_000, 240_000)).unwrap();
         let (result, timing) = client.chat_timed(&url, "sk-test", "example.com", "m1", &Value::Null).await;
         assert_eq!(result.unwrap_err().code, "AI_TIMEOUT");
         assert_eq!(timing.timeout_stage, Some(TimeoutStage::Connect));
@@ -811,9 +809,8 @@ mod tests {
 
     const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\nconnection: close\r\n\r\n";
 
-    /// 先回响应头，再按 `(等多少毫秒, 内容)` 一段段写；`hang` 为真时写完不关连接，一直挂着。
-    /// 交回收到的请求原文。
-    fn serve_paced(head: &str, steps: Vec<(u64, String)>, hang: bool) -> (String, std::thread::JoinHandle<String>) {
+    /// 先写 `head`，再按 `(等多少毫秒, 内容)` 一段段写，交回收到的请求原文。
+    fn serve_paced(head: &str, steps: Vec<(u64, String)>) -> (String, std::thread::JoinHandle<String>) {
         use std::io::{Read, Write};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
@@ -829,9 +826,6 @@ mod tests {
                     break;
                 }
                 let _ = stream.flush();
-            }
-            if hang {
-                std::thread::sleep(Duration::from_secs(5));
             }
             String::from_utf8_lossy(&buf[..n]).to_string()
         });
@@ -863,85 +857,93 @@ mod tests {
             (0, delta("\"f1\",\"value\":\"张三\"}]")),
             (0, "data: [DONE]\n\n".to_string()),
         ];
-        let (url, server) = serve_paced(SSE_HEAD, steps, false);
+        let (url, server) = serve_paced(SSE_HEAD, steps);
         let client = ChatClient::streaming(limits(5_000, 2_000, 5_000)).unwrap();
-        let text = client.chat(&url, "sk-test", "h", "m1", &serde_json::json!({ "model": "m1" })).await.unwrap();
-        assert_eq!(text, "[{\"fieldId\":\"f1\",\"value\":\"张三\"}]");
+        let (result, timing) = client.chat_timed(&url, "sk-test", "h", "m1", &serde_json::json!({ "model": "m1" })).await;
+        assert_eq!(result.unwrap(), "[{\"fieldId\":\"f1\",\"value\":\"张三\"}]");
+        assert!(timing.first_byte.is_some());
+        assert_eq!(timing.timeout_stage, None);
         let request = server.join().unwrap();
         assert!(request.contains(r#""stream":true"#), "{request}");
     }
 
-    /// 推理模型想得久：总耗时超过空闲时限好几倍，但一直有内容回来，不能被掐断。
+    /// 首次回复时限过了仍在持续收到数据，可以继续流式接收。
     #[tokio::test]
     async fn a_slow_stream_that_keeps_sending_is_not_cut_off() {
         let mut steps: Vec<(u64, String)> = (0..8).map(|_| (300, reasoning("……"))).collect();
         steps.push((300, delta("[]")));
         steps.push((0, "data: [DONE]\n\n".to_string()));
-        let (url, server) = serve_paced(SSE_HEAD, steps, false);
-        let client = ChatClient::streaming(limits(5_000, 1_000, 10_000)).unwrap();
+        let (url, server) = serve_paced(SSE_HEAD, steps);
+        let limits = limits(2_000, 1_000, 10_000);
+        let client = ChatClient::streaming(limits).unwrap();
         let started = Instant::now();
         let text = client.chat(&url, "sk-test", "h", "m1", &Value::Null).await.unwrap();
         assert_eq!(text, "[]");
-        assert!(started.elapsed() > Duration::from_millis(2_000), "{:?}", started.elapsed());
+        assert!(started.elapsed() > limits.first_reply, "{:?}", started.elapsed());
         server.join().unwrap();
     }
 
     #[tokio::test]
     async fn a_stream_that_goes_quiet_stops_at_the_idle_limit() {
-        let (url, _server) = serve_paced(SSE_HEAD, vec![(0, reasoning("想到一半"))], true);
+        let steps = vec![(0, delta("部分正文")), (1_200, "data: [DONE]\n\n".into())];
+        let (url, server) = serve_paced(SSE_HEAD, steps);
         let client = ChatClient::streaming(limits(5_000, 500, 10_000)).unwrap();
-        let started = Instant::now();
-        let err = client.chat(&url, "sk-test", "example.com", "m1", &Value::Null).await.unwrap_err();
+        let (result, timing) = client.chat_timed(&url, "sk-test", "example.com", "m1", &Value::Null).await;
+        server.join().unwrap();
+        let err = result.unwrap_err();
         assert_eq!(err.code, "AI_TIMEOUT");
         assert!(err.message.contains("秒没有收到新内容"), "{}", err.message);
         assert!(err.message.contains("example.com · m1"), "{}", err.message);
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(timing.first_byte.is_some());
+        assert_eq!(timing.timeout_stage, Some(TimeoutStage::Body));
     }
 
     #[tokio::test]
     async fn a_stream_that_never_finishes_stops_at_the_total_limit() {
-        let steps = (0..40).map(|_| (100, ": keep-alive\n\n".to_string())).collect();
-        let (url, _server) = serve_paced(SSE_HEAD, steps, true);
-        let client = ChatClient::streaming(limits(5_000, 1_000, 1_000)).unwrap();
+        let steps = (0..40).map(|_| (100, delta("续"))).collect();
+        let (url, server) = serve_paced(SSE_HEAD, steps);
+        let client = ChatClient::streaming(limits(800, 600, 1_000)).unwrap();
         let started = Instant::now();
-        let err = client.chat(&url, "sk-test", "h", "m1", &Value::Null).await.unwrap_err();
+        let (result, timing) = client.chat_timed(&url, "sk-test", "h", "m1", &Value::Null).await;
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        server.join().unwrap();
+        let err = result.unwrap_err();
         assert_eq!(err.code, "AI_TIMEOUT");
         assert!(err.message.contains("生成超过 1 秒还没有完成"), "{}", err.message);
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(timing.first_byte.is_some());
+        assert_eq!(timing.timeout_stage, Some(TimeoutStage::Body));
     }
 
+    /// 普通 JSON 正文可以晚于流式空闲时限，只要赶上首次回复的时限。
     #[tokio::test]
-    async fn no_reply_at_all_stops_at_the_first_reply_limit() {
-        let url = accept_and_hang();
-        let client = ChatClient::streaming(limits(1_000, 60_000, 600_000)).unwrap();
-        let err = client.chat(&url, "sk-test", "example.com", "m1", &Value::Null).await.unwrap_err();
+    async fn a_provider_that_ignores_stream_uses_the_first_reply_limit_instead_of_idle() {
+        let reply = String::from_utf8(ok_reply("[]")).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let (url, server) = serve_paced(&format!("{head}\r\n\r\n"), vec![(600, body.into())]);
+        let client = ChatClient::streaming(limits(2_000, 250, 5_000)).unwrap();
+        let (result, timing) = client.chat_timed(&url, "sk-test", "h", "m1", &Value::Null).await;
+        let request = server.join().unwrap();
+        assert_eq!(result.unwrap(), "[]");
+        assert!(request.contains(r#""stream":true"#), "{request}");
+        assert!(timing.first_byte.is_some());
+        assert_eq!(timing.timeout_stage, None);
+    }
+
+    /// 响应头和普通 JSON 正文共用同一个首次回复时限。
+    #[tokio::test]
+    async fn a_provider_that_ignores_stream_times_out_if_the_whole_reply_takes_too_long() {
+        let reply = String::from_utf8(ok_reply("[]")).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let steps = vec![(500, format!("{head}\r\n\r\n")), (750, body.into())];
+        let (url, server) = serve_paced("", steps);
+        let client = ChatClient::streaming(limits(1_000, 250, 5_000)).unwrap();
+        let (result, timing) = client.chat_timed(&url, "sk-test", "h", "m1", &Value::Null).await;
+        server.join().unwrap();
+        let err = result.unwrap_err();
         assert_eq!(err.code, "AI_TIMEOUT");
         assert!(err.message.contains("等了 1 秒"), "{}", err.message);
-    }
-
-    /// 流式接收的三种超时也分阶段（#299）：没等到响应头算等首字节，之后的空闲和总时长算读正文。
-    #[tokio::test]
-    async fn streamed_timeouts_name_their_stage() {
-        let client = ChatClient::streaming(limits(1_000, 500, 10_000)).unwrap();
-        let (result, timing) = client.chat_timed(&accept_and_hang(), "sk-test", "h", "m1", &Value::Null).await;
-        assert_eq!(result.unwrap_err().code, "AI_TIMEOUT");
-        assert_eq!((timing.first_byte, timing.timeout_stage), (None, Some(TimeoutStage::FirstByte)));
-
-        let (url, _server) = serve_paced(SSE_HEAD, vec![(0, reasoning("想到一半"))], true);
-        let (result, timing) = client.chat_timed(&url, "sk-test", "h", "m1", &Value::Null).await;
-        assert_eq!(result.unwrap_err().code, "AI_TIMEOUT");
+        assert!(timing.first_byte.is_some());
         assert_eq!(timing.timeout_stage, Some(TimeoutStage::Body));
-        assert!(timing.first_byte.is_some(), "{timing:?}");
-    }
-
-    /// 不支持流式的服务商忽略 `stream`，照旧回整段 JSON：照常解析。
-    #[tokio::test]
-    async fn a_provider_that_ignores_stream_is_read_as_one_json_reply() {
-        let (base, server) = serve_raw(ok_reply("[]"));
-        let client = ChatClient::streaming(limits(5_000, 1_000, 5_000)).unwrap();
-        let text = client.chat(&format!("{base}/v1/chat/completions"), "sk-test", "h", "m1", &Value::Null).await.unwrap();
-        assert_eq!(text, "[]");
-        server.join().unwrap();
     }
 
     #[tokio::test]
@@ -950,22 +952,23 @@ mod tests {
             (0, delta("[{\"fieldId\":")),
             (0, "data: {\"error\":{\"message\":\"overloaded\"}}\n\n".to_string()),
         ];
-        let (url, _server) = serve_paced(SSE_HEAD, steps, false);
+        let (url, server) = serve_paced(SSE_HEAD, steps);
         let client = ChatClient::streaming(limits(5_000, 1_000, 5_000)).unwrap();
         let err = client.chat(&url, "sk-test", "h", "m1", &Value::Null).await.unwrap_err();
+        server.join().unwrap();
         assert_eq!(err.code, "AI_BAD_RESPONSE");
         assert!(!err.message.contains("overloaded"), "服务商的报错原文不进界面：{}", err.message);
     }
 
     #[tokio::test]
     async fn a_streamed_http_error_keeps_its_status() {
-        let (url, _server) = serve_paced(
+        let (url, server) = serve_paced(
             "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
             vec![],
-            false,
         );
         let client = ChatClient::streaming(limits(5_000, 1_000, 5_000)).unwrap();
         let err = client.chat(&url, "sk-test", "h", "m1", &Value::Null).await.unwrap_err();
+        server.join().unwrap();
         assert_eq!(err.code, "AI_HTTP_429");
     }
 

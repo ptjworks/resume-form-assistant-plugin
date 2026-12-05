@@ -11,7 +11,7 @@ const { ETHNIC, selectItem, wireSelect } = require("./helpers/beisen-form.js");
 function load(html, timeoutMs = 200) {
   const dom = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "region-data.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  for (const file of ["ai-helpers.js", "region-data.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
   const api = w.ResumeProControls.create({ timeoutMs, settleMs: 35, isVisible: (el) => !el.closest("[hidden]") });
   return { w, doc: w.document, api };
 }
@@ -160,6 +160,24 @@ test("Moka: the bilingual option is chosen by its Chinese part", async () => {
   assert.deepEqual(h.clicks, ["男/Male"]);
   assert.equal(h.input.value, "男/Male");
   assert.equal(h.api.check(h.target).ok, true);
+});
+
+// PR #645 审查：英文月份名的值点开的是列表时按原文匹配，组件上已经显示的也不再点开（和认英文日期之前一样）。
+test("a list option written as an English month-name date is still chosen by its text", async () => {
+  const h = moka({ choices: ["Aug 2023", "Sep 2023"] });
+  const result = await h.api.operate(h.target, "Sep 2023");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.clicks, ["Sep 2023"]);
+  assert.equal(h.input.value, "Sep 2023");
+});
+
+test("a dropdown already showing the English month-name date is accepted without being opened", async () => {
+  const h = moka({ choices: ["Aug 2023", "Sep 2023"] });
+  h.input.value = "Sep 2023";
+  const result = await h.api.operate(h.target, "Sep 2023");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.clicks, []);
+  assert.equal(h.doc.querySelector(".sd-Dropdown-dropdown-2Lm"), null, "the list is not opened");
 });
 
 test("Moka: a recognized menu can open with just one exact option", async (t) => {

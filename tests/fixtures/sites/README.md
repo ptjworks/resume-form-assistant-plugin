@@ -22,10 +22,13 @@
 node scripts/eval-deep-analysis.mjs --mock expected
 ```
 
-真实模型**会产生费用**，只在改提示词或更新推荐模型时手动运行，不进 CI。Key 只从环境变量读，不写进命令行历史或结果文件：
+真实模型**计入 OpenCode Go 额度**，只在改提示词或更新推荐模型时手动运行，不进 CI。请求走 `scripts/lib/model-client.mjs`
+（只接 OpenCode Go，和桌面的强档一样流式：60 秒没有新内容算卡住，总共 600 秒），Key 和地址只从环境变量读，用 1Password 注入：
 
 ```bash
-RESUME_PRO_EVAL_API_KEY=... node scripts/eval-deep-analysis.mjs --base-url https://api.example.com/v1 --model some-model --confirm-paid --out eval-result.json
+op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（用 __DEFAULT__ 时再加 OPENCODE_DEFAULT_MODEL）op:// 引用的仓库外文件> -- node scripts/eval-deep-analysis.mjs --model <id 或 __DEFAULT__> --confirm-paid --out eval-result.json
 ```
+
+`--out` 是跑分的统一格式，主指标是字段 F1（召回和准确的调和平均）。
 
 输出每份语料和合计的：字段召回率、字段准确率、控件类型准确率、非法输出比例（说明书没通过插件校验）、触碰禁止按钮的次数、耗时，以及服务商返回的 token 用量（拿不到时为空）。

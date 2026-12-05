@@ -1,7 +1,6 @@
-// 插件的 resume-utils.js / ai-helpers.js 是自包含 IIFE：没有 CommonJS 时把 API 挂到 globalThis。
-// 与 profile.ts 同一做法：副作用导入一次，再给 TS 一个有类型的入口。
-import "./resume-utils.js";
-import "./ai-helpers.js";
+// 直接导入插件的解析辅助文件，从 globalThis 取出 API 并提供类型。
+import "../../../extension/resume-utils.js";
+import "../../../extension/ai-helpers.js";
 
 export interface ParsedField {
   group: string;

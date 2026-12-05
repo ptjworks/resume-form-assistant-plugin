@@ -1,0 +1,47 @@
+{
+  "source": "真实组件库 Element Plus 2.14.6 el-select（filterable），tests/fixtures/control-adapters/custom-element.html 点开、选「硕士」后保存；弹层预先挂在 body 下藏着，点开时才显示",
+  "family": "element",
+  "anchor": "#degree",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~.el-select:has(#degree)"
+  ],
+  "input": [
+    null,
+    "#degree"
+  ],
+  "options": ".el-select__popper:not([data-vis]) .el-select-dropdown__item",
+  "display": [
+    ".el-select:has(#degree)",
+    ".el-select__wrapper:has(#degree)",
+    ".el-select__selection:has(#degree)",
+    ".el-select__wrapper:has(#degree) .el-select__placeholder",
+    ".el-select__wrapper:has(#degree) .el-select__placeholder > span"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "rename",
+    "map": [
+      [
+        "el-",
+        "vk-"
+      ]
+    ],
+    "note": "类名前缀 el- 换成 vk-"
+  },
+  "sim": {
+    "value": "硕士",
+    "steps": [
+      {
+        "on": "mousedown click",
+        "within": "~.el-select:has(#degree)"
+      },
+      {
+        "on": "click",
+        "within": "~.el-select-dropdown__item:has(span)"
+      }
+    ]
+  }
+}

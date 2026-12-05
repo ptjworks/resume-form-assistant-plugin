@@ -9,6 +9,7 @@ import type {
   TodoView,
 } from "./api.ts";
 import { dialog as dialogEl, input, maybe, must } from "./dom.ts";
+import { escapeHtml } from "./html.ts";
 import {
   createApplicationsController,
   eventLabel,
@@ -73,14 +74,6 @@ function attrValue(value: string) {
 function initialOf(name: string | null | undefined) {
   const first = Array.from(String(name ?? "").trim())[0];
   return first ? first.toUpperCase() : "?";
-}
-
-function escapeHtml(value: unknown) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 function formatTime(value: string | null | undefined) {
@@ -1127,6 +1120,18 @@ export function mountApplications(invoke: Invoke, options: ApplicationsOptions =
     if (newBar.hidden) setNewBar(true);
     else input("nb-company").focus();
   }
+  async function prefillNewApplication(
+    company: string, title: string, location: string, url: string, showApplications: () => Promise<boolean>,
+  ) {
+    if (newSaving) return "上一条岗位正在保存，请稍后再试。";
+    const fields = ["nb-company", "nb-title", "nb-location", "nb-url"].map(input);
+    if (fields.some(field => field.value.trim()) && !window.confirm("替换新增栏中尚未保存的岗位信息？")) return;
+    if (!(await showApplications())) return;
+    const values = [company, title, location, url];
+    fields.forEach((field, index) => { field.value = values[index]; });
+    must("nb-msg").textContent = "";
+    openNewBar();
+  }
   function resetNewBar() {
     for (const id of ["nb-company", "nb-title", "nb-location", "nb-url"]) input(id).value = "";
     must("nb-msg").textContent = "";
@@ -1252,5 +1257,5 @@ export function mountApplications(invoke: Invoke, options: ApplicationsOptions =
   /** 从日历页跳来：展开这一条申请（和从心得页跳来是同一套展开逻辑，回收站里的会说明去哪恢复）。 */
   const openApplication = (id: string) => openFromNotes(id, false);
 
-  return { refreshList, refreshView, reloadArchive, openFromNotes, openApplication, flushPending: () => { flushNoteDraft(); return flushPending(); }, openNewBar, ctl };
+  return { refreshList, refreshView, reloadArchive, openFromNotes, openApplication, flushPending: () => { flushNoteDraft(); return flushPending(); }, openNewBar, prefillNewApplication, ctl };
 }

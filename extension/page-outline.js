@@ -3,6 +3,7 @@
 // 给每个候选分配临时编号（e1、e2…）。编号和元素的对应只放在返回值的内存里，不写进网页 DOM。
 // 从不读取输入框的值；密码框、文件框、验证码一类整体跳过；所有文字都过同一套脱敏。
 (function attachResumeProPageOutline(scope) {
+  const isBossCampus = typeof require === "function" ? require("./boss-campus.js").isBossCampus : scope.ResumeProIsBossCampus;
   const MAX_SEGMENT = 40;
   const MAX_CHARS = 40000;
   const MAX_PARTS = 3;
@@ -327,7 +328,7 @@
       add(el, { type: "button", element: el, ...describeButton(el), frame: ctx.frame });
     }
 
-    const campusTitle = (root.ownerDocument || root).location?.hostname === "xiaoyuan.zhipin.com"
+    const campusTitle = isBossCampus((root.ownerDocument || root).location?.hostname)
       ? "form.ui-form .render-map-container > .group-part-container > .group-part-title > .text-part .label-text" : "";
     const clueSelector = campusTitle ? `${TEXT_CLUE_SELECTOR}, ${campusTitle}` : TEXT_CLUE_SELECTOR;
     for (const el of Array.from(root.querySelectorAll(clueSelector))) {

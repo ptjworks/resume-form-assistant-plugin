@@ -60,7 +60,7 @@ test("插件文件在 extension/ 里，包根目录仍直接是 manifest.json", 
     const { names, comment } = readZipListing(zip);
     const files = names.filter((name) => !name.endsWith("/"));
     assert.deepEqual(files.sort(), listPluginArchive(repo).sort());
-    for (const name of ["manifest.json", "background.js", "link/worker.mjs", "icons/icon16.png", "README.md", "LICENSE"]) {
+    for (const name of ["manifest.json", "background.js", "boss-campus.js", "link/worker.mjs", "icons/icon16.png", "README.md", "LICENSE"]) {
       assert.ok(files.includes(name), name);
     }
     assert.equal(names.some((name) => name.startsWith(`${PLUGIN_DIR}/`)), false);

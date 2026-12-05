@@ -1,4 +1,5 @@
 (function attachControls(scope) {
+  const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   // These are the shared #219 types. Component libraries are implementation details,
   // never new control kinds or instructions supplied by a model.
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
@@ -79,7 +80,7 @@
       if (ctx.kind === 'checkbox' && ctx.el.type !== 'checkbox') return 'unsupported_control';
       if (ctx.kind === 'radio' && ctx.nodes.some(el => ctx.customRadio ? isInput(el) : el.type !== 'radio')) return 'unsupported_control';
       if (ctx.kind !== 'radio' && ctx.nodes.some(el => el.disabled)) return 'control_disabled';
-      if (ctx.el.ownerDocument?.location?.hostname === 'xiaoyuan.zhipin.com'
+      if (isBossCampus(ctx.el.ownerDocument?.location?.hostname)
         && ctx.el.closest('form.ui-form .form-item.lock')) return 'control_disabled';
       if (['custom-select', 'cascader'].includes(ctx.kind)) {
         const info = scope.ResumeProCustomControls?.describe(ctx.entry);
@@ -664,7 +665,8 @@
       const find = (node, selector) => node.querySelector(antd(node, selector));
       if (popup.querySelectorAll(antd(popup, '.ant-picker-panel')).length !== (range ? 2 : 1)) return { reason: 'unsupported_control' };
       const mode = find(popup, '.ant-picker-month-panel') ? 'month' : find(popup, '.ant-picker-year-panel') ? 'year' : 'date';
-      const expected = mode === 'year' ? String(raw).match(/^\s*(\d{4})(?:年|\b)/)?.[1] : helpers?.normalizeDateValue?.(raw, mode);
+      const expected = mode === 'year' ? String(helpers?.numericDateText?.(raw) ?? raw).match(/^\s*(\d{4})(?:年|\b)/)?.[1]
+        : helpers?.normalizeDateValue?.(raw, mode);
       if (!expected || !(mode === 'year' ? /^\d{4}$/ : mode === 'month' ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(expected)) return { reason: 'invalid_date' };
       const year = Number(expected.slice(0, 4));
       if (year < 1900 || year > 2100) return { reason: 'invalid_date' };

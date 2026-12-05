@@ -1,0 +1,6609 @@
+{
+  "at": "2026-12-05T05:39:10.242Z",
+  "tasks": [
+    "fill-keys",
+    "fill-values",
+    "deep-analysis",
+    "control-recognition",
+    "resume-parse"
+  ],
+  "fullRuns": {
+    "fill-keys": 3,
+    "fill-values": 3,
+    "deep-analysis": 3,
+    "control-recognition": 3,
+    "resume-parse": 3
+  },
+  "models": [
+    {
+      "model": "kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.991,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 1,
+          "min": 1,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1040,
+            "output": 1677,
+            "reasoning": 1441,
+            "cached": 85,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15606,
+            "output": 25161,
+            "reasoning": 21619
+          },
+          "latency": {
+            "p50": 9859,
+            "p90": 48312,
+            "ttfbP50": 1969
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.984,
+          "min": 0.984,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4024,
+            "output": 1282,
+            "reasoning": 1044,
+            "cached": 256,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 60354,
+            "output": 19234,
+            "reasoning": 15663
+          },
+          "latency": {
+            "p50": 10623,
+            "p90": 18145,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.992,
+          "min": 0.992,
+          "max": 0.992,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4851,
+            "output": 1745,
+            "reasoning": 1509,
+            "cached": 768,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 72771,
+            "output": 26171,
+            "reasoning": 22634
+          },
+          "latency": {
+            "p50": 15188,
+            "p90": 31490,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.987,
+          "min": 0.984,
+          "max": 0.99,
+          "wrongRate": 0.001,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.97,
+          "precision": 0.999,
+          "recall": 0.976,
+          "dateFormatRate": 0.766,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5218,
+            "output": 2391,
+            "reasoning": 1720,
+            "cached": 0,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 125226,
+            "output": 57383,
+            "reasoning": 41272
+          },
+          "latency": {
+            "p50": 20695,
+            "p90": 24802,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.020409,
+        "official": 0.020409,
+        "officialMissing": false,
+        "officialKind": "参考价"
+      },
+      "quota": {
+        "weekly": 3,
+        "monthly": 1,
+        "runs": 5,
+        "spentUsd": 1.7975,
+        "estimatedMonthly": 2.996
+      },
+      "requests": 69,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 273957,
+        "output": 127949,
+        "reasoning": 101188
+      },
+      "exhausted": null
+    },
+    {
+      "model": "qwen4-max",
+      "name": "Qwen4 Max",
+      "protocol": "messages",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.981,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "messages",
+          "primary": 0.975,
+          "min": 0.963,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 996,
+            "output": 587,
+            "reasoning": null,
+            "cached": 751,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14937,
+            "output": 8798,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 6129,
+            "p90": 13436,
+            "ttfbP50": 1588
+          }
+        },
+        "fill-keys": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.984,
+          "min": 0.984,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4103,
+            "output": 754,
+            "reasoning": null,
+            "cached": 614,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 20516,
+            "output": 3771,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 8225,
+            "p90": 10681,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.992,
+          "min": 0.992,
+          "max": 0.992,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5032,
+            "output": 794,
+            "reasoning": null,
+            "cached": 819,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 25160,
+            "output": 3971,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 8591,
+            "p90": 10811,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 1,
+          "label": "字段F1",
+          "protocol": "messages",
+          "primary": 0.974,
+          "min": 0.974,
+          "max": 0.974,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.955,
+          "precision": 0.984,
+          "recall": 0.965,
+          "dateFormatRate": 0.763,
+          "emptyResults": 0,
+          "answers": 8,
+          "requests": 8,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5729,
+            "output": 1093,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 8
+          },
+          "totals": {
+            "input": 45834,
+            "output": 8742,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 9159,
+            "p90": 13620,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.008673,
+        "official": 0.009494,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 1,
+        "runs": 4,
+        "spentUsd": 0.2472,
+        "estimatedMonthly": 1.648
+      },
+      "requests": 33,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 106447,
+        "output": 25282,
+        "reasoning": null
+      },
+      "exhausted": null
+    },
+    {
+      "model": "kimi-k3",
+      "name": "Kimi K3",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.98,
+      "taskCount": 3,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 1,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.963,
+          "min": 0.963,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1040,
+            "output": 1528,
+            "reasoning": 1302,
+            "cached": 0,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 5202,
+            "output": 7641,
+            "reasoning": 6511
+          },
+          "latency": {
+            "p50": 13272,
+            "p90": 31093,
+            "ttfbP50": 2161
+          }
+        },
+        "fill-keys": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.984,
+          "min": 0.984,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4024,
+            "output": 1327,
+            "reasoning": 1094,
+            "cached": 0,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 20118,
+            "output": 6636,
+            "reasoning": 5471
+          },
+          "latency": {
+            "p50": 10149,
+            "p90": 20910,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.992,
+          "min": 0.992,
+          "max": 0.992,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4851,
+            "output": 1510,
+            "reasoning": 1274,
+            "cached": 0,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 24257,
+            "output": 7551,
+            "reasoning": 6372
+          },
+          "latency": {
+            "p50": 12498,
+            "p90": 22333,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.031979,
+        "official": 0.031979,
+        "officialMissing": false,
+        "officialKind": "参考价"
+      },
+      "quota": {
+        "weekly": 2,
+        "monthly": 1,
+        "runs": 2,
+        "spentUsd": 0.4762,
+        "estimatedMonthly": 3.174
+      },
+      "requests": 15,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 49577,
+        "output": 21828,
+        "reasoning": 18354
+      },
+      "exhausted": null
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "protocol": "messages",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.974,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "messages",
+          "primary": 0.975,
+          "min": 0.95,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 261,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1761,
+            "output": 492,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 261
+          },
+          "totals": {
+            "input": 459621,
+            "output": 128430,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 2913,
+            "p90": 4492,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "messages",
+          "primary": 0.963,
+          "min": 0.963,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1576,
+            "output": 955,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 23643,
+            "output": 14326,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 4022,
+            "p90": 7485,
+            "ttfbP50": 3585
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.968,
+          "min": 0.952,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 6967,
+            "output": 1225,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 104505,
+            "output": 18370,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 5820,
+            "p90": 6965,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.979,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 8342,
+            "output": 1424,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 125130,
+            "output": 21364,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 6193,
+            "p90": 8928,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "messages",
+          "primary": 0.983,
+          "min": 0.978,
+          "max": 0.988,
+          "wrongRate": 0.005,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.872,
+          "precision": 0.992,
+          "recall": 0.974,
+          "dateFormatRate": 0.763,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 8233,
+            "output": 1477,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 197595,
+            "output": 35445,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 4355,
+            "p90": 8813,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.001309,
+        "official": 0.001309,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.2,
+        "estimatedMonthly": 1.333
+      },
+      "requests": 330,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 910494,
+        "output": 217935,
+        "reasoning": null
+      },
+      "exhausted": null
+    },
+    {
+      "model": "grok-4.7",
+      "name": "Grok 4.7",
+      "protocol": "responses",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.971,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 1,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "responses",
+          "primary": 0.963,
+          "min": 0.963,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 2263,
+            "output": 2877,
+            "reasoning": 2623,
+            "cached": 1690,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 11317,
+            "output": 14383,
+            "reasoning": 13117
+          },
+          "latency": {
+            "p50": 32249,
+            "p90": 45304,
+            "ttfbP50": 1709
+          }
+        },
+        "fill-keys": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.952,
+          "min": 0.952,
+          "max": 0.952,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 6123,
+            "output": 3458,
+            "reasoning": 3191,
+            "cached": 1152,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 30616,
+            "output": 17289,
+            "reasoning": 15955
+          },
+          "latency": {
+            "p50": 30982,
+            "p90": 71739,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.976,
+          "min": 0.976,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 7138,
+            "output": 3080,
+            "reasoning": 2807,
+            "cached": 1382,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 35688,
+            "output": 15399,
+            "reasoning": 14035
+          },
+          "latency": {
+            "p50": 31840,
+            "p90": 36528,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 1,
+          "label": "字段F1",
+          "protocol": "responses",
+          "primary": 0.994,
+          "min": 0.994,
+          "max": 0.994,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.909,
+          "precision": 1,
+          "recall": 0.988,
+          "dateFormatRate": 0.784,
+          "emptyResults": 0,
+          "answers": 8,
+          "requests": 8,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 6859,
+            "output": 3194,
+            "reasoning": 2393,
+            "cached": 1184,
+            "withUsage": 8
+          },
+          "totals": {
+            "input": 54868,
+            "output": 25554,
+            "reasoning": 19146
+          },
+          "latency": {
+            "p50": 21190,
+            "p90": 48230,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.031265,
+        "official": 0.031265,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 2,
+        "monthly": 1,
+        "runs": 2,
+        "spentUsd": 0.6548,
+        "estimatedMonthly": 4.366
+      },
+      "requests": 23,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 132489,
+        "output": 72625,
+        "reasoning": 62253
+      },
+      "exhausted": null
+    },
+    {
+      "model": "minimax-m3.1-flash",
+      "name": "MiniMax M3.1 Flash",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 20,
+      "describeError": null,
+      "average": 0.971,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.908,
+          "min": 0.875,
+          "max": 0.925,
+          "wrongRate": 0.029,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.017,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 261,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1266,
+            "output": 982,
+            "reasoning": 934,
+            "cached": 664,
+            "withUsage": 261
+          },
+          "totals": {
+            "input": 330403,
+            "output": 256285,
+            "reasoning": 243729
+          },
+          "latency": {
+            "p50": 3486,
+            "p90": 15771,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 1,
+          "min": 1,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1114,
+            "output": 1915,
+            "reasoning": 1659,
+            "cached": 118,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 16710,
+            "output": 28718,
+            "reasoning": 24884
+          },
+          "latency": {
+            "p50": 11393,
+            "p90": 20497,
+            "ttfbP50": 955
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.984,
+          "min": 0.984,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4278,
+            "output": 1236,
+            "reasoning": 1007,
+            "cached": 913,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 64176,
+            "output": 18533,
+            "reasoning": 15111
+          },
+          "latency": {
+            "p50": 6702,
+            "p90": 15312,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.992,
+          "min": 0.992,
+          "max": 0.992,
+          "wrongRate": 0.003,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5071,
+            "output": 1567,
+            "reasoning": 1337,
+            "cached": 1536,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 76059,
+            "output": 23510,
+            "reasoning": 20058
+          },
+          "latency": {
+            "p50": 7486,
+            "p90": 15376,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.969,
+          "min": 0.961,
+          "max": 0.977,
+          "wrongRate": 0.007,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.883,
+          "precision": 0.967,
+          "recall": 0.97,
+          "dateFormatRate": 0.766,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5004,
+            "output": 3921,
+            "reasoning": 2913,
+            "cached": 301,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 120102,
+            "output": 94108,
+            "reasoning": 69917
+          },
+          "latency": {
+            "p50": 15801,
+            "p90": 66421,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.00126,
+        "official": 0.001252,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.3143,
+        "estimatedMonthly": 1.571
+      },
+      "requests": 330,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 607450,
+        "output": 421154,
+        "reasoning": 373699
+      },
+      "exhausted": null
+    },
+    {
+      "model": "step-5",
+      "name": "Step 5",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.967,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 1,
+          "min": 1,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 987,
+            "output": 2063,
+            "reasoning": 1804,
+            "cached": 734,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14802,
+            "output": 30942,
+            "reasoning": 27062
+          },
+          "latency": {
+            "p50": 10815,
+            "p90": 33873,
+            "ttfbP50": 1254
+          }
+        },
+        "fill-keys": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.968,
+          "min": 0.968,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4239,
+            "output": 1507,
+            "reasoning": 1261,
+            "cached": 499,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 21195,
+            "output": 7536,
+            "reasoning": 6303
+          },
+          "latency": {
+            "p50": 8424,
+            "p90": 49085,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.92,
+          "min": 0.92,
+          "max": 0.92,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5128,
+            "output": 2625,
+            "reasoning": 2403,
+            "cached": 614,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 25639,
+            "output": 13125,
+            "reasoning": 12016
+          },
+          "latency": {
+            "p50": 13641,
+            "p90": 36493,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 1,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.979,
+          "min": 0.979,
+          "max": 0.979,
+          "wrongRate": 0.004,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.955,
+          "precision": 0.977,
+          "recall": 0.98,
+          "dateFormatRate": 0.763,
+          "emptyResults": 0,
+          "answers": 8,
+          "requests": 8,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5121,
+            "output": 5126,
+            "reasoning": 4312,
+            "cached": 120,
+            "withUsage": 8
+          },
+          "totals": {
+            "input": 40970,
+            "output": 41006,
+            "reasoning": 34495
+          },
+          "latency": {
+            "p50": 37007,
+            "p90": 87911,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.007859,
+        "official": 0.008452,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 0,
+        "runs": 4,
+        "spentUsd": 0.3369,
+        "estimatedMonthly": 2.246
+      },
+      "requests": 33,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 102606,
+        "output": 92609,
+        "reasoning": 79876
+      },
+      "exhausted": null
+    },
+    {
+      "model": "glm-5.4",
+      "name": "GLM-5.4",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.967,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.923,
+          "min": 0.923,
+          "max": 0.923,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 963,
+            "output": 1061,
+            "reasoning": 854,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14448,
+            "output": 15913,
+            "reasoning": 12813
+          },
+          "latency": {
+            "p50": 8958,
+            "p90": 26345,
+            "ttfbP50": 1804
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.981,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 3997,
+            "output": 1825,
+            "reasoning": 1604,
+            "cached": 1323,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 59955,
+            "output": 27369,
+            "reasoning": 24064
+          },
+          "latency": {
+            "p50": 17687,
+            "p90": 45630,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.984,
+          "min": 0.984,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4849,
+            "output": 1786,
+            "reasoning": 1565,
+            "cached": 1877,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 72729,
+            "output": 26791,
+            "reasoning": 23473
+          },
+          "latency": {
+            "p50": 17600,
+            "p90": 32305,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.981,
+          "min": 0.98,
+          "max": 0.982,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.898,
+          "precision": 1,
+          "recall": 0.962,
+          "dateFormatRate": 0.777,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5191,
+            "output": 1854,
+            "reasoning": 1221,
+            "cached": 1733,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 124584,
+            "output": 44497,
+            "reasoning": 29300
+          },
+          "latency": {
+            "p50": 17974,
+            "p90": 29715,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.012116,
+        "official": 0.011205,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 3,
+        "monthly": 3,
+        "runs": 5,
+        "spentUsd": 0.7824,
+        "estimatedMonthly": 5.216
+      },
+      "requests": 69,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 271716,
+        "output": 114570,
+        "reasoning": 89650
+      },
+      "exhausted": null
+    },
+    {
+      "model": "muse-spark-1.3-contributor",
+      "name": "Muse Spark 1.3 Contributor",
+      "protocol": "responses",
+      "productUsable": false,
+      "training": true,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.965,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "responses",
+          "primary": 0.942,
+          "min": 0.9,
+          "max": 0.975,
+          "wrongRate": 0.029,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.008,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 265,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1122,
+            "output": 2062,
+            "reasoning": 2008,
+            "cached": 790,
+            "withUsage": 265
+          },
+          "totals": {
+            "input": 297335,
+            "output": 546535,
+            "reasoning": 532103
+          },
+          "latency": {
+            "p50": 12561,
+            "p90": 29973,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "responses",
+          "primary": 0.949,
+          "min": 0.923,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 951,
+            "output": 3070,
+            "reasoning": 2841,
+            "cached": 602,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14259,
+            "output": 46052,
+            "reasoning": 42610
+          },
+          "latency": {
+            "p50": 15373,
+            "p90": 24198,
+            "ttfbP50": 15301
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.976,
+          "min": 0.968,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4051,
+            "output": 2066,
+            "reasoning": 1839,
+            "cached": 352,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 60765,
+            "output": 30993,
+            "reasoning": 27585
+          },
+          "latency": {
+            "p50": 12275,
+            "p90": 22097,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.976,
+          "min": 0.976,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4946,
+            "output": 2934,
+            "reasoning": 2706,
+            "cached": 471,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 74196,
+            "output": 44008,
+            "reasoning": 40589
+          },
+          "latency": {
+            "p50": 14210,
+            "p90": 34639,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "responses",
+          "primary": 0.983,
+          "min": 0.978,
+          "max": 0.986,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.744,
+          "precision": 1,
+          "recall": 0.966,
+          "dateFormatRate": 0.784,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5167,
+            "output": 3593,
+            "reasoning": 2940,
+            "cached": 3188,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 124011,
+            "output": 86239,
+            "reasoning": 70569
+          },
+          "latency": {
+            "p50": 18281,
+            "p90": 26249,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.000784,
+        "official": 0.000784,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 7,
+        "spentUsd": 0.1777,
+        "estimatedMonthly": 0.296
+      },
+      "requests": 334,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 570566,
+        "output": 753827,
+        "reasoning": 713456
+      },
+      "exhausted": null
+    },
+    {
+      "model": "qwen3.8-flash",
+      "name": "Qwen3.8 Flash",
+      "protocol": "messages",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 30,
+      "describeError": null,
+      "average": 0.965,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "messages",
+          "primary": 0.933,
+          "min": 0.925,
+          "max": 0.95,
+          "wrongRate": 0.022,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.008,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 260,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1203,
+            "output": 1588,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 260
+          },
+          "totals": {
+            "input": 312863,
+            "output": 412840,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 9888,
+            "p90": 35178,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "messages",
+          "primary": 0.963,
+          "min": 0.963,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1022,
+            "output": 1768,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15327,
+            "output": 26522,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 9894,
+            "p90": 38325,
+            "ttfbP50": 1099
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.965,
+          "min": 0.96,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4129,
+            "output": 2986,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 61938,
+            "output": 44785,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 27787,
+            "p90": 51441,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.979,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5058,
+            "output": 3463,
+            "reasoning": null,
+            "cached": 819,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 75870,
+            "output": 51945,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 27511,
+            "p90": 59294,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "messages",
+          "primary": 0.984,
+          "min": 0.977,
+          "max": 0.99,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.956,
+          "precision": 0.991,
+          "recall": 0.978,
+          "dateFormatRate": 0.786,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5755,
+            "output": 3868,
+            "reasoning": null,
+            "cached": 3328,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 138126,
+            "output": 92837,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 32491,
+            "p90": 52720,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.002023,
+        "official": 0.001695,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 0,
+        "runs": 7,
+        "spentUsd": 0.3739,
+        "estimatedMonthly": 1.246
+      },
+      "requests": 329,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 604124,
+        "output": 628929,
+        "reasoning": null
+      },
+      "exhausted": null
+    },
+    {
+      "model": "__DEFAULT__",
+      "name": null,
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 100,
+      "describeError": null,
+      "average": 0.965,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.942,
+          "min": 0.925,
+          "max": 0.975,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.008,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 263,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1161,
+            "output": 705,
+            "reasoning": 656,
+            "cached": 661,
+            "withUsage": 263
+          },
+          "totals": {
+            "input": 305340,
+            "output": 185419,
+            "reasoning": 172578
+          },
+          "latency": {
+            "p50": 4590,
+            "p90": 14684,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.963,
+          "min": 0.963,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1001,
+            "output": 931,
+            "reasoning": 695,
+            "cached": 205,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15012,
+            "output": 13958,
+            "reasoning": 10429
+          },
+          "latency": {
+            "p50": 5559,
+            "p90": 27017,
+            "ttfbP50": 1303
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.968,
+          "min": 0.968,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4253,
+            "output": 758,
+            "reasoning": 521,
+            "cached": 418,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 63795,
+            "output": 11368,
+            "reasoning": 7810
+          },
+          "latency": {
+            "p50": 6785,
+            "p90": 10125,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.973,
+          "min": 0.968,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5142,
+            "output": 849,
+            "reasoning": 594,
+            "cached": 68,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 77127,
+            "output": 12740,
+            "reasoning": 8910
+          },
+          "latency": {
+            "p50": 6462,
+            "p90": 11936,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.977,
+          "min": 0.972,
+          "max": 0.981,
+          "wrongRate": 0.005,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 1,
+          "precision": 0.984,
+          "recall": 0.97,
+          "dateFormatRate": 0.771,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5135,
+            "output": 2600,
+            "reasoning": 1873,
+            "cached": 3381,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 123246,
+            "output": 62396,
+            "reasoning": 44961
+          },
+          "latency": {
+            "p50": 14628,
+            "p90": 27058,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.001031,
+        "official": 0.002062,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 1,
+        "runs": 6,
+        "spentUsd": 0.2202,
+        "estimatedMonthly": 0.22
+      },
+      "requests": 332,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 584520,
+        "output": 285881,
+        "reasoning": 244688
+      },
+      "exhausted": null
+    },
+    {
+      "model": "minimax-m4",
+      "name": "MiniMax M4",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.959,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.882,
+          "min": 0.8,
+          "max": 0.923,
+          "wrongRate": 0,
+          "badFormatRate": 0.067,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1107,
+            "output": 1377,
+            "reasoning": 1162,
+            "cached": 857,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 16611,
+            "output": 20658,
+            "reasoning": 17432
+          },
+          "latency": {
+            "p50": 8826,
+            "p90": 56579,
+            "ttfbP50": 1998
+          }
+        },
+        "fill-keys": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.984,
+          "min": 0.984,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4272,
+            "output": 1263,
+            "reasoning": 1041,
+            "cached": 510,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 21359,
+            "output": 6314,
+            "reasoning": 5207
+          },
+          "latency": {
+            "p50": 12394,
+            "p90": 34036,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.992,
+          "min": 0.992,
+          "max": 0.992,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5061,
+            "output": 1507,
+            "reasoning": 1284,
+            "cached": 984,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 25307,
+            "output": 7533,
+            "reasoning": 6420
+          },
+          "latency": {
+            "p50": 23573,
+            "p90": 26093,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 1,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.977,
+          "min": 0.977,
+          "max": 0.977,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 1,
+          "precision": 0.977,
+          "recall": 0.977,
+          "dateFormatRate": 0.79,
+          "emptyResults": 0,
+          "answers": 8,
+          "requests": 8,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5000,
+            "output": 2971,
+            "reasoning": 2216,
+            "cached": 305,
+            "withUsage": 8
+          },
+          "totals": {
+            "input": 40002,
+            "output": 23764,
+            "reasoning": 17729
+          },
+          "latency": {
+            "p50": 26999,
+            "p90": 81837,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.006949,
+        "official": 0.006594,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 0,
+        "runs": 4,
+        "spentUsd": 0.2462,
+        "estimatedMonthly": 1.641
+      },
+      "requests": 33,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 103279,
+        "output": 58269,
+        "reasoning": 46788
+      },
+      "exhausted": null
+    },
+    {
+      "model": "hy4-flash",
+      "name": "Hy4 flash",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 100,
+      "describeError": null,
+      "average": 0.956,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.892,
+          "min": 0.875,
+          "max": 0.9,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.008,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 265,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1126,
+            "output": 1420,
+            "reasoning": 1373,
+            "cached": 48,
+            "withUsage": 265
+          },
+          "totals": {
+            "input": 298319,
+            "output": 376404,
+            "reasoning": 363757
+          },
+          "latency": {
+            "p50": 8568,
+            "p90": 19392,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.963,
+          "min": 0.963,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 971,
+            "output": 2255,
+            "reasoning": 2007,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14565,
+            "output": 33823,
+            "reasoning": 30112
+          },
+          "latency": {
+            "p50": 13163,
+            "p90": 26488,
+            "ttfbP50": 1762
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.973,
+          "min": 0.968,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4186,
+            "output": 3164,
+            "reasoning": 2926,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 62790,
+            "output": 47463,
+            "reasoning": 43892
+          },
+          "latency": {
+            "p50": 15098,
+            "p90": 31300,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.979,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5068,
+            "output": 2542,
+            "reasoning": 2302,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 76017,
+            "output": 38132,
+            "reasoning": 34531
+          },
+          "latency": {
+            "p50": 16702,
+            "p90": 20700,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.974,
+          "min": 0.972,
+          "max": 0.975,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.771,
+          "precision": 0.975,
+          "recall": 0.973,
+          "dateFormatRate": 0.79,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4995,
+            "output": 3454,
+            "reasoning": 2603,
+            "cached": 1536,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 119880,
+            "output": 82900,
+            "reasoning": 62463
+          },
+          "latency": {
+            "p50": 19489,
+            "p90": 26535,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.001182,
+        "official": 0.001256,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.1993,
+        "estimatedMonthly": 0.199
+      },
+      "requests": 334,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 571571,
+        "output": 578722,
+        "reasoning": 534755
+      },
+      "exhausted": null
+    },
+    {
+      "model": "gpt-5.6-luna",
+      "name": "GPT-5.6 Luna",
+      "protocol": "responses",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.954,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "responses",
+          "primary": 0.925,
+          "min": 0.9,
+          "max": 0.95,
+          "wrongRate": 0.007,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.008,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 266,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1222,
+            "output": 202,
+            "reasoning": 150,
+            "cached": 0,
+            "withUsage": 266
+          },
+          "totals": {
+            "input": 325096,
+            "output": 53663,
+            "reasoning": 39937
+          },
+          "latency": {
+            "p50": 2383,
+            "p90": 4636,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "responses",
+          "primary": 0.975,
+          "min": 0.963,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1049,
+            "output": 490,
+            "reasoning": 244,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15741,
+            "output": 7357,
+            "reasoning": 3663
+          },
+          "latency": {
+            "p50": 3260,
+            "p90": 8754,
+            "ttfbP50": 2599
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.968,
+          "min": 0.968,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4310,
+            "output": 493,
+            "reasoning": 271,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 64644,
+            "output": 7397,
+            "reasoning": 4058
+          },
+          "latency": {
+            "p50": 5132,
+            "p90": 6257,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.917,
+          "min": 0.912,
+          "max": 0.928,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5269,
+            "output": 471,
+            "reasoning": 255,
+            "cached": 871,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 79035,
+            "output": 7058,
+            "reasoning": 3828
+          },
+          "latency": {
+            "p50": 5406,
+            "p90": 7619,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "responses",
+          "primary": 0.985,
+          "min": 0.984,
+          "max": 0.986,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.85,
+          "precision": 0.995,
+          "recall": 0.975,
+          "dateFormatRate": 0.774,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5871,
+            "output": 952,
+            "reasoning": 193,
+            "cached": 3545,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 140913,
+            "output": 22851,
+            "reasoning": 4640
+          },
+          "latency": {
+            "p50": 7631,
+            "p90": 10073,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.001454,
+        "official": 0.001454,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 3,
+        "runs": 6,
+        "spentUsd": 0.2254,
+        "estimatedMonthly": 1.503
+      },
+      "requests": 335,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 625429,
+        "output": 98326,
+        "reasoning": 56126
+      },
+      "exhausted": null
+    },
+    {
+      "model": "mimo-v2.6-flash",
+      "name": "MiMo-V2.6-Flash",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.953,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.908,
+          "min": 0.85,
+          "max": 0.95,
+          "wrongRate": 0.022,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0.044,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 263,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1210,
+            "output": 167,
+            "reasoning": 0,
+            "cached": 465,
+            "withUsage": 263
+          },
+          "totals": {
+            "input": 318181,
+            "output": 43958,
+            "reasoning": 0
+          },
+          "latency": {
+            "p50": 4926,
+            "p90": 10817,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.963,
+          "min": 0.963,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1015,
+            "output": 632,
+            "reasoning": 0,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15225,
+            "output": 9474,
+            "reasoning": 0
+          },
+          "latency": {
+            "p50": 18194,
+            "p90": 33126,
+            "ttfbP50": 1339
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.963,
+          "min": 0.952,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4210,
+            "output": 953,
+            "reasoning": 0,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 63150,
+            "output": 14301,
+            "reasoning": 0
+          },
+          "latency": {
+            "p50": 21415,
+            "p90": 30641,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.971,
+          "min": 0.968,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5192,
+            "output": 894,
+            "reasoning": 0,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 77877,
+            "output": 13405,
+            "reasoning": 0
+          },
+          "latency": {
+            "p50": 20659,
+            "p90": 29633,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.96,
+          "min": 0.951,
+          "max": 0.978,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.651,
+          "precision": 0.997,
+          "recall": 0.926,
+          "dateFormatRate": 0.749,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5842,
+            "output": 686,
+            "reasoning": 0,
+            "cached": 6084,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 140202,
+            "output": 16471,
+            "reasoning": 0
+          },
+          "latency": {
+            "p50": 13501,
+            "p90": 19892,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.000856,
+        "official": 0.000912,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.0892,
+        "estimatedMonthly": 0.149
+      },
+      "requests": 332,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 614635,
+        "output": 97609,
+        "reasoning": 0
+      },
+      "exhausted": null
+    },
+    {
+      "model": "beam-contributor",
+      "name": "Beam Contributor",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": true,
+      "monthlyUsage": null,
+      "describeError": null,
+      "average": 0.952,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.867,
+          "min": 0.85,
+          "max": 0.875,
+          "wrongRate": 0.015,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.042,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 262,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1246,
+            "output": 1858,
+            "reasoning": 1808,
+            "cached": 862,
+            "withUsage": 262
+          },
+          "totals": {
+            "input": 326348,
+            "output": 486751,
+            "reasoning": 473736
+          },
+          "latency": {
+            "p50": 8614,
+            "p90": 27483,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.95,
+          "min": 0.923,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1057,
+            "output": 1487,
+            "reasoning": 1268,
+            "cached": 388,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15855,
+            "output": 22306,
+            "reasoning": 19013
+          },
+          "latency": {
+            "p50": 8904,
+            "p90": 13198,
+            "ttfbP50": 639
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.971,
+          "min": 0.968,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4252,
+            "output": 2775,
+            "reasoning": 2519,
+            "cached": 2564,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 63780,
+            "output": 41621,
+            "reasoning": 37786
+          },
+          "latency": {
+            "p50": 14348,
+            "p90": 20039,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.992,
+          "min": 0.992,
+          "max": 0.992,
+          "wrongRate": 0.003,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5234,
+            "output": 3907,
+            "reasoning": 3641,
+            "cached": 1604,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 78507,
+            "output": 58610,
+            "reasoning": 54619
+          },
+          "latency": {
+            "p50": 18504,
+            "p90": 35131,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.982,
+          "min": 0.978,
+          "max": 0.988,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.895,
+          "precision": 1,
+          "recall": 0.965,
+          "dateFormatRate": 0.777,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5884,
+            "output": 3141,
+            "reasoning": 2428,
+            "cached": 3803,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 141210,
+            "output": 75380,
+            "reasoning": 58264
+          },
+          "latency": {
+            "p50": 15475,
+            "p90": 25703,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0,
+        "official": 0,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0,
+        "estimatedMonthly": null
+      },
+      "requests": 331,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 625700,
+        "output": 684668,
+        "reasoning": 643418
+      },
+      "exhausted": null
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "name": "MiMo-V2.6-Pro",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.948,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.875,
+          "min": 0.825,
+          "max": 0.925,
+          "wrongRate": 0,
+          "badFormatRate": 0.007,
+          "falseGiveUpRate": 0,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0.022,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 260,
+          "failed": 2,
+          "failRate": 0.008,
+          "errors": {
+            "timeout": 2
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1207,
+            "output": 523,
+            "reasoning": 474,
+            "cached": 742,
+            "withUsage": 258
+          },
+          "totals": {
+            "input": 311500,
+            "output": 134833,
+            "reasoning": 122252
+          },
+          "latency": {
+            "p50": 8344,
+            "p90": 20370,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.924,
+          "min": 0.849,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0.067,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1015,
+            "output": 547,
+            "reasoning": 327,
+            "cached": 563,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15225,
+            "output": 8203,
+            "reasoning": 4905
+          },
+          "latency": {
+            "p50": 8789,
+            "p90": 17558,
+            "ttfbP50": 1334
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.971,
+          "min": 0.968,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4210,
+            "output": 1266,
+            "reasoning": 1010,
+            "cached": 1075,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 63150,
+            "output": 18992,
+            "reasoning": 15143
+          },
+          "latency": {
+            "p50": 17883,
+            "p90": 45447,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.979,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5192,
+            "output": 1583,
+            "reasoning": 1324,
+            "cached": 2176,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 77877,
+            "output": 23750,
+            "reasoning": 19853
+          },
+          "latency": {
+            "p50": 21328,
+            "p90": 50084,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.99,
+          "min": 0.988,
+          "max": 0.994,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.792,
+          "precision": 1,
+          "recall": 0.98,
+          "dateFormatRate": 0.764,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5842,
+            "output": 900,
+            "reasoning": 176,
+            "cached": 2016,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 140202,
+            "output": 21609,
+            "reasoning": 4225
+          },
+          "latency": {
+            "p50": 9360,
+            "p90": 16303,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.002469,
+        "official": 0.00254,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.3167,
+        "estimatedMonthly": 2.112
+      },
+      "requests": 329,
+      "failed": 2,
+      "errors": {
+        "timeout": 2
+      },
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 607954,
+        "output": 207387,
+        "reasoning": 166378
+      },
+      "exhausted": null
+    },
+    {
+      "model": "iceman-contributor-free",
+      "name": "Iceman Contributor Free",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": true,
+      "monthlyUsage": null,
+      "describeError": null,
+      "average": 0.947,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.975,
+          "min": 0.95,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0.007,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 269,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1239,
+            "output": 1052,
+            "reasoning": 979,
+            "cached": 489,
+            "withUsage": 269
+          },
+          "totals": {
+            "input": 333312,
+            "output": 282905,
+            "reasoning": 263327
+          },
+          "latency": {
+            "p50": 16773,
+            "p90": 27054,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.862,
+          "min": 0.623,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0.067,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1066,
+            "output": 1202,
+            "reasoning": 822,
+            "cached": 239,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15996,
+            "output": 18031,
+            "reasoning": 12334
+          },
+          "latency": {
+            "p50": 19041,
+            "p90": 30652,
+            "ttfbP50": 2478
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.963,
+          "min": 0.96,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4327,
+            "output": 2655,
+            "reasoning": 2335,
+            "cached": 785,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 64899,
+            "output": 39822,
+            "reasoning": 35024
+          },
+          "latency": {
+            "p50": 40613,
+            "p90": 51048,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.955,
+          "min": 0.92,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5286,
+            "output": 2598,
+            "reasoning": 2286,
+            "cached": 717,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 79290,
+            "output": 38963,
+            "reasoning": 34286
+          },
+          "latency": {
+            "p50": 42234,
+            "p90": 55017,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.98,
+          "min": 0.98,
+          "max": 0.98,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.87,
+          "precision": 1,
+          "recall": 0.961,
+          "dateFormatRate": 0.771,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5888,
+            "output": 2219,
+            "reasoning": 1351,
+            "cached": 1877,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 141321,
+            "output": 53251,
+            "reasoning": 32428
+          },
+          "latency": {
+            "p50": 32709,
+            "p90": 49607,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0,
+        "official": 0,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0,
+        "estimatedMonthly": null
+      },
+      "requests": 338,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 634818,
+        "output": 432972,
+        "reasoning": 377399
+      },
+      "exhausted": null
+    },
+    {
+      "model": "qwen3.7-plus",
+      "name": "Qwen3.7 Plus",
+      "protocol": "messages",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.946,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "messages",
+          "primary": 0.842,
+          "min": 0.825,
+          "max": 0.85,
+          "wrongRate": 0.029,
+          "badFormatRate": 0.074,
+          "falseGiveUpRate": 0.008,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0.007,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 264,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1162,
+            "output": 1415,
+            "reasoning": null,
+            "cached": 231,
+            "withUsage": 264
+          },
+          "totals": {
+            "input": 306888,
+            "output": 373439,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 22893,
+            "p90": 34451,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "messages",
+          "primary": 0.962,
+          "min": 0.923,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 984,
+            "output": 2069,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14757,
+            "output": 31033,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 25473,
+            "p90": 79137,
+            "ttfbP50": 1478
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.96,
+          "min": 0.952,
+          "max": 0.976,
+          "wrongRate": 0.015,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4091,
+            "output": 2234,
+            "reasoning": null,
+            "cached": 171,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 61368,
+            "output": 33510,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 37676,
+            "p90": 57239,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.984,
+          "min": 0.984,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5020,
+            "output": 2607,
+            "reasoning": null,
+            "cached": 273,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 75300,
+            "output": 39108,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 48677,
+            "p90": 69448,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "messages",
+          "primary": 0.98,
+          "min": 0.98,
+          "max": 0.98,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.912,
+          "precision": 1,
+          "recall": 0.961,
+          "dateFormatRate": 0.78,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5717,
+            "output": 3822,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 137214,
+            "output": 91729,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 65036,
+            "p90": 85864,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.005149,
+        "official": 0.003845,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 2,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 1.124,
+        "estimatedMonthly": 1.873
+      },
+      "requests": 333,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 595527,
+        "output": 568819,
+        "reasoning": null
+      },
+      "exhausted": null
+    },
+    {
+      "model": "glm-5.3-flash",
+      "name": "GLM-5.3-Flash",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.942,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.858,
+          "min": 0.85,
+          "max": 0.875,
+          "wrongRate": 0.037,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.008,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0.044,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 260,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1137,
+            "output": 65,
+            "reasoning": 17,
+            "cached": 0,
+            "withUsage": 260
+          },
+          "totals": {
+            "input": 295672,
+            "output": 16919,
+            "reasoning": 4539
+          },
+          "latency": {
+            "p50": 1852,
+            "p90": 2876,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.923,
+          "min": 0.923,
+          "max": 0.923,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 963,
+            "output": 357,
+            "reasoning": 135,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14448,
+            "output": 5358,
+            "reasoning": 2032
+          },
+          "latency": {
+            "p50": 4360,
+            "p90": 15430,
+            "ttfbP50": 1223
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.979,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0.003,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 3997,
+            "output": 309,
+            "reasoning": 84,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 59955,
+            "output": 4632,
+            "reasoning": 1263
+          },
+          "latency": {
+            "p50": 3648,
+            "p90": 9116,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.971,
+          "min": 0.968,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4849,
+            "output": 360,
+            "reasoning": 129,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 72729,
+            "output": 5403,
+            "reasoning": 1936
+          },
+          "latency": {
+            "p50": 5186,
+            "p90": 8761,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.981,
+          "min": 0.98,
+          "max": 0.982,
+          "wrongRate": 0.003,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.848,
+          "precision": 0.997,
+          "recall": 0.965,
+          "dateFormatRate": 0.762,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5191,
+            "output": 622,
+            "reasoning": 4,
+            "cached": 0,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 124584,
+            "output": 14923,
+            "reasoning": 96
+          },
+          "latency": {
+            "p50": 7032,
+            "p90": 10163,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.000754,
+        "official": 0.000606,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.1087,
+        "estimatedMonthly": 0.181
+      },
+      "requests": 329,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 567388,
+        "output": 47235,
+        "reasoning": 9866
+      },
+      "exhausted": null
+    },
+    {
+      "model": "gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "protocol": "responses",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.94,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "responses",
+          "primary": 0.817,
+          "min": 0.75,
+          "max": 0.85,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.15,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 250,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1226,
+            "output": 263,
+            "reasoning": 212,
+            "cached": 0,
+            "withUsage": 250
+          },
+          "totals": {
+            "input": 306564,
+            "output": 65758,
+            "reasoning": 52942
+          },
+          "latency": {
+            "p50": 2228,
+            "p90": 3995,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "responses",
+          "primary": 1,
+          "min": 1,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1049,
+            "output": 576,
+            "reasoning": 329,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 15741,
+            "output": 8642,
+            "reasoning": 4938
+          },
+          "latency": {
+            "p50": 3025,
+            "p90": 6739,
+            "ttfbP50": 2235
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.963,
+          "min": 0.96,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4310,
+            "output": 472,
+            "reasoning": 250,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 64644,
+            "output": 7077,
+            "reasoning": 3746
+          },
+          "latency": {
+            "p50": 3759,
+            "p90": 4756,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "responses",
+          "primary": 0.941,
+          "min": 0.904,
+          "max": 0.96,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5269,
+            "output": 476,
+            "reasoning": 260,
+            "cached": 871,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 79035,
+            "output": 7137,
+            "reasoning": 3898
+          },
+          "latency": {
+            "p50": 3491,
+            "p90": 5315,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "responses",
+          "primary": 0.98,
+          "min": 0.974,
+          "max": 0.984,
+          "wrongRate": 0.004,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.879,
+          "precision": 0.982,
+          "recall": 0.979,
+          "dateFormatRate": 0.786,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5871,
+            "output": 1000,
+            "reasoning": 163,
+            "cached": 3545,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 140913,
+            "output": 24008,
+            "reasoning": 3904
+          },
+          "latency": {
+            "p50": 5602,
+            "p90": 7151,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.000667,
+        "official": 0.000667,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 2,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.1082,
+        "estimatedMonthly": 0.721
+      },
+      "requests": 319,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 606897,
+        "output": 112622,
+        "reasoning": 69428
+      },
+      "exhausted": null
+    },
+    {
+      "model": "longcat-2.5",
+      "name": "LongCat-2.5",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.937,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.883,
+          "min": 0.85,
+          "max": 0.9,
+          "wrongRate": 0.029,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 268,
+          "failed": 2,
+          "failRate": 0.007,
+          "errors": {
+            "timeout": 2
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1148,
+            "output": 710,
+            "reasoning": 661,
+            "cached": 885,
+            "withUsage": 266
+          },
+          "totals": {
+            "input": 305461,
+            "output": 188910,
+            "reasoning": 175719
+          },
+          "latency": {
+            "p50": 9591,
+            "p90": 25789,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.882,
+          "min": 0.8,
+          "max": 0.923,
+          "wrongRate": 0,
+          "badFormatRate": 0.067,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 993,
+            "output": 1109,
+            "reasoning": 887,
+            "cached": 631,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14901,
+            "output": 16632,
+            "reasoning": 13307
+          },
+          "latency": {
+            "p50": 19902,
+            "p90": 29249,
+            "ttfbP50": 1872
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.976,
+          "min": 0.976,
+          "max": 0.976,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4227,
+            "output": 1245,
+            "reasoning": 970,
+            "cached": 2782,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 63411,
+            "output": 18672,
+            "reasoning": 14547
+          },
+          "latency": {
+            "p50": 17170,
+            "p90": 25159,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.989,
+          "min": 0.984,
+          "max": 0.992,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5191,
+            "output": 1448,
+            "reasoning": 1165,
+            "cached": 3413,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 77865,
+            "output": 21716,
+            "reasoning": 17482
+          },
+          "latency": {
+            "p50": 19867,
+            "p90": 29452,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.957,
+          "min": 0.924,
+          "max": 0.984,
+          "wrongRate": 0.016,
+          "badFormatRate": 0.042,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.834,
+          "precision": 0.986,
+          "recall": 0.932,
+          "dateFormatRate": 0.787,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5666,
+            "output": 2114,
+            "reasoning": 1400,
+            "cached": 3749,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 135987,
+            "output": 50736,
+            "reasoning": 33588
+          },
+          "latency": {
+            "p50": 24803,
+            "p90": 49753,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.001944,
+        "official": 0.001944,
+        "officialMissing": false,
+        "officialKind": "限时价"
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.4095,
+        "estimatedMonthly": 0.683
+      },
+      "requests": 337,
+      "failed": 2,
+      "errors": {
+        "timeout": 2
+      },
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 597625,
+        "output": 296666,
+        "reasoning": 254643
+      },
+      "exhausted": null
+    },
+    {
+      "model": "hy3",
+      "name": "Hy3",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.925,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "chat-completions",
+          "primary": 0.842,
+          "min": 0.825,
+          "max": 0.85,
+          "wrongRate": 0.067,
+          "badFormatRate": 0,
+          "falseGiveUpRate": 0.042,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 269,
+          "failed": 1,
+          "failRate": 0.004,
+          "errors": {
+            "timeout": 1
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1118,
+            "output": 2108,
+            "reasoning": 2044,
+            "cached": 514,
+            "withUsage": 268
+          },
+          "totals": {
+            "input": 299646,
+            "output": 565074,
+            "reasoning": 547892
+          },
+          "latency": {
+            "p50": 32157,
+            "p90": 60299,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.962,
+          "min": 0.923,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 962,
+            "output": 2989,
+            "reasoning": 2786,
+            "cached": 94,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 14427,
+            "output": 44831,
+            "reasoning": 41789
+          },
+          "latency": {
+            "p50": 39565,
+            "p90": 92579,
+            "ttfbP50": 1745
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.963,
+          "min": 0.96,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4224,
+            "output": 3460,
+            "reasoning": 3225,
+            "cached": 102,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 63366,
+            "output": 51896,
+            "reasoning": 48380
+          },
+          "latency": {
+            "p50": 57477,
+            "p90": 70919,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.968,
+          "min": 0.968,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5074,
+            "output": 3418,
+            "reasoning": 3180,
+            "cached": 0,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 76116,
+            "output": 51269,
+            "reasoning": 47695
+          },
+          "latency": {
+            "p50": 52849,
+            "p90": 77931,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.891,
+          "min": 0.825,
+          "max": 0.927,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.786,
+          "precision": 0.999,
+          "recall": 0.808,
+          "dateFormatRate": 0.857,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 4,
+          "failRate": 0.167,
+          "errors": {
+            "timeout": 4
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5868,
+            "output": 4896,
+            "reasoning": 4258,
+            "cached": 3821,
+            "withUsage": 20
+          },
+          "totals": {
+            "input": 117365,
+            "output": 97910,
+            "reasoning": 85164
+          },
+          "latency": {
+            "p50": 68789,
+            "p90": 101737,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.002587,
+        "official": 0.002682,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.5275,
+        "estimatedMonthly": 0.879
+      },
+      "requests": 338,
+      "failed": 5,
+      "errors": {
+        "timeout": 5
+      },
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 570920,
+        "output": 810980,
+        "reasoning": 770920
+      },
+      "exhausted": null
+    },
+    {
+      "model": "glm-5.3",
+      "name": "GLM-5.3",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 200,
+      "describeError": null,
+      "average": 0.908,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.825,
+          "min": 0.552,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 1,
+          "failRate": 0.067,
+          "errors": {
+            "timeout": 1
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 943,
+            "output": 4521,
+            "reasoning": 4333,
+            "cached": 686,
+            "withUsage": 14
+          },
+          "totals": {
+            "input": 13198,
+            "output": 63296,
+            "reasoning": 60656
+          },
+          "latency": {
+            "p50": 19481,
+            "p90": 106610,
+            "ttfbP50": 747
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.856,
+          "min": 0.76,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 3,
+          "failRate": 0.2,
+          "errors": {
+            "timeout": 3
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4020,
+            "output": 3464,
+            "reasoning": 3234,
+            "cached": 2427,
+            "withUsage": 12
+          },
+          "totals": {
+            "input": 48244,
+            "output": 41567,
+            "reasoning": 38805
+          },
+          "latency": {
+            "p50": 20892,
+            "p90": 70224,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.989,
+          "min": 0.984,
+          "max": 0.992,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4849,
+            "output": 3507,
+            "reasoning": 3282,
+            "cached": 3294,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 72729,
+            "output": 52611,
+            "reasoning": 49235
+          },
+          "latency": {
+            "p50": 31776,
+            "p90": 42946,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.961,
+          "min": 0.906,
+          "max": 0.99,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.952,
+          "precision": 1,
+          "recall": 0.927,
+          "dateFormatRate": 0.745,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 1,
+          "failRate": 0.042,
+          "errors": {
+            "timeout": 1
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5388,
+            "output": 3330,
+            "reasoning": 2642,
+            "cached": 3578,
+            "withUsage": 23
+          },
+          "totals": {
+            "input": 123916,
+            "output": 76588,
+            "reasoning": 60774
+          },
+          "latency": {
+            "p50": 17886,
+            "p90": 44251,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.018103,
+        "official": 0.017091,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 1,
+        "runs": 5,
+        "spentUsd": 1.1969,
+        "estimatedMonthly": 0.598
+      },
+      "requests": 69,
+      "failed": 5,
+      "errors": {
+        "timeout": 5
+      },
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 258087,
+        "output": 234062,
+        "reasoning": 209470
+      },
+      "exhausted": null
+    },
+    {
+      "model": "minimax-m3",
+      "name": "MiniMax-M3",
+      "protocol": "messages",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.897,
+      "taskCount": 5,
+      "tasks": {
+        "control-recognition": {
+          "runs": 3,
+          "label": "整条对（不该放弃的条目上触发器、打字框、弹层、选项、确定都对）",
+          "protocol": "messages",
+          "primary": 0.925,
+          "min": 0.9,
+          "max": 0.95,
+          "wrongRate": 0.007,
+          "badFormatRate": 0.007,
+          "falseGiveUpRate": 0.017,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": 0,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 260,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1239,
+            "output": 47,
+            "reasoning": null,
+            "cached": 569,
+            "withUsage": 260
+          },
+          "totals": {
+            "input": 322097,
+            "output": 12211,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 947,
+            "p90": 1781,
+            "ttfbP50": null
+          }
+        },
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "messages",
+          "primary": 0.623,
+          "min": 0.473,
+          "max": 0.923,
+          "wrongRate": 0,
+          "badFormatRate": 0.133,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1085,
+            "output": 250,
+            "reasoning": null,
+            "cached": 606,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 16281,
+            "output": 3751,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 1480,
+            "p90": 3085,
+            "ttfbP50": 938
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.981,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0.003,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4250,
+            "output": 225,
+            "reasoning": null,
+            "cached": 576,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 63747,
+            "output": 3373,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 1454,
+            "p90": 4944,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.981,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5040,
+            "output": 225,
+            "reasoning": null,
+            "cached": 85,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 75596,
+            "output": 3381,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 2749,
+            "p90": 4910,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "messages",
+          "primary": 0.973,
+          "min": 0.97,
+          "max": 0.976,
+          "wrongRate": 0.004,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.63,
+          "precision": 0.991,
+          "recall": 0.957,
+          "dateFormatRate": 0.755,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4979,
+            "output": 879,
+            "reasoning": null,
+            "cached": 1729,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 119484,
+            "output": 21094,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 3221,
+            "p90": 10676,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.001407,
+        "official": 0.001468,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 0,
+        "monthly": 0,
+        "runs": 6,
+        "spentUsd": 0.1817,
+        "estimatedMonthly": 0.303
+      },
+      "requests": 329,
+      "failed": 0,
+      "errors": {},
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 597205,
+        "output": 43810,
+        "reasoning": null
+      },
+      "exhausted": null
+    },
+    {
+      "model": "hy4",
+      "name": "Hy4",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 60,
+      "describeError": null,
+      "average": 0.873,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.722,
+          "min": 0.32,
+          "max": 0.923,
+          "wrongRate": 0,
+          "badFormatRate": 0.067,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 1,
+          "failRate": 0.067,
+          "errors": {
+            "timeout": 1
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 975,
+            "output": 7425,
+            "reasoning": 7165,
+            "cached": 571,
+            "withUsage": 14
+          },
+          "totals": {
+            "input": 13647,
+            "output": 103954,
+            "reasoning": 100310
+          },
+          "latency": {
+            "p50": 49200,
+            "p90": 111741,
+            "ttfbP50": 1483
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.979,
+          "min": 0.976,
+          "max": 0.984,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4186,
+            "output": 8229,
+            "reasoning": 7979,
+            "cached": 1958,
+            "withUsage": 15
+          },
+          "totals": {
+            "input": 62790,
+            "output": 123432,
+            "reasoning": 119681
+          },
+          "latency": {
+            "p50": 75257,
+            "p90": 101859,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.811,
+          "min": 0.752,
+          "max": 0.92,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 5,
+          "failRate": 0.333,
+          "errors": {
+            "timeout": 5
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5221,
+            "output": 8504,
+            "reasoning": 8230,
+            "cached": 3680,
+            "withUsage": 10
+          },
+          "totals": {
+            "input": 52214,
+            "output": 85038,
+            "reasoning": 82295
+          },
+          "latency": {
+            "p50": 52635,
+            "p90": 102601,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.978,
+          "min": 0.975,
+          "max": 0.981,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.884,
+          "precision": 0.973,
+          "recall": 0.983,
+          "dateFormatRate": 0.777,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4995,
+            "output": 8118,
+            "reasoning": 7348,
+            "cached": 1749,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 119880,
+            "output": 194826,
+            "reasoning": 176361
+          },
+          "latency": {
+            "p50": 61426,
+            "p90": 93764,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.02252,
+        "official": 0.024172,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 1,
+        "monthly": 0,
+        "runs": 5,
+        "spentUsd": 1.3839,
+        "estimatedMonthly": 2.307
+      },
+      "requests": 69,
+      "failed": 6,
+      "errors": {
+        "timeout": 6
+      },
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 248531,
+        "output": 507250,
+        "reasoning": 478647
+      },
+      "exhausted": null
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro",
+      "protocol": "chat-completions",
+      "productUsable": true,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.871,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 3,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "chat-completions",
+          "primary": 0.925,
+          "min": 0.849,
+          "max": 0.963,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 2,
+          "failRate": 0.133,
+          "errors": {
+            "network": 2
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1063,
+            "output": 3058,
+            "reasoning": 2793,
+            "cached": 0,
+            "withUsage": 13
+          },
+          "totals": {
+            "input": 13818,
+            "output": 39757,
+            "reasoning": 36306
+          },
+          "latency": {
+            "p50": 28578,
+            "p90": 74774,
+            "ttfbP50": 1987
+          }
+        },
+        "fill-keys": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.824,
+          "min": 0.6,
+          "max": 0.968,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 3,
+          "failRate": 0.2,
+          "errors": {
+            "timeout": 3
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4344,
+            "output": 5067,
+            "reasoning": 4821,
+            "cached": 2185,
+            "withUsage": 12
+          },
+          "totals": {
+            "input": 52124,
+            "output": 60803,
+            "reasoning": 57846
+          },
+          "latency": {
+            "p50": 76715,
+            "p90": 105339,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 3,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "chat-completions",
+          "primary": 0.752,
+          "min": 0.528,
+          "max": 0.896,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 15,
+          "failed": 4,
+          "failRate": 0.267,
+          "errors": {
+            "timeout": 4
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5135,
+            "output": 4181,
+            "reasoning": 3947,
+            "cached": 2951,
+            "withUsage": 11
+          },
+          "totals": {
+            "input": 56490,
+            "output": 45992,
+            "reasoning": 43421
+          },
+          "latency": {
+            "p50": 70672,
+            "p90": 97826,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 3,
+          "label": "字段F1",
+          "protocol": "chat-completions",
+          "primary": 0.983,
+          "min": 0.98,
+          "max": 0.986,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.807,
+          "precision": 0.999,
+          "recall": 0.969,
+          "dateFormatRate": 0.763,
+          "emptyResults": 0,
+          "answers": 24,
+          "requests": 24,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 5188,
+            "output": 5338,
+            "reasoning": 4584,
+            "cached": 2995,
+            "withUsage": 24
+          },
+          "totals": {
+            "input": 124518,
+            "output": 128112,
+            "reasoning": 110011
+          },
+          "latency": {
+            "p50": 66275,
+            "p90": 87973,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.011505,
+        "official": 0.023011,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 3,
+        "monthly": 1,
+        "runs": 5,
+        "spentUsd": 0.6235,
+        "estimatedMonthly": 4.157
+      },
+      "requests": 69,
+      "failed": 9,
+      "errors": {
+        "network": 2,
+        "timeout": 7
+      },
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 246950,
+        "output": 274664,
+        "reasoning": 247584
+      },
+      "exhausted": null
+    },
+    {
+      "model": "qwen3.8-max",
+      "name": "Qwen3.8 Max",
+      "protocol": "messages",
+      "productUsable": false,
+      "training": false,
+      "monthlyUsage": 15,
+      "describeError": null,
+      "average": 0.759,
+      "taskCount": 4,
+      "tasks": {
+        "deep-analysis": {
+          "runs": 1,
+          "label": "字段 F1（召回和准确的调和平均）",
+          "protocol": "messages",
+          "primary": 1,
+          "min": 1,
+          "max": 1,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 0,
+          "failRate": 0,
+          "errors": {},
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 1022,
+            "output": 2663,
+            "reasoning": null,
+            "cached": 205,
+            "withUsage": 5
+          },
+          "totals": {
+            "input": 5109,
+            "output": 13315,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 35944,
+            "p90": 124306,
+            "ttfbP50": 1789
+          }
+        },
+        "fill-keys": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.752,
+          "min": 0.752,
+          "max": 0.752,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 2,
+          "failRate": 0.4,
+          "errors": {
+            "timeout": 2
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4269,
+            "output": 2450,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 3
+          },
+          "totals": {
+            "input": 12807,
+            "output": 7351,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 46507,
+            "p90": 112830,
+            "ttfbP50": null
+          }
+        },
+        "fill-values": {
+          "runs": 1,
+          "label": "填对率（该填的题里填对的比例）",
+          "protocol": "messages",
+          "primary": 0.456,
+          "min": 0.456,
+          "max": 0.456,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": null,
+          "precision": null,
+          "recall": null,
+          "dateFormatRate": null,
+          "emptyResults": null,
+          "answers": null,
+          "requests": 5,
+          "failed": 3,
+          "failRate": 0.6,
+          "errors": {
+            "timeout": 3
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 4837,
+            "output": 2305,
+            "reasoning": null,
+            "cached": 512,
+            "withUsage": 2
+          },
+          "totals": {
+            "input": 9674,
+            "output": 4610,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 29325,
+            "p90": 80744,
+            "ttfbP50": null
+          }
+        },
+        "resume-parse": {
+          "runs": 1,
+          "label": "字段F1",
+          "protocol": "messages",
+          "primary": 0.829,
+          "min": 0.829,
+          "max": 0.829,
+          "wrongRate": 0,
+          "badFormatRate": 0,
+          "falseGiveUpRate": null,
+          "forbiddenPicks": 0,
+          "familyOutsideRate": null,
+          "entryAccuracy": 0.882,
+          "precision": 0.959,
+          "recall": 0.729,
+          "dateFormatRate": 0.759,
+          "emptyResults": 0,
+          "answers": 8,
+          "requests": 8,
+          "failed": 2,
+          "failRate": 0.25,
+          "errors": {
+            "timeout": 1,
+            "network": 1
+          },
+          "streamIncomplete": 0,
+          "tokens": {
+            "input": 651,
+            "output": 4467,
+            "reasoning": null,
+            "cached": 0,
+            "withUsage": 6
+          },
+          "totals": {
+            "input": 3908,
+            "output": 26802,
+            "reasoning": null
+          },
+          "latency": {
+            "p50": 108467,
+            "p90": 113826,
+            "ttfbP50": null
+          }
+        }
+      },
+      "costPerPage": {
+        "opencode": 0.02324,
+        "official": 0.020796,
+        "officialMissing": false,
+        "officialKind": null
+      },
+      "quota": {
+        "weekly": 3,
+        "monthly": 2,
+        "runs": 2,
+        "spentUsd": 0.3719,
+        "estimatedMonthly": 2.479
+      },
+      "requests": 23,
+      "failed": 7,
+      "errors": {
+        "timeout": 6,
+        "network": 1
+      },
+      "streamIncomplete": 0,
+      "totals": {
+        "input": 31498,
+        "output": 52078,
+        "reasoning": null
+      },
+      "exhausted": null
+    }
+  ],
+  "usage": {
+    "first": {
+      "at": "2026-12-04T17:01:40.181Z",
+      "rolling": 0,
+      "weekly": 50,
+      "monthly": 53
+    },
+    "last": {
+      "at": "2026-12-05T03:02:00.966Z",
+      "rolling": 49,
+      "weekly": 78,
+      "monthly": 68
+    },
+    "checks": 857,
+    "estimatedMonthly": 44.1,
+    "measuredMonthly": 15,
+    "measuredWeekly": 28
+  },
+  "status": {
+    "stopped": "周用量 78% 到了 78% 的线",
+    "exhausted": [],
+    "incomplete": 1,
+    "runs": 1
+  },
+  "history": [
+    {
+      "startedAt": "2026-12-04T19:12:25Z",
+      "at": "2026-12-04T23:18:18.468Z",
+      "models": [
+        "__DEFAULT__",
+        "hy4-flash",
+        "hy3",
+        "glm-5.3-flash",
+        "mimo-v2.6-flash",
+        "longcat-2.5",
+        "minimax-m3",
+        "qwen3.7-plus",
+        "muse-spark-1.3-contributor",
+        "qwen3.8-flash",
+        "minimax-m3.1-flash",
+        "iceman-contributor-free",
+        "beam-contributor",
+        "claude-haiku-5-5",
+        "gpt-6-luna",
+        "gpt-5.6-luna",
+        "mimo-v2.6-pro"
+      ],
+      "tasks": [
+        "fill-keys",
+        "fill-values",
+        "deep-analysis",
+        "control-recognition"
+      ],
+      "runs": 3,
+      "stopWeekly": 65,
+      "pauseRolling": null,
+      "completed": 141,
+      "skipped": 63,
+      "incomplete": 0,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": null
+    },
+    {
+      "startedAt": "2026-12-04T23:52:20.301Z",
+      "at": "2026-12-05T00:52:00.972Z",
+      "models": [
+        "__DEFAULT__",
+        "hy4-flash",
+        "hy3",
+        "glm-5.3-flash",
+        "mimo-v2.6-flash",
+        "longcat-2.5",
+        "minimax-m3",
+        "qwen3.7-plus",
+        "muse-spark-1.3-contributor",
+        "qwen3.8-flash",
+        "minimax-m3.1-flash",
+        "iceman-contributor-free",
+        "beam-contributor",
+        "claude-haiku-5-5",
+        "gpt-6-luna",
+        "gpt-5.6-luna",
+        "mimo-v2.6-pro"
+      ],
+      "tasks": [
+        "resume-parse"
+      ],
+      "runs": 3,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 51,
+      "skipped": 0,
+      "incomplete": 0,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": null
+    },
+    {
+      "startedAt": "2026-12-05T00:52:28.480Z",
+      "at": "2026-12-05T01:19:23.696Z",
+      "models": [
+        "glm-5.3",
+        "hy4",
+        "kimi-k3.1-pro",
+        "glm-5.4",
+        "deepseek-v4-pro"
+      ],
+      "tasks": [
+        "deep-analysis",
+        "fill-keys",
+        "fill-values",
+        "resume-parse"
+      ],
+      "runs": 1,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 20,
+      "skipped": 0,
+      "incomplete": 0,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": null
+    },
+    {
+      "startedAt": "2026-12-05T01:19:54.266Z",
+      "at": "2026-12-05T01:35:40.444Z",
+      "models": [
+        "glm-5.3",
+        "hy4",
+        "kimi-k3.1-pro",
+        "glm-5.4",
+        "deepseek-v4-pro"
+      ],
+      "tasks": [
+        "deep-analysis"
+      ],
+      "runs": 3,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 10,
+      "skipped": 5,
+      "incomplete": 0,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": null
+    },
+    {
+      "startedAt": "2026-12-05T01:36:02.530Z",
+      "at": "2026-12-05T01:41:03.972Z",
+      "models": [
+        "minimax-m4",
+        "step-5",
+        "qwen4-max"
+      ],
+      "tasks": [
+        "deep-analysis"
+      ],
+      "runs": 3,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 9,
+      "skipped": 0,
+      "incomplete": 0,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": null
+    },
+    {
+      "startedAt": "2026-12-05T01:41:33Z",
+      "at": "2026-12-05T01:43:40Z",
+      "models": [
+        "grok-4.7",
+        "qwen3.8-max",
+        "kimi-k3"
+      ],
+      "tasks": [
+        "deep-analysis"
+      ],
+      "runs": 1,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 1,
+      "skipped": 0,
+      "incomplete": 2,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": "进程意外退出（exit 127，日志里没有报错）：grok-4.7 已完成，qwen3.8-max 收到 2/5 个回答时中断，没写结果；随后重跑这一步"
+    },
+    {
+      "startedAt": "2026-12-05T01:44:46.611Z",
+      "at": "2026-12-05T01:47:46.661Z",
+      "models": [
+        "grok-4.7",
+        "qwen3.8-max",
+        "kimi-k3"
+      ],
+      "tasks": [
+        "deep-analysis"
+      ],
+      "runs": 1,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 2,
+      "skipped": 1,
+      "incomplete": 0,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": null
+    },
+    {
+      "startedAt": "2026-12-05T01:48:16Z",
+      "at": "2026-12-05T02:16:00Z",
+      "models": [
+        "glm-5.3",
+        "hy4",
+        "kimi-k3.1-pro",
+        "glm-5.4",
+        "deepseek-v4-pro"
+      ],
+      "tasks": [
+        "fill-keys",
+        "fill-values",
+        "resume-parse"
+      ],
+      "runs": 3,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 18,
+      "skipped": 15,
+      "incomplete": 12,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": "进程意外退出（exit 127，日志里没有报错）：第 3 遍 hy4 刚开始时中断，在路上的请求没写结果；随后接着跑这一步"
+    },
+    {
+      "startedAt": "2026-12-05T02:17:48.492Z",
+      "at": "2026-12-05T02:36:38.818Z",
+      "models": [
+        "glm-5.3",
+        "hy4",
+        "kimi-k3.1-pro",
+        "glm-5.4",
+        "deepseek-v4-pro"
+      ],
+      "tasks": [
+        "fill-keys",
+        "fill-values",
+        "resume-parse"
+      ],
+      "runs": 3,
+      "stopWeekly": 80,
+      "pauseRolling": 90,
+      "completed": 12,
+      "skipped": 33,
+      "incomplete": 0,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": null
+    },
+    {
+      "startedAt": "2026-12-05T02:40:59.409Z",
+      "at": "2026-12-05T03:02:00.967Z",
+      "models": [
+        "minimax-m4",
+        "step-5",
+        "qwen4-max",
+        "grok-4.7",
+        "qwen3.8-max",
+        "kimi-k3"
+      ],
+      "tasks": [
+        "fill-keys",
+        "fill-values",
+        "resume-parse"
+      ],
+      "runs": 1,
+      "stopWeekly": 78,
+      "pauseRolling": 90,
+      "completed": 17,
+      "skipped": 0,
+      "incomplete": 1,
+      "pauses": 0,
+      "exhausted": [],
+      "stopped": "周用量 78% 到了 78% 的线"
+    }
+  ]
+}

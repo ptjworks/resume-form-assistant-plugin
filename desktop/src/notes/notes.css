@@ -31,12 +31,7 @@
 .notes-workspace-title { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 650; letter-spacing: -.01em; color: var(--ui-ink); }
 .notes-subtitle { margin: 4px 20px 0; color: var(--ui-muted); font-size: 12.5px; line-height: 1.5; }
 .notes-filters { display: flex; gap: 18px; margin-top: 8px; padding: 0 20px; border-bottom: 1px solid var(--ui-line); }
-.notes-filters button { position: relative; min-height: 0; padding: 6px 0 9px; border: 0; border-radius: 0; background: transparent; color: var(--ui-muted); font-size: 13.5px; white-space: nowrap; }
-.notes-filters button:hover:not(:disabled) { background: transparent; color: var(--ui-ink); }
-.notes-filters button[aria-selected="true"] { color: var(--ui-ink); font-weight: 600; }
-.notes-filters button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ui-brand); }
-.notes-filters .tab-count { min-width: 0; margin-left: 2px; padding: 0 6px; background: var(--ui-line-soft); color: var(--ui-sub); }
-.notes-filters .tab-count:empty { display: none; }
+.notes-filters button { white-space: nowrap; }
 .notes-company-filter { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 16px 0 20px; padding: 5px 6px 5px 10px; border: 1px solid var(--ui-brand-line); border-radius: 6px; background: var(--ui-brand-pale); color: #235d52; font-size: 12.5px; }
 .notes-company-filter[hidden] { display: none; }
 .notes-company-filter > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

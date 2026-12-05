@@ -2,6 +2,8 @@
 
 核对日期：2026-11-01（Asia/Shanghai）。状态：**整理完成，整体验收未完成，#358 保持打开**。
 
+2026-12-02 只更新了发布状态：下列邮箱接入从 `v0.5.0` 起随正式版发布，见第 1 节表格。其余核对内容仍是 2026-11-01 的结果；已发布不等于已验收。
+
 本记录对应 [#358](https://github.com/ptjworks/resume-form-assistant-plugin/issues/358)，只收口现有 IMAP、网页保存、通用文件导入及 Gmail 网页保存。Outlook 官方连接、Graph 自动收信和新增 Outlook 网页适配暂缓；Google OAuth／Gmail API 为后续任务。通用标准 `.eml` 不按邮箱品牌禁用。
 
 ## 1. 版本与证据口径
@@ -16,12 +18,12 @@
 | 对象 | 已核对状态 | 依据与限制 |
 | --- | --- | --- |
 | 文档核对主分支／IMAP 实测基线 | `a58e3c6`／`38847f0` | #428、#430、#432 与 #422 已合入；E07 核对当前源码，E04／E05 仍是此前 Dev358 的指定基线，不把它当作最新主分支全量重测 |
-| 当前公开桌面包 `desktop-v0.4.4` 与插件 `v0.4.4` | 两个标签均指向 `d7d7331`，早于下列邮箱接入合入 | 不把开发源码同为 0.4.4 当作公开包已含邮箱接入；最终候选的文件名、SHA-256、来源和双端提交仍待登记 |
+| 正式版（2026-12-02 核对） | `desktop-v0.5.0`（`6598f7b`）与 `v0.5.0`（`0073de1`）起包含下列邮箱接入；当前最新为 `desktop-v0.5.2`／`v0.5.2`，均指向 `3c787d7`。`v0.4.4`（`d7d7331`）早于这些合入 | 只核对了标签包含的提交；发行包的文件名、SHA-256 未在本表登记，下文真实验证仍只对所记录的账号、页面和平台有效 |
 | #330／#331 | issue 已关闭；首批 IMAP 和去重已合入 | [PR #345](https://github.com/ptjworks/resume-form-assistant-plugin/pull/345)、[IMAP 实现记录](mailbox-import.md)；真实 QQ／163／126 闭环仍无完整验收记录 |
 | #332 | [PR #348](https://github.com/ptjworks/resume-form-assistant-plugin/pull/348) 已合入，issue 打开 | [扩展邮箱记录](mailbox-school.md)；提供预设和识别不等于各家真实账号通过 |
 | #333 | [PR #361](https://github.com/ptjworks/resume-form-assistant-plugin/pull/361) 已合入，issue 已关闭 | [网页保存记录](webmail-save.md)；QQ 历史证据 E01 与当前路径重测 E06、163 无附件原件部分验证 E06；不把 issue 关闭当作全部页面验收 |
 | #353 | [PR #362](https://github.com/ptjworks/resume-form-assistant-plugin/pull/362) 已合入，issue 已关闭 | [共用来源接口](mail-source-interface.md)；模拟 API 验证只证明共用接口，未交付真实 Graph／Gmail API 连接器 |
-| #357 | [PR #419](https://github.com/ptjworks/resume-form-assistant-plugin/pull/419) 已以 `e86882c` 合入；公开包尚未发布该能力 | 核心真实页面修复为 `bdb5a64`；[该提交的验证记录](https://github.com/ptjworks/resume-form-assistant-plugin/blob/bdb5a64/docs/desktop-mvp/gmail-webmail-save.md)，审查提交的行为见 PR；历史实测不自动覆盖合并后版本或公开包 |
+| #357 | [PR #419](https://github.com/ptjworks/resume-form-assistant-plugin/pull/419) 已以 `e86882c` 合入，从 `v0.5.0` 起随正式版发布 | 核心真实页面修复为 `bdb5a64`；[该提交的验证记录](https://github.com/ptjworks/resume-form-assistant-plugin/blob/bdb5a64/docs/desktop-mvp/gmail-webmail-save.md)，审查提交的行为见 PR；历史实测不自动覆盖合并后版本或公开包 |
 | 通知自动刷新与永久删除 | [PR #422](https://github.com/ptjworks/resume-form-assistant-plugin/pull/422) 已以 `bba33a3` 合入 | 不包含在 E04 的 Dev358 实测二进制；#358 不自行新增永久删除验收门槛 |
 
 ## 2. 邮箱与入口矩阵
@@ -151,7 +153,7 @@
 
 本轮合计 246 项通过（主分支 186、Gmail PR 60），另有上述 2 项既有忽略。独立依赖按锁文件安装；测试日志仅留本机，不提交测试邮箱、主题、正文、原件、Cookie、会话参数或凭据。本次是有明确边界的检查结果，不能证明所有潜在隐私风险均已排除。
 
-以下仍为发布前缺口，不能由本轮自动检查打勾：实际包含邮箱功能的最终 EXE／DMG 与插件 ZIP 的双端提交和哈希、Windows／Edge 等拟承诺环境的代表性邮件保存／附件／恢复隔离实机闭环、最低系统版本、签名／安装升级，以及商店后台数据类型／用途与实际产物的核对。目前公开 `desktop-v0.4.4`／`v0.4.4` 仍早于邮箱接入；没有新候选可据此宣称已交付，也未恢复之前取消的 Windows 测试包。共用逻辑的自动守卫和既有实测可以按适用范围引用，避免重复执行相同用例；代表入口的平台烟测只证明该被测组合。每个拟承诺的邮箱、入口和平台仍须分别登记实际证据，服务商／页面差异需针对性核验；未测项保持未完成，缩小承诺范围须记录维护者决定，不能由代表入口默认豁免。
+以下缺口不能由本轮自动检查打勾：实际包含邮箱功能的最终 EXE／DMG 与插件 ZIP 的双端提交和哈希、Windows／Edge 等拟承诺环境的代表性邮件保存／附件／恢复隔离实机闭环、最低系统版本、签名／安装升级，以及商店后台数据类型／用途与实际产物的核对。邮箱接入已从 `v0.5.0` 起随正式版发布（2026-12-02 补记），但这些缺口没有因为发布而补齐，仍须分别登记；本轮也未恢复之前取消的 Windows 测试包。共用逻辑的自动守卫和既有实测可以按适用范围引用，避免重复执行相同用例；代表入口的平台烟测只证明该被测组合。每个拟承诺的邮箱、入口和平台仍须分别登记实际证据，服务商／页面差异需针对性核验；未测项保持未完成，缩小承诺范围须记录维护者决定，不能由代表入口默认豁免。
 
 ## 5. 可执行验收清单
 

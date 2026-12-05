@@ -45,7 +45,7 @@ FAULTS = {f"F{i:02d}" for i in range(1, 14)}
 REQUIRED_CASES = JOURNEYS | FAULTS
 CORE_EXTENSION_FILES = {
     "manifest.json", "background.js", "content.js", "content.css", "sidebar-state.js",
-    "ai-helpers.js", "form-agent.js", "ai-worker.js", "ai-host.js", "ai-host.html",
+    "ai-helpers.js", "boss-campus.js", "form-agent.js", "ai-worker.js", "ai-host.js", "ai-host.html",
     "ai-client.js", "ai-models.js", "resume-utils.js", "profile-fields.js",
     "popup.html", "popup.css", "popup.js", "xlsx.full.min.js",
     "mammoth.browser.min.js", "README.md", "LICENSE",

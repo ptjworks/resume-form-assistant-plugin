@@ -1,7 +1,6 @@
-// 插件的 profile-fields.js 是 IIFE：没有 CommonJS 时把 API 挂到 globalThis.ResumeProProfile。
-// 这里只做一次副作用导入，再给 TS 一个有类型的入口。
-import "./profile-fields.js";
-import "./ai-helpers.js";
+// 直接导入插件的共享文件，IIFE 把 API 挂到 globalThis，桌面在这里提供类型化入口。
+import "../../../extension/profile-fields.js";
+import "../../../extension/ai-helpers.js";
 
 export interface ProfileFieldDef {
   id: string;

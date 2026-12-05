@@ -1,0 +1,377 @@
+{
+  "id": "02-master-research",
+  "description": "硕士：两段教育、两篇论文、两项科研、一段实习；教育和技能两栏合并错位，日期含 Sep 2023",
+  "facts": [
+    {
+      "id": "basic.姓名",
+      "group": "基本信息",
+      "key": "姓名",
+      "value": "李四",
+      "exactKeys": [
+        "姓名",
+        "名字",
+        "name",
+        "fullname"
+      ]
+    },
+    {
+      "id": "basic.性别",
+      "group": "基本信息",
+      "key": "性别",
+      "value": "男",
+      "exactKeys": [
+        "性别"
+      ]
+    },
+    {
+      "id": "basic.出生日期",
+      "group": "基本信息",
+      "key": "出生日期",
+      "value": "1999-03-15",
+      "date": "1999-03"
+    },
+    {
+      "id": "basic.电话",
+      "group": "基本信息",
+      "key": "电话",
+      "value": "138 0000 0002",
+      "exactKeys": [
+        "手机",
+        "电话",
+        "手机号",
+        "手机号码",
+        "联系电话",
+        "phone",
+        "mobile",
+        "tel"
+      ]
+    },
+    {
+      "id": "basic.邮箱",
+      "group": "基本信息",
+      "key": "邮箱",
+      "value": "lisi@example.com",
+      "exactKeys": [
+        "邮箱",
+        "电子邮箱",
+        "邮件",
+        "email",
+        "e-mail"
+      ]
+    },
+    {
+      "id": "basic.研究方向",
+      "group": "基本信息",
+      "key": "研究方向",
+      "value": "自然语言处理，信息抽取",
+      "alt": [
+        "自然语言处理"
+      ]
+    },
+    {
+      "id": "education0.学校",
+      "group": "教育背景",
+      "key": "教育1学校",
+      "value": "虚构理工大学",
+      "entry": "education:0",
+      "anchor": true
+    },
+    {
+      "id": "education0.专业",
+      "group": "教育背景",
+      "key": "教育1专业",
+      "value": "计算机科学与技术",
+      "entry": "education:0"
+    },
+    {
+      "id": "education0.学历",
+      "group": "教育背景",
+      "key": "教育1学历",
+      "value": "硕士研究生",
+      "entry": "education:0",
+      "alt": [
+        "硕士"
+      ]
+    },
+    {
+      "id": "education0.开始时间",
+      "group": "教育背景",
+      "key": "教育1开始时间",
+      "value": "2021.09",
+      "entry": "education:0",
+      "date": "2021-09"
+    },
+    {
+      "id": "education0.结束时间",
+      "group": "教育背景",
+      "key": "教育1结束时间",
+      "value": "2024.06",
+      "entry": "education:0",
+      "date": "2024-06"
+    },
+    {
+      "id": "education0.导师",
+      "group": "教育背景",
+      "key": "教育1导师",
+      "value": "王教授",
+      "entry": "education:0",
+      "alt": [
+        "王教授（虚构）"
+      ]
+    },
+    {
+      "id": "education0.GPA",
+      "group": "教育背景",
+      "key": "教育1GPA",
+      "value": "3.8/4.0",
+      "entry": "education:0"
+    },
+    {
+      "id": "education1.学校",
+      "group": "教育背景",
+      "key": "教育2学校",
+      "value": "样本师范学院",
+      "entry": "education:1",
+      "anchor": true
+    },
+    {
+      "id": "education1.专业",
+      "group": "教育背景",
+      "key": "教育2专业",
+      "value": "软件工程",
+      "entry": "education:1"
+    },
+    {
+      "id": "education1.学历",
+      "group": "教育背景",
+      "key": "教育2学历",
+      "value": "工学学士",
+      "entry": "education:1",
+      "alt": [
+        "学士",
+        "本科"
+      ]
+    },
+    {
+      "id": "education1.开始时间",
+      "group": "教育背景",
+      "key": "教育2开始时间",
+      "value": "2017.09",
+      "entry": "education:1",
+      "date": "2017-09"
+    },
+    {
+      "id": "education1.结束时间",
+      "group": "教育背景",
+      "key": "教育2结束时间",
+      "value": "2021.06",
+      "entry": "education:1",
+      "date": "2021-06"
+    },
+    {
+      "id": "education1.专业排名",
+      "group": "教育背景",
+      "key": "教育2专业排名",
+      "value": "3/96",
+      "entry": "education:1"
+    },
+    {
+      "id": "paper0.标题",
+      "group": "论文",
+      "key": "论文1标题",
+      "value": "基于图注意力网络的文档级关系抽取方法",
+      "entry": "paper:0",
+      "anchor": true
+    },
+    {
+      "id": "paper0.期刊",
+      "group": "论文",
+      "key": "论文1期刊",
+      "value": "虚构计算机学报",
+      "entry": "paper:0"
+    },
+    {
+      "id": "paper0.发表年份",
+      "group": "论文",
+      "key": "论文1发表年份",
+      "value": "2023",
+      "entry": "paper:0",
+      "date": "2023"
+    },
+    {
+      "id": "paper1.标题",
+      "group": "论文",
+      "key": "论文2标题",
+      "value": "Document-level event extraction with entity memory",
+      "entry": "paper:1",
+      "anchor": true
+    },
+    {
+      "id": "paper1.会议",
+      "group": "论文",
+      "key": "论文2会议",
+      "value": "Example Conference on NLP",
+      "entry": "paper:1"
+    },
+    {
+      "id": "paper1.发表年份",
+      "group": "论文",
+      "key": "论文2发表年份",
+      "value": "2022",
+      "entry": "paper:1",
+      "date": "2022"
+    },
+    {
+      "id": "research0.名称",
+      "group": "科研经历",
+      "key": "科研1名称",
+      "value": "医疗文本信息抽取项目",
+      "entry": "research:0",
+      "anchor": true
+    },
+    {
+      "id": "research0.角色",
+      "group": "科研经历",
+      "key": "科研1角色",
+      "value": "课题负责人",
+      "entry": "research:0"
+    },
+    {
+      "id": "research0.开始时间",
+      "group": "科研经历",
+      "key": "科研1开始时间",
+      "value": "2022.03",
+      "entry": "research:0",
+      "date": "2022-03"
+    },
+    {
+      "id": "research0.结束时间",
+      "group": "科研经历",
+      "key": "科研1结束时间",
+      "value": "2023.04",
+      "entry": "research:0",
+      "date": "2023-04"
+    },
+    {
+      "id": "research0.单位",
+      "group": "科研经历",
+      "key": "科研1单位",
+      "value": "自然语言处理实验室",
+      "entry": "research:0"
+    },
+    {
+      "id": "research0.成果",
+      "group": "科研经历",
+      "key": "科研1成果",
+      "value": "实体抽取 F1 提升 4.1 个百分点",
+      "entry": "research:0"
+    },
+    {
+      "id": "research1.名称",
+      "group": "科研经历",
+      "key": "科研2名称",
+      "value": "低资源语言机器翻译",
+      "entry": "research:1",
+      "anchor": true
+    },
+    {
+      "id": "research1.角色",
+      "group": "科研经历",
+      "key": "科研2角色",
+      "value": "核心成员",
+      "entry": "research:1"
+    },
+    {
+      "id": "research1.开始时间",
+      "group": "科研经历",
+      "key": "科研2开始时间",
+      "value": "2023.09",
+      "entry": "research:1",
+      "date": "2023-09"
+    },
+    {
+      "id": "research1.结束时间",
+      "group": "科研经历",
+      "key": "科研2结束时间",
+      "value": "2024.01",
+      "entry": "research:1",
+      "date": "2024-01"
+    },
+    {
+      "id": "research1.成果",
+      "group": "科研经历",
+      "key": "科研2成果",
+      "value": "平均 BLEU 提升 2.3",
+      "entry": "research:1"
+    },
+    {
+      "id": "work0.公司",
+      "group": "实习经历",
+      "key": "实习1公司",
+      "value": "虚构网络有限公司",
+      "entry": "work:0",
+      "anchor": true
+    },
+    {
+      "id": "work0.职位",
+      "group": "实习经历",
+      "key": "实习1职位",
+      "value": "算法实习生",
+      "entry": "work:0"
+    },
+    {
+      "id": "work0.开始时间",
+      "group": "实习经历",
+      "key": "实习1开始时间",
+      "value": "2023.07",
+      "entry": "work:0",
+      "date": "2023-07"
+    },
+    {
+      "id": "work0.结束时间",
+      "group": "实习经历",
+      "key": "实习1结束时间",
+      "value": "2023.09",
+      "entry": "work:0",
+      "date": "2023-09"
+    },
+    {
+      "id": "奖励.奖励1",
+      "group": "奖励",
+      "key": "奖励1",
+      "value": "研究生国家奖学金"
+    },
+    {
+      "id": "奖励.奖励2",
+      "group": "奖励",
+      "key": "奖励2",
+      "value": "示例杯数学建模竞赛 省级一等奖"
+    },
+    {
+      "id": "技能.编程",
+      "group": "技能",
+      "key": "编程",
+      "value": "Python / PyTorch"
+    },
+    {
+      "id": "技能.工具",
+      "group": "技能",
+      "key": "工具",
+      "value": "LaTeX、Linux、Git"
+    },
+    {
+      "id": "技能.英语",
+      "group": "技能",
+      "key": "英语",
+      "value": "CET-6 587"
+    }
+  ],
+  "entries": {
+    "education": 2,
+    "work": 1,
+    "project": 0,
+    "research": 2,
+    "campus": 0,
+    "paper": 2
+  }
+}
