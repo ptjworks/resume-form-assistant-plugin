@@ -35,10 +35,11 @@ type XmlNode = {
   nodeType: number;
   nodeName: string;
   localName?: string | null;
+  namespaceURI?: string | null;
   nodeValue?: string | null;
   childNodes: ArrayLike<XmlNode>;
   firstChild: XmlNode | null;
-  removeChild(child: XmlNode): XmlNode;
+  replaceChild(newChild: XmlNode, oldChild: XmlNode): XmlNode;
 };
 
 type XmlAttr = {
@@ -53,23 +54,25 @@ type XmlElement = XmlNode & {
 
 type XmlDocument = XmlNode & {
   documentElement: XmlElement | null;
+  createElement(tagName: string): XmlElement;
+  createElementNS(namespaceURI: string, qualifiedName: string): XmlElement;
 };
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 const CDATA_NODE = 4;
 
-const HEADER_PART_RE = /^word\/header\d*\.xml$/i;
 const DTD_OR_ENTITY_RE = /<!(?:DOCTYPE|ENTITY)\b/i;
 const UNSAFE_ENTRY_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)|^[\\/]|^[a-z]:/i;
-const MAMMOTH_AUX_PARTS = [
-  "[Content_Types].xml",
-  "word/styles.xml",
-  "word/numbering.xml",
-  "word/footnotes.xml",
-  "word/endnotes.xml",
-  "word/comments.xml",
-];
+
+/** mammoth 1.12.3 会按主文档关系读取的 5 类辅助部件（见 lib/docx/docx-reader.js）。 */
+const MAMMOTH_RELATED_PARTS = [
+  { name: "styles", withRels: false },
+  { name: "numbering", withRels: false },
+  { name: "footnotes", withRels: true },
+  { name: "endnotes", withRels: true },
+  { name: "comments", withRels: true },
+] as const;
 
 const SKIP_XML_ELEMENTS = new Set([
   "pPr",
@@ -96,6 +99,10 @@ const SKIP_XML_ELEMENTS = new Set([
   "pict",
   "fallback",
 ]);
+
+/** mammoth 1.12.3 在 VML 备用分支里实际会递归读取的形状与容器（见 body-reader.js）。 */
+const MAMMOTH_VML_SHAPES = new Set(["shape", "rect", "roundrect", "group"]);
+const MAMMOTH_VML_WRAPPERS = new Set(["Fallback", "p", "r", "hyperlink", "pict", "ins", "smartTag", "object", "sdt", "sdtContent"]);
 
 function localNameOf(node: XmlNode): string {
   const raw = node.localName || node.nodeName || "";
@@ -151,28 +158,17 @@ function isPlaceholderSdt(sdt: XmlElement): boolean {
   return isOnOffEnabled(firstChildElement(sdtPr, "showingPlcHdr"));
 }
 
-function containsElementNamed(root: XmlElement, names: ReadonlySet<string>): boolean {
-  const stack: XmlElement[] = [root];
-  while (stack.length) {
-    const cur = stack.pop()!;
-    if (names.has(localNameOf(cur))) return true;
-    for (const child of elementChildren(cur)) stack.push(child);
-  }
-  return false;
-}
-
-const VML_TEXTBOX_NAMES = new Set(["textbox", "txbxContent"]);
-
-/** 清空标记了 w:showingPlcHdr 的内容控件，防止模板占位提示进入 mammoth 和正文。 */
-function stripPlaceholderSdts(root: XmlElement): number {
+/** 一次替换整个空的 w:sdtContent，避免在 xmldom 中反复 removeChild 重建子节点列表。 */
+function stripPlaceholderSdts(doc: XmlDocument, root: XmlElement): number {
   let stripped = 0;
   const walk = (el: XmlElement) => {
     if (localNameOf(el) === "sdt" && isPlaceholderSdt(el)) {
       const content = firstChildElement(el, "sdtContent");
       if (content && content.firstChild) {
-        while (content.firstChild) {
-          content.removeChild(content.firstChild);
-        }
+        const replacement = content.namespaceURI
+          ? doc.createElementNS(content.namespaceURI, content.nodeName)
+          : doc.createElement(content.nodeName);
+        el.replaceChild(replacement, content);
         stripped += 1;
       }
       return;
@@ -238,7 +234,6 @@ function extractBlockLines(root: XmlElement): string[] {
       return;
     }
     if (name === "drawing" || name === "pict") {
-      // 页眉或文本框里嵌套的文本框单独收集，避免打断当前行。
       return;
     }
     if (SKIP_XML_ELEMENTS.has(name)) return;
@@ -298,7 +293,6 @@ function extractBlockLines(root: XmlElement): string[] {
           if (trimmed) lines.push(trimmed);
         }
       }
-      // 段落里若嵌有浮动文本框（例如页眉里的文本框），把里面的字接在后面。
       for (const child of elementChildren(el)) {
         const childName = localNameOf(child);
         if (childName === "r" || childName === "AlternateContent" || childName === "drawing" || childName === "pict") {
@@ -317,10 +311,38 @@ function extractBlockLines(root: XmlElement): string[] {
 }
 
 /**
+ * 仅当 mc:Fallback 里的 v:textbox 位于 mammoth 会读的形状（v:shape / v:rect / v:roundrect / v:group）
+ * 内且确实包含非空文字时，才认为 mammoth 已经读到了该文本框；空文本框或 v:oval 等不认的形状仍走 DrawingML 补提。
+ */
+function fallbackHasReadableVmlTextbox(fallback: XmlElement): boolean {
+  const walk = (el: XmlElement, inReadableShape: boolean): boolean => {
+    const name = localNameOf(el);
+    if (name === "del") return false;
+    if (name === "sdt") {
+      if (isPlaceholderSdt(el)) return false;
+      const content = firstChildElement(el, "sdtContent");
+      return content ? walk(content, inReadableShape) : false;
+    }
+    if (name === "textbox") {
+      return inReadableShape && extractBlockLines(el).length > 0;
+    }
+    const isShape = MAMMOTH_VML_SHAPES.has(name);
+    if (!isShape && !MAMMOTH_VML_WRAPPERS.has(name)) {
+      return false;
+    }
+    const nextInShape = inReadableShape || isShape;
+    for (const child of elementChildren(el)) {
+      if (walk(child, nextInShape)) return true;
+    }
+    return false;
+  };
+  return walk(fallback, false);
+}
+
+/**
  * 补提 mammoth 漏掉的 DrawingML 文本框（wps:txbx / w:txbxContent）：
- * - 当 mc:AlternateContent 的 mc:Fallback 里已有 v:textbox 或 w:txbxContent 时，
- *   mammoth 已经读取了 Fallback，跳过避免重复（14 号）。
- * - 没有 Fallback 或 Fallback 里没有文本框时，补提 DrawingML 里的文字（18 号）。
+ * - 当 mc:AlternateContent 的 mc:Fallback 在 mammoth 可读形状内已有非空 v:textbox 时跳过（14 号不重复）；
+ * - 没有 Fallback、Fallback 文本框为空、或 Fallback 用了 v:oval 等 mammoth 不读的形状时，补提 DrawingML（18 号）。
  */
 function extractMissingDrawingMlTextboxes(root: XmlElement): string[] {
   const lines: string[] = [];
@@ -331,8 +353,7 @@ function extractMissingDrawingMlTextboxes(root: XmlElement): string[] {
     if (name === "sdt" && isPlaceholderSdt(el)) return;
     if (name === "AlternateContent") {
       const fallback = firstChildElement(el, "Fallback");
-      if (fallback && containsElementNamed(fallback, VML_TEXTBOX_NAMES)) {
-        // mammoth 已按 mc:Fallback 读到这份文本框，不重复补提。
+      if (fallback && fallbackHasReadableVmlTextbox(fallback)) {
         return;
       }
       const choice = firstChildElement(el, "Choice");
@@ -376,6 +397,14 @@ function resolveOpcTarget(baseDir: string, target: string): string | null {
     }
   }
   return stack.length ? stack.join("/") : null;
+}
+
+function relationshipsPathFor(partPath: string): string {
+  const slash = partPath.lastIndexOf("/");
+  if (slash < 0) return `_rels/${partPath}.rels`;
+  const dir = partPath.slice(0, slash);
+  const base = partPath.slice(slash + 1);
+  return `${dir}/_rels/${base}.rels`;
 }
 
 type StreamHelperLike = {
@@ -478,15 +507,21 @@ function findEntryCaseInsensitive(zip: JSZip, targetPath: string): JSZip.JSZipOb
   return null;
 }
 
-function collectHeaderReferenceIds(docRoot: XmlElement): string[] {
+/** 只收集位于 w:sectPr 下的有效 w:headerReference（跳过已删除内容）。 */
+function collectSectionHeaderReferenceIds(docRoot: XmlElement): string[] {
   const ids: string[] = [];
   const seen = new Set<string>();
   const walk = (el: XmlElement) => {
-    if (localNameOf(el) === "headerReference") {
-      const id = getAttr(el, "id");
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        ids.push(id);
+    const name = localNameOf(el);
+    if (name === "del") return;
+    if (name === "sectPr") {
+      for (const child of elementChildren(el)) {
+        if (localNameOf(child) !== "headerReference") continue;
+        const id = getAttr(child, "id");
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          ids.push(id);
+        }
       }
       return;
     }
@@ -496,8 +531,10 @@ function collectHeaderReferenceIds(docRoot: XmlElement): string[] {
   return ids;
 }
 
-function parseRelationships(relsDoc: XmlDocument): Map<string, { type: string; target: string; external: boolean }> {
-  const map = new Map<string, { type: string; target: string; external: boolean }>();
+type RelationshipEntry = { type: string; target: string; external: boolean };
+
+function parseRelationships(relsDoc: XmlDocument): Map<string, RelationshipEntry> {
+  const map = new Map<string, RelationshipEntry>();
   if (!relsDoc.documentElement) return map;
   for (const child of elementChildren(relsDoc.documentElement)) {
     if (localNameOf(child) !== "Relationship") continue;
@@ -510,6 +547,24 @@ function parseRelationships(relsDoc: XmlDocument): Map<string, { type: string; t
     }
   }
   return map;
+}
+
+function resolveRelatedPartEntry(
+  zip: JSZip,
+  relationships: Map<string, RelationshipEntry>,
+  baseDir: string,
+  relSuffix: string,
+  fallbackPath: string,
+): JSZip.JSZipObject | null {
+  const suffixRe = new RegExp(`/${relSuffix}$`, "i");
+  for (const rel of relationships.values()) {
+    if (rel.external || !suffixRe.test(rel.type)) continue;
+    const resolved = resolveOpcTarget(baseDir, rel.target);
+    if (!resolved) continue;
+    const entry = findEntryCaseInsensitive(zip, resolved);
+    if (entry) return entry;
+  }
+  return findEntryCaseInsensitive(zip, fallbackPath);
 }
 
 function escapeHtml(text: string): string {
@@ -525,10 +580,11 @@ function linesToHtml(lines: string[]): string {
 
 /**
  * 安全解压并检查 DOCX：
- * 1. 对条目数、声明解压大小与实际流式解压字节数（单部件与总量）设上限，防 zip 炸弹；
- * 2. 清理 word/document.xml 里带 w:showingPlcHdr 的占位内容控件；
- * 3. 提取 word/header*.xml 页眉文字；
- * 4. 提取 mammoth 漏掉的无 VML 备用 DrawingML 文本框文字。
+ * 1. 对条目数、路径安全、声明解压大小、压缩比与实际流式解压字节数（单部件与总量）设上限，防 zip 炸弹；
+ * 2. 只把已经按实际字节检查过的部件（不含 word/media/* 图片和未引用部件）重新打成 STORE 包交给 mammoth；
+ * 3. 清理 word/document.xml 里带有效 w:showingPlcHdr 的占位内容控件；
+ * 4. 只提取正文 w:sectPr 中 w:headerReference 引用到的有效页眉；
+ * 5. 提取 mammoth 漏掉的 DrawingML 文本框（含备用分支为空或用 v:oval 等不可读形状的情况）。
  */
 export async function inspectDocxArchive(
   data: ArrayBuffer,
@@ -581,29 +637,47 @@ export async function inspectDocxArchive(
     }
   }
 
-  // 只按需流式解压实际用到的部件和 mammoth 会读取的核心部件，同时累加实际输出字节（防伪造声明大小的 zip 炸弹）。
+  // 所有读取过的部件共享同一个实际解压字节计数器，避免重复解压也防止累计超限。
   const decoder = new TextDecoder("utf-8");
+  const encoder = new TextEncoder();
   const state = { totalBytes: 0 };
+  const verifiedBytes = new Map<string, Uint8Array>();
   const xmlCache = new Map<string, string>();
+  // 只放进重新打包的 STORE 包里给 mammoth 的已校验部件（不放图片和无关文件）。
+  const mammothParts = new Map<string, Uint8Array>();
+
+  const readPartBytes = async (entry: JSZip.JSZipObject): Promise<Uint8Array> => {
+    const key = entry.name.toLowerCase();
+    const cached = verifiedBytes.get(key);
+    if (cached !== undefined) return cached;
+    const bytes = await readZipEntryBytes(entry, { maxPartBytes, maxTotalBytes }, state);
+    verifiedBytes.set(key, bytes);
+    return bytes;
+  };
+
   const readPartText = async (entry: JSZip.JSZipObject): Promise<string> => {
     const key = entry.name.toLowerCase();
     const cached = xmlCache.get(key);
     if (cached !== undefined) return cached;
-    const bytes = await readZipEntryBytes(entry, { maxPartBytes, maxTotalBytes }, state);
+    const bytes = await readPartBytes(entry);
     const text = decoder.decode(bytes);
     xmlCache.set(key, text);
     return text;
   };
 
-  for (const partPath of MAMMOTH_AUX_PARTS) {
-    const entry = findEntryCaseInsensitive(zip, partPath);
-    if (entry) await readPartText(entry);
-  }
+  const includeForMammoth = async (entry: JSZip.JSZipObject | null): Promise<void> => {
+    if (!entry) return;
+    const bytes = await readPartBytes(entry);
+    mammothParts.set(entry.name, bytes);
+  };
 
-  // 定位主文档路径（默认 word/document.xml，优先读 _rels/.rels）。
+  // [Content_Types].xml 和 _rels/.rels
+  await includeForMammoth(findEntryCaseInsensitive(zip, "[Content_Types].xml"));
+
   let documentPath = "word/document.xml";
   const rootRelsEntry = findEntryCaseInsensitive(zip, "_rels/.rels");
   if (rootRelsEntry) {
+    await includeForMammoth(rootRelsEntry);
     try {
       const rootRels = parseRelationships(parseXmlDocument(XmlParser, await readPartText(rootRelsEntry)));
       for (const rel of rootRels.values()) {
@@ -615,8 +689,9 @@ export async function inspectDocxArchive(
           }
         }
       }
-    } catch {
-      // _rels/.rels 异常时退回默认 word/document.xml，交由后续步骤统一校验。
+    } catch (error) {
+      if (error instanceof DocxLimitError) throw error;
+      // _rels/.rels XML 损坏时退回默认 word/document.xml，交由后续校验处理。
     }
   }
 
@@ -629,56 +704,48 @@ export async function inspectDocxArchive(
   const docXml = parseXmlDocument(XmlParser, docXmlText);
   const docRoot = docXml.documentElement!;
 
-  // 1. 清理 w:showingPlcHdr 占位提示
-  const strippedPlaceholders = stripPlaceholderSdts(docRoot);
+  // 1. 清理 w:showingPlcHdr 占位提示（一次替换空 sdtContent）
+  const strippedPlaceholders = stripPlaceholderSdts(docXml, docRoot);
 
-  // 2. 提取 mammoth 漏掉的 DrawingML 文本框（已排除带 VML 备用的）
+  // 2. 提取 mammoth 漏掉的 DrawingML 文本框
   const missingTextboxLines = extractMissingDrawingMlTextboxes(docRoot);
 
-  // 3. 提取页眉（word/header*.xml，不读页脚）
-  const docDir = documentPath.includes("/") ? documentPath.slice(0, documentPath.lastIndexOf("/")) : "";
-  const docBase = documentPath.includes("/") ? documentPath.slice(documentPath.lastIndexOf("/") + 1) : documentPath;
-  const docRelsPath = docDir ? `${docDir}/_rels/${docBase}.rels` : `_rels/${docBase}.rels`;
-  const docRelsEntry = findEntryCaseInsensitive(zip, docRelsPath);
-
-  const headerPaths: string[] = [];
-  const seenHeaderPaths = new Set<string>();
-  const addHeaderPath = (path: string | null) => {
-    if (!path) return;
-    const key = path.toLowerCase();
-    if (seenHeaderPaths.has(key)) return;
-    seenHeaderPaths.add(key);
-    headerPaths.push(path);
-  };
-
-  const refIds = collectHeaderReferenceIds(docRoot);
+  // 3. 解析主文档关系表，先按实际路径校验 mammoth 会读的辅助部件及它们的 .rels
+  const docDir = docEntry.name.includes("/") ? docEntry.name.slice(0, docEntry.name.lastIndexOf("/")) : "";
+  const docRelsEntry = findEntryCaseInsensitive(zip, relationshipsPathFor(docEntry.name));
+  let docRels = new Map<string, RelationshipEntry>();
   if (docRelsEntry) {
+    await includeForMammoth(docRelsEntry);
     try {
-      const docRels = parseRelationships(parseXmlDocument(XmlParser, await readPartText(docRelsEntry)));
-      if (refIds.length) {
-        for (const id of refIds) {
-          const rel = docRels.get(id);
-          if (rel && !rel.external && /\/header$/i.test(rel.type)) {
-            addHeaderPath(resolveOpcTarget(docDir, rel.target));
-          }
-        }
-      } else {
-        for (const rel of docRels.values()) {
-          if (!rel.external && /\/header$/i.test(rel.type)) {
-            addHeaderPath(resolveOpcTarget(docDir, rel.target));
-          }
-        }
-      }
-    } catch {
-      // 关系文件解析失败时退回按文件名匹配 word/header*.xml
+      docRels = parseRelationships(parseXmlDocument(XmlParser, await readPartText(docRelsEntry)));
+    } catch (error) {
+      if (error instanceof DocxLimitError) throw error;
+      // 关系表 XML 损坏时按默认回落路径检查辅助部件。
     }
   }
 
-  if (!headerPaths.length) {
-    const fallbackHeaders = entries
-      .filter((entry) => HEADER_PART_RE.test(entry.name))
-      .sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
-    for (const entry of fallbackHeaders) addHeaderPath(entry.name);
+  for (const part of MAMMOTH_RELATED_PARTS) {
+    const entry = resolveRelatedPartEntry(zip, docRels, docDir, part.name, `word/${part.name}.xml`);
+    if (!entry) continue;
+    await includeForMammoth(entry);
+    if (part.withRels) {
+      await includeForMammoth(findEntryCaseInsensitive(zip, relationshipsPathFor(entry.name)));
+    }
+  }
+
+  // 4. 只提取正文 w:sectPr 里 w:headerReference 引用到的有效页眉（按目标路径去重）
+  const refIds = collectSectionHeaderReferenceIds(docRoot);
+  const headerPaths: string[] = [];
+  const seenHeaderPaths = new Set<string>();
+  for (const id of refIds) {
+    const rel = docRels.get(id);
+    if (!rel || rel.external || !/\/header$/i.test(rel.type)) continue;
+    const resolved = resolveOpcTarget(docDir, rel.target);
+    if (!resolved) continue;
+    const key = resolved.toLowerCase();
+    if (seenHeaderPaths.has(key)) continue;
+    seenHeaderPaths.add(key);
+    headerPaths.push(resolved);
   }
 
   const headerLines: string[] = [];
@@ -701,12 +768,17 @@ export async function inspectDocxArchive(
     }
   }
 
-  let mammothBuffer = data;
-  if (strippedPlaceholders > 0) {
-    const updatedXml = new XmlSer().serializeToString(docXml);
-    zip.file(docEntry.name, updatedXml);
-    mammothBuffer = await zip.generateAsync({ type: "arraybuffer", compression: "STORE" });
+  // 5. 无论有无占位，始终只把已校验部件重新打成 STORE 包交给 mammoth，杜绝 mammoth 触碰未检查条目或 word/media/*
+  const docBytes = strippedPlaceholders > 0
+    ? encoder.encode(new XmlSer().serializeToString(docXml))
+    : await readPartBytes(docEntry);
+  mammothParts.set(docEntry.name, docBytes);
+
+  const cleanZip = new JSZipCtor();
+  for (const [name, bytes] of mammothParts) {
+    cleanZip.file(name, bytes);
   }
+  const mammothBuffer = await cleanZip.generateAsync({ type: "arraybuffer", compression: "STORE" });
 
   return {
     headerLines,
@@ -721,13 +793,15 @@ export async function extractDocxHtml(data: ArrayBuffer, limits?: DocxLimits): P
   const supplement = await inspectDocxArchive(data, limits);
   const mammothMod = await import("mammoth");
   const mammoth = mammothMod.default ?? mammothMod;
-  // 跳过读取嵌入图片（word/media/*），避免把证件照转成大段 base64 浪费内存，也避免解压未检查的图片流。
   const skipImages = mammoth.images.imgElement(async () => ({ src: "" }));
   // 浏览器版 mammoth 认 { arrayBuffer }，Node / Vitest 直接加载时认 { buffer }，两边都兼容。
   const input = typeof Buffer !== "undefined"
     ? { arrayBuffer: supplement.mammothBuffer, buffer: Buffer.from(supplement.mammothBuffer) }
     : { arrayBuffer: supplement.mammothBuffer };
-  const result = await mammoth.convertToHtml(input, { convertImage: skipImages });
+  const result = await mammoth.convertToHtml(input, {
+    convertImage: skipImages,
+    includeEmbeddedStyleMap: false,
+  });
   const parts = [
     linesToHtml(supplement.headerLines),
     result.value || "",

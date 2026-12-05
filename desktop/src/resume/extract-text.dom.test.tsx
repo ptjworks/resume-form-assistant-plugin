@@ -133,4 +133,51 @@ describe("extractText docx（jsdom）", () => {
     expect(text).not.toContain("单击或点击此处输入文字");
     expect(text.match(/荣誉一等奖/g)).toHaveLength(1);
   });
+
+  it("端到端 DOCX：忽略未引用页眉，v:oval 备用文本框不丢失内容", async () => {
+    const ns = [
+      'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"',
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+      'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"',
+      'xmlns:v="urn:schemas-microsoft-com:vml"',
+      'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"',
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"',
+      'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"',
+    ].join(" ");
+    const draw = (t: string) =>
+      `<w:drawing><wp:anchor><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>`;
+    const ovalFallback = `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${draw("项目亮点A")}</mc:Choice>`
+      + "<mc:Fallback><w:pict><v:oval><v:textbox><w:txbxContent><w:p><w:r><w:t>项目亮点A</w:t></w:r></w:p></w:txbxContent></v:textbox></v:oval></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+    const zip = new JSZip();
+    zip.file(
+      "[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        + '<Default Extension="xml" ContentType="application/xml"/>'
+        + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    );
+    zip.file(
+      "_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    );
+    zip.file(
+      "word/_rels/document.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>',
+    );
+    zip.file("word/header1.xml", `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${ns}><w:p><w:r><w:t>旧联系方式</w:t></w:r></w:p></w:hdr>`);
+    zip.file(
+      "word/document.xml",
+      `<?xml version="1.0" encoding="UTF-8"?><w:document ${ns}><w:body>`
+        + `<w:p><w:r><w:t>新简历</w:t></w:r>${ovalFallback}</w:p><w:sectPr/></w:body></w:document>`,
+    );
+
+    const bytes = await zip.generateAsync({ type: "arraybuffer" });
+    const text = await extractText(new File([bytes], "clean.docx"));
+    expect(text).toContain("新简历");
+    expect(text).toContain("项目亮点A");
+    expect(text).not.toContain("旧联系方式");
+  });
 });

@@ -18,11 +18,14 @@ async function makeDocx(parts: {
   headerXml?: string;
   header2Xml?: string;
   footerXml?: string;
+  extraRels?: string[];
+  extraSectXml?: string;
+  omitHeaderRefs?: boolean;
   extraFiles?: Record<string, string | Uint8Array>;
   compression?: "STORE" | "DEFLATE";
 }): Promise<ArrayBuffer> {
   const zip = new JSZip();
-  const rels: string[] = [];
+  const rels: string[] = [...(parts.extraRels ?? [])];
   if (parts.headerXml) {
     rels.push('<Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>');
     zip.file("word/header1.xml", `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}>${parts.headerXml}</w:hdr>`);
@@ -36,9 +39,10 @@ async function makeDocx(parts: {
     zip.file("word/footer1.xml", `<?xml version="1.0" encoding="UTF-8"?><w:ftr ${NS}>${parts.footerXml}</w:ftr>`);
   }
   const sect = [
-    parts.headerXml ? '<w:headerReference w:type="default" r:id="rIdH1"/>' : "",
-    parts.header2Xml ? '<w:headerReference w:type="first" r:id="rIdH2"/>' : "",
+    parts.headerXml && !parts.omitHeaderRefs ? '<w:headerReference w:type="default" r:id="rIdH1"/>' : "",
+    parts.header2Xml && !parts.omitHeaderRefs ? '<w:headerReference w:type="first" r:id="rIdH2"/>' : "",
     parts.footerXml ? '<w:footerReference w:type="default" r:id="rIdF1"/>' : "",
+    parts.extraSectXml ?? "",
   ].join("");
 
   zip.file(
@@ -164,4 +168,133 @@ test("拒绝包含路径穿越条目或 DTD/ENTITY 的恶意 DOCX", async () => 
   zip.file("word/document.xml", '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY a "bbb">]><w:document/>');
   const dtdBuf = await zip.generateAsync({ type: "arraybuffer" });
   await assert.rejects(inspectDocxArchive(dtdBuf), /DTD|实体/);
+});
+
+/** 只伪造指定 ZIP 条目的声明解压大小（用于验证按实际流式字节计数拦截，不依赖声明值）。 */
+function forgeZipDeclaredSize(input: ArrayBuffer, targetName: string, declaredSize: number): ArrayBuffer {
+  const copy = input.slice(0);
+  const view = new DataView(copy);
+  const bytes = new Uint8Array(copy);
+  const decoder = new TextDecoder("utf-8");
+  for (let i = 0; i + 30 <= bytes.length; i += 1) {
+    const sig = view.getUint32(i, true);
+    if (sig === 0x04034b50) {
+      const nameLen = view.getUint16(i + 26, true);
+      if (i + 30 + nameLen <= bytes.length && decoder.decode(bytes.subarray(i + 30, i + 30 + nameLen)) === targetName) {
+        view.setUint32(i + 22, declaredSize, true);
+      }
+    } else if (sig === 0x02014b50 && i + 46 <= bytes.length) {
+      const nameLen = view.getUint16(i + 28, true);
+      if (i + 46 + nameLen <= bytes.length && decoder.decode(bytes.subarray(i + 46, i + 46 + nameLen)) === targetName) {
+        view.setUint32(i + 24, declaredSize, true);
+      }
+    }
+  }
+  return copy;
+}
+
+test("只把已校验的 mammoth 部件打进 STORE 包：跳过 word/media/*，按关系检查自定义辅助部件且不吞 DocxLimitError", async () => {
+  // 1. 含占位 + 伪造声明大小的 word/media/* 炸弹：不会解压图片，也不会把图片/无关文件打进 mammothBuffer
+  const placeholder = "<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:r><w:t>占位A</w:t></w:r><w:r><w:t>占位B</w:t></w:r></w:sdtContent></w:sdt>";
+  const withMediaBomb = await makeDocx({
+    bodyXml: `<w:p><w:r><w:t>正文</w:t></w:r>${placeholder}</w:p>`,
+    extraFiles: {
+      "word/media/bomb.png": "Z".repeat(40_000),
+      "word/unreferenced.xml": "U".repeat(40_000),
+    },
+    compression: "DEFLATE",
+  });
+  const forgedMedia = forgeZipDeclaredSize(
+    forgeZipDeclaredSize(withMediaBomb, "word/media/bomb.png", 16),
+    "word/unreferenced.xml",
+    16,
+  );
+  const inspected = await inspectDocxArchive(forgedMedia, { maxPartBytes: 4_096, maxTotalBytes: 8_192 });
+  assert.equal(inspected.strippedPlaceholders, 1);
+  const repacked = await JSZip.loadAsync(inspected.mammothBuffer);
+  assert.equal(repacked.file("word/media/bomb.png"), null);
+  assert.equal(repacked.file("word/unreferenced.xml"), null);
+  const cleanDoc = await repacked.file("word/document.xml")!.async("string");
+  assert.equal(cleanDoc.includes("占位A"), false);
+  assert.equal(cleanDoc.includes("占位B"), false);
+
+  // 2. 无占位时，mammoth 按关系读取的自定义路径 styles 与 footnotes.rels 也会经过实际字节检查
+  const customStylesBomb = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>正常正文</w:t></w:r></w:p>",
+    extraRels: [
+      '<Relationship Id="rIdStyle" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="custom/big-styles.xml"/>',
+    ],
+    extraFiles: {
+      "word/custom/big-styles.xml": `<w:styles ${NS}>${"S".repeat(20_000)}</w:styles>`,
+    },
+    compression: "DEFLATE",
+  });
+  await assert.rejects(
+    inspectDocxArchive(forgeZipDeclaredSize(customStylesBomb, "word/custom/big-styles.xml", 16), { maxPartBytes: 4_096 }),
+    (err: unknown) => err instanceof DocxLimitError,
+  );
+
+  // 3. 关系文件或页眉在流式解压时超限，catch 不得吞掉 DocxLimitError
+  const bigHeader = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>正文</w:t></w:r></w:p>",
+    headerXml: `<w:p><w:r><w:t>${"页".repeat(5_000)}</w:t></w:r></w:p>`,
+    compression: "DEFLATE",
+  });
+  await assert.rejects(
+    inspectDocxArchive(forgeZipDeclaredSize(bigHeader, "word/header1.xml", 16), { maxPartBytes: 4_096 }),
+    (err: unknown) => err instanceof DocxLimitError,
+  );
+
+  const bigRels = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>正文</w:t></w:r></w:p>",
+    extraRels: Array.from(
+      { length: 200 },
+      (_, idx) => `<Relationship Id="rIdX${idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/${idx}" TargetMode="External"/>`,
+    ),
+    compression: "DEFLATE",
+  });
+  await assert.rejects(
+    inspectDocxArchive(forgeZipDeclaredSize(bigRels, "word/_rels/document.xml.rels", 16), { maxPartBytes: 4_096 }),
+    (err: unknown) => err instanceof DocxLimitError,
+  );
+});
+
+test("只读 w:sectPr 中 w:headerReference 引用到的有效页眉，忽略未引用的残留页眉", async () => {
+  const unreferenced = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>新简历</w:t></w:r></w:p>",
+    headerXml: "<w:p><w:r><w:t>旧联系方式 13900001111</w:t></w:r></w:p>",
+    omitHeaderRefs: true,
+    extraFiles: {
+      "word/header9.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>残留页眉</w:t></w:r></w:p></w:hdr>`,
+    },
+  });
+  const unrefResult = await inspectDocxArchive(unreferenced);
+  assert.deepEqual(unrefResult.headerLines, []);
+
+  // 两个 headerReference 指向同一份 header1.xml 时按目标路径去重
+  const dupTarget = await makeDocx({
+    bodyXml: "<w:p><w:r><w:t>新简历</w:t></w:r></w:p>",
+    headerXml: "<w:p><w:r><w:t>有效联系方式</w:t></w:r></w:p>",
+    extraRels: [
+      '<Relationship Id="rIdH1Dup" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
+    ],
+    extraSectXml: '<w:headerReference w:type="even" r:id="rIdH1Dup"/>',
+  });
+  const dupResult = await inspectDocxArchive(dupTarget);
+  assert.deepEqual(dupResult.headerLines, ["有效联系方式"]);
+});
+
+test("VML 备用文本框为空或位于 mammoth 不读的 v:oval 时仍补提 DrawingML，可读形状有文字时不重复", async () => {
+  const emptyVmlBox = `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${drawingBox("空VML备用应补提")}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+  const ovalVmlBox = `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${drawingBox("椭圆VML备用应补提")}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:oval><v:textbox><w:txbxContent><w:p><w:r><w:t>椭圆VML备用应补提</w:t></w:r></w:p></w:txbxContent></v:textbox></v:oval></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+  const rectVmlBox = `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${drawingBox("矩形VML可读不重复")}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:rect><v:textbox><w:txbxContent><w:p><w:r><w:t>矩形VML可读不重复</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+  const data = await makeDocx({
+    bodyXml: `<w:p>${emptyVmlBox}${ovalVmlBox}${rectVmlBox}</w:p>`,
+  });
+  const result = await inspectDocxArchive(data);
+  assert.deepEqual(result.missingTextboxLines, ["空VML备用应补提", "椭圆VML备用应补提"]);
 });
