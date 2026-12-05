@@ -239,3 +239,45 @@ test("PDF page text separates same-line columns and wide CJK gaps without splitt
     ].join("\n")
   );
 });
+
+test("PDF page text keeps distributed-aligned Chinese words together without merging field gaps", () => {
+  const text = utils.extractPageText([
+    // 同一行分散对齐（字距约等于字高）：「陈晓明」不拆出空格
+    { str: "陈", transform: [12, 0, 0, 12, 40, 780], width: 12, height: 12 },
+    { str: "晓", transform: [12, 0, 0, 12, 64, 780], width: 12, height: 12 },
+    { str: "明", transform: [12, 0, 0, 12, 88, 780], width: 12, height: 12 },
+    // 表头分散对齐「姓  名」+ 栏间宽间隔 + 分散对齐姓名「陈  晓  明」
+    { str: "姓", transform: [10, 0, 0, 10, 40, 750], width: 10, height: 10 },
+    { str: "名", transform: [10, 0, 0, 10, 60, 750], width: 10, height: 10 },
+    { str: "陈", transform: [10, 0, 0, 10, 110, 750], width: 10, height: 10 },
+    { str: "晓", transform: [10, 0, 0, 10, 130, 750], width: 10, height: 10 },
+    { str: "明", transform: [10, 0, 0, 10, 150, 750], width: 10, height: 10 },
+    // 4 字宽单元格里的 2 字分散表头（字距 = 2 倍字高）+ 宽栏间隔 + 值
+    { str: "民", transform: [10, 0, 0, 10, 40, 720], width: 10, height: 10 },
+    { str: "族", transform: [10, 0, 0, 10, 70, 720], width: 10, height: 10 },
+    { str: "汉族", transform: [10, 0, 0, 10, 120, 720], width: 20, height: 10 },
+    // 字段与单字值、并排单字字段之间不误合并
+    { str: "性别", transform: [10, 0, 0, 10, 40, 690], width: 20, height: 10 },
+    { str: "女", transform: [10, 0, 0, 10, 69, 690], width: 10, height: 10 },
+    { str: "男", transform: [10, 0, 0, 10, 120, 690], width: 10, height: 10 },
+    { str: "汉", transform: [10, 0, 0, 10, 140, 690], width: 10, height: 10 },
+    { str: "本科", transform: [10, 0, 0, 10, 160, 690], width: 20, height: 10 },
+    // 紧邻部首碎片先拼词，词间 1 倍字高空隙保持空格
+    { str: "⻰", transform: [10, 0, 0, 10, 40, 660], width: 10, height: 10 },
+    { str: "⻔", transform: [10, 0, 0, 10, 50, 660], width: 10, height: 10 },
+    { str: "学", transform: [10, 0, 0, 10, 60, 660], width: 10, height: 10 },
+    { str: "⼈", transform: [10, 0, 0, 10, 80, 660], width: 10, height: 10 },
+    { str: "⼯", transform: [10, 0, 0, 10, 90, 660], width: 10, height: 10 }
+  ]);
+
+  assert.equal(
+    text,
+    [
+      "陈晓明",
+      "姓名\t陈晓明",
+      "民族\t汉族",
+      "性别 女\t男 汉 本科",
+      "⻰⻔学 ⼈⼯"
+    ].join("\n")
+  );
+});

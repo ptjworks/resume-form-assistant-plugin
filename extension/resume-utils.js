@@ -25,6 +25,149 @@
     return /[\u2e80-\u2fdf\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/u.test(value);
   }
 
+  function isHanCharacter(value) {
+    return /^[\u2e80-\u2fdf\u3400-\u9fff\uf900-\ufaff]$/u.test(value);
+  }
+
+  function isSameFontHeight(leftHeight, rightHeight) {
+    if (!(leftHeight > 0 && rightHeight > 0)) {
+      return false;
+    }
+    const maxHeight = Math.max(leftHeight, rightHeight);
+    return Math.abs(leftHeight - rightHeight) <= Math.max(1.5, maxHeight * 0.25);
+  }
+
+  function isSingleHanToken(token) {
+    const trimmed = token.text.trim();
+    return [...trimmed].length === 1 && isHanCharacter(trimmed);
+  }
+
+  /**
+   * 合并同行分散对齐的单个汉字（如「陈  晓  明」「姓  名」）：
+   * - 先在调用前把紧邻碎片拼成词，避免把「示范大学」「人工智能」边界的单字误合并；
+   * - 连续 3 字及以上且字距均匀（约 <= 2 倍字高）直接合并；混有更宽词间空隙时按空隙分段再判；
+   * - 刚好 2 个单字时要求左右为行边、标点、不同字号或更宽间隔，避免合并紧邻单字字段。
+   */
+  function mergeDistributedHanTokens(tokens) {
+    if (tokens.length < 2) {
+      return tokens;
+    }
+
+    const merged = [];
+    const mergeRun = (start, end) => {
+      if (start === end) {
+        merged.push(tokens[start]);
+        return;
+      }
+      let combinedText = "";
+      let maxHeight = 0;
+      for (let idx = start; idx <= end; idx += 1) {
+        combinedText += tokens[idx].text.trim();
+        if (tokens[idx].fontHeight > maxHeight) {
+          maxHeight = tokens[idx].fontHeight;
+        }
+      }
+      merged.push({
+        text: combinedText,
+        startX: tokens[start].startX,
+        endX: tokens[end].endX,
+        fontHeight: maxHeight,
+        gapBefore: tokens[start].gapBefore,
+        sepBefore: tokens[start].sepBefore
+      });
+    };
+
+    const tryCommitRun = (start, end) => {
+      const length = end - start + 1;
+      if (length < 2) {
+        merged.push(tokens[start]);
+        return;
+      }
+
+      const gaps = [];
+      for (let idx = start + 1; idx <= end; idx += 1) {
+        gaps.push(tokens[idx].gapBefore);
+      }
+
+      if (length >= 3) {
+        const minGap = Math.min(...gaps);
+        const maxGap = Math.max(...gaps);
+        const avgGap = gaps.reduce((sum, value) => sum + value, 0) / gaps.length;
+        if (maxGap - minGap <= Math.max(2, avgGap * 0.35)) {
+          mergeRun(start, end);
+          return;
+        }
+        let subStart = start;
+        let split = false;
+        for (let idx = start + 1; idx <= end; idx += 1) {
+          const gap = tokens[idx].gapBefore;
+          if (gap >= minGap * 1.45 && gap - minGap > 2) {
+            split = true;
+            tryCommitRun(subStart, idx - 1);
+            subStart = idx;
+          }
+        }
+        if (split) {
+          tryCommitRun(subStart, end);
+          return;
+        }
+        for (let idx = start; idx <= end; idx += 1) {
+          merged.push(tokens[idx]);
+        }
+        return;
+      }
+
+      const innerGap = gaps[0];
+      const leftToken = start > 0 ? tokens[start - 1] : null;
+      const rightToken = end + 1 < tokens.length ? tokens[end + 1] : null;
+      const leftGap = tokens[start].gapBefore;
+      const rightGap = rightToken ? rightToken.gapBefore : Number.NaN;
+      const leftBounded = !leftToken
+        || !isSameFontHeight(leftToken.fontHeight, tokens[start].fontHeight)
+        || (Number.isFinite(leftGap) && leftGap >= Math.max(innerGap * 1.5, innerGap + 2))
+        || /[:：|｜/／]$/u.test(leftToken.text.trim());
+      const rightBounded = !rightToken
+        || !isSameFontHeight(tokens[end].fontHeight, rightToken.fontHeight)
+        || (Number.isFinite(rightGap) && rightGap >= Math.max(innerGap * 1.5, innerGap + 2))
+        || /^[:：|｜/／(（]/u.test(rightToken.text.trim());
+
+      if (leftBounded && rightBounded) {
+        mergeRun(start, end);
+      } else {
+        merged.push(tokens[start], tokens[end]);
+      }
+    };
+
+    let index = 0;
+    while (index < tokens.length) {
+      if (!isSingleHanToken(tokens[index]) || !(tokens[index].fontHeight > 0)) {
+        merged.push(tokens[index]);
+        index += 1;
+        continue;
+      }
+      let end = index;
+      while (end + 1 < tokens.length) {
+        const prev = tokens[end];
+        const next = tokens[end + 1];
+        const refHeight = Math.max(prev.fontHeight, next.fontHeight);
+        if (
+          !isSingleHanToken(next)
+          || !isSameFontHeight(prev.fontHeight, next.fontHeight)
+          || !Number.isFinite(next.gapBefore)
+          || next.gapBefore < 0
+          || next.gapBefore > Math.max(2, refHeight * 2.05)
+        ) {
+          break;
+        }
+        end += 1;
+      }
+      tryCommitRun(index, end);
+      index = end + 1;
+    }
+
+    return merged;
+  }
+
   function horizontalSeparator(previousText, nextText, gap, fontHeight, lastFontHeight) {
     if (!previousText || !nextText || !Number.isFinite(gap)) {
       return "";
@@ -59,29 +202,42 @@
 
   function extractPageText(items) {
     const lines = [];
-    let segments = [];
-    let segment = "";
+    let lineTokens = [];
     let lastY = null;
     let lastItemX = null;
     let lastEndX = null;
     let lastFontHeight = 0;
 
     const flushLine = () => {
-      if (segment) {
-        segments.push(segment);
+      if (lineTokens.length) {
+        const mergedTokens = mergeDistributedHanTokens(lineTokens);
+        const segments = [];
+        let segment = "";
+        for (const token of mergedTokens) {
+          if (!segment) {
+            segment = token.text;
+          } else if (token.sepBefore === "\t") {
+            segments.push(segment);
+            segment = token.text;
+          } else {
+            segment += token.sepBefore + token.text;
+          }
+        }
+        if (segment) {
+          segments.push(segment);
+        }
+
+        const normalized = segments
+          .map((part) => normalizeWhitespace(part))
+          .filter(Boolean)
+          .join("\t");
+
+        if (normalized) {
+          lines.push(normalized);
+        }
       }
 
-      const normalized = segments
-        .map((part) => normalizeWhitespace(part))
-        .filter(Boolean)
-        .join("\t");
-
-      if (normalized) {
-        lines.push(normalized);
-      }
-
-      segments = [];
-      segment = "";
+      lineTokens = [];
       lastY = null;
       lastItemX = null;
       lastEndX = null;
@@ -104,7 +260,7 @@
       const fontHeight = Number(item?.height) || Math.abs(Number(transform[3])) || 0;
       const refHeight = Math.max(fontHeight, lastFontHeight);
       const yThreshold = Math.max(2, fontHeight * 0.35, lastFontHeight * 0.35);
-      const hasLine = Boolean(segment || segments.length);
+      const hasLine = lineTokens.length > 0;
       const yChanged = Number.isFinite(y) && Number.isFinite(lastY) && Math.abs(y - lastY) > yThreshold;
       const movedLeft = Number.isFinite(x)
         && Number.isFinite(lastEndX)
@@ -117,21 +273,42 @@
       }
 
       const gap = Number.isFinite(x) && Number.isFinite(lastEndX) ? x - lastEndX : Number.NaN;
-      if (segment) {
-        const separator = horizontalSeparator(segment, text, gap, fontHeight, lastFontHeight);
-        if (separator === "\t") {
-          segments.push(segment);
-          segment = text;
+      const itemEndX = Number.isFinite(x) ? x + (Number(item?.width) || 0) : Number.NaN;
+      if (lineTokens.length) {
+        const previous = lineTokens[lineTokens.length - 1];
+        const separator = horizontalSeparator(previous.text, text, gap, fontHeight, lastFontHeight);
+        if (separator === "") {
+          previous.text += text;
+          if (Number.isFinite(itemEndX)) {
+            previous.endX = itemEndX;
+          }
+          if (fontHeight > previous.fontHeight) {
+            previous.fontHeight = fontHeight;
+          }
         } else {
-          segment += separator + text;
+          lineTokens.push({
+            text,
+            startX: x,
+            endX: itemEndX,
+            fontHeight,
+            gapBefore: gap,
+            sepBefore: separator
+          });
         }
       } else {
-        segment = text;
+        lineTokens.push({
+          text,
+          startX: x,
+          endX: itemEndX,
+          fontHeight,
+          gapBefore: Number.NaN,
+          sepBefore: ""
+        });
       }
 
       lastY = Number.isFinite(y) ? y : lastY;
       lastItemX = Number.isFinite(x) ? x : lastItemX;
-      lastEndX = Number.isFinite(x) ? x + (Number(item?.width) || 0) : null;
+      lastEndX = Number.isFinite(x) ? itemEndX : null;
       lastFontHeight = fontHeight;
 
       if (item?.hasEOL) {
