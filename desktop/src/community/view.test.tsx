@@ -488,3 +488,78 @@ test("detail shows poll totals only when returned by the server and removes only
     { operation: "comment_delete", post_id: post.id, comment_id: "older" });
   app.leave();
 });
+
+test("a poll read finished while a second detail is open is retained when returning", async () => {
+  const getPoll = vi.fn<CommunityService["poll"]>();
+  let resolveFirst!: (value: Awaited<ReturnType<CommunityService["poll"]>>) => void;
+  getPoll.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; })).mockResolvedValue(null);
+  const { app } = fixture({
+    poll: getPoll,
+    interact: async () => {},
+    notifications: async () => [{
+      id: "alert-new", read_at: null, post_id: post.id, comment_id: null, event: "post_comment",
+      created_at: post.created_at, actor: { nickname: "新读者" },
+    }],
+  }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  await waitFor(() => expect(getPoll).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+  fireEvent.click(await screen.findByRole("button", { name: /评论了你的帖子/ }));
+  await waitFor(() => expect(getPoll).toHaveBeenCalledTimes(2));
+  resolveFirst({
+    question: "返回后仍有投票", options: [], closes_at: "2099-01-01T00:00:00Z", closed: false,
+    voted_option_id: null, vote_totals: null,
+  });
+  await Promise.resolve();
+  expect(screen.queryByText("返回后仍有投票")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(await screen.findByText("返回后仍有投票")).toBeDefined();
+  app.leave();
+});
+
+test("a pending deadline read cannot overwrite a successful vote", async () => {
+  const open = {
+    question: "保留投票状态", options: [{ id: "a", label: "选项甲" }, { id: "b", label: "选项乙" }],
+    closes_at: new Date(Date.now() - 1_000).toISOString(), closed: false, voted_option_id: null, vote_totals: null,
+  };
+  const getPoll = vi.fn<CommunityService["poll"]>();
+  let resolveStale!: (value: Awaited<ReturnType<CommunityService["poll"]>>) => void;
+  getPoll.mockResolvedValueOnce(open)
+    .mockImplementationOnce(() => new Promise(resolve => { resolveStale = resolve; }))
+    .mockResolvedValue({ ...open, closed: true, voted_option_id: "a", vote_totals: { a: 1, b: 0 } });
+  const { app } = fixture({ poll: getPoll, interact: async () => {} }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  await waitFor(() => expect(getPoll).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+  fireEvent.click(screen.getByRole("button", { name: "选项甲" }));
+  expect(await screen.findByText("选项甲（你已选择） · 1 票")).toBeDefined();
+  resolveStale(open);
+  await Promise.resolve();
+  expect(screen.getByText("选项甲（你已选择） · 1 票")).toBeDefined();
+  app.leave();
+});
+
+test("a favorite write remains visible when an older detail read finishes last", async () => {
+  const unfavorited = [{ id: post.id, favorited: false, likes: 0, comments: 0 }];
+  const actions = vi.fn<CommunityService["postActions"]>();
+  let resolveDetail!: (value: typeof unfavorited) => void;
+  actions.mockResolvedValueOnce(unfavorited)
+    .mockImplementationOnce(() => new Promise(resolve => { resolveDetail = resolve; }));
+  const favorite = vi.fn<CommunityService["favorite"]>();
+  let resolveFavorite!: (value: { active: boolean }) => void;
+  favorite.mockImplementation(() => new Promise(resolve => { resolveFavorite = resolve; }));
+  const { app, root } = fixture({ postActions: actions, favorite }, member);
+  await app.activate();
+  const title = await screen.findByRole("button", { name: rows[0].title! });
+  fireEvent.click(root.querySelector(`[data-post-favorite="${post.id}"]`)!);
+  await waitFor(() => expect(favorite).toHaveBeenCalled());
+  fireEvent.click(title);
+  await waitFor(() => expect(actions).toHaveBeenCalledTimes(2));
+  resolveFavorite({ active: true });
+  await screen.findByRole("button", { name: "已收藏" });
+  resolveDetail(unfavorited);
+  await Promise.resolve();
+  expect(screen.getByRole("button", { name: "已收藏" }).getAttribute("aria-pressed")).toBe("true");
+  app.leave();
+});

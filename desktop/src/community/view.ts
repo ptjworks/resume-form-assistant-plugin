@@ -31,6 +31,7 @@ interface Detail extends Screen {
   kind: "post"; id: string; post?: CommunityPost | null;
   comments?: CommunityComment[]; commentsError?: string; highlight?: string; highlighted?: boolean;
   poll?: CommunityPoll | null; pollError?: string; pollNotice?: string; voting?: boolean;
+  pollRequest?: number;
 }
 interface History extends Screen {
   kind: "history"; items: CommunityNotification[];
@@ -250,6 +251,16 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
+  function updateFavoriteButtons(id?: string) {
+    for (const control of root.querySelectorAll<HTMLButtonElement>("[data-post-favorite]")) {
+      const target = control.dataset.postFavorite!;
+      if (id && target !== id) continue;
+      const active = favorites.has(target);
+      control.lastElementChild!.textContent = active ? "已收藏" : "收藏";
+      control.setAttribute("aria-pressed", String(active));
+    }
+  }
+
   async function syncFavorites(frame: Frame, ids: string[]) {
     const owner = user?.id;
     const revision = favoriteRevision;
@@ -267,11 +278,7 @@ export function mountCommunity(root: HTMLElement, options: {
         else favorites.delete(id);
       }
       if (isCurrent(frame)) {
-        for (const control of root.querySelectorAll<HTMLButtonElement>("[data-post-favorite]")) {
-          const active = favorites.has(control.dataset.postFavorite!);
-          control.lastElementChild!.textContent = active ? "已收藏" : "收藏";
-          control.setAttribute("aria-pressed", String(active));
-        }
+        updateFavoriteButtons();
         for (const control of root.querySelectorAll<HTMLElement>("[data-post-counts]")) {
           const metrics = counts.get(control.dataset.postCounts!);
           if (metrics) {
@@ -296,11 +303,16 @@ export function mountCommunity(root: HTMLElement, options: {
     try {
       const active = (await service.favorite(owner.id, id, !favorites.has(id))).active;
       if (user?.id !== owner.id) return;
+      favoriteRevision++;
       if (active) favorites.add(id);
       else favorites.delete(id);
       frame.error = undefined;
-      if (frame.kind === "bookmarks") void loadFeed(frame);
-      else rerender(frame);
+      if (isCurrent(frame)) {
+        if (frame.kind === "bookmarks") void loadFeed(frame);
+        else rerender(frame);
+      } else {
+        updateFavoriteButtons(id);
+      }
     } catch (error) {
       frame.error = errorText(error);
       rerender(frame);
@@ -622,13 +634,15 @@ export function mountCommunity(root: HTMLElement, options: {
 
   async function loadPoll(frame: Detail) {
     const owner = user?.id;
+    const request = (frame.pollRequest ?? 0) + 1;
+    frame.pollRequest = request;
     try {
       const poll = await service.poll(frame.id);
-      if (!isCurrent(frame) || owner !== user?.id) return;
+      if (frame.pollRequest !== request || owner !== user?.id) return;
       frame.poll = poll;
       frame.pollError = undefined;
     } catch (error) {
-      if (!isCurrent(frame) || owner !== user?.id) return;
+      if (frame.pollRequest !== request || owner !== user?.id) return;
       frame.pollError = interactionError(error);
     }
     refreshPollPanel(frame);
@@ -637,6 +651,7 @@ export function mountCommunity(root: HTMLElement, options: {
   async function vote(frame: Detail, optionId: string) {
     if (!frame.poll || frame.voting || frame.poll.closed || frame.poll.voted_option_id) return;
     frame.voting = true;
+    frame.pollRequest = (frame.pollRequest ?? 0) + 1;
     frame.pollNotice = undefined;
     refreshPollPanel(frame);
     try {
@@ -645,6 +660,7 @@ export function mountCommunity(root: HTMLElement, options: {
       await withSession(frame, () => service.interact(owner.id, {
         operation: "vote", post_id: frame.id, option_id: optionId,
       }));
+      if (owner.id !== user?.id) return;
       if (frame.poll) frame.poll.voted_option_id = optionId;
       await loadPoll(frame);
     } catch (error) {
@@ -690,7 +706,7 @@ export function mountCommunity(root: HTMLElement, options: {
       notice.setAttribute("role", "status");
       panel.append(notice);
     }
-    if (!poll.closed && !frame.pollError && Number.isFinite(deadline.getTime())) {
+    if (!poll.closed && !frame.pollError && !frame.voting && Number.isFinite(deadline.getTime())) {
       const remaining = Math.max(1000, deadline.getTime() - Date.now() + 100);
       pollRefresh = window.setTimeout(() => {
         if (isCurrent(frame)) void loadPoll(frame);

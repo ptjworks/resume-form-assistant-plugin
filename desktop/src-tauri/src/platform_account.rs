@@ -973,7 +973,7 @@ pub async fn platform_community_action(
         ),
         CommunityAction::Save { owner, submission } => (
             "/functions/v1/platform-publish",
-            json!({"operation":"save","submission":submission}),
+            community_save_request(submission),
             true,
             Some(owner),
         ),
@@ -998,6 +998,16 @@ pub async fn platform_community_action(
         None
     };
     remote.request(path, body, session.as_ref()).await
+}
+
+pub(crate) fn community_save_request(submission: Value) -> Value {
+    // The pre-poll publisher rejects this operation instead of silently dropping the poll.
+    let operation = if submission.get("poll").is_some_and(|poll| !poll.is_null()) {
+        "save_poll"
+    } else {
+        "save"
+    };
+    json!({"operation":operation,"submission":submission})
 }
 
 #[derive(Serialize)]

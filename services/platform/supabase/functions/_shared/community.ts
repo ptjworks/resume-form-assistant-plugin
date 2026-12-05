@@ -306,8 +306,9 @@ export async function publishCommunity(
     await cleanup(body.post_id);
     return communityReply(result);
   }
+  const createPoll = body.operation === "save_poll";
   if (
-    body.operation !== "save" || !body.submission ||
+    (!createPoll && body.operation !== "save") || !body.submission ||
     typeof body.submission !== "object"
   ) {
     return response(400, { error: "invalid_post" });
@@ -341,7 +342,7 @@ export async function publishCommunity(
     return response(400, { error: "invalid_post" });
   }
   const poll = submittedPoll == null ? null : parsePoll(submittedPoll);
-  if (submittedPoll != null && (!poll || post_id !== null)) {
+  if (createPoll ? (!poll || post_id !== null) : submittedPoll != null) {
     return response(400, { error: "invalid_poll" });
   }
   if (
@@ -412,17 +413,21 @@ export async function publishCommunity(
       86_400,
     ),
   };
+  const deadline = poll ? Date.parse(poll.closes_at) : Number.POSITIVE_INFINITY;
   const prepared = await rpc<Record<string, unknown>>(
     "platform_community_prepare",
     {
       actor,
       request_id,
       fingerprint,
-      object_ids: assets.map((item) => item.id),
+      object_ids: deadline > Date.now() ? assets.map((item) => item.id) : [],
       max_pending: settings.max_saves * 3,
     },
   );
   if (prepared.error || prepared.id) return communityReply(prepared);
+  if (deadline <= Date.now()) {
+    return communityReply({ error: "invalid_poll" });
+  }
   for (const { id, bytes } of assets) {
     const headers = storageHeaders(apiKey, auth);
     headers.set("content-type", "image/jpeg");

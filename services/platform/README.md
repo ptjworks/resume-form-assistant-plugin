@@ -94,6 +94,6 @@ npx --yes supabase@3.4.0 stop
 | 本人状态 | `POST /rest/v1/rpc/platform_community_member_state`，请求 `{target}`（帖子 ID），返回 `{liked, favorited, voted_option_id}` |
 | 私有收藏 | 沿用 `platform-publish` 的 `favorite` 操作，以及 `platform_community_bookmarks` 读取 |
 
-新建帖子时，`platform-publish` 的 `submission` 可附 `poll`（`question`、2–4 个字符串 `options`、带时区的 ISO 时间 `closes_at`）。问题最多 120 字符，每个选项最多 80 字符，截止时间须在未来。编辑时省略 `poll`，保留原投票。重复投票和投票截止分别返回 `409 already_voted` 和 `409 poll_closed`。评论和投票文案走发布过滤，过滤失败使用现有 `422 personal_information` 或 `422 blocked_word`。
+新建带投票的帖子时，`platform-publish` 使用 `save_poll` 操作，`submission.poll` 包含 `question`、2–4 个字符串 `options` 和带时区的 ISO 时间 `closes_at`。问题最多 120 字符，每个选项最多 80 字符，截止时间须在未来。普通发布和编辑使用 `save`，编辑保留原投票。重复投票和投票截止分别返回 `409 already_voted` 和 `409 poll_closed`。评论和投票文案走发布过滤，过滤失败使用现有 `422 personal_information` 或 `422 blocked_word`。
 
-`tests/interactions-integration.ts` 用两个本机账号验证跨账号评论和提醒、定位、删除与并发、投票可见时机、公开点赞总数和私有收藏。本机启动 Edge Runtime 后，可用 `--edge-http` 参数经网关运行同一套用例。
+`tests/interactions-integration.ts` 用两个本机账号验证跨账号评论和提醒、定位、删除与并发、投票可见时机、公开点赞总数和私有收藏。为本机 Edge Runtime 设置本页的三个 `PLATFORM_COMMUNITY_*WINDOW*` 发布参数后，可用 `--edge-http` 参数经网关运行同一套用例。

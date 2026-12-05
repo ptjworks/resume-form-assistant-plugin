@@ -25,7 +25,10 @@ async function expect(result: Response, status = 200, error?: string) {
 }
 
 const save = (member: Member, submission: object) =>
-  publish(member.session, { operation: "save", submission });
+  publish(member.session, {
+    operation: "poll" in submission ? "save_poll" : "save",
+    submission,
+  });
 const future = new Date(Date.now() + 86_400_000).toISOString();
 const past = new Date(Date.now() - 86_400_000).toISOString();
 const draft = (body: string) => ({
@@ -236,9 +239,10 @@ async function verifyComments(author: Member, reader: Member) {
       await expect(await anchor(author, nested.id)) === null,
     "Deleting the final reply did not remove empty placeholders",
   );
-  await expect(await interact(reader.session, original));
+  const lateRetry = await expect(await interact(reader.session, original));
   ensure(
-    await expect(await anchor(author, created.id)) === null,
+    lateRetry.id === created.id &&
+      await expect(await anchor(author, lateRetry.id)) === null,
     "A late retry restored a deleted comment",
   );
 
@@ -259,8 +263,25 @@ async function verifyComments(author: Member, reader: Member) {
     );
   } else {
     await expect(responded, 404, "comment_not_found");
+    ensure(
+      await expect(await anchor(author, racing.id)) === null,
+      "A removed empty thread was still visible",
+    );
   }
 
+  const visibleBeforeHiding = await expect(
+    await interact(
+      reader.session,
+      comment(post, "隐藏前必须先有一条可见提醒。"),
+    ),
+  );
+  const noticesBeforeHiding = await expect(await inbox(author));
+  ensure(
+    noticesBeforeHiding.some((item: { comment_id: string }) =>
+      item.comment_id === visibleBeforeHiding.id
+    ),
+    "The hide test must start with a visible notification",
+  );
   ensure(
     (await call(`/rest/v1/platform_posts?id=eq.${post}`, {
       admin: true,
@@ -323,6 +344,11 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
     post_id,
     option_id,
   });
+  await expect(
+    await publish(author.session, { operation: "save", submission }),
+    400,
+    "invalid_poll",
+  );
   await expect(
     await save(author, {
       ...submission,
@@ -406,8 +432,12 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
   const chosen = (await expect(accepted)).option_id;
   await expect(rejected, 409, "already_voted");
   const voted = await expect(await pollView(reader));
+  const voterStats = await stats(reader, post);
   ensure(
-    (await stats(reader, post)).vote_totals[chosen] === 1 &&
+    poll.options.every(({ id }: { id: string }) =>
+      voterStats.vote_totals[id] === Number(id === chosen) &&
+      voted.vote_totals[id] === Number(id === chosen)
+    ) &&
       (await stats(author, post)).vote_totals === null &&
       (await expect(await memberState(reader, post))).voted_option_id ===
         chosen &&

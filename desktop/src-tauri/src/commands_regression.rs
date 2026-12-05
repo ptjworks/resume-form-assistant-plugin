@@ -23,6 +23,22 @@ fn community_poll_and_vote_accept_the_desktop_action_json() {
 }
 
 #[test]
+fn community_poll_submission_uses_the_explicit_publish_operation() {
+    use crate::platform_account::community_save_request;
+
+    let ordinary = json!({"body":"plain post"});
+    let poll = json!({"body":"offers","poll":{"question":"Which offer?"}});
+    assert_eq!(
+        community_save_request(ordinary.clone()),
+        json!({"operation":"save","submission":ordinary})
+    );
+    assert_eq!(
+        community_save_request(poll.clone()),
+        json!({"operation":"save_poll","submission":poll})
+    );
+}
+
+#[test]
 fn diagnostics_include_redacted_archive_failure() {
     let dir = tempfile::tempdir().unwrap();
     let paths = data_service::HostPaths::resolve_with(Some(dir.path().join("data")), None).unwrap();
