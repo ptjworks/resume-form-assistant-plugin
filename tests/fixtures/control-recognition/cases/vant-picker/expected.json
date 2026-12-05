@@ -1,0 +1,45 @@
+{
+  "source": "Vant 2 移动端选择器（只读 van-field，点开是底部弹出的 van-picker 滚轮 + 取消 / 确认）：按 Vant 2 的 DOM 写的页面（#301 反馈里的 Vant），在 Chromium 里点开、点「本科」、点「确认」后保存",
+  "family": "generic",
+  "anchor": "#degree",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~#degree-cell"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".van-picker-column__item",
+  "display": [
+    "#degree",
+    "#degree-cell .van-field__body",
+    "#degree-cell .van-field__value"
+  ],
+  "confirm": [
+    "~.van-picker__confirm"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "本科",
+    "steps": [
+      {
+        "on": "click",
+        "within": "~#degree-cell"
+      },
+      {
+        "on": "click",
+        "within": "~.van-picker-column__item:nth-child(2)"
+      },
+      {
+        "on": "click",
+        "within": ".van-picker__confirm"
+      }
+    ]
+  }
+}

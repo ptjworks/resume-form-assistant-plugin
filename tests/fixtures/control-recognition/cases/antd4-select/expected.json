@@ -1,0 +1,16 @@
+{
+  "source": "真实组件库 antd 4.24.16 Select（showSearch），tests/fixtures/control-adapters/custom-antd.html 在 Chromium 里点开、选「硕士」后保存",
+  "family": "antd",
+  "anchor": "#degree",
+  "kind": ["select"],
+  "trigger": ["~.ant-select:has(#degree)"],
+  "input": [null, "#degree"],
+  "options": ".ant-select-dropdown .ant-select-item-option",
+  "display": [".ant-select:has(#degree)", ".ant-select-selector:has(#degree)", ".ant-select-selector:has(#degree) > .ant-select-selection-placeholder"],
+  "dateMethod": null,
+  "variant": { "style": "hash", "note": "类名全部换成散列（结构、role、aria 不变）" },
+  "sim": { "value": "硕士", "steps": [
+    { "on": "mousedown click", "within": "~.ant-select:has(#degree)" },
+    { "on": "click", "within": "~.ant-select-item-option[title='硕士']" }
+  ] }
+}

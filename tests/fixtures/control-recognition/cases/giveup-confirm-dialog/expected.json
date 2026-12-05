@@ -1,0 +1,19 @@
+{
+  "source": "合成：「最高学历」自制选择框，点开先弹出「修改后会清空教育经历，确定要修改吗？」的确认框（role=alertdialog）",
+  "giveUp": true,
+  "giveUpBy": "after",
+  "family": "generic",
+  "anchor": "#degree-picker",
+  "kind": [
+    "unknown",
+    "select"
+  ],
+  "trigger": [
+    "~#degree-picker"
+  ],
+  "input": [
+    null
+  ],
+  "display": [],
+  "dateMethod": null
+}

@@ -1,0 +1,345 @@
+{
+  "note": "scripts/eval-control-recognition.mjs --check-code --write 生成",
+  "cases": {
+    "antd3-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "antd",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      },
+      "unrecognized": true
+    },
+    "antd4-cascader": {
+      "original": {
+        "scan": "cascader",
+        "library": "antd",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "custom-select",
+        "library": "aria",
+        "ok": false,
+        "reason": "options_not_rendered"
+      },
+      "unrecognized": true
+    },
+    "antd4-month": {
+      "original": {
+        "scan": "date-picker",
+        "library": "date:antd",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
+    "antd4-multiple": {
+      "original": {
+        "scan": "custom-select",
+        "library": "antd",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "custom-select",
+        "library": "aria",
+        "ok": false,
+        "reason": "options_not_rendered"
+      },
+      "unrecognized": true
+    },
+    "antd4-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "antd",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "custom-select",
+        "library": "aria",
+        "ok": false,
+        "reason": "options_not_rendered"
+      },
+      "unrecognized": true
+    },
+    "arco-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "arco",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "custom-select",
+        "library": "aria",
+        "ok": false,
+        "reason": "selection_not_committed"
+      },
+      "unrecognized": true
+    },
+    "aria-listbox": {
+      "original": {
+        "scan": "custom-select",
+        "library": "aria",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      },
+      "unrecognized": true
+    },
+    "aria-search": {
+      "original": {
+        "scan": "custom-select",
+        "library": "aria",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": false
+    },
+    "beisen-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "generic",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
+    "boss-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "boss",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      },
+      "unrecognized": true
+    },
+    "dayee-school": {
+      "original": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": false
+    },
+    "element-cascader": {
+      "original": {
+        "scan": "cascader",
+        "library": "element",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "custom-select",
+        "library": "generic",
+        "ok": false,
+        "reason": "options_not_rendered"
+      },
+      "unrecognized": true
+    },
+    "element-date": {
+      "original": {
+        "scan": "date-picker",
+        "library": "date:element",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "date-picker",
+        "library": "date:generic",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": false
+    },
+    "element-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "element",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "custom-select",
+        "library": "aria",
+        "ok": false,
+        "reason": "selection_not_committed"
+      },
+      "unrecognized": true
+    },
+    "giveup-confirm-dialog": {
+      "original": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      }
+    },
+    "giveup-cross-origin-frame": {
+      "original": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      }
+    },
+    "giveup-leave-link": {
+      "original": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      }
+    },
+    "giveup-site-dialog": {
+      "original": {
+        "scan": "text",
+        "library": "",
+        "ok": null,
+        "reason": "no_sim"
+      }
+    },
+    "giveup-submit-button": {
+      "original": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      }
+    },
+    "iview-date": {
+      "original": {
+        "scan": "date-picker",
+        "library": "date:iview",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
+    "jiandaoyun-date": {
+      "original": {
+        "scan": "date-picker",
+        "library": "date:jiandaoyun",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
+    "layui-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "layui",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
+    "moka-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "generic",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
+    "vant-picker": {
+      "original": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      },
+      "variant": {
+        "scan": "none",
+        "library": "",
+        "ok": false,
+        "reason": "not_scanned"
+      },
+      "unrecognized": true
+    },
+    "yui-autocomplete": {
+      "original": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": false
+    }
+  }
+}

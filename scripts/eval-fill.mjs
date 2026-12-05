@@ -8,18 +8,22 @@
 // 下拉要落到选项上，日期按题目取开始或结束，级联要认得出地区。
 //
 // 模拟模型（不联网，CI 里也跑）：node scripts/eval-fill.mjs --mock empty
-// 真实模型（会产生费用，不进 CI）：Key 只从环境变量读，用 1Password 注入，不出现在命令行和结果里：
-//   op-dev run --env-file <只写 RESUME_PRO_EVAL_API_KEY=op://… 的文件> -- node scripts/eval-fill.mjs \
-//     --base-url https://host/v1 --model name --confirm-paid [--runs 3] [--modes keys,values] [--out result.json]
-//   --base-url 只收 https；本机（localhost、127.0.0.1、::1）调试的 http 服务另加 --allow-http。
+// 真实模型（计入 OpenCode Go 额度，不进 CI）：请求走 scripts/lib/model-client.mjs（只接 OpenCode Go，和桌面一样非流式、120 秒），
+// Key 和地址只从环境变量读，用 1Password 注入，不出现在命令行和结果里：
+//   op-dev run --env-file <只写 OPENCODE_API_KEY、OPENCODE_BASE_URL（和 OPENCODE_DEFAULT_MODEL）op:// 引用的文件> -- \
+//     node scripts/eval-fill.mjs --model <id 或 __DEFAULT__> --confirm-paid [--runs 3] [--modes keys,values] [--concurrency 3] \
+//     [--out result.json] [--raw-dir <仓库外的目录>]
 //   --pad N 往资料里补 N 道无关的长题目，测整份目录装不下时的分批。
-// 结果文件只有每题的结论（对、错、没填）、计数、耗时和字节数；不含模型原文。
+// --out 是统一格式（scripts/lib/bench-common.mjs）：task 是 fill-keys / fill-values，两种都跑时按任务名分两个文件。
+// 结果文件只有计数、耗时和 token 数；模型原文只写到 --raw-dir。主指标是填对率：该填的题里填对的比例。
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
+import { defaultModelClient, NON_STREAM_TIMEOUT_MS } from "./lib/model-client.mjs";
+import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -126,8 +130,9 @@ export function scoreField(spec, value) {
   return [spec.expect, ...(spec.anyOf || [])].some((want) => same(value, want)) ? "correct" : "wrong";
 }
 
-// 真实的 ai-worker.js：mode 是 keys 或 values；complete(system, user) 代替桌面，返回 { ok, text } 或 { ok: false, reason }。
-export async function runPage(page, resumeFields, { mode, complete }) {
+// 真实的 ai-worker.js：mode 是 keys 或 values；complete(system, user, { page, mode, run }) 代替桌面，
+// 返回 model-client 的结果（{ ok, text, errorCode, usage, timing, … }），或者模拟模型的 { ok, text } / { ok: false, reason }。
+export async function runPage(page, resumeFields, { mode, complete, run = 0 }) {
   const requests = [];
   const context = vm.createContext({
     importScripts() {}, ResumeProAIHelpers: helpers, ResumeProProfile: profileApi, ResumeProRegions: regions,
@@ -137,11 +142,16 @@ export async function runPage(page, resumeFields, { mode, complete }) {
     postMessage(message) {
       if (message.kind !== "desktop-complete") return;
       const started = performance.now();
-      Promise.resolve().then(() => complete(message.system, message.user)).catch((error) => ({ ok: false, reason: String(error?.message || "request_failed").slice(0, 40) }))
+      Promise.resolve().then(() => complete(message.system, message.user, { page: page.name, mode, run }))
+        .catch((error) => ({ ok: false, reason: String(error?.message || "request_failed").slice(0, 40) }))
         .then((reply) => {
-          requests.push({ ms: Math.round(performance.now() - started), bytes: Buffer.byteLength(message.user), ok: Boolean(reply?.ok),
-            reason: reply?.ok ? "" : reply?.reason || "", tokens: reply?.tokens || null });
-          context.self.onmessage({ data: { kind: "desktop-result", callId: message.callId, reply } });
+          const ok = Boolean(reply?.ok);
+          const reason = ok ? "" : reply?.errorCode || reply?.reason || "request_failed";
+          requests.push({ ms: reply?.timing?.totalMs ?? Math.round(performance.now() - started), bytes: Buffer.byteLength(message.user), ok, reason,
+            usage: reply?.usage || null, httpStatus: reply?.httpStatus ?? null, ttfbMs: reply?.timing?.ttfbMs ?? null });
+          // 桌面交给插件的只有正文或失败原因。
+          const answer = ok ? { ok: true, text: reply.text } : { ok: false, reason };
+          context.self.onmessage({ data: { kind: "desktop-result", callId: message.callId, reply: answer } });
         });
     }
   };
@@ -181,13 +191,11 @@ export function compareFields(rows) {
   return [...byField.values()];
 }
 
-export async function evaluate(corpus, { modes = ["keys", "values"], runs = 1, complete }) {
-  const rows = [];
-  for (let run = 0; run < runs; run++) {
-    for (const page of corpus.pages) {
-      for (const mode of modes) rows.push({ run, ...(await runPage(page, corpus.resumeFields, { mode, complete })) });
-    }
-  }
+// 每张表、每种发法、每次运行是一份互不相干的活，最多 concurrency 份同时跑（请求总数还受跑分的限流管）。
+export async function evaluate(corpus, { modes = ["keys", "values"], runs = 1, complete, concurrency = 1 }) {
+  const jobs = [];
+  for (let run = 0; run < runs; run++) for (const page of corpus.pages) for (const mode of modes) jobs.push({ run, page, mode });
+  const rows = await pool(jobs, concurrency, async ({ run, page, mode }) => ({ run, ...(await runPage(page, corpus.resumeFields, { mode, complete, run })) }));
   return { byMode: Object.fromEntries(modes.map((mode) => [mode, tally(rows.filter((row) => row.mode === mode))])),
     fields: compareFields(rows), rows };
 }
@@ -198,41 +206,54 @@ export function mockModel(kind) {
   return async () => ({ ok: true, text: "[]" });
 }
 
-// http 只在 --allow-http 时、而且只发到本机（localhost、127.0.0.1、::1）：Key 在请求头里，不能明文出本机。
-export function baseUrlAllowed(baseUrl, allowHttp = false) {
-  let url;
-  try { url = new URL(baseUrl); } catch { return false; }
-  // Node 给 IPv6 地址的 hostname 带方括号（「[::1]」），两种写法都认。
-  const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(url.hostname);
-  return url.protocol === "https:" || (allowHttp && url.protocol === "http:" && local);
+// 用 model-client 问真实模型：和桌面的默认档一样非流式、120 秒。onRaw 拿到原文（只写到仓库外）。
+export function clientComplete({ client = defaultModelClient, model, onRaw = null, seen = {} }) {
+  return async (system, user, meta) => {
+    const result = await client.complete({ model, system, user, stream: false, timeoutMs: NON_STREAM_TIMEOUT_MS });
+    seen.protocol ||= result.protocol;
+    onRaw?.({ item: meta.page, mode: meta.mode, run: meta.run + 1, ok: result.ok, errorCode: result.errorCode, errorDetail: result.errorDetail || "",
+      finishReason: result.finishReason ?? null, usage: result.usage, text: result.text });
+    return result;
+  };
 }
 
-// OpenAI 兼容接口，和桌面发的同形：system + user，temperature 0，非流式。OpenCode 要带稳定的 x-opencode-session。
-// 服务商要求跳转（3xx）时不跟过去：Key 在请求头里，跟过去就带到了别的地方。这一次算失败、记下 redirected，
-// 之后的请求一律不发，main 跑完报错退出。
-export function realModel({ baseUrl, model, apiKey, fetchImpl = fetch }) {
-  const session = randomUUID();
-  const opencode = /(^|\.)opencode\.ai$/i.test(new URL(baseUrl).hostname);
-  const complete = async (system, user) => {
-    if (complete.redirected) return { ok: false, reason: "redirect" };
-    const response = await fetchImpl(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}`, "user-agent": "wangshen-kuaitian-eval/0.1",
-        ...(opencode ? { "x-opencode-session": session } : {}) },
-      body: JSON.stringify({ model, temperature: 0, messages: [{ role: "system", content: system }, { role: "user", content: user }] })
-    });
-    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-      complete.redirected = true;
-      return { ok: false, reason: "redirect" };
-    }
-    if (!response.ok) return { ok: false, reason: `http_${response.status}` };
-    const body = await response.json();
-    const tokens = body.usage ? { prompt: body.usage.prompt_tokens || 0, completion: body.usage.completion_tokens || 0 } : null;
-    return { ok: true, text: body.choices?.[0]?.message?.content || "", tokens };
+export const TASK_MODES = { "fill-keys": "keys", "fill-values": "values" };
+
+// 统一格式里的得分。主指标：填对率 = 填对 / 该填的题（标准答案不是空的题）。
+// 填错率 = 填错 / 不算开放题的题（该空着却填了也算填错）；开放题被现写了一段不算对错。
+export function benchScore(rows, pages) {
+  const t = tally(rows);
+  const byName = new Map(pages.map((page) => [page.name, page]));
+  let answerable = 0, scored = 0;
+  // 请求成功、但回的不是插件读得懂的 JSON（ai-worker 记 bad_response）。
+  const badFormat = rows.filter((row) => row.errorCode === "bad_response").length;
+  for (const row of rows) {
+    const fields = byName.get(row.page)?.fields || [];
+    answerable += fields.filter((field) => field.expect !== null).length;
+    scored += fields.filter((field) => !field.open).length;
+  }
+  return {
+    primary: ratio(t.correct, answerable), label: "填对率（该填的题里填对的比例）",
+    details: { correct: t.correct, wrong: t.wrong, missed: t.missed, empty: t.empty, written: t.written, answerable, scored,
+      wrongRate: ratio(t.wrong, scored), missedRate: ratio(t.missed, answerable), pageRuns: rows.length,
+      requests: t.requests, failedRequests: t.failedRequests, failRate: ratio(t.failedRequests, t.requests), promptBytes: t.promptBytes,
+      aiSilentPages: rows.filter((row) => row.aiFields > 0 && row.aiMatches === 0).length, badFormat, badFormatRate: ratio(badFormat, rows.length) }
   };
-  complete.redirected = false;
-  return complete;
+}
+
+export function benchOutput(task, model, rows, pages, { runs, protocol }) {
+  const mine = rows.filter((row) => row.mode === TASK_MODES[task]);
+  return benchResult({ task, model, protocol, runs, score: benchScore(mine, pages),
+    requests: mine.flatMap((row) => row.requests.map((request) => requestRow(row.page, row.run + 1, request))) });
+}
+
+// 跑分（scripts/bench-models.mjs）调用：一个任务（fill-keys 或 fill-values）跑 runs 遍，交回统一格式。
+export async function runBenchTask({ task, model, runs = 1, client = defaultModelClient, rawDir = "", concurrency = 3, corpus = loadCorpus() }) {
+  if (!TASK_MODES[task]) throw new Error(`eval-fill 不认识这个任务：${task}`);
+  const seen = {};
+  const complete = clientComplete({ client, model, onRaw: rawWriter(rawDir, model, task), seen });
+  const result = await evaluate(corpus, { modes: [TASK_MODES[task]], runs, complete, concurrency });
+  return benchOutput(task, model, result.rows, corpus.pages, { runs, protocol: seen.protocol || null });
 }
 
 async function main(argv) {
@@ -241,42 +262,29 @@ async function main(argv) {
     return index >= 0 ? argv[index + 1] : "";
   };
   const corpus = loadCorpus(option("--corpus") || undefined);
-  const runs = Math.max(1, Math.min(10, Number(option("--runs")) || 1));
+  const runs = parseRuns(option("--runs"), { fallback: 1, max: 10 });
+  if (runs === null) { console.error("--runs 要是 1 到 10 的整数。"); process.exit(2); }
   const modes = (option("--modes") || "keys,values").split(",").filter((mode) => ["keys", "values"].includes(mode));
+  const concurrency = Math.max(1, Math.min(3, Number(option("--concurrency")) || 1));
   let complete;
   let label;
+  const seen = {};
   if (option("--mock")) {
     complete = mockModel(option("--mock"));
     label = `mock:${option("--mock")}`;
+    seen.protocol = "mock";
   } else {
-    const baseUrl = option("--base-url");
-    const name = option("--model");
-    const apiKey = process.env.RESUME_PRO_EVAL_API_KEY || "";
-    if (!baseUrl || !name || !apiKey) {
-      console.error("真实模型评测需要 --base-url、--model 和环境变量 RESUME_PRO_EVAL_API_KEY；只想检查流程请用 --mock empty。");
-      process.exit(2);
-    }
-    // Key 放在请求头里：只发到 https。本机调试的 http 服务另加 --allow-http。
-    if (!baseUrlAllowed(baseUrl, argv.includes("--allow-http"))) {
-      console.error("--base-url 要用 https（本机 localhost、127.0.0.1、::1 上的 http 服务加 --allow-http）。");
-      process.exit(2);
-    }
-    if (!argv.includes("--confirm-paid")) {
-      console.error(`这会向 ${new URL(baseUrl).host} 发送约 ${corpus.pages.length * runs * modes.length} 次以上的请求并产生费用。确认后加上 --confirm-paid 再运行。`);
-      process.exit(2);
-    }
-    complete = realModel({ baseUrl, model: name, apiKey });
-    label = `${new URL(baseUrl).host} / ${name}`;
+    label = checkRealModel(argv, { planned: corpus.pages.length * runs * modes.length, script: "eval-fill.mjs" });
+    let raw = null;
+    try { raw = rawWriter(option("--raw-dir"), label, `fill-${modes.join("-")}`); } catch (error) { console.error(error.message); process.exit(2); }
+    defaultModelClient.newSession();
+    complete = clientComplete({ client: defaultModelClient, model: label, onRaw: raw, seen });
   }
   // --pad N：资料里补 N 道和这些表无关的长题目（本网站回答，虚构），凑出整份目录装不下的情形。
   if (option("--pad")) corpus.resumeFields.push(...padding(Number(option("--pad")) || 0));
   const only = option("--pages") ? new Set(option("--pages").split(",")) : null;
   if (only) corpus.pages = corpus.pages.filter((page) => only.has(page.name));
-  const result = await evaluate(corpus, { modes, runs, complete });
-  if (complete.redirected) {
-    console.error("服务商要求跳转到别的地址，评测停下了：没有跟过去，之后也没有再发带 Key 的请求。请检查 --base-url。");
-    process.exit(3);
-  }
+  const result = await evaluate(corpus, { modes, runs, complete, concurrency });
   const questions = corpus.pages.reduce((sum, page) => sum + page.fields.length, 0);
   console.log(`模型：${label}；${corpus.pages.length} 张表 ${questions} 题 × ${runs} 次`);
   console.table(Object.fromEntries(Object.entries(result.byMode).map(([mode, t]) => [mode, {
@@ -296,11 +304,12 @@ async function main(argv) {
     }
   }
   if (option("--out")) {
-    const output = { model: label, at: new Date().toISOString(), runs, modes, questions, byMode: result.byMode,
-      fields: result.fields.map(({ filled, ...field }) => field),
-      requests: result.rows.map((row) => ({ run: row.run, page: row.page, mode: row.mode, aiFields: row.aiFields, aiMatches: row.aiMatches,
-        errorCode: row.errorCode, requests: row.requests })) };
-    writeFileSync(option("--out"), `${JSON.stringify(output, null, 2)}\n`);
+    for (const mode of modes) {
+      const task = mode === "keys" ? "fill-keys" : "fill-values";
+      const file = outPath(option("--out"), task, modes.length > 1);
+      writeFileSync(file, `${JSON.stringify(benchOutput(task, label, result.rows, corpus.pages, { runs, protocol: seen.protocol || null }), null, 2)}\n`);
+      console.log(`结果写到 ${file}`);
+    }
   }
 }
 

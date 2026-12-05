@@ -1,0 +1,40 @@
+{
+  "source": "大易 hotjob / ant-design-vue 1.x 一类的 antd 3 下拉（div.ant-select-selection role=combobox，弹层挂在 body 下）：照 tests/antd-select.test.js 写的页面，在 Chromium 里点开、选「共青团员」后保存",
+  "family": "antd",
+  "anchor": "#politics .ant-select-selection",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~#politics"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".ant-select-dropdown li",
+  "display": [
+    "#politics .ant-select-selection__rendered",
+    "#politics .ant-select-selection__placeholder",
+    "#politics .ant-select-selection",
+    "#politics"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "stripAria": true,
+    "note": "类名全部换成散列，并去掉 role 和 aria-*（只换类名时 role=combobox 还在，现有代码照样认得出）"
+  },
+  "sim": {
+    "value": "共青团员",
+    "steps": [
+      {
+        "on": "click",
+        "within": "~#politics"
+      },
+      {
+        "on": "click",
+        "within": ".ant-select-dropdown li:nth-child(3)"
+      }
+    ]
+  }
+}

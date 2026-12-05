@@ -1,0 +1,37 @@
+{
+  "source": "SuccessFactors 的 YUI 2 联想框（yui-ac，没有 ARIA，打字后建议框里出现条目）：照 tests/autocomplete-type-first.test.js 写的页面，在 Chromium 里输入「中」、点「中国」后保存",
+  "family": "yui",
+  "anchor": "#country",
+  "kind": [
+    "autocomplete"
+  ],
+  "trigger": [
+    "#country"
+  ],
+  "input": [
+    "#country"
+  ],
+  "options": ".yui-ac-bd li:not([data-vis])",
+  "display": [
+    "#country"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "中国",
+    "revertOnBlur": "#country",
+    "steps": [
+      {
+        "on": "input keyup",
+        "within": "#country"
+      },
+      {
+        "on": "click",
+        "within": ".yui-ac-bd li:first-child"
+      }
+    ]
+  }
+}

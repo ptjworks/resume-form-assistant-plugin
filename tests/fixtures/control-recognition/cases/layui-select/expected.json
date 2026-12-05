@@ -1,0 +1,37 @@
+{
+  "source": "海尔 layui 2.3.0 下拉（藏起原生 select，选项 dl 在组件根里，点标题区才显示）：照 tests/layui-select.test.js 写的页面，在 Chromium 里点开、选「本科」后保存",
+  "family": "layui",
+  "anchor": ".layui-select-title input",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~.layui-select-title"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".layui-form-select dl > dd",
+  "display": [
+    ".layui-select-title input",
+    ".layui-select-title"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "本科",
+    "steps": [
+      {
+        "on": "click",
+        "within": "~.layui-select-title"
+      },
+      {
+        "on": "click",
+        "within": "dd[lay-value='2']"
+      }
+    ]
+  }
+}

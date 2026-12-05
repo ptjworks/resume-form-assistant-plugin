@@ -1,0 +1,36 @@
+{
+  "source": "ARIA 联想框（input role=combobox aria-autocomplete=list，打字后才出选项），tests/fixtures/control-adapters/custom-aria.html 输入「北京」、选「北京大学」后保存",
+  "family": "aria",
+  "anchor": "#search",
+  "kind": [
+    "autocomplete"
+  ],
+  "trigger": [
+    "#search"
+  ],
+  "input": [
+    "#search"
+  ],
+  "options": "#search-list > div",
+  "display": [
+    "#search"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "strip-aria",
+    "note": "去掉所有 role 和 aria-* 属性（本来就没有类名）"
+  },
+  "sim": {
+    "value": "北京大学",
+    "steps": [
+      {
+        "on": "input",
+        "within": "#search"
+      },
+      {
+        "on": "click",
+        "within": "#search-list > div"
+      }
+    ]
+  }
+}

@@ -1,0 +1,334 @@
+{
+  "id": "05-mixed-zh-en",
+  "description": "中英混排：每个标签和职位都中英双写，手机号全角，英文公司名带中文名",
+  "facts": [
+    {
+      "id": "basic.姓名",
+      "group": "基本信息",
+      "key": "姓名",
+      "value": "赵六",
+      "alt": [
+        "Liu Zhao",
+        "赵六 Liu Zhao"
+      ],
+      "exactKeys": [
+        "姓名",
+        "名字",
+        "name",
+        "fullname"
+      ]
+    },
+    {
+      "id": "basic.手机",
+      "group": "基本信息",
+      "key": "手机",
+      "value": "+86 138 0000 0005",
+      "exactKeys": [
+        "手机",
+        "电话",
+        "手机号",
+        "手机号码",
+        "联系电话",
+        "phone",
+        "mobile",
+        "tel"
+      ]
+    },
+    {
+      "id": "basic.邮箱",
+      "group": "基本信息",
+      "key": "邮箱",
+      "value": "zhaoliu@example.com",
+      "exactKeys": [
+        "邮箱",
+        "电子邮箱",
+        "邮件",
+        "email",
+        "e-mail"
+      ]
+    },
+    {
+      "id": "basic.GitHub",
+      "group": "基本信息",
+      "key": "GitHub",
+      "value": "github.com/example-zhaoliu"
+    },
+    {
+      "id": "basic.求职意向",
+      "group": "基本信息",
+      "key": "求职意向",
+      "value": "前端开发工程师",
+      "alt": [
+        "Frontend Engineer"
+      ]
+    },
+    {
+      "id": "education0.学校",
+      "group": "教育背景",
+      "key": "教育1学校",
+      "value": "样本大学",
+      "entry": "education:0",
+      "alt": [
+        "Sample University"
+      ],
+      "anchor": true
+    },
+    {
+      "id": "education0.专业",
+      "group": "教育背景",
+      "key": "教育1专业",
+      "value": "信息管理与信息系统",
+      "entry": "education:0",
+      "alt": [
+        "Information Management"
+      ]
+    },
+    {
+      "id": "education0.学历",
+      "group": "教育背景",
+      "key": "教育1学历",
+      "value": "本科",
+      "entry": "education:0",
+      "alt": [
+        "Bachelor"
+      ]
+    },
+    {
+      "id": "education0.开始时间",
+      "group": "教育背景",
+      "key": "教育1开始时间",
+      "value": "2018.09",
+      "entry": "education:0",
+      "date": "2018-09"
+    },
+    {
+      "id": "education0.结束时间",
+      "group": "教育背景",
+      "key": "教育1结束时间",
+      "value": "2022.07",
+      "entry": "education:0",
+      "date": "2022-07"
+    },
+    {
+      "id": "education1.学校",
+      "group": "教育背景",
+      "key": "教育2学校",
+      "value": "示例大学",
+      "entry": "education:1",
+      "alt": [
+        "Example University"
+      ],
+      "anchor": true
+    },
+    {
+      "id": "education1.专业",
+      "group": "教育背景",
+      "key": "教育2专业",
+      "value": "软件工程",
+      "entry": "education:1",
+      "alt": [
+        "Software Engineering"
+      ]
+    },
+    {
+      "id": "education1.学历",
+      "group": "教育背景",
+      "key": "教育2学历",
+      "value": "硕士",
+      "entry": "education:1",
+      "alt": [
+        "Master"
+      ]
+    },
+    {
+      "id": "education1.开始时间",
+      "group": "教育背景",
+      "key": "教育2开始时间",
+      "value": "2022.09",
+      "entry": "education:1",
+      "date": "2022-09"
+    },
+    {
+      "id": "education1.结束时间",
+      "group": "教育背景",
+      "key": "教育2结束时间",
+      "value": "2024.06",
+      "entry": "education:1",
+      "date": "2024-06"
+    },
+    {
+      "id": "论文.毕业论文",
+      "group": "论文",
+      "key": "毕业论文",
+      "value": "基于 React 的低代码表单引擎设计与实现"
+    },
+    {
+      "id": "work0.公司",
+      "group": "工作经历",
+      "key": "工作1公司",
+      "value": "示例科技有限公司",
+      "entry": "work:0",
+      "alt": [
+        "Example Tech Co., Ltd."
+      ],
+      "anchor": true
+    },
+    {
+      "id": "work0.职位",
+      "group": "工作经历",
+      "key": "工作1职位",
+      "value": "前端开发工程师",
+      "entry": "work:0",
+      "alt": [
+        "Frontend Engineer"
+      ]
+    },
+    {
+      "id": "work0.开始时间",
+      "group": "工作经历",
+      "key": "工作1开始时间",
+      "value": "2024.07",
+      "entry": "work:0",
+      "date": "2024-07"
+    },
+    {
+      "id": "work0.结束时间",
+      "group": "工作经历",
+      "key": "工作1结束时间",
+      "value": "至今",
+      "entry": "work:0",
+      "date": "present"
+    },
+    {
+      "id": "work0.工作内容1",
+      "group": "工作经历",
+      "key": "工作1工作内容1",
+      "value": "6 个内部系统",
+      "entry": "work:0"
+    },
+    {
+      "id": "work0.工作内容2",
+      "group": "工作经历",
+      "key": "工作1工作内容2",
+      "value": "覆盖 38 个组件",
+      "entry": "work:0"
+    },
+    {
+      "id": "work1.公司",
+      "group": "实习经历",
+      "key": "实习2公司",
+      "value": "虚构工作室",
+      "entry": "work:1",
+      "alt": [
+        "Virtual Studio"
+      ],
+      "anchor": true
+    },
+    {
+      "id": "work1.职位",
+      "group": "实习经历",
+      "key": "实习2职位",
+      "value": "前端实习生",
+      "entry": "work:1",
+      "alt": [
+        "Intern"
+      ]
+    },
+    {
+      "id": "work1.开始时间",
+      "group": "实习经历",
+      "key": "实习2开始时间",
+      "value": "2021.07",
+      "entry": "work:1",
+      "date": "2021-07"
+    },
+    {
+      "id": "work1.结束时间",
+      "group": "实习经历",
+      "key": "实习2结束时间",
+      "value": "2021.09",
+      "entry": "work:1",
+      "date": "2021-09"
+    },
+    {
+      "id": "work1.工作内容1",
+      "group": "实习经历",
+      "key": "实习2工作内容1",
+      "value": "1.9s → 1.1s",
+      "entry": "work:1"
+    },
+    {
+      "id": "project0.名称",
+      "group": "项目经历",
+      "key": "项目1名称",
+      "value": "低代码表单引擎",
+      "entry": "project:0",
+      "alt": [
+        "Low-code Form Engine"
+      ],
+      "anchor": true
+    },
+    {
+      "id": "project0.角色",
+      "group": "项目经历",
+      "key": "项目1角色",
+      "value": "独立开发",
+      "entry": "project:0",
+      "alt": [
+        "Role 角色：独立开发"
+      ]
+    },
+    {
+      "id": "project0.开始时间",
+      "group": "项目经历",
+      "key": "项目1开始时间",
+      "value": "2023.03",
+      "entry": "project:0",
+      "date": "2023-03"
+    },
+    {
+      "id": "project0.结束时间",
+      "group": "项目经历",
+      "key": "项目1结束时间",
+      "value": "2023.12",
+      "entry": "project:0",
+      "date": "2023-12"
+    },
+    {
+      "id": "project0.描述",
+      "group": "项目经历",
+      "key": "项目1描述",
+      "value": "支持 25 种控件",
+      "entry": "project:0"
+    },
+    {
+      "id": "技能.前端",
+      "group": "技能",
+      "key": "前端",
+      "value": "JavaScript / TypeScript, React, Vue, Webpack/Vite"
+    },
+    {
+      "id": "技能.英语",
+      "group": "技能",
+      "key": "英语",
+      "value": "IELTS 7.0"
+    },
+    {
+      "id": "奖励.奖励1",
+      "group": "奖励",
+      "key": "奖励1",
+      "value": "国家奖学金",
+      "alt": [
+        "National Scholarship"
+      ]
+    }
+  ],
+  "entries": {
+    "education": 2,
+    "work": 2,
+    "project": 1,
+    "research": 0,
+    "campus": 0,
+    "paper": 0
+  }
+}

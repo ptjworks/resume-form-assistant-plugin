@@ -1,0 +1,40 @@
+{
+  "source": "BOSS 直聘校招表单下拉（ui-select，弹层预先藏在 body 下）：照 tests/boss-campus-fields.test.js 写的页面，在 Chromium 里点开、选「本科」后保存",
+  "url": "https://xiaoyuan.zhipin.com/volunteer/index",
+  "family": "boss",
+  "anchor": "#degree .ui-select-selection",
+  "kind": [
+    "select"
+  ],
+  "trigger": [
+    "~#degree .ui-select-selection",
+    "#degree"
+  ],
+  "input": [
+    null
+  ],
+  "options": ".ui-select-dropdown .ui-select-item",
+  "display": [
+    "#degree .ui-select-placeholder",
+    "#degree .ui-select-selection",
+    "#degree"
+  ],
+  "dateMethod": null,
+  "variant": {
+    "style": "hash",
+    "note": "类名全部换成散列（结构、role、aria、文字不变）"
+  },
+  "sim": {
+    "value": "本科",
+    "steps": [
+      {
+        "on": "click",
+        "within": "~#degree .ui-select-selection"
+      },
+      {
+        "on": "click",
+        "within": ".ui-select-item:nth-child(2)"
+      }
+    ]
+  }
+}
