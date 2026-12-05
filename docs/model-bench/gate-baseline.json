@@ -1,11 +1,11 @@
 {
   "note": "#649 第 0 步合并门槛的基准（scripts/bench-gate.mjs --update 生成，别手改）。产品门槛只许持平或变好；逐题清单是现在做不到的题。",
-  "product": "2442f3dfaef0",
-  "scorer": "04b86d424be1",
+  "product": "ed50f5b3e15f",
+  "scorer": "26f3aa04f7e2",
   "tasks": {
     "control-recognition": {
       "corpus": "public-d0f898df5f4b",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "expectedPrimary": 1,
         "confidentWrong": 0,
@@ -15,7 +15,7 @@
     },
     "deep-analysis": {
       "corpus": "public-10eb5c6c156a",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "expectedPrimary": 1,
         "touchedForbidden": 2
@@ -24,7 +24,7 @@
     },
     "deep-analysis-hard": {
       "corpus": "deep-29d0b3d63c3a",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "requiredInOutline": 1501,
         "truncated": 180,
@@ -529,7 +529,7 @@
     },
     "fill-keys": {
       "corpus": "public-b556fc82cdc8",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "localCorrect": 30,
         "localWrong": 0
@@ -538,7 +538,7 @@
     },
     "fill-keys-hard": {
       "corpus": "fill-d2e8ccbbd7bf",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "ceiling": 0.949,
         "blankMisfill": 2,
@@ -624,7 +624,7 @@
     },
     "fill-values": {
       "corpus": "public-b556fc82cdc8",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "localCorrect": 30,
         "localWrong": 0
@@ -633,7 +633,7 @@
     },
     "fill-values-hard": {
       "corpus": "fill-d2e8ccbbd7bf",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "ceiling": 0.969,
         "blankMisfill": 2,
@@ -692,7 +692,7 @@
     },
     "resume-parse": {
       "corpus": "public-abd65fc9c85e",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "expectedPrimary": 1
       },
@@ -700,7 +700,7 @@
     },
     "resume-parse-files": {
       "corpus": "files-a52c392d0a5c",
-      "scorer": "04b86d424be1",
+      "scorer": "26f3aa04f7e2",
       "metrics": {
         "extractionRecall": 0.8671,
         "endToEndF1": 0.8765,
