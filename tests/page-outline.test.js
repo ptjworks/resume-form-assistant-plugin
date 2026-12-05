@@ -280,3 +280,173 @@ test("an editor whose content lives in its own open Shadow DOM or a same-origin 
   assert.match(all, /contenteditable ← 自我评价/);
   assert.match(all, /← 姓名/);
 });
+
+// ---- #649 脱敏只对题目标签放行常见两字词；Cookie 只藏凭据写法 -------------------------------------------
+
+test("#649 a two-character resume value that is a common question word passes only in a confirmed question label", () => {
+  const redact = outline.createRedactor(["本科", "英语", "健康", "同意", "李娜"]);
+  for (const label of ["本科毕业时间", "英语等级", "健康状况", "是否同意背景调查", "英语"]) {
+    assert.equal(redact(label, 40, outline.LABEL), label, label);
+    assert.equal(redact(label), outline.REDACTED, `${label} outside a label stays hidden`);
+  }
+  assert.equal(redact("李娜的紧急联系人", 40, outline.LABEL), outline.REDACTED, "a two-character name is still hidden in a label");
+  assert.equal(redact("欢迎你，李娜", 40, outline.LABEL), outline.REDACTED);
+  // 题目就是放行的词本身时，资料里更长的值（英语六级）不让它被遮；不是题目时照遮。
+  const longer = outline.createRedactor(["英语六级"]);
+  assert.equal(longer("英语", 40, outline.LABEL), "英语");
+  assert.equal(longer("英语"), outline.REDACTED);
+  assert.equal(longer("英语六级成绩", 40, outline.LABEL), outline.REDACTED, "a longer value is never let through");
+  for (const word of ["本科", "英语", "健康", "同意", "日语"]) assert.ok(outline.LABEL_WORDS.has(word), word);
+  for (const name of ["李娜", "王芳", "张伟"]) assert.ok(!outline.LABEL_WORDS.has(name), name);
+});
+
+test("#649 in the outline only a control's own label from a reliable source is a question label; options, headings, hints and loose text stay hidden", () => {
+  const doc = load(`<h3>本科阶段</h3>
+    <label for="a">本科毕业时间</label><input id="a" placeholder="本科">
+    <div class="form-item"><div class="form-item-label">英语等级</div><div><input id="b"></div></div>
+    <div role="radiogroup" aria-label="是否同意背景调查"><label><input type="radio" name="r"> 同意</label><label><input type="radio" name="r"> 不同意</label></div>
+    <table><tr><th>日语</th></tr><tr><td><input id="t"></td></tr></table>
+    <div class="row"><span>英语成绩</span><input id="loose"></div>
+    <label for="n">紧急联系人李娜</label><input id="n">
+    <dl><dt>健康</dt></dl>`);
+  const all = text(build(doc, { resumeValues: ["本科", "英语", "日语", "同意", "健康", "李娜"] }));
+  assert.match(all, /input\[text\] ph="〔内容〕" ← 本科毕业时间/, "the label passes, the placeholder does not");
+  assert.match(all, /← 英语等级/);
+  assert.match(all, /radio-group 选项="〔内容〕\/〔内容〕" ← 是否同意背景调查/, "options are not labels");
+  assert.match(all, /← 日语$/m, "a table header is a reliable label");
+  assert.match(all, /← 〔内容〕\n.*← 〔内容〕/, "text beside an input (a guess) and a name stay hidden");
+  assert.ok(!/本科阶段|紧急联系人李娜|英语成绩|文字 "健康"/.test(all), all);
+});
+
+test("#649 the error report's page excerpt keeps the stricter rule", () => {
+  const doc = load(`<label for="a">本科毕业时间</label><input id="a">`);
+  const excerpt = outline.excerpt(doc, [doc.getElementById("a")], { isVisible, fieldScan, resumeValues: ["本科"] });
+  assert.match(excerpt, /^> {1}e1 input\[text\] ← 〔内容〕$/m);
+});
+
+test("#649 Cookie is hidden only when it is written like a credential", () => {
+  for (const shown of ["Cookie 设置", "分析类 Cookie", "接受所有 Cookies", "Cookie 偏好", "本站使用 Cookie 改善体验"]) {
+    assert.equal(outline.sensitiveShape(shown), false, shown);
+  }
+  for (const hidden of ["Cookie: sessionid=FAKE", "cookie=FAKEsession", "Set-Cookie 头", "set-cookie", "cookie：abc", "Authorization: Bearer FAKE"]) {
+    assert.equal(outline.sensitiveShape(hidden), true, hidden);
+  }
+  const doc = load(`<label><input type="checkbox"> 分析类 Cookie</label><button type="button">Cookie 设置</button>
+    <label for="k">Cookie: sessionid=FAKEabc</label><input id="k">`);
+  const all = text(build(doc));
+  assert.match(all, /checkbox ← 分析类 Cookie/);
+  assert.match(all, /button "Cookie 设置"/);
+  assert.ok(!all.includes("sessionid"), all);
+});
+
+// ---- #649 大页面：先按区块拆最多 3 份，放不下才折叠；超长单个区块接着写进下一份；截断计数 ---------------------
+
+const sameBlock = (title, n, lines = 10) => `<section><h3>${title}</h3>${Array.from({ length: lines }, (_, i) =>
+  `<div><label>问题${i}<input placeholder="请输入"></label></div>`).join("")}</section>`;
+
+test("#649 repeated entry blocks that fit in three parts are split, not folded", () => {
+  const doc = load(Array.from({ length: 16 }, (_, n) => sameBlock(`教育经历 ${n + 1}`, n)).join(""));
+  const result = build(doc, { maxChars: 4000 });
+  assert.ok(result.parts.length > 1 && result.parts.length <= 3, `${result.parts.length} parts`);
+  assert.equal(result.stats.collapsed, 0);
+  assert.equal(result.stats.truncated, false);
+  assert.doesNotMatch(text(result), /…同结构/);
+  assert.deepEqual(result.parts.flatMap((part) => part.refs), [...result.nodes.keys()], "every control is in a part");
+  for (const part of result.parts) assert.ok(part.text.length <= 4000);
+});
+
+test("#649 one block longer than a part goes on in the next part under the same title, nothing cut", () => {
+  const doc = load(`<section><h3>职业性格测评</h3>${Array.from({ length: 150 }, (_, i) =>
+    `<div><label>测评第${i}题的题目文字<input placeholder="请输入"></label></div>`).join("")}</section>`);
+  const result = build(doc, { maxChars: 4000 });
+  assert.ok(result.parts.length >= 2 && result.parts.length <= 3, `${result.parts.length} parts`);
+  assert.match(result.parts[0].text, /^\[区块\] 职业性格测评\n/);
+  assert.match(result.parts[1].text, /^\[区块\] 职业性格测评（续）\n/);
+  assert.equal(result.stats.splitBlocks, 1);
+  assert.equal(result.stats.truncated, false);
+  assert.deepEqual(result.parts.flatMap((part) => part.refs), [...result.nodes.keys()]);
+  for (const part of result.parts) assert.ok(part.text.length <= 4000, `part is ${part.text.length}`);
+});
+
+test("#649 a long block first fills what is left of the current part", () => {
+  const block = (title, n) => `<section><h3>${title}</h3>${Array.from({ length: n }, (_, i) =>
+    `<div><label>${title}第${i}题<input placeholder="请输入"></label></div>`).join("")}</section>`;
+  const doc = load(block("基本信息", 5) + block("测评", 120));
+  const result = build(doc, { maxChars: 3000 });
+  assert.match(result.parts[0].text, /^\[区块\] 基本信息\n[\s\S]*\n\[区块\] 测评\n/, "the long block starts in the first part");
+  assert.match(result.parts[1].text, /^\[区块\] 测评（续）\n/);
+  assert.ok(result.parts[0].text.length > 2800 && result.parts[0].text.length <= 3000, `${result.parts[0].text.length}`);
+  assert.equal(result.stats.truncated, false);
+});
+
+test("#649 past three parts the page is folded first, and the controls of the parts left out are counted", () => {
+  const block = (n) => `<section><h3>分组 ${n}</h3>${Array.from({ length: 30 }, (_, i) =>
+    `<div><label>问题${n}之${i}<input placeholder="请输入"></label></div>`).join("")}</section>`;
+  const doc = load(Array.from({ length: 30 }, (_, n) => block(n)).join(""));
+  const result = build(doc, { maxChars: 4000 });
+  const kept = new Set(result.parts.flatMap((part) => part.refs));
+  const lost = [...result.nodes].filter(([ref, node]) => node.type === "control" && !kept.has(ref)).length;
+  assert.ok(lost > 0);
+  assert.equal(result.stats.truncatedControls, lost);
+});
+
+// ---- #649 动作之后的第二轮：没变的整份沿用 ----------------------------------------------------------------
+
+function threeSections() {
+  return load(["基本信息", "教育经历", "实习经历"].map((title, s) => `<section id="s${s}"><h3>${title}</h3>${Array.from({ length: 30 }, (_, i) =>
+    `<div><label>${title}问题${i}<input placeholder="请输入"></label></div>`).join("")}</section>`).join(""));
+}
+
+test("#649 after a click in one part, round two marks the untouched parts as the same, with a ref map to this round's refs", () => {
+  const doc = threeSections();
+  const first = build(doc, { maxChars: 2000 });
+  assert.equal(first.parts.length, 3);
+  // 点了第一份里的「编辑」：多出两道题，这一份的编号全部后移。
+  doc.getElementById("s0").insertAdjacentHTML("beforeend", `<div><label>新出现的题目A<input></label></div><div><label>新出现的题目B<input></label></div>`);
+  const second = build(doc, { maxChars: 2000, previous: first });
+  assert.equal(second.parts.length, 3);
+  assert.equal(second.parts[0].same, undefined, "the changed part is analysed again");
+  assert.deepEqual(second.parts.slice(1).map((part) => part.same), [1, 2]);
+  assert.equal(second.stats.reusedParts, 2);
+  for (const part of second.parts.slice(1)) {
+    for (const [oldRef, newRef] of part.refMap) {
+      assert.equal(second.nodes.get(newRef).element, first.nodes.get(oldRef).element, `${oldRef} → ${newRef}`);
+      assert.ok(part.refs.includes(newRef));
+    }
+    assert.equal(part.refMap.size, part.refs.length);
+  }
+  assert.notEqual(second.parts[1].refs[0], first.parts[1].refs[0], "the refs did move");
+});
+
+test("#649 round two does not reuse anything when round one was folded, or when the page grew past three parts", () => {
+  const entries = load(Array.from({ length: 16 }, (_, n) => sameBlock(`教育经历 ${n + 1}`, n)).join(""));
+  const folded = build(entries, { maxChars: 1000 });
+  assert.ok(folded.stats.collapsed > 0);
+  assert.ok(build(entries, { maxChars: 1000, previous: folded }).parts.every((part) => part.same === undefined));
+  const doc = threeSections();
+  const first = build(doc, { maxChars: 2000 });
+  doc.getElementById("s2").insertAdjacentHTML("beforeend", Array.from({ length: 40 }, (_, i) => `<div><label>新增条目问题${i}<input></label></div>`).join(""));
+  const grown = build(doc, { maxChars: 2000, previous: first });
+  assert.ok(grown.parts.every((part) => part.same === undefined), "a regular build with every part sent");
+  assert.equal(grown.stats.reusedParts, 0);
+});
+
+test("#649 every common question word that passes is listed in the privacy policy, and the policy lists no others", () => {
+  const policy = fs.readFileSync(path.join(__dirname, "..", "docs", "privacy-policy.md"), "utf8");
+  const listed = policy.match(/也照常发送，好让模型看懂「本科毕业时间」「英语等级」这类题目：([^。]+)。/)?.[1];
+  assert.ok(listed, "the deep-analysis paragraph names the words");
+  assert.deepEqual(listed.split("、").sort(), [...outline.LABEL_WORDS].sort());
+});
+
+test("#649 when whole blocks need more than three parts, each part is filled up before anything is folded", () => {
+  // 四个约七成一份大的重复条目：整块装要四份，填满每一份三份就够，不该折叠。
+  const doc = load(Array.from({ length: 4 }, (_, n) => sameBlock(`教育经历 ${n + 1}`, n, 20)).join(""));
+  const result = build(doc, { maxChars: 1000 });
+  assert.equal(result.parts.length, 3);
+  assert.equal(result.stats.collapsed, 0);
+  assert.equal(result.stats.truncated, false);
+  assert.ok(result.stats.splitBlocks >= 1);
+  assert.match(text(result), /\[区块\] 教育经历 \d（续）/);
+  assert.deepEqual(result.parts.flatMap((part) => part.refs), [...result.nodes.keys()]);
+  for (const part of result.parts) assert.ok(part.text.length <= 1000, `part is ${part.text.length}`);
+});

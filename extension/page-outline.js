@@ -41,8 +41,21 @@
   // 关掉浏览器自动填充的写法（#224 Moka 真机：姓名、邮箱都带它），不算敏感；真正的密码框是 type=password，
   // 题目里带「密码」「验证码」的照样按 SECRET_LABEL 跳过。
   const SENSITIVE_AUTOCOMPLETE = /one-time-code|cc-|current-password/i;
-  const CREDENTIAL_TEXT = /(?:^|[^a-z0-9])(?:sk-[a-z0-9_-]{8,}|bearer\s|apikey|api[_-]key|authorization|cookie|set-cookie|password|passwd|pwd|otp|token|secret)\b/i;
+  // #649「Cookie」只在像凭据的写法（cookie: / cookie= / set-cookie）时才藏：「Cookie 设置」「分析类 Cookie」是网页的设置文案。
+  const CREDENTIAL_TEXT = /(?:^|[^a-z0-9])(?:(?:sk-[a-z0-9_-]{8,}|bearer\s|apikey|api[_-]key|authorization|set-cookie|password|passwd|pwd|otp|token|secret)\b|cookie\s*[:=：])/i;
   const SECRET_VALUE = /(密码|口令|验证码|校验码|授权码|密钥|令牌|password|passwd|pwd|token|secret)\s*[:=：]\s*\S/i;
+  // #649 两个字的简历值（本科、英语、健康……）常常就是题目里的词：确认是题目标签的文字里出现这些词时不遮。
+  // 只放行这张表里的词，两字姓名和别的两字值照遮；题目以外的文字（选项、提示、标题、按钮）照遮。
+  // 隐私政策（docs/privacy-policy.md「深度分析本页」）逐个列出了这些词，改这张表要同时改那里。
+  const LABEL_WORDS = new Set([
+    "本科", "硕士", "博士", "专科", "大专", "高中", "中专", "学士", "学历", "学位",
+    "英语", "日语", "韩语", "法语", "德语", "俄语", "粤语",
+    "健康", "良好", "党员", "团员", "群众", "汉族", "未婚", "已婚",
+    "熟练", "精通", "掌握", "了解", "一般",
+    "全职", "兼职", "实习", "应届", "在读", "毕业", "在职", "离职",
+    "同意", "接受", "服从",
+    "父亲", "母亲", "配偶"
+  ]);
 
   const squash = text => String(text ?? "").replace(/\s+/g, " ").trim();
   const normalizeForOverlap = text => String(text ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
@@ -54,14 +67,24 @@
 
   // 同一套脱敏：大纲里的标签和文字、说明书里的 label/group 都用它。
   // 命中联系方式、证件号、网址、凭据，或者和任意一条简历值重叠，整段换成「〔内容〕」。
+  // kind：调用方确认这段文字是控件的题目（控件自己的 label / aria-label、模型给的字段题目）时传 LABEL，
+  // 这时 LABEL_WORDS 里的两字值不算重叠（「本科毕业时间」不因为资料里有「本科」被遮）；其余文字不传，照旧。
+  const LABEL = "label";
+  const labelWord = text => chars(text).length === 2 && LABEL_WORDS.has(text);
   function createRedactor(resumeValues = []) {
     const values = Array.from(new Set((resumeValues || []).map(normalizeForOverlap).filter(value => value.length >= 2)));
-    return function redact(text, max = MAX_SEGMENT) {
+    const outsideLabels = values.filter(value => !labelWord(value));
+    return function redact(text, max = MAX_SEGMENT, kind = "") {
       const value = squash(text);
       if (!value) return "";
       if (sensitiveShape(value)) return REDACTED;
       const normalized = normalizeForOverlap(value);
-      if (values.some(item => normalized.includes(item) || (normalized.length >= 2 && item.includes(normalized) && normalized.length >= item.length / 2))) {
+      const label = kind === LABEL;
+      // 题目本身就是一个放行的词（「英语」）时，也不按「被资料值包含」遮（资料是「英语六级」）。
+      const list = label ? outsideLabels : values;
+      const contained = !(label && labelWord(normalized));
+      if (list.some(item => normalized.includes(item))
+        || (contained && normalized.length >= 2 && values.some(item => item.includes(normalized) && normalized.length >= item.length / 2))) {
         return REDACTED;
       }
       return clip(value, max);
@@ -285,7 +308,7 @@
       if (el.parentElement?.closest?.(ARIA_CONTROL_SELECTOR)) continue;
       const editable = el.isContentEditable || el.matches(EDITABLE_SELECTOR);
       const control = { kind: "element", controlKind: editable ? "contenteditable" : "aria", element: el, elements: [el], root: el,
-        label: squash(attr(el, "aria-label")), section: "", disabled: attr(el, "aria-disabled") === "true" };
+        label: squash(attr(el, "aria-label")), labelSource: "explicit", section: "", disabled: attr(el, "aria-disabled") === "true" };
       if (isSecretControl(control)) { ctx.stats.skippedSecret += 1; continue; }
       add(el, { type: "control", control, element: el, elements: [el], root: el, pickerType: "",
         domKind: editable ? "contenteditable" : "unsupported", frame: ctx.frame });
@@ -385,8 +408,16 @@
     return items;
   }
 
+  // #649 确认是题目标签的：field-scan 从 <label>、aria-label、表单项标题、表头读到的题目（它自己也算「可靠来源」的那几种），
+  // 没有题目时网页写的 aria-label。挨着控件的零散文字、按位置猜的题目不算。
+  const CONFIRMED_LABEL_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
+  function confirmedLabel(control) {
+    return control.label ? CONFIRMED_LABEL_SOURCES.has(control.labelSource) : Boolean(attr(control.element, "aria-label"));
+  }
+
   // 一个候选写成一行。所有来自网页的文字都先脱敏、截断到 40 字。
-  function lineFor(item, redact) {
+  // labelRedact：确认是题目标签的文字用它（放行常见两字题目词），见 createRedactor。
+  function lineFor(item, redact, labelRedact = null) {
     if (item.type === "button") {
       const kind = item.link ? "link" : item.submit ? "button[submit]" : "button";
       return `${item.ref} ${kind} "${redact(item.text, MAX_BUTTON_TEXT)}"${item.crossSite ? " 跨站" : item.leaves ? " 跨页" : ""}`;
@@ -414,13 +445,13 @@
     if (control.chrome) parts.push("页头");
     if (item.domKind === "unsupported") parts.push("暂不支持");
     const label = control.label || attr(el, "aria-label");
-    return `${parts.join(" ")}${label ? ` ← ${redact(label, MAX_SEGMENT)}` : ""}`;
+    return `${parts.join(" ")}${label ? ` ← ${labelRedact && confirmedLabel(control) ? labelRedact(label, MAX_SEGMENT) : redact(label, MAX_SEGMENT)}` : ""}`;
   }
 
   // 把候选排成区块。区块标题取最近的标题文字，字段自己的区块（field-scan 判断的）优先。
   // 题目一类的文字先暂存，跟着下一个控件进同一个区块；和某个控件题目相同的不再重复列出。
   // clues（#226 站点配方）：控件前面紧挨着的那段题目文字（已脱敏），没有题目的输入框靠它在下次重新找到。
-  function toBlocks(items, redact, titles = new Map(), clues = new Map()) {
+  function toBlocks(items, redact, titles = new Map(), clues = new Map(), labelRedact = null) {
     const blocks = [];
     let current = null;
     let pending = [];
@@ -457,8 +488,8 @@
       const clue = pending.length ? pending[pending.length - 1].raw || "" : "";
       flush();
       if (clue && item.type === "control") clues.set(item.ref, clue);
-      const text = lineFor(item, redact);
-      current.lines.push({ text, ref: item.ref, shape: text.replace(/^e\d+\s/, ""), clue: false });
+      const text = lineFor(item, redact, labelRedact);
+      current.lines.push({ text, ref: item.ref, shape: text.replace(/^e\d+\s/, ""), clue: false, control: item.type === "control" });
       current.refs.push(item.ref);
       titles.set(item.ref, current.title || "");
     }
@@ -471,20 +502,81 @@
     return [header, ...block.lines.map(line => `  ${line.text}`)].join("\n");
   }
 
-  const totalChars = blocks => blocks.reduce((sum, block) => sum + blockText(block).length + 1, 0);
+  // 单个区块就超过一份的上限：按行切成几段，后面几段的标题加「（续）」，各自当一个区块装份（不截断）。
+  // room：当前这一份还剩的地方，第一段先把它填满；连第一行都放不下就从下一份开始。
+  function splitBlock(block, maxChars, room = maxChars) {
+    const pieces = [];
+    let lines = [];
+    let length = 0;
+    let limit = room;
+    const title = () => (pieces.length ? `${block.title}（续）` : block.title);
+    const header = () => blockText({ title: title(), lines: [] }).length + 1;
+    const close = () => {
+      pieces.push({ ...block, title: title(), lines, refs: lines.filter(item => item.ref).map(item => item.ref) });
+      lines = [];
+      length = 0;
+    };
+    for (const line of block.lines) {
+      if (header() + length + line.text.length + 3 > limit) {
+        if (lines.length) close();
+        limit = maxChars;
+      }
+      lines.push(line);
+      length += line.text.length + 3;
+    }
+    if (lines.length) close();
+    return pieces;
+  }
 
-  // 超长时依次：去掉离控件远的文字 → 折叠重复的结构 → 按区块拆成最多 3 份 → 仍放不下就只留前 3 份。
+  // 按区块依次装份，一份不超过 maxChars。返回每份的区块列表和切开的区块数。
+  // fill：整块装不进当前这一份剩下的地方时也切开，先填满这一份（整块装份超过份数上限时才这样，见 fitBlocks）。
+  function packBlocks(blocks, maxChars, fill = false) {
+    const parts = [];
+    let current = [];
+    let size = 0;
+    let split = 0;
+    for (const original of blocks) {
+      const whole = blockText(original).length + 1;
+      const pieces = whole > maxChars || (fill && current.length && size + whole > maxChars)
+        ? splitBlock(original, maxChars, maxChars - size) : [original];
+      if (pieces.length > 1) split += 1;
+      for (const block of pieces) {
+        const length = blockText(block).length + 1;
+        if (size + length > maxChars && current.length) {
+          parts.push(current);
+          current = [];
+          size = 0;
+        }
+        current.push(block);
+        size += length;
+      }
+    }
+    if (current.length) parts.push(current);
+    return { parts, split };
+  }
+
+  const partOf = list => ({ text: list.map(blockText).join("\n"), refs: list.flatMap(block => block.refs) });
+
+  // #649 先按区块拆成最多 maxParts 份；整块装超过份数时把每一份填满（区块可以接着写进下一份）；
+  // 还放不下才依次：去掉离控件远的文字 → 折叠重复的行 → 折叠重复的条目区块。
+  // 每一步之后重新装份，装得下就停。仍超过 maxParts 份时只留前面几份，后面的控件数记进 truncatedControls。
   function fitBlocks(blocks, maxChars, maxParts, stats) {
+    const pack = list => {
+      const whole = packBlocks(list, maxChars);
+      return whole.parts.length > maxParts ? packBlocks(list, maxChars, true) : whole;
+    };
     let working = blocks.map(block => ({ ...block, lines: [...block.lines], refs: [...block.refs] }));
-    if (totalChars(working) > maxChars) {
+    let packed = pack(working);
+    if (packed.parts.length > maxParts) {
       for (const block of working) {
         const before = block.lines.length;
         block.lines = block.lines.filter(line => !line.clue);
         stats.droppedText += before - block.lines.length;
       }
       working = working.filter(block => block.lines.length);
+      packed = pack(working);
     }
-    if (totalChars(working) > maxChars) {
+    if (packed.parts.length > maxParts) {
       // 同一区块里连续 3 行以上结构相同（表格的每一行、一长串勾选框）：保留前 3 行。
       for (const block of working) {
         const kept = [];
@@ -501,8 +593,9 @@
         block.lines = kept;
         block.refs = kept.filter(line => line.ref).map(line => line.ref);
       }
+      packed = pack(working);
     }
-    if (totalChars(working) > maxChars) {
+    if (packed.parts.length > maxParts) {
       // 标题和行结构都跟前一个区块一样的重复条目区块（教育经历 1、2、3…）：只留第一个。
       const kept = [];
       for (const block of working) {
@@ -519,53 +612,74 @@
         if (block.repeats) block.lines.push({ text: `…同结构 ${block.repeats} 组`, clue: true, shape: "collapsed" });
       }
       working = kept;
+      packed = pack(working);
     }
-
-    const parts = [];
-    let current = [];
-    let size = 0;
-    for (const block of working) {
-      let text = blockText(block);
-      if (text.length + 1 > maxChars) {
-        // 单个区块就超过上限：按行截断，后面的行算超出范围。
-        const lines = [];
-        let length = 0;
-        for (const line of block.lines) {
-          if (length + line.text.length + 3 > maxChars - 200) break;
-          lines.push(line);
-          length += line.text.length + 3;
-        }
-        stats.truncated = true;
-        block.lines = lines;
-        block.refs = lines.filter(line => line.ref).map(line => line.ref);
-        text = blockText(block);
-      }
-      if (size + text.length + 1 > maxChars && current.length) {
-        parts.push(current);
-        current = [];
-        size = 0;
-      }
-      current.push(block);
-      size += text.length + 1;
-    }
-    if (current.length) parts.push(current);
-    if (parts.length > maxParts) {
+    stats.splitBlocks = packed.split;
+    if (packed.parts.length > maxParts) {
+      const dropped = packed.parts.slice(maxParts);
       stats.truncated = true;
-      stats.droppedParts = parts.length - maxParts;
+      stats.droppedParts = dropped.length;
+      stats.truncatedControls = dropped.flat().reduce((sum, block) => sum + block.lines.filter(line => line.control).length, 0);
     }
-    return parts.slice(0, maxParts).map(list => ({
-      text: list.map(blockText).join("\n"),
-      refs: list.flatMap(block => block.refs)
+    return packed.parts.slice(0, maxParts).map(partOf);
+  }
+
+  // #649 动作之后的第二轮：第一轮的每一份里，元素和文字都没变的整份沿用第一轮的分析，只有变了的要重新分析。
+  // 区块按第一轮的份分组：区块里第一个第一轮就有的元素在哪一份，就归哪一份；新出现的区块跟着前一个区块。
+  // 每组和第一轮那一份逐字相同（编号换回第一轮的）就标 same 和编号对照 refMap，否则这一组单独装份。
+  // 第一轮去掉过文字、折叠过或丢过份时，两轮的内容对不上，不这样做；分组后超过 maxParts 份也不这样做（返回 null）。
+  function anchoredParts(blocks, previous, nodes, maxChars, maxParts, stats) {
+    const before = previous?.stats;
+    if (!before || !Array.isArray(previous.parts) || !previous.nodes || before.droppedText || before.collapsed || before.droppedParts) return null;
+    const oldPart = new Map();
+    const oldRef = new Map();
+    previous.parts.forEach((part, index) => part.refs.forEach(ref => {
+      const element = previous.nodes.get(ref)?.element;
+      if (!element) return;
+      // 一个元素在第一轮出现两次：对不上，这个元素当新的算。
+      if (oldRef.has(element)) { oldRef.set(element, ""); return; }
+      oldPart.set(element, index);
+      oldRef.set(element, ref);
     }));
+    const elementOf = ref => nodes.get(ref)?.element;
+    const groups = previous.parts.map(() => []);
+    let group = 0;
+    for (const block of blocks) {
+      const hit = block.refs.map(ref => oldPart.get(elementOf(ref))).find(index => index !== undefined);
+      if (hit !== undefined && hit > group) group = hit;
+      groups[group].push(block);
+    }
+    const parts = [];
+    let split = 0;
+    groups.forEach((list, index) => {
+      if (!list.length) return;
+      const signature = list.map(block => blockText({ ...block, lines: block.lines.map(line => (line.ref
+        ? { ...line, text: line.text.replace(/^e\d+/, oldRef.get(elementOf(line.ref)) || "e0") } : line)) })).join("\n");
+      if (signature === previous.parts[index].text) {
+        const refMap = new Map(list.flatMap(block => block.refs.map(ref => [oldRef.get(elementOf(ref)), ref])));
+        parts.push({ ...partOf(list), same: index, refMap });
+        return;
+      }
+      const packed = packBlocks(list, maxChars);
+      split += packed.split;
+      parts.push(...packed.parts.map(partOf));
+    });
+    if (parts.length > maxParts) return null;
+    stats.splitBlocks = split;
+    stats.reusedParts = parts.filter(part => part.same !== undefined).length;
+    return parts;
   }
 
   // 生成大纲。options：isVisible、exclude（跳过插件自己的界面）、resumeValues（脱敏用）、
-  // fieldScan（content 里是 self.ResumeProFieldScan）、maxChars、maxParts。
+  // fieldScan（content 里是 self.ResumeProFieldScan）、maxChars、maxParts；
+  // labelWords（默认开）：确认是题目标签的文字放行常见两字题目词（#649）；
+  // previous：动作之前那一轮的大纲（#649），没变的整份标 same，见 anchoredParts。
   function build(doc, options = {}) {
     const redact = createRedactor(options.resumeValues || []);
+    const labelRedact = options.labelWords === false ? null : (text, max) => redact(text, max, LABEL);
     const stats = { candidates: 0, controls: 0, buttons: 0, frames: 0, crossOriginFrames: 0, shadowRoots: 0,
-      skippedSecret: 0, skippedFile: 0, droppedText: 0, collapsed: 0, droppedParts: 0, truncated: false,
-      elementCapped: false, chars: 0, parts: 0 };
+      skippedSecret: 0, skippedFile: 0, droppedText: 0, collapsed: 0, droppedParts: 0, truncated: false, truncatedControls: 0,
+      splitBlocks: 0, reusedParts: 0, elementCapped: false, chars: 0, parts: 0 };
     const isVisible = el => {
       try { return Boolean((options.isVisible || defaultVisible)(el)); } catch { return false; }
     };
@@ -587,8 +701,11 @@
     // titles：编号 → 所在区块的标题（已脱敏），#225 预览「基本信息：编辑」时用。
     const titles = new Map();
     const clues = new Map();
-    const blocks = toBlocks(items, redact, titles, clues);
-    const parts = fitBlocks(blocks, options.maxChars || MAX_CHARS, options.maxParts || MAX_PARTS, stats);
+    const blocks = toBlocks(items, redact, titles, clues, labelRedact);
+    const maxChars = options.maxChars || MAX_CHARS;
+    const maxParts = options.maxParts || MAX_PARTS;
+    const parts = (options.previous && anchoredParts(blocks, options.previous, nodes, maxChars, maxParts, stats))
+      || fitBlocks(blocks, maxChars, maxParts, stats);
     stats.parts = parts.length;
     stats.chars = parts.reduce((sum, part) => sum + part.text.length, 0);
     return { parts, nodes, stats, redact, titles, clues };
@@ -635,7 +752,8 @@
   function excerpt(doc, targets, options = {}) {
     const wanted = new Set(Array.from(targets || []).filter(Boolean));
     if (!wanted.size) return "";
-    const built = build(doc, { ...options, maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1 });
+    // 错误报告不放行题目里的两字词（#649 只放开深度分析发给模型的大纲），也不沿用上一轮。
+    const built = build(doc, { ...options, maxChars: Number.MAX_SAFE_INTEGER, maxParts: 1, labelWords: false, previous: null });
     const refs = new Set();
     for (const [ref, item] of built.nodes) {
       if (item.type !== "control") continue;
@@ -678,8 +796,8 @@
     return text.length > EXCERPT_CHARS ? text.slice(0, Math.max(0, text.lastIndexOf("\n", EXCERPT_CHARS))) : text;
   }
 
-  const api = { MAX_SEGMENT, MAX_CHARS, MAX_PARTS, MAX_BUTTON_TEXT, REDACTED, build, createRedactor, sensitiveShape, domKindOf, describeButton,
-    libraryOf, normalizeForOverlap, excerpt };
+  const api = { MAX_SEGMENT, MAX_CHARS, MAX_PARTS, MAX_BUTTON_TEXT, REDACTED, LABEL, LABEL_WORDS, build, createRedactor, sensitiveShape, domKindOf,
+    describeButton, libraryOf, normalizeForOverlap, excerpt };
   scope.ResumeProPageOutline = api;
   try { if (typeof module === "object" && module && typeof module.exports === "object") module.exports = api; } catch { /* a page element or frame named "module" (#275) */ }
 })(typeof self !== "undefined" ? self : globalThis);
