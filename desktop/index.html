@@ -14,6 +14,10 @@
           <img class="brand-mark" src="./src-tauri/icons/64x64.png" alt="" width="32" height="32" />
           <span class="brand-name">网申快填</span>
           <span id="app-version" class="brand-version" hidden></span>
+          <a id="support-link" class="support-link" href="#support-payment-title">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>
+            支持开发
+          </a>
         </div>
         <nav class="nav" aria-label="主导航">
           <button type="button" data-route="applications" class="active" aria-current="page">投递</button>
@@ -771,7 +775,7 @@
                 </div>
                 <section class="settings-card support-card" aria-labelledby="support-payment-title">
                   <div class="support-card-head">
-                    <h2 id="support-payment-title">支持开发</h2>
+                    <h2 id="support-payment-title" tabindex="-1">支持开发<span class="support-hearts" aria-hidden="true"></span></h2>
                     <p>如果网申快填帮你省下了一点时间，欢迎请开发者喝杯咖啡。选择你常用的支付方式，金额随意。</p>
                   </div>
                   <div class="support-methods">
