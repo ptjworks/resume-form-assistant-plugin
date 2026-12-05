@@ -8,8 +8,8 @@ export const MAX_OCR_PAGES = 10;
 export const MAX_OCR_PAGE_PIXELS = 4_000_000;
 /** 单页渲染画布的单边最大像素数。 */
 export const MAX_OCR_PAGE_DIMENSION = 3_200;
-/** 渲染目标缩放比（基于 PDF 72 dpi，2.5 倍约 180 dpi；超出像素上限时自动缩小）。 */
-export const OCR_TARGET_SCALE = 2.5;
+/** 渲染目标缩放比（基于 PDF 72 dpi，2 倍约 144 dpi，A4 约 1190×1684；超出像素上限时自动缩小）。 */
+export const OCR_TARGET_SCALE = 2;
 /** 整份 PDF 所有扫描页 OCR 的累计超时（120 秒）。 */
 export const MAX_OCR_TOTAL_MS = 120_000;
 
