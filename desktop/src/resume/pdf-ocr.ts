@@ -297,7 +297,7 @@ async function canvasToPngImage(
 export interface BrowserPdfOcrAdapterDeps {
   createSession?: (
     options: import("../notes/ocr.ts").OcrSessionOptions,
-  ) => Promise<import("../notes/ocr.ts").OcrSession>;
+  ) => Promise<Pick<import("../notes/ocr.ts").OcrSession, "recognize" | "terminate">>;
   now?: () => number;
 }
 
@@ -309,7 +309,7 @@ export interface BrowserPdfOcrAdapterDeps {
  */
 export function createBrowserPdfOcrAdapter(deps: BrowserPdfOcrAdapterDeps = {}): PdfOcrAdapter {
   const now = deps.now ?? Date.now;
-  let sessionPromise: Promise<import("../notes/ocr.ts").OcrSession> | null = null;
+  let sessionPromise: Promise<Pick<import("../notes/ocr.ts").OcrSession, "recognize" | "terminate">> | null = null;
   let initFailedError: unknown = null;
   let disposed = false;
 

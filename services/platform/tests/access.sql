@@ -92,11 +92,17 @@ $$;
 set local role anon;
 do $$
 begin
-    if (select count(*) from public.platform_posts) <> 2
-        or (select count(*) from public.platform_comments) <> 1
-        or (select count(*) from public.platform_profiles) <> 3
-        or (select count(*) from public.platform_media) <> 1 then
-        raise exception 'Unexpected anonymous visibility';
+    if has_table_privilege(current_user, 'public.platform_posts', 'select')
+        or has_table_privilege(current_user, 'public.platform_comments', 'select')
+        or has_table_privilege(current_user, 'public.platform_profiles', 'select')
+        or has_table_privilege(current_user, 'public.platform_media', 'select')
+        or has_table_privilege(current_user, 'public.platform_polls', 'select')
+        or has_table_privilege(current_user, 'public.platform_poll_options', 'select') then
+        raise exception 'Anonymous role can read community tables directly';
+    end if;
+    if jsonb_array_length(public.platform_community_preview() -> 'items') <> 2
+        or (public.platform_community_preview() ->> 'has_more')::boolean then
+        raise exception 'Unexpected short guest preview';
     end if;
     if (select count(*) from storage.objects where bucket_id = 'platform-post-images') <> 0
         or (select count(*) from storage.objects where bucket_id = 'platform-test-other') <> 1 then
@@ -116,19 +122,14 @@ begin
         or has_table_privilege(current_user, 'platform_private.likes', 'select') then
         raise exception 'Anonymous privilege leak';
     end if;
-    if not exists (
-        select 1 from public.platform_post_stats('10000000-0000-4000-8000-000000000001')
-        where likes = 1 and vote_totals is null
-    ) or not exists (
-        select 1 from public.platform_post_stats('10000000-0000-4000-8000-000000000004')
-        where vote_totals ->> '40000000-0000-4000-8000-000000000003' = '1'
-    ) or exists (
-        select 1 from public.platform_post_stats('10000000-0000-4000-8000-000000000002')
-    ) then raise exception 'Anonymous totals escaped visibility or vote deadline'; end if;
-    if not exists (
-        select 1 from public.platform_profile_counts('00000000-0000-4000-8000-000000000002')
-        where following = 1 and followers = 1
-    ) then raise exception 'Public follow totals missing'; end if;
+    if has_function_privilege(current_user, 'public.platform_post_stats(uuid)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_profile_counts(uuid)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_community_detail(uuid)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_community_image(uuid)', 'execute')
+        or has_function_privilege(current_user,
+            'public.platform_community_feed(text,text,boolean,integer,timestamptz,uuid)', 'execute') then
+        raise exception 'Anonymous community RPC privilege leak';
+    end if;
 end
 $$;
 
@@ -361,13 +362,30 @@ $$;
 
 set local role anon;
 do $$
+declare
+    preview_items jsonb := public.platform_community_preview() -> 'items';
 begin
-    if exists (select 1 from public.platform_posts where body = 'Banned author')
-        or exists (select 1 from public.platform_comments where body = 'Banned reply')
-        then raise exception 'Deleting a banned account exposed its hidden content'; end if;
-    if not exists (select 1 from public.platform_posts where body = 'Closed poll' and author_id is null)
-        or not exists (select 1 from public.platform_comments where body = 'Public reply' and author_id is null)
-        then raise exception 'Ordinary deletion hid public anonymized content'; end if;
+    if preview_items @> '[{"id":"10000000-0000-4000-8000-000000000003"}]'::jsonb then
+        raise exception 'Deleting a banned account exposed its hidden post in guest preview';
+    end if;
+    if (preview_items @> '[{"id":"10000000-0000-4000-8000-000000000004"}]'::jsonb) is distinct from true then
+        raise exception 'Ordinary deletion hid the anonymized post from guest preview';
+    end if;
+end
+$$;
+
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000000001","is_anonymous":false}', true);
+do $$
+begin
+    if exists (select 1 from public.platform_comments where body = 'Banned reply') then
+        raise exception 'Deleting a banned account exposed its hidden comment to members';
+    end if;
+    if not exists (select 1 from public.platform_comments where body = 'Public reply' and author_id is null) then
+        raise exception 'Ordinary deletion hid the anonymized comment from members';
+    end if;
 end
 $$;
 reset role;

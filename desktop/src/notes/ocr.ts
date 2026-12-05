@@ -1,4 +1,14 @@
-import { createWorker, OEM, type ImageLike, type Worker, type WorkerOptions } from "tesseract.js";
+import {
+  createWorker,
+  OEM,
+  type Block,
+  type ImageLike,
+  type Line,
+  type OutputFormats,
+  type RecognizeOptions,
+  type Worker,
+  type WorkerOptions,
+} from "tesseract.js";
 
 /** 单张图片 OCR 默认超时（90 秒，沿用心得图片识别的原有上限）。 */
 export const DEFAULT_OCR_TIMEOUT_MS = 90_000;
@@ -18,8 +28,17 @@ export class OcrTimeoutError extends Error {
   }
 }
 
+export interface OcrRecognizeResultData {
+  text: string;
+  blocks?: Block[] | null;
+}
+
 export interface OcrWorkerLike {
-  recognize(image: ImageLike): Promise<{ data: { text: string } }>;
+  recognize(
+    image: ImageLike,
+    options?: Partial<RecognizeOptions>,
+    output?: Partial<OutputFormats>,
+  ): Promise<{ data: OcrRecognizeResultData }>;
   setParameters?(params: Record<string, string>): Promise<unknown>;
   terminate(): Promise<unknown>;
 }
@@ -55,6 +74,7 @@ export interface OcrRecognizeOptions {
 
 export interface OcrSession {
   recognize(image: ImageLike, options?: OcrRecognizeOptions): Promise<string>;
+  recognizeLayout(image: ImageLike, options?: OcrRecognizeOptions): Promise<Line[]>;
   terminate(): Promise<void>;
 }
 
@@ -262,58 +282,79 @@ export async function createOcrSession(options: OcrSessionOptions = {}): Promise
     throw error;
   }
 
-  return {
-    async recognize(image: ImageLike, callOptions: OcrRecognizeOptions = {}): Promise<string> {
-      if (terminated || !worker) {
-        throw new Error("OCR 会话已结束。");
-      }
-      if (callOptions.signal?.aborted) {
-        await terminate();
-        throw new OcrCancelledError();
-      }
-      const activeWorker = worker;
-      const run = async (): Promise<string> => {
-        if (callOptions.dpi !== undefined && activeWorker.setParameters) {
-          const dpi = Math.max(72, Math.round(callOptions.dpi));
-          if (dpi !== lastDpi) {
-            await activeWorker.setParameters({ user_defined_dpi: String(dpi) });
-            lastDpi = dpi;
-          }
+  const runWithSession = async <T>(
+    callOptions: OcrRecognizeOptions,
+    execute: (activeWorker: OcrWorkerLike) => Promise<T>,
+  ): Promise<T> => {
+    if (terminated || !worker) {
+      throw new Error("OCR 会话已结束。");
+    }
+    if (callOptions.signal?.aborted) {
+      await terminate();
+      throw new OcrCancelledError();
+    }
+    const activeWorker = worker;
+    const run = async (): Promise<T> => {
+      if (callOptions.dpi !== undefined && activeWorker.setParameters) {
+        const dpi = Math.max(72, Math.round(callOptions.dpi));
+        if (dpi !== lastDpi) {
+          await activeWorker.setParameters({ user_defined_dpi: String(dpi) });
+          lastDpi = dpi;
         }
+      }
+      return execute(activeWorker);
+    };
+    try {
+      return await raceWithControls(run(), {
+        signal: callOptions.signal,
+        timeoutMs: callOptions.timeoutMs ?? defaultTimeoutMs,
+        workerFailure,
+        onAbortOrTimeout: () => {
+          void terminate();
+        },
+      });
+    } catch (error) {
+      if (error instanceof OcrCancelledError || error instanceof OcrTimeoutError) {
+        await terminate();
+      }
+      throw error;
+    }
+  };
+
+  return {
+    recognize(image: ImageLike, callOptions: OcrRecognizeOptions = {}): Promise<string> {
+      return runWithSession(callOptions, async (activeWorker) => {
         const result = await activeWorker.recognize(image);
         return cleanOcrText(result.data.text);
-      };
-      try {
-        return await raceWithControls(run(), {
-          signal: callOptions.signal,
-          timeoutMs: callOptions.timeoutMs ?? defaultTimeoutMs,
-          workerFailure,
-          onAbortOrTimeout: () => {
-            void terminate();
-          },
-        });
-      } catch (error) {
-        if (error instanceof OcrCancelledError || error instanceof OcrTimeoutError) {
-          await terminate();
+      });
+    },
+    recognizeLayout(image: ImageLike, callOptions: OcrRecognizeOptions = {}): Promise<Line[]> {
+      return runWithSession(callOptions, async (activeWorker) => {
+        const { data } = await activeWorker.recognize(image, {}, { blocks: true });
+        if (!Array.isArray(data.blocks)) {
+          if (!data.text.trim()) return [];
+          throw new Error("无法读取图片中的文字位置。");
         }
-        throw error;
-      }
+        return data.blocks.flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines));
+      });
     },
     terminate,
   };
 }
 
-/** 识别单张图片文字（心得图片附件沿用此入口）。 */
-export async function recognizeImage(
-  image: ImageLike,
-  options: { timeoutMs?: number; signal?: AbortSignal; dpi?: number } = {},
-): Promise<string> {
+async function withSingleOcrSession<T>(
+  options: { timeoutMs?: number; signal?: AbortSignal; dpi?: number },
+  run: (session: OcrSession, callOptions: OcrRecognizeOptions) => Promise<T>,
+): Promise<T> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_OCR_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const session = await createOcrSession({ timeoutMs, signal: options.signal });
   try {
-    const remainingMs = Math.max(1, deadline - Date.now());
-    return await session.recognize(image, {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new OcrTimeoutError();
+    }
+    return await run(session, {
       timeoutMs: remainingMs,
       signal: options.signal,
       dpi: options.dpi,
@@ -321,4 +362,20 @@ export async function recognizeImage(
   } finally {
     await session.terminate();
   }
+}
+
+/** 识别单张图片文字（心得图片附件沿用此入口）。 */
+export function recognizeImage(
+  image: ImageLike,
+  options: { timeoutMs?: number; signal?: AbortSignal; dpi?: number } = {},
+): Promise<string> {
+  return withSingleOcrSession(options, (session, callOptions) => session.recognize(image, callOptions));
+}
+
+/** 识别单张图片中的文字行及词级位置（社区图片自动打码沿用此入口）。 */
+export function recognizeImageLayout(
+  image: ImageLike,
+  options: { timeoutMs?: number; signal?: AbortSignal; dpi?: number } = {},
+): Promise<Line[]> {
+  return withSingleOcrSession(options, (session, callOptions) => session.recognizeLayout(image, callOptions));
 }

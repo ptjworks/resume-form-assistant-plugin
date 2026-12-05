@@ -1,5 +1,12 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { buildWorkerOptions, createOcrSession, OcrCancelledError, OcrTimeoutError, recognizeImage } from "./ocr.ts";
+import {
+  buildWorkerOptions,
+  createOcrSession,
+  OcrCancelledError,
+  OcrTimeoutError,
+  recognizeImage,
+  recognizeImageLayout,
+} from "./ocr.ts";
 
 const { recognize, setParameters, terminate, createWorker } = vi.hoisted(() => {
   const recognize = vi.fn();
@@ -130,4 +137,34 @@ test("buildWorkerOptions 传 langPath 时 workerPath/corePath 必须为本地路
   } finally {
     Object.defineProperty(globalThis, "document", { value: origDocument, configurable: true });
   }
+});
+
+test("recognizeImageLayout 有 blocks 时展开返回全部行，并在结束后终止 worker", async () => {
+  const line1 = { text: "手机 13800138000", words: [{ text: "13800138000", bbox: { x0: 10, y0: 10, x1: 90, y1: 25 } }] };
+  const line2 = { text: "邮箱 a@b.com", words: [{ text: "a@b.com", bbox: { x0: 10, y0: 30, x1: 80, y1: 45 } }] };
+  const line3 = { text: "第二块首行", words: [{ text: "第二块首行", bbox: { x0: 10, y0: 60, x1: 90, y1: 75 } }] };
+  recognize.mockResolvedValueOnce({
+    data: {
+      text: "手机 13800138000\n邮箱 a@b.com\n第二块首行",
+      blocks: [
+        { paragraphs: [{ lines: [line1] }, { lines: [line2] }] },
+        { paragraphs: [{ lines: [line3] }] },
+      ],
+    },
+  });
+
+  const lines = await recognizeImageLayout("data:image/png;base64,AA==");
+  expect(lines).toEqual([line1, line2, line3]);
+  expect(recognize).toHaveBeenCalledWith("data:image/png;base64,AA==", {}, { blocks: true });
+  expect(terminate).toHaveBeenCalledTimes(1);
+});
+
+test("recognizeImageLayout 没有 blocks 时：文字为空返回 []，有文字则报错并终止 worker", async () => {
+  recognize
+    .mockResolvedValueOnce({ data: { text: "  \n\t ", blocks: null } })
+    .mockResolvedValueOnce({ data: { text: "包含敏感信息", blocks: undefined } });
+
+  await expect(recognizeImageLayout("blank-image")).resolves.toEqual([]);
+  await expect(recognizeImageLayout("no-blocks-image")).rejects.toThrow("无法读取图片中的文字位置。");
+  expect(terminate).toHaveBeenCalledTimes(2);
 });
