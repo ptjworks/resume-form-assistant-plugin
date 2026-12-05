@@ -108,17 +108,39 @@ export function isRotatedPdfItem(item: PdfTextItem): boolean {
   return Math.abs(Number(transform[1]) || 0) > 0.1 || Math.abs(Number(transform[2]) || 0) > 0.1;
 }
 
+function collapseExactRepeat(compact: string): string {
+  const match = compact.match(/^(.{4,}?)\1+$/u);
+  return match ? match[1] : compact;
+}
+
+/** 统计有效字符数：忽略独立页码行，并对单页内重复出现的整行/平铺水印去重（每条只计一次）。 */
 export function countMeaningfulChars(text: string): number {
   let count = 0;
+  const seenLines = new Set<string>();
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || PAGE_NUMBER_LINE_RE.test(line)) continue;
-    count += [...line.replace(/\s+/g, "")].length;
+    const seenParts = new Set<string>();
+    const uniqueParts: string[] = [];
+    for (const rawPart of line.split("\t")) {
+      const part = rawPart.trim();
+      if (!part || PAGE_NUMBER_LINE_RE.test(part)) continue;
+      const partKey = collapseExactRepeat(part.replace(/\s+/g, "").toLowerCase());
+      if (!partKey || seenParts.has(partKey)) continue;
+      seenParts.add(partKey);
+      uniqueParts.push(part);
+    }
+    if (!uniqueParts.length) continue;
+    const compactLine = collapseExactRepeat(uniqueParts.join("").replace(/\s+/g, ""));
+    const lineKey = compactLine.toLowerCase();
+    if (seenLines.has(lineKey)) continue;
+    seenLines.add(lineKey);
+    count += [...compactLine].length;
   }
   return count;
 }
 
-/** 统计单页有效字数：排除旋转文字（常见斜向水印）与独立页码行，避免扫描页被页码/水印骗过。 */
+/** 统计单页有效字数：排除旋转文字（常见斜向水印）、独立页码行与重复水平水印，避免扫描页被骗过。 */
 export function countEffectivePageChars(
   items: readonly PdfTextItem[],
   normalizedPageText?: string,
@@ -135,24 +157,64 @@ export function countEffectivePageChars(
   return countMeaningfulChars(text);
 }
 
-/** 按最大像素和最大边长限制计算 PDF 页面渲染缩放比和对应的逻辑 DPI。 */
+function clampCanvasDimensions(
+  rawWidth: number,
+  rawHeight: number,
+  maxDimension: number,
+  maxPixels: number,
+): { width: number; height: number } {
+  const safeMaxDim = Math.max(1, Math.floor(maxDimension));
+  const safeMaxPixels = Math.max(1, Math.floor(maxPixels));
+  let width = Math.max(1, Math.floor(rawWidth));
+  let height = Math.max(1, Math.floor(rawHeight));
+
+  if (width > safeMaxDim || height > safeMaxDim) {
+    const shrink = safeMaxDim / Math.max(width, height);
+    width = Math.min(safeMaxDim, Math.max(1, Math.floor(width * shrink)));
+    height = Math.min(safeMaxDim, Math.max(1, Math.floor(height * shrink)));
+  }
+
+  if (width * height > safeMaxPixels) {
+    const shrink = Math.sqrt(safeMaxPixels / (width * height));
+    width = Math.max(1, Math.floor(width * shrink));
+    height = Math.max(1, Math.floor(height * shrink));
+    if (width * height > safeMaxPixels) {
+      if (width >= height) {
+        width = Math.max(1, Math.floor(safeMaxPixels / height));
+      } else {
+        height = Math.max(1, Math.floor(safeMaxPixels / width));
+      }
+    }
+  }
+
+  return { width, height };
+}
+
+/** 按最大像素和最大边长限制计算 PDF 页面渲染缩放比和对应的逻辑 DPI（取整后仍严格不超上限）。 */
 export function computeOcrViewport(
   width: number,
   height: number,
   options: { targetScale?: number; maxPixels?: number; maxDimension?: number } = {},
 ): { scale: number; width: number; height: number; dpi: number } {
   const targetScale = options.targetScale ?? OCR_TARGET_SCALE;
-  const maxPixels = options.maxPixels ?? MAX_OCR_PAGE_PIXELS;
-  const maxDimension = options.maxDimension ?? MAX_OCR_PAGE_DIMENSION;
-  const safeWidth = Math.max(1, width);
-  const safeHeight = Math.max(1, height);
+  const maxPixels = Math.max(1, Math.floor(options.maxPixels ?? MAX_OCR_PAGE_PIXELS));
+  const maxDimension = Math.max(1, Math.floor(options.maxDimension ?? MAX_OCR_PAGE_DIMENSION));
+  const safeWidth = Math.max(1, Number.isFinite(width) && width > 0 ? width : 1);
+  const safeHeight = Math.max(1, Number.isFinite(height) && height > 0 ? height : 1);
   const dimScale = maxDimension / Math.max(safeWidth, safeHeight);
   const pixelScale = Math.sqrt(maxPixels / (safeWidth * safeHeight));
-  const scale = Math.max(0.1, Math.min(targetScale, dimScale, pixelScale));
+  const rawScale = Math.min(targetScale, dimScale, pixelScale);
+  const initialScale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+  const rawOutWidth = Math.max(1, Math.floor(safeWidth * initialScale));
+  const rawOutHeight = Math.max(1, Math.floor(safeHeight * initialScale));
+  const clamped = clampCanvasDimensions(rawOutWidth, rawOutHeight, maxDimension, maxPixels);
+  const scale = clamped.width < rawOutWidth || clamped.height < rawOutHeight
+    ? Math.min(initialScale, clamped.width / safeWidth, clamped.height / safeHeight)
+    : initialScale;
   return {
     scale,
-    width: Math.max(1, Math.round(safeWidth * scale)),
-    height: Math.max(1, Math.round(safeHeight * scale)),
+    width: clamped.width,
+    height: clamped.height,
     dpi: Math.max(72, Math.round(72 * scale)),
   };
 }
@@ -217,11 +279,25 @@ export function createBrowserPdfOcrAdapter(): PdfOcrAdapter {
       }
       const baseViewport = page.getViewport({ scale: 1 });
       const sized = computeOcrViewport(baseViewport.width, baseViewport.height, context.limits);
-      const viewport = page.getViewport({ scale: sized.scale });
+      let finalScale = sized.scale;
+      let viewport = page.getViewport({ scale: finalScale });
+      const maxDimension = Math.max(1, Math.floor(context.limits.maxDimension));
+      const maxPixels = Math.max(1, Math.floor(context.limits.maxPixels));
+      let canvasWidth = Math.max(1, Math.floor(Number.isFinite(viewport.width) ? viewport.width : sized.width));
+      let canvasHeight = Math.max(1, Math.floor(Number.isFinite(viewport.height) ? viewport.height : sized.height));
+      if (canvasWidth > maxDimension || canvasHeight > maxDimension || canvasWidth * canvasHeight > maxPixels) {
+        const clamped = clampCanvasDimensions(canvasWidth, canvasHeight, maxDimension, maxPixels);
+        const shrink = Math.min(clamped.width / canvasWidth, clamped.height / canvasHeight);
+        canvasWidth = clamped.width;
+        canvasHeight = clamped.height;
+        finalScale = sized.scale * shrink;
+        viewport = page.getViewport({ scale: finalScale });
+      }
+      const finalDpi = Math.max(72, Math.round(72 * finalScale));
 
       const canvas = document.createElement("canvas");
-      canvas.width = sized.width;
-      canvas.height = sized.height;
+      canvas.width = canvasWidth;
+      canvas.height = canvasHeight;
       let pngImage: Blob | string;
       try {
         const ctx = canvas.getContext("2d");
@@ -260,7 +336,7 @@ export function createBrowserPdfOcrAdapter(): PdfOcrAdapter {
       return session.recognize(pngImage, {
         signal: context.signal,
         timeoutMs: afterInitMs,
-        dpi: sized.dpi,
+        dpi: finalDpi,
       });
     },
     async dispose() {

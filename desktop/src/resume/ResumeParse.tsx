@@ -176,8 +176,10 @@ export function useResumeParse({ onCreated, extract = extractText, pickers = nul
         userCharCount: [...buildRequest(text).user].length,
       });
     } catch (error) {
+      const wasCancelled = controller.signal.aborted;
+      if (!wasCancelled) controller.abort();
       if (readAbortRef.current === controller) readAbortRef.current = null;
-      if (!mountedRef.current || token !== pickToken.current || controller.signal.aborted) return;
+      if (!mountedRef.current || token !== pickToken.current || wasCancelled) return;
       fail(errorText(error));
     }
   };

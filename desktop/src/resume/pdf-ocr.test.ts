@@ -189,4 +189,50 @@ test("computeOcrViewport 限制大尺寸页面的最大像素和最大边长并�
   assert.equal(huge.width, 2000);
   assert.equal(huge.height, 2000);
   assert.ok(huge.width * huge.height <= 4_000_000);
+
+  // 超大页面（如 25000×25000）去掉 0.1 缩放下限后，取整后的整数宽高仍严格不超过像素和边长上限。
+  const giant = computeOcrViewport(25000, 25000);
+  assert.ok(giant.scale <= 0.08 + 1e-9);
+  assert.ok(giant.width <= 3200);
+  assert.ok(giant.height <= 3200);
+  assert.ok(giant.width * giant.height <= 4_000_000);
+
+  const extreme = computeOcrViewport(100_000, 50);
+  assert.ok(extreme.width <= 3200);
+  assert.ok(extreme.height >= 1 && extreme.height <= 3200);
+  assert.ok(extreme.width * extreme.height <= 4_000_000);
+
+  const boundary = computeOcrViewport(2001, 2001, { targetScale: 1, maxPixels: 4_000_000, maxDimension: 3200 });
+  assert.ok(boundary.width * boundary.height <= 4_000_000);
+});
+
+test("扫描页里的重复水平水印只计一次有效字数，不会挡住 OCR", async () => {
+  const repeatedWatermarkPage: PdfTextItem[] = Array.from({ length: 8 }, (_, idx) =>
+    lineItem("仅供内部评审参考严禁外传", 750 - idx * 80),
+  );
+  // 原始字数 12 * 8 = 96 > 50，但去重后仅 12 字，应触发 OCR
+  assert.equal(countEffectivePageChars(repeatedWatermarkPage), 12);
+
+  const tiledWatermarkPage: PdfTextItem[] = Array.from({ length: 5 }, (_, idx) => [
+    lineItem("仅供内部参考", 750 - idx * 100, { x: 40 }),
+    lineItem("仅供内部参考", 750 - idx * 100, { x: 260 }),
+    lineItem("仅供内部参考", 750 - idx * 100, { x: 480 }),
+  ]).flat();
+  assert.equal(countEffectivePageChars(tiledWatermarkPage), 6);
+
+  const doc = makePdfDoc([repeatedWatermarkPage, tiledWatermarkPage]);
+  const ocrCalls: number[] = [];
+  const text = await extractPdfPagesText(doc, {
+    ocr: {
+      async recognizePage(_page, ctx) {
+        ocrCalls.push(ctx.pageNumber);
+        return `第${ctx.pageNumber}页扫描正文：姓名李明，负责分布式系统研发与稳定性保障，具备丰富实践经验。`;
+      },
+    },
+  });
+  assert.deepEqual(ocrCalls, [1, 2]);
+  assert.ok(text.includes("第1页扫描正文"));
+  assert.ok(text.includes("第2页扫描正文"));
+  assert.equal(text.includes("仅供内部评审参考严禁外传"), false);
+  assert.equal(text.includes("仅供内部参考"), false);
 });

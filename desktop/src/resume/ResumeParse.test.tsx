@@ -710,3 +710,29 @@ test("校验没过（比如模板满了）和临时出错分开说", async () =>
   expect(within(dialog).getByRole("alert").textContent).toBe("模板已经有 25 个，先删掉用不上的。");
   expect(within(dialog).getByRole("button", { name: "重新保存" })).toBeTruthy();
 });
+
+test("读取简历期间 get_ai_settings_cmd 失败时立即中止后台提取并提示原始错误", async () => {
+  const user = userEvent.setup();
+  let extractSignal: AbortSignal | undefined;
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") throw { message: "读取 AI 设置失败" };
+    if (command === "resume_overview_cmd") return emptyOverview;
+    return null;
+  }) as Invoke;
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse
+        onCreated={vi.fn()}
+        extract={(_file, options) => {
+          extractSignal = options?.signal;
+          return new Promise<string>(() => {});
+        }}
+      />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  expect(await screen.findByRole("status")).toHaveProperty("textContent", "读取 AI 设置失败");
+  expect(extractSignal?.aborted).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
