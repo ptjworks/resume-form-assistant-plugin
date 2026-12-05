@@ -74,6 +74,7 @@ type Stage =
       chunks: ResumeChunk[];
       segments: SegmentStatus[];
       remainingIndices: number[];
+      retryingSingle: boolean;
       error?: string | null;
     }
   // 多段解析中至少有一段失败：保留所有已成功的段，由用户决定只重试某一段或仅保存已完成部分。
@@ -431,6 +432,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
           chunks,
           segments,
           remainingIndices: indicesToRun.slice(loopPos),
+          retryingSingle,
           error: settingsReadError,
         };
         break;
@@ -473,9 +475,19 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
           try {
             const freshSettings = await invoke<AiSettingsView>("get_ai_settings_cmd");
             if (!mountedRef.current || runTokenRef.current !== runToken) return;
+            if (cancelledRunTokenRef.current === runToken) {
+              cancelled = true;
+              cancelledSegIndex = segIndex;
+              break;
+            }
             currentProvider = activeConfirmedProvider(freshSettings);
           } catch (err) {
             if (!mountedRef.current || runTokenRef.current !== runToken) return;
+            if (cancelledRunTokenRef.current === runToken) {
+              cancelled = true;
+              cancelledSegIndex = segIndex;
+              break;
+            }
             readErr = errorText(err);
           }
           reconfirmState = {
@@ -486,6 +498,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
             chunks,
             segments,
             remainingIndices: indicesToRun.slice(loopPos),
+            retryingSingle,
             error: readErr,
           };
           break;
@@ -631,7 +644,7 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
       stage.currentProvider,
       stage.segments,
       stage.remainingIndices,
-      false,
+      stage.retryingSingle,
     );
   };
 

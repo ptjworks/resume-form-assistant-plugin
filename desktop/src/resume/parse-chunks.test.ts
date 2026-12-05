@@ -477,3 +477,21 @@ test("续段无锚点条目若职位或学历与上一段最后一条同类经�
     { group: "教育背景", key: "教育2专业", value: "机器学习" },
   ]);
 });
+
+test("跨段同类有锚点条目若年份不同（不限于论文）不合并，不同年份的同名奖项均保留", () => {
+  const seg0 = [
+    { group: "获奖经历", key: "奖励1名称", value: "国家奖学金" },
+    { group: "获奖经历", key: "奖励1获奖年份", value: "2023" },
+  ];
+  const seg1 = [
+    { group: "获奖经历", key: "奖励1名称", value: "国家奖学金" },
+    { group: "获奖经历", key: "奖励1获奖年份", value: "2024" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, seg1]);
+  assert.deepEqual(merged, [
+    { group: "获奖经历", key: "奖励1名称", value: "国家奖学金" },
+    { group: "获奖经历", key: "奖励1获奖年份", value: "2023" },
+    { group: "获奖经历", key: "奖励2名称", value: "国家奖学金" },
+    { group: "获奖经历", key: "奖励2获奖年份", value: "2024" },
+  ]);
+});

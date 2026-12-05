@@ -1804,7 +1804,7 @@ test("点「确认并继续发送」后设置还没返回时点「暂不发送�
   const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
   let currentSettings: AiSettingsView = settings;
   let holdNextSettings = false;
-  let resolveReconfirmSettings: (value: AiSettingsView) => void = () => {};
+  let resolveReconfirmSettings: ((value: AiSettingsView) => void) | null = null;
   let aiIndex = 0;
 
   const invoke = (async (command: string, args?: Record<string, unknown>) => {
@@ -1847,15 +1847,134 @@ test("点「确认并继续发送」后设置还没返回时点「暂不发送�
 
   holdNextSettings = true;
   await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  await waitFor(() => expect(resolveReconfirmSettings).not.toBeNull());
   await user.click(within(reconfirm).getByRole("button", { name: "暂不发送" }));
 
   const backDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
   expect(within(backDialog).getByText(/已完成 1 段/)).toBeTruthy();
 
   await act(async () => {
-    resolveReconfirmSettings(currentSettings);
+    resolveReconfirmSettings!(currentSettings);
     await flush();
   });
 
   expect(calls.filter((c) => c.command === "ai_complete_cmd")).toHaveLength(1);
+});
+
+test("AI_PROVIDER_CHANGED 重读设置期间用户点「取消解析」：按取消处理，不弹改地址确认框", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  const switchedSettings: AiSettingsView = {
+    providers: [{ id: "p1", name: "DeepSeek", apiUrl: "https://proxy.example.com/v1/chat/completions", model: "deepseek-v3", host: "proxy.example.com", keyConfigured: true }],
+    activeProviderId: "p1",
+    strongProviderId: null,
+    credentialError: null,
+  };
+  let holdFreshSettings = false;
+  let resolveFreshSettings: ((value: AiSettingsView) => void) | null = null;
+  let aiIndex = 0;
+
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") {
+      if (holdFreshSettings) {
+        return new Promise<AiSettingsView>((resolve) => {
+          resolveFreshSettings = resolve;
+        });
+      }
+      return settings;
+    }
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) return JSON.stringify([{ group: "基本信息", key: "姓名", value: "马立人" }]);
+      holdFreshSettings = true;
+      throw { code: "AI_PROVIDER_CHANGED", message: "服务商配置已变更。" };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+
+  await waitFor(() => expect(resolveFreshSettings).not.toBeNull());
+  const sendingDialog = screen.getByRole("dialog", { name: "AI 正在解析" });
+  await user.click(within(sendingDialog).getByRole("button", { name: "取消解析" }));
+
+  await act(async () => {
+    resolveFreshSettings!(switchedSettings);
+    await flush();
+  });
+
+  const failDialog = await screen.findByRole("dialog", { name: "部分分段未能解析" });
+  expect(screen.queryByRole("dialog", { name: "发往的地址变了" })).toBeNull();
+  expect(within(failDialog).getByText(/已完成 1 段/)).toBeTruthy();
+  expect(within(failDialog).getByText(/已取消。取消不保证对方停止计算或停止计费/)).toBeTruthy();
+});
+
+test("全部段失败后重试第 2 段遇改地址、确认后又取消：仍回到分段弹窗并保留其他段失败状态", async () => {
+  const user = userEvent.setup();
+  const longText = makeLongResumeText();
+  let currentSettings: AiSettingsView = settings;
+  let aiIndex = 0;
+  let rejectRetrySeg2: ((reason?: unknown) => void) | null = null;
+
+  const invoke = (async (command: string) => {
+    if (command === "get_ai_settings_cmd") return currentSettings;
+    if (command === "resume_overview_cmd") return emptyOverview;
+    if (command === "ai_complete_cmd") {
+      aiIndex += 1;
+      if (aiIndex === 1) throw { code: "AI_TIMEOUT", message: "第 1 段超时。" };
+      if (aiIndex === 2) throw { code: "AI_TIMEOUT", message: "第 2 段超时。" };
+      if (aiIndex === 3) throw { code: "AI_TIMEOUT", message: "第 3 段超时。" };
+      return new Promise<string>((_resolve, reject) => {
+        rejectRetrySeg2 = reject;
+      });
+    }
+    if (command === "cancel_analysis_cmd") {
+      rejectRetrySeg2?.({ code: "AI_CANCELLED", message: "已取消。" });
+      return null;
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <ResumeParse onCreated={vi.fn()} extract={async () => longText} />
+    </InvokeProvider>,
+  );
+
+  await upload(user);
+  await user.click(await screen.findByRole("button", { name: "发送并解析" }));
+  const allFailedDialog = await screen.findByRole("dialog", { name: "分段解析未能完成" });
+  expect(within(allFailedDialog).getByText("第 1 段超时。")).toBeTruthy();
+  expect(within(allFailedDialog).getByText("第 3 段超时。")).toBeTruthy();
+
+  // 改地址后重试第 2 段
+  currentSettings = {
+    providers: [{ id: "p1", name: "DeepSeek", apiUrl: "https://proxy.example.com/v1/chat/completions", model: "deepseek-v3", host: "proxy.example.com", keyConfigured: true }],
+    activeProviderId: "p1",
+    strongProviderId: null,
+    credentialError: null,
+  };
+  await user.click(within(allFailedDialog).getByRole("button", { name: "重试第 2 段" }));
+  const reconfirm = await screen.findByRole("dialog", { name: "发往的地址变了" });
+  expect(within(reconfirm).getByText("共 1 次")).toBeTruthy();
+
+  await user.click(within(reconfirm).getByRole("button", { name: "确认并继续发送" }));
+  const sendingDialog = await screen.findByRole("dialog", { name: "AI 正在解析" });
+  await waitFor(() => expect(rejectRetrySeg2).not.toBeNull());
+  await user.click(within(sendingDialog).getByRole("button", { name: "取消解析" }));
+
+  const backDialog = await screen.findByRole("dialog", { name: "分段解析未能完成" });
+  expect(within(backDialog).getByText("第 1 段超时。")).toBeTruthy();
+  expect(within(backDialog).getByText("第 3 段超时。")).toBeTruthy();
+  expect(within(backDialog).getByRole("button", { name: "重试第 1 段" })).toBeTruthy();
+  expect(within(backDialog).getByRole("button", { name: "重试第 2 段" })).toBeTruthy();
+  expect(within(backDialog).getByRole("button", { name: "重试第 3 段" })).toBeTruthy();
 });

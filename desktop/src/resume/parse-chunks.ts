@@ -520,7 +520,7 @@ function isSameEntityEntry(kept: KeptEntityEntry, candidate: Omit<KeptEntityEntr
     if (!bothDatesMatch) return false;
   }
 
-  if (kept.category === "paper" && kept.year && candidate.year && kept.year !== candidate.year) {
+  if (kept.year && candidate.year && kept.year !== candidate.year) {
     return false;
   }
 
