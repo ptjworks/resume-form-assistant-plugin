@@ -216,6 +216,13 @@ function httpFailureMessage(status) {
   return `AI 服务商返回 HTTP ${status}。`;
 }
 
+// 一段时长的说法：整分钟说分钟，不到一分钟说秒（提示里的上限用）。
+function durationText(ms) {
+  if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000} 分钟`;
+  if (ms >= 60_000) return `${Math.round(ms / 6_000) / 10} 分钟`;
+  return `${Math.max(1, Math.round(ms / 1000))} 秒`;
+}
+
 // #283：说清是哪一档、哪家服务商、等了多久。强模型多半是带深度思考的模型在大页面上生成太久，
 // 也可能是服务商或网络卡住了；插件分不出是哪一种，两种办法都说。日常档（#299）只说等了多久、可以换模型。
 function timeoutMessage(result) {
@@ -465,9 +472,9 @@ async function handleAiFill(message, controller = new AbortController()) {
   const secretFormFields = incomingFormFields.length - formFields.length;
   if (!formFields.length) return { success: false, error: incomingFormFields.length
     ? "表单里只有像密码的字段，没有发给 AI。" : "没找到可填写的输入框。",
-    diagnostics: { errorCode: incomingFormFields.length ? "secret_only" : "none", secretFormFields } };
+    diagnostics: { errorCode: incomingFormFields.length ? "secret_only" : "none", secretFormFields, requests: 0 } };
   if (!resumeFields.length) return { success: false, error: "当前模板没有可用字段。",
-    diagnostics: { errorCode: "no_resume_fields", secretFormFields } };
+    diagnostics: { errorCode: "no_resume_fields", secretFormFields, requests: 0 } };
 
   // 和网页先填的字段同一份口径（#402），包括补充字段里题目原样对得上的回答（#429）。
   // 补填新出现的字段时网页带上整张表的题目（pageLabels），同名的题和页面上原有的一起数。
@@ -490,6 +497,9 @@ async function handleAiFill(message, controller = new AbortController()) {
   const timeLimitMs = !daily ? Infinity
     : Number.isFinite(message.timeLimitMs) && message.timeLimitMs >= 0 ? Math.min(message.timeLimitMs, PAGE_TIME_LIMIT_MS) : PAGE_TIME_LIMIT_MS;
   const priorTimeouts = Number.isInteger(message.priorTimeouts) && message.priorTimeouts > 0 ? Math.min(message.priorTimeouts, TIMEOUTS_IN_ROW - 1) : 0;
+  // 补填时网页带上这次填写前面已经发了几次、已经过了多久：提示里说这次点击实际的次数和上限。
+  const priorRequests = Number.isInteger(message.priorRequests) && message.priorRequests > 0 ? message.priorRequests : 0;
+  const priorMs = Number.isFinite(message.priorMs) && message.priorMs > 0 ? message.priorMs : 0;
   const catalog = buildCatalog(resumeFields);
   const selectedCandidates = remainingFormFields.length ? catalog.entries : [];
   const diagnostics = {
@@ -555,11 +565,11 @@ async function handleAiFill(message, controller = new AbortController()) {
         break;
       }
       if (diagnostics.requests >= maxRequests) {
-        stopAt(index, "requests", left => `这次填写已经发了 ${PAGE_MAX_REQUESTS} 次 AI 请求，后面 ${left} 题没有再发。`);
+        stopAt(index, "requests", left => `这次填写已经发了 ${priorRequests + diagnostics.requests} 次 AI 请求，到了上限，后面 ${left} 题没有再发。`);
         break;
       }
       if (performance.now() - apiStart >= timeLimitMs) {
-        stopAt(index, "time", left => `这次填写等 AI 已经超过 ${PAGE_TIME_LIMIT_MS / 60_000} 分钟，后面 ${left} 题没有再发。`);
+        stopAt(index, "time", left => `这次填写等 AI 已经到了 ${durationText(priorMs + timeLimitMs)}的上限，后面 ${left} 题没有再发。`);
         break;
       }
       if (maxCalls !== undefined) diagnostics.calls += 1;
@@ -629,11 +639,12 @@ async function handleAiFill(message, controller = new AbortController()) {
     }
     diagnostics.apiMs = performance.now() - apiStart;
   }
-  // 用户取消了：前面哪一批出过错都一样报取消，网页靠它知道 worker 停下了、本地匹配和已拿到的结果可以照常填。
+  // 用户取消了：前面哪一批出过错、停在哪一步都一样报取消，网页靠它知道 worker 停下了、本地匹配和已拿到的结果可以照常填。
+  // failedIds、unsentIds 照原样记。
   if (controller.signal.aborted) {
     if (diagnostics.errorCode !== "cancelled") warnings.push(aiFailureMessage({ reason: "cancelled" }));
     diagnostics.errorCode = "cancelled";
-    diagnostics.stopReason ??= "cancelled";
+    diagnostics.stopReason = "cancelled";
   }
   diagnostics.failedIds = failedIds;
   diagnostics.unsentIds = unsentIds;

@@ -256,6 +256,16 @@ test("with the worker's failed and unsent lists, only those fields lose their re
     [["ai_unmatched", 7], ["open_question", 1]]);
 });
 
+test("fields left out of the AI because they already showed a value are their own reason, not not_sent", () => {
+  const base = { ...IFRAME_PAGE, fieldCount: 10, matched: 6, requested: true, stats: null };
+  const d = { errorCode: "none", ruleMatches: 2, aiFields: 5, promptBytes: 900, aiMatches: 4, skippedNoContext: 0, failedIds: [], unsentIds: [] };
+  assert.deepEqual(core.fillDrops({ ...base, diagnostics: { ...d, filledSkipped: 3 } }), [["already_filled", 3], ["ai_unmatched", 1]]);
+  // 没有 filledSkipped（第一次点击）：剩下的照旧算没送 AI。
+  assert.deepEqual(core.fillDrops({ ...base, diagnostics: d }), [["ai_unmatched", 1], ["not_sent", 3]]);
+  const report = core.fillReport({ ...base, diagnostics: { ...d, filledSkipped: 3 } });
+  assert.match(report, /^drop_reasons: already_filled=3,ai_unmatched=1$/m);
+});
+
 test("the longest valid lines still pass the allowlist instead of being dropped whole", () => {
   const big = 999999;
   const report = core.fillReport({ ...IFRAME_PAGE,

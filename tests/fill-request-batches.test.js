@@ -118,6 +118,19 @@ test("replies that cannot be read are reported once, and each of those batches' 
   assert.equal(result.matches.length, 40);
 });
 
+test("an open question in a failed batch counts as no result, never also as an open question or an AI miss", async () => {
+  const fields = questions(120);
+  fields[5] = { fieldId: "open1", label: "你为什么想加入我们", inputType: "textarea" };
+  fields[45] = { fieldId: "open2", label: "请谈谈你的职业规划", inputType: "textarea" };
+  const env = worker((message, index) => (index === 1 ? TIMEOUT
+    : { ok: true, text: JSON.stringify(fieldsOf(message).filter((field) => !field.fieldId.startsWith("open")).map((field) => ({ fieldId: field.fieldId, ref: "r1" }))) }));
+  const result = await env.run({ formFields: fields, resumeFields });
+  assert.ok(idsOf(env.calls[0]).includes("open1") && idsOf(env.calls[1]).includes("open2"));
+  assert.equal(result.diagnostics.openUnanswered, 1, "only the open question in a batch that answered");
+  assert.deepEqual(feedback.fillDrops({ fieldCount: 120, matched: result.matches.length, requested: true, stats: null, diagnostics: result.diagnostics }),
+    [["open_question", 1], ["no_result", 40]]);
+});
+
 test("a provider that cannot be reached stops at once, also when only the connection timed out", async () => {
   for (const failure of [{ ok: false, reason: "network" }, { ok: false, reason: "timeout", timeoutStage: "connect" },
     { ok: false, reason: "timeout", timeoutStage: "dns" }]) {
@@ -208,6 +221,22 @@ test("cancel, rate limits and a used-up quota send no further batch", async () =
   assert.deepEqual(feedback.fillDrops({ fieldCount: 120, matched: 40, requested: true, stats: null, diagnostics: late.diagnostics }),
     [["no_result", 40], ["not_sent", 40]]);
 
+  // 失败的回复刚到、同时取消了：停下的原因一律记 cancelled，这一批照样记进 failedIds。
+  const both2 = new AbortController();
+  const failedThenCancelled = worker((message, index) => {
+    if (index === 1) {
+      queueMicrotask(() => queueMicrotask(() => both2.abort()));
+      return { ok: false, reason: "network" };
+    }
+    return ok(message);
+  });
+  const mixed = await failedThenCancelled.run({ formFields: questions(120), resumeFields }, both2);
+  assert.equal(failedThenCancelled.calls.length, 2);
+  assert.equal(mixed.diagnostics.errorCode, "cancelled");
+  assert.equal(mixed.diagnostics.stopReason, "cancelled");
+  assert.deepEqual(mixed.diagnostics.failedIds, idsOf(failedThenCancelled.calls[1]));
+  assert.equal(mixed.diagnostics.unsentIds.length, 40);
+
   // 前面一批超时、后来取消：照样报取消，网页靠它知道可以照常填已经拿到的。
   const later = new AbortController();
   const both = worker((message, index) => (index === 0 ? TIMEOUT : index === 1 ? (queueMicrotask(() => later.abort()), undefined) : ok(message)));
@@ -222,13 +251,20 @@ test("one fill sends at most 10 requests and none after 8 minutes", async () => 
   assert.equal(many.calls.length, 10);
   assert.equal(capped.diagnostics.stopReason, "requests");
   assert.equal(capped.diagnostics.unsentIds.length, 80);
-  assert.match(capped.warning, /这次填写已经发了 10 次 AI 请求，后面 80 题没有再发。/);
+  assert.match(capped.warning, /这次填写已经发了 10 次 AI 请求，到了上限，后面 80 题没有再发。/);
 
-  // 补填带着剩下的次数：只剩 1 次时只发一批。
+  // 补填带着剩下的次数：前面已经发了 9 次、只剩 1 次时只发一批，提示按这次点击合计的次数说。
   const rest = worker(ok);
-  const one = await rest.run({ formFields: questions(80), resumeFields, maxRequests: 1 });
+  const one = await rest.run({ formFields: questions(80), resumeFields, maxRequests: 1, priorRequests: 9 });
   assert.equal(rest.calls.length, 1);
   assert.equal(one.diagnostics.stopReason, "requests");
+  assert.equal(one.diagnostics.requests, 1, "the worker reports only what it sent itself");
+  assert.match(one.warning, /这次填写已经发了 10 次 AI 请求，到了上限，后面 40 题没有再发。/);
+  // 网页给的上限比 10 次小：照实际的次数说，不写死 10 次。
+  const fewer = worker(ok);
+  const three = await fewer.run({ formFields: questions(200), resumeFields, maxRequests: 3 });
+  assert.equal(fewer.calls.length, 3);
+  assert.match(three.warning, /这次填写已经发了 3 次 AI 请求，到了上限，后面 80 题没有再发。/);
   // 网页传来的次数不能比上限还多。
   const over = worker(ok);
   await over.run({ formFields: questions(480), resumeFields, maxRequests: 50 });
@@ -239,11 +275,16 @@ test("one fill sends at most 10 requests and none after 8 minutes", async () => 
   const late = await slow.run({ formFields: questions(120), resumeFields });
   assert.equal(slow.calls.length, 1);
   assert.equal(late.diagnostics.stopReason, "time");
-  assert.match(late.warning, /这次填写等 AI 已经超过 8 分钟，后面 80 题没有再发。/);
-  // 补填只剩 1 分钟。
+  assert.match(late.warning, /这次填写等 AI 已经到了 8 分钟的上限，后面 80 题没有再发。/);
+  // 补填只剩 1 分钟（前面已经过了 7 分钟）：上限照这次点击合计说。
   const short = worker((message, index, env) => { env.now += 61_000; return ok(message); });
-  await short.run({ formFields: questions(120), resumeFields, timeLimitMs: 60_000 });
+  const shortly = await short.run({ formFields: questions(120), resumeFields, timeLimitMs: 60_000, priorMs: 7 * 60_000 });
   assert.equal(short.calls.length, 1);
+  assert.match(shortly.warning, /这次填写等 AI 已经到了 8 分钟的上限，后面 80 题没有再发。/);
+  // 网页给的时间比 8 分钟短，也不是整分钟：照实际的上限说。
+  const brief = worker((message, index, env) => { env.now += 100_000; return ok(message); });
+  const briefly = await brief.run({ formFields: questions(120), resumeFields, timeLimitMs: 90_000 });
+  assert.match(briefly.warning, /这次填写等 AI 已经到了 1\.5 分钟的上限/);
 });
 
 test("deep analysis counts every batch it sends, failed ones too, and never goes past maxCalls", async () => {

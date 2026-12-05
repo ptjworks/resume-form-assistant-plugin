@@ -465,7 +465,8 @@ function grownForm({ newLabel, newValue = '', resume, aiMore = [] }) {
     sendMessage: async (message) => {
       if (message.type !== 'AI_FILL') return { success: true, matches: [] };
       requests.push(message);
-      return requests.length === 1 ? { success: true, matches: [{ fieldId: 'field-0', value: '本科' }] }
+      // worker 的回复带着发了几次请求（#649 B：没有这个数，网页不知道用了几次，不补填）。
+      return requests.length === 1 ? { success: true, matches: [{ fieldId: 'field-0', value: '本科' }], diagnostics: { requests: 1 } }
         : { success: true, matches: aiMore.map((value, index) => ({ fieldId: message.formFields[index].fieldId, value })) };
     } });
   const edu = new ctx.HTMLSelectElement(); edu.tagName = 'SELECT';
@@ -524,7 +525,7 @@ test('a field whose repeat number shifts because a same-named field appeared is 
     sendMessage: async (message) => {
       if (message.type !== 'AI_FILL') return { success: true, matches: [] };
       requests.push(message);
-      return requests.length === 1 ? { success: true, matches: [{ fieldId: 'field-0', value: '本科' }, { fieldId: 'field-1', value: '示例管理' }] }
+      return requests.length === 1 ? { success: true, matches: [{ fieldId: 'field-0', value: '本科' }, { fieldId: 'field-1', value: '示例管理' }], diagnostics: { requests: 1 } }
         : { success: true, matches: message.formFields.map((field) => ({ fieldId: field.fieldId, value: '示例工程' })) };
     } });
   const edu = new ctx.HTMLSelectElement(); edu.tagName = 'SELECT';

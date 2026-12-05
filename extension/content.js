@@ -3616,7 +3616,7 @@
 
   // #649 B：再点一次一键填写时，上一次已经交给过 AI、现在网页上有内容的字段（上次填上的、用户自己填的）。它们照旧走本地规则，不再交给 AI。
   // 第一次点击时已经有内容的字段不算，照旧交给 AI，回来后问一次要不要覆盖（#577）。
-  // 网站解析简历填上的照样算空着（parsedBySite）；原生下拉、原生单选还停在网页自带的默认项时也算空着，和原来一样交给 AI。
+  // 网站解析简历填上的照样算空着（parsedBySite）；原生下拉（含多选）、原生单选还停在网页自带的默认项时也算空着，和原来一样交给 AI。
   // 自制单选（选项不是 input）看不出选中的是不是网页默认的，也算空着，照常交给 AI。
   function filledBeforeAi(entry) {
     if (!entry || !askedAi.has(aiAskKey(entry)) || !hasExistingValue(entry) || parsedBySite(entry)) return false;
@@ -3624,7 +3624,11 @@
       return entry.elements.every(el => isInputElement(el)) && entry.elements.some(el => el.checked !== el.defaultChecked);
     }
     const el = entry.element;
-    if (isSelectElement(el) && !el.multiple) {
+    if (isSelectElement(el) && el.multiple) {
+      // 多选下拉：选中的几项和网页自带的默认选中项一模一样，算空着。
+      return Array.from(el.options).some(option => Boolean(option.selected) !== Boolean(option.defaultSelected));
+    }
+    if (isSelectElement(el)) {
       const marked = Array.from(el.options).findIndex(option => option.defaultSelected);
       return el.selectedIndex !== (marked >= 0 ? marked : 0);
     }
@@ -4151,12 +4155,23 @@
       let aiFrom = null;
       let aiTimeoutsInRow = 0;
       let catchUpLimited = false;
+      // 各轮（首轮和补填）发了没拿到结果的题、停下后没发的题和停下来的原因：最后的重试提示用。
+      const aiLostIds = new Set();
+      const aiUnsentIds = new Set();
+      let aiStopReason = "";
       // 一轮 AI 请求（首轮或补填）回来后记账。worker 说停下了（stopReason）就不再补填。
+      // 诊断丢了（没有请求次数）：不知道已经发了几次，保守起见也不再补填。
       const noteAiRound = d => {
+        if (!Number.isInteger(d?.requests)) aiDown = true;
         const count = Number.isInteger(d?.requests) && d.requests > 0 ? d.requests : 0;
         aiRequestsUsed += count;
         aiTimeoutsInRow = Number.isInteger(d?.timeoutsInRow) && d.timeoutsInRow > 0 ? d.timeoutsInRow : count ? 0 : aiTimeoutsInRow;
-        if (typeof d?.stopReason === "string" && d.stopReason) aiDown = true;
+        if (Array.isArray(d?.failedIds)) d.failedIds.forEach(id => aiLostIds.add(id));
+        if (Array.isArray(d?.unsentIds)) d.unsentIds.forEach(id => aiUnsentIds.add(id));
+        if (typeof d?.stopReason === "string" && d.stopReason) {
+          aiDown = true;
+          aiStopReason = d.stopReason;
+        }
       };
       // #402 先填阶段：同一对里还在等 AI 的另一半（Moka 起止时间），和选完后页面带出值、已重新批准的字段。
       let waitingAi = false;
@@ -4261,8 +4276,10 @@
         } catch { /* diagnostics are optional; never break the fill */ }
         for (const [key, value] of dropped) grown.drops[key] = (grown.drops[key] || 0) + value;
         // 请求失败或没发出去的：要用户自己补，错误码和警告说明原因。
+        // worker 给了 failedIds、unsentIds（#649 B）：这几题进最后的重试提示（请用户再点一次），不再列进「请手动补上」。
+        const listed = Array.isArray(d.failedIds) && Array.isArray(d.unsentIds);
         if (dropped.some(([key]) => key === "no_result" || key === "not_sent")) {
-          grownMissed.push(...batch.filter(field => !answered.has(field.fieldId)));
+          if (!listed) grownMissed.push(...batch.filter(field => !answered.has(field.fieldId)));
           if (typeof d.errorCode === "string" && d.errorCode !== "none") {
             // 留先到的错误码；前一轮只是没资料或太大没送、这一轮请求失败了，换成失败的。
             let code = grown.errorCode || d.errorCode;
@@ -4587,7 +4604,9 @@
           if (assisted || deep || !pendingNew.length || !isCurrent() || catchUpRounds >= 2 || aiDown || diagnostics.errorCode === "cancelled") break;
           // #649 B 补填和首轮合计算这次填写的请求次数和时间上限：用完了就不再补填，新字段请用户自己补。
           const requestsLeft = AI_PAGE_REQUESTS - aiRequestsUsed;
-          const timeLeft = AI_PAGE_MS - (performance.now() - (aiFrom ?? performance.now()));
+          const now = performance.now();
+          const timeUsed = now - (aiFrom ?? now);
+          const timeLeft = AI_PAGE_MS - timeUsed;
           if (requestsLeft <= 0 || timeLeft <= 0) {
             catchUpLimited = true;
             break;
@@ -4602,7 +4621,7 @@
             // pageLabels：页面上已知的全部题目（首轮扫到的整张表加上后来冒出来的），worker 数同名的题要和这一批以外的一起数（#429）。
             reply = await self.ResumeProAIClient.send({ type: "AI_FILL", requestId: catchUpRequestId, formFields: batch, resumeFields, pageSections: pageExperienceSections(),
               pageLabels: [...scanned.fields, ...grownFields].map(field => String(field.label ?? "")),
-              maxRequests: requestsLeft, timeLimitMs: timeLeft, priorTimeouts: aiTimeoutsInRow });
+              maxRequests: requestsLeft, timeLimitMs: timeLeft, priorTimeouts: aiTimeoutsInRow, priorRequests: aiRequestsUsed, priorMs: timeUsed });
           } catch {
             reply = null;
           }
@@ -4872,12 +4891,26 @@
         const entry = fieldMap.get(field.fieldId);
         return isFieldBindingCurrent(entry) || Boolean(rebindFieldEntry(entry));
       });
+      // #649 B 各轮（首轮和补填）发了没拿到结果、停下后没发出去的题，现在还没填上的：列进重试提示，请用户再点一次。
+      // 要先改设置的和用户取消的，worker 的提示已经说清楚了；深度分析、辅助新增有自己的入口，这里不说。
+      const retryLeft = (() => {
+        if (!plain || ["setup", "cancelled"].includes(aiStopReason)) return [];
+        const answered = new Set([...response.matches.filter(match => !match.blocked).map(match => match.fieldId), ...grownMatchedIds]);
+        return [...new Set([...aiLostIds, ...aiUnsentIds])].filter(id => !answered.has(id)).map(id => fieldMetaMap.get(id)).filter(field => {
+          if (!field) return false;
+          if (!newFieldIds.has(field.fieldId)) return true;
+          // 新出现的字段和 grownLeft 一样，只提还在网页上的。
+          const entry = fieldMap.get(field.fieldId);
+          return isFieldBindingCurrent(entry) || Boolean(rebindFieldEntry(entry));
+        });
+      })();
       const agent = self.ResumeProFormAgent;
       if (plain && self.ResumeProIsBossCampus(location.hostname) && agent?.campusGroups) {
         const { candidates } = agent.collectSpec(agent.campusGroups(document), templateFields, { isVisible: isVisibleInOwnDocument });
         missingWorkRows = candidates.reduce((sum, candidate) => sum + candidate.target - candidate.current, 0);
       }
-      outcome = response.warning || unconfirmedCount || unfilledLabels.length || grownLeft.length || kept.length || missingWorkRows ? "partial" : "success";
+      outcome = response.warning || unconfirmedCount || unfilledLabels.length || grownLeft.length || retryLeft.length || kept.length || missingWorkRows
+        ? "partial" : "success";
       const supplementNote = (supplemented ? `（其中新出现的字段补填 ${supplemented} 项）` : "")
         + (dayDefaulted ? `（${dayDefaulted} 项日期资料里只有年月，已按 1 日填写）` : "");
       const unfilledNote = (unfilledLabels.length
@@ -4887,15 +4920,13 @@
           + (grownWarning !== response.warning ? grownWarning : '') : '')
         + (kept.length ? `等 AI 时有改动的 ${kept.length} 项没有覆盖：${summarizeLabels(kept)}，请核对。` : '')
         + (missingWorkRows ? `工作/实习经历还差 ${missingWorkRows} 条，可点「辅助新增经历」预览并添加。` : "");
-      // #649 B 首轮有几批没拿到结果（超时、413、服务商出错）或没发出去（停下了、次数或时间用完）：列出这些题，告诉用户可以再点一次。
-      // 要先改设置的和用户取消的，worker 的提示已经说清楚了；深度分析、辅助新增有自己的入口，这里不说。
+      // 补填自己失败、没有列进「请手动补上」的：补填请求的警告放在这几题前面（首轮的警告已经在状态行里）。
+      const grownNote = grownWarning && grownWarning !== response.warning ? grownWarning : "";
       const retryNote = (() => {
-        if (!plain || ["setup", "cancelled"].includes(diagnostics.stopReason)) return "";
-        const answered = new Set(response.matches.filter(match => !match.blocked).map(match => match.fieldId));
-        const ids = [...(Array.isArray(diagnostics.failedIds) ? diagnostics.failedIds : []), ...(Array.isArray(diagnostics.unsentIds) ? diagnostics.unsentIds : [])];
-        const left = [...new Set(ids)].filter(id => !answered.has(id)).map(id => fieldMetaMap.get(id)).filter(Boolean);
-        if (!left.length && !catchUpLimited) return "";
-        return (left.length ? `${left.length} 题这次没拿到 AI 的结果：${summarizeLabels(left.map(field => field.label || field.placeholder || field.name || "未命名字段"))}。` : "")
+        if (!retryLeft.length && !catchUpLimited) return "";
+        const lead = !grownLeft.length && retryLeft.some(field => newFieldIds.has(field.fieldId)) ? grownNote : "";
+        return lead
+          + (retryLeft.length ? `${retryLeft.length} 题这次没拿到 AI 的结果：${summarizeLabels(retryLeft.map(field => field.label || field.placeholder || field.name || "未命名字段"))}。` : "")
           + (catchUpLimited ? "这次填写的 AI 请求次数或时间已经用完，新出现的字段没有再补填。" : "")
           + "可以再点一次「一键填写」，只会把还空着的题发给 AI。";
       })();
@@ -4914,7 +4945,7 @@
         showStatus(`${recipeLead}已填写 0 个字段。${unfilledNote}${response.warning || ""}${emptyHint}${recipeTail}`, "error", true);
       } else if (response.warning) {
         showStatus(`${recipeLead}${filledLead} ${filledCount} 项${supplementNote}；${unfilledNote}${response.warning}${retryNote}${recipeTail}`, "error", true);
-      } else if (unfilledNote) {
+      } else if (unfilledNote || retryNote) {
         // 没填上的字段要用户自己去补，提示不自动消失。
         showStatus(`${recipeLead}已填写 ${filledCount} 个字段${supplementNote}。${unfilledNote}${retryNote}${recipeTail}`, "error", true);
       } else if (recipeTail) {
@@ -5299,7 +5330,7 @@
     })();
     const dropLabels = { type_hidden: "隐藏输入框", non_fillable: "按钮或文件框", disabled: "禁用", invisible: "不可见",
       popup_internal: "下拉内部输入", grouped: "并入同一控件", page_chrome: "页头导航", site_search: "站内搜索",
-      outside_form: "表单外", no_label: "对不上题目", scan_error: "读取出错", out_of_scope: "不在新增范围", secret: "疑似密码", no_resume_mapping: "无对应资料",
+      outside_form: "表单外", no_label: "对不上题目", scan_error: "读取出错", out_of_scope: "不在新增范围", secret: "疑似密码", no_resume_mapping: "无对应资料", already_filled: "已有内容、没再问 AI",
       ai_unmatched: "AI 未匹配", open_question: "开放题没有现成回答", no_result: "没拿到 AI 结果", not_sent: "没送 AI", changed_while_waiting: "等 AI 时有改动",
       not_written: "没写上", unconfirmed: "未确认", unsynced: "未同步" };
     const pageType = result.pageType

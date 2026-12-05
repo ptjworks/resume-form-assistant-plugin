@@ -18,8 +18,8 @@ function control(element, overrides = {}) {
     pickerType: "", rangePart: "", placeholder: "", ...overrides };
 }
 
-// The worker's diagnostics for one AI request (ai-worker.js handleAiFill), the AI called.
-const diag = (extra = {}) => ({ ruleMatches: 0, aiFields: 1, candidateFields: 2, resumeFields: 3, apiMs: 5, promptBytes: 300,
+// The worker's diagnostics for one AI request (ai-worker.js handleAiFill), the AI called once.
+const diag = (extra = {}) => ({ ruleMatches: 0, aiFields: 1, candidateFields: 2, resumeFields: 3, apiMs: 5, promptBytes: 300, requests: 1,
   errorCode: "none", aiMatches: 0, skippedSecret: 0, secretFormFields: 0, skippedOversized: 0, skippedNoContext: 0, ...extra });
 // AI replies in the worker's shape: `values` by field label.
 const answer = (values) => (message) => {
@@ -336,6 +336,59 @@ test("clicking again: a custom radio group whose default cannot be told counts a
   ctx.helpers.rememberAskedAi(fields, entries);
   assert.deepEqual(fields.filter((field) => ctx.helpers.filledBeforeAi(entries.get(field.fieldId))).map((field) => field.fieldId), ["native"],
     "only the native group moved off its default; the custom one cannot be told apart and the default one is still empty");
+});
+
+test("a catch-up whose own request timed out lists its field for another click and counts it as no result", async () => {
+  const h = grownForm({ catchUp: (message) => ({ success: false, matches: [], warning: TIMEOUT, error: TIMEOUT,
+    diagnostics: diag({ aiFields: 1, errorCode: "timeout", apiMs: 120000, requests: 1, timeoutsInRow: 1,
+      failedIds: message.formFields.map((field) => field.fieldId), unsentIds: [] }) }) });
+  const { result, report, status } = await h.run();
+  assert.equal(h.requests.length, 2);
+  assert.equal(result.outcome, "partial");
+  assert.equal(status, `已填写 1 个字段。${TIMEOUT}1 题这次没拿到 AI 的结果：研究方向。可以再点一次「一键填写」，只会把还空着的题发给 AI。`);
+  assert.equal(lineOf(report, "drop_reasons"), "no_result=1");
+});
+
+test("a catch-up that runs out of requests or time halfway lists the questions it did not send", async () => {
+  for (const [stopReason, warning] of [["requests", "这次填写已经发了 10 次 AI 请求，到了上限，后面 1 题没有再发。"],
+    ["time", "这次填写等 AI 已经到了 8 分钟的上限，后面 1 题没有再发。"]]) {
+    const h = grownForm({ generations: [[{ label: "研究方向" }, { label: "指导老师" }], [{ label: "研究课题" }]],
+      catchUp: (message) => {
+        const ids = Object.fromEntries(message.formFields.map((field) => [field.label, field.fieldId]));
+        return { ...answer({ 研究方向: "示例方向" })(message), warning,
+          diagnostics: diag({ aiFields: 2, aiMatches: 1, requests: 1, stopReason, failedIds: [], unsentIds: [ids["指导老师"]] }) };
+      } });
+    const { result, report, status } = await h.run();
+    assert.equal(h.requests.length, 2, `${stopReason}: no second catch-up after the worker stopped`);
+    assert.equal(h.gens[0][0].el.value, "示例方向");
+    assert.equal(result.outcome, "partial");
+    assert.equal(status, `已填写 2 个字段（其中新出现的字段补填 1 项）。${warning}1 题这次没拿到 AI 的结果：指导老师。`
+      + "可以再点一次「一键填写」，只会把还空着的题发给 AI。", stopReason);
+    assert.equal(lineOf(report, "drop_reasons"), "not_sent=1", stopReason);
+  }
+});
+
+test("a first round whose diagnostics were lost sends no catch-up: the requests it used are unknown", async () => {
+  const h = grownForm({ firstReply: (message) => ({ ...answer({ 学历: "本科" })(message), diagnostics: undefined }) });
+  const { result, status } = await h.run();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.gens[0][0].el.value, "");
+  assert.equal(result.outcome, "partial");
+  assert.match(status, /新出现的 1 项没有补填：研究方向，请手动补上。/);
+});
+
+test("clicking again: a multiple select counts as empty while its chosen options are the page's default ones", () => {
+  const ctx = loadHighlightHelpers({ formElements: [], aiHelpers, feedback });
+  const multiple = (selected, defaults) => Object.assign(new ctx.HTMLSelectElement(), { tagName: "SELECT", multiple: true,
+    options: ["英语", "日语", "法语"].map((text, index) => ({ value: text, text, selected: selected.includes(index), defaultSelected: defaults.includes(index) })) });
+  const entries = new Map([
+    ["default", control(multiple([0], [0]))],
+    ["changed", control(multiple([0, 1], [0]))],
+    ["cleared", control(multiple([1], [0]))]]);
+  const fields = [...entries.keys()].map((fieldId) => ({ fieldId }));
+  ctx.helpers.rememberAskedAi(fields, entries);
+  assert.deepEqual(fields.filter((field) => ctx.helpers.filledBeforeAi(entries.get(field.fieldId))).map((field) => field.fieldId),
+    ["changed", "cleared"]);
 });
 
 test("a new field that left the page before the catch-up answered is not listed for the user", async () => {
