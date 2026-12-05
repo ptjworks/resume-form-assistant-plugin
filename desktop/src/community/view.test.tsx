@@ -4,7 +4,7 @@ import type { Invoke } from "../api.ts";
 import { createLocalOnlyPlatform } from "../platform/local-only.ts";
 import type { CommunityPreview, CommunityService, CommunitySubmission } from "../platform/community.ts";
 import type { AuthSession } from "../platform/types.ts";
-import type { CommunityDrafts, Draft } from "./drafts.ts";
+import { communityDraftStore, type CommunityDrafts, type Draft } from "./drafts.ts";
 import { mountCommunity } from "./view.ts";
 
 const guest: AuthSession = { mode: "local_guest", user: null };
@@ -24,7 +24,8 @@ const note = { id: "note-1", folderId: "folder-1", title: "云杉面试心得", 
 function fixture(
   overrides: Partial<CommunityService> = {},
   start = guest,
-  localNotes?: { root: HTMLElement; activate: () => Promise<void>; confirmLeave: () => Promise<boolean> },
+  localNotes?: Parameters<typeof mountCommunity>[1]["localNotes"],
+  getSession?: () => Promise<AuthSession>,
 ) {
   const local = createLocalOnlyPlatform();
   const root = document.createElement("section");
@@ -66,7 +67,7 @@ function fixture(
   };
   const app = mountCommunity(root, {
     services: { ...local, community: service, auth: {
-      ...local.auth, getSession: async () => session, subscribe: notify => { listener = notify; return () => {}; },
+      ...local.auth, getSession: getSession ?? (async () => session), subscribe: notify => { listener = notify; return () => {}; },
     } },
     requestLogin, enterFromNotes: async () => true, returnToNotes: () => {}, store, localNotes,
     invoke: (async command => {
@@ -76,7 +77,7 @@ function fixture(
       throw new Error("Unexpected command " + command);
     }) as Invoke,
   });
-  return { app, root, resolve, service, requestLogin, inMemory, links };
+  return { app, root, resolve, service, requestLogin, inMemory, links, store };
 }
 
 afterEach(() => document.body.replaceChildren());
@@ -138,7 +139,13 @@ test("finite guest feeds and zero search results use their own ending states", a
 test("note publication confirms a sanitized copy, retries the identical request and keeps the local note", async () => {
   const save = vi.fn<CommunityService["save"]>()
     .mockRejectedValueOnce({ code: "network_unavailable" }).mockResolvedValue({ id: post.id });
-  const { app, root, inMemory, links } = fixture({ save }, member);
+  const { app, root, inMemory, links, store } = fixture({ save }, member);
+  const write = store.write;
+  const staged: string[] = [];
+  vi.spyOn(store, "write").mockImplementation(draft => {
+    if (draft.pending) staged.push(draft.pending.request_id);
+    return write(draft);
+  });
   await app.openFromNote(note.id);
   expect((screen.getByRole("textbox", { name: "帖子正文" }) as HTMLTextAreaElement).value).toBe(note.plainText);
   await screen.findByRole("button", { name: "云杉 ×" });
@@ -156,12 +163,99 @@ test("note publication confirms a sanitized copy, retries the identical request 
   fireEvent.click(screen.getByRole("button", { name: "重试提交" }));
   await within(root).findByText(post.body);
   expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
+  expect(staged).toEqual([save.mock.calls[0][1].request_id]);
   expect(save.mock.calls[0][1]).toEqual(expect.objectContaining({ title: note.title, tags: ["云杉"], images: [] }));
   expect(inMemory.size).toBe(0);
   expect(links.get("author-1/note-1")).toBe(post.id);
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(screen.getByText(note.plainText)).toBeDefined();
   await screen.findByRole("button", { name: "查看帖子" });
+});
+
+test("opening a note's linked post loads comments and member actions without fetching the body twice", async () => {
+  const comments = vi.fn<CommunityService["comments"]>().mockResolvedValue([]);
+  const actions = vi.fn<CommunityService["postActions"]>().mockResolvedValue([{ id: post.id, favorited: true, likes: 1, comments: 0 }]);
+  const memberState = vi.fn<CommunityService["memberState"]>().mockResolvedValue({ liked: true });
+  const { app, root, service, links } = fixture({ comments, postActions: actions, memberState }, member);
+  links.set("author-1/note-1", post.id);
+  await app.openFromNote(note.id);
+  expect(await screen.findByRole("heading", { name: "全部评论（0）" })).toBeDefined();
+  expect(service.detail).toHaveBeenCalledExactlyOnceWith(post.id);
+  expect(comments).toHaveBeenCalledExactlyOnceWith(post.id, 0);
+  expect(actions).toHaveBeenCalledExactlyOnceWith([post.id]);
+  expect(memberState).toHaveBeenCalledExactlyOnceWith(post.id);
+  expect(root.querySelector("[data-post-favorite]")?.getAttribute("aria-pressed")).toBe("true");
+  expect(root.querySelector("[data-post-like]")?.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(await screen.findByRole("button", { name: "查看帖子" })).toBeDefined();
+});
+
+test("a first local publish write failure returns to an editable draft with removable images", async () => {
+  const { app, service, store } = fixture({
+    detail: async () => ({ ...post, images: ["picture-1"] }),
+    rules: async () => ({ version: "community-rules-v1", agreed: true }),
+  }, member);
+  const saveDraft = store.write;
+  const write = vi.spyOn(store, "write").mockImplementation(async draft => {
+    if (draft.pending) throw new Error("本机空间不足");
+    await saveDraft(draft);
+  });
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  fireEvent.click(await screen.findByRole("button", { name: "编辑帖子" }));
+  fireEvent.click(await screen.findByRole("button", { name: "预览修改" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认保存" }));
+
+  await screen.findByText(/保存本机草稿失败/);
+  const body = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "帖子正文" });
+  expect(body.value).toBe(post.body);
+  expect(body.matches(":disabled")).toBe(false);
+  expect(service.save).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "重试提交" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "移除图片" }));
+  await waitFor(() => expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ images: [] })));
+  expect(write.mock.calls.at(-1)?.[0].pending).toBeUndefined();
+});
+
+test("a cleanup write failure preserves the server's rejection and leaves the draft editable", async () => {
+  const save = vi.fn<CommunityService["save"]>().mockRejectedValue({ code: "blocked_word", word: "测试词" });
+  const { app, store } = fixture({ save, rules: async () => ({ version: "community-rules-v1", agreed: true }) }, member);
+  const saveDraft = store.write;
+  vi.spyOn(store, "write").mockImplementation(async draft => {
+    if (!draft.pending && save.mock.calls.length) throw new Error("本机空间不足");
+    await saveDraft(draft);
+  });
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "写帖子" }));
+  fireEvent.input(await screen.findByRole("textbox", { name: "帖子正文" }), { target: { value: "演示发帖失败" } });
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+
+  const error = await screen.findByText(/公开版本包含违规词「测试词」/);
+  expect(error.textContent).toContain("保存本机草稿失败");
+  expect(screen.getByRole("textbox", { name: "帖子正文" }).matches(":disabled")).toBe(false);
+  expect(screen.queryByRole("button", { name: "重试提交" })).toBeNull();
+  expect(save).toHaveBeenCalledOnce();
+});
+
+test("the draft store can reopen IndexedDB after a failed open", async () => {
+  const query = { result: [] as Draft[], onsuccess: () => {} };
+  const getAll = vi.fn(() => query);
+  const reopened = {
+    result: { transaction: () => ({ objectStore: () => ({ index: () => ({ getAll }) }) }) },
+    onsuccess: () => {},
+  };
+  const open = vi.fn().mockImplementationOnce(() => { throw new Error("无法打开草稿库"); }).mockReturnValue(reopened);
+  vi.stubGlobal("indexedDB", { open });
+  try {
+    const store = communityDraftStore();
+    await expect(store.drafts("author-1")).rejects.toThrow("无法打开草稿库");
+    const retried = store.drafts("author-1");
+    reopened.onsuccess();
+    await waitFor(() => expect(getAll).toHaveBeenCalledWith("author-1"));
+    query.onsuccess();
+    await expect(retried).resolves.toEqual([]);
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally { vi.unstubAllGlobals(); }
 });
 
 test("opening the bell during publish keeps the redrawn composer locked until the request settles", async () => {
@@ -225,6 +319,34 @@ test("My mounts the existing workspace under local notes and guards unsaved edit
   await waitFor(() => expect(root.contains(notes)).toBe(false));
   expect(notes.parentElement).toBe(document.body);
   expect(notes.classList.contains("hidden")).toBe(true);
+});
+
+test("the embedded notes refresh publication badges after restoring a session and returning to the same page", async () => {
+  const root = document.createElement("section");
+  document.body.append(root);
+  const states = vi.fn<(states: Map<string, "local" | "draft" | "published">) => void>();
+  const activate = vi.fn(async () => {});
+  let restore!: (session: AuthSession) => void;
+  const getSession = () => new Promise<AuthSession>(resolve => { restore = resolve; });
+  const { app, store } = fixture({ notifications: async () => [] }, guest, {
+    root, activate, confirmLeave: async () => true,
+    setCommunityNoteStates: states,
+    setCommunityWorkspace: options => { if (!options) states(new Map()); },
+  }, getSession);
+  const links = vi.spyOn(store, "links").mockResolvedValue(new Map([[note.id, post.id]]));
+  app.showLocalNotes();
+  await waitFor(() => expect(states).toHaveBeenLastCalledWith(new Map([[note.id, "local"]])));
+  restore(member);
+  await waitFor(() => expect(states).toHaveBeenLastCalledWith(new Map([[note.id, "published"]])));
+  expect(links).toHaveBeenCalledExactlyOnceWith(member.user!.id);
+
+  fireEvent.click(screen.getByRole("button", { name: "写帖子" }));
+  await screen.findByRole("heading", { name: "写帖子" });
+  expect(states).toHaveBeenLastCalledWith(new Map());
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  await waitFor(() => expect(states).toHaveBeenLastCalledWith(new Map([[note.id, "published"]])));
+  expect(links).toHaveBeenCalledTimes(2);
+  expect(activate).toHaveBeenCalledOnce();
 });
 
 test("untitled posts expose their real excerpt and clicking a company uses login-gated search", async () => {

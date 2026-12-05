@@ -55,10 +55,10 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
     error.textContent = message;
   }
 
-  async function write() {
-    draft.updated = Date.now();
+  async function write(snapshot = draft) {
+    snapshot.updated = Date.now();
     try {
-      await store.write(draft);
+      await store.write(snapshot);
     } catch {
       throw { code: "local_write" };
     }
@@ -85,8 +85,17 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
   }
 
   async function submit(submission: CommunitySubmission) {
-    draft.pending = submission;
-    await write();
+    if (!draft.pending) {
+      const staged = { ...draft, pending: submission };
+      try {
+        await write(staged);
+      } catch (failure) {
+        state.review = undefined;
+        throw failure;
+      }
+      draft.updated = staged.updated;
+      draft.pending = submission;
+    }
     try {
       const result = await options.authenticate(() => service.save(draft.owner, submission));
       try {
@@ -99,8 +108,13 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       if (!retryable.has(codeOf(failure))) {
         delete draft.pending;
         if (codeOf(failure) === "consent_required") state.review = undefined;
-        if (state.review) state.review.submission.request_id = crypto.randomUUID();
-        await write();
+        if (state.review) state.review.submission = { ...state.review.submission, request_id: crypto.randomUUID() };
+        try {
+          await write();
+        } catch (writeFailure) {
+          state.error = `${errorText(failure)} ${errorText(writeFailure)}`;
+          return;
+        }
       }
       throw failure;
     }

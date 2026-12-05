@@ -44,6 +44,9 @@ export function communityDraftStore(): CommunityDrafts {
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
+    }).catch(error => {
+      opening = undefined;
+      throw error;
     });
     return opening;
   }

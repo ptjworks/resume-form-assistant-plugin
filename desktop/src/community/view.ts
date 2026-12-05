@@ -86,6 +86,7 @@ export function mountCommunity(root: HTMLElement, options: {
   const notesParent = localNotes?.root.parentElement;
   const notesNext = localNotes?.root.nextSibling ?? null;
   let lastMountedNotes: MyNotes | undefined;
+  let localStatesRequest = 0;
   const stack: Frame[] = [];
   const images = new Map<string, Promise<string | null>>();
   const favorites = new Set<string>();
@@ -110,6 +111,16 @@ export function mountCommunity(root: HTMLElement, options: {
   const isCurrent = (frame: Frame) => active && current() === frame;
   const atEnd = (frame: Feed) => !frame.cursor && !frame.guestMore;
   const showingNotes = () => Boolean(localNotes && root.contains(localNotes.root));
+
+  function setUser(next: User | null) {
+    const changed = user?.id !== next?.id;
+    user = next;
+    const frame = current();
+    if (active && changed && showingNotes() && frame?.kind === "mine" && frame.manage) {
+      localNotes?.setCommunityNoteStates?.(new Map());
+      void setLocalStates(frame);
+    }
+  }
 
   function parkNotes() {
     if (!localNotes || !notesParent || !showingNotes()) return;
@@ -170,7 +181,7 @@ export function mountCommunity(root: HTMLElement, options: {
     try {
       const next = await options.requestLogin();
       if (expected !== visit || (frame && !isCurrent(frame))) return null;
-      if (next) user = next;
+      if (next) setUser(next);
       return next;
     } finally {
       gating = false;
@@ -314,7 +325,7 @@ export function mountCommunity(root: HTMLElement, options: {
     render();
     try {
       const session = await services.auth.getSession();
-      if (expected === visit) user = session.user;
+      if (expected === visit) setUser(session.user);
     } catch {
       // The anonymous feed has its own availability check.
     }
@@ -346,7 +357,7 @@ export function mountCommunity(root: HTMLElement, options: {
   services.auth.subscribe(session => {
     if (session.user?.id === user?.id) return;
     const previous = user;
-    user = session.user;
+    setUser(session.user);
     images.clear();
     favorites.clear();
     counts.clear();
@@ -354,13 +365,8 @@ export function mountCommunity(root: HTMLElement, options: {
     unread = undefined;
     unreadRevision++;
     unreadError = undefined;
-    if (!active || gating) return;
+    if (!active || gating || showingNotes()) return;
     const frame = current();
-    if (showingNotes()) {
-      localNotes?.setCommunityNoteStates?.(new Map());
-      if (frame?.kind === "mine") void setLocalStates(frame);
-      return;
-    }
     if (!previous && user && frame?.kind === "home") {
       if (frame.loaded) rerender(frame);
       void loadUnread(frame);
@@ -430,12 +436,12 @@ export function mountCommunity(root: HTMLElement, options: {
     return form;
   }
 
-  async function loadDetail(frame: Detail) {
+  async function loadDetail(frame: Detail, prefetched?: CommunityPost) {
     frame.loading = true;
     frame.error = undefined;
     rerender(frame);
     try {
-      frame.post = await withSession(frame, () => service.detail(frame.id));
+      frame.post = prefetched ?? await withSession(frame, () => service.detail(frame.id));
       if (frame.post) {
         void syncFavorites(frame, [frame.id]);
         void loadComments(frame);
@@ -455,10 +461,10 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
-  function openDetail(id: string, highlight?: string) {
-    const frame: Detail = { kind: "post", id, scroll: 0, highlight };
+  function openDetail(id: string, { highlight, post }: { highlight?: string; post?: CommunityPost } = {}) {
+    const frame: Detail = { kind: "post", id, scroll: 0, highlight, post };
     push(frame);
-    void loadDetail(frame);
+    void loadDetail(frame, post);
   }
 
   function openPost(from: Frame, id: string, image?: string) {
@@ -662,7 +668,7 @@ export function mountCommunity(root: HTMLElement, options: {
       item.read_at = new Date().toISOString();
     }
     if (!isCurrent(frame)) return;
-    if (item.post_id) openDetail(item.post_id, item.comment_id ?? undefined);
+    if (item.post_id) openDetail(item.post_id, { highlight: item.comment_id ?? undefined });
     else rerender(frame);
   }
 
@@ -1186,6 +1192,7 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   async function setLocalStates(frame: MyNotes) {
+    const request = ++localStatesRequest;
     const owner = user?.id;
     try {
       const [archive, drafts, linked] = await Promise.all([
@@ -1195,7 +1202,7 @@ export function mountCommunity(root: HTMLElement, options: {
       const states = new Map(archive.notes.map(note => [
         note.id, linked.has(note.id) ? "published" : drafting.has(note.id) ? "draft" : "local",
       ] as const));
-      if (isCurrent(frame) && user?.id === owner) localNotes?.setCommunityNoteStates?.(states);
+      if (request === localStatesRequest && isCurrent(frame) && user?.id === owner) localNotes?.setCommunityNoteStates?.(states);
     } catch { /* Local note reading is independent of the community draft store. */ }
   }
 
@@ -1334,7 +1341,7 @@ export function mountCommunity(root: HTMLElement, options: {
         const post = await withSession(from, () => service.detail(link));
         if (!isCurrent(from)) return;
         if (post) {
-          push({ kind: "post", id: link, scroll: 0, post });
+          openDetail(link, { post });
           return;
         }
         await store.unlinkPost(account.id, link);
@@ -1362,7 +1369,7 @@ export function mountCommunity(root: HTMLElement, options: {
       const from = showingNotes() ? current() : undefined;
       const session = await services.auth.getSession().catch(() => ({ user: null }));
       if (expected !== visit) return;
-      user = session.user;
+      setUser(session.user);
       const account = await requireUser(from);
       if (!account) return;
       if (!from) {
@@ -1423,6 +1430,7 @@ export function mountCommunity(root: HTMLElement, options: {
     observer?.disconnect();
     pendingPictures.length = 0;
     const embedded = frame.kind === "mine" && frame.manage && localNotes;
+    const enteringNotes = embedded && (!showingNotes() || frame !== lastMountedNotes);
     const box = element("div", "", "community-surface");
     box.classList.add("page-main");
     box.dataset.screen = embedded ? "local-notes" : frame.kind;
@@ -1475,8 +1483,8 @@ export function mountCommunity(root: HTMLElement, options: {
         frame.openLocal();
         frame.openLocal = undefined;
       } else void embedded.activate();
-      void setLocalStates(frame);
     }
+    if (enteringNotes) void setLocalStates(frame);
     root.scrollTop = frame.scroll;
     if (frame.kind === "post" && frame.highlight && !frame.highlighted && frame.comments) {
       const target = document.getElementById(`comment-${frame.highlight}`);
