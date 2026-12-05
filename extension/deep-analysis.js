@@ -813,6 +813,17 @@
         return;
       }
       if (stopped(run)) { abandon(run); return; }
+      // 取消勾选了、但没能接着补条目：说清楚是哪一组、为什么没补，免得以为已经补齐了（PR #539 审查）。
+      // 点完以后不管从哪个出口停下（次数不够、重新分析失败），都要看得到，所以先记上（#653 评审）。
+      const notFollowed = Array.isArray(result.notFollowed) ? result.notFollowed.filter(entry => FOLLOW_SKIP_NOTES[entry?.reason]) : [];
+      const followNote = notFollowed.length
+        ? `${notFollowed.map(entry => `${entry.label.replace(/，再把.*$/, "")}后：${FOLLOW_SKIP_NOTES[entry.reason]}`).join("；")}，没有自动补条目；请手动点「添加」补齐后，再点一次「深度分析本页」。`
+        : "";
+      if (followNote) {
+        report.actions.notFollowed = notFollowed.map(entry => entry.reason);
+        state.notes.push(followNote);
+        state.notes.splice(0, Math.max(0, state.notes.length - 3));
+      }
       // #649 点之前就说过次数不够：点完就停，不重新分析、不填写。放在所有填写之前（#653 评审 C2）。
       // 只有深度分析的预览会设 reanalyze；按配方填写的一次不分析页面，6 次全给填写，不受它影响。
       if (run.plan.reanalyze === false) {
@@ -844,11 +855,11 @@
         const adds = (again?.items || []).filter(item => item.kind === "add").map(item => item.label);
         if (adds.length) state.notes.push(`网页上的经历条目比简历少（${adds.join("、")}），这一次不再自动新增；填写完成后可以再点一次「深度分析本页」来新增。`);
       }
-      // 取消勾选了、但没能接着补条目：说清楚是哪一组、为什么没补，免得以为已经补齐了（PR #539 审查）。
-      const notFollowed = Array.isArray(result.notFollowed) ? result.notFollowed.filter(entry => FOLLOW_SKIP_NOTES[entry?.reason]) : [];
-      if (notFollowed.length) {
-        report.actions.notFollowed = notFollowed.map(entry => entry.reason);
-        state.notes.push(`${notFollowed.map(entry => `${entry.label.replace(/，再把.*$/, "")}后：${FOLLOW_SKIP_NOTES[entry.reason]}`).join("；")}，没有自动补条目；请手动点「添加」补齐后，再点一次「深度分析本页」。`);
+      // 没补条目的那条放回最后，后面几条提示再多也不会把它挤掉（和原来一样）。
+      if (followNote) {
+        const at = state.notes.indexOf(followNote);
+        if (at >= 0) state.notes.splice(at, 1);
+        state.notes.push(followNote);
       }
       state.notes.splice(0, Math.max(0, state.notes.length - 3));
       await fillWith(run, merged, outline, { after: doneSummary(report.actions.done) });

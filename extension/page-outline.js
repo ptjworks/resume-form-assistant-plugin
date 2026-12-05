@@ -49,7 +49,8 @@
   const COOKIE_VALUE = /[=:：;；"'`“”‘’]|[a-z0-9_%.+/-]{16,}|(?=[a-z_%.+/-]*\d)[a-z0-9_%.+/-]{8,}/i;
   function cookieCredential(value, wording) {
     if (!/cookie/i.test(value)) return false;
-    const valueLike = COOKIE_VALUE.test(value.replace(/cookies?/gi, " "));
+    // 只去掉单独成词的 Cookie / Cookies：值里夹着的 cookie 子串要留着算长度（#653 评审 C4）。
+    const valueLike = COOKIE_VALUE.test(value.replace(/(?<![a-z0-9_%.+/-])cookies?(?![a-z0-9_%.+/-])/gi, " "));
     return wording ? valueLike : valueLike || COOKIE_WORD.test(value);
   }
   const SECRET_VALUE = /(密码|口令|验证码|校验码|授权码|密钥|令牌|password|passwd|pwd|token|secret)\s*[:=：]\s*\S/i;
@@ -428,7 +429,11 @@
   // 单选框的题目只认整组来源（radiogroup 的 aria-label / aria-labelledby、legend、表单项标题、表头），选项单独列在「选项=」里、
   // 照原来的规则遮。整组来源找不到时不退回第一个选项自己的 aria-label；和某个选项自己的文字、aria-label、data-label
   // 一样的也不算（#653 评审 C3）。
+  // 自制的勾选框、开关、单个选项（role=checkbox / switch / option 这些，field-scan 记成「暂不支持」）同理，
+  // aria-label 就是选项文字（#653 评审，CodeRabbit）。
   const CONFIRMED_LABEL_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
+  const OPTION_ROLES = new Set(["checkbox", "switch", "radio", "option", "menuitemcheckbox", "menuitemradio"]);
+  const optionRole = el => attr(el, "role").toLowerCase().split(/\s+/).some(role => OPTION_ROLES.has(role));
   function confirmedLabel(item) {
     const control = item.control;
     if (item.domKind === "checkbox") return false;
@@ -438,6 +443,7 @@
       return !(control.elements || [control.element]).some(radio =>
         [radioOptionText(radio), attr(radio, "aria-label"), attr(radio, "data-label")].some(text => squash(text) === label));
     }
+    if (optionRole(item.element || control.element)) return false;
     return control.label ? CONFIRMED_LABEL_SOURCES.has(control.labelSource) : Boolean(attr(control.element, "aria-label"));
   }
 
@@ -702,9 +708,11 @@
       if (!list.length) return;
       const signature = list.map(block => blockText({ ...block, lines: block.lines.map(line => (line.ref
         ? { ...line, text: line.text.replace(/^e\d+/, oldRef.get(elementOf(line.ref)) || "e0") } : line)) })).join("\n");
-      if (signature === previous.parts[index].text) {
+      // 沿用的份也要放得下这一轮的上限（两轮上限一样时总是成立；#653 评审，CodeRabbit），放不下就重新装份。
+      const whole = partOf(list);
+      if (signature === previous.parts[index].text && whole.text.length <= maxChars) {
         const refMap = new Map(list.flatMap(block => block.refs.map(ref => [oldRef.get(elementOf(ref)), ref])));
-        parts.push({ ...partOf(list), same: index, refMap });
+        parts.push({ ...whole, same: index, refMap });
         return;
       }
       const packed = packBlocks(list, maxChars);

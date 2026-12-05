@@ -962,6 +962,36 @@ test("#653 C2 a recipe run that clicks first is not held back by the deep-analys
   assert.deepEqual(extras, [undefined, undefined], "the recipe's outlines stay local: strict rules (#653 A2)");
 });
 
+// #653 评审（CodeRabbit）：次数不够停下时，点击里已经知道的部分结果（取消勾选了、但没能补条目）照常告诉用户。
+const PARTIAL = async () => ({ ok: true, done: { edit: 1, expand: 0, add: 0 }, scopes: [],
+  notFollowed: [{ label: "取消勾选「没有实习经历」，再把实习经历补到 2 条", reason: "no_add" }] });
+
+test("#653 stopping after the clicks because the preview said the calls would not stretch still tells which cards were not added", async () => {
+  const h = budgetHarness({
+    parts1: [{ refs: ["e1", "e7"] }, { refs: ["e2", "e8"] }, { refs: ["e3", "e9"] }],
+    parts2: [{ refs: ["e11"] }, { refs: ["e12"] }, { refs: ["e13"] }],
+    items: ["e7", "e8", "e9"].map((ref) => ({ kind: "edit", ref, element: { isConnected: true }, label: ref }))
+  });
+  h.deps.executeActions = PARTIAL;
+  const { done } = await confirmPlan(h);
+  assert.equal(done.phase, "needs_action");
+  assert.ok(done.notes.some((note) => /取消勾选「没有实习经历」后：没有找到唯一的「添加」按钮.*没有自动补条目/.test(note)), JSON.stringify(done.notes));
+  assert.deepEqual(h.controller.report().actions.notFollowed, ["no_add"]);
+});
+
+test("#653 stopping before round two because too many parts changed still tells which cards were not added", async () => {
+  const h = budgetHarness({
+    parts1: [{ refs: ["e1", "e9"] }, { refs: ["e2"] }, { refs: ["e3"] }],
+    parts2: [{ refs: ["e11"] }, { refs: ["e12"] }, { refs: ["e13"] }]
+  });
+  h.deps.executeActions = PARTIAL;
+  const { done } = await confirmPlan(h);
+  assert.equal(done.phase, "needs_action");
+  assert.match(done.message, /^前面的操作已经完成。重新分析有变化的部分要 3 次/);
+  assert.ok(done.notes.some((note) => /取消勾选「没有实习经历」后.*没有自动补条目/.test(note)), JSON.stringify(done.notes));
+  assert.deepEqual(h.controller.report().actions.notFollowed, ["no_add"]);
+});
+
 test("a button the outline cannot place counts as the whole page: three parts leave too little, so the preview says so first", async () => {
   const h = budgetHarness({
     parts1: [{ refs: ["e1", "e9"] }, { refs: ["e2"] }, { refs: ["e3"] }],

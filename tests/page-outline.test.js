@@ -343,7 +343,9 @@ test("#649 in the model's outline Cookie wording passes, but any Cookie text tha
   // #653 评审 B1：空格分隔、带引号的键、值没有分隔符但像会话编号的，都要藏。凭据全是假的。
   for (const hidden of ["Cookie: sessionid=FAKE", "cookie=FAKEsession", "Set-Cookie 头", "set-cookie", "cookie：abc", "Authorization: Bearer FAKE",
     "Cookie sessionid=FAKE", "Cookie 值：FAKE", "Cookie 值 FAKE; path=/", '{"cookie":"FAKEvalue"}', "'cookie': 'FAKE'", "cookie “FAKE”",
-    "Cookie FAKEs3ss10n", "Cookie FAKEsessionvaluelong", "Cookies JSESSIONID FAKE1234"]) {
+    "Cookie FAKEs3ss10n", "Cookie FAKEsessionvaluelong", "Cookies JSESSIONID FAKE1234",
+    // #653 评审 C4：值以 cookie 开头、总长 16 个字符以上，不能因为去掉 cookie 子串就够不上长串。
+    "Cookie cookieabcdefghijklmno", "cookies COOKIEFAKEsessionabc", "Cookie fakecookiesvaluelong"]) {
     assert.equal(outline.sensitiveShape(hidden, model), true, hidden);
   }
 });
@@ -532,6 +534,25 @@ test("#649 a radio group's label is the group's question, never an option's own 
   }
 });
 
+test("#649 hand-made checkboxes, switches and options keep their aria-label on the strict path", () => {
+  // #653 评审（CodeRabbit）：role=checkbox 这类自制选项 field-scan 记成「暂不支持」、label 来源 explicit，也要严格。
+  const values = ["本科", "硕士", "英语"];
+  for (const html of [`<div role="checkbox" aria-label="本科" tabindex="0"></div>`,
+    `<div><div role="checkbox" aria-label="本科" tabindex="0"></div><div role="checkbox" aria-label="硕士" tabindex="0"></div></div>`,
+    `<div role="switch" aria-label="本科" tabindex="0"></div>`]) {
+    const all = text(build(load(html), { resumeValues: values, modelOutline: true }));
+    assert.match(all, /暂不支持 ← 〔内容〕/, html);
+    assert.doesNotMatch(all, /本科|硕士/, html);
+  }
+  // 题目照常：自制单选组的整组题目、列表框的题目、可编辑区域的题目。
+  const all = text(build(load(`<div class="phoenix-radio-group" role="radiogroup" aria-label="是否同意背景调查"><div role="radio">同意</div><div role="radio">不同意</div></div>
+    <div role="listbox" aria-label="英语"><div role="option">四级</div></div>
+    <div role="textbox" aria-label="英语" contenteditable="true"></div>`), { resumeValues: [...values, "同意"], modelOutline: true }));
+  assert.match(all, /radio-group .*← 是否同意背景调查$/m);
+  assert.match(all, /role=listbox 暂不支持 ← 英语$/m);
+  assert.match(all, /contenteditable ← 英语$/m);
+});
+
 test("#649 a radio group with no group question never falls back to an option's own aria-label or data-label", () => {
   // #653 评审 C3：选项各自带 aria-label（或 data-label）、没有 radiogroup / legend / 表单项标题时，按严格规则遮。
   const values = ["本科", "硕士", "同意"];
@@ -550,4 +571,18 @@ test("#649 a radio group with no group question never falls back to an option's 
     const all = text(build(load(html), { resumeValues: [...values, "英语"], modelOutline: true }));
     assert.match(all, new RegExp(`radio-group 选项="[^"]*" ← ${question}$`, "m"), all);
   }
+});
+
+test("#649 a part is reused only if it still fits this round's size limit", () => {
+  // #653 评审（CodeRabbit）：上一轮的份比这一轮的上限大时，不能原样沿用，要重新装份。
+  const doc = threeSections();
+  const first = build(doc, { maxChars: 2000 });
+  const biggest = Math.max(...first.parts.map((part) => part.text.length));
+  const limit = biggest - 1;
+  const again = build(doc, { maxChars: limit, maxParts: 5, previous: first });
+  for (const part of again.parts) assert.ok(part.text.length <= limit, `part is ${part.text.length}, limit ${limit}`);
+  const oversized = first.parts.findIndex((part) => part.text.length === biggest);
+  assert.ok(!again.parts.some((part) => part.same === oversized), "the part that no longer fits is packed again");
+  assert.ok(again.parts.some((part) => part.same !== undefined), "the parts that still fit are reused");
+  assert.deepEqual(again.parts.flatMap((part) => part.refs).length, [...again.nodes.keys()].length);
 });
