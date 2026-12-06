@@ -1036,7 +1036,7 @@
   }
 
   // #581 这些基础题的「我的信息」字段已有明确含义：按完整题目比，资料有两个不同答案或题目属于重复条目时交给 AI。
-  const EXACT_PROFILE_IDS = new Set(["namePinyin", "usedName", "ethnicity", "political", "marital", "health", "computerLevel"]);
+  const EXACT_PROFILE_IDS = new Set(["namePinyin", "usedName", "ethnicity", "political", "marital", "health", "computerLevel", "classRank"]);
   const PROFILE_PAGE_SECTION = /^(?:本人|个人|求职者|申请人|应聘者)?(?:基本)?信息$|^(?:语言与技能|语言能力|技能(?:特长)?|计算机(?:能力|水平)?)$/;
   function exactProfileMatches(forms, resume, profile, taken, pageFields) {
     const names = new Map();

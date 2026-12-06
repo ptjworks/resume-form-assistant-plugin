@@ -62,7 +62,7 @@
         { id: "highestDegree", key: "最高学位", type: "select", options: ["博士", "硕士", "学士", "无"], aliases: ["学位"] },
         { id: "studyMode", key: "学习形式", type: "select", options: ["全日制", "非全日制"] },
         { id: "graduation", key: "毕业时间", type: "month", aliases: ["毕业日期"] },
-        { id: "classRank", key: "专业排名", placeholder: "前 10%" },
+        { id: "classRank", key: "专业排名", placeholder: "前 10%", aliases: ["成绩排名"] },
         { id: "studentCadre", key: "是否学生干部", type: "select", options: YES_NO },
         { id: "doubleDegree", key: "是否双学位", type: "select", options: YES_NO },
         { id: "upgrade", key: "是否专升本", type: "select", options: YES_NO },
@@ -76,7 +76,7 @@
         { id: "language", key: "外语语种", placeholder: "英语", aliases: ["外语"] },
         { id: "languageLevel", key: "外语等级", placeholder: "CET-6" },
         { id: "languageScore", key: "外语成绩" },
-        { id: "computerLevel", key: "计算机水平", aliases: ["计算机能力"] },
+        { id: "computerLevel", key: "计算机水平", aliases: ["计算机能力", "计算机"] },
         { id: "skills", key: "技能特长", type: "textarea" }
       ]
     },
