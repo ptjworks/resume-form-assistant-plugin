@@ -1057,7 +1057,9 @@
         if (kindOf(saved.ctx.entry, saved.ctx.el) !== saved.ctx.kind) return result(false, 'element_disconnected', saved.ctx);
         if (!saved.accepted()) return result(false, 'value_reverted', saved.ctx, typeof saved.previous === 'string' ? { after: leftover(saved.ctx.el, saved.previous) } : {});
         const verdict = saved.inspect?.();
-        return result(verdict ? verdict.ok : true, verdict?.reason || '', saved.ctx);
+        const ok = verdict ? verdict.ok : true;
+        return result(ok, verdict?.reason || '', saved.ctx,
+          ok && saved.ctx.fallback && saved.ctx.options?.recipeOp ? { recipeOpReplayed: true } : {});
       } catch {
         return result(false, 'operation_failed', saved.ctx);
       }

@@ -3997,6 +3997,7 @@
     let filledCount = 0;
     let unconfirmedCount = 0;
     const verifiedControls = [];
+    const carriedRecipeCandidates = [];
     // 写上了、页面当时还提示无效的字段：提示可能要等后面的字段填完才消（北森开始 / 结束时间联动校验），结束前再看一次。
     const invalidControls = [];
     let recheckVerifiedControls = () => {};
@@ -4683,6 +4684,15 @@
         try { const entry = fieldMap.get(field.fieldId); return !entry || deep.startedFilledIds?.has(field.fieldId) || hasExistingValue(entry); } catch { return true; }
       }).map(field => field.fieldId) : [];
       const filledAtStart = new Set(deep?.onlyEmpty ? filledIds : []);
+      if (deep?.onlyEmpty && session.followsFill?.replayedRecipeOps?.size) {
+        for (const [fieldId, entry] of fieldMap) {
+          if (!filledAtStart.has(fieldId) || !entry?.deepRef || entry.kind !== "element") continue;
+          const priorRec = session.followsFill.replayedRecipeOps.get(entry.element);
+          if (priorRec && priorRec.part === rangePartOf(entry)) {
+            carriedRecipeCandidates.push({ entry, deepRef: entry.deepRef, op: priorRec.op });
+          }
+        }
+      }
       if (plain) rememberAskedAi(fields, fieldMap);
       aiFrom = performance.now();
       const pending = self.ResumeProAIClient.send({
@@ -5621,6 +5631,18 @@
       if (!assisted && !deep) {
         const comparable = fieldCount === 0 || stage === null || ["none", "no_context"].includes(diagnostics.errorCode);
         if (scanDone && !cancelRequested && !overwriteDeclined && comparable) lastPlainFill = { href: fillUrl, filled: filledCount };
+        if (!cancelRequested && !overwriteDeclined && session === fillSession) {
+          const replayedOps = new Map();
+          for (const item of [...verifiedControls, ...invalidControls]) {
+            if (item.recheckFailed || !item.element?.recipeOp || item.element?.kind !== "element") continue;
+            if (!isFieldBindingCurrent(item.element)) continue;
+            const checked = controlOperator?.check(item.element);
+            if (checked?.ok && checked.observed?.recipeOpReplayed) {
+              replayedOps.set(item.element.element, { op: item.element.recipeOp, part: rangePartOf(item.element) });
+            }
+          }
+          if (replayedOps.size) session.replayedRecipeOps = replayedOps;
+        }
       }
       // 侧栏、手动反馈和自动上报用同一份输入，两个通道的诊断块一致。
       const reportInput = { ...summaryInput, unsyncedCount: session === fillSession ? session.unsynced : 0 };
@@ -5680,6 +5702,19 @@
       .filter(item => item.fallbackOp && !item.recheckFailed
         && isFieldBindingCurrent(item.element) && Boolean(controlOperator?.check(item.element)?.ok))
       .map(item => item.fallbackOp);
+    // #674 + #675：自动接着深度分析只填空题，常规填写里刚凭本站配方 op 回放成功并复核通过的控件本轮跳过；
+    // 只要它此刻仍保持有效值，把原 op 一起带给保存逻辑，避免替换配方时把能用的 op 冲掉。
+    if (carriedRecipeCandidates.length) {
+      const seenRefs = new Set(fallbackOps.map(item => item.deepRef));
+      for (const item of carriedRecipeCandidates) {
+        if (seenRefs.has(item.deepRef) || !isFieldBindingCurrent(item.entry)) continue;
+        const checked = controlOperator?.check(item.entry);
+        if (checked?.ok && checked.observed?.recipeOpReplayed) {
+          fallbackOps.push({ deepRef: item.deepRef, op: item.op });
+          seenRefs.add(item.deepRef);
+        }
+      }
+    }
     const fallbackNote = fallbackDroppedCount
       ? `有 ${fallbackDroppedCount} 个失败控件因${
         fallbackDroppedReasons.has("too_many") && fallbackDroppedReasons.has("too_large")
