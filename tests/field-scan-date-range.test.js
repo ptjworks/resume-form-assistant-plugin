@@ -263,6 +263,31 @@ test("#301 PR #685 review round 4: a changed shared question no longer matches e
   assert.ok(dates.every((control) => !scanner.isBindingCurrent(control, doc, { isVisible })), JSON.stringify(dates.map((control) => control.label)));
 });
 
+test("#301 PR #685 review round 5: one year/month group followed by a present toggle is the start", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="row"><span>起止时间</span><select><option value="">年</option></select><select><option value="">月</option></select><span>至</span><label><input type="checkbox"> 至今</label></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  const dates = result.controls.filter((control) => control.controlKind === "select");
+  assert.deepEqual(dates.map((control) => control.label), ["起止时间（开始） - 年份", "起止时间（开始） - 月份"]);
+  assert.deepEqual(dates.map((control) => partOf(control.label, /年份/.test(control.label) ? "year" : "month")), ["2019", "09"]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 PR #685 review round 5: a present toggle named only by its aria-label still lets the year/month dropdowns group", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="row"><span>起止时间</span><select><option value="">年</option></select><select><option value="">月</option></select><span>至</span>
+      <select><option value="">年</option></select><select><option value="">月</option></select><input type="checkbox" aria-label="至今"></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const dates = scan(doc).controls.filter((control) => control.controlKind === "select");
+  assert.deepEqual(dates.map((control) => control.label),
+    ["起止时间（开始） - 年份", "起止时间（开始） - 月份", "起止时间（结束） - 年份", "起止时间（结束） - 月份"]);
+});
+
 test("#301 PR #685 review round 3: neither scanned controls nor outline entries carry the recorded group as their own property", (t) => {
   const doc = page("element-year-month-split");
   t.after(() => doc.defaultView.close());

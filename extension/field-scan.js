@@ -1077,7 +1077,9 @@
   function presentToggle(el) {
     if (inputType(el) !== "checkbox") return null;
     const holder = el.closest("label") || el.labels?.[0] || el.parentElement;
-    return holder && PRESENT_TOGGLE.test(squash(holder.textContent)) ? holder : null;
+    if (holder && PRESENT_TOGGLE.test(squash(holder.textContent))) return holder;
+    // 「至今」只写在勾选自己的 aria-label / title 上（外面没有字，或外框里还有题目）：只跳过勾选本身。
+    return [attr(el, "aria-label"), attr(el, "title")].some((text) => PRESENT_TOGGLE.test(squash(text))) ? el : null;
   }
 
   // 往上找只装着日期控件（isMember）和「至今」勾选的最大一层。
@@ -1191,6 +1193,8 @@
     let questionText = "";
     if (!question) {
       question = dateQuestion(lead, scope) || scopeSiblingQuestion(scope, ctx);
+      // 只有一组年月、后面是「至今」勾选（结束那头只能勾至今）：这一组是开始。题目说了哪一头的照旧用题目。
+      if (groups.length === 1 && toggles.length && question && !namesEnd(question.text)) side = "开始";
       if (groups.length === 2 && question) {
         // 两组共用的题目只说了一头（「开始时间」年 月 至 年 月）：结束那组说不清是什么，两组都不在这里取。
         if (oneSided(question.text)) return null;
