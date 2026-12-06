@@ -176,22 +176,28 @@ test("资料目录给记录起的名字认得出是哪类的第几条；两个�
 test("以机器人为条件的说法是蜜罐，照样不填；以资料为条件的照常", () => {
   const blog = [item("补充字段", "个人博客", "a.example.com")];
   for (const label of ["If you are a bot, leave this field blank", "If you're a robot, leave this empty", "如果是机器人，请勿填写",
-    "若您是机器人，请勿填写此项", "Website (if you are an automated program, do not fill in this field)"]) {
+    "若您是机器人，请勿填写此项", "Website (if you are an automated program, do not fill in this field)",
+    "If you are a real human, leave this field blank", "If you are a real human being, leave this blank", "If you are a robot please leave this blank"]) {
     assert.equal(check({ label }, blog, "a.example.com"), "leave_blank", label);
   }
   assert.equal(check({ label: "博客", placeholder: "如果是机器人，请勿填写" }, blog, "a.example.com"), "leave_blank");
   // 条件说的是资料（有没有、是不是）的，照常填。
   assert.equal(check({ label: "个人博客（如果没有，请勿填写）" }, blog, "a.example.com"), "");
   assert.equal(check({ label: "Website (if you have none, leave this field blank)" }, blog, "a.example.com"), "");
+  // 「机器」「人类」只是条件里一个词的开头：说的是职业、专业，照常是条件。
+  assert.equal(check({ label: "Website (if you are a machine operator, leave this field blank)" }, blog, "a.example.com"), "");
+  assert.equal(check({ label: "个人博客（如果是人类学专业的学生，请勿填写）" }, blog, "a.example.com"), "");
 });
 
 test("「请勿填写任何内容」「Do not enter any text」是整栏别填；后面跟着具体字符的是格式要求", () => {
   const blog = [item("补充字段", "个人博客", "a.example.com")];
   for (const label of ["请勿填写任何内容", "网址（请勿填写任何内容）", "Do not enter any text", "Website 2 (Do not enter any text here)",
-    "此栏请勿输入任何内容", "Do not type any information in this field"]) {
+    "此栏请勿输入任何内容", "Do not type any information in this field", "Website (Do not enter any text (here))"]) {
     assert.equal(check({ label }, blog, "a.example.com"), "leave_blank", label);
   }
-  for (const label of ["用户名（请勿填写任何特殊字符）", "Phone (Do not enter any spaces)", "网址（请勿输入空格）"]) {
+  // 后面说了只填数字的，「任何文字」是不许写字母、汉字。
+  for (const label of ["用户名（请勿填写任何特殊字符）", "Phone (Do not enter any spaces)", "网址（请勿输入空格）",
+    "Phone (Do not enter any text, digits only)", "手机（请勿输入任何文字，只填数字）"]) {
     assert.equal(check({ label }, blog, "a.example.com"), "", label);
   }
 });
@@ -201,8 +207,12 @@ test("日期格式只写在分组名里：在职那段的结束日期文本框�
   assert.equal(check({ label: "To", group: "Work Experience 1 (MM/YYYY)" }, span, "至今"), "current_end");
   assert.equal(check({ label: "结束时间", group: "工作经历 1（格式：YYYY-MM）" }, span, "至今"), "current_end");
   assert.equal(check({ label: "To", group: "Work Experience 1 (MM/YYYY or Present)" }, span, "至今"), "");
-  // 分组名是公司和起止时间（没有格式要求）的不算。
+  // 分组名是公司和起止时间（没有格式要求）的不算；单独的 MM、DD 多半是公司简称，也不算。
   assert.equal(check({ label: "结束时间", group: "衡远科技 2025.09- 1" }, span, "至今"), "");
+  assert.equal(check({ label: "结束时间", group: "工作经历 1 MM科技" }, span, "至今"), "");
+  assert.equal(check({ label: "To", group: "Work Experience 1 DD Inc" }, span, "至今"), "");
+  // 分组名里的「Current」「目前」多半是区块名（「Current Employment」），不当成可以填「至今」。
+  assert.equal(check({ label: "To", group: "Current Employment 1 (MM/YYYY)" }, span, "至今"), "current_end");
 });
 
 test("分组名叫「第二联系方式」的也是备用栏", () => {
@@ -240,6 +250,9 @@ test("判断用户保存过的原题时，也比对别的叫法和 aria-label", 
   assert.equal(check({ label: "请填写", ariaLabel: "其他说明" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "");
   // 都对不上的照样核对。
   assert.equal(check({ label: "请填写", ariaLabel: "推荐理由" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "sensitive_field");
+  // 只靠 aria-label、别的叫法对上的，题目、占位文字说别填的照样不填；题目原样对上的才算用户答过这道题。
+  assert.equal(check({ label: "请填写", placeholder: "请勿填写此项", ariaLabel: "其他说明" }, [item("本网站回答", "其他说明", answer)], answer), "leave_blank");
+  assert.equal(check({ label: "其他说明", placeholder: "请勿填写此项" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "leave_blank");
   // 别的叫法只在用户保存过的回答上算：普通资料项带着别的叫法也照样核对。
   assert.equal(check({ label: "其他说明" }, [{ ...item("联系方式", "手机号码", PHONE), aka: ["其他说明"] }], PHONE), "sensitive_field");
 });
@@ -334,6 +347,15 @@ test("#670 AI 给用户保存过的回答：题目写在 aria-label 里、或目
   assert.equal(valueOf(result, "aria"), answer);
   assert.equal(valueOf(result, "aka"), `熟练，${answer}`);
   assert.equal(result.diagnostics.missReasons.other, "sensitive_field");
+});
+
+test("#670 开放题只在 aria-label 里写了原题的，用户保存过的回答照填", async () => {
+  const answer = "看好团队做的方向，也想在这里长期做后端。";
+  const formFields = [{ fieldId: "why", label: "请填写", ariaLabel: "为什么选择我们", group: "补充信息", inputType: "textarea" }];
+  const result = await worker((catalog) => [{ fieldId: "why", ref: refOf(catalog, "为什么选择我们") }])({
+    formFields, resumeFields: [{ group: "本网站回答", key: "为什么选择我们", value: answer }]
+  });
+  assert.equal(valueOf(result, "why"), answer);
 });
 
 test("发资料值时 AI 拿「民族」选 EEO 的选项：拦下；国内英文表的民族照选", async () => {
