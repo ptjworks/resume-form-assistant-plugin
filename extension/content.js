@@ -2276,7 +2276,7 @@
           const started = Array.isArray(options.filledAtStart) ? options.filledAtStart : null;
           options.startedFilledIds = new Set(started ? options.fields.filter(field => {
             const entry = options.fieldMap.get(field.fieldId);
-            return [entry?.element, ...(entry?.elements || [])].some(element => markedAtStart(started, element));
+            return markedAtStart(started, entry);
           }).map(field => field.fieldId) : []);
           const empty = options.fields.filter(field => {
             const entry = options.fieldMap.get(field.fieldId);
@@ -3724,6 +3724,7 @@
   // #674 自动接着的深度分析开始时有内容的题（只在内存里）：用常规填写同一套扫描和排除（密码、验证码这类不读），
   // 记下有内容的字段的控件。深度分析的编号来自之后生成的大纲，和这里的字段编号对不上，填写时按控件是不是同一个来对。
   // 不记外框：日期范围的开始、结束共用一个外框，按外框对会把空着的结束那格当成有内容。
+  // 小米的年月区间开始、结束共用一个隐藏输入框：连同是哪一头（rangePart）一起记，一起对。
   // 控件被网站重建过的认不出来，填写时仍按当时的内容判断。
   function filledControlsSnapshot() {
     const scanned = scanFillableFields();
@@ -3738,15 +3739,22 @@
         has = false;
       }
       if (!has) continue;
+      const part = rangePartOf(entry);
       for (const element of [entry.element, ...(entry.elements || [])]) {
-        if (element && !marks.includes(element)) marks.push(element);
+        if (element && !marks.some(mark => mark.element === element && mark.part === part)) marks.push({ element, part });
       }
     }
     return marks;
   }
 
-  function markedAtStart(marks, element) {
-    return Boolean(element) && marks.includes(element);
+  function rangePartOf(entry) {
+    return String(entry?.binding?.rangePart || entry?.rangePart || "");
+  }
+
+  function markedAtStart(marks, entry) {
+    const part = rangePartOf(entry);
+    return [entry?.element, ...(entry?.elements || [])].some(element => element
+      && marks.some(mark => mark.element === element && mark.part === part));
   }
 
   // 深度分析的效果基线：同一页面（同一网址、这次打开）上一次普通一键填写确认填上的数量；
@@ -10490,6 +10498,7 @@
       checkUnsyncedControls,
       scheduleUnsyncedCheck,
       filledControlsSnapshot,
+      markedAtStart,
       getFillSession() {
         return fillSession;
       },

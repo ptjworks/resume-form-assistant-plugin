@@ -22,7 +22,7 @@ const store = () => ({
 });
 
 function deepPage({ consent = true, analyze, fill, confirm = () => true, existing = ["", ""], staleButton = false, labels = [], fillProbe,
-  buttons = [], pageActions, formAgent, fieldScan, url = "https://jobs.example.test/apply", outlineStats = {}, allInputs } = {}) {
+  buttons = [], pageActions, formAgent, fieldScan, url = "https://jobs.example.test/apply", outlineStats = {}, allInputs, customControls } = {}) {
   const location = new URL(url);
   const inputs = [];
   const sent = [];
@@ -39,6 +39,7 @@ function deepPage({ consent = true, analyze, fill, confirm = () => true, existin
   const harness = loadHighlightHelpers({
     formElements: inputs,
     ...(allInputs ? { allInputs } : {}),
+    ...(customControls ? { customControls } : {}),
     location,
     storageData,
     randomUUID: (() => { let n = 0; return () => `req-${++n}`; })(),
@@ -1039,8 +1040,26 @@ test("#674 the starting snapshot only reads the fields the normal fill scans, ne
   all.push(...page.inputs, password);
   const marks = page.helpers.filledControlsSnapshot();
   assert.equal(passwordReads, 0);
-  assert.ok(marks.includes(page.inputs[0]), "the scanned field with a value is recorded");
-  assert.ok(!marks.includes(page.inputs[1]), "the empty one is not");
+  assert.ok(marks.some((mark) => mark.element === page.inputs[0]), "the scanned field with a value is recorded");
+  assert.ok(!marks.some((mark) => mark.element === page.inputs[1]), "the empty one is not");
+});
+
+test("#674 a period range on one shared input: a start with a value does not mark the empty end", async () => {
+  const scanner = fakeFieldScan();
+  const fieldScan = { ...scanner, scanPage(doc, options) {
+    const scanned = scanner.scanPage(doc, options);
+    const [shared] = scanned.controls;
+    scanned.controls = ["开始", "结束"].map((rangePart) => ({ ...shared, pickerType: "period", controlKind: "date-picker", rangePart, label: `在校时间${rangePart}` }));
+    return scanned;
+  } };
+  const customControls = { periodShown: (entry) => (entry.binding?.rangePart === "开始" ? "2024-09" : "") };
+  const page = deepPage({ existing: [""], fieldScan, customControls, labels: ["在校时间"], fillProbe: customControlsProbe });
+  const marks = page.helpers.filledControlsSnapshot();
+  assert.deepEqual(Array.from(marks, (mark) => mark.part), ["开始"]);
+  const input = page.inputs[0];
+  assert.equal(page.helpers.markedAtStart(marks, { element: input, rangePart: "开始" }), true);
+  assert.equal(page.helpers.markedAtStart(marks, { element: input, rangePart: "结束" }), false, "the empty end is still filled");
+  assert.equal(page.helpers.markedAtStart(marks, { element: input, binding: { rangePart: "结束" } }), false);
 });
 
 test("#674 a date range whose start has a value still gets its empty end filled (both share one outer box)", async () => {
