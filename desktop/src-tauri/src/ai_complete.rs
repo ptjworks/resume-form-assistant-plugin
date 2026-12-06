@@ -84,10 +84,20 @@ pub fn resume_busy_message(err: CommandError) -> CommandError {
     }
 }
 
-/// 确认外发时看到的服务商，和真正发送时「当前使用」的服务商必须是同一个：确认之后
-/// 用户在设置页切换了服务商，不能拿新服务商的 Key 去发一份用户以为发给旧服务商的内容。
-pub fn check_provider_unchanged(current_id: &str, confirmed_id: &str) -> Result<(), CommandError> {
-    if current_id == confirmed_id {
+/// 简历只能发给用户确认时的服务商、接口地址和模型。
+pub fn check_provider_unchanged(
+    current: &AiProvider,
+    confirmed_id: &str,
+    confirmed_api_url: &str,
+    confirmed_model: &str,
+) -> Result<(), CommandError> {
+    // 和 reqwest 发送时用同一个 URL 解析器。请求包含主机、路径和查询串，但不会发送 fragment。
+    let same_url = current.api_url == confirmed_api_url || matches!(
+        (reqwest::Url::parse(&current.api_url), reqwest::Url::parse(confirmed_api_url)),
+        (Ok(current_url), Ok(confirmed_url))
+            if current_url[..url::Position::AfterQuery] == confirmed_url[..url::Position::AfterQuery]
+    );
+    if current.id == confirmed_id && same_url && current.model == confirmed_model {
         Ok(())
     } else {
         Err(CommandError {
@@ -483,11 +493,44 @@ mod tests {
     }
 
     #[test]
-    fn check_provider_unchanged_rejects_a_mismatch() {
-        assert!(check_provider_unchanged("p1", "p1").is_ok());
-        let err = check_provider_unchanged("p2", "p1").unwrap_err();
+    fn check_provider_unchanged_rejects_a_different_id() {
+        let current = provider("https://api.example.test/v1/chat/completions");
+        let err = check_provider_unchanged(&current, "p2", &current.api_url, &current.model).unwrap_err();
         assert_eq!(err.code, "AI_PROVIDER_CHANGED");
         assert_eq!(err.message, "当前服务商在确认之后变了，请重新选择文件确认一次。");
+    }
+
+    #[test]
+    fn check_provider_unchanged_rejects_a_different_address_for_the_same_id() {
+        let current = provider("https://api.example.test/v1/chat/completions?api-version=1");
+        for confirmed_url in [
+            "https://other.example.test/v1/chat/completions?api-version=1",
+            "https://api.example.test/v2/chat/completions?api-version=1",
+            "https://api.example.test/v1/chat/completions?api-version=2",
+        ] {
+            let err = check_provider_unchanged(&current, &current.id, confirmed_url, &current.model).unwrap_err();
+            assert_eq!(err.code, "AI_PROVIDER_CHANGED");
+        }
+    }
+
+    #[test]
+    fn check_provider_unchanged_rejects_a_different_model_for_the_same_id() {
+        let current = provider("https://api.example.test/v1/chat/completions");
+        let err = check_provider_unchanged(&current, &current.id, &current.api_url, "m2").unwrap_err();
+        assert_eq!(err.code, "AI_PROVIDER_CHANGED");
+    }
+
+    #[test]
+    fn check_provider_unchanged_accepts_the_same_target() {
+        let current = provider("https://api.example.test/v1/chat/completions");
+        assert!(check_provider_unchanged(&current, &current.id, &current.api_url, &current.model).is_ok());
+    }
+
+    #[test]
+    fn check_provider_unchanged_accepts_an_equivalent_address() {
+        let current = provider("https://api.example.test/v1/chat/completions?api-version=1");
+        let confirmed_url = " HTTPS://API.EXAMPLE.TEST:443/v1/./chat/completions?api-version=1#docs ";
+        assert!(check_provider_unchanged(&current, &current.id, confirmed_url, &current.model).is_ok());
     }
 
     #[tokio::test]
