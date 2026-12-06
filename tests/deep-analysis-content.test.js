@@ -22,7 +22,7 @@ const store = () => ({
 });
 
 function deepPage({ consent = true, analyze, fill, confirm = () => true, existing = ["", ""], staleButton = false, labels = [], fillProbe,
-  buttons = [], pageActions, formAgent, fieldScan, url = "https://jobs.example.test/apply", outlineStats = {} } = {}) {
+  buttons = [], pageActions, formAgent, fieldScan, url = "https://jobs.example.test/apply", outlineStats = {}, allInputs } = {}) {
   const location = new URL(url);
   const inputs = [];
   const sent = [];
@@ -34,8 +34,11 @@ function deepPage({ consent = true, analyze, fill, confirm = () => true, existin
   const diagnosticsText = { value: "" };
   diagnostics.querySelector = () => diagnosticsText;
   let confirms = 0;
+  const statusLine = { textContent: "", className: "",
+    classList: { contains: (name) => statusLine.className.split(/\s+/).includes(name), add() {}, remove() {}, toggle() {} } };
   const harness = loadHighlightHelpers({
     formElements: inputs,
+    ...(allInputs ? { allInputs } : {}),
     location,
     storageData,
     randomUUID: (() => { let n = 0; return () => `req-${++n}`; })(),
@@ -88,7 +91,7 @@ function deepPage({ consent = true, analyze, fill, confirm = () => true, existin
     "#resume-pro-groups": { innerHTML: "", querySelectorAll: () => [], querySelector: () => null }
   } : {};
   helpers.setShadowRoot({ querySelector: (selector) => ({ "#resume-pro-ai-fill": fillButton,
-    "#resume-pro-diagnostics": diagnostics, "#resume-pro-diagnostics-text": diagnosticsText, ...sidebar })[selector] || null });
+    "#resume-pro-diagnostics": diagnostics, "#resume-pro-diagnostics-text": diagnosticsText, "#resume-pro-status": statusLine, ...sidebar })[selector] || null });
   helpers.setCurrentStore(store());
   const ask = (message) => harness.sendPanelMessage({ type: "RESUME_PANEL_DEEP", ...message });
   const status = () => harness.sendPanelMessage({ type: "RESUME_PANEL_STATUS" });
@@ -102,7 +105,7 @@ function deepPage({ consent = true, analyze, fill, confirm = () => true, existin
     }
     throw new Error(`controller did not settle: ${JSON.stringify((await status()).deep)}`);
   };
-  return { ...harness, helpers, location, inputs, sent, storageData, outlineCalls, diagnostics, diagnosticsText, ask, status, settle,
+  return { ...harness, helpers, location, inputs, sent, storageData, outlineCalls, diagnostics, diagnosticsText, statusLine, ask, status, settle,
     confirms: () => confirms, aiCalls: (type) => sent.filter((message) => message.type === type) };
 }
 
@@ -1008,6 +1011,36 @@ test("#674 with the consent not chosen and the side panel closed, the page says 
   const agreed = deepPage({ existing: [], fillProbe: probe, fill: firstOnly, analyze: threeFields });
   await oneClick(agreed);
   assert.equal(hints.at(-1).deepText, "接下来用深度分析再找一次。");
+});
+
+test("#674 a partial fill with the consent not chosen and the side panel closed tells the user to open the side panel", async () => {
+  const closed = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(closed);
+  await tick();
+  assert.match(closed.statusLine.textContent, /^已填写 1 个字段。.*打开侧栏点同意，就接着用深度分析再找一次。$/);
+  assert.equal(closed.statusLine.textContent.split("打开侧栏点同意").length - 1, 1);
+
+  // 侧栏开着：侧栏里会问，网页不加这一句。
+  const open = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await open.status();
+  await oneClick(open);
+  await tick();
+  assert.doesNotMatch(open.statusLine.textContent, /打开侧栏/);
+});
+
+test("#674 the starting snapshot only reads the fields the normal fill scans, never a password box", async () => {
+  let passwordReads = 0;
+  const all = [];
+  const page = deepPage({ existing: ["已有", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields, allInputs: all });
+  const password = new page.HTMLInputElement();
+  password.type = "password";
+  password.getClientRects = () => [1];
+  Object.defineProperty(password, "value", { get() { passwordReads++; return "secret"; }, set() {} });
+  all.push(...page.inputs, password);
+  const marks = page.helpers.filledControlsSnapshot();
+  assert.equal(passwordReads, 0);
+  assert.ok(marks.includes(page.inputs[0]), "the scanned field with a value is recorded");
+  assert.ok(!marks.includes(page.inputs[1]), "the empty one is not");
 });
 
 test("#674 the address the click started on must still be current: a page that changes during the normal fill is not analysed", async () => {

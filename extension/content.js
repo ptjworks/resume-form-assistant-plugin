@@ -2086,6 +2086,7 @@
     if (consent === "off") return;
     if (consent === "ask") {
       deepAsk = { id: newRequestId(), href: location.href, session: fillSession, before };
+      noteDeepAskOnPage();
       return;
     }
     if (state.aiBusy || deepActive() || repeatActive()) return;
@@ -2094,7 +2095,19 @@
     // 第二次没读到同意（读失败当没选过）：和没选过一样在侧栏问，不悄悄放弃。
     if (started?.error === "consent_required" && fillSession === session && location.href === href) {
       deepAsk = { id: newRequestId(), href, session, before };
+      noteDeepAskOnPage();
     }
+  }
+
+  // 侧栏要问同意、侧栏又没开着：网页上的结果后面接一句，请用户打开侧栏点同意（零字段、扫描出错时已经说过的不重复）。
+  function noteDeepAskOnPage() {
+    const text = deepNextText();
+    if (!text.startsWith("打开侧栏")) return;
+    const status = shadowRoot?.querySelector("#resume-pro-status");
+    if (!status) return;
+    const current = String(status.textContent || "");
+    if (current.includes(text)) return;
+    showStatus(`${current}${text}`, String(status.className || "").includes("is-error") ? "error" : "success", true);
   }
 
   function deepActive() {
@@ -2260,10 +2273,10 @@
         // 有内容的题照样交给 worker（filledIds）：本地规则要看整张表才不会把「姓名」填进「导师姓名」，AI 只收到空着的题。
         // 开始接着做时有内容的题（options.filledAtStart）也算有内容：等模型期间被清空也不填。
         if (options.onlyEmpty && options.fields) {
-          const started = options.filledAtStart;
+          const started = Array.isArray(options.filledAtStart) ? options.filledAtStart : null;
           options.startedFilledIds = new Set(started ? options.fields.filter(field => {
             const entry = options.fieldMap.get(field.fieldId);
-            return [entry?.element, ...(entry?.elements || [])].some(element => element && started.has(element));
+            return [entry?.element, ...(entry?.elements || [])].some(element => markedAtStart(started, element));
           }).map(field => field.fieldId) : []);
           const empty = options.fields.filter(field => {
             const entry = options.fieldMap.get(field.fieldId);
@@ -3710,20 +3723,33 @@
 
   // 深度分析的效果基线：同一页面（同一网址、这次打开）上一次普通一键填写确认填上的数量；
   // 普通扫描一个字段都没有时就是 0。都没有就不比较、不保存。
-  // #674 自动接着的深度分析开始时有内容的输入框（只在内存里）：填写时这些题不交给 AI、也不写。
+  // #674 自动接着的深度分析开始时有内容的题（只在内存里）：用常规填写同一套扫描和排除（密码、验证码这类不读），
+  // 记下有内容的字段的控件和自定义控件的外框。深度分析的编号来自之后生成的大纲，和这里的字段编号对不上，
+  // 填写时按控件对：同一个、在外框里或包着它，就算开始时有内容。控件被网站重建过的认不出来，填写时仍按当时的内容判断。
   function filledControlsSnapshot() {
-    const filled = new WeakSet();
-    for (const { doc } of fillDocuments()) {
-      for (const element of doc.querySelectorAll("input, select, textarea")) {
-        try {
-          const has = element.type === "checkbox" || element.type === "radio" ? element.checked
-            : element.multiple && element.options ? Array.from(element.options).some(option => option.selected && option.value !== "")
-              : Boolean(String(element.value ?? "").trim());
-          if (has) filled.add(element);
-        } catch {}
+    const scanned = scanFillableFields();
+    const marks = [];
+    for (const field of scanned.fields) {
+      const entry = scanned.fieldMap.get(field.fieldId);
+      if (!entry) continue;
+      let has = false;
+      try {
+        has = hasExistingValue(entry);
+      } catch {
+        has = false;
+      }
+      if (!has) continue;
+      for (const element of [entry.element, ...(entry.elements || []), entry.binding?.root, entry.root]) {
+        if (element && !marks.includes(element)) marks.push(element);
       }
     }
-    return filled;
+    return marks;
+  }
+
+  function markedAtStart(marks, element) {
+    if (!element) return false;
+    return marks.some(mark => mark === element || (typeof mark.contains === "function" && mark.contains(element))
+      || (typeof element.contains === "function" && element.contains(mark)));
   }
 
   function deepBaseline() {
@@ -10464,6 +10490,7 @@
       finalSyncFillSession,
       checkUnsyncedControls,
       scheduleUnsyncedCheck,
+      filledControlsSnapshot,
       getFillSession() {
         return fillSession;
       },
