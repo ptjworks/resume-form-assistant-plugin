@@ -1352,19 +1352,20 @@
   function writeCheck(field, sources = [], value = "", context = {}) {
     const list = (sources || []).filter(Boolean);
     // 用户保存过的原题：字段名或别的叫法（aka）和题目或 aria-label 原样对得上。
-    // 字段名和题目原样对得上的，用户答的就是这道题，照填；只靠 aria-label、别的叫法对上的，题目说别填的照样不填。
+    // 字段名和题目原样对得上的，用户答的就是这道题，照填；只靠 aria-label、别的叫法对上的，
+    // 题目说别填的照样不填，手机号、证件号照样只进同一类的框，只是类别、条数不拦。
     const savedAs = (texts, withAka) => (source) => SAVED_ANSWER_GROUP.test(String(source?.group ?? "").trim())
       && [source?.key, ...(withAka && Array.isArray(source?.aka) ? source.aka : [])]
         .some((name) => looseText(name) !== "" && texts.includes(looseText(name)));
     if (list.length && list.every(savedAs([looseText(field?.label)], false))) return "";
     // 题目说别填的，什么都不填。
     if (leavesBlank(field)) return "leave_blank";
-    if (list.length && list.every(savedAs([field?.label, field?.ariaLabel].map(looseText).filter(Boolean), true))) return "";
     // 证件号、手机号只进认得出是同一类的框（题目里写给 AI 的指令不算，见 inferFieldSemantic）。
     const semantic = inferFieldSemantic(field);
     for (const kind of sensitiveKinds(list, value, field)) {
       if (semantic !== kind) return "sensitive_field";
     }
+    if (list.length && list.every(savedAs([field?.label, field?.ariaLabel].map(looseText).filter(Boolean), true))) return "";
     const own = ownQuestion(field);
     const group = questionText(field?.group).normalize("NFKC");
     // 类别对不上：主手机号、常用邮箱不进备用联系方式；获奖和证书互不替代；EEO 自愿披露题不拿别的资料选。

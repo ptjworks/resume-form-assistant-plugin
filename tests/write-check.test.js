@@ -278,11 +278,19 @@ test("判断用户保存过的原题时，也比对别的叫法和 aria-label", 
   // 用户自己在「其他说明」里存了带手机号的回答：题目原样对得上就照填，不按敏感值拦。
   const answer = `可电话联系 ${PHONE}`;
   assert.equal(check({ label: "其他说明" }, [item("本网站回答", "其他说明", answer)], answer), "");
-  assert.equal(check({ label: "请填写", ariaLabel: "其他说明" }, [item("本网站回答", "其他说明", answer)], answer), "");
-  assert.equal(check({ label: "其他说明" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "");
-  assert.equal(check({ label: "请填写", ariaLabel: "其他说明" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "");
+  // 只靠 aria-label、别的叫法对上的，类别、条数不拦（第二联系方式栏照填用户为这道题存的邮箱）。
+  const email = "backup@example.com";
+  const second = { group: "第二联系方式" };
+  assert.equal(check({ label: "请填写", ariaLabel: "常用邮箱", ...second }, [item("本网站回答", "常用邮箱", email)], email), "");
+  assert.equal(check({ label: "备用邮箱", ...second }, [{ ...item("补充字段", "常用邮箱", email), aka: ["备用邮箱"] }], email), "");
   // 都对不上的照样核对。
+  assert.equal(check({ label: "请填写", ariaLabel: "推荐人邮箱", ...second }, [{ ...item("补充字段", "常用邮箱", email), aka: ["备用邮箱"] }], email), "wrong_category");
   assert.equal(check({ label: "请填写", ariaLabel: "推荐理由" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "sensitive_field");
+  // 只靠 aria-label、别的叫法对上的，手机号、证件号照样只进认得出是同一类的框（#679 第 4 轮评审）。
+  assert.equal(check({ label: "请填写", ariaLabel: "其他说明" }, [item("本网站回答", "其他说明", answer)], answer), "sensitive_field");
+  assert.equal(check({ label: "其他说明" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "sensitive_field");
+  assert.equal(check({ label: "请填写", ariaLabel: "其他说明" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "sensitive_field");
+  assert.equal(check({ label: "请填写", ariaLabel: "手机号码" }, [item("本网站回答", "手机号码", PHONE)], PHONE), "");
   // 只靠 aria-label、别的叫法对上的，题目、占位文字说别填的照样不填；题目原样对上的才算用户答过这道题。
   assert.equal(check({ label: "请填写", placeholder: "请勿填写此项", ariaLabel: "其他说明" }, [item("本网站回答", "其他说明", answer)], answer), "leave_blank");
   assert.equal(check({ label: "其他说明", placeholder: "请勿填写此项" }, [{ ...item("补充字段", "说明", answer), aka: ["其他说明"] }], answer), "leave_blank");
@@ -363,22 +371,27 @@ test("#670 日期格式只写在分组名里：AI 给在职那段的整段起止
 test("#670 AI 给用户保存过的回答：题目写在 aria-label 里、或目录给了别的叫法（aka）时也按原题照填", async () => {
   const answer = `可电话联系 ${PHONE}`;
   const formFields = [
+    // 只靠 aria-label 对上的，手机号照样只进手机类的框。
     { fieldId: "aria", label: "请填写", ariaLabel: "其他说明", group: "补充信息", inputType: "text" },
+    { fieldId: "ariaPhone", label: "请填写", ariaLabel: "手机号码", group: "补充信息", inputType: "text" },
     // 「我的信息」预置的名字在目录里带着别的叫法（计算机水平 aka 计算机能力）。
     { fieldId: "aka", label: "计算机能力", group: "补充信息", inputType: "text" },
     { fieldId: "other", label: "备注", group: "补充信息", inputType: "text" }
   ];
   const resumeFields = [
     { group: "本网站回答", key: "其他说明", value: answer },
-    { group: "补充字段", key: "计算机水平", value: `熟练，${answer}` }
+    { group: "本网站回答", key: "手机号码", value: PHONE },
+    { group: "补充字段", key: "计算机水平", value: "熟练使用 Python" }
   ];
   const result = await worker((catalog) => [
     { fieldId: "aria", ref: refOf(catalog, "其他说明") },
+    { fieldId: "ariaPhone", ref: refOf(catalog, "手机号码") },
     { fieldId: "aka", ref: refOf(catalog, "计算机水平") },
     { fieldId: "other", ref: refOf(catalog, "其他说明") }
   ])({ formFields, resumeFields });
-  assert.equal(valueOf(result, "aria"), answer);
-  assert.equal(valueOf(result, "aka"), `熟练，${answer}`);
+  assert.equal(result.diagnostics.missReasons.aria, "sensitive_field");
+  assert.equal(valueOf(result, "ariaPhone"), PHONE);
+  assert.equal(valueOf(result, "aka"), "熟练使用 Python");
   assert.equal(result.diagnostics.missReasons.other, "sensitive_field");
 });
 
