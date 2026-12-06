@@ -58,8 +58,8 @@ test("OpenCode Go 预设预填地址、说明支持 chat/completions 和 message
   const preset = PRESETS.find((p) => p.id === "opencode-go")!;
   const { calls } = mount({ preset }, () => saved());
   expect(screen.getByLabelText("接口地址")).toHaveProperty("value", "https://opencode.ai/zen/go/v1");
-  expect(screen.getByText(/支持走 chat\/completions 和 messages 的模型/)).toBeTruthy();
-  expect(screen.getByText("按模型目录选协议")).toBeTruthy();
+  expect(screen.getByText("支持走 chat/completions 和 messages 的模型，按模型自动选。走 responses 的模型（如 Grok、GPT）暂时用不了。")).toBeTruthy();
+  expect(screen.getByText("按模型自动选")).toBeTruthy();
   expect(screen.getByLabelText("模型名称")).toHaveProperty("placeholder", "deepseek-v4.1-flash");
   await user.type(screen.getByLabelText("模型名称"), "claude-haiku-5-5");
   await user.click(screen.getByRole("button", { name: "保存配置" }));
@@ -79,16 +79,19 @@ test("OpenCode Go 预设预填地址、说明支持 chat/completions 和 message
   });
 });
 
-test("Anthropic 预设和 /messages 地址自动识别为 Anthropic Messages，拉不到模型仍可手填保存", async () => {
+test("自定义填 /messages 地址自动识别为 Anthropic Messages，拉不到模型仍可手填保存", async () => {
   const user = userEvent.setup();
-  const preset = PRESETS.find((p) => p.id === "anthropic")!;
+  const preset = PRESETS.find((p) => p.id === "custom")!;
   const { calls, onSaved } = mount({ preset }, (command) => {
     if (command === "list_ai_models_cmd") {
-      throw { code: "AI_MODELS_NOT_FOUND", message: "api.anthropic.com 没有返回模型列表（HTTP 404），可直接手填模型名称。" };
+      throw { code: "AI_MODELS_NOT_FOUND", message: "relay.example 没有返回模型列表（HTTP 404），可直接手填模型名称。" };
     }
     return saved();
   });
-  expect(screen.getByLabelText("接口地址")).toHaveProperty("value", "https://api.anthropic.com/v1/messages");
+  const nameInput = screen.getByLabelText("服务商名称");
+  await user.clear(nameInput);
+  await user.type(nameInput, "自建中转");
+  await user.type(screen.getByLabelText("接口地址"), "https://relay.example/v1/messages");
   expect(screen.getByText("Anthropic Messages")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "获取模型" }));
   expect(await screen.findByText(/可直接手填模型名称/)).toBeTruthy();
@@ -101,8 +104,8 @@ test("Anthropic 预设和 /messages 地址自动识别为 Anthropic Messages，�
     args: {
       provider: {
         id: null,
-        name: "Anthropic (Claude)",
-        apiUrl: "https://api.anthropic.com/v1/messages",
+        name: "自建中转",
+        apiUrl: "https://relay.example/v1/messages",
         model: "claude-haiku-5-5",
       },
       key: "sk-ant-test",
@@ -131,7 +134,7 @@ test("OpenCode Go 换了来源保存时不带原预设标识，手填 /messages 
     },
     () => saved({ providerId: "p-oc", keyCleared: true }),
   );
-  expect(screen.getByText("按模型目录选协议")).toBeTruthy();
+  expect(screen.getByText("按模型自动选")).toBeTruthy();
   const url = screen.getByLabelText("接口地址");
   await user.clear(url);
   await user.type(url, "https://relay.example/v1/messages");

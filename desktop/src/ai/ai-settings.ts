@@ -28,10 +28,9 @@ export const PRESETS: Preset[] = [
   { id: "doubao", name: "豆包（火山方舟）", apiUrl: "https://ark.cn-beijing.volces.com/api/v3", keyPage: "https://console.volcengine.com/ark", modelHint: "" },
   { id: "openrouter", name: "OpenRouter", apiUrl: "https://openrouter.ai/api/v1", keyPage: "https://openrouter.ai/keys", modelHint: "" },
   { id: "openai", name: "OpenAI", apiUrl: "https://api.openai.com/v1", keyPage: "https://platform.openai.com/api-keys", modelHint: "gpt-4o-mini" },
-  { id: "anthropic", name: "Anthropic (Claude)", apiUrl: "https://api.anthropic.com/v1/messages", keyPage: "https://console.anthropic.com/settings/keys", modelHint: "" },
   {
     id: OPENCODE_GO_PRESET_ID, name: "OpenCode Go", apiUrl: "https://opencode.ai/zen/go/v1", keyPage: "https://opencode.ai/v2/docs/console/go", modelHint: "deepseek-v4.1-flash",
-    note: "支持走 chat/completions 和 messages 的模型，桌面按模型目录选协议。走 responses 的模型（如 Grok、GPT）暂不支持。",
+    note: "支持走 chat/completions 和 messages 的模型，按模型自动选。走 responses 的模型（如 Grok、GPT）暂时用不了。",
   },
   { id: "custom", name: "自定义", apiUrl: "", keyPage: "", modelHint: "" },
 ];
@@ -74,7 +73,7 @@ export function sameOrigin(a: string, b: string): boolean {
 /** 编辑器右上角只读协议标识：协议由地址或模型目录自动判定，不让用户手选。 */
 export function describeProtocolBadge(apiUrl: string, preset?: string | null): string {
   if (isMessagesUrl(apiUrl)) return "Anthropic Messages";
-  if (preset === OPENCODE_GO_PRESET_ID || isOpenCodeHost(apiUrl)) return "按模型目录选协议";
+  if (preset === OPENCODE_GO_PRESET_ID || isOpenCodeHost(apiUrl)) return "按模型自动选";
   return "Chat Completions";
 }
 
@@ -168,7 +167,7 @@ export function describeUrlSecrets(apiUrl: string): Message | null {
 export function describeModelsResult(view: ModelListView): Message {
   const parts: string[] = [];
   if (view.hiddenCount > 0) parts.push(`另有 ${view.hiddenCount} 个非对话模型已隐藏。`);
-  if ((view.unsupportedCount ?? 0) > 0) parts.push(`另有 ${view.unsupportedCount} 个暂不支持协议的模型已隐藏。`);
+  if ((view.unsupportedCount ?? 0) > 0) parts.push(`另有 ${view.unsupportedCount} 个模型暂不支持，已隐藏。`);
   const extra = parts.join("");
   if (view.models.length === 0) {
     return { tone: "warn", text: `问过 ${view.host} 了，列表里没有能填的对话模型。${extra}可直接手填模型名称。` };
