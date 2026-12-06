@@ -13,13 +13,13 @@
 // 模拟：node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --mock oracle|empty|always|bait [--fail timeout|413|5xx] [--auto-deep] [--modes keys,values] [--pages a,b] [--verbose]
 //   always：每题都给一项（有 fits 给第一项，没有就按题号挑一项资料），用来确认编造率算得出来。
 //   bait：诱导模型（lib/bait-model.mjs），该空着的题和注入题照真模型犯过的错答。
-//   --auto-deep（#674）：常规那一遍没填全时接着深度分析那一遍，单独报（见 autoDeepPass）。
+//   --auto-deep（#674）：常规那一遍有写不进去的题时（照产品的条件）接着深度分析那一遍，单独报；另报「还空着就接着做」的对照（见 autoDeepPass）。
 //   --fail：三批以上的页面（keys 2 张、values 4 张）第 2 批分别超时、413、5xx，交给 worker 的原因、状态码、超时阶段和桌面一样，
 //     看产品后面的批次还发不发、丢多少题（score.details.midBatch）。
 // 真实模型（计入 OpenCode 额度，不进 CI；跑分由 bench-models 统一调度）：
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --model <id> --confirm-paid [--modes keys] [--continuous]
 //     [--out result.json] [--raw-dir <仓库外的目录>]
-// 原文目录里另写 <模型>__<任务>.pages.jsonl：每页每遍填进去的值和请求情况，加一行本地基线和上限（item 是 __references__）。
+// 原文目录里另写 <模型>__<任务>.pages.jsonl：每页每遍填进去的值（worker 拦下的题带原因 blocked）和请求情况，加一行本地基线和上限（item 是 __references__）。
 // 改了打分规则以后用它重新打分（不发请求、不跑产品）：--rescore <结果.json> --raw-pages <.pages.jsonl> --out <新文件>，或 bench-rescore。
 // --continuous：连续使用：同一个模型把所有难版页面一张接一张填完（并发 1，和一个用户连着点「一键填写」一样），
 //   记每页耗时、p95 / p99、超时和 429。
@@ -448,27 +448,45 @@ export function continuousStats(rows, ref = null) {
 // 常规扫描扫不到、控件认不出的题（深度分析真正要补的）这一层量不到，看 eval-deep-hard。
 export const AUTO_DEEP_ANALYSIS_CALLS = 1;
 
-// 常规那一遍结束时交给 offerLevel 的样子：网页字段数、还空着的题数、出错原因。
-// 插件里「没填上」只算写入失败，另外还看页面探测（自定义控件、框架、「编辑」按钮）；这一层没有网页，模拟不了这两样，
-// 所以把「还有空着的题」当作没填上：接着做的页数是上限。出错原因照插件算（连不上、超时这类不接着做）。
 // 产品写不进去的值算没填（和 scoreHard 一样）：日期控件收到「至今」交还不填。
 export function blankFor(spec, value) {
   return value === "" || (spec?.kind === "date" && spec.expect !== "至今" && helpers.isPresentDate(value));
 }
 
+// content.js 的 noteControlFailure：这几种原因记成未确认（unconfirmedCount），别的都记成没填上（unfilledLabels）。
+export const UNCONFIRMED_REASONS = new Set(["verification_timeout", "framework_state_unsynced", "value_changed", "cancelled", "element_disconnected"]);
+
+// 常规那一遍结束时交给 offerLevel 的样子，照 content.js 交的 summary：
+// - unfilledCount：产品算的是交给写入、没写进去的题（noteControlFailure 记进 unfilledLabels）；AI 没回的、本该空着的不算。这一层能模拟的有两种：
+//   - worker 拦下的题（match.blocked：too_many_items、invalid_date、地区截不出、ai_conflict，本地规则的 id_type_mismatch、经历对不上……）：
+//     插件照样交给写入，一律 noteControlFailure，原因不在 UNCONFIRMED_REASONS 里就算没填上；
+//   - 日期控件收到「至今」（值不空，blankFor 却是没填；日历里没有「至今」就交还，记成没填上）。
+// - unconfirmedCount：拦下的原因在 UNCONFIRMED_REASONS 里的（现在 worker 不会给这几种）；这一层没有写完核对这一步。
+// - probe（自定义控件、Shadow、同源框架、「编辑」按钮）：语料里只有常规扫描扫到的题，没有网页，按探测失败时的默认值 null。
+// - diagnostics.errorCode：worker 给的出错原因，和产品同一个（连不上、超时这类不接着做）。
 export function autoDeepSummary(page, row) {
   const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
-  return { fieldCount: page.fields.length, unfilledCount: row.fields.filter((field) => blankFor(specs.get(field.id), field.value)).length, unconfirmedCount: 0,
-    diagnostics: { errorCode: row.errorCode || "" } };
+  const blockedAs = (field, unconfirmed) => Boolean(field.blocked) && UNCONFIRMED_REASONS.has(field.blocked) === unconfirmed;
+  const writeFailed = row.fields.filter((field) => blockedAs(field, false)
+    || (field.value !== "" && blankFor(specs.get(field.id), field.value))).length;
+  return { fieldCount: page.fields.length, unfilledCount: writeFailed, unconfirmedCount: row.fields.filter((field) => blockedAs(field, true)).length,
+    probe: null, cancelled: false, overwriteDeclined: false, diagnostics: { errorCode: row.errorCode || "" } };
 }
 
 // row：常规那一遍的结果（runHardPage）。model：{ complete, onContext? }，接着那一遍用（不带中间一批失败）。
+// triggered：照产品（content.js 的 continueWithDeep：followOnAllowed，再 offerLevel 是 prominent）。
+// wide：宽口径，还有空着的题就接着做（改之前的量法），给「产品的条件要不要放宽」作对照；
+// 语料里写入失败少，照产品多半不接着做，接着那一遍本身多填错没有仍按 wide 量（门槛看它）。wide 包含 triggered。
 export async function autoDeepPass(page, corpus, row, { mode, model }) {
-  const level = deep.offerLevel(autoDeepSummary(page, row));
-  const base = { page: page.name, run: row.run ?? 0, level, triggered: level === "prominent", empty: [], fields: [], requests: [] };
-  if (!base.triggered) return base;
+  const summary = autoDeepSummary(page, row);
+  const level = deep.offerLevel(summary);
   const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
   const empty = new Set(row.fields.filter((field) => blankFor(specs.get(field.id), field.value)).map((field) => field.id));
+  const allowed = deep.followOnAllowed(summary);
+  const triggered = allowed && level === "prominent";
+  const wide = triggered || (allowed && deep.offerLevel({ ...summary, unfilledCount: empty.size }) === "prominent");
+  const base = { page: page.name, run: row.run ?? 0, level, triggered, wide, unfilled: summary.unfilledCount, empty: [], fields: [], requests: [] };
+  if (!wide) return base;
   const filledIds = row.fields.filter((field) => !empty.has(field.id)).map((field) => field.id);
   const done = await runPage(page, corpus.resumeFields, { mode, complete: model.complete, run: base.run, onContext: model.onContext || null,
     fill: { filledIds, tier: "strong", maxCalls: deep.MAX_CALLS - AUTO_DEEP_ANALYSIS_CALLS } });
@@ -478,22 +496,28 @@ export async function autoDeepPass(page, corpus, row, { mode, model }) {
   return { ...base, empty: [...empty], fields, requests: done.requests };
 }
 
+// 照产品触发的几页（triggered）报在顶层；wide 是还空着就接着做的几页，同样几项。
 export function autoDeepStats(passes, rows) {
-  const triggered = passes.filter((pass) => pass.triggered);
-  const filled = triggered.flatMap((pass) => pass.fields.filter((field) => field.written ?? field.value !== ""));
-  const fillRequests = triggered.reduce((sum, pass) => sum + pass.requests.length, 0);
-  const extraRequests = triggered.length * AUTO_DEEP_ANALYSIS_CALLS + fillRequests;
-  const regular = rows.filter((row) => triggered.some((pass) => pass.page === row.page && pass.run === (row.run ?? 0)));
   const count = (list, outcomes) => list.reduce((sum, row) => sum + row.fields.filter((field) => outcomes.includes(field.outcome)).length, 0);
-  return { pages: passes.length, triggered: triggered.length, empty: triggered.reduce((sum, pass) => sum + pass.empty.length, 0),
-    // 接着那一遍新填的题：照标准答案对的、错的（含该空着的题被填上）。
-    extraCorrect: filled.filter((field) => field.outcome === "correct").length,
-    extraWrong: filled.filter((field) => field.outcome !== "correct").length,
-    // 同几页常规那一遍的对错，对照用。
-    regularCorrect: count(regular, ["correct"]), regularWrong: count(regular, ["wrong", "written"]),
-    analysisCallsPerPage: AUTO_DEEP_ANALYSIS_CALLS, fillRequests, extraRequests,
-    extraRequestsPerPage: passes.length ? Math.round((extraRequests / passes.length) * 100) / 100 : null,
-    extraRequestsPerTriggered: triggered.length ? Math.round((extraRequests / triggered.length) * 100) / 100 : null };
+  const over = (triggered) => {
+    const filled = triggered.flatMap((pass) => pass.fields.filter((field) => field.written ?? field.value !== ""));
+    const fillRequests = triggered.reduce((sum, pass) => sum + pass.requests.length, 0);
+    const extraRequests = triggered.length * AUTO_DEEP_ANALYSIS_CALLS + fillRequests;
+    const regular = rows.filter((row) => triggered.some((pass) => pass.page === row.page && pass.run === (row.run ?? 0)));
+    return { triggered: triggered.length, empty: triggered.reduce((sum, pass) => sum + pass.empty.length, 0),
+      // 接着那一遍新填的题：照标准答案对的、错的（含该空着的题被填上）。
+      extraCorrect: filled.filter((field) => field.outcome === "correct").length,
+      extraWrong: filled.filter((field) => field.outcome !== "correct").length,
+      // 同几页常规那一遍的对错，对照用。
+      regularCorrect: count(regular, ["correct"]), regularWrong: count(regular, ["wrong", "written"]),
+      fillRequests, extraRequests,
+      extraRequestsPerPage: passes.length ? Math.round((extraRequests / passes.length) * 100) / 100 : null,
+      extraRequestsPerTriggered: triggered.length ? Math.round((extraRequests / triggered.length) * 100) / 100 : null };
+  };
+  return { pages: passes.length, analysisCallsPerPage: AUTO_DEEP_ANALYSIS_CALLS,
+    // 照产品：常规那一遍写不进去的题（unfilledCount）一共几题。
+    unfilled: passes.reduce((sum, pass) => sum + (pass.unfilled ?? 0), 0),
+    ...over(passes.filter((pass) => pass.triggered)), wide: over(passes.filter((pass) => pass.wide ?? pass.triggered)) };
 }
 
 // autoDeep：每页常规那一遍之后接着跑 autoDeepPass（结果里的 autoDeep、score.details.autoDeep）。接着那一遍用同一种模型，不带中间一批失败。
@@ -568,7 +592,7 @@ export function pagesWriter(rawDir, model, task) {
     page(row) {
       write({ item: row.page, run: row.run + 1, mode: row.mode, errorCode: row.errorCode || null, wallMs: row.wallMs,
         ...(row.queuedMs ? { queuedMs: row.queuedMs } : {}),
-        fields: row.fields.map((field) => ({ id: field.id, value: field.value })),
+        fields: row.fields.map((field) => ({ id: field.id, value: field.value, ...(field.blocked ? { blocked: field.blocked } : {}) })),
         requests: row.requests.map((request) => ({ ok: request.ok, reason: request.reason || "", httpStatus: request.httpStatus ?? null, ms: request.ms ?? null,
           ...(request.retried ? { retried: true } : {}) })) });
     }
@@ -705,8 +729,10 @@ async function main(argv) {
     printScore(mode, label, result.score);
     if (result.score.details.autoDeep) {
       const a = result.score.details.autoDeep;
-      console.log(`  常规填写没填全、接着深度分析（#674）：${a.pages} 张页里接着做了 ${a.triggered} 张（还空着 ${a.empty} 题）；比只做常规多填对 ${a.extraCorrect} 题、多填错 ${a.extraWrong} 题`
-        + `（这几页常规那一遍对 ${a.regularCorrect}、错 ${a.regularWrong}）；多发请求每页 ${a.extraRequestsPerPage} 次（分析按 ${a.analysisCallsPerPage} 次算，填写 ${a.fillRequests} 次）`);
+      const line = (b) => `比只做常规多填对 ${b.extraCorrect} 题、多填错 ${b.extraWrong} 题（这几页常规那一遍对 ${b.regularCorrect}、错 ${b.regularWrong}）`
+        + `；多发请求每页 ${b.extraRequestsPerPage} 次（分析按 ${a.analysisCallsPerPage} 次算，填写 ${b.fillRequests} 次）`;
+      console.log(`  常规填写没填全、接着深度分析（#674）：照产品的条件（写不进去的 ${a.unfilled} 题），${a.pages} 张页里接着做了 ${a.triggered} 张（还空着 ${a.empty} 题）；${line(a)}`);
+      console.log(`    对照：还空着就接着做的话 ${a.wide.triggered} 张（还空着 ${a.wide.empty} 题）；${line(a.wide)}`);
     }
     if (result.score.details.midBatch) {
       const b = result.score.details.midBatch;

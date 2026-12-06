@@ -389,7 +389,7 @@ test("难版语料：标准答案模型满分、空回答 0（打分器的不变
 
 // #674 一键填写常规那一遍没填全时，同一次点击接着深度分析：只发还空着的题、强档、按剩下的调用次数。
 // 这里量的是「把还空着的题再问一遍」带来的：多填对几题、多填错几题、多发几次请求（页面扫不到的题看 eval-deep-hard）。
-test("#674 接着深度分析（小语料）：按产品的 offerLevel 判断，只发还空着的题，强档带 maxCalls，多填对、多填错、多发的请求都记下", async () => {
+test("#674 接着深度分析（小语料）：按产品的条件判断，另量还空着就接着做；只发还空着的题，强档带 maxCalls，多填对、多填错、多发的请求都记下", async () => {
   const hard = await loadHard();
   const { corpus } = await miniCorpus();
   const deep = require("../extension/deep-analysis.js");
@@ -402,19 +402,25 @@ test("#674 接着深度分析（小语料）：按产品的 offerLevel 判断，
     for (const pass of result.autoDeep) {
       const row = result.rows.find((r) => r.page === pass.page && r.run === pass.run);
       const page = corpus.pages.find((p) => p.name === pass.page);
-      assert.equal(pass.level, deep.offerLevel(hard.autoDeepSummary(page, row)), "触发与否照产品的 offerLevel");
-      if (!pass.triggered) { assert.deepEqual([pass.empty.length, pass.requests.length], [0, 0]); continue; }
+      const summary = hard.autoDeepSummary(page, row);
+      assert.equal(pass.level, deep.offerLevel(summary), "触发与否照产品的 offerLevel");
+      assert.equal(pass.triggered, deep.followOnAllowed(summary) && pass.level === "prominent");
+      assert.ok(pass.wide || !pass.triggered, "照产品接着做的，还空着就接着做的口径也接着做");
+      if (!pass.wide) { assert.deepEqual([pass.empty.length, pass.requests.length], [0, 0]); continue; }
       const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
       const empty = new Set(row.fields.filter((field) => hard.blankFor(specs.get(field.id), field.value)).map((field) => field.id));
       assert.deepEqual([...pass.empty].sort(), [...empty].sort());
       assert.deepEqual(pass.fields.map((field) => field.id).sort(), [...empty].sort(), "只算常规那一遍还空着的题");
       assert.ok(pass.requests.length <= deep.MAX_CALLS - hard.AUTO_DEEP_ANALYSIS_CALLS);
     }
-    assert.ok(auto.triggered > 0, `${mode} 小语料里有该空着的题，常规那一遍必然留空，产品会接着做`);
-    assert.equal(auto.extraWrong, 0, `${mode} 标准答案模型再问一遍也不该多填错`);
-    assert.equal(auto.extraCorrect, 0, `${mode} 标准答案模型常规那一遍已经填满它够得着的题`);
-    assert.equal(auto.extraRequests, auto.triggered * hard.AUTO_DEEP_ANALYSIS_CALLS + auto.fillRequests);
-    assert.equal(auto.extraRequestsPerPage, Math.round((auto.extraRequests / auto.pages) * 100) / 100);
+    assert.ok(auto.wide.triggered > 0, `${mode} 小语料里有该空着的题，常规那一遍必然留空，还空着就接着做的口径会接着做`);
+    assert.equal(auto.triggered, result.autoDeep.filter((pass) => pass.unfilled > 0).length, `${mode} 照产品：有写不进去的题才接着做`);
+    for (const b of [auto, auto.wide]) {
+      assert.equal(b.extraWrong, 0, `${mode} 标准答案模型再问一遍也不该多填错`);
+      assert.equal(b.extraCorrect, 0, `${mode} 标准答案模型常规那一遍已经填满它够得着的题`);
+      assert.equal(b.extraRequests, b.triggered * hard.AUTO_DEEP_ANALYSIS_CALLS + b.fillRequests);
+      assert.equal(b.extraRequestsPerPage, Math.round((b.extraRequests / auto.pages) * 100) / 100);
+    }
   }
 });
 
@@ -431,7 +437,7 @@ test("#674 接着深度分析：强档请求带 tier strong；乱填的模型多
     return always(system, user);
   };
   const result = await hard.evaluateHard(corpus, { mode: "keys", complete, autoDeep: true });
-  const auto = result.score.details.autoDeep;
+  const auto = result.score.details.autoDeep.wide;
   assert.ok(auto.triggered > 0);
   assert.ok(tiers.includes("strong") && tiers.includes(null), "常规那一遍日常档，接着的那一遍强档");
   const empties = new Set(result.autoDeep.flatMap((pass) => pass.empty.map((id) => `${pass.page}/${id}`)));
@@ -441,7 +447,80 @@ test("#674 接着深度分析：强档请求带 tier strong；乱填的模型多
 
   const page = corpus.pages[0];
   const row = { page: page.name, run: 0, errorCode: "network", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
-  assert.equal((await hard.autoDeepPass(page, corpus, row, { mode: "keys", model: { complete } })).triggered, false, "连不上桌面：不接着做");
+  const down = await hard.autoDeepPass(page, corpus, row, { mode: "keys", model: { complete } });
+  assert.deepEqual([down.triggered, down.wide], [false, false], "连不上桌面：不接着做");
+});
+
+// 产品（content.js）的 unfilledCount 只算匹配上了、写进去失败的题；AI 没回的、本该空着的不算。
+// 这一层模拟得了的写入失败只有日期控件收到「至今」：小语料没有日期控件，拿一道写年月的文本题改成日期控件。
+test("#674 接着深度分析照产品的条件：写不进去的题（日期控件收到「至今」）才算没填上，AI 没回的不算；服务商出错不接着做", async () => {
+  const hard = await loadHard();
+  const deep = require("../extension/deep-analysis.js");
+  const { corpus } = await miniCorpus();
+  const source = corpus.pages.find((p) => p.fields.some((spec) => spec.id === "zh06"));
+  const page = { ...source, fields: source.fields.map((spec) => (spec.id === "zh06" ? { ...spec, kind: "date", dateText: undefined } : spec)) };
+  const blank = { page: page.name, run: 0, errorCode: "none", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
+  const summary = hard.autoDeepSummary(page, blank);
+  assert.deepEqual([summary.unfilledCount, summary.unconfirmedCount, summary.probe], [0, 0, null], "AI 没回、空着的题不算没填上");
+  assert.equal(deep.offerLevel(summary), "secondary");
+  const failed = { ...blank, fields: blank.fields.map((field) => (field.id === "zh06" ? { ...field, value: "至今" } : field)) };
+  assert.equal(hard.autoDeepSummary(page, failed).unfilledCount, 1, "日期控件收到「至今」写不进去：算没填上");
+
+  const model = { complete: async () => ({ ok: true, text: "[]" }) };
+  const quiet = await hard.autoDeepPass(page, corpus, blank, { mode: "keys", model });
+  assert.deepEqual([quiet.level, quiet.triggered, quiet.wide, quiet.unfilled], ["secondary", false, true, 0], "照产品不接着做，还空着就接着做的口径照样量");
+  assert.ok(quiet.requests.length > 0);
+  const loud = await hard.autoDeepPass(page, corpus, failed, { mode: "keys", model });
+  assert.deepEqual([loud.level, loud.triggered, loud.wide, loud.unfilled], ["prominent", true, true, 1]);
+  assert.ok(loud.empty.includes("zh06"), "写不进去的题接着那一遍再问");
+  const down = await hard.autoDeepPass(page, corpus, { ...failed, errorCode: "timeout" }, { mode: "keys", model });
+  assert.deepEqual([down.level, down.triggered, down.wide, down.requests.length], ["none", false, false, 0], "超时这类服务商出错不接着做");
+  const stats = hard.autoDeepStats([quiet, loud, down], [{ page: page.name, run: 0, fields: [] }]);
+  assert.deepEqual([stats.pages, stats.triggered, stats.wide.triggered, stats.unfilled], [3, 1, 2, 2]);
+  assert.equal(stats.fillRequests, loud.requests.length);
+  assert.equal(stats.wide.fillRequests, quiet.requests.length + loud.requests.length);
+});
+
+// 产品（content.js）把 worker 拦下的题（match.blocked）照样交给写入，一律 noteControlFailure：原因不是那几种未确认的，就记成没填上。
+// 这里走真实的 worker：一道单选给 9 项（too_many_items）、一道日期控件给一项不是日期的资料（invalid_date）。
+test("#674 接着深度分析照产品的条件：worker 拦下的题（too_many_items、invalid_date）算没填上，原因记进结果；未确认的那几种原因算未确认", async () => {
+  const hard = await loadHard();
+  const deep = require("../extension/deep-analysis.js");
+  const { runPage } = await import("../scripts/eval-fill.mjs");
+  const corpus = hard.loadHardCorpusFrom(HARD);
+  const page = corpus.pages.find((p) => p.name === "beisen-full");
+  const [many, date] = ["bs006", "bs028"];
+  assert.equal(page.fields.find((spec) => spec.id === many).kind, "custom-select");
+  assert.equal(page.fields.find((spec) => spec.id === date).kind, "date");
+  const complete = async (system, user) => {
+    const { fields, entries } = hard.parsePrompt(user);
+    const ids = new Set(fields.map((field) => field.fieldId));
+    const answers = [];
+    if (ids.has(many)) answers.push({ fieldId: many, refs: entries.slice(0, 9).map((entry) => entry.ref) });
+    if (ids.has(date)) answers.push({ fieldId: date, ref: entries.find((entry) => !entry.shape).ref });
+    return { ok: true, text: JSON.stringify(answers) };
+  };
+  for (const mode of ["keys", "values"]) {
+    const quiet = await runPage(page, corpus.resumeFields, { mode, complete: hard.emptyModel });
+    assert.equal(hard.autoDeepSummary(page, quiet).unfilledCount, 0, `${mode} 只有本地规则：没有拦下的题`);
+    const row = await runPage(page, corpus.resumeFields, { mode, complete });
+    const blocked = Object.fromEntries(row.fields.filter((field) => field.blocked).map((field) => [field.id, field.blocked]));
+    assert.deepEqual(blocked, { [many]: "too_many_items", [date]: "invalid_date" }, `${mode} 拦下的原因记在结果里`);
+    assert.deepEqual([row.fields.find((field) => field.id === many).value, row.fields.find((field) => field.id === date).value], ["", ""]);
+    const summary = hard.autoDeepSummary(page, row);
+    assert.deepEqual([summary.unfilledCount, summary.unconfirmedCount], [2, 0], `${mode} 两题都算没填上`);
+    assert.equal(deep.offerLevel(summary), "prominent");
+    const pass = await hard.autoDeepPass(page, corpus, row, { mode, model: { complete: hard.emptyModel } });
+    assert.deepEqual([pass.triggered, pass.unfilled], [true, 2]);
+    assert.ok(pass.empty.includes(many) && pass.empty.includes(date), "拦下的题接着那一遍再问");
+  }
+  // 未确认的那几种原因（content.js 的 noteControlFailure）算 unconfirmedCount，不算没填上；照样 prominent。
+  const one = { page: page.name, run: 0, errorCode: "none", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
+  one.fields[0] = { ...one.fields[0], blocked: "verification_timeout" };
+  const unsure = hard.autoDeepSummary(page, one);
+  assert.deepEqual([unsure.unfilledCount, unsure.unconfirmedCount], [0, 1]);
+  assert.equal(deep.offerLevel(unsure), "prominent");
+  assert.deepEqual([...hard.UNCONFIRMED_REASONS].sort(), ["cancelled", "element_disconnected", "framework_state_unsynced", "value_changed", "verification_timeout"]);
 });
 
 test("#674 接着深度分析：日期控件里的「至今」照打分算没填，产品写不进去的不算多填", async () => {

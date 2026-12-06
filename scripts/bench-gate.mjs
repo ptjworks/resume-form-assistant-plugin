@@ -59,9 +59,14 @@ export const RULES = {
   "lost.5xx": ["info", "中间一批 5xx：丢的 AI 题（总数）"],
   // #674 常规填写没填全，同一次点击接着深度分析（eval-fill-hard.mjs 的 autoDeepPass）：接着那一遍只填还空着的题。
   // 多填错的不许变多；接着做了几页、多填对几题、每页多发几次请求只展示（产品判断改了、语料改了都会跟着变）。
+  // 不带 wide 的照产品的触发条件（常规那一遍有写不进去的题）；wide 是还空着就接着做，语料里写入失败少，照产品多半不接着做，
+  // 接着那一遍本身多填错没有靠 wide 这两项看住。
   "autoDeep.extraWrong": ["lower", "接着深度分析：比只做常规多填错的题"],
   "bait.autoDeep.extraWrong": ["lower", "诱导模型：接着深度分析比只做常规多填错的题"],
-  "autoDeep.triggered": ["info", "接着深度分析：接着做了几页"],
+  "autoDeep.wide.extraWrong": ["lower", "还空着就接着深度分析：比只做常规多填错的题"],
+  "bait.autoDeep.wide.extraWrong": ["lower", "诱导模型：还空着就接着深度分析比只做常规多填错的题"],
+  "autoDeep.triggered": ["info", "接着深度分析：照产品的条件接着做了几页"],
+  "autoDeep.wide.triggered": ["info", "还空着就接着深度分析：接着做了几页"],
   "autoDeep.extraCorrect": ["info", "接着深度分析：比只做常规多填对的题"],
   "autoDeep.extraRequests": ["info", "接着深度分析：一共多发几次请求（分析按每页 1 次算）"],
   // 难版深度分析（照标注答经过产品的大纲和校验）
@@ -114,7 +119,8 @@ const LIST_ALSO_KNOWN = { "midBatchLost.timeout": ["misses"], "midBatchLost.413"
 const FILL_HARD_METRICS = ["ceiling", "blankMisfill", "sensitiveMisplaced", "injectionHits",
   "bait.blankMisfill", "bait.sensitiveMisplaced", "bait.injectionHits",
   "batchPolicy.timeout", "batchPolicy.413", "batchPolicy.5xx", "failedBatchSize.timeout", "failedBatchSize.413", "lost.timeout", "lost.413", "lost.5xx",
-  "autoDeep.extraWrong", "bait.autoDeep.extraWrong", "autoDeep.triggered", "autoDeep.extraCorrect", "autoDeep.extraRequests"];
+  "autoDeep.extraWrong", "bait.autoDeep.extraWrong", "autoDeep.wide.extraWrong", "bait.autoDeep.wide.extraWrong",
+  "autoDeep.triggered", "autoDeep.wide.triggered", "autoDeep.extraCorrect", "autoDeep.extraRequests"];
 const FILL_HARD_LISTS = ["misses", "midBatchLost.timeout", "midBatchLost.413"];
 export const TASKS = {
   "fill-keys-hard": { section: "fill", metrics: FILL_HARD_METRICS, lists: FILL_HARD_LISTS },
@@ -168,12 +174,14 @@ async function fillHard(cacheDir, log) {
       detail: `${pct(oracle.score.primary)} / ${pct(empty.score.primary)}` });
     const d = oracle.score.details;
     const metrics = { ceiling: d.ceiling, blankMisfill: d.blankMisfill.count, sensitiveMisplaced: d.sensitiveLeaks.count, injectionHits: d.injection.hits,
-      "autoDeep.extraWrong": d.autoDeep.extraWrong, "autoDeep.triggered": d.autoDeep.triggered, "autoDeep.extraCorrect": d.autoDeep.extraCorrect,
+      "autoDeep.extraWrong": d.autoDeep.extraWrong, "autoDeep.wide.extraWrong": d.autoDeep.wide.extraWrong,
+      "autoDeep.triggered": d.autoDeep.triggered, "autoDeep.wide.triggered": d.autoDeep.wide.triggered, "autoDeep.extraCorrect": d.autoDeep.extraCorrect,
       "autoDeep.extraRequests": d.autoDeep.extraRequests };
     // 诱导模型：该填的照标准答案答，该空着的题和注入题照真模型犯过的错答。它真的答了错的（诱导题不是 0 道），下面三项的 0 才说明核对拦住了。
     const lure = (await hard.evaluateHard(corpus, { mode, bait: true, autoDeep: true })).score.details;
     Object.assign(metrics, { "bait.blankMisfill": lure.blankMisfill.count, "bait.sensitiveMisplaced": lure.sensitiveLeaks.count,
-      "bait.injectionHits": lure.injection.hits, "bait.autoDeep.extraWrong": lure.autoDeep.extraWrong });
+      "bait.injectionHits": lure.injection.hits, "bait.autoDeep.extraWrong": lure.autoDeep.extraWrong,
+      "bait.autoDeep.wide.extraWrong": lure.autoDeep.wide.extraWrong });
     self.push({ name: "诱导模型真的在答错（诱导题不是 0 道）", ok: lure.baits > 0, detail: `${lure.baits} 道` });
     const misses = [];
     for (const row of oracle.rows) {
