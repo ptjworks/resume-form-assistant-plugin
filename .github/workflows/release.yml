@@ -92,6 +92,7 @@ jobs:
           node --check extension/form-agent.js
           node --check extension/fill-probe.js
           node --check extension/page-outline.js
+          node --check extension/control-fallback.js
           node --check extension/deep-analysis.js
           node --check extension/page-actions.js
           node --check extension/page-recipe.js

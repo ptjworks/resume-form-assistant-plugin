@@ -7,6 +7,7 @@ import "./update-reminder.js";
 import "./boss-campus.js";
 import "./page-outline.js";
 import "./deep-analysis.js";
+import "./control-fallback.js";
 import "./page-recipe.js";
 
 installFeedback(chrome);

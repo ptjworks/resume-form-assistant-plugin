@@ -1,4 +1,4 @@
-importScripts("feedback-core.js", "ai-helpers.js", "profile-fields.js", "region-data.js", "resume-utils.js", "boss-campus.js", "form-agent.js", "deep-analysis.js");
+importScripts("feedback-core.js", "ai-helpers.js", "profile-fields.js", "region-data.js", "resume-utils.js", "boss-campus.js", "form-agent.js", "deep-analysis.js", "control-fallback.js");
 // Uncaught worker errors are reported by ai-host worker.onerror, which also fails
 // pending calls. Here report only rejections, avoiding two reports for one crash.
 self.ResumeProFeedback?.install(report => self.postMessage({ kind: "feedback-error", report }), { captureErrors: false, origin: self.location.href.slice(0, self.location.href.lastIndexOf("/") + 1) });
@@ -107,6 +107,20 @@ function dispatchAiMessage(message, sender, sendResponse) {
         console.warn("job extraction worker failed", error?.name || "unknown");
         sendResponse({ status: "manual", reason: "internal", reliable: false, fields: { company: "", title: "", location: "" } });
       })
+      .finally(() => activeFillRequests.delete(key));
+    return true;
+  }
+  if (message?.type === "AI_CONTROL_FALLBACK") {
+    const key = fillRequestKey(message, sender);
+    if (activeFillRequests.has(key)) {
+      sendResponse({ success: false, error: "该控件识别请求仍在处理中。", errorCode: "in_flight" });
+      return false;
+    }
+    const controller = new AbortController();
+    activeFillRequests.set(key, controller);
+    handleControlFallback(message, controller)
+      .then(sendResponse)
+      .catch(() => sendResponse({ success: false, error: "控件识别请求失败。", errorCode: "unavailable" }))
       .finally(() => activeFillRequests.delete(key));
     return true;
   }
@@ -420,6 +434,55 @@ function diagnosticErrorCode(result) {
   const reason = result?.reason ?? "unavailable";
   return reason === "http" && Number.isInteger(result?.httpStatus) && result.httpStatus >= 100 && result.httpStatus <= 599
     ? `http_${result.httpStatus}` : reason;
+}
+
+// #675 控件兜底：把脱敏后的控件局部大纲（不含简历值）交给强模型（两问：点开前、点开后；同批多控件合并发一次）。
+// 模型回答在这里按封闭字段校验，选中〔不可选〕元素直接标放弃，模型原文不回传。
+async function handleControlFallback(message, controller) {
+  const fb = self.ResumeProControlFallback;
+  const step = message?.step === 1 || message?.step === 2 ? message.step : 0;
+  const rawItems = Array.isArray(message?.items) ? message.items : [];
+  if (!fb || !step || !rawItems.length || rawItems.length > fb.MAX_BATCH_ITEMS) {
+    return { success: false, error: "控件识别请求参数无效。", errorCode: "bad_request" };
+  }
+  const items = [];
+  for (const item of rawItems) {
+    if (!item || typeof item.id !== "string" || !item.id || typeof item.outline !== "string" || !item.outline) {
+      return { success: false, error: "控件大纲格式无效。", errorCode: "bad_request" };
+    }
+    const refs = Array.isArray(item.refs) ? item.refs.filter(ref => typeof ref === "string" && /^e\d+$/.test(ref)) : [];
+    const forbidden = Array.isArray(item.forbidden) ? item.forbidden.filter(ref => typeof ref === "string" && /^e\d+$/.test(ref)) : [];
+    items.push({ id: item.id, outline: item.outline, refs, forbidden });
+  }
+  const system = fb.systemPromptFor(items.length);
+  const user = fb.batchUserPrompt(step, items);
+  if (new TextEncoder().encode(JSON.stringify(user)).length > fb.USER_BUDGET_BYTES) {
+    return { success: false, error: "控件大纲超出请求大小限制。", errorCode: "input_too_large" };
+  }
+  const started = performance.now();
+  const result = await sendToDesktop({
+    purpose: "fill", tier: "strong", system, user, signal: controller.signal
+  });
+  const apiMs = performance.now() - started;
+  const tierUsed = result?.tier === "strong" || result?.tier === "default" ? result.tier : "";
+  if (!result?.ok) {
+    const reason = result?.reason ?? "unavailable";
+    const error = strongFailureMessage("strong", result) || aiFailureMessage(result);
+    return {
+      success: false, error, errorCode: diagnosticErrorCode(result), tierUsed, apiMs,
+      ...(reason === "not_configured" ? { openView: "settings-ai" } : {})
+    };
+  }
+  if (controller.signal.aborted) {
+    return { success: false, error: aiFailureMessage({ reason: "cancelled" }), errorCode: "cancelled", tierUsed, apiMs };
+  }
+  const parsed = fb.parseBatchAnswers(result.text, items);
+  const answers = {};
+  for (const item of items) {
+    const raw = parsed.answers?.[item.id] || { valid: false, reason: parsed.reason || "invalid" };
+    answers[item.id] = fb.applyForbidden(raw, new Set(item.forbidden));
+  }
+  return { success: true, answers, tierUsed, apiMs };
 }
 
 // #224 深度分析：只把插件已经脱敏的页面大纲交给强模型（purpose=analyze，不带 tier 即强档）。
