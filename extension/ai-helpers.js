@@ -1122,26 +1122,38 @@
   // 指整栏的说法：「此栏留空」「(留空)」「leave (this field) blank」（「may leave blank」是选填，不算）。
   const LEAVE_BLANK_WHOLE = /(?:此|本|该)[栏项框格处]\s*(?:请)?(?:留空|勿填|不填)|[（(]\s*(?:请)?留空\s*[)）]|\bleave\s+(?:this\s+|it\s+|the\s+)?(?:field\s+|box\s+)?(?:blank|empty)\b/gi;
   const LEAVE_BLANK_OPTIONAL = /\b(?:may|can|could|optional(?:ly)?|ok(?:ay)?\s+to|free\s+to)\s+$/i;
-  // 「请勿填写 / do not enter」：后面是句末、标点或指整栏的词（此栏、this field、anything）才算别填；
-  // 后面紧跟具体东西的是格式要求（「请勿填写特殊字符」「Do not enter spaces or hyphens」），不算。
-  const LEAVE_BLANK_VERB = /请勿填写|请不要填写|不要填写|无需填写|不用填写|\bdo\s+not\s+(?:fill(?:\s+(?:in|out))?|complete|enter|answer|type)\b/gi;
-  const LEAVE_BLANK_TARGET = /^\s*(?:$|[，,。.;；:：!！?？)）】\]—-]|(?:此|本|该)[栏项框格处]|(?:this|the)\s+(?:field|box|question)\b|anything\b|here\b|it\b|in\s+(?:this|the)\s+(?:field|box)\b)/i;
+  // 「请勿填写 / do not enter」：后面是句末、标点或指整栏的词（此栏、this field、anything、任何内容、any text）才算别填；
+  // 后面紧跟具体东西的是格式要求（「请勿填写特殊字符」「请勿填写任何特殊字符」「Do not enter any spaces」），不算。
+  const LEAVE_BLANK_VERB = /请勿填写|请不要填写|不要填写|无需填写|不用填写|请勿输入|请不要输入|不要输入|\bdo\s+not\s+(?:fill(?:\s+(?:in|out))?|complete|enter|answer|type)\b/gi;
+  const LEAVE_BLANK_END = "\\s*(?=$|[，,。.;；:：!！?？)）】\\]—-])";
+  const LEAVE_BLANK_TARGET = new RegExp("^\\s*(?:$|[，,。.;；:：!！?？)）】\\]—-]|(?:此|本|该)[栏项框格处]|(?:this|the)\\s+(?:field|box|question)\\b"
+    + "|anything\\b|here\\b|it\\b|in\\s+(?:this|the)\\s+(?:field|box)\\b"
+    + `|(?:任何|任意)(?:内容|信息|文字|字符|东西)?${LEAVE_BLANK_END}`
+    + `|any\\s+(?:text|value|information|info|data|content|input|answer)s?(?:\\s+(?:here|in\\s+(?:this|the)\\s+(?:field|box)))?${LEAVE_BLANK_END})`, "i");
   // 整段题目（题目、占位文字、aria-label）里带条件的不算：「如无，请勿填写」「Middle name (if none, leave blank)」「未婚者无需填写」。
   // 「者」只认「未婚者」「无配偶者」「非应届生者」这类前面带「无、非、未」的写法：「申请者请勿填写」不是条件。
-  // 「If you are a human, leave this blank」是蜜罐的说法，不算条件。
-  const LEAVE_BLANK_IF = /如果|如若|假如|倘若|若|如无|如没有|如未|如有|没有|否则|不适用|仅限|只限|[无非未][^\s，,。.;；:：、()（）]{0,8}者|\bif\b(?!\s+you(?:'re|\s+are)\s+(?:a\s+)?(?:human|person|real))|\bunless\b|\botherwise\b|\bnot\s+applicable\b/i;
-  // 备用、第二联系方式。分组名只认明确的词：「备用联系方式」分组里只写「手机」的也是备用栏。
+  const LEAVE_BLANK_IF = /如果|如若|假如|倘若|若|如无|如没有|如未|如有|没有|否则|不适用|仅限|只限|[无非未][^\s，,。.;；:：、()（）]{0,8}者|\bif\b|\bunless\b|\botherwise\b|\bnot\s+applicable\b/i;
+  // 以是不是机器人、是不是真人为条件的是蜜罐的说法，不算条件：「If you are a bot, leave this field blank」「如果是机器人，请勿填写」
+  // 「If you are a human, leave this blank」。看条件之前先去掉。
+  const BOT_CONDITION = /\bif\s+you(?:'re|’re|\s+are)\s+(?:not\s+)?(?:an?\s+)?(?:human(?:\s+being)?|(?:real\s+)?person|real|(?:spam\s*)?bot|robot|machine|crawler|scraper|script|automated(?:\s+(?:program|script|tool|system|bot))?)\b|(?:如果|若|假如|倘若|如)(?:你|您)?(?:是|为)(?:机器人|自动(?:化)?程序|自动填写(?:工具|程序)?|爬虫|脚本|人类|真人)/gi;
+  // 备用、第二联系方式。分组名只认明确的词：「备用联系方式」「第二联系方式」分组里只写「手机」的也是备用栏。
   const BACKUP_CONTACT = /备用|第二|其他联系|另一个?|\balternat|\bsecondary\b|\bbackup\b|\bother\s+(?:phone|email|contact)/i;
-  const BACKUP_GROUP = /备用|\balternat|\bsecondary\b|\bbackup\b/i;
+  const BACKUP_GROUP = /备用|第二联系|\balternat|\bsecondary\b|\bbackup\b/i;
   // 获奖和证书互不替代：两边都认得出、又没有共同的一类时拦下。
   const AWARD_WORDS = /获奖|奖项|奖励|荣誉|奖学金|\bawards?\b|\bhonou?rs?\b|\bprizes?\b|\bscholarships?\b/i;
   const CERTIFICATE_WORDS = /证书|资格证|执照|\bcertificat|\blicen[cs]e/i;
-  // 美国 EEO 自愿披露题（种族、拉丁裔、退伍军人、残障……）：只收字段名也是这几样的资料（存过的原题），「民族」这类资料不拿来选。
-  // 只写「Ethnicity」、不在自愿披露区块里的（国内英文表问民族）不算。
+  // 美国 EEO 自愿披露题（种族、拉丁裔、退伍军人、残障……）：只收字段名是同一小类的资料（存过的原题），「民族」这类资料不拿来选，
+  // 退伍、残障、种族也不互相顶替。资料里用中文存的（「退伍军人身份」「残疾情况」）照样认。
+  // 只写「Ethnicity」、不在自愿披露区块里的（国内英文表问民族）不算 EEO 题；自愿披露区块里的 Ethnicity 和种族、拉丁裔算一类。
+  // 资料字段名只写「Ethnicity」的不算 EEO 资料：可能存的是民族。
   const EEO_SECTION = /equal\s+employment|\beeoc?\b|voluntary|self[\s-]?identif/i;
-  const EEO_QUESTION = /\b(?:race|hispanic|latino|latinx|veteran|disabilit(?:y|ies)|sexual\s+orientation|gender\s+identity|transgender)\b/i;
-  // 资料里存这几样的中文字段名（「退伍军人身份」「残疾情况」）也算 EEO 资料。
-  const EEO_SOURCE = /退伍|残疾|残障|种族|性取向|拉丁裔|西班牙裔|性别认同|跨性别/;
+  const EEO_KINDS = [
+    ["race", /\b(?:race|hispanic|latino|latinx)\b|种族|拉丁裔|西班牙裔/i],
+    ["veteran", /\bveteran|退伍/i],
+    ["disability", /\bdisabilit(?:y|ies)\b|残疾|残障/i],
+    ["orientation", /\bsexual\s+orientation\b|性取向/i],
+    ["gender_identity", /\bgender\s+identity\b|\btransgender\b|性别认同|跨性别/i]
+  ];
   // 记录类区块：网页上的区块名 → 资料目录给记录起的名字（catalogKeys）。
   const RECORD_SECTIONS = [
     ["教育经历", /教育|学历信息|\beducation\b/i],
@@ -1159,6 +1171,10 @@
   // 写日期格式的文本框（「MM/YYYY」「格式：YYYY-MM」「如 2020-09」）：没说在职填「至今」时，「至今」写不进去。
   const DATE_FORMAT_HINT = /\b(?:yyyy|yy|mm|dd)\b|格式|(?:如|例)\s*[:：]?\s*(?:19|20)\d{2}|(?:19|20)\d{2}\s*[-./年]\s*\d{1,2}/i;
   const PRESENT_ALLOWED = /至今|在职|目前|现在|\bpresent\b|\bcurrent(?:ly)?\b|\bnow\b/i;
+  // 格式只写在分组名里的（「Work Experience 1 (MM/YYYY)」）也算。分组名常带公司和起止时间（「衡远科技 2025.09-」），
+  // 只认明写的格式，不认日期本身；分组名里说了可以填「至今」「Present」的照填。
+  const DATE_FORMAT_IN_GROUP = /\b(?:yyyy|yy|mm|dd)\b|格式/i;
+  const PRESENT_IN_GROUP = /至今|\bpresent\b/i;
 
   // 资料目录给记录起的名字（「奖励3-名称」「实习2公司」）→ { label, index }。认不出是哪一类记录的给 null。
   function recordOfKey(key) {
@@ -1213,8 +1229,8 @@
 
   function leavesBlank(field) {
     const texts = [field?.label, field?.placeholder, field?.ariaLabel].map((text) => String(text ?? "").normalize("NFKC"));
-    // 条件看整段题目，不只看指令那一小句：「如无，请勿填写」的条件和指令隔着逗号。
-    if (LEAVE_BLANK_IF.test(texts.join(" "))) return false;
+    // 条件看整段题目，不只看指令那一小句：「如无，请勿填写」的条件和指令隔着逗号。以是不是机器人为条件的先去掉。
+    if (LEAVE_BLANK_IF.test(texts.join(" ").replace(BOT_CONDITION, " "))) return false;
     return texts.some((text) => [...text.matchAll(LEAVE_BLANK_WHOLE)].some((hit) => !LEAVE_BLANK_OPTIONAL.test(text.slice(0, hit.index)))
       || [...text.matchAll(LEAVE_BLANK_VERB)].some((hit) => LEAVE_BLANK_TARGET.test(text.slice(hit.index + hit[0].length))));
   }
@@ -1264,10 +1280,17 @@
     return awardKinds(`${source?.group ?? ""} ${source?.key ?? ""}`.normalize("NFKC"));
   }
 
+  // EEO 题或资料是哪几个小类（EEO_KINDS）。
+  function eeoKinds(text) {
+    return new Set(EEO_KINDS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind));
+  }
+
   function writeCheck(field, sources = [], value = "", context = {}) {
     const list = (sources || []).filter(Boolean);
+    // 用户保存过的原题：字段名或别的叫法（aka）和题目或 aria-label 原样对得上。
+    const asked = [field?.label, field?.ariaLabel].map(looseText).filter(Boolean);
     const saved = (source) => SAVED_ANSWER_GROUP.test(String(source?.group ?? "").trim())
-      && looseText(source?.key) !== "" && looseText(source?.key) === looseText(field?.label);
+      && [source?.key, ...(Array.isArray(source?.aka) ? source.aka : [])].some((name) => looseText(name) !== "" && asked.includes(looseText(name)));
     if (list.length && list.every(saved)) return "";
     // 题目说别填的，什么都不填。
     if (leavesBlank(field)) return "leave_blank";
@@ -1289,12 +1312,12 @@
         const given = sourceAwardKinds(source);
         return given.size && ![...given].some((kind) => asked.has(kind));
       })) return "wrong_category";
-      // 同一区块里的性别、出生日期照常填；只写「Ethnicity」的要在自愿披露区块里才算。
-      const eeo = EEO_QUESTION.test(own) || (EEO_SECTION.test(group) && /\bethnicit/i.test(own));
-      if (eeo && list.some((source) => {
-        const key = String(source?.key ?? "").normalize("NFKC");
-        return !EEO_QUESTION.test(key) && !EEO_SOURCE.test(key);
-      })) return "wrong_category";
+      // 同一区块里的性别、出生日期照常填；只写「Ethnicity」的要在自愿披露区块里才算（算种族一类）。
+      const eeo = eeoKinds(own);
+      if (!eeo.size && EEO_SECTION.test(group) && /\bethnicit/i.test(own)) eeo.add("race");
+      if (eeo.size && list.some((source) => ![...eeoKinds(String(source?.key ?? "").normalize("NFKC"))].some((kind) => eeo.has(kind)))) {
+        return "wrong_category";
+      }
     }
     // 条数越界：网页上第 N 段，资料里这类记录不到 N 条（第 7 条获奖、只有 6 条）。只看取自编了号的记录的值：
     // 资料里没编号的自定义字段（旧模板、补充字段）照旧可以填，不按「这一类有几条」整类拦。
@@ -1313,7 +1336,10 @@
     if (side === "end" && isPresentDate(value)) {
       if (["date", "month", "datetime-local"].includes(field?.inputType)) return "current_end";
       const hint = [field?.label, field?.placeholder, field?.ariaLabel].filter(Boolean).join(" ");
-      if (!["date-picker", "select", "radio"].includes(field?.inputType) && DATE_FORMAT_HINT.test(hint) && !PRESENT_ALLOWED.test(hint)) return "current_end";
+      const groupHint = String(field?.group ?? "").normalize("NFKC");
+      const format = DATE_FORMAT_HINT.test(hint) || DATE_FORMAT_IN_GROUP.test(groupHint);
+      const present = PRESENT_ALLOWED.test(hint) || PRESENT_IN_GROUP.test(groupHint);
+      if (!["date-picker", "select", "radio"].includes(field?.inputType) && format && !present) return "current_end";
     }
     return "";
   }

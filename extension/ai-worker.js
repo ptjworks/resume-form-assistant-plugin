@@ -1201,9 +1201,12 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
     // 能产生值的只有这几种约定好的转换：按编号取资料原值（refValue：取年、月、日或一段起止的一头），几项按题型拼起来（joinRefValues），
     // 日期换成控件认的写法（pickerDate），学历、选项换成页面上已有的选项（choiceValue、别名表，发资料值时 optionMatch），地区截到这一级。
     // 模型自己写的值在上面就拒了（raw_value）。
+    // 目录给这一项的别的叫法（aka）也带上：判断用户保存过的原题时和模型看到的口径一样（#670）。
     const checkSources = tokens.map(token => {
       const ref = REF_TOKEN.exec(token)?.[1];
-      return { ...catalog.items.get(ref), record: catalog.records?.get(ref) || null };
+      const source = catalog.items.get(ref);
+      const aka = aliasesOf(source?.key);
+      return { ...source, ...(aka ? { aka } : {}), record: catalog.records?.get(ref) || null };
     });
     const checkContext = { counts: catalog.recordCounts, pageSections };
     const accept = (value, extra = {}) => {
