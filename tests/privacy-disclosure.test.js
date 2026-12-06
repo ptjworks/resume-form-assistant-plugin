@@ -13,7 +13,7 @@ const section = policy.slice(policy.indexOf("## 错误报告与手动反馈"), p
 // Each key the page may put into a report, and the words the policy uses for it.
 const KEYS = {
   url_path: "网址路径", page_type: "是否判断为网申填写页", page_type_reason: "判断依据", dom_ready_at_scan: "扫描时页面是否已加载完",
-  scan_duration_ms: "扫描耗时", entry: "这次从哪里开始", page_focused: "开始时网页是否在前台",
+  scan_duration_ms: "扫描耗时", entry: "这次从哪里开始", page_focused: "开始时网页是否在前台", recipe_status: "本站配方有没有命中",
   dom_inputs: "页面上的输入框", visible_fields: "可见可填", candidates: "进入匹配", matched: "匹配到", filled: "填上的数量",
   drop_reasons: "各步丢掉的数量和原因", label_sources: "字段名的取法", offer_skipped: "「加到我的信息」没问的数量",
   dom_elements: "页面元素总数", iframes_total: "内嵌框架", iframes_cross_origin: "其中跨域的数量", same_origin_iframe_inputs: "同源框架里的输入框",
@@ -22,8 +22,13 @@ const KEYS = {
   error_category: "错误类别", first_failing_stage: "失败阶段", error_code: "错误码",
   local_matches: "本地和 AI 各匹配了几个", ai_fields: "送 AI 的字段数", ai_called: "是否调用了 AI", ai_tier: "所用模型档位",
   ai_matches: "本地和 AI 各匹配了几个", ai_latency_ms: "AI 耗时", ai_first_byte_ms: "首字节耗时", ai_timeout_stage: "AI 超时卡在哪一步",
+  ai_requests: "AI 请求次数", ai_stop_reason: "提前停止的原因",
   resume_fields: "简历字段", resume_candidates: "候选字段",
-  prompt_bytes: "提示词字节数", timings_ms: "各阶段耗时", reasons: "全部没填上的字段另按失败原因码分别计数", unlisted: "其余只计数",
+  prompt_bytes: "提示词字节数", timings_ms: "各阶段耗时",
+  // #301 一键填写自动接着深度分析
+  status: "是否接着执行及原因", outcome: "结束状态", calls: "总请求次数", analysis_calls: "页面分析次数",
+  filled_more: "比常规填写多填上的题数", fallback_tried: "控件兜底试了几个", fallback_filled: "成了几个", fallback_gave_up: "放弃的原因和数量",
+  reasons: "全部没填上的字段另按失败原因码分别计数", unlisted: "其余只计数",
   // #497
   ai_missed: "按字段类别计数", ai_missed_in_resume: "标出你的资料里有没有这一类", ai_missed_with_data: "其中资料里有这一类的字段数",
   exception_type: "扫描出错时另带异常类型", error_property: "读的是哪个属性",
@@ -31,7 +36,7 @@ const KEYS = {
   job_ai_called: "是否调用了 AI 识别", job_ai_code: "结果码", job_end: "这次保存怎样结束"
 };
 const SECTIONS = { 页面: "- 页面：", 填写: "- 填写方式：", 字段漏斗: "- 字段计数：", 页面结构: "- 页面结构：", 错误: "错误类别、失败阶段和错误码",
-  匹配: "- 匹配：", 性能: "- 各阶段耗时", AI未匹配: "- AI 没匹配上的字段", 未填字段: "- 没填上的字段", 岗位: "岗位流程的固定代码" };
+  匹配: "- 匹配：", 性能: "- 各阶段耗时", 接着深度分析: "- 接着深度分析", AI未匹配: "- AI 没匹配上的字段", 未填字段: "- 没填上的字段", 岗位: "岗位流程的固定代码" };
 // [未填字段] tokens: control structure, the reason code, the popup and whether it had any option.
 const TOKENS = { tag: "标签名", type: "类型", role: "role", popup: "控件结构", readonly: "控件结构", picker: "控件结构", lib: "组件库",
   reason: "失败原因码", opened: "弹层有没有出现", options: "里面有没有选项（不含选项个数", inputmode: "输入方式 inputmode",
@@ -88,7 +93,10 @@ test("the notice names what reports now carry, and when they are sent", () => {
     "页面上的选项列表（级联选择只看第一列，插件输入过搜索词之后的列表不收，插件这次已经选过别的下拉、或填过学校和专业这类框之后才点开的列表和地区下拉也不收）", "出错字段附近的页面结构",
     "代码异常的原文（中文、引号里的内容和长数字都换掉，只留英文的报错文字）",
     "也不标出插件想选的是哪一项", "Cloudflare 上的数据中转服务", "存放在境外", "最多保存 90 天", "第二部分和安装编号不会公开",
-    "开启了自动错误报告时，附上的诊断和自动报告一样有两部分，预览里都能看到"]) {
+    "开启了自动错误报告时，附上的诊断和自动报告一样有两部分，预览里都能看到",
+    // #301 版本 4 新增告知
+    "AI 分了几次请求", "有没有提前停下", "本站配方有没有用上",
+    "一键填写没填全、接着用深度分析时，报告等深度分析结束再发", "补填了几项", "控件兜底试了几项", "没成功的原因"]) {
     assert.ok(notice.includes(words), words);
   }
   // Whether a list had options, never how many (#301): neither text speaks of a number of options.
