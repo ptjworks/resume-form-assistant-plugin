@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>结构 3：开始、结束两个日期框，组标题没挂上</title></head>
+<body>
+<!-- #301 结构 3：两个单独的日期框，占位写着「开始时间」「结束时间」；这一题的题目（「项目时间」「起止时间」）
+     是排在日期框前面的普通文字，不是表单项的 label。上半是 antd（.ant-picker），下半是 Element（.el-date-editor）。
+     没有任何输入值或个人资料。 -->
+<div class="project-panel">
+  <h3 class="panel-title">添加项目经历</h3>
+  <form class="ant-form ant-form-vertical">
+    <div class="ant-row ant-form-item">
+      <div class="ant-col ant-form-item-label"><label title="项目名称">项目名称</label></div>
+      <div class="ant-col ant-form-item-control"><div class="ant-form-item-control-input"><input class="ant-input" type="text"></div></div>
+    </div>
+    <div class="ant-row ant-form-item">
+      <div class="ant-col ant-form-item-label"><label title="项目职务">项目职务</label></div>
+      <div class="ant-col ant-form-item-control"><div class="ant-form-item-control-input"><input class="ant-input" type="text"></div></div>
+    </div>
+    <div class="ant-row ant-form-item">
+      <div class="ant-col ant-form-item-control">
+        <div class="ant-form-item-control-input">
+          <div class="time-block">
+            <div class="time-name">项目时间</div>
+            <div class="time-range">
+              <div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="开始时间" size="12" autocomplete="off"><span class="ant-picker-suffix"></span></div></div>
+              <span class="time-sep">-</span>
+              <div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="结束时间" size="12" autocomplete="off"><span class="ant-picker-suffix"></span></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="ant-row ant-form-item">
+      <div class="ant-col ant-form-item-label"><label title="项目描述">项目描述</label></div>
+      <div class="ant-col ant-form-item-control"><div class="ant-form-item-control-input"><textarea class="ant-input"></textarea></div></div>
+    </div>
+  </form>
+</div>
+<div class="intern-panel">
+  <h3 class="panel-title">实习经历</h3>
+  <form class="el-form">
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label>
+      <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+    <div class="form-item">
+      <div class="item-name">起止时间</div>
+      <div class="item-content">
+        <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" placeholder="开始时间" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span></div>
+        <span class="line">-</span>
+        <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" placeholder="结束时间" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span></div>
+      </div>
+    </div>
+    <div class="el-form-item"><label class="el-form-item__label">职位名称</label>
+      <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+  </form>
+</div>
+</body></html>

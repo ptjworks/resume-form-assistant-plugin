@@ -1,0 +1,125 @@
+// #301 用户反馈里「AI 漏配」最多的一类：起止时间这类日期控件的题目或分组读错了。
+// 五种页面结构各一页（tests/fixtures/field-scan/），只有页面结构，不含输入值或个人资料。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { JSDOM } = require("jsdom");
+const scanner = require("../extension/field-scan.js");
+const helpers = require("../extension/ai-helpers.js");
+
+const isVisible = (el) => !el.closest("[hidden], [style*='display: none'], [style*='display:none']");
+
+function page(name) {
+  return new JSDOM(fs.readFileSync(path.join(__dirname, "fixtures", "field-scan", `${name}.html`), "utf8")).window.document;
+}
+
+function scan(doc) {
+  return scanner.scanPage(doc, { isVisible });
+}
+
+const row = (control) => [control.label, control.group];
+
+// 填写时按题目取一段起止的哪一头、日期的哪一部分（ai-helpers.js 的 datePart，AI 回 part 时也走它）。
+function partOf(label, part) {
+  return helpers.datePart("2019.09-2023.06", part, { label, placeholder: part === "year" ? "年" : "月" });
+}
+
+test("#301 structure 1: Element year and month dropdowns take the start or end text beside them, grouped by their record", (t) => {
+  const doc = page("element-year-month-split");
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  assert.equal(result.skipped.noLabel, 0);
+  const dates = (group) => result.controls.filter((control) => control.group === group && control.controlKind === "custom-select").map((control) => control.label);
+  const range = ["开始时间 - 年份", "开始时间 - 月份", "结束时间 - 年份", "结束时间 - 月份"];
+  assert.deepEqual(dates("教育经历"), range);
+  assert.deepEqual(dates("工作经历 1"), range);
+  assert.deepEqual(dates("工作经历 2"), range);
+  assert.deepEqual(result.controls.filter((control) => control.label === "公司名称").map(row), [["公司名称", "工作经历 1"], ["公司名称", "工作经历 2"]]);
+  assert.deepEqual(range.map((label) => partOf(label, /年份/.test(label) ? "year" : "month")), ["2019", "09", "2023", "06"]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 structure 1: a year dropdown whose placeholder disappears after picking still matches its scan", (t) => {
+  const doc = page("element-year-month-split");
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  const years = result.controls.filter((control) => /年份$/.test(control.label));
+  assert.equal(years.length, 6);
+  // 有的下拉选好值以后占位文字就没了（#301 Moka 年 / 月）：已经填了的这一格不能让同一组别的格认不出来。
+  years.forEach((control) => control.element.removeAttribute("placeholder"));
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+  // 题目文字换了还是要认出来。
+  doc.querySelector(".time-text").textContent = "入学时间";
+  assert.equal(scanner.isBindingCurrent(result.controls.find((control) => control.label === "开始时间 - 年份"), doc, { isVisible }), false);
+});
+
+test("#301 structure 2: four year/month dropdowns under a block heading become the start and end of that question", (t) => {
+  const doc = page("month-range-heading");
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  assert.equal(result.skipped.noLabel, 0);
+  const dates = result.controls.filter((control) => control.controlKind === "custom-select");
+  assert.deepEqual(dates.map(row), [
+    ["就读时间（开始） - 年份", "教育经历"], ["就读时间（开始） - 月份", "教育经历"],
+    ["就读时间（结束） - 年份", "教育经历"], ["就读时间（结束） - 月份", "教育经历"],
+    ["起止时间（开始） - 年份", "工作经历"], ["起止时间（开始） - 月份", "工作经历"],
+    ["起止时间（结束） - 年份", "工作经历"], ["起止时间（结束） - 月份", "工作经历"]
+  ]);
+  // 「至」只是两头中间的连接字，不是题目。
+  assert.ok(!result.controls.some((control) => control.label === "至"));
+  // 「至今」勾选跟着所在经历，不把「起止时间」当区块。
+  assert.deepEqual(result.controls.filter((control) => control.controlKind === "checkbox").map(row), [["至今", "教育经历"], ["至今", "工作经历"]]);
+  assert.deepEqual(dates.slice(0, 4).map((control) => partOf(control.label, /年份/.test(control.label) ? "year" : "month")), ["2019", "09", "2023", "06"]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 structure 3: separate start and end date pickers take the question before them and stay in their record", (t) => {
+  const doc = page("date-pair-placeholder");
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  const pickers = result.controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.rangePart, control.group]), [
+    ["项目时间（开始）", "开始", "添加项目经历"], ["项目时间（结束）", "结束", "添加项目经历"],
+    ["起止时间（开始）", "开始", "实习经历"], ["起止时间（结束）", "结束", "实习经历"]
+  ]);
+  // 别的题分组照旧。
+  assert.deepEqual(result.controls.filter((control) => control.controlKind !== "date-picker").map(row), [
+    ["项目名称", "添加项目经历"], ["项目职务", "添加项目经历"], ["项目描述", "添加项目经历"],
+    ["公司名称", "实习经历"], ["职位名称", "实习经历"]
+  ]);
+  assert.deepEqual(pickers.map((control) => helpers.rangeDateValue("2019.09-2023.06", control.label)), ["2019.09", "2023.06", "2019.09", "2023.06"]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 structure 4: a Moka range title is the dates' question, not the section of the fields after it", (t) => {
+  const doc = page("moka-range-title");
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  assert.ok(!result.controls.some((control) => control.section === "起止时间"));
+  assert.deepEqual(result.controls.filter((control) => control.section === "工作经历").map(row), [
+    ["起止时间（开始）", "工作经历 1"], ["起止时间（结束）", "工作经历 1"], ["公司名称", "工作经历 1"], ["职位名称", "工作经历 1"],
+    ["起止时间（开始）", "工作经历 2"], ["起止时间（结束）", "工作经历 2"], ["公司名称", "工作经历 2"], ["职位名称", "工作经历 2"]
+  ]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 structure 5: a table with one field per row numbers each education record as a whole", (t) => {
+  const doc = page("table-row-per-field");
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  const education = result.controls.filter((control) => control.section.startsWith("教育背景"));
+  assert.equal(education.length, 20);
+  assert.deepEqual(education.map((control) => control.recordIndex), [1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4]);
+  assert.ok(education.every((control) => control.group === `${control.section} ${control.recordIndex}`));
+  assert.ok(result.controls.filter((control) => control.section === "基本信息").every((control) => !control.recordIndex));
+});
+
+test("#301 a run of fields only becomes records when every run repeats the same questions", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>教育经历</h3><table>
+    <tr><td>学校</td><td><input></td></tr><tr><td>专业</td><td><input></td></tr>
+    <tr><td>学校</td><td><input></td></tr><tr><td>学位</td><td><input></td></tr>
+    </table></form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  assert.ok(scan(doc).controls.every((control) => !control.recordIndex));
+});
