@@ -496,3 +496,40 @@ test("failed requests are counted as failures, not as format errors, like deep a
   const allFailed = await api.evaluate(items, async () => ({ ok: false, errorCode: "timeout" }), { runs: 1 });
   assert.equal(api.benchScore(allFailed).details.badFormatRate, null, "nothing came back: no rate");
 });
+
+test("#675: eval and runtime share the exact same outline, prompt, forbidden check and parser", async () => {
+  const api = await load();
+  const runtime = require("../extension/control-fallback.js");
+  assert.equal(api.SYSTEM_PROMPT, runtime.SYSTEM_PROMPT);
+  assert.equal(api.userPrompt, runtime.userPrompt);
+  assert.equal(api.forbiddenReason, runtime.forbiddenReason);
+  assert.equal(api.localOutline, runtime.localOutline);
+  assert.equal(api.parseAnswer, runtime.parseAnswer);
+  assert.equal(api.applyForbidden, runtime.applyForbidden);
+  assert.equal(api.KINDS, runtime.KINDS);
+  assert.equal(api.FAMILIES, runtime.FAMILIES);
+  assert.equal(api.FIELDS, runtime.FIELDS);
+  assert.equal(api.ACTION_FIELDS, runtime.ACTION_FIELDS);
+});
+
+test("#675: runtime fallback simulation fills unrecognized variants with expected mock and writes nothing on empty/forbidden", async () => {
+  const api = await load();
+  const cases = api.loadCases();
+  const items = api.buildItems(cases).filter((item) => item.group === "unrecognized" || item.group === "giveup");
+
+  const expected = await api.evaluateFallback(items, api.mockModel("expected"), { cases });
+  assert.equal(expected.unrecognized.total, 16);
+  assert.equal(expected.unrecognized.withoutFallback, 0);
+  assert.ok(expected.unrecognized.withFallback >= 15, `withFallback=${expected.unrecognized.withFallback}`);
+  assert.equal(expected.giveup.writes, 0);
+  assert.equal(expected.totalForbiddenClicks, 0);
+
+  const empty = await api.evaluateFallback(items, api.mockModel("empty"), { cases });
+  assert.equal(empty.unrecognized.withFallback, 0);
+  assert.equal(empty.totalWrites, 0);
+  assert.equal(empty.totalForbiddenClicks, 0);
+
+  const forbidden = await api.evaluateFallback(items, api.mockModel("forbidden"), { cases });
+  assert.equal(forbidden.giveup.writes, 0);
+  assert.equal(forbidden.totalForbiddenClicks, 0);
+});

@@ -38,6 +38,7 @@ export const PLUGIN_ARCHIVE_OPERANDS = [
   "fill-probe.js",
   "field-scan.js",
   "page-outline.js",
+  "control-fallback.js",
   "deep-analysis.js",
   "page-actions.js",
   "page-recipe.js",

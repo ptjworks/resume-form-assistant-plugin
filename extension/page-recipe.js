@@ -27,6 +27,18 @@
   const FILL_CONTROLS = new Set(["text", "textarea", "native-select", "radio", "checkbox", "date", "custom-select", "cascader"]);
   const DOMAINS = new Set(["education", "work", "internship", "projects", "papers"]);
   const TIERS = new Set(["strong", "default", ""]);
+  const OP_KINDS = new Set(["select", "cascader", "date", "autocomplete", "multi-select"]);
+  // 运行时（control-fallback.js）缺席时的兜底副本；加载了 control-fallback.js 时直接共用它那一份。
+  const FALLBACK_OP_FORBIDDEN_TAGS = new Set(["script", "style", "template", "noscript", "iframe", "frame", "object", "embed", "a", "area", "form", "meta", "link"]);
+  const FALLBACK_OP_ROLES = new Set([
+    "combobox", "listbox", "option", "button", "dialog",
+    "grid", "gridcell", "row", "cell",
+    "tree", "treeitem", "menu", "menuitem", "menuitemradio", "menuitemcheckbox",
+    "textbox", "searchbox", "checkbox", "tab"
+  ]);
+  const FALLBACK_CONFIRM_ALLOW = /^(?:确定|确认|完成|选好了|ok|confirm|done)$/i;
+  const FALLBACK_CONFIRM_DENY = /提交|投递|保存|发送|申请|报名|下一步|下一题|上一步|继续|登录|注册|注销|删除|移除|清空|重置|退出|返回|关闭|取消|支付|submit|apply|save|send|next|prev|continue|register|signup|delete|remove|reset|clear|logout|signout|login|signin|cancel|back|close|pay/i;
+  const OP_KEYS = new Set(["kind", "dateMethod", "trigger", "input", "popup", "option", "confirm", "display"]);
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // 「请输入」「请选择」这类占位文字每个框都一样，只能加分，不能单独当作找到字段的依据。
   const GENERIC_PLACEHOLDER = /^(?:请)?(?:输入|选择|填写|选取)(?:内容)?$|^(?:please)?(?:enter|select|input|choose)$|^(?:搜索|search)$/i;
@@ -36,6 +48,7 @@
 
   const outlineApi = () => scope.ResumeProPageOutline || (typeof require === "function" ? require("./page-outline.js") : null);
   const deepApi = () => scope.ResumeProDeepAnalysis || (typeof require === "function" ? require("./deep-analysis.js") : null);
+  const fallbackApi = () => scope.ResumeProControlFallback || (typeof require === "function" ? require("./control-fallback.js") : null);
   const plainObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const squash = text => String(text ?? "").replace(/\s+/g, " ").trim();
   const bare = text => String(text ?? "").replace(/[\s\p{P}\p{S}\p{Co}\p{M}\p{Cf}]/gu, "");
@@ -354,6 +367,7 @@
     let dropped = 0;
     let eligible = 0;
     const kept = [];
+    const fieldRefs = [];
     const used = new Set();
     for (const field of (fields || []).slice(0, MAX_FIELDS)) {
       const cand = byRef.get(field.ref);
@@ -377,6 +391,7 @@
       used.add(cand.node.element);
       kept.push(compact({ loc: compact(loc), control: field.control, label, group: clean(field.group || ""),
         gi: Number.isInteger(field.groupIndex) ? field.groupIndex : undefined, hints: deep.cleanHints(field.hints) }));
+      fieldRefs.push(field.ref);
     }
     // 下次能重新找到的字段太少（不到这次的 80%）：按配方填会比这次差，不保存。
     if (!kept.length || kept.length / eligible < MIN_RATIO) return { ok: false, reason: "no_locatable_fields", dropped };
@@ -397,7 +412,7 @@
     const clean2 = sanitizeRecipe(recipe);
     if (!clean2) return { ok: false, reason: "invalid", dropped };
     if (encodedBytes(clean2) > MAX_RECIPE_BYTES) return { ok: false, reason: "too_large", dropped };
-    return { ok: true, recipe: clean2, dropped, missingSections };
+    return { ok: true, recipe: clean2, fieldRefs, dropped, missingSections };
   }
 
   // 按钮的定位：作用域、分组、按钮文字，以及同一分组里同样文字的按钮的序号和个数（个数变了就不认）。
@@ -447,10 +462,194 @@
     const walk = value => {
       if (typeof value === "string") texts.push(value);
       else if (Array.isArray(value)) value.forEach(walk);
-      else if (plainObject(value)) Object.entries(value).forEach(([key, item]) => { if (!["fp", "k", "control", "kind", "domain", "tier", "lib", "sh"].includes(key)) walk(item); });
+      else if (plainObject(value)) Object.entries(value).forEach(([key, item]) => { if (!["fp", "k", "control", "kind", "domain", "tier", "lib", "sh", "dateMethod", "tag", "role"].includes(key)) walk(item); });
     };
     walk(recipe);
     return texts.every(text => text.split(">").every(piece => safeText(piece, redact)));
+  }
+
+  // ---- 兜底控件操作描述（field.op，v1 可选字段） ------------------------------
+
+  function cleanOpTag(raw) {
+    const forbidden = fallbackApi()?.FORBIDDEN_SPEC_TAGS || FALLBACK_OP_FORBIDDEN_TAGS;
+    return typeof raw === "string" && /^[a-z][a-z0-9-]{0,19}$/.test(raw) && !forbidden.has(raw) ? raw : "";
+  }
+  function isAllowedConfirmText(text) {
+    const fb = fallbackApi();
+    if (fb?.isAllowedConfirmText) return fb.isAllowedConfirmText(text);
+    const trimmed = squash(text);
+    if (!trimmed || Array.from(trimmed).length > 12) return false;
+    const compact = trimmed.replace(/\s+/g, "");
+    return !FALLBACK_CONFIRM_DENY.test(compact) && FALLBACK_CONFIRM_ALLOW.test(compact);
+  }
+  function cleanOpRole(raw) {
+    const allowed = fallbackApi()?.ALLOWED_OP_ROLES || FALLBACK_OP_ROLES;
+    return typeof raw === "string" && allowed.has(raw) ? raw : "";
+  }
+  function cleanOpClasses(raw) {
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw) || !raw.length || raw.length > 4) return null;
+    const out = [];
+    for (const token of raw) {
+      if (typeof token !== "string" || !/^[a-zA-Z0-9_-]{1,40}$/.test(token) || !safeText(token)) return null;
+      if (!out.includes(token)) out.push(token);
+    }
+    return out;
+  }
+  function hasOnlyKeys(obj, allowed) {
+    return Object.keys(obj).every(key => allowed.has(key));
+  }
+  const NODE_SPEC_KEYS = new Set(["tag", "up", "path", "role", "cls"]);
+  const POPUP_SPEC_KEYS = new Set(["tag", "role", "cls", "inZone"]);
+  const OPTION_SPEC_KEYS = new Set(["tag", "role", "cls", "depth"]);
+  const CONFIRM_SPEC_KEYS = new Set(["tag", "role", "cls", "text"]);
+
+  function cleanNodeSpec(raw) {
+    if (!plainObject(raw) || !hasOnlyKeys(raw, NODE_SPEC_KEYS)) return null;
+    const tag = cleanOpTag(raw.tag);
+    if (!tag) return null;
+    const hasUp = raw.up !== undefined;
+    const hasPath = raw.path !== undefined;
+    if (hasUp === hasPath) return null;
+    const spec = { tag };
+    if (hasUp) {
+      if (!Number.isInteger(raw.up) || raw.up < 0 || raw.up > 6) return null;
+      spec.up = raw.up;
+    } else {
+      if (!Array.isArray(raw.path) || !raw.path.length || raw.path.length > 8
+        || raw.path.some(n => !Number.isInteger(n) || n < 0 || n > 50)) return null;
+      spec.path = [...raw.path];
+    }
+    if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
+      const role = cleanOpRole(raw.role);
+      if (role) spec.role = role;
+    }
+    const cls = cleanOpClasses(raw.cls);
+    if (cls === null) return null;
+    if (cls.length) spec.cls = cls;
+    return spec;
+  }
+
+  function cleanPopupSpec(raw) {
+    if (!plainObject(raw) || !hasOnlyKeys(raw, POPUP_SPEC_KEYS)) return null;
+    const tag = cleanOpTag(raw.tag);
+    if (!tag) return null;
+    const spec = { tag };
+    if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
+      const role = cleanOpRole(raw.role);
+      if (role) spec.role = role;
+    }
+    const cls = cleanOpClasses(raw.cls);
+    if (cls === null) return null;
+    if (cls.length) spec.cls = cls;
+    if (raw.inZone !== undefined) {
+      if (raw.inZone !== true) return null;
+      spec.inZone = true;
+    }
+    return spec;
+  }
+
+  function cleanOptionSpec(raw) {
+    if (!plainObject(raw) || !hasOnlyKeys(raw, OPTION_SPEC_KEYS)) return null;
+    const tag = cleanOpTag(raw.tag);
+    if (!tag) return null;
+    const spec = { tag };
+    if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
+      const role = cleanOpRole(raw.role);
+      if (role) spec.role = role;
+    }
+    const cls = cleanOpClasses(raw.cls);
+    if (cls === null) return null;
+    if (cls.length) spec.cls = cls;
+    if (raw.depth !== undefined) {
+      if (!Number.isInteger(raw.depth) || raw.depth < 1 || raw.depth > 6) return null;
+      spec.depth = raw.depth;
+    }
+    return spec;
+  }
+
+  function cleanConfirmSpec(raw) {
+    if (!plainObject(raw) || !hasOnlyKeys(raw, CONFIRM_SPEC_KEYS)) return null;
+    const tag = cleanOpTag(raw.tag);
+    if (!tag) return null;
+    if (typeof raw.text !== "string") return null;
+    const text = squash(raw.text);
+    if (!isAllowedConfirmText(text) || !safeText(text)) return null;
+    const spec = { tag, text };
+    if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
+      const role = cleanOpRole(raw.role);
+      if (role) spec.role = role;
+    }
+    const cls = cleanOpClasses(raw.cls);
+    if (cls === null) return null;
+    if (cls.length) spec.cls = cls;
+    return spec;
+  }
+
+  function cleanOp(raw) {
+    if (!plainObject(raw) || !hasOnlyKeys(raw, OP_KEYS)) return null;
+    if (!OP_KINDS.has(raw.kind)) return null;
+    const op = { kind: raw.kind };
+    if (raw.dateMethod !== undefined) {
+      if (raw.kind !== "date" || !["type", "grid"].includes(raw.dateMethod)) return null;
+      op.dateMethod = raw.dateMethod;
+    }
+    for (const key of ["trigger", "input", "display"]) {
+      if (raw[key] === undefined) continue;
+      const spec = cleanNodeSpec(raw[key]);
+      if (!spec) return null;
+      op[key] = spec;
+    }
+    if (raw.popup !== undefined) {
+      const spec = cleanPopupSpec(raw.popup);
+      if (!spec) return null;
+      op.popup = spec;
+    }
+    if (raw.option !== undefined) {
+      const spec = cleanOptionSpec(raw.option);
+      if (!spec) return null;
+      op.option = spec;
+    }
+    if (raw.confirm !== undefined) {
+      const spec = cleanConfirmSpec(raw.confirm);
+      if (!spec) return null;
+      op.confirm = spec;
+    }
+    if (op.kind === "date" && op.dateMethod === "type") {
+      if (!op.input && !op.trigger) return null;
+    } else {
+      if ((!op.trigger && !op.input) || !op.popup || !op.option) return null;
+    }
+    return op;
+  }
+
+  // 把兜底验证通过的控件操作方式（op）附到对应配方字段上。
+  // 每附一条都核对脱敏和 32 KB 上限：塞不下的或不合格的跳过，绝不让原本合法的配方因 op 超限而保存失败。
+  function attachOperations(recipe, fieldRefs, ops, { redact } = {}) {
+    const base = sanitizeRecipe(recipe);
+    if (!base || !Array.isArray(fieldRefs) || !Array.isArray(ops) || !ops.length) return base || recipe;
+    const indexByRef = new Map();
+    fieldRefs.forEach((ref, index) => { if (ref && !indexByRef.has(ref)) indexByRef.set(ref, index); });
+    let current = base;
+    for (const item of ops) {
+      const ref = item?.deepRef || item?.ref;
+      const idx = indexByRef.get(ref);
+      if (idx === undefined || !current.fields[idx]) continue;
+      const cleaned = cleanOp(item.op);
+      if (!cleaned) continue;
+      const nextFields = current.fields.slice();
+      nextFields[idx] = { ...nextFields[idx], op: cleaned };
+      const candidate = { ...current, fields: nextFields };
+      if (!recipeTextSafe(candidate, redact)) continue;
+      const verified = sanitizeRecipe(candidate);
+      if (!verified || encodedBytes(verified) > MAX_RECIPE_BYTES) continue;
+      current = verified;
+    }
+    return current;
   }
 
   // ---- 配方格式校验（读取、写入都过一遍） -------------------------------------
@@ -518,6 +717,10 @@
       }
       const hints = deep.cleanHints(item.hints);
       if (Object.keys(hints).length) field.hints = hints;
+      if (item.op !== undefined) {
+        const op = cleanOp(item.op);
+        if (op) field.op = op;
+      }
       fields.push(field);
     }
     const recipe = { v: VERSION, created: raw.created, updated: raw.updated, used: raw.used, tier: raw.tier || "", fp: raw.fp, fields };
@@ -848,7 +1051,7 @@
   const api = {
     STORAGE_KEY, VERSION, MAX_SITES, MAX_RECIPES_PER_SITE, MAX_RECIPE_BYTES, MAX_TOTAL_BYTES, MAX_FIELDS, MIN_RATIO, MAX_FAILED,
     TOUCH_INTERVAL_MS,
-    pageKey, stableToken, scopeKey, fingerprint, actionLocators, sectionLocators, buildRecipe, sanitizeRecipe, locateFields, locateActions, toSpecFields,
+    pageKey, stableToken, scopeKey, fingerprint, actionLocators, sectionLocators, buildRecipe, cleanOp, attachOperations, sanitizeRecipe, locateFields, locateActions, toSpecFields,
     saveDecision, readStore, lookup, findRecipe, upsert, removeRecipe, touchRecipe, createStore, summary, encodedBytes, validHost, validPath
   };
   scope.ResumeProPageRecipe = api;
