@@ -260,7 +260,8 @@ test("一键填写 where no control can be read is a scan error, not a page that
   const result = await p.run();
   assert.deepEqual(p.requests, []);
   assert.equal(result.outcome, "failed");
-  assert.equal(p.ui.status.textContent, "读这个页面的表单时出错了。可以试试下方的「深度分析本页」。");
+  // #674 还没选过同意、侧栏没开：请用户打开侧栏同意。
+  assert.equal(p.ui.status.textContent, "读这个页面的表单时出错了。打开侧栏点同意，就接着用深度分析再找一次。");
   exceptionReport(p);
   const failed = p.reports.find((report) => report.kind === "fill_failed");
   assert.ok(failed, JSON.stringify(p.reports));
@@ -284,7 +285,8 @@ test("一键填写 still calls it a scan error when only a header search box cou
     setup: (doc) => doc.querySelectorAll("form input").forEach((el) => throwOn(el, "labels")) });
   await p.run();
   assert.deepEqual(p.requests, []);
-  assert.equal(p.ui.status.textContent, "读这个页面的表单时出错了。可以试试下方的「深度分析本页」。");
+  // #674 还没选过同意、侧栏没开：请用户打开侧栏同意。
+  assert.equal(p.ui.status.textContent, "读这个页面的表单时出错了。打开侧栏点同意，就接着用深度分析再找一次。");
   exceptionReport(p);
   const failed = p.reports.find((report) => report.kind === "fill_failed");
   assert.ok(failed, JSON.stringify(p.reports));
@@ -316,7 +318,8 @@ test("a scan that throws before it is done is reported with its type and place, 
   const result = await p.run();
   assert.deepEqual(p.requests, []);
   assert.equal(result.outcome, "failed");
-  assert.equal(p.ui.status.textContent, "读这个页面的表单时出错了。可以试试下方的「深度分析本页」。");
+  // #674 还没选过同意、侧栏没开：请用户打开侧栏同意。
+  assert.equal(p.ui.status.textContent, "读这个页面的表单时出错了。打开侧栏点同意，就接着用深度分析再找一次。");
   assert.doesNotMatch(p.ui.status.textContent + p.ui.diag.value, /boom|TypeError: /);
   exceptionReport(p);
   // 填写诊断：扫描阶段、错误码 scan_exception，页面结构是补跑探测得到的。

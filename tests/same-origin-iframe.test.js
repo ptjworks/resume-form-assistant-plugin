@@ -94,7 +94,7 @@ test("when the fill read a frame and could not title a form's worth of its input
     custom: { total: 0, byLibrary: {} }, editButtons: 0, locked: 0, shadowHosts: 0 };
   const framed = { ...EMPTY, editButtons: 2, frames: { total: 1, crossOrigin: 0, frameInputs: 58 } };
   assert.equal(probeApi.emptyPageHint(framed, { form: true, deepAvailable: true, frameUntitled: 20 }),
-    "表单在网页的内嵌框架里，一键填写没认出字段。可以试试下方的「深度分析本页」。");
+    "表单在网页的内嵌框架里，一键填写没认出字段。接下来用深度分析再找一次。");
   assert.equal(probeApi.emptyPageHint(framed, { form: true, frameUntitled: 3 }), "表单在网页的内嵌框架里，一键填写没认出字段。可以把侧栏的「填写诊断」复制给我们。");
   // 框架里只有一两个认不出的框（搜索框、客服输入框），或者没有一键填写的扫描结果（深度分析的空结果提示）：还是先说「编辑」。
   assert.match(probeApi.emptyPageHint(framed, { form: true, frameUntitled: 2 }), /先点网页上的「编辑」/);
@@ -211,7 +211,8 @@ test("a frame whose inputs the scan cannot title says the form is in a frame, no
   const page = await openFramedPage({ top: `${SHELL}<iframe id="main"></iframe>`, frames: { main: "<div><input><input><textarea></textarea></div>" } });
   const result = await page.fill();
   assert.equal(result.fieldCount, 0);
-  assert.equal(result.error, "没找到可填写的输入框。表单在网页的内嵌框架里，一键填写没认出字段。可以试试下方的「深度分析本页」。");
+  // #674 还没选过同意、侧栏没开：请用户打开侧栏同意。
+  assert.equal(result.error, "没找到可填写的输入框。表单在网页的内嵌框架里，一键填写没认出字段。打开侧栏点同意，就接着用深度分析再找一次。");
   assert.equal(page.reports.length, 1);
   for (const line of ["error_category: iframe_same_origin", "dom_inputs: 41", "visible_fields: 3", "drop_reasons: invisible=38,no_label=3"]) {
     assert.ok(lines(page.reports[0].diagnostics).includes(line), `${line}\n${page.reports[0].diagnostics}`);

@@ -261,8 +261,9 @@
     + "static html htm shtml php jsp aspx asp do action").split(" "));
   // `generic`: custom selects the fill handled on its generic path (北森), which carry no library class.
   const LIBRARY_NAMES = ["antd", "element", "arco", "iview", "semi", "vant", "layui", "mui", "yui", "ui5", "generic", "boss", "other"];
-  // How a fill was started (#301): the side panel's 一键填写, 深度分析本页, a 本站配方 run, AI 辅助新增条目.
-  const ENTRIES = ["panel", "deep", "recipe", "assist", "other"];
+  // How a fill was started (#301): the side panel's 一键填写, a deep analysis (重新识别), the deep analysis that
+  // follows a one-click fill with gaps (#674, auto_deep), a 本站配方 run, AI 辅助新增条目.
+  const ENTRIES = ["panel", "deep", "auto_deep", "recipe", "assist", "other"];
   // What an unfilled select's popup showed: a list (by role) and whether it had any option, a calendar, or nothing opened at all.
   const LISTS = ["listbox", "tree", "menu", "component"];
   const OPENED = [...LISTS, "calendar", "none"];
