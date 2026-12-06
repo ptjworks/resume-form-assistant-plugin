@@ -184,8 +184,9 @@ test("以机器人为条件的说法是蜜罐，照样不填；以资料为条�
   // 条件说的是资料（有没有、是不是）的，照常填。
   assert.equal(check({ label: "个人博客（如果没有，请勿填写）" }, blog, "a.example.com"), "");
   assert.equal(check({ label: "Website (if you have none, leave this field blank)" }, blog, "a.example.com"), "");
-  // 「机器」「人类」只是条件里一个词的开头：说的是职业、专业，照常是条件。
+  // 「机器」「real」「人类」只是条件里一个词的开头：说的是职业、专业，照常是条件。
   assert.equal(check({ label: "Website (if you are a machine operator, leave this field blank)" }, blog, "a.example.com"), "");
+  assert.equal(check({ label: "If you are a real estate agent, leave this field blank" }, blog, "a.example.com"), "");
   assert.equal(check({ label: "个人博客（如果是人类学专业的学生，请勿填写）" }, blog, "a.example.com"), "");
 });
 
@@ -207,11 +208,15 @@ test("日期格式只写在分组名里：在职那段的结束日期文本框�
   assert.equal(check({ label: "To", group: "Work Experience 1 (MM/YYYY)" }, span, "至今"), "current_end");
   assert.equal(check({ label: "结束时间", group: "工作经历 1（格式：YYYY-MM）" }, span, "至今"), "current_end");
   assert.equal(check({ label: "To", group: "Work Experience 1 (MM/YYYY or Present)" }, span, "至今"), "");
+  // 括号里的格式说明和题目上一样认「目前」「Current」这些说法。
+  assert.equal(check({ label: "结束时间", group: "工作经历 1（格式：YYYY-MM，目前在职）" }, span, "至今"), "");
+  assert.equal(check({ label: "To", group: "Work Experience 1 (MM/YYYY or Current)" }, span, "至今"), "");
   // 分组名是公司和起止时间（没有格式要求）的不算；单独的 MM、DD 多半是公司简称，也不算。
   assert.equal(check({ label: "结束时间", group: "衡远科技 2025.09- 1" }, span, "至今"), "");
   assert.equal(check({ label: "结束时间", group: "工作经历 1 MM科技" }, span, "至今"), "");
+  assert.equal(check({ label: "结束时间", group: "工作经历 1 DD科技" }, span, "至今"), "");
   assert.equal(check({ label: "To", group: "Work Experience 1 DD Inc" }, span, "至今"), "");
-  // 分组名里的「Current」「目前」多半是区块名（「Current Employment」），不当成可以填「至今」。
+  // 括号外面的「Current」「目前」是区块名（「Current Employment」），不当成可以填「至今」。
   assert.equal(check({ label: "To", group: "Current Employment 1 (MM/YYYY)" }, span, "至今"), "current_end");
 });
 

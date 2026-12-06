@@ -1176,9 +1176,11 @@
   const PRESENT_ALLOWED = /至今|在职|目前|现在|\bpresent\b|\bcurrent(?:ly)?\b|\bnow\b/i;
   // 格式只写在分组名里的（「Work Experience 1 (MM/YYYY)」）也算。分组名常带公司和起止时间（「衡远科技 2025.09-」），
   // 只认明写的格式（YYYY，或 MM/YY 这样两个连写），不认日期本身，也不认单独的 MM、DD（多半是公司简称）。
-  // 分组名里说了可以填「至今」「Present」的照填；「Current」「目前」在分组名里多半是区块名（「Current Employment」），不算。
+  // 分组名里说了可以填「至今」「Present」的照填；括号里的格式说明和题目上一样认「目前」「Current」这些说法
+  // （「工作经历 1（格式：YYYY-MM，目前在职）」）。括号外面的「Current」「目前」是区块名（「Current Employment」），不算。
   const DATE_FORMAT_IN_GROUP = /\byyyy\b|\b(?:yy|mm|dd)\s*[-/.年月]\s*(?:yyyy|yy|mm|dd)\b|格式/i;
   const PRESENT_IN_GROUP = /至今|\bpresent\b/i;
+  const GROUP_NOTE = /\([^()]*\)/g;
 
   // 资料目录给记录起的名字（「奖励3-名称」「实习2公司」）→ { label, index }。认不出是哪一类记录的给 null。
   function recordOfKey(key) {
@@ -1347,7 +1349,8 @@
       const hint = [field?.label, field?.placeholder, field?.ariaLabel].filter(Boolean).join(" ");
       const groupHint = String(field?.group ?? "").normalize("NFKC");
       const format = DATE_FORMAT_HINT.test(hint) || DATE_FORMAT_IN_GROUP.test(groupHint);
-      const present = PRESENT_ALLOWED.test(hint) || PRESENT_IN_GROUP.test(groupHint);
+      const present = PRESENT_ALLOWED.test(hint) || PRESENT_IN_GROUP.test(groupHint)
+        || (groupHint.match(GROUP_NOTE) || []).some((note) => PRESENT_ALLOWED.test(note));
       if (!["date-picker", "select", "radio"].includes(field?.inputType) && format && !present) return "current_end";
     }
     return "";
