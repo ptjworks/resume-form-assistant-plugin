@@ -1039,8 +1039,18 @@
   // 范围：从控件往上，只装着这几个日期控件（和「至今」勾选）的最大一层；题目从这一层里控件前面的字找，没有再看这一层前面紧挨着的兄弟。
   // 题目要像在问时间（带时间、日期、起止这类字）：卡片标题「工作经历 1」不能被当成题目、把所在区块抢走。
   const DATE_QUESTION = /时间|日期|年月|起止|期间|时段|\b(?:date|period|time|duration)\b/i;
-  // 题目只说了一段起止的一头。
-  const ONE_SIDE = /开始|起始|结束|截止|终止|入学|毕业|入职|离职|\b(?:start|from|begin|end|until)\b/i;
+  // 题目只说了一段起止的一头（「开始时间」）：两头都说了（「开始和结束时间」）、都没说（「起止时间」）的不算。
+  const START_WORDS = /开始|起始|入学|入职|\b(?:start|from|begin)\b/i;
+  const END_WORDS = /结束|截止|终止|毕业|离职|\b(?:end|until)\b/i;
+  function oneSided(text) {
+    return START_WORDS.test(text) !== END_WORDS.test(text);
+  }
+
+  // 题目是 label / title / 标题类元素里的字，和表单项里明确标出的题目一样可靠（STRONG_SOURCES）；
+  // 只是一段普通文字、或拿占位文字当题目的，按松散文字算。
+  function dateSource(kind, labelEl) {
+    return labelEl && (isLabelLike(labelEl) || isHeadingLike(labelEl)) ? kind : `${kind}-text`;
+  }
   const RANGE_SEPARATOR = /^(?:至|到|~|～|-|—|–|―|－|to)$/i;
   const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
   // 年、月、日三档：认法、题目里的叫法。
@@ -1159,11 +1169,11 @@
     if (!question) {
       question = dateQuestion(lead, scope) || scopeSiblingQuestion(scope, ctx);
       // 两组共用的题目只说了一头（「开始时间」年 月 至 年 月）：结束那组说不清是什么，两组都不在这里取。
-      if (groups.length === 2 && question && ONE_SIDE.test(question.text)) return null;
+      if (groups.length === 2 && question && oneSided(question.text)) return null;
       if (groups.length === 2) side = group === 0 ? "开始" : "结束";
     }
     if (!question) return null;
-    return { text: `${question.text}${side ? `（${side}）` : ""} - ${DATE_UNITS[units[index]][1]}`, source: "date-part",
+    return { text: `${question.text}${side ? `（${side}）` : ""} - ${DATE_UNITS[units[index]][1]}`, source: dateSource("date-part", question.labelEl),
       labelEl: question.labelEl, question: scope, dateGroup: { scope, roots, units } };
   }
 
@@ -1197,14 +1207,17 @@
     if (control.rangePart) sides.forEach((side, at) => { if (!side) sides[at] = at === 0 ? "开始" : "结束"; });
     if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
     const question = dateQuestion(scopeLead(found.node, [...roots, ...found.toggles], roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
-    if (question) return { text: question.text, source: "date-range", labelEl: question.labelEl, question: found.node, rangePart: sides[index] };
+    // 前面的题目只说了一头（「开始时间」）：给结束那格会成「开始时间（结束）」，两头都说了，填写时取不出哪一头。改用各自的占位。
+    if (question && !oneSided(question.text)) {
+      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node, rangePart: sides[index] };
+    }
     // 前面没有题目：占位「开始时间」「结束时间」本身说得清，就用它当题目，好让这两格跟着所在经历分组。
     // 题目里已经说了是哪一头（sideInText），不再加「（开始）」。照样记下 rangePart：选好值后占位文字没了，
     // 填写前核对时按位置认出是哪一头，题目用扫描时记下的。
     const placeholder = cleanLabel(squash(attr(control.element, "placeholder")).replace(PLACEHOLDER_PROMPT_PREFIX, ""));
     const own = placeholder || (control.rangePart && control.rangeInLabel ? control.label : "");
     return own && DATE_QUESTION.test(own)
-      ? { text: own, source: "date-range", labelEl: null, question: found.node, rangePart: sides[index], sideInText: true } : null;
+      ? { text: own, source: "date-range-text", labelEl: null, question: found.node, rangePart: sides[index], sideInText: true } : null;
   }
 
   // 占位文字只用来判断能不能填，不当字段名，也不进「加到我的信息」。
@@ -1265,7 +1278,9 @@
     return resolved;
   }
 
-  const STRONG_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
+  // date-part、date-range：年月分开的下拉、开始结束两个日期框，题目是 label / 标题类元素里的字（见 dateSource）。
+  // 以前这类题目经一题多框（clusterLabel）读到时来源是 item，照样算可靠，不因为换了读法被当成表单外的控件。
+  const STRONG_SOURCES = new Set(["explicit", "item", "table", "table-header", "date-part", "date-range"]);
   const OFFERABLE_SOURCES = new Set(["explicit", "item", "item-text", "table", "table-header", "sibling"]);
   // #408 判断「控件一个都没读出来」时不算数的跳过原因：读出错，以及本来就不填的页头、站内搜索、表单外和文件框。
   const UNREADABLE_REASONS = new Set(["scanError", "pageChrome", "siteSearch", "outsideForm", "file"]);

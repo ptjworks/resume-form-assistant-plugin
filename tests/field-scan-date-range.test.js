@@ -19,6 +19,7 @@ function scan(doc) {
 }
 
 const row = (control) => [control.label, control.group];
+const labels = (result) => result.controls.map((control) => control.label);
 
 // 填写时按题目取一段起止的哪一头、日期的哪一部分（ai-helpers.js 的 datePart，AI 回 part 时也走它）。
 function partOf(label, part) {
@@ -138,6 +139,36 @@ test("#301 PR #685 review: start and end pickers named only by their placeholder
   assert.deepEqual(pickers.map((control) => [control.label, control.rangePart, control.group]), [["开始时间", "开始", "项目经历"], ["结束时间", "结束", "项目经历"]]);
   for (const input of doc.querySelectorAll(".ant-picker input")) input.removeAttribute("placeholder");
   assert.ok(pickers.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 PR #685 review: a question naming both ends is shared by the two groups; one naming one end leaves pickers to their placeholders", (t) => {
+  const select = (unit) => `<div class="el-select"><div class="el-input"><input readonly placeholder="${unit}" class="el-input__inner"></div></div>`;
+  const picker = (part) => `<div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="${part}"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="range"><div class="text">开始和结束时间</div>${select("年")}${select("月")}<span>至</span>${select("年")}${select("月")}</div>
+    <div class="el-form-item"><label class="el-form-item__label">项目名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="pair"><div class="text">开始时间</div>${picker("开始时间")}<span>-</span>${picker("结束时间")}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  assert.deepEqual(result.controls.filter((control) => control.controlKind === "custom-select").map((control) => control.label),
+    ["开始和结束时间（开始） - 年份", "开始和结束时间（开始） - 月份", "开始和结束时间（结束） - 年份", "开始和结束时间（结束） - 月份"]);
+  const pickers = result.controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.rangePart]), [["开始时间", "开始"], ["结束时间", "结束"]]);
+  assert.deepEqual(pickers.map((control) => helpers.rangeDateValue("2019.09-2023.06", control.label)), ["2019.09", "2023.06"]);
+});
+
+test("#301 PR #685 review: year and month dropdowns under a labelled date question stay in the form region", (t) => {
+  // 三个有题目的框在一块里，旁边一块是带 label 的「出生日期」和年、月下拉：表单区域按可靠题目算，下拉不能被当成表单外。
+  const doc = new JSDOM(`<!doctype html><body><form>
+    <div class="basic"><label>姓名<input></label><label>手机<input></label><label>邮箱<input></label></div>
+    <div class="birth"><label class="title">出生日期</label><select><option value="">年</option></select><select><option value="">月</option></select></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  assert.deepEqual(labels(result), ["姓名", "手机", "邮箱", "出生日期 - 年份", "出生日期 - 月份"]);
+  assert.equal(result.skipped.outsideForm, 0);
 });
 
 test("#301 a run of fields only becomes records when every run repeats the same questions", (t) => {
