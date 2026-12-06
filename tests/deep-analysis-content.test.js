@@ -585,6 +585,50 @@ test("#674 first time: the page asks in the side panel and sends nothing; 不用
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
 });
 
+// 存储写不进去：Object.assign 碰到只读属性会抛错，和 chrome.storage.local.set 失败一样。
+const lockConsent = (page) => Object.defineProperty(page.storageData, "deepAnalysisConsent",
+  { value: page.storageData.deepAnalysisConsent, writable: false, configurable: true, enumerable: true });
+const unlockConsent = (page) => { const value = page.storageData.deepAnalysisConsent; delete page.storageData.deepAnalysisConsent; if (value !== undefined) page.storageData.deepAnalysisConsent = value; };
+
+test("#674 a no that cannot be saved keeps the question open, so the card comes back and the user can answer again", async () => {
+  const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  await tick();
+  lockConsent(page);
+  assert.equal((await page.ask({ action: "decline" })).ok, false);
+  assert.equal((await page.status()).deepAsk, true, "still asked");
+  assert.equal((await page.ask({ action: "consent", source: "ask" })).ok, false);
+  assert.equal((await page.status()).deepAsk, true);
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
+  unlockConsent(page);
+  assert.equal((await page.ask({ action: "decline" })).ok, true);
+  assert.equal((await page.status()).deepAsk, false);
+  assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: false }));
+});
+
+test("#674 agreeing to 重新识别 while the fill's question is open analyses the whole page, not the fill's follow-on", async () => {
+  const page = deepPage({ consent: false, existing: ["", "", "用户自己填的"], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  await tick();
+  assert.equal((await page.status()).deepAsk, true);
+  assert.equal((await page.ask({ action: "consent" })).ok, true);
+  const done = await page.settle(ended);
+  assert.equal(done.auto, false);
+  assert.equal((await page.status()).deepAsk, false, "the fill's question is closed too");
+  assert.equal("filledIds" in page.aiCalls("AI_FILL")[1], false, "a whole-page analysis is not limited to empty fields");
+});
+
+test("#674 重新分析 after the user turned the follow-on off sends nothing and asks again", async () => {
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: () => ({ success: true, spec: { pageState: "editing", fields: [{ ref: "e9", control: "text" }] } }) });
+  await oneClick(page);
+  assert.equal((await page.settle(ended)).phase, "failed");
+  page.storageData.deepAnalysisConsent = { version: 2, auto: false };
+  assert.deepEqual(await page.ask({ action: "retry" }), { ok: false, error: "consent_required" });
+  await tick();
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 1, "only the first analysis");
+});
+
 test("#674 the old click-to-send consent (version 1) is asked again; agreeing continues this click's fill", async () => {
   const page = deepPage({ consent: { version: 1 }, existing: ["", "", "用户自己填的"], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
   assert.equal((await page.status()).deepConsent, false);
@@ -592,7 +636,7 @@ test("#674 the old click-to-send consent (version 1) is asked again; agreeing co
   await tick();
   assert.equal((await page.status()).deepAsk, true);
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
-  assert.equal((await page.ask({ action: "consent" })).ok, true);
+  assert.equal((await page.ask({ action: "consent", source: "ask" })).ok, true);
   assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }));
   const done = await page.settle(ended);
   assert.equal(done.auto, true);

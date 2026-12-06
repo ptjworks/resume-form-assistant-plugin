@@ -116,7 +116,7 @@ test("#674 the page asks after a fill with gaps: the card shows and nothing is s
   assert.equal(ui.get("task-title").textContent, "接着深度分析？");
   assert.equal(ui.deepCalls().length, 0, "nothing goes to the page before the user answers");
   await ui.click("deep-consent-confirm");
-  assert.deepEqual(ui.deepCalls().map(({ action }) => action), ["consent"]);
+  assert.deepEqual(ui.deepCalls().map(({ action, source }) => [action, source]), [["consent", "ask"]], "the page continues the fill it asked about");
 });
 
 test("#674 不用了 tells the page to remember the no; the card closes", async () => {
@@ -305,7 +305,7 @@ test("#226 删除 asks the page to delete this page's recipe; 重新识别 goes 
   assert.equal(ui.get("task-title").textContent, "重新识别本页？");
   assert.equal(ui.deepCalls().length, 0);
   await ui.click("deep-consent-confirm");
-  assert.deepEqual(ui.deepCalls().map(({ action }) => action), ["consent"]);
+  assert.deepEqual(ui.deepCalls().map(({ action, source }) => [action, source]), [["consent", undefined]], "重新识别 is a whole-page analysis, not the fill's follow-on");
   ui.state.status = { ...ui.state.status, deepConsent: true, recipe: { saved: true } };
   await ui.poll();
   await ui.click("recipe-reanalyze");

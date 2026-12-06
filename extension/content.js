@@ -2306,20 +2306,22 @@
     const controller = deepAnalysis();
     if (!controller) return { ok: false, error: "当前网页无法使用深度分析。" };
     // #674「不用了」：记住不同意，这次只做了常规填写，以后不再问（插件弹窗里可以再打开）。
+    // 记不住就不清掉这次的询问：侧栏按状态把卡片放回来，用户可以再答一次。
     if (action === "decline") {
-      deepAsk = null;
       try {
         await writeDeepConsent(false);
       } catch {
         return { ok: false, error: "没能记住你的选择，请重试。" };
       }
+      deepAsk = null;
       return { ok: true };
     }
     if (action === "start" || action === "consent") {
       if (repeatActive()) return { ok: false, error: "AI 辅助新增正在进行，请先完成或停止。" };
       // 同意：用户在侧栏的说明里点了同意，记住后再开始；记不住就不开始。
-      // 一键填写没填全时问的（deepAsk）：接着那一次，只填空着的题。配方过期时的「重新识别」：整页分析。
-      const asked = deepAskOpen() ? deepAsk : null;
+      // 侧栏答的是一键填写没填全时的询问（source: "ask"）：接着那一次，只填空着的题。
+      // 配方过期时的「重新识别」（没有 source）：整页分析，同时收起那次询问。
+      const asked = action === "consent" && message?.source === "ask" && deepAskOpen() ? deepAsk : null;
       if (action === "consent") {
         try {
           await writeDeepConsent(true);

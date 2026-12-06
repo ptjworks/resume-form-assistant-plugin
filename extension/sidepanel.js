@@ -1001,12 +1001,14 @@
   }
 
   // The page remembers the answer (the panel writes no storage of its own) and only then starts.
+  // 答的是一键填写没填全时的询问就带上 source: "ask"，页面接着那一次；「重新识别」的同意是整页分析。
   async function confirmDeepConsent() {
     if (deepPending) return;
+    const asked = deepAskShown;
     deepConsentOpen = false;
     deepAskShown = false;
     renderDeep();
-    await deepAction("consent");
+    await deepAction("consent", asked ? { source: "ask" } : {});
   }
 
   // 「不用了」：页面记住不同意，以后一键填写没填全也不再问（插件弹窗里可以再打开）。
@@ -1018,7 +1020,7 @@
     await deepAction("decline");
   }
 
-  async function deepAction(action) {
+  async function deepAction(action, extra = {}) {
     if (deepPending) return;
     const requestId = deepView?.requestId || "";
     const bound = ["stop", "confirm", "cancel"].includes(action);
@@ -1029,7 +1031,7 @@
     deepPending = true;
     renderDeep();
     try {
-      const result = await sendToPage({ type: "RESUME_PANEL_DEEP", action, ...(bound ? { requestId } : {}), ...(planId ? { planId } : {}) });
+      const result = await sendToPage({ type: "RESUME_PANEL_DEEP", action, ...extra, ...(bound ? { requestId } : {}), ...(planId ? { planId } : {}) });
       if (result?.error === "consent_required") {
         deepConsentOpen = true;
       } else if (!result?.ok) {
