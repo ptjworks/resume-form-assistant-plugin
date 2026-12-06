@@ -495,3 +495,44 @@ test("跨段同类有锚点条目若年份不同（不限于论文）不合并�
     { group: "获奖经历", key: "奖励2获奖年份", value: "2024" },
   ]);
 });
+
+test("提取年份时跳过开始年份/结束年份等边界字段，两段字段顺序相反的同一经历正常合并", () => {
+  const seg0 = [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1开始年份", value: "2021" },
+    { group: "工作经历", key: "工作1结束年份", value: "2023" },
+  ];
+  const seg1 = [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1结束年份", value: "2023" },
+    { group: "工作经历", key: "工作1开始年份", value: "2021" },
+    { group: "工作经历", key: "工作1工作内容", value: "负责核心平台开发" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, seg1]);
+  assert.deepEqual(merged, [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1开始年份", value: "2021" },
+    { group: "工作经历", key: "工作1结束年份", value: "2023" },
+    { group: "工作经历", key: "工作1工作内容", value: "负责核心平台开发" },
+  ]);
+});
+
+test("续段开头连续两个同类无锚点块都并进上一段最后一条经历，不误并进更早一条", () => {
+  const seg0 = [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1工作内容", value: "甲原有职责" },
+    { group: "工作经历", key: "工作2公司", value: "乙公司" },
+    { group: "工作经历", key: "工作2工作内容", value: "乙原有职责" },
+  ];
+  const seg1 = [
+    { group: "工作经历", key: "工作1工作内容", value: "乙续接职责一" },
+    { group: "工作经历", key: "工作2工作内容", value: "乙续接职责二" },
+  ];
+  const merged = mergeRawParsedSegments([seg0, seg1]);
+  assert.deepEqual(merged, [
+    { group: "工作经历", key: "工作1公司", value: "甲公司" },
+    { group: "工作经历", key: "工作1工作内容", value: "甲原有职责" },
+    { group: "工作经历", key: "工作2公司", value: "乙公司" },
+    { group: "工作经历", key: "工作2工作内容", value: "乙原有职责\n乙续接职责一\n乙续接职责二" },
+  ]);
+});

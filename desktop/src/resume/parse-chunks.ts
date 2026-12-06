@@ -448,12 +448,17 @@ function extractEntityMeta(category: string, fields: readonly EntryField[]) {
 
   const startRaw = findVal(/开始|起始|入学|入职|start/i);
   const endRaw = findVal(/结束|截止|毕业|离职|end/i);
+  const boundaryTimeRe = /开始|起始|入学|入职|start|结束|截止|毕业|离职|end/i;
   const rangeRaw = fields.find(
     (f) => /(?:时间|日期|周期|时段|date|period)/i.test(f.detail)
-      && !/开始|起始|入学|入职|start|结束|截止|毕业|离职|end/i.test(f.detail)
+      && !boundaryTimeRe.test(f.detail)
       && f.value.trim(),
   )?.value ?? "";
-  const yearRaw = findVal(/(?:发表年份|年份|year)/i);
+  const yearRaw = fields.find(
+    (f) => /(?:发表年份|年份|year)/i.test(f.detail)
+      && !boundaryTimeRe.test(f.detail)
+      && f.value.trim(),
+  )?.value ?? "";
 
   const startTokens = extractDateTokens(startRaw);
   const endTokens = extractDateTokens(endRaw);
@@ -654,6 +659,7 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
     }
 
     const seenAnchoredCategoriesInSeg = new Set<string>();
+    const continuationTargetInSeg = new Map<string, KeptEntityEntry | undefined>();
     for (const item of segItems) {
       if (item.kind === "entity") {
         const meta = extractEntityMeta(item.category, item.fields);
@@ -670,12 +676,17 @@ export function mergeRawParsedSegments(segments: ReadonlyArray<readonly ParsedFi
         if (!candidate.hasAnchor) {
           if (segIdx > 0 && !seenAnchoredCategoriesInSeg.has(item.category)) {
             let prevLast: KeptEntityEntry | undefined;
-            for (let k = keptEntities.length - 1; k >= 0; k -= 1) {
-              const existing = keptEntities[k];
-              if (existing.category === item.category && existing.lastSegmentIndex === segIdx - 1) {
-                prevLast = existing;
-                break;
+            if (continuationTargetInSeg.has(item.category)) {
+              prevLast = continuationTargetInSeg.get(item.category);
+            } else {
+              for (let k = keptEntities.length - 1; k >= 0; k -= 1) {
+                const existing = keptEntities[k];
+                if (existing.category === item.category && existing.lastSegmentIndex === segIdx - 1) {
+                  prevLast = existing;
+                  break;
+                }
               }
+              continuationTargetInSeg.set(item.category, prevLast);
             }
             if (
               prevLast
