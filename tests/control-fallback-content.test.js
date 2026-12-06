@@ -908,3 +908,187 @@ test("#677 CodeRabbit 2：兜底写入后页面仍标 aria-invalid 时不算填�
   assert.equal(Boolean(eduField?.op), false, "页面仍标 aria-invalid 的最高学历不记配方 op");
   assert.equal(Boolean(nationField?.op), true, "校验通过的民族正常记配方 op");
 });
+
+test("#677 A3/B6：兜底写入成功后控件节点被替换，填写结果照旧但配方里不记该 op", async (t) => {
+  const page = buildRuntimePage({
+    html: TWO_PICKERS_HTML,
+    analyze: (msg) => {
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" },
+            { ref: refOf("民族"), label: "民族", group: "基本信息", control: "custom-select" }
+          ]
+        }
+      };
+    },
+    fill: (msg) => {
+      const val = { "姓名": "测试用户", "最高学历": "硕士", "民族": "回族" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: val[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 3, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      };
+    },
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig_/) }) };
+        } else {
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "select",
+              popup: findRef(item.outline, /div \.c_list_wrap/),
+              option: findRef(item.outline, /div \.c_opt_cell/),
+              confirm: findRef(item.outline, /button \.c_ok "(?:确定|确认)"/),
+              display: findRef(item.outline, /input\[text\]/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  wireCustomPickers(page.doc);
+  // 模拟兜底写入并复核通过（filled=3）后、产出 fallbackOps 保存配方前，页面把 edu-in 替换成同值的新节点：
+  // 填写结果照旧（filledCount 仍为 3），但该控件绑定已不是原来的节点，绝不能跳过 check() 把 op 收进配方。
+  let replaced = false;
+  const origGetManifest = page.w.chrome.runtime.getManifest;
+  page.w.chrome.runtime.getManifest = () => {
+    const oldEdu = page.doc.getElementById("edu-in");
+    if (!replaced && oldEdu && oldEdu.value === "硕士") {
+      replaced = true;
+      const freshEdu = page.doc.createElement("input");
+      freshEdu.id = "edu-in";
+      freshEdu.name = "degree";
+      freshEdu.readOnly = true;
+      freshEdu.placeholder = "请选择";
+      freshEdu.value = "硕士";
+      oldEdu.replaceWith(freshEdu);
+    }
+    return origGetManifest();
+  };
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 先跑普通填写建立基线（filled=1）。
+  await page.panel({ type: "RESUME_PANEL_FILL" });
+  await page.waitUntil(async () => !(await page.panel({ type: "RESUME_PANEL_STATUS" })).busy);
+  page.doc.getElementById("name-in").value = "";
+
+  await page.panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+  await page.waitUntil(async () => !deep.ACTIVE.includes((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep.phase));
+  const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+  assert.equal(status.deep.phase, "completed", status.deep.message);
+  assert.equal(replaced, true, "确认测试已触发控件替换");
+  assert.match(status.diagnostics, /成功填写：3/, "填写结果照旧记 3 项");
+  assert.equal(page.doc.getElementById("edu-in").value, "硕士", "填写结果照旧保留");
+  assert.equal(page.doc.getElementById("nation-in").value, "回族");
+  const savedRecipe = page.storageData[recipes.STORAGE_KEY]?.sites?.["jobs.example.test"]?.["/apply/*"];
+  assert.ok(savedRecipe, "配方已保存");
+  const eduField = savedRecipe.fields.find((f) => f.label === "最高学历");
+  const nationField = savedRecipe.fields.find((f) => f.label === "民族");
+  assert.equal(Boolean(eduField?.op), false, "绑定已变化的最高学历不把 op 收进配方");
+  assert.equal(Boolean(nationField?.op), true, "绑定未变且复核通过的民族正常收进配方");
+});
+
+test("#677 B5：ai-worker 传 new Set(...) 给 applyForbidden，模型选了〔不可选〕元素即判放弃并带 forbiddenPick", async () => {
+  // 直接核对 applyForbidden 接受 Set
+  const direct = fallback.applyForbidden({ valid: true, ...fullAnswer({ kind: "select", trigger: "e2" }) }, new Set(["e2"]));
+  assert.equal(direct.giveUp, true);
+  assert.equal(direct.forbiddenPick, "trigger");
+  assert.equal(direct.trigger, null);
+
+  // 走 ai-worker 真实路径（ai-worker.js 内部构造 new Set(item.forbidden) 传给 applyForbidden）
+  const env = createWorker(() => ({
+    ok: true, tier: "strong",
+    text: JSON.stringify({
+      c1: fullAnswer({ kind: "select", trigger: "e2" }),
+      c2: fullAnswer({ kind: "select", trigger: "e1" })
+    })
+  }));
+  const reply = await env.ask({
+    type: "AI_CONTROL_FALLBACK", requestId: "fb-b5", step: 1,
+    items: [
+      { id: "c1", outline: "[点开前·控件附近]\ne1 div\n  e2 button[submit] \"提交\" 〔不可选〕", refs: ["e1", "e2"], forbidden: ["e2"] },
+      { id: "c2", outline: "[点开前·控件附近]\ne1 div\n  e3 a(跨页) \"离开\" 〔不可选〕", refs: ["e1", "e3"], forbidden: ["e3"] }
+    ]
+  });
+  assert.equal(reply.success, true);
+  assert.equal(reply.answers.c1.valid, true);
+  assert.equal(reply.answers.c1.giveUp, true, "选了〔不可选〕的 c1 判放弃");
+  assert.equal(reply.answers.c1.forbiddenPick, "trigger", "带 forbiddenPick");
+  assert.equal(reply.answers.c1.trigger, null, "禁止字段被清空");
+  assert.equal(reply.answers.c2.valid, true);
+  assert.equal(reply.answers.c2.giveUp, false, "合法项 c2 不受影响");
+  assert.equal(reply.answers.c2.trigger, "e1");
+});
+
+test("#677 C6：两个控件同时进第二问，都能写入、核对通过且不抛异常", async (t) => {
+  const page = buildRuntimePage({
+    html: TWO_PICKERS_HTML,
+    fill: (msg) => {
+      const val = { "最高学历": "硕士", "民族": "回族" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: val[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      };
+    },
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig_/) }) };
+        } else {
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "select",
+              popup: findRef(item.outline, /div \.c_list_wrap/),
+              option: findRef(item.outline, /div \.c_opt_cell/),
+              confirm: findRef(item.outline, /button \.c_ok "(?:确定|确认)"/),
+              display: findRef(item.outline, /input\[text\]/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  wireCustomPickers(page.doc);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const eduEl = page.doc.getElementById("edu-in");
+  const nationEl = page.doc.getElementById("nation-in");
+  const deepFields = [
+    { fieldId: "deep-edu", controlKind: "custom-select", label: "最高学历", group: "基本信息" },
+    { fieldId: "deep-nation", controlKind: "custom-select", label: "民族", group: "基本信息" }
+  ];
+  const fieldMap = new Map([
+    ["deep-edu", { kind: "element", element: eduEl, root: page.doc.getElementById("edu-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+    ["deep-nation", { kind: "element", element: nationEl, root: page.doc.getElementById("nation-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+  ]);
+  const result = await page.w.ResumeProHighlightTest.handleAiFillClick(
+    { currentTarget: page.doc.createElement("button") }, null,
+    { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+  );
+  const fbCalls = page.aiCalls("AI_CONTROL_FALLBACK");
+  assert.equal(fbCalls.length, 2);
+  assert.equal(fbCalls[1].step, 2);
+  assert.equal(fbCalls[1].items.length, 2, "两个控件同时进第二问");
+  assert.equal(result.outcome, "success", JSON.stringify(result));
+  assert.equal(result.filledCount, 2);
+  assert.equal(result.error, "");
+  assert.equal(eduEl.value, "硕士");
+  assert.equal(nationEl.value, "回族");
+  assert.equal(result.fallbackOps?.length, 2, "两个控件都核对通过并产出 op");
+});

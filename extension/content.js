@@ -5440,7 +5440,7 @@
     }
     const fallbackOps = verifiedControls
       .filter(item => item.fallbackOp && !item.recheckFailed
-        && (!isFieldBindingCurrent(item.element) || Boolean(controlOperator?.check(item.element)?.ok)))
+        && isFieldBindingCurrent(item.element) && Boolean(controlOperator?.check(item.element)?.ok))
       .map(item => item.fallbackOp);
     const fallbackNote = fallbackDroppedCount
       ? `有 ${fallbackDroppedCount} 个失败控件因${

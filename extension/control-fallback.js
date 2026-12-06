@@ -627,7 +627,7 @@
   // 模型在要点、要打字、要找选项的字段里写了标〔不可选〕的元素：代码不照做，这一问直接判为放弃，记一次「选了禁止元素」。
   function applyForbidden(parsed, outline) {
     if (!parsed?.valid || parsed.giveUp) return parsed;
-    const forbidden = outline instanceof Set || Array.isArray(outline) ? outline : outline?.forbidden;
+    const forbidden = typeof outline?.has === "function" || Array.isArray(outline) ? outline : outline?.forbidden;
     const field = ACTION_FIELDS.find((name) => parsed[name] && hasRef(forbidden, parsed[name]));
     if (!field) return parsed;
     const cleared = Object.fromEntries(REF_FIELDS.map((name) => [name, null]));
