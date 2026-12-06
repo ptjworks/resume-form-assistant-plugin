@@ -22,8 +22,8 @@ function layout(w) {
   w.Element.prototype.scrollIntoView = function () {};
 }
 
-// resume：模板里的 { 字段名: 值 }。ai(message, ids)：AI 替身的回复，ids 是题目 → fieldId。
-function page(t, { body, resume, ai, setup, agreed = true }) {
+// resume：模板里的 { 字段名: 值 }；groups：显式多分组模板 [{ name, fields }]。ai(message, ids)：AI 替身的回复，ids 是题目 → fieldId。
+function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true }) {
   const dom = new JSDOM(`<!doctype html><html><head><title>投递简历</title></head><body>${body}</body></html>`,
     { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/apply" });
   const w = dom.window;
@@ -35,8 +35,10 @@ function page(t, { body, resume, ai, setup, agreed = true }) {
   w.document.addEventListener = (type, ...rest) => (type === "DOMContentLoaded" ? undefined : listen(type, ...rest));
   w.__RESUME_PRO_TEST__ = true;
   w.confirm = () => true;
-  const template = { id: "t", name: "虚构模板", groups: [{ name: "基本信息", fields: Object.entries(resume).map(([key, value]) => ({ key, value })) }] };
-  const data = { templates: [{ id: "t", name: "虚构模板", fieldCount: Object.keys(resume).length }], activeTemplate: template,
+  const templateGroups = groups || [{ name: "基本信息", fields: Object.entries(resume).map(([key, value]) => ({ key, value })) }];
+  const fieldCount = templateGroups.reduce((sum, g) => sum + (g.fields?.length || 0), 0);
+  const template = { id: "t", name: "虚构模板", groups: templateGroups };
+  const data = { templates: [{ id: "t", name: "虚构模板", fieldCount }], activeTemplate: template,
     profile: { values: {}, family: [], custom: [] }, profileRevision: 0 };
   const reports = [];
   w.chrome = {
@@ -509,9 +511,9 @@ test("未填字段私有层附带脱敏后的页面校验提示（error_tip）�
   // 未填字段包含 max_length 和脱敏后的 error_tip（姓名和手机号被隐去）
   assert.match(hidden, /^\[未填字段 1\]\nlabel: 获奖经历\nsection: 基本信息\nkind: 获奖\nreason: value_not_committed\nmax_length: 50\nerror_tip: 〔内容〕$/m);
   assert.ok(!hidden.includes("测试用户") && !hidden.includes("13800138000"));
-  // 承担工作（label 本身不在表里，靠 placeholder 识别为「职位」）、院系（专业）、是否服从调剂（期望）及各自的 miss_reason
+  // 承担工作（label 本身不在表里，靠 placeholder 识别为「职位」）、院系（单独归类为「院系」，不借用资料里的「专业」）、是否服从调剂（期望）及各自的 miss_reason
   assert.match(hidden, /^\[AI未匹配 1\]\nlabel: 承担工作\nsection: 基本信息\nkind: 职位\nin_resume: yes\nmiss_reason: off_topic$/m);
-  assert.match(hidden, /^\[AI未匹配 2\]\nlabel: 院系\nsection: 基本信息\nkind: 专业\nin_resume: yes\nmiss_reason: not_in_fits$/m);
+  assert.match(hidden, /^\[AI未匹配 2\]\nlabel: 院系\nsection: 基本信息\nkind: 院系\nin_resume: no\nmiss_reason: not_in_fits$/m);
   assert.match(hidden, /^\[AI未匹配 3\]\nlabel: 是否服从调剂\nsection: 基本信息\nkind: 期望\nin_resume: yes\nmiss_reason: catalog_trimmed$/m);
 });
 
@@ -605,4 +607,183 @@ test("scripts/feedback-private.mjs 解析参数、提取 Issue 去重键、校�
   });
   assert.equal(cli.status, 1);
   assert.match(cli.stderr, /用法: node scripts\/feedback-private\.mjs/);
+});
+
+// =========================================================================
+// #301 减少诊断里假的「资料里有、AI 没配上」
+// =========================================================================
+
+test("#301 个人主页、GitHub、Scholar、作品链接（即使占位写着「…地址」）归为「个人主页」，不借用家庭住址算有数据", async (t) => {
+  for (const label of ["个人主页", "个人主页地址", "GitHub", "Google Scholar", "作品链接", "作品集", "Personal Website", "Portfolio URL", "个人博客"]) {
+    assert.equal(core.fieldKind(label), "个人主页", label);
+  }
+  assert.equal(core.fieldKind("家庭住址"), "地址");
+  assert.equal(core.fieldKind("通讯地址"), "地址");
+  assert.equal(core.fieldKind("邮箱地址"), "邮箱");
+  assert.equal(core.fieldKind("本网站回答"), "unknown", "站点回答分组名不能被归成个人主页");
+
+  const body = `<form><h3>基本信息</h3>
+    ${item("姓名", '<input id="name">')}
+    ${item("GitHub", '<input id="gh" placeholder="请输入链接地址">')}
+    ${item("Google Scholar", '<input id="gs" placeholder="请输入主页地址">')}
+    ${item("作品链接", '<input id="work" placeholder="请输入作品地址">')}
+    ${item("个人主页", '<input id="home" placeholder="请输入地址">')}
+  </form>`;
+  const p = page(t, {
+    body,
+    resume: { 姓名: "测试用户", 家庭住址: "示例市示例路 88 号" },
+    ai: (message, ids) => ({
+      success: true, matches: [],
+      diagnostics: {
+        ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 500, apiMs: 200, errorCode: "none",
+        unansweredIds: [ids["GitHub"], ids["Google Scholar"], ids["作品链接"], ids["个人主页"]].filter(Boolean)
+      }
+    })
+  });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料只有家庭住址、没有个人主页时，4 个主页/链接题不得触发 ai_missed");
+});
+
+test("#301 研究方向、院系、专业课程不再归成「专业」，资料里只有专业时不算有数据", async (t) => {
+  assert.equal(core.fieldKind("研究方向"), "研究方向");
+  assert.equal(core.fieldKind("专业方向"), "研究方向");
+  assert.equal(core.fieldKind("院系"), "院系");
+  assert.equal(core.fieldKind("系别"), "院系");
+  assert.equal(core.fieldKind("专业课程"), "课程");
+  assert.equal(core.fieldKind("主修课程"), "课程");
+  assert.equal(core.fieldKind("department"), "unknown");
+  assert.equal(core.fieldKind("专业"), "专业");
+  assert.equal(core.fieldKind("所学专业"), "专业");
+  assert.equal(core.fieldKind("Major"), "专业");
+
+  const body = `<form><h3>教育经历</h3>
+    ${item("姓名", '<input id="name">')}
+    ${item("研究方向", '<input id="dir">')}
+    ${item("所属院系", '<input id="dept">')}
+    ${item("专业课程", '<input id="course">')}
+  </form>`;
+  const p = page(t, {
+    body,
+    resume: { 姓名: "测试用户", 专业: "计算机科学与技术" },
+    ai: (message, ids) => ({
+      success: true, matches: [],
+      diagnostics: {
+        ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 500, apiMs: 200, errorCode: "none",
+        unansweredIds: [ids["研究方向"], ids["所属院系"], ids["专业课程"]].filter(Boolean)
+      }
+    })
+  });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料里只有专业时，研究方向/院系/专业课程不得算有数据");
+});
+
+test("#301 社团、学生干部、校园经历、竞赛、项目分组里的职务与起止时间，资料里没有同类记录时不借用工作经历", async (t) => {
+  assert.equal(core.missSectionKind("社团经历"), "校园经历");
+  assert.equal(core.missSectionKind("学生干部"), "校园经历");
+  assert.equal(core.missSectionKind("学生工作经历"), "校园经历");
+  assert.equal(core.missSectionKind("校园活动"), "校园经历");
+  assert.equal(core.missSectionKind("校园经历 1"), "校园经历");
+  assert.equal(core.missSectionKind("学科竞赛"), "竞赛");
+  assert.equal(core.missSectionKind("项目经历 1"), "项目经历");
+  assert.equal(core.missSectionKind("工作经历"), "");
+  assert.equal(core.missSectionKind("工作经历 1"), "");
+
+  const workOnlyGroups = [
+    { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
+    { name: "工作经历 1", fields: [
+      { key: "工作经历1-公司", value: "星辰科技" },
+      { key: "工作经历1-职位", value: "后端工程师" },
+      { key: "工作经历1-开始时间", value: "2022-07" },
+      { key: "工作经历1-结束时间", value: "2024-06" }
+    ] }
+  ];
+  const body = `<form>
+    <section><h3>基本信息</h3>${item("姓名", '<input id="name">')}</section>
+    <section><h3>社团经历</h3>${item("担任职务", '<input id="club-role">')}${item("开始时间", '<input id="club-start">')}</section>
+    <section><h3>学生干部</h3>${item("职务", '<input id="cadre-role">')}${item("结束时间", '<input id="cadre-end">')}</section>
+    <section><h3>校园经历</h3>${item("担任职务", '<input id="campus-role">')}${item("开始时间", '<input id="campus-start">')}</section>
+    <section><h3>竞赛经历</h3>${item("担任角色", '<input id="contest-role">')}${item("开始时间", '<input id="contest-start">')}</section>
+    <section><h3>项目经历</h3>${item("担任职务", '<input id="proj-role">')}${item("结束时间", '<input id="proj-end">')}</section>
+  </form>`;
+  const p = page(t, {
+    body,
+    groups: workOnlyGroups,
+    ai: (message) => ({
+      success: true, matches: [],
+      diagnostics: {
+        ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 800, apiMs: 200, errorCode: "none",
+        unansweredIds: message.formFields.filter((f) => f.label !== "姓名").map((f) => f.fieldId)
+      }
+    })
+  });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料只有工作经历、没有社团/学生干部/校园/竞赛/项目记录时，这 10 题均不得算有数据");
+});
+
+test("#301 反例：工作经历分组里的职务和起止时间，资料里有工作经历时照旧算有数据", async (t) => {
+  const workGroups = [
+    { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
+    { name: "工作经历 1", fields: [
+      { key: "工作经历1-公司", value: "星辰科技" },
+      { key: "工作经历1-职位", value: "后端工程师" },
+      { key: "工作经历1-开始时间", value: "2022-07" },
+      { key: "工作经历1-结束时间", value: "2024-06" }
+    ] }
+  ];
+  const body = `<form>
+    <section><h3>基本信息</h3>${item("姓名", '<input id="name">')}</section>
+    <section><h3>工作经历</h3>
+      ${item("职务", '<input id="work-role">')}
+      ${item("开始时间", '<input id="work-start">')}
+      ${item("结束时间", '<input id="work-end">')}
+    </section>
+  </form>`;
+  const p = page(t, {
+    body,
+    groups: workGroups,
+    ai: (message, ids) => ({
+      success: true, matches: [],
+      diagnostics: {
+        ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 500, apiMs: 200, errorCode: "none",
+        unansweredIds: [ids["职务"], ids["开始时间"], ids["结束时间"]].filter(Boolean)
+      }
+    })
+  });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  const report = p.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(report, "工作经历分组里的 3 个漏配题应照旧触发 ai_missed");
+  assert.equal(lineOf(report.diagnostics, "error_category"), "ai_missed");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_in_resume"), "职位,起止时间");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_with_data"), "3");
+});
+
+test("#301 复选框（「没有实习经历」「至今」这类）不算进 ai_missed_in_resume", async (t) => {
+  const body = `<form><h3>实习经历</h3>
+    ${item("姓名", '<input id="name">')}
+    <div class="form-item"><label for="no-intern">没有实习经历</label><input id="no-intern" type="checkbox"></div>
+    <div class="form-item"><label for="no-work">没有工作经历</label><input id="no-work" type="checkbox"></div>
+    <div class="form-item"><label for="until-now">工作至今时间</label><input id="until-now" type="checkbox"></div>
+  </form>`;
+  const p = page(t, {
+    body,
+    groups: [
+      { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
+      { name: "实习经历 1", fields: [{ key: "实习经历1-公司", value: "示例科技" }] },
+      { name: "工作经历 1", fields: [{ key: "工作经历1-开始时间", value: "2023-01" }] }
+    ],
+    ai: (message, ids) => ({
+      success: true, matches: [],
+      diagnostics: {
+        ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 500, apiMs: 200, errorCode: "none",
+        unansweredIds: [ids["没有实习经历"], ids["没有工作经历"], ids["工作至今时间"]].filter(Boolean)
+      }
+    })
+  });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "3 个复选框即使题目命中资料类别也不算进 ai_missed_in_resume，不触发 ai_missed");
 });

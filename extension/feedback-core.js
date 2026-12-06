@@ -36,6 +36,7 @@
     ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"]],
     ["薪资", ["薪资", "薪酬", "工资", "年薪", "月薪", "salary"]],
     ["现居住地", ["现居", "居住地", "居住城市", "当前城市", "所在城市", "所在地", "现住址", "currentcity", "location"]],
+    ["个人主页", ["主页", "博客", "作品集", "个人网站", "链接", "网址", "url", "github", "gitlab", "gitee", "scholar", "linkedin", "homepage", "website", "blog", "link", "portfolio"]],
     ["地址", ["地址", "住址", "address"]],
     ["国家地区", ["国籍", "国家", "地区", "country", "region"]],
     ["工作经历", ["工作经历", "工作经验", "任职经历", "workexperience"]],
@@ -49,7 +50,10 @@
     ["获奖", ["获奖", "奖项", "奖励", "荣誉", "award"]],
     ["证书", ["证书", "资格", "certificate"]],
     ["学校", ["学校", "院校", "大学", "学院", "高中", "school", "university", "college"]],
-    ["专业", ["专业", "研究方向", "院系", "系别", "major", "specialty", "department"]],
+    ["研究方向", ["研究方向", "专业方向", "researchdirection", "researcharea", "researchinterest"]],
+    ["院系", ["院系", "系别"]],
+    ["课程", ["课程", "专业课", "主修课", "course", "coursework"]],
+    ["专业", ["专业", "major", "specialty"]],
     ["学历", ["学历", "培养层次", "教育程度", "degree"]],
     ["学位", ["学位"]],
     ["学习形式", ["学习形式", "学习方式", "培养方式", "全日制", "studymode"]],
@@ -77,6 +81,19 @@
   function experienceOrdinal(group) {
     const matched = EXPERIENCE_GROUP.exec(String(group ?? "").normalize("NFKC").trim())?.groups;
     return matched ? { section: experienceName(matched.section), index: Number(matched.index) } : null;
+  }
+
+  // #301 仅用于判断 AI 漏配是否「资料里有」：社团、学生干部、校园活动、竞赛、项目、科研这类分组
+  // 不能借用工作经历里的职位、起止时间等计数；工作/实习合栏仍按工作经历放行。
+  function missSectionKind(group) {
+    const text = String(group ?? "").normalize("NFKC").trim();
+    if (!text) return "";
+    if (/(?<!学生)工作|实习|任职|employment|work\s*experience|internship/i.test(text)) return "";
+    if (/科研|学术|课题|research\s*experience/i.test(text)) return "科研经历";
+    if (/项目|project/i.test(text)) return "项目经历";
+    if (/社团|学生干部|学生工作|校园|校内|学生活动|社会实践|志愿|义工|club|campus|student|volunteer|extracurricular/i.test(text)) return "校园经历";
+    if (/竞赛|比赛|赛事|competition|contest/i.test(text)) return "竞赛";
+    return "";
   }
 
   // 已经明确编号的简历条目按实际行查类别。第 1 段没有职位、第 2 段有职位时，不能拿「1 条职位」判断第 2 段没有。
@@ -875,7 +892,7 @@
     });
   }
   const api = { redact, hostname, os, frames, exception, pathTemplate, fillCategory, requestFailed, shownCode, fillDrops, labelSources, aiCalled,
-    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal,
+    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind,
     privateReport, privateLayer, utf8Cut, utf8Length, codeMessage, isWriteRejectedReason,
     AI_MISSED_MIN, PRIVATE_HEADER, PRIVATE_BYTES,
     // Names only, for the privacy-policy check; the allowlists themselves stay private.

@@ -4514,16 +4514,32 @@
           if (kind !== 'unknown') matchedByKind.set(kind, (matchedByKind.get(kind) || 0) + 1);
         }
       };
-      const isMissInResume = (meta, kind, consume = true) => {
-        if (kind === 'unknown' || !resumeKindSet.has(kind)) return false;
-        const groupNum = Number((/\s(\d+)$/.exec(String(meta?.group || '')) || [])[1]) || 0;
+      const isCheckboxField = (meta, entry) => meta?.controlKind === 'checkbox'
+        || meta?.inputType === 'checkbox'
+        || entry?.controlKind === 'checkbox'
+        || (entry?.element?.tagName === 'INPUT' && String(entry.element.type || '').toLowerCase() === 'checkbox')
+        || String(entry?.element?.getAttribute?.('role') || '').toLowerCase() === 'checkbox';
+      const isMissInResume = (meta, kind, consume = true, entry = null) => {
+        if (kind === 'unknown' || !resumeKindSet.has(kind) || isCheckboxField(meta, entry)) return false;
+        const sectionText = String(meta?.group || entry?.binding?.section || '');
+        const groupNum = Number((/\s(\d+)$/.exec(sectionText) || [])[1]) || 0;
         const rowIndex = meta?.recordIndex || meta?.repeatIndex || groupNum;
-        if (kind === '家庭成员' && rowIndex && familyRows.size && self.ResumeProAIHelpers?.isFamilySection?.(meta?.group)) {
+        if (kind === '家庭成员' && rowIndex && familyRows.size && self.ResumeProAIHelpers?.isFamilySection?.(sectionText)) {
           const ownKind = fieldKindOf(meta.label);
           const label = ownKind === "unknown" ? self.ResumeProAIHelpers.normalizeText(meta.label) : ownKind;
           return familyRows.get(rowIndex)?.has(label) === true;
         }
-        const experience = self.ResumeProFeedback?.experienceOrdinal?.(meta?.group);
+        // #301 社团、学生干部、校园活动、竞赛、项目、科研这类分组，资料里没有同类记录时不借用工作经历里的职位/起止时间。
+        const restrictedSection = self.ResumeProFeedback?.missSectionKind?.(sectionText) || '';
+        if (restrictedSection) {
+          const sectionRows = experienceRows.get(restrictedSection);
+          if (sectionRows) {
+            return rowIndex ? sectionRows.get(rowIndex)?.has(kind) === true
+              : Array.from(sectionRows.values()).some(kinds => kinds.has(kind));
+          }
+          if (!(restrictedSection === '项目经历' && (resumeKindCounts.get('项目经历') || 0) > 0)) return false;
+        }
+        const experience = self.ResumeProFeedback?.experienceOrdinal?.(sectionText);
         const rows = experience && experienceRows.get(experience.section);
         if (rowIndex && rows) return rows.get(rowIndex)?.has(kind) === true;
         const totalEntries = resumeKindCounts.get(kind) || 0;
@@ -4549,7 +4565,7 @@
           const kind = resolveFieldKind(meta, label);
           const missReason = missReasons && typeof missReasons === 'object' && typeof missReasons[id] === 'string' ? missReasons[id] : '';
           const writeRejected = Boolean(self.ResumeProFeedback?.isWriteRejectedReason?.(missReason));
-          const inResume = isMissInResume(meta, kind, !writeRejected);
+          const inResume = isMissInResume(meta, kind, !writeRejected, entry);
           aiMisses.push({ fieldId: id, label, section: fieldSection(entry, meta), kind, inResume,
             ...(missReason ? { missReason } : {}),
             nodes: fieldNodes(entry), ...privateOptions(entry, meta, label, kind, null) });
@@ -4716,7 +4732,7 @@
             for (const item of aiMisses) {
               if (!item.inResume && item.kind !== "unknown" && resumeKindSet.has(item.kind)) {
                 const writeRejected = Boolean(self.ResumeProFeedback?.isWriteRejectedReason?.(item.missReason));
-                item.inResume = isMissInResume(fieldMetaMap.get(item.fieldId), item.kind, !writeRejected);
+                item.inResume = isMissInResume(fieldMetaMap.get(item.fieldId), item.kind, !writeRejected, fieldMap.get(item.fieldId));
               }
             }
           } catch { /* diagnostics never break the fill */ }
