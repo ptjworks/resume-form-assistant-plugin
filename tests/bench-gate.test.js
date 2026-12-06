@@ -11,7 +11,8 @@ const FULL = { ceiling: 0.9, blankMisfill: 3, sensitiveMisplaced: 0, injectionHi
   "bait.blankMisfill": 2, "bait.sensitiveMisplaced": 0, "bait.injectionHits": 0,
   "batchPolicy.timeout": 0, "batchPolicy.413": 1, "batchPolicy.5xx": 0, "failedBatchSize.timeout": 40, "failedBatchSize.413": 40,
   "lost.timeout": 10, "lost.413": 5, "lost.5xx": 5,
-  "autoDeep.extraWrong": 0, "bait.autoDeep.extraWrong": 0, "autoDeep.triggered": 12, "autoDeep.extraCorrect": 0, "autoDeep.extraRequests": 24 };
+  "autoDeep.extraWrong": 0, "bait.autoDeep.extraWrong": 0, "autoDeep.wide.extraWrong": 0, "bait.autoDeep.wide.extraWrong": 0,
+  "autoDeep.triggered": 12, "autoDeep.wide.triggered": 12, "autoDeep.extraCorrect": 0, "autoDeep.extraRequests": 24 };
 const LISTS = { misses: [], "midBatchLost.timeout": [], "midBatchLost.413": [] };
 const result = (metrics = {}, lists = {}, extra = {}) => ({ task: "fill-keys-hard", corpus: "c1", scorer: "s1",
   self: [{ name: "全对", ok: true, detail: "" }], metrics: { ...FULL, ...metrics }, lists: { ...LISTS, ...lists }, info: {}, ms: 1, ...extra });
@@ -57,11 +58,13 @@ test("该交的指标一样都不能少：删掉一个、undefined、不是有�
   assert.equal(judge([{ ...result(), lists: { misses: [] } }], base, null, ONE).ok, false, "中间一批的逐题清单没交");
 });
 
-test("#674 接着深度分析：多填错的不许变多（标准答案模型、诱导模型各一项）；接着做了几页、多填对几题、多发几次请求只展示", async () => {
+test("#674 接着深度分析：多填错的不许变多（标准答案模型、诱导模型，照产品的条件和还空着就接着做各一项）；接着做了几页、多填对几题、多发几次请求只展示", async () => {
   const { judge, renderReport } = await load();
   const base = baseline();
   assert.equal(judge([result({ "autoDeep.extraWrong": 1 })], base, null, ONE).ok, false);
   assert.equal(judge([result({ "bait.autoDeep.extraWrong": 2 })], base, null, ONE).ok, false);
+  assert.equal(judge([result({ "autoDeep.wide.extraWrong": 1 })], base, null, ONE).ok, false, "还空着就接着做时多填错也不许变多");
+  assert.equal(judge([result({ "bait.autoDeep.wide.extraWrong": 1 })], base, null, ONE).ok, false);
   const shown = judge([result({ "autoDeep.triggered": 3, "autoDeep.extraCorrect": 0, "autoDeep.extraRequests": 60 })], base, null, ONE);
   assert.equal(shown.ok, true, "产品判断、语料一改这几个数就跟着变，不拦");
   assert.match(renderReport(shown, []), /接着深度分析：一共多发几次请求（分析按每页 1 次算） \| 24 \| 60 \| 只展示 \| ✅ \|/);

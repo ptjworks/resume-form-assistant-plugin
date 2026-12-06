@@ -389,7 +389,7 @@ test("难版语料：标准答案模型满分、空回答 0（打分器的不变
 
 // #674 一键填写常规那一遍没填全时，同一次点击接着深度分析：只发还空着的题、强档、按剩下的调用次数。
 // 这里量的是「把还空着的题再问一遍」带来的：多填对几题、多填错几题、多发几次请求（页面扫不到的题看 eval-deep-hard）。
-test("#674 接着深度分析（小语料）：按产品的 offerLevel 判断，只发还空着的题，强档带 maxCalls，多填对、多填错、多发的请求都记下", async () => {
+test("#674 接着深度分析（小语料）：按产品的条件判断，另量还空着就接着做；只发还空着的题，强档带 maxCalls，多填对、多填错、多发的请求都记下", async () => {
   const hard = await loadHard();
   const { corpus } = await miniCorpus();
   const deep = require("../extension/deep-analysis.js");
@@ -402,19 +402,25 @@ test("#674 接着深度分析（小语料）：按产品的 offerLevel 判断，
     for (const pass of result.autoDeep) {
       const row = result.rows.find((r) => r.page === pass.page && r.run === pass.run);
       const page = corpus.pages.find((p) => p.name === pass.page);
-      assert.equal(pass.level, deep.offerLevel(hard.autoDeepSummary(page, row)), "触发与否照产品的 offerLevel");
-      if (!pass.triggered) { assert.deepEqual([pass.empty.length, pass.requests.length], [0, 0]); continue; }
+      const summary = hard.autoDeepSummary(page, row);
+      assert.equal(pass.level, deep.offerLevel(summary), "触发与否照产品的 offerLevel");
+      assert.equal(pass.triggered, deep.followOnAllowed(summary) && pass.level === "prominent");
+      assert.ok(pass.wide || !pass.triggered, "照产品接着做的，还空着就接着做的口径也接着做");
+      if (!pass.wide) { assert.deepEqual([pass.empty.length, pass.requests.length], [0, 0]); continue; }
       const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
       const empty = new Set(row.fields.filter((field) => hard.blankFor(specs.get(field.id), field.value)).map((field) => field.id));
       assert.deepEqual([...pass.empty].sort(), [...empty].sort());
       assert.deepEqual(pass.fields.map((field) => field.id).sort(), [...empty].sort(), "只算常规那一遍还空着的题");
       assert.ok(pass.requests.length <= deep.MAX_CALLS - hard.AUTO_DEEP_ANALYSIS_CALLS);
     }
-    assert.ok(auto.triggered > 0, `${mode} 小语料里有该空着的题，常规那一遍必然留空，产品会接着做`);
-    assert.equal(auto.extraWrong, 0, `${mode} 标准答案模型再问一遍也不该多填错`);
-    assert.equal(auto.extraCorrect, 0, `${mode} 标准答案模型常规那一遍已经填满它够得着的题`);
-    assert.equal(auto.extraRequests, auto.triggered * hard.AUTO_DEEP_ANALYSIS_CALLS + auto.fillRequests);
-    assert.equal(auto.extraRequestsPerPage, Math.round((auto.extraRequests / auto.pages) * 100) / 100);
+    assert.ok(auto.wide.triggered > 0, `${mode} 小语料里有该空着的题，常规那一遍必然留空，还空着就接着做的口径会接着做`);
+    assert.equal(auto.triggered, result.autoDeep.filter((pass) => pass.unfilled > 0).length, `${mode} 照产品：有写不进去的题才接着做`);
+    for (const b of [auto, auto.wide]) {
+      assert.equal(b.extraWrong, 0, `${mode} 标准答案模型再问一遍也不该多填错`);
+      assert.equal(b.extraCorrect, 0, `${mode} 标准答案模型常规那一遍已经填满它够得着的题`);
+      assert.equal(b.extraRequests, b.triggered * hard.AUTO_DEEP_ANALYSIS_CALLS + b.fillRequests);
+      assert.equal(b.extraRequestsPerPage, Math.round((b.extraRequests / auto.pages) * 100) / 100);
+    }
   }
 });
 
@@ -431,7 +437,7 @@ test("#674 接着深度分析：强档请求带 tier strong；乱填的模型多
     return always(system, user);
   };
   const result = await hard.evaluateHard(corpus, { mode: "keys", complete, autoDeep: true });
-  const auto = result.score.details.autoDeep;
+  const auto = result.score.details.autoDeep.wide;
   assert.ok(auto.triggered > 0);
   assert.ok(tiers.includes("strong") && tiers.includes(null), "常规那一遍日常档，接着的那一遍强档");
   const empties = new Set(result.autoDeep.flatMap((pass) => pass.empty.map((id) => `${pass.page}/${id}`)));
@@ -441,7 +447,38 @@ test("#674 接着深度分析：强档请求带 tier strong；乱填的模型多
 
   const page = corpus.pages[0];
   const row = { page: page.name, run: 0, errorCode: "network", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
-  assert.equal((await hard.autoDeepPass(page, corpus, row, { mode: "keys", model: { complete } })).triggered, false, "连不上桌面：不接着做");
+  const down = await hard.autoDeepPass(page, corpus, row, { mode: "keys", model: { complete } });
+  assert.deepEqual([down.triggered, down.wide], [false, false], "连不上桌面：不接着做");
+});
+
+// 产品（content.js）的 unfilledCount 只算匹配上了、写进去失败的题；AI 没回的、本该空着的不算。
+// 这一层模拟得了的写入失败只有日期控件收到「至今」：小语料没有日期控件，拿一道写年月的文本题改成日期控件。
+test("#674 接着深度分析照产品的条件：写不进去的题（日期控件收到「至今」）才算没填上，AI 没回的不算；服务商出错不接着做", async () => {
+  const hard = await loadHard();
+  const deep = require("../extension/deep-analysis.js");
+  const { corpus } = await miniCorpus();
+  const source = corpus.pages.find((p) => p.fields.some((spec) => spec.id === "zh06"));
+  const page = { ...source, fields: source.fields.map((spec) => (spec.id === "zh06" ? { ...spec, kind: "date", dateText: undefined } : spec)) };
+  const blank = { page: page.name, run: 0, errorCode: "none", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
+  const summary = hard.autoDeepSummary(page, blank);
+  assert.deepEqual([summary.unfilledCount, summary.unconfirmedCount, summary.probe], [0, 0, null], "AI 没回、空着的题不算没填上");
+  assert.equal(deep.offerLevel(summary), "secondary");
+  const failed = { ...blank, fields: blank.fields.map((field) => (field.id === "zh06" ? { ...field, value: "至今" } : field)) };
+  assert.equal(hard.autoDeepSummary(page, failed).unfilledCount, 1, "日期控件收到「至今」写不进去：算没填上");
+
+  const model = { complete: async () => ({ ok: true, text: "[]" }) };
+  const quiet = await hard.autoDeepPass(page, corpus, blank, { mode: "keys", model });
+  assert.deepEqual([quiet.level, quiet.triggered, quiet.wide, quiet.unfilled], ["secondary", false, true, 0], "照产品不接着做，还空着就接着做的口径照样量");
+  assert.ok(quiet.requests.length > 0);
+  const loud = await hard.autoDeepPass(page, corpus, failed, { mode: "keys", model });
+  assert.deepEqual([loud.level, loud.triggered, loud.wide, loud.unfilled], ["prominent", true, true, 1]);
+  assert.ok(loud.empty.includes("zh06"), "写不进去的题接着那一遍再问");
+  const down = await hard.autoDeepPass(page, corpus, { ...failed, errorCode: "timeout" }, { mode: "keys", model });
+  assert.deepEqual([down.level, down.triggered, down.wide, down.requests.length], ["none", false, false, 0], "超时这类服务商出错不接着做");
+  const stats = hard.autoDeepStats([quiet, loud, down], [{ page: page.name, run: 0, fields: [] }]);
+  assert.deepEqual([stats.pages, stats.triggered, stats.wide.triggered, stats.unfilled], [3, 1, 2, 2]);
+  assert.equal(stats.fillRequests, loud.requests.length);
+  assert.equal(stats.wide.fillRequests, quiet.requests.length + loud.requests.length);
 });
 
 test("#674 接着深度分析：日期控件里的「至今」照打分算没填，产品写不进去的不算多填", async () => {
