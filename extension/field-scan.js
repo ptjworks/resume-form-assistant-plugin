@@ -1040,8 +1040,10 @@
   // 题目要像在问时间（带时间、日期、起止这类字）：卡片标题「工作经历 1」不能被当成题目、把所在区块抢走。
   const DATE_QUESTION = /时间|日期|年月|起止|期间|时段|\b(?:date|period|time|duration)\b/i;
   // 题目只说了一段起止的一头（「开始时间」）：两头都说了（「开始和结束时间」）、都没说（「起止时间」）的不算。
-  const START_WORDS = /开始|起始|入学|入职|\b(?:start|from|begin)\b/i;
-  const END_WORDS = /结束|截止|终止|毕业|离职|\b(?:end|until)\b/i;
+  // 和填写时取哪一头（ai-helpers.js 的 SPAN_START / SPAN_END）认同一批字：这里当成没说哪一头、加上「（开始）」的题目，
+  // 填写时不能又认出另一头（「Graduation date」），不然两头都有，取不出值。
+  const START_WORDS = /开始|起始|入学|入职|(?:^|[\s(（【\[:：])起(?=$|[\s)）】\]:：])|\b(?:start|from|begin|enrol|admission)/i;
+  const END_WORDS = /结束|截止|终止|毕业|离职|(?:^|[\s(（【\[:：])止(?=$|[\s)）】\]:：])|\b(?:end|until)\b|\bgraduat/i;
   function oneSided(text) {
     return START_WORDS.test(text) !== END_WORDS.test(text);
   }
@@ -1098,13 +1100,18 @@
   }
 
   // 一段字里的题目：最后一段字所在的 label / title 类元素（没有就是它所在的元素）里的字，要像在问时间。连接字「至」「-」不算。
+  // 题目本身在问时间：只看末尾括号说明以外的字。「教育背景(按时间倒序,从最高学历填至高中)」是区块标题，不是日期题。
+  function asksDate(text) {
+    return DATE_QUESTION.test(String(text).replace(/[(（【\[][^()（）【】\[\]]*[)）】\]]$/, ""));
+  }
+
   function dateQuestion(segments, scope) {
     const kept = segments.filter((segment) => !RANGE_SEPARATOR.test(segment.text));
     if (!kept.length) return null;
     const last = kept[kept.length - 1];
     const holder = labelLikeAncestor(last.el, scope) || last.el;
     const text = cleanLabel(joinSegments(kept.filter((segment) => holder.contains(segment.node))));
-    if (!text || text.length > MAX_SECTION_CHARS || !DATE_QUESTION.test(text)) return null;
+    if (!text || text.length > MAX_SECTION_CHARS || !asksDate(text)) return null;
     return { text, labelEl: holder === scope ? null : holder };
   }
 
@@ -1116,7 +1123,7 @@
         : node.nodeType === 1 && !skipTextElement(node, ctx, new Set()) ? usefulSegments(textSegments(node, ctx, new Set()), []) : [];
       if (!segments.length) continue;
       const text = cleanLabel(joinSegments(segments));
-      return text && text.length <= MAX_SECTION_CHARS && DATE_QUESTION.test(text) ? { text, labelEl: node.nodeType === 1 ? node : null } : null;
+      return text && text.length <= MAX_SECTION_CHARS && asksDate(text) ? { text, labelEl: node.nodeType === 1 ? node : null } : null;
     }
     return null;
   }
