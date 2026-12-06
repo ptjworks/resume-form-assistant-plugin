@@ -719,8 +719,7 @@
       if (Object.keys(hints).length) field.hints = hints;
       if (item.op !== undefined) {
         const op = cleanOp(item.op);
-        if (!op) return null;
-        field.op = op;
+        if (op) field.op = op;
       }
       fields.push(field);
     }

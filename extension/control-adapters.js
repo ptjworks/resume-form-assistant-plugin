@@ -1141,7 +1141,8 @@
         if (outcome?.reason) {
           return result(false, outcome.reason, ctx, {
             ...(outcome.unrecoveredWrite ? { unrecoveredWrite: true } : {}),
-            ...(outcome.partialCommit ? { partialCommit: true } : {})
+            ...(outcome.partialCommit ? { partialCommit: true } : {}),
+            ...(outcome.userEdited ? { userEdited: true } : {})
           });
         }
         if (outcome?.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
@@ -1157,14 +1158,20 @@
             return verified;
           }
           const cleaned = await outcome.cleanup?.(verified.reason);
-          return result(false, verified.reason, ctx, cleaned?.unrecovered ? { unrecoveredWrite: true } : {});
+          return result(false, verified.reason, ctx, {
+            ...(cleaned?.unrecovered ? { unrecoveredWrite: true } : {}),
+            ...(cleaned?.skippedUserEdit ? { userEdited: true } : {})
+          });
         }
         outcome.dispose?.();
         checks.set(ctx.el, { ctx, accepted: outcome.accepted, inspect });
         return verified;
       } catch {
         const cleaned = await outcome?.cleanup?.('operation_failed');
-        return result(false, 'operation_failed', ctx, cleaned?.unrecovered ? { unrecoveredWrite: true } : {});
+        return result(false, 'operation_failed', ctx, {
+          ...(cleaned?.unrecovered ? { unrecoveredWrite: true } : {}),
+          ...(cleaned?.skippedUserEdit ? { userEdited: true } : {})
+        });
       } finally {
         unwatch();
       }

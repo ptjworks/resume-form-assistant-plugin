@@ -1504,9 +1504,11 @@
       },
       restore({ userEdited = false, reason = "", keepWatchCtx = null } = {}) {
         dispose();
-        if (userEdited || reason === "value_changed") return { restored: false, unrecovered: true };
+        if (userEdited || reason === "value_changed") return { restored: false, unrecovered: true, skippedUserEdit: true };
         let restored = true;
         let unrecovered = false;
+        let restoreFailed = false;
+        let skippedUserEdit = false;
         for (const [el, info] of entries) {
           if (!el || el.isConnected === false) continue;
           if (info.owned === null) continue;
@@ -1516,6 +1518,7 @@
             // 等待期间用户或页面改成了别的值：绝不覆写。
             restored = false;
             unrecovered = true;
+            skippedUserEdit = true;
             continue;
           }
           try {
@@ -1524,14 +1527,16 @@
           } catch {
             restored = false;
             unrecovered = true;
+            restoreFailed = true;
           }
           if (String(el.value ?? "") !== info.prev) {
             restored = false;
             unrecovered = true;
+            restoreFailed = true;
           }
         }
         if (!restored && keepWatchCtx) guard.watch(keepWatchCtx);
-        return { restored, unrecovered };
+        return { restored, unrecovered, skippedUserEdit: skippedUserEdit && !restoreFailed };
       }
     };
     return guard;
@@ -1694,6 +1699,15 @@
       if (activeLayer) await dismissPopup(ctx, activeLayer, ctx.el, liveZone, h, { force: true });
       return res;
     };
+    const failClean = async (reason, extra = {}) => {
+      const cleaned = await cleanup(reason);
+      return {
+        ...extra,
+        reason,
+        ...(cleaned.unrecovered ? { unrecoveredWrite: true } : {}),
+        ...(cleaned.skippedUserEdit ? { userEdited: true } : {})
+      };
+    };
 
     try {
       if (forbiddenReason(ctx.el, url)) {
@@ -1790,8 +1804,7 @@
           const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
           if (done.reason) {
             const r = done.reason === "verification_timeout" ? "selection_not_committed" : done.reason;
-            const cleaned = await cleanup(r);
-            return { reason: r, ...(cleaned.unrecovered ? { unrecoveredWrite: true } : {}) };
+            return await failClean(r);
           }
           return { accepted, cleanup, dismissOnly, dispose: () => guard.dispose() };
         }
@@ -1806,24 +1819,23 @@
         const inEl = (liveInput?.isConnected ? liveInput : null)
           || (inputSpec ? locateNode(inputSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null);
         guard.remember(inEl);
-        if (triggerSpec && !trigEl && !(kind === "autocomplete" && inEl)) { await cleanup("options_not_rendered"); return { reason: "options_not_rendered" }; }
-        if (trigEl && forbiddenReason(trigEl, url)) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
-        if (inEl && forbiddenReason(inEl, url)) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+        if (triggerSpec && !trigEl && !(kind === "autocomplete" && inEl)) return await failClean("options_not_rendered");
+        if (trigEl && forbiddenReason(trigEl, url)) return await failClean("unsupported_control");
+        if (inEl && forbiddenReason(inEl, url)) return await failClean("unsupported_control");
 
         if (kind === "autocomplete" && inEl && inEl.tagName === "INPUT" && !inEl.readOnly && !inEl.disabled) {
           h.focus(inEl);
           if (trigEl && trigEl !== inEl) {
             const why = h.click(trigEl, ctx);
-            if (why) { await cleanup(why); return { reason: why }; }
+            if (why) return await failClean(why);
           }
           h.type(inEl, squash(desiredValue), ctx);
           guard.noteWritten(inEl);
         } else if (trigEl) {
           const why = h.click(trigEl, ctx);
-          if (why) { await cleanup(why); return { reason: why }; }
+          if (why) return await failClean(why);
         } else {
-          await cleanup("unsupported_control");
-          return { reason: "unsupported_control" };
+          return await failClean("unsupported_control");
         }
         const findPop = () => locatePopup(popupSpec, {
           doc, anchor: ctx.el, zone: liveZone, beforeSnapshot, isVisible: h.visible, exclude, optionSpec, url
@@ -1832,23 +1844,22 @@
         if (opened.reason === "verification_timeout" && trigEl && trigEl !== ctx.el && trigEl.contains(ctx.el)
           && !forbiddenReason(ctx.el, url) && !h.stop(ctx, true)) {
           const innerWhy = h.click(ctx.el, ctx);
-          if (innerWhy) { await cleanup(innerWhy); return { reason: innerWhy }; }
+          if (innerWhy) return await failClean(innerWhy);
           opened = await h.waitUntil(ctx, doc.documentElement, findPop, Boolean);
         }
         if (opened.reason) {
           const r = opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason;
-          await cleanup(r);
-          return { reason: r };
+          return await failClean(r);
         }
         popupEl = opened.value;
         liveConfirm = null;
       }
 
-      if (!popupEl || popupEl.contains(ctx.el) || forbiddenReason(popupEl, url)) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+      if (!popupEl || popupEl.contains(ctx.el) || forbiddenReason(popupEl, url)) return await failClean("unsupported_control");
       const layerEl = layerOf(popupEl, { anchor: ctx.el, zone: liveZone, beforeSnapshot });
       activeLayer = layerEl || popupEl;
       ctx.popup = activeLayer;
-      if (!optionSpec) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+      if (!optionSpec) return await failClean("unsupported_control");
 
       const displayEl = (liveDisplay?.isConnected ? liveDisplay : null)
         || (displaySpec ? locateNode(displaySpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url, allowForbidden: true }) : null)
@@ -1861,8 +1872,7 @@
       };
       // 如果指定了确定按钮却找不到弹层内符合白名单的按钮，直接放弃而不点任何东西。
       if ((confirmSpec || liveConfirm) && !getConfirm()) {
-        await cleanup("unsupported_control");
-        return { reason: "unsupported_control" };
+        return await failClean("unsupported_control");
       }
 
       const englishLevel = Boolean(helpers?.isEnglishLevelLabel?.(ctx.entry?.binding?.label));
@@ -1896,13 +1906,11 @@
       }
 
       if (outcome?.reason) {
-        const cleaned = await cleanup(outcome.reason);
-        return { ...outcome, ...(cleaned.unrecovered ? { unrecoveredWrite: true } : {}) };
+        return await failClean(outcome.reason, outcome);
       }
       return { ...outcome, cleanup, dismissOnly, dispose: () => guard.dispose() };
     } catch {
-      const cleaned = await cleanup("operation_failed");
-      return { reason: "operation_failed", ...(cleaned.unrecovered ? { unrecoveredWrite: true } : {}) };
+      return await failClean("operation_failed");
     }
   }
 

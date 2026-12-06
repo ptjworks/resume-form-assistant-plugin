@@ -110,7 +110,7 @@
     format_mismatch: "只能填数字",
     readonly_picker: "网页自己的选择框",
     operation_failed: "控件操作失败",
-    probe_restore_failed: "没能还原探测时输入的内容",
+    probe_restore_failed: "没能撤回插件写进去的内容",
     cancelled: "填写已停止",
     // #429 本地规则特意不填的（ai-helpers.js 的 blocked）。
     id_type_mismatch: "和证件号码对不上"
@@ -5288,7 +5288,7 @@
               const multi = survivors.length > 1;
               const markProbeRestoreFailed = (item) => {
                 const code = "probe_restore_failed";
-                const label = TEXT_FILL_FAILURE_LABELS[code] || "没能还原探测时输入的内容";
+                const label = TEXT_FILL_FAILURE_LABELS[code] || "没能撤回插件写进去的内容";
                 if (item.controlEntry) {
                   item.controlEntry.reasonCode = code;
                   item.controlEntry.reason = label;
@@ -5420,9 +5420,14 @@
                       beforeWrite: makeBeforeWrite(p.element, expectedSnap),
                       isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element) && !p.recordFailure?.()
                     });
-                    if (res?.reason === "value_changed") p.userEdited = true;
+                    if (res?.reason === "value_changed" || res?.observed?.userEdited) p.userEdited = true;
                     if (overwriteDeclined || !isCurrent()) {
-                      if (!multi && !res?.ok) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
+                      const dismissRes = !multi && !res?.ok ? await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled") : null;
+                      if (!overwriteDeclined && !res?.ok && !p.userEdited
+                        && (res?.observed?.unrecoveredWrite || res?.observed?.partialCommit
+                          || (!multi && dismissRes?.restored === false && !dismissRes?.skippedUserEdit))) {
+                        markProbeRestoreFailed(p);
+                      }
                       break;
                     }
                     if (res?.ok) {
@@ -5442,6 +5447,7 @@
                       }
                       if (p.wasUnconfirmed) unconfirmedCount = Math.max(0, unconfirmedCount - 1);
                       filledCount += 1;
+                      if (newFieldIds.has(p.match.fieldId)) supplemented += 1;
                       if (res.observed?.dayDefaulted) {
                         dayDefaultedControls.add(p.element.element);
                         dayDefaulted += 1;
@@ -5458,8 +5464,15 @@
                       });
                       highlightFilledField(p.element, p.match.value);
                     } else {
-                      if (!multi) await p.opened?.dismiss?.(res?.reason || "");
-                      if (res?.reason === "verification_timeout" && !p.wasUnconfirmed) {
+                      const dismissRes = !multi ? await p.opened?.dismiss?.(res?.reason || "") : null;
+                      const unrecovered = !p.userEdited && Boolean(
+                        res?.observed?.unrecoveredWrite
+                        || res?.observed?.partialCommit
+                        || (!multi && dismissRes?.restored === false && !dismissRes?.skippedUserEdit)
+                      );
+                      if (unrecovered) {
+                        markProbeRestoreFailed(p);
+                      } else if (res?.reason === "verification_timeout" && !p.wasUnconfirmed) {
                         if (p.labelEntry !== null) {
                           const idx = unfilledLabels.lastIndexOf(p.labelEntry);
                           if (idx >= 0) unfilledLabels.splice(idx, 1);
@@ -5488,7 +5501,7 @@
                       || (snapNow !== null && p.approvedAfterOpen !== undefined && snapNow !== p.approvedAfterOpen);
                     if (!userChangedThis) {
                       const retried = p.opened?.restore?.();
-                      if (retried && !retried.restored) markProbeRestoreFailed(p);
+                      if (retried && !retried.restored && !retried.skippedUserEdit) markProbeRestoreFailed(p);
                     }
                   }
                   p.opened?.dispose?.();

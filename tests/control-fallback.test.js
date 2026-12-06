@@ -521,11 +521,19 @@ test("站点配方 v1：旧配方无 op 照样可读；带 op 的配方版本仍
   assert.equal(clean.v, 1);
   assert.deepEqual(clean.fields[0].op, validOp);
 
-  // 非法/危险 op（含禁止文字「提交」、非法标签 script、超长类、像手机号的文字）：整条 op 或配方被拒。
-  assert.equal(recipes.sanitizeRecipe({ ...legacy, fields: [{ ...legacy.fields[0], op: { ...validOp, confirm: { tag: "button", text: "提交" } } }] }), null);
-  assert.equal(recipes.sanitizeRecipe({ ...legacy, fields: [{ ...legacy.fields[0], op: { ...validOp, trigger: { tag: "script", up: 0 } } }] }), null);
-  assert.equal(recipes.sanitizeRecipe({ ...legacy, fields: [{ ...legacy.fields[0], op: { ...validOp, kind: "site-dialog" } }] }), null);
-  assert.equal(recipes.sanitizeRecipe({ ...legacy, fields: [{ ...legacy.fields[0], op: { ...validOp, confirm: { tag: "button", text: "13800138000" } } }] }), null);
+  // 非法/危险 op（含禁止文字「提交」、非法标签 script、未支持 kind、像手机号的文字）：cleanOp 拒绝，sanitizeRecipe 丢掉坏 op 并保留配方本身，绝不留下不安全内容。
+  for (const badOp of [
+    { ...validOp, confirm: { tag: "button", text: "提交" } },
+    { ...validOp, trigger: { tag: "script", up: 0 } },
+    { ...validOp, kind: "site-dialog" },
+    { ...validOp, confirm: { tag: "button", text: "13800138000" } }
+  ]) {
+    assert.equal(recipes.cleanOp(badOp), null);
+    const cleaned = recipes.sanitizeRecipe({ ...legacy, fields: [{ ...legacy.fields[0], op: badOp }] });
+    assert.ok(cleaned, "坏 op 只丢弃 op，不作废整条配方");
+    assert.equal("op" in cleaned.fields[0], false, "坏 op 被丢弃");
+    assert.doesNotMatch(JSON.stringify(cleaned), /提交|script|site-dialog|13800138000/, "坏 op 里的不安全内容绝不能留下");
+  }
 
   // attachOperations 遵守 32 KB 上限：塞满时丢掉超出上限的 op，不让原本合法的配方因 op 超限而保存失败。
   const manyFields = Array.from({ length: 160 }, (_, i) => ({
@@ -1556,4 +1564,49 @@ test("#677 C10：配方 op 的 role 只收 WAI-ARIA 白名单，非白名单小�
     assert.ok(attached.fields[0].op, "attachOperations 保留去掉非法 role 后的 op");
     assert.doesNotMatch(JSON.stringify(attached), /johnsmith/, "最终写进配方的 JSON 绝不含 johnsmith");
   }
+});
+
+test("#677 B10：sanitizeRecipe 读存量配方遇到坏 op 时仅丢弃该字段的 op，保留字段、整条配方及其他字段的合法 op", () => {
+  const now = Date.now();
+  const goodOp = {
+    kind: "select",
+    trigger: { tag: "span", up: 1, cls: ["c_trig"] },
+    popup: { tag: "ul", role: "listbox", cls: ["c_list"] },
+    option: { tag: "li", role: "option", cls: ["c_item"], depth: 1 },
+    display: { tag: "input", up: 0 }
+  };
+  const makeStored = (badOp) => ({
+    v: 1, created: now, updated: now, used: now, tier: "strong", fp: "0123456789abcdef",
+    fields: [
+      { loc: { s: "", k: "custom-select", t: "学历" }, control: "custom-select", label: "学历", op: badOp },
+      { loc: { s: "", k: "custom-select", t: "民族" }, control: "custom-select", label: "民族", op: { ...goodOp, trigger: { tag: "span", up: 1, role: "johnsmith", cls: ["c_trig"] } } },
+      { loc: { s: "", k: "custom-select", t: "城市" }, control: "custom-select", label: "城市", op: goodOp }
+    ]
+  });
+
+  // 1. 存量配方里字段 0 的 op 损坏（kind 不认识 / role 类型非法 / 含禁止标签或敏感值）：读出来配方和字段都在，字段 0 没 op，字段 1 剥离非白名单 role，字段 2 保留原 op。
+  for (const [badOp, leakPattern] of [
+    [{ ...goodOp, kind: "unknown_widget" }, /unknown_widget/],
+    [{ ...goodOp, popup: { tag: "ul", role: 123 } }, /"role":123/],
+    [{ ...goodOp, trigger: { tag: "script", up: 0 }, confirm: { tag: "button", text: "13800138000" } }, /script|13800138000/]
+  ]) {
+    const rawRecipe = makeStored(badOp);
+    const loaded = recipes.readStore({ v: 1, sites: { "jobs.example.test": { "/apply": rawRecipe } } });
+    assert.equal(loaded.status, "ok");
+    const rec = loaded.store.sites["jobs.example.test"]["/apply"];
+    assert.ok(rec, "坏 op 不能导致整条存量配方作废");
+    assert.equal(rec.fields.length, 3, "所有字段本身都保留");
+    assert.equal("op" in rec.fields[0], false, "坏 op 字段的 op 被丢弃");
+    assert.ok(rec.fields[1].op, "仅带非白名单字符串 role 的 op 剥离 role 后照常保留");
+    assert.equal(rec.fields[1].op.trigger.role, undefined);
+    assert.deepEqual(rec.fields[2].op, goodOp, "其他字段的合法 op 照常保留");
+    const json = JSON.stringify(rec);
+    assert.doesNotMatch(json, leakPattern, "坏 op 的不安全内容绝不能留在配方中");
+    assert.doesNotMatch(json, /johnsmith/, "非白名单 role 绝不能留在配方中");
+  }
+
+  // 2. op 以外的字段结构仍按原有严格规则：字段 label 带敏感手机号整条配方仍判无效。
+  const badField = makeStored(goodOp);
+  badField.fields[0].label = "13800138000";
+  assert.equal(recipes.sanitizeRecipe(badField), null, "op 之外的字段非法仍整条拒绝");
 });

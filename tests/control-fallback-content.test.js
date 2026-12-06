@@ -128,8 +128,8 @@ test("ai-worker 处理 AI_CONTROL_FALLBACK：只发局部大纲不带填写值�
 });
 
 // 用真实 jsdom + 真实 content.js + 真实 control-adapters / custom-controls / control-fallback / page-recipe / deep-analysis 跑端到端。
-function buildRuntimePage({ html, analyze, fill, fallbackReply, failStorage = false, consent = { version: 2, auto: true } }) {
-  const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url: URL, runScripts: "outside-only", pretendToBeVisual: true });
+function buildRuntimePage({ html, analyze, fill, fallbackReply, failStorage = false, consent = { version: 2, auto: true }, url = URL, template = store().templates[0] }) {
+  const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window;
   const isShown = (el) => {
     for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
@@ -161,7 +161,7 @@ function buildRuntimePage({ html, analyze, fill, fallbackReply, failStorage = fa
   const listeners = [];
   const desktopData = {
     templates: [{ id: TEMPLATE, name: "模板", fieldCount: 3 }],
-    activeTemplate: store().templates[0],
+    activeTemplate: template,
     profile: { values: {}, family: [], custom: [] },
     profileRevision: 0
   };
@@ -1647,8 +1647,8 @@ test("#677 C9：多控件兜底探测 dismiss 没还干净且第二问失败时�
     );
     assert.equal(schoolEl.value, "清华大学");
     const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
-    assert.match(status.status, /没能还原探测时输入的内容/, "状态提示应如实说明没能还原探测输入");
-    assert.match(status.diagnostics, /没能还原探测时输入的内容/, "可读诊断应如实说明没能还原探测输入");
+    assert.match(status.status, /没能撤回插件写进去的内容/, "状态提示应如实说明没能撤回写入内容");
+    assert.match(status.diagnostics, /没能撤回插件写进去的内容/, "可读诊断应如实说明没能撤回写入内容");
     assert.match(status.diagnosticsReport, /probe_restore_failed/, "结构化诊断应记入 probe_restore_failed");
   }
 
@@ -1806,4 +1806,320 @@ test("#677 A4：探测或收起期间字段被用户手动改动，approvedAfter
     assert.equal(schoolEl.value, "北京大学", "必须保留用户改动后的值，不能被 dismiss 还原");
     assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, 1, "拦住后不再发第二问");
   }
+});
+
+test("#677 C12：兜底操作失败且 cleanup 撤不回（unrecoveredWrite / partialCommit）时如实记 probe_restore_failed，用户改过的不算", async (t) => {
+  // 子场景 A：单控件联想框，兜底操作失败且受控输入挡住 cleanup 撤回（observed.unrecoveredWrite）-> 状态与诊断如实记 probe_restore_failed。
+  {
+    const html = `<form>
+      <h2>教育经历</h2>
+      <div class="row">
+        <label for="school-in">毕业院校</label>
+        <div id="school-box" class="c_ac_a"><span id="school-chip" class="c_chip"></span><input id="school-in" name="school" aria-autocomplete="list" placeholder="请输入学校"></div>
+      </div>
+    </form>`;
+    const page = buildRuntimePage({
+      html,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: "清华大学" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 1, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: (msg) => {
+        const answers = {};
+        for (const item of msg.items) {
+          if (msg.step === 1) {
+            const inpRef = findRef(item.outline, /input\[text\]/);
+            answers[item.id] = { valid: true, ...fullAnswer({ kind: "autocomplete", trigger: inpRef, input: inpRef }) };
+          } else {
+            answers[item.id] = {
+              valid: true,
+              ...fullAnswer({
+                kind: "autocomplete",
+                popup: findRef(item.outline, /ul \.c_sug_school/),
+                option: findRef(item.outline, /li \.c_sug_item/),
+                display: findRef(item.outline, /span \.c_chip/)
+              })
+            };
+          }
+        }
+        return { success: true, answers, tierUsed: "strong" };
+      }
+    });
+    t.after(() => page.cleanup());
+    const schoolEl = page.doc.getElementById("school-in");
+    let lastQuery = "";
+    let pop = null;
+    schoolEl.addEventListener("input", () => {
+      const q = schoolEl.value.trim();
+      // 模拟受控输入挡住清空撤回，且点击建议项也不写入 chip（导致 operateFallback 失败且 cleanup 撤不回）。
+      if (!q && lastQuery) { schoolEl.value = lastQuery; return; }
+      if (q) lastQuery = q;
+      if (pop) pop.remove();
+      pop = page.doc.createElement("ul");
+      pop.className = "c_sug_school";
+      pop.innerHTML = `<li class="c_sug_item">清华大学</li>`;
+      pop.firstChild.addEventListener("click", () => { pop.remove(); pop = null; });
+      page.doc.body.appendChild(pop);
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const deepFields = [{ fieldId: "deep-school", controlKind: "custom-select", label: "毕业院校", group: "教育经历" }];
+    const fieldMap = new Map([
+      ["deep-school", { kind: "element", element: schoolEl, root: page.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }]
+    ]);
+    await page.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: page.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(schoolEl.value, "清华大学");
+    const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+    assert.match(status.status, /没能撤回插件写进去的内容/, "unrecoveredWrite 应在状态提示中如实说明");
+    assert.match(status.diagnostics, /没能撤回插件写进去的内容/, "unrecoveredWrite 应在可读诊断中如实说明");
+    assert.match(status.diagnosticsReport, /probe_restore_failed/, "unrecoveredWrite 应复用 probe_restore_failed");
+  }
+
+  // 子场景 B：多选控件已点了第 1 项（partialCommit），第 2 项缺失导致失败 -> 同样如实记 probe_restore_failed。
+  {
+    const html = `<form>
+      <h2>技能</h2>
+      <div class="row">
+        <label for="lang-in">掌握语言</label>
+        <div id="lang-box" class="c_ms_box"><input id="lang-in" name="lang" readonly placeholder="请选择"><span id="lang-trig" class="c_trig">▼</span></div>
+      </div>
+    </form>`;
+    const page = buildRuntimePage({
+      html,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: "英语、法语" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 1, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: (msg) => {
+        const answers = {};
+        for (const item of msg.items) {
+          if (msg.step === 1) {
+            answers[item.id] = { valid: true, ...fullAnswer({ kind: "multi-select", trigger: findRef(item.outline, /span \.c_trig/) }) };
+          } else {
+            answers[item.id] = {
+              valid: true,
+              ...fullAnswer({
+                kind: "multi-select",
+                popup: findRef(item.outline, /ul \.c_ms_pop/),
+                option: findRef(item.outline, /li \.c_ms_opt/),
+                display: findRef(item.outline, /input\[text\]/)
+              })
+            };
+          }
+        }
+        return { success: true, answers, tierUsed: "strong" };
+      }
+    });
+    t.after(() => page.cleanup());
+    const langEl = page.doc.getElementById("lang-in");
+    let pop = null;
+    page.doc.getElementById("lang-trig").addEventListener("click", () => {
+      if (pop) pop.remove();
+      pop = page.doc.createElement("ul");
+      pop.className = "c_ms_pop";
+      // 初始两项都在以通过多选预检，点击第 1 项「英语」后提交部分值并卸载第 2 项，触发 partialCommit。
+      pop.innerHTML = `<li class="c_ms_opt">英语</li><li class="c_ms_opt">法语</li>`;
+      pop.firstChild.addEventListener("click", () => {
+        langEl.value = "英语";
+        pop.firstChild.setAttribute("aria-selected", "true");
+        pop.children[1]?.remove();
+      });
+      page.doc.body.appendChild(pop);
+    });
+    page.doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && pop) { pop.remove(); pop = null; } }, true);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const deepFields = [{ fieldId: "deep-lang", controlKind: "custom-select", label: "掌握语言", group: "技能" }];
+    const fieldMap = new Map([
+      ["deep-lang", { kind: "element", element: langEl, root: page.doc.getElementById("lang-box"), controlKind: "unsupported-custom", deepRef: "e1" }]
+    ]);
+    await page.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: page.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(langEl.value, "英语", "第 1 项已提交未能撤回");
+    const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+    assert.match(status.status, /没能撤回插件写进去的内容/, "partialCommit 应在状态提示中如实说明");
+    assert.match(status.diagnosticsReport, /probe_restore_failed/, "partialCommit 应复用 probe_restore_failed");
+  }
+
+  // 子场景 C：用户改过字段（value_changed / overwriteDeclined）不算 probe_restore_failed。
+  {
+    const html = `<form>
+      <h2>教育经历</h2>
+      <div class="row">
+        <label for="school-in">毕业院校</label>
+        <div id="school-box" class="c_ac_a"><span id="school-chip" class="c_chip"></span><input id="school-in" name="school" aria-autocomplete="list" placeholder="请输入学校"></div>
+      </div>
+    </form>`;
+    let pageC;
+    pageC = buildRuntimePage({
+      html,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: "清华大学" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 1, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: (msg) => {
+        if (msg.step === 2) {
+          const inp = pageC.doc.getElementById("school-in");
+          inp.value = "北京大学";
+          inp.dispatchEvent(new pageC.w.Event("input", { bubbles: true }));
+        }
+        const answers = {};
+        for (const item of msg.items) {
+          if (msg.step === 1) {
+            const inpRef = findRef(item.outline, /input\[text\]/);
+            answers[item.id] = { valid: true, ...fullAnswer({ kind: "autocomplete", trigger: inpRef, input: inpRef }) };
+          } else {
+            answers[item.id] = {
+              valid: true,
+              ...fullAnswer({
+                kind: "autocomplete",
+                popup: findRef(item.outline, /ul \.c_sug_school/),
+                option: findRef(item.outline, /li \.c_sug_item/),
+                display: findRef(item.outline, /span \.c_chip/)
+              })
+            };
+          }
+        }
+        return { success: true, answers, tierUsed: "strong" };
+      }
+    });
+    t.after(() => pageC.cleanup());
+    const schoolEl = pageC.doc.getElementById("school-in");
+    let pop = null;
+    schoolEl.addEventListener("input", () => {
+      if (schoolEl.value !== "清华大学") return;
+      if (pop) pop.remove();
+      pop = pageC.doc.createElement("ul");
+      pop.className = "c_sug_school";
+      pop.innerHTML = `<li class="c_sug_item">清华大学</li>`;
+      pageC.doc.body.appendChild(pop);
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const deepFields = [{ fieldId: "deep-school", controlKind: "custom-select", label: "毕业院校", group: "教育经历" }];
+    const fieldMap = new Map([
+      ["deep-school", { kind: "element", element: schoolEl, root: pageC.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }]
+    ]);
+    const res = await pageC.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: pageC.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(res.overwriteDeclined, true);
+    assert.equal(schoolEl.value, "北京大学");
+    const status = await pageC.panel({ type: "RESUME_PANEL_STATUS" });
+    assert.doesNotMatch(status.diagnosticsReport, /probe_restore_failed/, "用户改过的字段绝不能记成 probe_restore_failed");
+  }
+});
+
+test("#677 A5：新出现的字段经控件兜底填成后计入 supplemented，结束提示包含「其中新出现的字段补填 1 项」", async (t) => {
+  const html = `<form class="ui-form">
+    <div class="group-part-container">
+      <div class="group-part-title">语言能力</div>
+      <div class="group-part-item" id="cet-row">
+        <div class="form-item">
+          <div class="item-label"><span class="label-text">英语等级</span></div>
+          <div class="ui-select" id="cet-level-root">
+            <select id="cet-level"><option value="">请选择</option><option value="CET-6">大学英语六级</option></select>
+            <div class="ui-select-selection"><span class="ui-select-selected-value" id="cet-level-shown"></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </form>`;
+  const cetTemplate = {
+    id: TEMPLATE, name: "模板",
+    groups: [{ name: "语言能力", fields: [
+      { key: "英语等级", value: "CET-6" },
+      { key: "英语六级成绩", value: "580" }
+    ] }]
+  };
+  let page;
+  page = buildRuntimePage({
+    html,
+    url: "https://xiaoyuan.zhipin.com/apply",
+    template: cetTemplate,
+    fill: (msg) => ({
+      success: true,
+      matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: /等级/.test(f.label) ? "CET-6" : "580" })),
+      diagnostics: { ruleMatches: 0, aiMatches: msg.formFields.length, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_score_trig/) }) };
+        } else {
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "select",
+              popup: findRef(item.outline, /ul \.c_score_pop/),
+              option: findRef(item.outline, /li \.c_score_opt/),
+              display: findRef(item.outline, /input\[text\]/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  const cetRow = page.doc.getElementById("cet-row");
+  const levelSel = page.doc.getElementById("cet-level");
+  const levelShown = page.doc.getElementById("cet-level-shown");
+  let scoreInput = null;
+  levelSel.addEventListener("change", () => {
+    levelShown.textContent = levelSel.value ? "大学英语六级" : "";
+    if (!levelSel.value || scoreInput) return;
+    const item = page.doc.createElement("div");
+    item.className = "form-item";
+    item.innerHTML = `<label class="item-label" for="cet-score-in"><span class="label-text">英语成绩</span></label>`
+      + `<div id="score-box" class="c_score_box"><input id="cet-score-in" type="text" aria-controls="cet-score-pop" placeholder="请选择"><span id="score-trig" class="c_score_trig">▼</span></div>`;
+    cetRow.appendChild(item);
+    scoreInput = item.querySelector("#cet-score-in");
+    let committed = "";
+    const keep = () => { if (scoreInput.value !== committed) scoreInput.value = committed; };
+    scoreInput.addEventListener("input", keep);
+    scoreInput.addEventListener("change", keep);
+    let pop = null;
+    item.querySelector("#score-trig").addEventListener("click", () => {
+      if (pop) pop.remove();
+      pop = page.doc.createElement("ul");
+      pop.className = "c_score_pop";
+      pop.innerHTML = `<li class="c_score_opt">560</li><li class="c_score_opt">580</li>`;
+      pop.querySelectorAll(".c_score_opt").forEach((li) => {
+        li.addEventListener("click", () => { committed = li.textContent.trim(); scoreInput.value = committed; pop.remove(); pop = null; });
+      });
+      page.doc.body.appendChild(pop);
+    });
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const levelBinding = page.w.ResumeProFieldScan.scanPage(page.doc).controls.find((c) => c.element === levelSel);
+  const deepFields = [
+    { fieldId: "deep-cet-level", controlKind: "native-select", label: "英语等级", group: "语言能力", bossCet: { role: "level", row: "0", selected: "", otherSelected: false } }
+  ];
+  const fieldMap = new Map([
+    ["deep-cet-level", {
+      kind: "element", element: levelSel, root: page.doc.getElementById("cet-level-root"), controlKind: "native-select",
+      binding: levelBinding
+    }]
+  ]);
+  const res = await page.w.ResumeProHighlightTest.handleAiFillClick(
+    { currentTarget: page.doc.createElement("button") }, null,
+    { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+  );
+  assert.ok(scoreInput, "选择英语等级后应动态出现英语成绩输入框");
+  assert.equal(scoreInput.value, "580", "新出现的英语成绩框应由控件兜底填上");
+  assert.equal(res.filledCount, 2);
+  const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+  assert.match(status.status, /其中新出现的字段补填 1 项/, `结束提示应计入兜底补填的新字段：${status.status}`);
 });
