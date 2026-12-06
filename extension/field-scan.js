@@ -1130,6 +1130,9 @@
   // 扫描结果里每个年月下拉认出的那一组（页面节点）：按交出去的控件对象存在这里，不放在控件对象上，
   // 字段描述、消息、报告怎么拼都碰不到它。只给填写前核对（isBindingCurrent）用，控件对象没人引用了就跟着回收。
   const DATE_GROUPS = new WeakMap();
+  // 起止日期的题目没写进字段名时（两头都说了的「入学至毕业时间」改叫「开始时间」「结束时间」，或改用占位），
+  // 原来的题目记在这里，同样只给填写前核对用：题目换了，字段名一样也不认。
+  const DATE_QUESTIONS = new WeakMap();
   // 同一组的几个下拉之间只能有单位、连接字（「[年]年[月]月」，一段字里也可能是「年 /」）：夹着别的字，是挨在一起的几道题。
   const UNIT_TEXT = /^(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.)(?:\s*(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.))*$/;
 
@@ -1185,6 +1188,7 @@
     if (midText.length && !(own[0] && own[1])) return null;
     let question = own.length ? own[group] : null;
     let side = "";
+    let questionText = "";
     if (!question) {
       question = dateQuestion(lead, scope) || scopeSiblingQuestion(scope, ctx);
       if (groups.length === 2 && question) {
@@ -1193,7 +1197,9 @@
         side = group === 0 ? "开始" : "结束";
         // 两头都说了（「开始和结束时间」「入学至毕业时间」）：再加「（结束）」，题目里开始、结束都有，填写时（spanSide）
         // 取不出哪一头。这两组就叫「开始时间」「结束时间」；题目元素照样认领，不当区块标题。
+        // 原来的题目另外记下（questionText），填写前核对时题目换了（「合同开始和结束时间」变成「培训……」）就不认。
         if (namesEnd(question.text)) {
+          questionText = question.text;
           question = { ...question, text: `${side}时间` };
           side = "";
         }
@@ -1201,7 +1207,7 @@
     }
     if (!question) return null;
     return { text: `${question.text}${side ? `（${side}）` : ""} - ${DATE_UNITS[units[index]][1]}`, source: dateSource("date-part", question.labelEl),
-      labelEl: question.labelEl, question: scope, dateGroup: { scope, roots, units } };
+      labelEl: question.labelEl, question: scope, dateGroup: { scope, roots, units }, questionText };
   }
 
   // 单个日期框（不是区间组件的一半）：返回组件根，别的返回 null。
@@ -1234,18 +1240,24 @@
     if (control.rangePart) sides.forEach((side, at) => { if (!side) sides[at] = at === 0 ? "开始" : "结束"; });
     if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
     const question = dateQuestion(scopeLead(found.node, [...roots, ...found.toggles], roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
-    // 前面的题目说了开始或结束（「开始时间」「开始和结束时间」）：后面再加「（结束）」，题目里两头都有，填写时取不出哪一头。
-    // 改用各自的占位（「开始时间」「结束时间」）。只有「项目时间」「起止时间」这类不说哪一头的才两格共用。
+    // 只有「项目时间」「起止时间」这类不说哪一头的才两格共用，题目后面加「（开始）」「（结束）」。
     if (question && !namesEnd(question.text)) {
       return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node, rangePart: sides[index] };
     }
-    // 前面没有题目：占位「开始时间」「结束时间」本身说得清，就用它当题目，好让这两格跟着所在经历分组。
-    // 题目里已经说了是哪一头（sideInText），不再加「（开始）」。照样记下 rangePart：选好值后占位文字没了，
-    // 填写前核对时按位置认出是哪一头，题目用扫描时记下的。
+    // 题目说了开始或结束：再加「（结束）」，题目里两头都有，填写时（spanSide）取不出哪一头。题目元素照样认领（labelEl），
+    // 不让它被当成后面字段的区块标题；原来的题目另外记下（questionText），填写前核对时题目换了就不认。
+    const anchor = question ? { labelEl: question.labelEl, questionText: question.text } : { labelEl: null };
+    // 两头都说了（「开始和结束时间」「入学至毕业时间」）：和年月下拉一样，两格叫「开始时间」「结束时间」。
+    if (question && !oneSided(question.text)) {
+      return { ...anchor, text: `${sides[index]}时间`, source: dateSource("date-range", question.labelEl), question: found.node, rangePart: sides[index], sideInText: true };
+    }
+    // 只说了一头（「开始时间 [框] 至 结束时间 [框]」），或前面没有题目：占位「开始时间」「结束时间」本身说得清，就用它当题目，
+    // 好让这两格跟着所在经历分组。题目里已经说了是哪一头（sideInText），不再加「（开始）」。照样记下 rangePart：
+    // 选好值后占位文字没了，填写前核对时按位置认出是哪一头，题目用扫描时记下的。
     const placeholder = cleanLabel(squash(attr(control.element, "placeholder")).replace(PLACEHOLDER_PROMPT_PREFIX, ""));
     const own = placeholder || (control.rangePart && control.rangeInLabel ? control.label : "");
     return own && DATE_QUESTION.test(own)
-      ? { text: own, source: "date-range-text", labelEl: null, question: found.node, rangePart: sides[index], sideInText: true } : null;
+      ? { ...anchor, text: own, source: "date-range-text", question: found.node, rangePart: sides[index], sideInText: true } : null;
   }
 
   // 占位文字只用来判断能不能填，不当字段名，也不进「加到我的信息」。
@@ -1305,6 +1317,8 @@
     // 认出的那一组只记在 DATE_GROUPS 里，控件对象上不放（交出去的控件、大纲条目都不带它）。
     if (resolved.dateGroup) DATE_GROUPS.set(control, resolved.dateGroup);
     else DATE_GROUPS.delete(control);
+    if (resolved.questionText) DATE_QUESTIONS.set(control, resolved.questionText);
+    else DATE_QUESTIONS.delete(control);
     return resolved;
   }
 
@@ -1761,6 +1775,7 @@
     };
     const dateGroup = DATE_GROUPS.get(control);
     if (dateGroup) DATE_GROUPS.set(published, dateGroup);
+    if (DATE_QUESTIONS.has(control)) DATE_QUESTIONS.set(published, DATE_QUESTIONS.get(control));
     return published;
   }
 
@@ -1777,6 +1792,7 @@
     if (control.labelSource === "placeholder") return resolved.source === "placeholder"
       || (["custom-select", "cascader"].includes(control.controlKind) && resolved.source === "none");
     const label = resolved.text && control.rangePart && !resolved.sideInText ? `${resolved.text}（${control.rangePart}）` : resolved.text;
+    if ((resolved.questionText || "") !== (DATE_QUESTIONS.get(control) || "")) return false;
     return Boolean(label) && label === control.label;
   }
 

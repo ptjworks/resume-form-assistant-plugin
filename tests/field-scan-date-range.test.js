@@ -218,6 +218,51 @@ test("#301 PR #685 review round 3: a recorded year/month group no longer matches
   assert.equal(scanner.isBindingCurrent(dates[1], doc, { isVisible }), false);
 });
 
+test("#301 PR #685 review round 4: a Moka range title naming both ends stays the dates' question, not the section", (t) => {
+  const doc = page("moka-range-title");
+  t.after(() => doc.defaultView.close());
+  for (const title of doc.querySelectorAll(".group-item-T8k2LmQ9 > .title-IWWQ0Xa4L7 span")) title.textContent = "开始和结束时间";
+  const result = scan(doc);
+  assert.ok(!result.controls.some((control) => control.section === "开始和结束时间"));
+  assert.deepEqual(result.controls.filter((control) => control.section === "工作经历").map(row), [
+    ["开始时间", "工作经历 1"], ["结束时间", "工作经历 1"], ["公司名称", "工作经历 1"], ["职位名称", "工作经历 1"],
+    ["开始时间", "工作经历 2"], ["结束时间", "工作经历 2"], ["公司名称", "工作经历 2"], ["职位名称", "工作经历 2"]
+  ]);
+  const pickers = result.controls.filter((control) => control.rangePart);
+  assert.deepEqual(pickers.slice(0, 2).map((control) => helpers.rangeDateValue("2019.09-2023.06", control.label)), ["2019.09", "2023.06"]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 PR #685 review round 4: start and end pickers whose placeholders are bare end words take their end under a both-ends question", (t) => {
+  const picker = (part) => `<div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="${part}"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>项目经历</h3>
+    <div class="ant-form-item"><div class="ant-form-item-label"><label>项目名称</label></div><div class="ant-form-item-control"><input></div></div>
+    <div class="pair"><div class="text">开始和结束时间</div>${picker("开始")}<span>-</span>${picker("结束")}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.rangePart, control.group]), [["开始时间", "开始", "项目经历"], ["结束时间", "结束", "项目经历"]]);
+  assert.ok(pickers.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 PR #685 review round 4: a changed shared question no longer matches even though the end labels stay the same", (t) => {
+  const select = (unit) => `<div class="el-select"><div class="el-input"><input readonly placeholder="${unit}" class="el-input__inner"></div></div>`;
+  const picker = (part) => `<div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="${part}"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="range"><div class="text" id="q1">合同开始和结束时间</div>${select("年")}${select("月")}<span>至</span>${select("年")}${select("月")}</div>
+    <div class="el-form-item"><label class="el-form-item__label">项目名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="pair"><div class="text" id="q2">合同开始和结束时间</div>${picker("开始时间")}<span>-</span>${picker("结束时间")}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const dates = scan(doc).controls.filter((control) => control.controlKind === "custom-select" || control.controlKind === "date-picker");
+  assert.equal(dates.length, 6);
+  assert.ok(dates.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+  doc.getElementById("q1").textContent = "培训开始和结束时间";
+  doc.getElementById("q2").textContent = "培训开始和结束时间";
+  assert.ok(dates.every((control) => !scanner.isBindingCurrent(control, doc, { isVisible })), JSON.stringify(dates.map((control) => control.label)));
+});
+
 test("#301 PR #685 review round 3: neither scanned controls nor outline entries carry the recorded group as their own property", (t) => {
   const doc = page("element-year-month-split");
   t.after(() => doc.defaultView.close());
@@ -284,4 +329,10 @@ test("#301 a run of fields only becomes records when every run repeats the same 
     </table></form></body>`).window.document;
   t.after(() => doc.defaultView.close());
   assert.ok(scan(doc).controls.every((control) => !control.recordIndex));
+  // 只有一轮（题目不重复）：第一题没有再出现，不算条目。
+  const single = new JSDOM(`<!doctype html><body><form><h3>教育经历</h3><table>
+    <tr><td>学历</td><td><input></td></tr><tr><td>毕业院校</td><td><input></td></tr><tr><td>所学专业</td><td><input></td></tr>
+    </table></form></body>`).window.document;
+  t.after(() => single.defaultView.close());
+  assert.ok(scan(single).controls.every((control) => !control.recordIndex));
 });
