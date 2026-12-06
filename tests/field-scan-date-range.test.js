@@ -171,6 +171,41 @@ test("#301 PR #685 review: year and month dropdowns under a labelled date questi
   assert.equal(result.skipped.outsideForm, 0);
 });
 
+test("#301 PR #685 review round 2: the recorded year/month group is not a property of the scanned control", (t) => {
+  const doc = page("month-range-heading");
+  t.after(() => doc.defaultView.close());
+  const dates = scan(doc).controls.filter((control) => control.controlKind === "custom-select");
+  assert.equal(dates.length, 8);
+  assert.ok(dates.every((control) => !("dateGroup" in control)));
+  // 扫描时认出的那一组照样留给填写前核对：占位文字没了也认得出。
+  for (const input of doc.querySelectorAll(".select-input")) input.removeAttribute("placeholder");
+  assert.ok(dates.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 PR #685 review round 2: a year box and a month box with another question between them are not one date", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>实习意向</h3>
+    <div class="el-form-item"><label class="el-form-item__label">意向城市</label><div class="el-form-item__content"><input></div></div>
+    <div class="row"><span>到岗时间</span><input readonly placeholder="年"><span>实习时长</span><input readonly placeholder="月"></div>
+    <div class="row"><span>出生日期</span><select><option value="">年</option></select>年<select><option value="">月</option></select>月</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const found = labels(scan(doc));
+  assert.ok(!found.some((label) => /到岗时间 - (?:年份|月份)/.test(label)), JSON.stringify(found));
+  // 下拉后面跟着单位字「年」「月」的照样是一道日期题。
+  assert.ok(found.includes("出生日期 - 年份") && found.includes("出生日期 - 月份"), JSON.stringify(found));
+});
+
+test("#301 PR #685 review round 2: start and end text written before each picker gives each picker its own end", (t) => {
+  const picker = (part) => `<div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="${part}"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>项目经历</h3>
+    <div class="ant-form-item"><div class="ant-form-item-label"><label>项目名称</label></div><div class="ant-form-item-control"><input></div></div>
+    <div class="pair"><span>开始时间</span>${picker("开始时间")}<span>至</span><span>结束时间</span>${picker("结束时间")}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.rangePart, control.group]), [["开始时间", "开始", "项目经历"], ["结束时间", "结束", "项目经历"]]);
+});
+
 test("#301 a run of fields only becomes records when every run repeats the same questions", (t) => {
   const doc = new JSDOM(`<!doctype html><body><form><h3>教育经历</h3><table>
     <tr><td>学校</td><td><input></td></tr><tr><td>专业</td><td><input></td></tr>

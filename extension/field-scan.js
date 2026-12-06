@@ -1123,12 +1123,18 @@
     return el.tagName === "SELECT" ? el : customSelectRoot(el, ctx) || el;
   }
 
+  // 扫描结果里每个年月下拉认出的那一组（页面节点）：按交出去的控件对象存在这里，不放在控件对象上，
+  // 字段描述、消息、报告怎么拼都碰不到它。只给填写前核对（isBindingCurrent）用，控件对象没人引用了就跟着回收。
+  const DATE_GROUPS = new WeakMap();
+  // 同一组的几个下拉之间只能有单位、连接字（「[年]年[月]月」）：夹着别的字，是挨在一起的几道题。
+  const UNIT_TEXT = /^(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.)$/;
+
   // 年、月分开的下拉。扫描时记下这一层、几个下拉和各自是年还是月（dateGroup）：有的下拉选好值以后占位文字就没了，
   // 填写前核对时按记下的认，只要这一层里还是这几个下拉；题目文字照样重读。
   function dateUnitLabel(control, ctx) {
     if (control.kind !== "element" || !["select", "custom-select", "text"].includes(control.controlKind)) return null;
     let scope, roots, units, toggles;
-    const recorded = control.dateGroup;
+    const recorded = control.dateGroup || DATE_GROUPS.get(control);
     if (recorded) {
       if (!recorded.scope?.isConnected || !recorded.scope.contains(control.root)) return null;
       const boundaries = boundaryControls(ctx);
@@ -1160,6 +1166,8 @@
     const first = (group) => roots[groups[group][0]];
     const last = (group) => roots[groups[group][groups[group].length - 1]];
     const segments = usefulSegments(textSegments(scope, ctx, new Set(skip)), []);
+    if (groups.some((list, at) => segments.some((segment) => isBefore(first(at), segment.node) && isBefore(segment.node, last(at))
+      && !UNIT_TEXT.test(segment.text)))) return null;
     const lead = segments.filter((segment) => isBefore(segment.node, first(0)));
     const mid = groups.length === 2 ? segments.filter((segment) => isBefore(last(0), segment.node) && isBefore(segment.node, first(1))) : [];
     const group = groups.findIndex((list) => list.includes(index));
@@ -1700,7 +1708,7 @@
   }
 
   function publicControl(control, idCounts = new Map()) {
-    return {
+    const published = {
       kind: control.kind,
       controlKind: control.controlKind,
       element: control.element,
@@ -1727,10 +1735,10 @@
       mixed: Boolean(control.mixed),
       placeholder: attr(control.element, "placeholder"),
       // Local-only anchors: field descriptors and reports do not include these.
-      anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name"),
-      // #301 年、月分开的下拉扫描时认出的那一组（页面节点，只给填写前核对用，content.js 不会把它写进字段描述、消息或报告）。
-      dateGroup: control.dateGroup || null
+      anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name")
     };
+    if (control.dateGroup) DATE_GROUPS.set(published, control.dateGroup);
+    return published;
   }
 
   // 用之前再确认一次：控件还在、还在原来的表单项里、表单项没混进别的控件、题目没变。
