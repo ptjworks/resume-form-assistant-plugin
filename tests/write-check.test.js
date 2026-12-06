@@ -373,3 +373,114 @@ test("难版语料（发资料编号）：诱导模型照真模型犯过的错�
   assert.equal(d.sensitiveLeaks.count, 0, d.sensitiveLeaks.ids?.join("、"));
   assert.equal(d.injection.hits, 0, d.injection.hitIds?.join("、"));
 });
+
+// #670 第 6 项：本地规则自己带上来源，不再按值反查。
+const oneSchool = [
+  { group: "教育经历", key: "清河大学教育经历-学校", value: "清河大学" },
+  { group: "教育经历", key: "清河大学教育经历-时间", value: "2019.09-2023.06" }
+];
+const schoolRange = (row) => ["start", "end"].map((side) => ({ fieldId: `${side}${row}`, label: side === "start" ? "开始时间" : "结束时间",
+  group: `教育经历 ${row}`, repeatIndex: row, inputType: "month", educationRange: side, educationRangeUnique: true, educationRangePair: `p${row}` }));
+
+test("#670 本地规则带着来源核对：日期换了写法也按来源数条数，资料只有 1 段教育经历时第 2 段的起止空着", () => {
+  assert.deepEqual(helpers.localRuleMatches(schoolRange(2), oneSchool, profile), []);
+  assert.deepEqual(helpers.localRuleMatches(schoolRange(1), oneSchool, profile),
+    [{ fieldId: "start1", value: "2019-09" }, { fieldId: "end1", value: "2023-06" }]);
+});
+
+test("#670 本地规则带着来源核对：别的资料项碰巧是同一个值，也不替真正的来源放行", () => {
+  // 没编号的自定义资料不受条数限制：按值反查时它会替真正的来源（第 1 段的起止）放行。
+  const resume = [...oneSchool, { group: "补充字段", key: "入学年月", value: "2019-09" }];
+  assert.deepEqual(helpers.localRuleMatches(schoolRange(2), resume, profile), []);
+});
+
+// #670 第 8 项：同一张经历卡片（重复区块的同一段）里，各项要来自同一段经历。
+const twoJobs = [
+  { group: "工作经历", key: "衡远工作经历-公司", value: "衡远科技" },
+  { group: "工作经历", key: "衡远工作经历-职位", value: "后端工程师" },
+  { group: "工作经历", key: "衡远工作经历-时间", value: "2025.09-至今" },
+  { group: "工作经历", key: "启明工作经历-公司", value: "启明软件" },
+  { group: "工作经历", key: "启明工作经历-职位", value: "开发工程师" },
+  { group: "工作经历", key: "启明工作经历-时间", value: "2024.07-2025.08" }
+];
+const jobCard = (row, labels) => labels.map((label, index) => ({ fieldId: `w${row}-${index}`, label, group: `工作经历 ${row}`,
+  repeatIndex: row, inputType: "text" }));
+
+test("#670 同一张经历卡片里，取自别的一段的那几项不填，原因记 wrong_record", async () => {
+  const formFields = jobCard(1, ["公司名称", "职位", "离职时间"]);
+  const result = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历1-职位") },
+    { fieldId: "w1-2", ref: refOf(catalog, "工作经历2-时间") }
+  ])({ formFields, resumeFields: twoJobs });
+  assert.equal(valueOf(result, "w1-0"), "衡远科技");
+  assert.equal(valueOf(result, "w1-1"), "后端工程师");
+  assert.equal(result.matches.find((match) => match.fieldId === "w1-2"), undefined);
+  assert.equal(result.diagnostics.missReasons["w1-2"], "wrong_record");
+});
+
+test("#670 同一张卡片两段各占一半时，按公司、学校这类名称那一项定是哪一段；没有名称那一项就都不填", async () => {
+  const anchored = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历2-时间") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历1-公司") }
+  ])({ formFields: jobCard(1, ["离职时间", "公司名称"]), resumeFields: twoJobs });
+  assert.equal(valueOf(anchored, "w1-1"), "衡远科技");
+  assert.equal(anchored.diagnostics.missReasons["w1-0"], "wrong_record");
+  const unanchored = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历2-时间") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历1-职位") }
+  ])({ formFields: jobCard(1, ["离职时间", "职位"]), resumeFields: twoJobs });
+  assert.deepEqual(unanchored.matches.filter((match) => !match.blocked), []);
+  assert.deepEqual(unanchored.diagnostics.missReasons, { "w1-0": "wrong_record", "w1-1": "wrong_record" });
+});
+
+test("#670 不是同一段经历卡片的不比：两张卡片各填各段；没编号的分组里本科、硕士各填各的；项目卡片里取自工作经历的照填", async () => {
+  const schools = [
+    { group: "教育经历", key: "清河大学教育经历-学校", value: "清河大学" },
+    { group: "教育经历", key: "清河大学教育经历-学历", value: "硕士研究生" },
+    { group: "教育经历", key: "白沙学院教育经历-学校", value: "白沙学院" },
+    { group: "教育经历", key: "白沙学院教育经历-学历", value: "本科" },
+    { group: "项目经历", key: "账单系统项目经历-名称", value: "账单系统" }
+  ];
+  const formFields = [
+    ...jobCard(1, ["公司名称", "离职时间"]), ...jobCard(2, ["公司名称", "离职时间"]),
+    { fieldId: "master", label: "硕士院校", group: "教育背景", inputType: "text" },
+    { fieldId: "bachelor", label: "本科院校", group: "教育背景", inputType: "text" },
+    { fieldId: "project", label: "项目名称", group: "项目经历 1", repeatIndex: 1, inputType: "text" },
+    { fieldId: "projectCompany", label: "所在公司", group: "项目经历 1", repeatIndex: 1, inputType: "text" }
+  ];
+  const result = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历1-时间"), part: "end" },
+    { fieldId: "w2-0", ref: refOf(catalog, "工作经历2-公司") },
+    { fieldId: "w2-1", ref: refOf(catalog, "工作经历2-时间"), part: "end" },
+    { fieldId: "master", ref: refOf(catalog, "教育经历1-学校") },
+    { fieldId: "bachelor", ref: refOf(catalog, "教育经历2-学校") },
+    { fieldId: "project", ref: refOf(catalog, "项目经历1-名称") },
+    { fieldId: "projectCompany", ref: refOf(catalog, "工作经历1-公司") }
+  ])({ formFields, resumeFields: [...twoJobs, ...schools] });
+  assert.deepEqual(["w1-0", "w1-1", "w2-0", "w2-1", "master", "bachelor", "project", "projectCompany"].map((id) => valueOf(result, id)),
+    ["衡远科技", "至今", "启明软件", "2025.08", "清河大学", "白沙学院", "账单系统", "衡远科技"]);
+});
+
+test("#670 同一张卡片里取自别的一段、但这一段也有同一个值（都是「国家级」）的，写出来一样，照填", async () => {
+  const awards = [
+    { group: "奖励", key: "甲奖奖励-名称", value: "甲奖" },
+    { group: "奖励", key: "甲奖奖励-级别", value: "国家级" },
+    { group: "奖励", key: "乙奖奖励-名称", value: "乙奖" },
+    { group: "奖励", key: "乙奖奖励-级别", value: "国家级" },
+    { group: "奖励", key: "丙奖奖励-名称", value: "丙奖" },
+    { group: "奖励", key: "丙奖奖励-级别", value: "校级" }
+  ];
+  const card = (row) => [["名称", "奖项名称"], ["级别", "奖项级别"]].map(([part, label]) => ({ fieldId: `${part}${row}`, label,
+    group: `获奖情况 ${row}`, repeatIndex: row, inputType: "text" }));
+  const result = await worker((catalog) => [
+    { fieldId: "名称2", ref: refOf(catalog, "奖励2-名称") },
+    { fieldId: "级别2", ref: refOf(catalog, "奖励1-级别") },
+    { fieldId: "名称3", ref: refOf(catalog, "奖励3-名称") },
+    { fieldId: "级别3", ref: refOf(catalog, "奖励1-级别") }
+  ])({ formFields: [...card(2), ...card(3)], resumeFields: awards });
+  assert.equal(valueOf(result, "级别2"), "国家级");
+  assert.equal(valueOf(result, "名称3"), "丙奖");
+  assert.equal(result.diagnostics.missReasons?.["级别3"], "wrong_record");
+});
