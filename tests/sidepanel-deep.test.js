@@ -460,3 +460,29 @@ test("#674 the card closes only when the page says ok; an expired question close
   await page.click("deep-consent-confirm");
   assert.equal(page.get("deep-consent").hidden, false, "no reply keeps the 重新识别 card too");
 });
+
+test("#674 重新分析 of a manual run has its own text, not the 重新识别 text", async () => {
+  const ui = await sidePanel();
+  ui.state.status = { ...ui.state.status, deep: view("failed", { auto: false, message: "深度分析没有完成。" }) };
+  await ui.poll();
+  ui.state.deepReply = () => ({ ok: false, error: "consent_required" });
+  await ui.click("deep-retry");
+  assert.equal(ui.get("task-title").textContent, "重新分析？");
+  assert.match(ui.get("deep-consent-lead").textContent, /^重新分析/);
+  assert.match(ui.get("deep-consent-fill").textContent, /会先问你/, "a manual run still asks before overwriting");
+  assert.match(ui.get("deep-consent-choice").textContent, /「不用了」只关掉这张卡片/);
+});
+
+test("#674 closing the 重新识别 card skips only the question that was open when it opened", async () => {
+  const ui = await sidePanel();
+  ui.state.status = { ...ui.state.status, deepAsk: true, deepAskId: "ask-1", recipe: { saved: true, stale: true } };
+  await ui.poll();
+  await ui.click("recipe-reanalyze");
+  ui.state.status = { ...ui.state.status, deepAsk: true, deepAskId: "ask-2" };
+  await ui.poll();
+  assert.equal(ui.get("task-title").textContent, "重新识别本页？");
+  await ui.click("deep-consent-cancel");
+  await ui.poll();
+  assert.equal(ui.get("deep-consent").hidden, false, "a question that came up while the card was open still shows");
+  assert.equal(ui.get("task-title").textContent, "接着深度分析？");
+});

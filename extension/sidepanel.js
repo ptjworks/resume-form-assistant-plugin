@@ -257,7 +257,8 @@
   let deepCardFrom = null;
   // 页面现在挂着的那次询问的编号；答询问时带上，页面对得上才接着做。
   let deepAskId = "";
-  // 用户关掉「重新识别 / 重新分析」卡片时还挂着的那次询问：同一次不再弹出来。
+  // 打开「重新识别 / 重新分析」卡片时挂着的那次询问；用户关掉卡片后同一次不再弹出来（卡片开着时新来的照样弹）。
+  let deepAskAtOpen = "";
   let deepAskSkipped = "";
   let deepPending = false;
   const DEEP_PHASES = ["idle", "outlining", "analyzing", "preview", "acting", "filling", "completed", "needs_action", "failed", "stopped"];
@@ -934,11 +935,14 @@
     page: ["重新识别会对本页做一次深度分析",
       "要改已经有内容的题时会先问你。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
       "同意会记住，以后一键填写没填全时也会接着分析，可以在插件弹窗里改。「不用了」只关掉这张卡片。"],
+    retryPage: ["重新分析会对本页再做一次深度分析",
+      "要改已经有内容的题时会先问你。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
+      "同意会记住，以后一键填写没填全时也会接着分析，可以在插件弹窗里改。「不用了」只关掉这张卡片。"],
     retry: ["重新分析会接着常规填写再做一次深度分析",
       "只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
       "同意会记住，以后一键填写没填全时也会接着分析，可以在插件弹窗里改。「不用了」只关掉这张卡片。"]
   };
-  const consentKind = () => (deepCardFrom === "retry" && !deepView?.auto ? "page" : deepCardFrom || "page");
+  const consentKind = () => (deepCardFrom === "retry" && !deepView?.auto ? "retryPage" : deepCardFrom || "page");
 
   function renderDeep() {
     const view = deepView;
@@ -1023,6 +1027,7 @@
     // The page reports whether the user has already agreed; the panel itself reads no storage.
     if (lastPageStatus?.deepConsent !== true) {
       deepCardFrom = "page";
+      deepAskAtOpen = deepAskId;
       renderDeep();
       return;
     }
@@ -1046,7 +1051,7 @@
       await deepAction("decline", { source: "ask", askId: deepAskId }, { answersConsent: true });
       return;
     }
-    deepAskSkipped = deepAskId;
+    deepAskSkipped = deepAskAtOpen;
     deepCardFrom = null;
     renderDeep();
   }
@@ -1066,6 +1071,7 @@
       if (answersConsent && result?.ok === true) deepCardFrom = null;
       if (result?.error === "consent_required") {
         deepCardFrom = action === "retry" ? "retry" : "page";
+        deepAskAtOpen = deepAskId;
       } else if (!result?.ok) {
         toast(result?.error || "操作未完成，请重试。");
       } else if (result.expired === true) {
@@ -2013,7 +2019,7 @@
         const kind = consentKind();
         return { key: "consent", title: deepCardFrom === "ask" ? "接着深度分析？" : deepCardFrom === "retry" ? "重新分析？" : "重新识别本页？", step: 0,
           exit: { button: elements.deepConsentCancel, label: "不用了" }, desc: "开始前请确认要发送的内容",
-          steps: kind === "page" ? TASK_STEPS.deep : TASK_STEPS.autoDeep };
+          steps: kind === "page" || kind === "retryPage" ? TASK_STEPS.deep : TASK_STEPS.autoDeep };
       }
       const view = deepView;
       const exit = view.canStop ? { button: elements.deepStop, label: "停止" }

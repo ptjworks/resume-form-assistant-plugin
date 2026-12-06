@@ -58,24 +58,30 @@ test("#674 the popup switch: off until read, shows ask as off with a note, saves
   const open = async (state) => {
     const dom = new JSDOM(html.replace(/<script src="[^"]+"><\/script>/g, ""), { runScripts: "outside-only" });
     const sent = [];
+    const changed = [];
     dom.window.chrome = {
       runtime: {
         getURL: (name) => `chrome-extension://test/${name}`, getManifest: () => ({ version: "0.0.0" }),
         sendMessage: async (message) => {
           sent.push(message);
-          if (message.type === "DEEP_AUTO_STATUS") return { ok: true, state };
+          if (message.type === "DEEP_AUTO_STATUS") return state === "unreadable" ? null : { ok: true, state };
           if (message.type === "DEEP_AUTO_SET") { state = message.enabled === true ? "on" : "off"; return { ok: true, state }; }
           if (message.type === "AI_SEND_VALUES_STATUS") return { ok: true, enabled: false };
           return null;
         }
       },
-      storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } }
+      storage: { local: { get: async () => ({}) }, onChanged: { addListener(listener) { changed.push(listener); } } }
     };
     dom.window.eval(source("resume-data.js"));
     dom.window.eval(source("popup.js"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     const doc = dom.window.document;
-    return { dom, sent, toggle: doc.getElementById("deep-auto-toggle"), result: doc.getElementById("deep-auto-result") };
+    const reread = async (next) => {
+      state = next;
+      changed.forEach((listener) => listener({ deepAnalysisConsent: {} }, "local"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    return { dom, sent, reread, toggle: doc.getElementById("deep-auto-toggle"), result: doc.getElementById("deep-auto-result") };
   };
   const ask = await open("ask");
   assert.equal(ask.toggle.checked, false);
@@ -94,4 +100,18 @@ test("#674 the popup switch: off until read, shows ask as off with a note, saves
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(on.toggle.checked, false);
   assert.match(on.result.textContent, /已关闭/);
+
+  // 读不到之后又读到了：旧的「没读到」「还没选过」不留着。
+  for (const next of ["on", "off"]) {
+    const failed = await open("unreadable");
+    assert.equal(failed.toggle.disabled, true);
+    assert.match(failed.result.textContent, /没读到/);
+    await failed.reread(next);
+    assert.equal(failed.toggle.disabled, false);
+    assert.equal(failed.toggle.checked, next === "on");
+    assert.equal(failed.result.textContent, "", next);
+  }
+  const asked = await open("ask");
+  await asked.reread("off");
+  assert.equal(asked.result.textContent, "");
 });

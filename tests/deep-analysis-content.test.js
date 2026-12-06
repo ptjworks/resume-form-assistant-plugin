@@ -819,3 +819,44 @@ test("#674 the page changes address while the agreement is being saved: it is ke
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0, "neither the follow-on nor a whole-page analysis");
   assert.equal(JSON.stringify(saved), JSON.stringify({ version: 2, auto: true }));
 });
+
+test("#674 a consent read that fails is reported as not chosen, not as the last value read", async () => {
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await page.status();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal((await page.status()).deepConsent, true, "read once");
+  Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true, get() { throw new Error("storage gone"); } });
+  await oneClick(page);
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0, "an unreadable consent is never taken as an agreement");
+  const status = await page.status();
+  assert.equal(status.deepConsent, false);
+  assert.equal(status.deepAsk, true, "the user is asked instead");
+});
+
+test("#674 a new fill that starts while the analysis waits for the consent read is not overtaken by the old one", async () => {
+  // 自动接着：读同意（controller.start 里那次）的时候又开始了一次填写，旧的不开始。
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  const stored = page.storageData.deepAnalysisConsent;
+  let reads = 0;
+  Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
+    get() { if (++reads === 2) page.helpers.beginFillSession(); return stored; } });
+  await oneClick(page);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
+  assert.equal((await page.status()).deep.phase, "idle");
+
+  // 答询问：同意存好、开始前读同意的时候又开始了一次填写，按失效处理。
+  const asked = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(asked);
+  await tick();
+  const askId = (await asked.status()).deepAskId;
+  let value;
+  Object.defineProperty(asked.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
+    get() { if (value) asked.helpers.beginFillSession(); return value; }, set(next) { value = next; } });
+  const reply = await asked.ask({ action: "consent", source: "ask", askId });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.expired, true);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(asked.aiCalls("AI_ANALYZE_PAGE").length, 0);
+});

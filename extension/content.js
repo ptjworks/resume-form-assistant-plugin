@@ -1999,7 +1999,7 @@
   }
 
   // 同意状态（#674）："on" 同意自动接着深度分析，"off" 不同意（记住了，不再问），"ask" 没选过或只有旧版本 1 的同意。
-  // 侧栏不读 storage，由这里上报。读取是异步的，先回上一次读到的结果。
+  // 侧栏不读 storage，由这里上报。读取是异步的，先回上一次读到的结果；读不到就当没选过（会问），不沿用上一次的「同意」。
   let deepConsentCache = "ask";
   function consentOf(stored) {
     return self.ResumeProDeepAnalysis?.consentState?.(stored?.[DEEP_CONSENT_KEY]) || "ask";
@@ -2008,9 +2008,10 @@
     try {
       Promise.resolve(chrome.storage.local.get([DEEP_CONSENT_KEY]))
         .then(stored => { deepConsentCache = consentOf(stored); })
-        .catch(() => {});
+        .catch(() => { deepConsentCache = "ask"; });
     } catch {
-      // 扩展重新加载后旧页面拿不到 storage：照旧回上一次的结果，开始时还会再查。
+      // 扩展重新加载后旧页面拿不到 storage：当没选过，开始时还会再查。
+      deepConsentCache = "ask";
     }
     return deepConsentCache;
   }
@@ -2018,6 +2019,7 @@
     try {
       deepConsentCache = consentOf(await chrome.storage.local.get([DEEP_CONSENT_KEY]));
     } catch {
+      deepConsentCache = "ask";
       return "ask";
     }
     return deepConsentCache;
@@ -2075,7 +2077,8 @@
       return;
     }
     if (state.aiBusy || deepActive() || repeatActive()) return;
-    await controller.start({ auto: true, before });
+    // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，也不开始。
+    await controller.start({ auto: true, before, still: () => fillSession === session && location.href === href });
   }
 
   function deepActive() {
@@ -2361,7 +2364,10 @@
       if (fromAsk) {
         if (!deepAskMatches(asked, message?.askId)) return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
         deepAsk = null;
-        return controller.start({ auto: true, before: asked.before });
+        // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，同样按失效处理。
+        const started = await controller.start({ auto: true, before: asked.before,
+          still: () => fillSession === asked.session && location.href === asked.href });
+        return started?.error === "expired" ? { ok: true, expired: true, message: DEEP_ASK_EXPIRED } : started;
       }
       deepAsk = null;
       return action === "consent" && message?.source === "retry" ? controller.retry() : controller.start();

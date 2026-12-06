@@ -471,6 +471,7 @@
 
     let starting = false;
     // options.auto（#674）：一键填写没填全，同一次点击里接着做；before 是常规填写填上的项数，结果里接着说。
+    // options.still：读同意要等一下，等完再问一次发起的那次填写是否还有效（又开始了一次填写、换了网址就不开始，回 expired）。
     async function start(options = {}) {
       const auto = options?.auto === true;
       const before = auto ? { filled: count(options.before?.filled) } : null;
@@ -485,6 +486,9 @@
         starting = false;
       }
       if (ACTIVE.includes(state.phase)) return { ok: false, error: "深度分析正在进行，请先等待或停止。" };
+      const lateBusy = deps.busy?.();
+      if (lateBusy) return { ok: false, error: lateBusy };
+      if (typeof options?.still === "function" && !options.still()) return { ok: false, error: "expired" };
       // #226：比较效果用的基线（同一页面上一次普通填写的结果）在任何填写开始之前取下来。
       let baseline = null;
       try {
