@@ -1039,6 +1039,8 @@
   // 范围：从控件往上，只装着这几个日期控件（和「至今」勾选）的最大一层；题目从这一层里控件前面的字找，没有再看这一层前面紧挨着的兄弟。
   // 题目要像在问时间（带时间、日期、起止这类字）：卡片标题「工作经历 1」不能被当成题目、把所在区块抢走。
   const DATE_QUESTION = /时间|日期|年月|起止|期间|时段|\b(?:date|period|time|duration)\b/i;
+  // 题目只说了一段起止的一头。
+  const ONE_SIDE = /开始|起始|结束|截止|终止|入学|毕业|入职|离职|\b(?:start|from|begin|end|until)\b/i;
   const RANGE_SEPARATOR = /^(?:至|到|~|～|-|—|–|―|－|to)$/i;
   const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
   // 年、月、日三档：认法、题目里的叫法。
@@ -1156,6 +1158,8 @@
     let side = "";
     if (!question) {
       question = dateQuestion(lead, scope) || scopeSiblingQuestion(scope, ctx);
+      // 两组共用的题目只说了一头（「开始时间」年 月 至 年 月）：结束那组说不清是什么，两组都不在这里取。
+      if (groups.length === 2 && question && ONE_SIDE.test(question.text)) return null;
       if (groups.length === 2) side = group === 0 ? "开始" : "结束";
     }
     if (!question) return null;
@@ -1195,8 +1199,12 @@
     const question = dateQuestion(scopeLead(found.node, [...roots, ...found.toggles], roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
     if (question) return { text: question.text, source: "date-range", labelEl: question.labelEl, question: found.node, rangePart: sides[index] };
     // 前面没有题目：占位「开始时间」「结束时间」本身说得清，就用它当题目，好让这两格跟着所在经历分组。
-    const own = cleanLabel(squash(attr(control.element, "placeholder")).replace(PLACEHOLDER_PROMPT_PREFIX, ""));
-    return own && DATE_QUESTION.test(own) ? { text: own, source: "date-range", labelEl: null, question: found.node } : null;
+    // 题目里已经说了是哪一头（sideInText），不再加「（开始）」。照样记下 rangePart：选好值后占位文字没了，
+    // 填写前核对时按位置认出是哪一头，题目用扫描时记下的。
+    const placeholder = cleanLabel(squash(attr(control.element, "placeholder")).replace(PLACEHOLDER_PROMPT_PREFIX, ""));
+    const own = placeholder || (control.rangePart && control.rangeInLabel ? control.label : "");
+    return own && DATE_QUESTION.test(own)
+      ? { text: own, source: "date-range", labelEl: null, question: found.node, rangePart: sides[index], sideInText: true } : null;
   }
 
   // 占位文字只用来判断能不能填，不当字段名，也不进「加到我的信息」。
@@ -1246,7 +1254,8 @@
   // 把读到的题目记到控件上。起止两个日期框的题目带着是哪一头（rangePart），题目后面加「（开始）」「（结束）」，和区间日期组件一样。
   function applyResolved(control, resolved) {
     if (resolved.rangePart) control.rangePart = resolved.rangePart;
-    control.label = resolved.text && control.rangePart ? `${resolved.text}（${control.rangePart}）` : resolved.text;
+    control.rangeInLabel = Boolean(resolved.sideInText);
+    control.label = resolved.text && control.rangePart && !control.rangeInLabel ? `${resolved.text}（${control.rangePart}）` : resolved.text;
     control.labelSource = resolved.source;
     control.labelEl = resolved.labelEl;
     control.tableRow = resolved.row || null;
@@ -1699,12 +1708,13 @@
       pickerType: control.pickerType || "",
       rangePart: control.rangePart || "",
       clusterPart: control.clusterPart || "",
-      // #301 年、月分开的下拉扫描时认出的那一组（只在内存里，填写前核对用）。
-      dateGroup: control.dateGroup || null,
+      rangeInLabel: Boolean(control.rangeInLabel),
       mixed: Boolean(control.mixed),
       placeholder: attr(control.element, "placeholder"),
       // Local-only anchors: field descriptors and reports do not include these.
-      anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name")
+      anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name"),
+      // #301 年、月分开的下拉扫描时认出的那一组（页面节点，只给填写前核对用，content.js 不会把它写进字段描述、消息或报告）。
+      dateGroup: control.dateGroup || null
     };
   }
 
@@ -1720,7 +1730,7 @@
     // 只靠占位文字的下拉选好值后占位文字会消失（#301 Moka 年 / 月）：没冒出别的题目就还是同一个。文本框不放宽。
     if (control.labelSource === "placeholder") return resolved.source === "placeholder"
       || (["custom-select", "cascader"].includes(control.controlKind) && resolved.source === "none");
-    const label = resolved.text && control.rangePart ? `${resolved.text}（${control.rangePart}）` : resolved.text;
+    const label = resolved.text && control.rangePart && !resolved.sideInText ? `${resolved.text}（${control.rangePart}）` : resolved.text;
     return Boolean(label) && label === control.label;
   }
 

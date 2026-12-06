@@ -115,6 +115,31 @@ test("#301 structure 5: a table with one field per row numbers each education re
   assert.ok(result.controls.filter((control) => control.section === "基本信息").every((control) => !control.recordIndex));
 });
 
+test("#301 PR #685 review: a shared question that names only one end does not label the other group", (t) => {
+  const select = (unit) => `<div class="el-select"><div class="el-input"><input readonly placeholder="${unit}" class="el-input__inner"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="range"><div class="text">开始时间</div>${select("年")}${select("月")}<span>至</span>${select("年")}${select("月")}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  // 「开始时间（结束）」两头都说了，取不出哪一头：宁可不认。
+  assert.ok(!scan(doc).controls.some((control) => /开始时间（结束）/.test(control.label)));
+});
+
+test("#301 PR #685 review: start and end pickers named only by their placeholders still match after the placeholders go", (t) => {
+  const picker = (part) => `<div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="${part}"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>项目经历</h3>
+    <div class="ant-form-item"><div class="ant-form-item-label"><label>项目名称</label></div><div class="ant-form-item-control"><input></div></div>
+    <div class="ant-form-item"><div class="ant-form-item-control"><div class="pair">${picker("开始时间")}<span>-</span>${picker("结束时间")}</div></div></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  const pickers = result.controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.rangePart, control.group]), [["开始时间", "开始", "项目经历"], ["结束时间", "结束", "项目经历"]]);
+  for (const input of doc.querySelectorAll(".ant-picker input")) input.removeAttribute("placeholder");
+  assert.ok(pickers.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
 test("#301 a run of fields only becomes records when every run repeats the same questions", (t) => {
   const doc = new JSDOM(`<!doctype html><body><form><h3>教育经历</h3><table>
     <tr><td>学校</td><td><input></td></tr><tr><td>专业</td><td><input></td></tr>
