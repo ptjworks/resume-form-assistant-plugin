@@ -34,6 +34,16 @@ pub enum Protocol {
     Messages,
 }
 
+/// Anthropic Messages 请求的鉴权方式：
+/// - `XApiKey`：按 Anthropic 规范发 `x-api-key` + `anthropic-version`，直接填 `/messages` 地址一律用它（含 `opencode.ai`）；
+/// - `Bearer`：OpenCode Go 走模型目录选出来的 Messages 路线发 `Authorization: Bearer` + `anthropic-version`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MessagesAuth {
+    #[default]
+    XApiKey,
+    Bearer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProvider {
@@ -544,6 +554,16 @@ pub fn is_opencode_host(api_url: &str) -> bool {
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     host == "opencode.ai" || host.ends_with(".opencode.ai")
+}
+
+/// 这条配置是否走 OpenCode Go 模型目录选协议与路线（发请求和设置页拉模型列表共用同一口径）：
+/// - 路径以 `/messages` 结尾时走固定协议，不看目录；
+/// - 否则，选了 `opencode-go` 预设，或主机是 `opencode.ai` 及其子域时走目录路线。
+pub fn uses_model_catalog(api_url: &str, preset: Option<&str>) -> bool {
+    if protocol_from_url(api_url) == Protocol::Messages {
+        return false;
+    }
+    preset == Some(OPENCODE_GO_PRESET_ID) || is_opencode_host(api_url)
 }
 
 /// 预览和日志里只出现主机名，不出现完整地址（data-privacy §9）。

@@ -19,7 +19,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::ai_client::{read_bounded_bytes, BoundedReadError};
-use crate::ai_settings::{self, Protocol};
+use crate::ai_settings::{self, MessagesAuth, Protocol};
 use crate::commands::CommandError;
 
 /// 插件那边也是 15 秒：`/models` 只是读配置，不值得等一分钟。
@@ -222,6 +222,8 @@ pub struct CatalogModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRoute {
     pub protocol: Protocol,
+    /// Messages 协议的鉴权头方式：走模型目录选出的路线发 Bearer，直填 `/messages` 地址一律发 `x-api-key`。
+    pub messages_auth: MessagesAuth,
     pub api_url: String,
     pub max_output_tokens: Option<u32>,
     /// Messages 请求是否带 `temperature: 0`。走模型目录时只在 `capabilities.temperature === true` 为真；直填 `/messages` 为真。
@@ -381,21 +383,22 @@ pub fn resolve_model_from_catalog(
     } else {
         return CatalogResolution::Route(ResolvedRoute {
             protocol: ai_settings::protocol_from_url(provider_api_url),
+            messages_auth: MessagesAuth::XApiKey,
             api_url: provider_api_url.to_string(),
             max_output_tokens: entry.max_output_tokens,
             send_temperature,
         });
     };
 
-    let api_url = match protocol {
-        Protocol::ChatCompletions => provider_api_url.to_string(),
+    let (api_url, messages_auth) = match protocol {
+        Protocol::ChatCompletions => (provider_api_url.to_string(), MessagesAuth::XApiKey),
         Protocol::Messages => match entry.apis.get("messages").and_then(|value| value.as_deref()) {
             Some(base_url) => match build_trusted_messages_url(base_url, provider_api_url) {
-                Some(url) => url,
+                Some(url) => (url, MessagesAuth::Bearer),
                 None => return CatalogResolution::UntrustedEndpoint,
             },
             None => match derive_messages_url(provider_api_url) {
-                Some(url) => url,
+                Some(url) => (url, MessagesAuth::Bearer),
                 None => return CatalogResolution::UntrustedEndpoint,
             },
         },
@@ -403,10 +406,30 @@ pub fn resolve_model_from_catalog(
 
     CatalogResolution::Route(ResolvedRoute {
         protocol,
+        messages_auth,
         api_url,
         max_output_tokens: entry.max_output_tokens,
         send_temperature,
     })
+}
+
+/// 固定地址（不走目录路线）时，判断模型目录里某一条是否支持当前固定协议：
+/// - 目录未声明 `api` / `recommended_api`（普通 `/models` 列表）：视为支持；
+/// - 声明了 `api`：含当前协议键（`messages` 或 `chat-completions`）才支持；
+/// - 未声明 `api` 但声明了 `recommended_api`：与当前协议一致才支持；
+/// - 不检查 `base_url` 是否同源（经中转/代理填固定地址时不会改用目录里的 `base_url`）。
+fn catalog_model_supports_fixed_protocol(entry: &CatalogModel, protocol: Protocol) -> bool {
+    let target = match protocol {
+        Protocol::ChatCompletions => "chat-completions",
+        Protocol::Messages => "messages",
+    };
+    if !entry.apis.is_empty() {
+        return entry.apis.contains_key(target);
+    }
+    if let Some(rec) = entry.recommended_api.as_deref() {
+        return supported_protocol_name(rec) == Some(protocol);
+    }
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -587,9 +610,7 @@ fn models_request(
     let key = api_key.trim();
     match protocol {
         Protocol::ChatCompletions => request.bearer_auth(key),
-        Protocol::Messages if ai_settings::is_opencode_host(models_url) => request
-            .bearer_auth(key)
-            .header("anthropic-version", crate::ai_client::ANTHROPIC_VERSION),
+        // `/messages` 推出来的 `/models` 一律走 `x-api-key` + `anthropic-version`（含 `opencode.ai`）。
         Protocol::Messages => request
             .header("x-api-key", key)
             .header("anthropic-version", crate::ai_client::ANTHROPIC_VERSION),
@@ -693,12 +714,14 @@ pub async fn fetch_model_list_for_protocol(
     api_key: &str,
     host: &str,
     protocol: Protocol,
+    uses_catalog: bool,
 ) -> Result<ModelList, CommandError> {
     fetch_model_list_with_protocol_and_timeout(
         models_url,
         api_key,
         host,
         protocol,
+        uses_catalog,
         Duration::from_secs(MODELS_TIMEOUT_SECONDS),
     )
     .await
@@ -716,6 +739,7 @@ pub async fn fetch_model_list_with_timeout(
         api_key,
         host,
         Protocol::ChatCompletions,
+        false,
         timeout,
     )
     .await
@@ -726,6 +750,7 @@ pub async fn fetch_model_list_with_protocol_and_timeout(
     api_key: &str,
     host: &str,
     protocol: Protocol,
+    uses_catalog: bool,
     timeout: Duration,
 ) -> Result<ModelList, CommandError> {
     if models_url.trim().is_empty()
@@ -873,11 +898,20 @@ pub async fn fetch_model_list_with_protocol_and_timeout(
     let mut unsupported_count = 0usize;
     if let Some(catalog) = catalog {
         for id in chat_models {
-            match resolve_model_from_catalog(&catalog, models_url, &id) {
-                CatalogResolution::UnsupportedProtocol(_) | CatalogResolution::UntrustedEndpoint => {
-                    unsupported_count += 1;
-                }
-                CatalogResolution::Route(_) | CatalogResolution::NotFound => models.push(id),
+            let supported = if uses_catalog {
+                matches!(
+                    resolve_model_from_catalog(&catalog, models_url, &id),
+                    CatalogResolution::Route(_) | CatalogResolution::NotFound
+                )
+            } else {
+                catalog
+                    .get(&id)
+                    .is_none_or(|entry| catalog_model_supports_fixed_protocol(entry, protocol))
+            };
+            if supported {
+                models.push(id);
+            } else {
+                unsupported_count += 1;
             }
         }
         store_cached_catalog(models_url, api_key, catalog);
@@ -1418,6 +1452,7 @@ mod tests {
             "sk-ant-test",
             "api.anthropic.com",
             Protocol::Messages,
+            false,
             Duration::from_secs(5),
         )
         .await
@@ -1438,6 +1473,7 @@ mod tests {
             "sk-ant-test",
             "relay.example",
             Protocol::Messages,
+            false,
             Duration::from_secs(5),
         )
         .await
@@ -1485,10 +1521,13 @@ mod tests {
             let _ = stream.read(&mut buf);
             let _ = stream.write_all(payload.as_bytes());
         });
-        let list = fetch_model_list_with_timeout(
+        // 走目录路线（OpenCode Go）：同源的 messages 和 chat-completions 都显示，仅 responses 隐藏。
+        let list = fetch_model_list_with_protocol_and_timeout(
             &format!("http://{addr}/v1/models"),
             "sk-test",
             "127.0.0.1",
+            Protocol::ChatCompletions,
+            true,
             Duration::from_secs(5),
         )
         .await
@@ -1499,37 +1538,118 @@ mod tests {
         assert_eq!(list.unsupported_count, 1);
     }
 
+    #[tokio::test]
+    async fn fixed_protocol_proxy_models_filter_by_url_protocol_without_origin_check() {
+        // 经本地中转/代理访问 OpenCode Go 目录：目录里的 base_url 是 opencode.ai（与 127.0.0.1 不同源）。
+        let catalog_body = json!({
+            "data": [
+                {
+                    "id": "minimax-m3",
+                    "api": { "messages": { "base_url": "https://opencode.ai/inference/go/anthropic/v1" } },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "claude-haiku-5-5",
+                    "api": { "messages": { "base_url": "https://opencode.ai/inference/go/anthropic/v1" } },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "dual-model",
+                    "api": {
+                        "chat-completions": { "base_url": "https://opencode.ai/inference/go/openai/v1" },
+                        "messages": { "base_url": "https://opencode.ai/inference/go/anthropic/v1" }
+                    },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "deepseek-v4.1-flash",
+                    "api": { "chat-completions": { "base_url": "https://opencode.ai/inference/go/openai/v1" } },
+                    "recommended_api": "chat-completions"
+                },
+                {
+                    "id": "gpt-6-luna",
+                    "api": { "responses": { "base_url": "https://opencode.ai/inference/go/openai/v1" } },
+                    "recommended_api": "responses"
+                },
+                { "id": "plain-model" }
+            ]
+        })
+        .to_string();
+
+        // 1. 中转地址以 /messages 结尾（固定 Messages，不走目录）：只走 messages、双协议、未写协议的都显示；只走 chat-completions 和 responses 的藏掉。
+        let (msg_models_url, msg_handle) = serve_once(200, &catalog_body);
+        let msg_list = fetch_model_list_with_protocol_and_timeout(
+            &msg_models_url,
+            "sk-proxy",
+            "127.0.0.1",
+            Protocol::Messages,
+            false,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        msg_handle.join().unwrap();
+        assert_eq!(
+            msg_list.models,
+            vec![
+                "claude-haiku-5-5".to_string(),
+                "dual-model".to_string(),
+                "minimax-m3".to_string(),
+                "plain-model".to_string(),
+            ]
+        );
+        assert_eq!(msg_list.unsupported_count, 2);
+
+        // 2. 非 OpenCode 的固定 Chat Completions 中转地址：只走 chat-completions、双协议、未写协议的显示；只走 messages 和 responses 的藏掉。
+        let (chat_models_url, chat_handle) = serve_once(200, &catalog_body);
+        let chat_list = fetch_model_list_with_protocol_and_timeout(
+            &chat_models_url,
+            "sk-proxy",
+            "127.0.0.1",
+            Protocol::ChatCompletions,
+            false,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        chat_handle.join().unwrap();
+        assert_eq!(
+            chat_list.models,
+            vec![
+                "deepseek-v4.1-flash".to_string(),
+                "dual-model".to_string(),
+                "plain-model".to_string(),
+            ]
+        );
+        assert_eq!(chat_list.unsupported_count, 3);
+    }
+
     #[test]
-    fn models_request_auth_headers_distinguish_opencode_and_other_hosts() {
+    fn models_request_uses_x_api_key_for_messages_even_on_opencode_host() {
         let client = build_models_client(Duration::from_secs(5)).unwrap();
 
+        // `/messages` 推出来的 `/models` 一律走 x-api-key + anthropic-version（opencode.ai 也一样）。
         for url in [
-            "https://opencode.ai/inference/go/anthropic/v1/models",
+            "https://opencode.ai/zen/go/v1/models",
             "https://go.opencode.ai/v1/models",
+            "https://relay.example/v1/models",
         ] {
-            let req = models_request(&client, url, "sk-oc-test", Protocol::Messages).build().unwrap();
-            assert_eq!(req.headers().get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer sk-oc-test"), "{url}");
+            let req = models_request(&client, url, "sk-msg-test", Protocol::Messages).build().unwrap();
+            assert_eq!(req.headers().get("x-api-key").and_then(|v| v.to_str().ok()), Some("sk-msg-test"), "{url}");
             assert_eq!(
                 req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()),
                 Some(crate::ai_client::ANTHROPIC_VERSION),
                 "{url}"
             );
-            assert!(req.headers().get("x-api-key").is_none(), "OpenCode 拉目录不应发 x-api-key：{url}");
+            assert!(req.headers().get("authorization").is_none(), "Messages /models 不应发 Bearer：{url}");
         }
 
-        for url in [
-            "https://relay.example/v1/models",
-            "https://opencode.ai.relay.example/v1/models",
-        ] {
-            let req = models_request(&client, url, "sk-ant-test", Protocol::Messages).build().unwrap();
-            assert_eq!(req.headers().get("x-api-key").and_then(|v| v.to_str().ok()), Some("sk-ant-test"), "{url}");
-            assert_eq!(
-                req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()),
-                Some(crate::ai_client::ANTHROPIC_VERSION),
-                "{url}"
-            );
-            assert!(req.headers().get("authorization").is_none(), "非 OpenCode Messages 拉目录不应发 Bearer：{url}");
-        }
+        // 非 `/messages`（Chat Completions 与 OpenCode Go 预设）走 Bearer。
+        let oc_chat = models_request(&client, "https://opencode.ai/zen/go/v1/models", "sk-oc-test", Protocol::ChatCompletions)
+            .build()
+            .unwrap();
+        assert_eq!(oc_chat.headers().get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer sk-oc-test"));
+        assert!(oc_chat.headers().get("x-api-key").is_none());
     }
 
     #[test]
@@ -1587,6 +1707,7 @@ mod tests {
             resolve_model_from_catalog(&catalog, base, "chat-model"),
             CatalogResolution::Route(ResolvedRoute {
                 protocol: Protocol::ChatCompletions,
+                messages_auth: MessagesAuth::XApiKey,
                 api_url: base.into(),
                 max_output_tokens: None,
                 send_temperature: true,
@@ -1596,6 +1717,7 @@ mod tests {
             resolve_model_from_catalog(&catalog, base, "msg-model-no-temp"),
             CatalogResolution::Route(ResolvedRoute {
                 protocol: Protocol::Messages,
+                messages_auth: MessagesAuth::Bearer,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: Some(8000),
                 send_temperature: false,
@@ -1605,6 +1727,7 @@ mod tests {
             resolve_model_from_catalog(&catalog, base, "msg-model-missing-temp"),
             CatalogResolution::Route(ResolvedRoute {
                 protocol: Protocol::Messages,
+                messages_auth: MessagesAuth::Bearer,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: None,
                 send_temperature: false,
@@ -1614,6 +1737,7 @@ mod tests {
             resolve_model_from_catalog(&catalog, base, "msg-model-with-temp"),
             CatalogResolution::Route(ResolvedRoute {
                 protocol: Protocol::Messages,
+                messages_auth: MessagesAuth::Bearer,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: None,
                 send_temperature: true,
@@ -1623,6 +1747,7 @@ mod tests {
             resolve_model_from_catalog(&catalog, base, "both-prefers-chat"),
             CatalogResolution::Route(ResolvedRoute {
                 protocol: Protocol::ChatCompletions,
+                messages_auth: MessagesAuth::XApiKey,
                 api_url: base.into(),
                 max_output_tokens: None,
                 send_temperature: false,
@@ -1677,6 +1802,7 @@ mod tests {
             "sk-ant-secret",
             "127.0.0.1",
             Protocol::Messages,
+            false,
             Duration::from_secs(5),
         )
         .await
@@ -1844,10 +1970,17 @@ mod tests {
             }
         });
 
-        // 设置页用 key-a 拉模型列表，应写入 (models_url, hash(key-a)) 缓存。
-        let list = fetch_model_list_with_timeout(&models_url, "sk-key-a", "127.0.0.1", Duration::from_secs(5))
-            .await
-            .unwrap();
+        // 设置页（OpenCode Go 目录路线）用 key-a 拉模型列表，应写入 (models_url, hash(key-a)) 缓存。
+        let list = fetch_model_list_with_protocol_and_timeout(
+            &models_url,
+            "sk-key-a",
+            "127.0.0.1",
+            Protocol::ChatCompletions,
+            true,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
         assert_eq!(list.models, vec!["m1".to_string()]);
         // 发请求用 key-a 命中上面写入的缓存（不发新请求），得到 Messages。
         let route_a = resolve_catalog_route(&provider_url, "sk-key-a", "127.0.0.1", "m1", Duration::from_secs(5)).await;

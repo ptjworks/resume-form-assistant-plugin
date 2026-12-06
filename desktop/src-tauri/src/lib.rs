@@ -1392,6 +1392,7 @@ async fn list_ai_models_cmd(
     provider_id: Option<String>,
     api_url: String,
     key: Option<String>,
+    preset: Option<String>,
 ) -> Result<ModelListView, CommandError> {
     checked_url(&api_url)?;
     let endpoints = ai_models::resolve_endpoints(&api_url).ok_or_else(|| CommandError {
@@ -1402,15 +1403,32 @@ async fn list_ai_models_cmd(
         code: "AI_MODELS_UNKNOWN_SHAPE".into(),
         message: "无法从这个 API URL 推断模型列表地址（通常以 /v1、/chat/completions 或 /messages 结尾）。可直接手填模型名称。".into(),
     })?;
+    let data_root = ai_data_root(&state)?;
     let effective = ai_provider_commands::key_for_models(
-        &ai_data_root(&state)?,
+        &data_root,
         state.credentials.as_ref(),
         provider_id.as_deref(),
         &api_url,
         key,
     )?;
+    let effective_preset = preset.or_else(|| {
+        let id = provider_id.as_deref()?;
+        let settings = ai_settings::load(&data_root);
+        let saved = settings.providers.iter().find(|p| p.id == id)?;
+        ai_settings::same_origin(&api_url, &saved.api_url)
+            .then(|| saved.preset.clone())
+            .flatten()
+    });
+    let uses_catalog = ai_settings::uses_model_catalog(&api_url, effective_preset.as_deref());
     let host = ai_settings::host_of(&api_url);
-    let list = ai_models::fetch_model_list_for_protocol(&models_url, &effective, &host, endpoints.protocol).await?;
+    let list = ai_models::fetch_model_list_for_protocol(
+        &models_url,
+        &effective,
+        &host,
+        endpoints.protocol,
+        uses_catalog,
+    )
+    .await?;
     Ok(ModelListView {
         models: list.models,
         hidden_count: list.hidden_count,
