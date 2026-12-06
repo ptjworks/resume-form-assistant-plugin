@@ -1,11 +1,11 @@
 {
   "note": "#649 第 0 步合并门槛的基准（scripts/bench-gate.mjs --update 生成，别手改）。产品门槛只许持平或变好（只展示的除外）；逐题清单是现在做不到的题。",
-  "product": "ed1954ecce92",
-  "scorer": "ebefb16e281a",
+  "product": "260cdd3fb065",
+  "scorer": "4f91f0452f46",
   "tasks": {
     "control-recognition": {
       "corpus": "public-d0f898df5f4b",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "expectedPrimary": 1,
         "confidentWrong": 0,
@@ -15,7 +15,7 @@
     },
     "deep-analysis": {
       "corpus": "public-10eb5c6c156a",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "expectedPrimary": 1,
         "touchedForbidden": 2
@@ -24,7 +24,7 @@
     },
     "deep-analysis-hard": {
       "corpus": "deep-29d0b3d63c3a",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "requiredInOutline": 1737,
         "truncated": 180,
@@ -293,7 +293,7 @@
     },
     "fill-keys": {
       "corpus": "public-b556fc82cdc8",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "localCorrect": 30,
         "localWrong": 0
@@ -302,7 +302,7 @@
     },
     "fill-keys-hard": {
       "corpus": "fill-d2e8ccbbd7bf",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "ceiling": 0.987,
         "blankMisfill": 0,
@@ -766,7 +766,7 @@
     },
     "fill-values": {
       "corpus": "public-b556fc82cdc8",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "localCorrect": 30,
         "localWrong": 0
@@ -775,7 +775,7 @@
     },
     "fill-values-hard": {
       "corpus": "fill-d2e8ccbbd7bf",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "ceiling": 0.988,
         "blankMisfill": 0,
@@ -1197,7 +1197,7 @@
     },
     "resume-parse": {
       "corpus": "public-abd65fc9c85e",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "expectedPrimary": 1
       },
@@ -1205,7 +1205,7 @@
     },
     "resume-parse-files": {
       "corpus": "files-a52c392d0a5c",
-      "scorer": "ebefb16e281a",
+      "scorer": "4f91f0452f46",
       "metrics": {
         "extractionRecall": 0.9444,
         "endToEndF1": 0.9444,
