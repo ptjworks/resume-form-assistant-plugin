@@ -81,11 +81,20 @@ test("bench-models：排在别的任务后面等并发位的时间不算进填�
   const { createPageClock, runWithClock } = await loadClock();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "page-clock-test-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // 假时间、固定先后，不靠真等：长任务先占住唯一的并发位；填表的请求排上队以后，长任务才「用掉」400 ms 回来；填表的请求自己用 20 ms。
+  let now = 0;
+  const signal = () => { let open; const promise = new Promise((resolve) => { open = resolve; }); return { promise, open }; };
+  const longInFlight = signal();
+  const fillQueued = signal();
   const client = {
-    // 长任务的请求占着唯一的并发位 400 ms，填表的请求 20 ms。
     async complete(args) {
-      await sleep(args.user === "long" ? 400 : 20);
+      if (args.user === "long") {
+        longInFlight.open();
+        await fillQueued.promise;
+        now += 400;
+      } else {
+        now += 20;
+      }
       return { ok: true, text: "[]", errorCode: null, httpStatus: 200, protocol: "chat-completions", usage: null, timing: { ttfbMs: null, totalMs: 1 } };
     },
     usage: async () => ({ ok: true, rolling: { percent: 0, status: "ok" }, weekly: { percent: 10, status: "ok" }, monthly: { percent: 10, status: "ok" } }),
@@ -97,10 +106,13 @@ test("bench-models：排在别的任务后面等并发位的时间不算进填�
   const runners = {
     "deep-analysis-hard": async () => async ({ task, model, client: wrapped }) => result(task, model, await wrapped.complete({ system: "s", user: "long" })),
     "fill-keys-hard": async () => async ({ task, model, client: wrapped }) => {
-      await sleep(50); // 让长任务先占到并发位
-      const clock = createPageClock();
+      await longInFlight.promise;
+      const clock = createPageClock(() => now);
       const start = clock.now();
-      const reply = await runWithClock(clock, () => wrapped.complete({ system: "s", user: "fill" }));
+      // 请求一交出去就排上队（排队那段从这一刻停表），再放长任务回来。
+      const pending = runWithClock(clock, () => wrapped.complete({ system: "s", user: "fill" }));
+      fillQueued.open();
+      const reply = await pending;
       Object.assign(seen, { counted: clock.now() - start, queued: clock.pausedMs() });
       return result(task, model, reply);
     }
@@ -108,6 +120,5 @@ test("bench-models：排在别的任务后面等并发位的时间不算进填�
   const status = await runBench({ models: ["a"], tasks: ["deep-analysis-hard", "fill-keys-hard"], runs: 1, client, resultsDir: dir, runners,
     perModel: 1, log: () => {}, pollMs: 0 });
   assert.equal(status.completed, 2);
-  assert.ok(seen.queued >= 250, `排队的时间停表（${Math.round(seen.queued)} ms）`);
-  assert.ok(seen.counted >= 15 && seen.counted < 200, `发请求的时间照算、排队的不算（${Math.round(seen.counted)} ms）`);
+  assert.deepEqual(seen, { counted: 20, queued: 400 }, "排队的 400 停表，发请求的 20 照算");
 });
