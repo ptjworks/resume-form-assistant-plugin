@@ -1026,8 +1026,11 @@
         records = resumeRecords(resume);
         context.counts = records.counts;
       }
-      const withRecords = sources.map((source) => ({ ...source, record: records?.records.get(source) || null }));
-      return !writeCheck(fieldById.get(match.fieldId), withRecords, match.value, context);
+      const field = fieldById.get(match.fieldId);
+      if (!sources.length) return !writeCheck(field, [], match.value, context);
+      // 来源有几项时和原来一样，有一项过得了就放行：几项常是替代关系（同键同值的两条、证书和语言能力里各一份成绩），
+      // 学校名取自这一段的每一项，学校名下存的联系电话不该替学校那项拦下学校。
+      return sources.some((source) => !writeCheck(field, [{ ...source, record: records.records.get(source) || null }], match.value, context));
     });
     return [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
   }
@@ -1432,13 +1435,15 @@
   function mixedRecordFields(fields, entries, context = {}) {
     const byId = new Map((fields || []).map((field) => [field?.fieldId, field]));
     const recordId = (source) => JSON.stringify([String(source.group ?? ""), source.record.label, source.record.index]);
+    // 两段的值一样才算同一个值：只去掉空白、不分大小写，符号留着（「C++开发工程师」和「C#开发工程师」不是同一个值）。
+    const sameText = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
     // 每段记录里有哪些值。
     const records = new Map();
     for (const source of context.sources || []) {
       if (!source?.record) continue;
       const id = recordId(source);
       if (!records.has(id)) records.set(id, { label: source.record.label, values: new Set() });
-      records.get(id).values.add(looseText(source.value));
+      records.get(id).values.add(sameText(source.value));
     }
     const cards = new Map();
     for (const { fieldId, sources } of entries || []) {
@@ -1450,14 +1455,22 @@
       if (!used.length) continue;
       // 这一项算得上哪几段：每个来源的值，在它自己那段和别的有同一个值的段里都算。
       const fits = used.map((source) => new Set([recordId(source), ...[...records]
-        .filter(([, record]) => labels.has(record.label) && record.values.has(looseText(source.value))).map(([id]) => id)]));
+        .filter(([, record]) => labels.has(record.label) && record.values.has(sameText(source.value))).map(([id]) => id)]));
       const ids = fits.reduce((both, next) => new Set([...both].filter((id) => next.has(id))));
       const card = JSON.stringify([String(field.group ?? "").normalize("NFKC").replace(/\s+\d+\s*$/, "").trim(), row]);
-      if (!cards.has(card)) cards.set(card, []);
-      cards.get(card).push({ fieldId, ids, anchor: CARD_ANCHOR.test(ownQuestion(field)) });
+      if (!cards.has(card)) cards.set(card, new Map());
+      // 同一道题写出来一样的几份回答（worker 已去掉不一样的）只算一票：哪一份算得上的段都算。
+      const earlier = cards.get(card).get(fieldId);
+      cards.get(card).set(fieldId, { fieldId, ids: earlier ? new Set([...earlier.ids, ...ids]) : ids, anchor: CARD_ANCHOR.test(ownQuestion(field)) });
     }
     const mixed = new Set();
-    for (const list of cards.values()) {
+    for (const answers of cards.values()) {
+      // 一道题拼了几段的值、没有一段同时有这几个值的（工作单位及职务取 A 段公司、B 段职位），本身就是取错段，不参加投票。
+      const list = [];
+      for (const entry of answers.values()) {
+        if (entry.ids.size) list.push(entry);
+        else mixed.add(entry.fieldId);
+      }
       const votes = new Map();
       for (const entry of list) entry.ids.forEach((id) => votes.set(id, (votes.get(id) || 0) + 1));
       if (!votes.size) continue;

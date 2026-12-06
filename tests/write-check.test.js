@@ -570,3 +570,65 @@ test("#670 同一张卡片按 recordIndex 认：卡片里同名题的 repeatInde
   assert.deepEqual(["c1", "t1", "c2"].map((id) => valueOf(result, id)), ["衡远科技", "后端工程师", "启明软件"]);
   assert.equal(result.diagnostics.missReasons?.e1, "wrong_record");
 });
+
+test("#670 本地规则的来源有几项是替代关系的，有一项过得了就照填，和原来一样（#680 第 2 轮评审）", () => {
+  // 证书、语言能力里各存了一份六级成绩：证书只有 1 条，网页第 2 张证书卡片问六级成绩，语言能力那份照样能填。
+  const cet = [{ group: "证书", key: "证书1", value: "CET-6 580" }, { group: "语言能力", key: "英语水平", value: "CET-6 580" }];
+  const cetCard = [{ fieldId: "s2", label: "英语六级成绩", group: "证书 2", recordIndex: 2, inputType: "text" }];
+  assert.deepEqual(helpers.localRuleMatches(cetCard, cet, profile), [{ fieldId: "s2", value: "580" }]);
+  // 学校名下还存了联系电话：学校名取自这一段的每一项，电话那项不替学校那项拦下学校。
+  const school = [
+    { group: "教育经历", key: "清河大学教育经历-学校", value: "清河大学" },
+    { group: "教育经历", key: "清河大学教育经历-学历", value: "本科" },
+    { group: "教育经历", key: "清河大学教育经历-联系电话", value: PHONE }
+  ];
+  const boss = ["school", "level"].map((role) => ({ fieldId: role, label: role, inputType: "select",
+    bossEducation: { role, index: 0, row: "0", school: "", highestFirst: true } }));
+  assert.deepEqual(helpers.localRuleMatches(boss, school, profile).map((match) => [match.fieldId, match.value]),
+    [["school", "清河大学"], ["level", "本科"]]);
+});
+
+test("#670 一道题拼了两段的值（工作单位及职务取 A 段公司、B 段职位）也算取错段，不填；同一段拼的照填（#680 第 2 轮评审）", async () => {
+  const formFields = [...jobCard(1, ["工作单位及职务"]), ...jobCard(2, ["工作单位及职务"])];
+  const result = await worker((catalog) => [
+    { fieldId: "w1-0", refs: [refOf(catalog, "工作经历1-公司"), refOf(catalog, "工作经历2-职位")] },
+    { fieldId: "w2-0", refs: [refOf(catalog, "工作经历2-公司"), refOf(catalog, "工作经历2-职位")] }
+  ])({ formFields, resumeFields: twoJobs });
+  assert.equal(result.diagnostics.missReasons?.["w1-0"], "wrong_record");
+  assert.equal(valueOf(result, "w2-0"), "启明软件 开发工程师");
+});
+
+test("#670 同一道题回答了几次：一样的只算一票，不一样的不参加投票（#680 第 2 轮评审）", async () => {
+  const formFields = jobCard(1, ["公司名称", "职位", "离职时间"]);
+  // 离职时间取自 B 段、同样的回答给了三次：只算一票，A 段两票，公司、职位照填，离职时间不填。
+  const repeated = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历1-职位") },
+    ...[1, 2, 3].map(() => ({ fieldId: "w1-2", ref: refOf(catalog, "工作经历2-时间"), part: "end" }))
+  ])({ formFields, resumeFields: twoJobs });
+  assert.deepEqual(["w1-0", "w1-1"].map((id) => valueOf(repeated, id)), ["衡远科技", "后端工程师"]);
+  assert.equal(repeated.diagnostics.missReasons?.["w1-2"], "wrong_record");
+  // 职位给了 A、B 两段两个不一样的回答：职位按回答对不上不填，不拿最后那份来源去投票，公司照填。
+  const conflicting = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历1-职位") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历2-职位") }
+  ])({ formFields: jobCard(1, ["公司名称", "职位"]), resumeFields: twoJobs });
+  assert.equal(valueOf(conflicting, "w1-0"), "衡远科技");
+  assert.equal(valueOf(conflicting, "w1-1"), undefined);
+});
+
+test("#670 两段的值只差符号（C++、C#）的不算同一个值（#680 第 2 轮评审）", async () => {
+  const jobs = [
+    { group: "工作经历", key: "衡远工作经历-公司", value: "衡远科技" },
+    { group: "工作经历", key: "衡远工作经历-职位", value: "C++开发工程师" },
+    { group: "工作经历", key: "启明工作经历-公司", value: "启明软件" },
+    { group: "工作经历", key: "启明工作经历-职位", value: "C#开发工程师" }
+  ];
+  const result = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历2-职位") }
+  ])({ formFields: jobCard(1, ["公司名称", "职位"]), resumeFields: jobs });
+  assert.equal(valueOf(result, "w1-0"), "衡远科技");
+  assert.equal(result.diagnostics.missReasons?.["w1-1"], "wrong_record");
+});
