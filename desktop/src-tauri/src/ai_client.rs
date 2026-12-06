@@ -351,6 +351,9 @@ impl ChatClient {
         let mut request = self.inner.post(api_url).json(body);
         request = match protocol {
             Protocol::ChatCompletions => request.bearer_auth(api_key),
+            Protocol::Messages if is_opencode_host(api_url) => request
+                .bearer_auth(api_key)
+                .header("anthropic-version", ANTHROPIC_VERSION),
             Protocol::Messages => request
                 .header("x-api-key", api_key)
                 .header("anthropic-version", ANTHROPIC_VERSION),
@@ -1331,6 +1334,34 @@ mod tests {
             text.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn messages_auth_header_uses_bearer_for_opencode_and_x_api_key_for_other_hosts() {
+        let client = ChatClient::with_timeout(Duration::from_secs(5)).unwrap();
+        let body = serde_json::json!({ "model": "claude-haiku-5-5", "max_tokens": 100 });
+
+        for url in [
+            "https://opencode.ai/inference/go/anthropic/v1/messages",
+            "https://go.opencode.ai/v1/messages",
+        ] {
+            let req = client.request(Protocol::Messages, url, "sk-oc-test", &body).build().unwrap();
+            assert_eq!(req.headers().get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer sk-oc-test"), "{url}");
+            assert_eq!(req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()), Some(ANTHROPIC_VERSION), "{url}");
+            assert!(req.headers().get("x-api-key").is_none(), "OpenCode 不应发 x-api-key：{url}");
+            assert!(req.headers().get("x-opencode-session").is_some(), "{url}");
+        }
+
+        for url in [
+            "https://relay.example/v1/messages",
+            "https://opencode.ai.relay.example/v1/messages",
+        ] {
+            let req = client.request(Protocol::Messages, url, "sk-ant-test", &body).build().unwrap();
+            assert_eq!(req.headers().get("x-api-key").and_then(|v| v.to_str().ok()), Some("sk-ant-test"), "{url}");
+            assert_eq!(req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()), Some(ANTHROPIC_VERSION), "{url}");
+            assert!(req.headers().get("authorization").is_none(), "非 OpenCode Messages 不应发 Bearer：{url}");
+            assert!(req.headers().get("x-opencode-session").is_none(), "{url}");
+        }
     }
 
     #[tokio::test]

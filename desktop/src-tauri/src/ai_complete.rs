@@ -116,7 +116,7 @@ async fn resolve_route(
             protocol: url_protocol,
             api_url: provider.api_url.clone(),
             max_output_tokens: None,
-            supports_temperature: None,
+            send_temperature: true,
         });
     }
     match ai_models::resolve_catalog_route(
@@ -141,7 +141,7 @@ async fn resolve_route(
             protocol: url_protocol,
             api_url: provider.api_url.clone(),
             max_output_tokens: None,
-            supports_temperature: None,
+            send_temperature: true,
         }),
     }
 }
@@ -169,7 +169,7 @@ fn build_request_body(route: &ResolvedRoute, model: &str, system: &str, user: &s
                 body.insert("system".into(), json!(system));
             }
             body.insert("messages".into(), json!([{ "role": "user", "content": user }]));
-            if route.supports_temperature.unwrap_or(true) {
+            if route.send_temperature {
                 body.insert("temperature".into(), json!(0));
             }
             Value::Object(body)
@@ -663,6 +663,26 @@ mod tests {
                     "limit": { "output": 8000 }
                 },
                 {
+                    "id": "msg-model-missing-temp",
+                    "api": { "messages": { "base_url": format!("{base}/anthropic/v1") } },
+                    "recommended_api": "messages",
+                    "limit": { "output": 64000 }
+                },
+                {
+                    "id": "msg-model-with-temp",
+                    "api": { "messages": { "base_url": format!("{base}/anthropic/v1") } },
+                    "recommended_api": "messages",
+                    "capabilities": { "temperature": true }
+                },
+                {
+                    "id": "both-model",
+                    "api": {
+                        "chat-completions": { "base_url": format!("{base}/openai/v1") },
+                        "messages": { "base_url": format!("{base}/anthropic/v1") }
+                    },
+                    "recommended_api": "messages"
+                },
+                {
                     "id": "resp-model",
                     "api": { "responses": { "base_url": format!("{base}/openai/v1") } },
                     "recommended_api": "responses"
@@ -676,10 +696,10 @@ mod tests {
         })
         .to_string();
 
-        // 预期只收到 3 次连接：1 次 GET /models（后续复用缓存）、1 次 POST /anthropic/v1/messages、1 次 POST /v1/chat/completions。
+        // 预期只收到 6 次连接：1 次 GET /models（后续复用缓存）、3 次 POST /anthropic/v1/messages、2 次 POST /v1/chat/completions。
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..6 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let req = read_http_request(&mut stream);
                 let first_line = req.lines().next().unwrap_or("").to_string();
@@ -711,26 +731,29 @@ mod tests {
             preset: Some(OPENCODE_GO_PRESET_ID.into()),
         };
 
-        // 1. messages 模型：查一次目录，发到 /anthropic/v1/messages，带 max_tokens=8000、不带 temperature（目录标了 false）、带 x-api-key。
-        let msg_text = complete(&preset_provider("msg-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
-            .await
-            .unwrap();
-        assert_eq!(msg_text, "from-messages");
+        // 1. messages 模型（capabilities.temperature=false）：发到 /anthropic/v1/messages，带 max_tokens=8000、不带 temperature。
+        assert_eq!(complete(&preset_provider("msg-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-messages");
 
-        // 2. chat-completions 模型：命中目录缓存（不再发第二次 GET /models），发到 /v1/chat/completions，带 Bearer。
-        let chat_text = complete(&preset_provider("chat-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
-            .await
-            .unwrap();
-        assert_eq!(chat_text, "from-chat");
+        // 2. messages 模型（capabilities.temperature 缺失）：同样不带 temperature，max_tokens 封顶 32000。
+        assert_eq!(complete(&preset_provider("msg-model-missing-temp"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-messages");
 
-        // 3. responses 模型：直接报 AI_UNSUPPORTED_PROTOCOL，不发 POST。
+        // 3. messages 模型（capabilities.temperature=true）：带 temperature=0，无 limit.output 时默认 max_tokens=8192。
+        assert_eq!(complete(&preset_provider("msg-model-with-temp"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-messages");
+
+        // 4. chat-completions 模型：命中目录缓存（不再发第二次 GET /models），发到 /v1/chat/completions，带 Bearer。
+        assert_eq!(complete(&preset_provider("chat-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-chat");
+
+        // 5. 同时支持 chat-completions 和 messages（即使 recommended_api=messages）：优先走 chat-completions。
+        assert_eq!(complete(&preset_provider("both-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-chat");
+
+        // 6. responses 模型：直接报 AI_UNSUPPORTED_PROTOCOL，不发 POST。
         let resp_err = complete(&preset_provider("resp-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
             .await
             .unwrap_err();
         assert_eq!(resp_err.code, "AI_UNSUPPORTED_PROTOCOL");
         assert!(resp_err.message.contains("responses"), "{}", resp_err.message);
 
-        // 4. 目录指向跨源主机：直接拒绝，绝不把 Key 发给别家。
+        // 7. 目录指向跨源主机：直接拒绝，绝不把 Key 发给别家。
         let evil_err = complete(&preset_provider("evil-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
             .await
             .unwrap_err();
@@ -738,8 +761,9 @@ mod tests {
         assert!(evil_err.message.contains("其他主机"), "{}", evil_err.message);
 
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 6);
         assert!(requests[0].starts_with("GET /zen/go/v1/models "));
+
         let (msg_head, msg_body) = requests[1].split_once("\r\n\r\n").unwrap();
         assert!(msg_head.to_ascii_lowercase().contains("x-api-key: sk-oc-test"), "{msg_head}");
         assert!(msg_head.to_ascii_lowercase().contains("anthropic-version: 2023-06-01"), "{msg_head}");
@@ -749,8 +773,19 @@ mod tests {
         assert!(parsed_msg.get("temperature").is_none(), "capabilities.temperature=false 不应带 temperature：{parsed_msg}");
         assert_eq!(parsed_msg["system"], "SYS");
 
-        let (chat_head, _) = requests[2].split_once("\r\n\r\n").unwrap();
+        let (_, msg_missing_body) = requests[2].split_once("\r\n\r\n").unwrap();
+        let parsed_missing: Value = serde_json::from_str(msg_missing_body).unwrap();
+        assert_eq!(parsed_missing["max_tokens"], MAX_MESSAGES_MAX_TOKENS);
+        assert!(parsed_missing.get("temperature").is_none(), "capabilities.temperature 缺失不应带 temperature：{parsed_missing}");
+
+        let (_, msg_with_temp_body) = requests[3].split_once("\r\n\r\n").unwrap();
+        let parsed_with_temp: Value = serde_json::from_str(msg_with_temp_body).unwrap();
+        assert_eq!(parsed_with_temp["max_tokens"], DEFAULT_MESSAGES_MAX_TOKENS);
+        assert_eq!(parsed_with_temp["temperature"], 0);
+
+        let (chat_head, _) = requests[4].split_once("\r\n\r\n").unwrap();
         assert!(chat_head.to_ascii_lowercase().contains("authorization: bearer sk-oc-test"), "{chat_head}");
+        assert!(requests[5].starts_with("POST /zen/go/v1/chat/completions "));
     }
 
     #[tokio::test]

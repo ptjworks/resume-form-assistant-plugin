@@ -218,7 +218,8 @@ pub struct ResolvedRoute {
     pub protocol: Protocol,
     pub api_url: String,
     pub max_output_tokens: Option<u32>,
-    pub supports_temperature: Option<bool>,
+    /// Messages 请求是否带 `temperature: 0`。走模型目录时只在 `capabilities.temperature === true` 为真；直填 `/messages` 为真。
+    pub send_temperature: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,11 +332,12 @@ fn build_trusted_messages_url(base_url: &str, provider_api_url: &str) -> Option<
     Some(with_path(&url, &target_path))
 }
 
-/// 按模型目录里的 `api` / `recommended_api` 选协议和请求地址（口径参照 `scripts/lib/model-client.mjs`）：
-/// 1. `recommended_api` 是桌面支持的协议（`chat-completions` / `messages`）且在 `api` 里存在，优先用它；
-/// 2. 否则在 `api` 里依次找 `chat-completions`、`messages`；
-/// 3. `api` 为空时看 `recommended_api`；两者都没有（普通 OpenAI 目录）就按原地址协议发；
-/// 4. 走 `messages` 且目录给了 `base_url` 时，必须和配置地址同源且不含凭据，跨源一律拒发。
+/// 按模型目录里的 `api` / `recommended_api` 选协议和请求地址（顺序与 `scripts/lib/model-client.mjs` 的 `resolve()` 一致）：
+/// 1. `api` 里有 `chat-completions` 就用它（保证老用户原有模型不换协议，也与跑分口径一致）；
+/// 2. 否则 `recommended_api` 是桌面支持的协议（`chat-completions` / `messages`）且在 `api` 里存在，用它；
+/// 3. 再不然按 `chat-completions`、`messages` 顺序在 `api` 里找；
+/// 4. `api` 为空时看 `recommended_api`；两者都没有（普通 OpenAI 目录）就按原地址协议发；
+/// 5. 走 `messages` 且目录给了 `base_url` 时，必须和配置地址同源且不含凭据，跨源一律拒发。
 pub fn resolve_model_from_catalog(
     catalog: &HashMap<String, CatalogModel>,
     provider_api_url: &str,
@@ -344,16 +346,17 @@ pub fn resolve_model_from_catalog(
     let Some(entry) = catalog.get(model_id.trim()) else {
         return CatalogResolution::NotFound;
     };
+    let send_temperature = entry.supports_temperature == Some(true);
     let protocol = if !entry.apis.is_empty() {
-        let recommended = entry
+        if entry.apis.contains_key("chat-completions") {
+            Protocol::ChatCompletions
+        } else if let Some(proto) = entry
             .recommended_api
             .as_deref()
             .filter(|name| entry.apis.contains_key(*name))
-            .and_then(supported_protocol_name);
-        if let Some(proto) = recommended {
+            .and_then(supported_protocol_name)
+        {
             proto
-        } else if entry.apis.contains_key("chat-completions") {
-            Protocol::ChatCompletions
         } else if entry.apis.contains_key("messages") {
             Protocol::Messages
         } else {
@@ -374,7 +377,7 @@ pub fn resolve_model_from_catalog(
             protocol: ai_settings::protocol_from_url(provider_api_url),
             api_url: provider_api_url.to_string(),
             max_output_tokens: entry.max_output_tokens,
-            supports_temperature: entry.supports_temperature,
+            send_temperature,
         });
     };
 
@@ -396,7 +399,7 @@ pub fn resolve_model_from_catalog(
         protocol,
         api_url,
         max_output_tokens: entry.max_output_tokens,
-        supports_temperature: entry.supports_temperature,
+        send_temperature,
     })
 }
 
@@ -474,10 +477,14 @@ fn models_request(
     protocol: Protocol,
 ) -> reqwest::RequestBuilder {
     let request = client.get(models_url);
+    let key = api_key.trim();
     match protocol {
-        Protocol::ChatCompletions => request.bearer_auth(api_key.trim()),
+        Protocol::ChatCompletions => request.bearer_auth(key),
+        Protocol::Messages if ai_settings::is_opencode_host(models_url) => request
+            .bearer_auth(key)
+            .header("anthropic-version", crate::ai_client::ANTHROPIC_VERSION),
         Protocol::Messages => request
-            .header("x-api-key", api_key.trim())
+            .header("x-api-key", key)
             .header("anthropic-version", crate::ai_client::ANTHROPIC_VERSION),
     }
 }
@@ -1371,6 +1378,39 @@ mod tests {
     }
 
     #[test]
+    fn models_request_auth_headers_distinguish_opencode_and_other_hosts() {
+        let client = build_models_client(Duration::from_secs(5)).unwrap();
+
+        for url in [
+            "https://opencode.ai/inference/go/anthropic/v1/models",
+            "https://go.opencode.ai/v1/models",
+        ] {
+            let req = models_request(&client, url, "sk-oc-test", Protocol::Messages).build().unwrap();
+            assert_eq!(req.headers().get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer sk-oc-test"), "{url}");
+            assert_eq!(
+                req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()),
+                Some(crate::ai_client::ANTHROPIC_VERSION),
+                "{url}"
+            );
+            assert!(req.headers().get("x-api-key").is_none(), "OpenCode 拉目录不应发 x-api-key：{url}");
+        }
+
+        for url in [
+            "https://relay.example/v1/models",
+            "https://opencode.ai.relay.example/v1/models",
+        ] {
+            let req = models_request(&client, url, "sk-ant-test", Protocol::Messages).build().unwrap();
+            assert_eq!(req.headers().get("x-api-key").and_then(|v| v.to_str().ok()), Some("sk-ant-test"), "{url}");
+            assert_eq!(
+                req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()),
+                Some(crate::ai_client::ANTHROPIC_VERSION),
+                "{url}"
+            );
+            assert!(req.headers().get("authorization").is_none(), "非 OpenCode Messages 拉目录不应发 Bearer：{url}");
+        }
+    }
+
+    #[test]
     fn model_catalog_selects_protocol_endpoint_and_rejects_cross_origin_or_unsupported() {
         let base = "https://opencode.ai/zen/go/v1/chat/completions";
         let body = json!({
@@ -1382,14 +1422,25 @@ mod tests {
                     "capabilities": { "temperature": true }
                 },
                 {
-                    "id": "msg-model",
+                    "id": "msg-model-no-temp",
                     "api": { "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" } },
                     "recommended_api": "messages",
                     "capabilities": { "temperature": false },
                     "limit": { "output": 8000 }
                 },
                 {
-                    "id": "both-prefers-rec",
+                    "id": "msg-model-missing-temp",
+                    "api": { "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" } },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "msg-model-with-temp",
+                    "api": { "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" } },
+                    "recommended_api": "messages",
+                    "capabilities": { "temperature": true }
+                },
+                {
+                    "id": "both-prefers-chat",
                     "api": {
                         "chat-completions": { "base_url": "https://opencode.ai/zen/go/openai/v1" },
                         "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" }
@@ -1416,25 +1467,43 @@ mod tests {
                 protocol: Protocol::ChatCompletions,
                 api_url: base.into(),
                 max_output_tokens: None,
-                supports_temperature: Some(true),
+                send_temperature: true,
             })
         );
         assert_eq!(
-            resolve_model_from_catalog(&catalog, base, "msg-model"),
+            resolve_model_from_catalog(&catalog, base, "msg-model-no-temp"),
             CatalogResolution::Route(ResolvedRoute {
                 protocol: Protocol::Messages,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: Some(8000),
-                supports_temperature: Some(false),
+                send_temperature: false,
             })
         );
         assert_eq!(
-            resolve_model_from_catalog(&catalog, base, "both-prefers-rec"),
+            resolve_model_from_catalog(&catalog, base, "msg-model-missing-temp"),
             CatalogResolution::Route(ResolvedRoute {
                 protocol: Protocol::Messages,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: None,
-                supports_temperature: None,
+                send_temperature: false,
+            })
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "msg-model-with-temp"),
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::Messages,
+                api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
+                max_output_tokens: None,
+                send_temperature: true,
+            })
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "both-prefers-chat"),
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::ChatCompletions,
+                api_url: base.into(),
+                max_output_tokens: None,
+                send_temperature: false,
             })
         );
         assert_eq!(
