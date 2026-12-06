@@ -4543,6 +4543,7 @@
         || entry?.controlKind === 'checkbox'
         || (entry?.element?.tagName === 'INPUT' && String(entry.element.type || '').toLowerCase() === 'checkbox')
         || String(entry?.element?.getAttribute?.('role') || '').toLowerCase() === 'checkbox';
+      const RESTRICTED_SECTION_KINDS = new Set(['职位', '起止时间', '公司', '描述']);
       const isMissInResume = (meta, kind, consume = true, entry = null) => {
         if (kind === 'unknown' || !resumeKindSet.has(kind) || isCheckboxField(meta, entry)) return false;
         const sectionText = String(meta?.group || entry?.binding?.section || '');
@@ -4553,9 +4554,12 @@
           const label = ownKind === "unknown" ? self.ResumeProAIHelpers.normalizeText(meta.label) : ownKind;
           return familyRows.get(rowIndex)?.has(label) === true;
         }
-        // #301 社团、学生干部、校园活动、竞赛、项目、科研这类分组，资料里没有同类记录时不借用工作经历里的职位/起止时间；
-        // 资料里确实有这类记录（编号行或非编号分组）时按原逻辑算，不吞掉真漏配。
-        const restrictedSection = self.ResumeProFeedback?.missSectionKind?.(sectionText) || '';
+        // #301 社团、学生干部、校园活动、竞赛、项目、科研这类分组里，只有会从工作经历借用的类别（职位/起止时间/公司/描述）
+        // 才按受限分组查：资料里没有同类记录时不借用工作经历，确实有这类记录（编号行或非编号分组）时按原逻辑算；
+        // 其他类别（如竞赛分组里的「获奖情况」）照下方全局逻辑算，不吞掉真漏配。
+        const restrictedSection = RESTRICTED_SECTION_KINDS.has(kind)
+          ? (self.ResumeProFeedback?.missSectionKind?.(sectionText) || '')
+          : '';
         if (restrictedSection) {
           const sectionRows = experienceRows.get(restrictedSection);
           if (sectionRows) {

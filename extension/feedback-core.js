@@ -12,6 +12,7 @@
   // changes what gets filled. The first entry whose keyword appears in the title wins, so the narrow ones
   // come first (紧急联系人电话 before 电话, 出生地 before 出生, 专业排名 before 专业). Keywords are compared
   // after foldKind(): NFKC, lower case, no spaces or punctuation.
+  const HOMEPAGE_EXCLUDE = ["公司", "单位", "企业", "雇主", "company", "employer", "学校", "院校", "大学", "学院", "school", "university", "college", "获奖", "奖项", "荣誉", "award", "证书", "certificate"];
   const FIELD_KINDS = [
     ["紧急联系人", ["紧急联系"]],
     ["家庭成员", ["家庭成员", "家庭主要成员", "父亲", "母亲", "配偶", "亲属", "家属", "监护人"]],
@@ -36,8 +37,8 @@
     ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"]],
     ["薪资", ["薪资", "薪酬", "工资", "年薪", "月薪", "salary"]],
     ["现居住地", ["现居", "居住地", "居住城市", "当前城市", "所在城市", "所在地", "现住址", "currentcity", "location"]],
-    ["个人主页", ["个人主页", "个人网站", "博客", "作品集", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "blog", "portfolio"]],
-    ["个人主页", ["主页", "链接", "网址", "url", "link", "website"], ["公司", "单位", "企业", "雇主", "company", "employer", "学校", "院校", "大学", "学院", "school", "university", "college", "获奖", "奖项", "荣誉", "award", "证书", "certificate"]],
+    ["个人主页", ["个人主页", "个人网站", "博客", "作品集", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "blog", "portfolio"], HOMEPAGE_EXCLUDE],
+    ["个人主页", ["主页", "链接", "网址", "url", "link", "website"], [...HOMEPAGE_EXCLUDE, "项目", "project", "论文", "paper", "专利", "patent"]],
     ["地址", ["地址", "住址", "address"]],
     ["国家地区", ["国籍", "国家", "地区", "country", "region"]],
     ["工作经历", ["工作经历", "工作经验", "任职经历", "workexperience"]],

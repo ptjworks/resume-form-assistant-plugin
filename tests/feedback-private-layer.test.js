@@ -827,15 +827,25 @@ test("#301 新词不抢走原有类别：学校/获奖/证书/公司链接与课
   // 新词边界反例：不该被个人主页 / 课程抢走
   assert.equal(core.fieldKind("Scholarship Award"), "获奖");
   assert.equal(core.fieldKind("公司官网链接"), "公司");
+  assert.equal(core.fieldKind("公司 GitHub"), "公司");
+  assert.notEqual(core.fieldKind("公司 GitHub 地址"), "个人主页");
   assert.equal(core.fieldKind("单位网址"), "公司");
   assert.equal(core.fieldKind("Company Website"), "公司");
   assert.equal(core.fieldKind("学校网址"), "学校");
   assert.equal(core.fieldKind("学校主页"), "学校");
   assert.equal(core.fieldKind("University Website"), "学校");
+  assert.equal(core.fieldKind("University Homepage"), "学校");
+  assert.equal(core.fieldKind("学校 Blog"), "学校");
   assert.equal(core.fieldKind("获奖链接"), "获奖");
   assert.equal(core.fieldKind("Award Link"), "获奖");
   assert.equal(core.fieldKind("证书链接"), "证书");
   assert.equal(core.fieldKind("Certificate URL"), "证书");
+  assert.equal(core.fieldKind("项目链接"), "项目经历");
+  assert.equal(core.fieldKind("Project URL"), "项目经历");
+  assert.equal(core.fieldKind("论文链接"), "unknown");
+  assert.equal(core.fieldKind("Paper Link"), "unknown");
+  assert.equal(core.fieldKind("专利链接"), "unknown");
+  assert.equal(core.fieldKind("Patent URL"), "unknown");
   assert.equal(core.fieldKind("课程开始时间"), "起止时间");
   assert.equal(core.fieldKind("专业课程开始时间"), "起止时间");
   assert.equal(core.fieldKind("课程结束日期"), "起止时间");
@@ -1007,4 +1017,55 @@ test("#301 分组判断方向 B：资料里确实有竞赛或未编号校园经�
   assert.equal(lineOf(campusReport.diagnostics, "error_category"), "ai_missed");
   assert.equal(lineOf(campusReport.diagnostics, "ai_missed_in_resume"), "职位,起止时间");
   assert.equal(lineOf(campusReport.diagnostics, "ai_missed_with_data"), "3");
+});
+
+test("#301 受限分组只限制职位/起止时间/公司/描述：资料有获奖无竞赛记录时，竞赛分组里的「获奖情况」仍算有数据，「担任职务」仍不算", async (t) => {
+  const groups = [
+    { name: "基本信息", fields: [
+      { key: "姓名", value: "测试用户" },
+      { key: "政治面貌", value: "群众" },
+      { key: "民族", value: "汉族" }
+    ] },
+    { name: "工作经历 1", fields: [
+      { key: "工作经历1-公司", value: "星辰科技" },
+      { key: "工作经历1-职位", value: "后端工程师" },
+      { key: "工作经历1-开始时间", value: "2022-07" }
+    ] },
+    { name: "获奖荣誉", fields: [
+      { key: "获奖情况", value: "国家奖学金" }
+    ] }
+  ];
+  const body = `<form>
+    <section><h3>基本信息</h3>
+      ${item("姓名", '<input id="name">')}
+      ${item("党派", '<input id="pol">')}
+      ${item("民族信息", '<input id="ethnic">')}
+    </section>
+    <section><h3>竞赛经历</h3>
+      ${item("获奖情况", '<input id="contest-award">')}
+      ${item("担任职务", '<input id="contest-role">')}
+      ${item("开始时间", '<input id="contest-start">')}
+    </section>
+  </form>`;
+  const p = page(t, {
+    body,
+    groups,
+    ai: (message) => ({
+      success: true, matches: [],
+      diagnostics: {
+        ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 500, apiMs: 200, errorCode: "none",
+        unansweredIds: message.formFields.filter((f) => f.label !== "姓名").map((f) => f.fieldId)
+      }
+    })
+  });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  const report = p.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(report, "竞赛分组里的「获奖情况」与基本信息的党派/民族凑满 3 项，应触发 ai_missed");
+  assert.equal(lineOf(report.diagnostics, "error_category"), "ai_missed");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_in_resume"), "民族,政治面貌,获奖");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_with_data"), "3");
+  assert.match(report.private, /^label: 获奖情况\nsection: 竞赛经历\nkind: 获奖\nin_resume: yes$/m, report.private);
+  assert.match(report.private, /^label: 担任职务\nsection: 竞赛经历\nkind: 职位\nin_resume: no$/m, report.private);
+  assert.match(report.private, /^label: 开始时间\nsection: 竞赛经历\nkind: 起止时间\nin_resume: no$/m, report.private);
 });
