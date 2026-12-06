@@ -225,7 +225,7 @@
   // The worker writes the [来源] section (version, OS, install type, host) itself; a page cannot supply it.
   // [岗位] (#301) goes only into manual feedback, which the user previews; automatic reports drop it.
   // [AI未匹配] (#497): fields the AI saw and did not match, by kind, and which kinds the resume has.
-  const SECTIONS = new Set(["页面", "填写", "字段漏斗", "页面结构", "错误", "匹配", "性能", "AI未匹配", "未填字段", "岗位"]);
+  const SECTIONS = new Set(["页面", "填写", "字段漏斗", "页面结构", "错误", "匹配", "性能", "接着深度分析", "AI未匹配", "未填字段", "岗位"]);
   const LEGACY_CATEGORIES = ["no_fields_found", "page_not_supported", "iframe_same_origin", "iframe_cross_origin", "match_failed", "fill_rejected",
     "timeout", "service_error", "unknown", "none"];
   const CATEGORIES = [...LEGACY_CATEGORIES, "ai_missed"];
@@ -243,8 +243,10 @@
   // `scan_error` (#408): controls whose title or section could not be read, skipped one by one.
   const DROPS = ["type_hidden", "non_fillable", "disabled", "invisible", "popup_internal", "grouped", "page_chrome",
     "site_search", "outside_form", "no_label", "scan_error", "out_of_scope", "secret",
-    "no_resume_mapping", "already_filled", "ai_unmatched", "open_question", "no_result", "not_sent", "changed_while_waiting", "not_written", "unconfirmed",
+    "no_resume_mapping", "already_filled", "ai_unmatched", "write_rejected", "open_question", "no_result", "not_sent", "changed_while_waiting", "not_written", "unconfirmed",
     "unsynced"];
+  // #649 第 2 批 writeCheck 拦下的原因：公开层单独算进 write_rejected，不计入 ai_unmatched 和 ai_missed 门槛。
+  const WRITE_CHECK_REASONS = new Set(["wrong_category", "past_count", "sensitive_field", "leave_blank", "range_in_one_side", "current_end"]);
   // Where each scanned field's title came from, and why a field was not offered for 我的信息 (#228).
   const LABEL_SOURCES = ["explicit", "item", "table", "sibling", "placeholder"];
   const OFFER_SKIPS = ["ambiguous", "entry"];
@@ -264,6 +266,15 @@
   // How a fill was started (#301): the side panel's 一键填写, a deep analysis (重新识别), the deep analysis that
   // follows a one-click fill with gaps (#674, auto_deep), a 本站配方 run, AI 辅助新增条目.
   const ENTRIES = ["panel", "deep", "auto_deep", "recipe", "assist", "other"];
+  // #301 本站配方状态、AI 提前停止原因、一键填写自动接着深度分析的结果与控件兜底放弃原因（固定枚举，只有计数）。
+  const RECIPE_STATUSES = ["hit", "stale", "unused"];
+  const AI_STOP_REASONS = ["none", "provider", "rate_limited", "setup", "cancelled", "timeouts", "requests", "time", "budget", "other"];
+  const FOLLOW_ON_STATUSES = ["not_needed", "not_allowed", "consent_off", "consent_ask", "ran", "interrupted", "error"];
+  const FOLLOW_ON_OUTCOMES = ["success", "partial", "failed", "stopped", "needs_action", "other"];
+  const FALLBACK_GIVE_UP_REASONS = [
+    "budget_short", "too_many", "too_large", "request_failed", "invalid_answer", "forbidden_pick",
+    "model_give_up", "open_failed", "operate_failed", "verify_failed", "cancelled", "state_changed", "other"
+  ];
   // What an unfilled select's popup showed: a list (by role) and whether it had any option, a calendar, or nothing opened at all.
   const LISTS = ["listbox", "tree", "menu", "component"];
   const OPENED = [...LISTS, "calendar", "none"];
@@ -295,7 +306,7 @@
     url_path: /^\/(?:(?:[A-Za-z][A-Za-z0-9._-]{0,19}|:id)(?:\/(?:[A-Za-z][A-Za-z0-9._-]{0,19}|:id)){0,7}(?:\/:more)?)?$/,  // + safePath()
     page_type: /^(?:application_form|unknown|-)$/, page_type_reason: /^(?:url|title|edit_button|structure|none|-)$/,
     dom_ready_at_scan: /^(?:true|false|-)$/, scan_duration_ms: INT,
-    entry: oneOf(ENTRIES, "|-"), page_focused: /^(?:true|false|-)$/,
+    entry: oneOf(ENTRIES, "|-"), page_focused: /^(?:true|false|-)$/, recipe_status: oneOf(RECIPE_STATUSES),
     dom_inputs: INT, visible_fields: INT, candidates: INT, matched: INT, filled: INT, drop_reasons: tally(DROPS),
     label_sources: tally(LABEL_SOURCES), offer_skipped: tally(OFFER_SKIPS),
     dom_elements: INT, iframes_total: INT, iframes_cross_origin: INT, same_origin_iframe_inputs: INT,
@@ -305,8 +316,12 @@
     error_code: oneOf(ERROR_CODES, "|http_\\d{3}|-"),
     local_matches: INT, ai_fields: INT, ai_called: /^(?:true|false|-)$/, ai_tier: /^(?:default|strong|-)$/, ai_matches: INT, ai_latency_ms: INT,
     ai_first_byte_ms: INT, ai_timeout_stage: oneOf(TIMEOUT_STAGES, "|-"),
+    ai_requests: INT, ai_stop_reason: oneOf(AI_STOP_REASONS),
     resume_fields: INT, resume_candidates: INT, prompt_bytes: INT,
     timings_ms: /^scan=(?:\d{1,9}|-),match=(?:\d{1,9}|-),fill=(?:\d{1,9}|-),total=(?:\d{1,9}|-)$/,
+    status: oneOf(FOLLOW_ON_STATUSES), outcome: oneOf(FOLLOW_ON_OUTCOMES),
+    calls: INT, analysis_calls: INT, filled_more: INT,
+    fallback_tried: INT, fallback_filled: INT, fallback_gave_up: tally(FALLBACK_GIVE_UP_REASONS),
     reasons: tally(UNFILLED_REASONS), unlisted: INT,
     // #497 The AI's misses by field kind, the kinds among them the resume has, and how many fields that is.
     ai_missed: tally(KIND_NAMES), ai_missed_in_resume: new RegExp(`^(?:-|(?:${KIND_NAMES.join("|")})(?:,(?:${KIND_NAMES.join("|")}))*)$`),
@@ -330,8 +345,10 @@
     + `|form=(?:${FORMS.join("|")})|(?:search|remote|multi|spinner)=(?:yes|no)|ver=(?:${VERSIONS.join("|")})|(?:open_ms|wait_ms)=\\d{1,6}`
     + `|reason=(?:${FILL_REASONS.join("|")}))$`);
   // What a manual report from someone who has not agreed to notice 3 leaves out (#497): everything added since.
-  const NEW_SECTIONS = new Set(["AI未匹配"]);
-  const NEW_KEYS = new Set(["ai_missed", "ai_missed_in_resume", "ai_missed_with_data", "exception_type", "error_property"]);
+  const NEW_SECTIONS = new Set(["AI未匹配", "接着深度分析"]);
+  const NEW_KEYS = new Set(["ai_missed", "ai_missed_in_resume", "ai_missed_with_data", "exception_type", "error_property",
+    "recipe_status", "ai_requests", "ai_stop_reason",
+    "status", "outcome", "calls", "analysis_calls", "filled_more", "fallback_tried", "fallback_filled", "fallback_gave_up"]);
   const NEW_TOKEN = /^(?:form|search|remote|multi|spinner|ver|open_ms|wait_ms)=/;
 
   // A version word is kept only as a whole segment (/api/v2), and only once per path: several of
@@ -414,6 +431,18 @@
     return code === "timeout" || SERVICE_CODES.has(code) || /^http_\d{3}$/.test(code ?? "");
   }
 
+  function isWriteRejectedReason(reason) {
+    return typeof reason === "string" && WRITE_CHECK_REASONS.has(reason);
+  }
+  function writeRejectedCount(d) {
+    if (!d?.missReasons || typeof d.missReasons !== "object") return 0;
+    let total = 0;
+    for (const reason of Object.values(d.missReasons)) {
+      if (WRITE_CHECK_REASONS.has(reason)) total += 1;
+    }
+    return total;
+  }
+
   // Fields lost at each step of scan → match → fill, in funnel order; only non-zero reasons.
   function fillDrops(input) {
     const s = input.stats || null;
@@ -449,6 +478,8 @@
     // The worker counts openUnanswered only in the batches that answered, so an open question in a failed batch is
     // no_result: the three reasons never share a field.
     const open = Math.min(sent - lost, n(d?.openUnanswered));
+    // #301 / #649 第 2 批：AI 回了但被 writeCheck 拦下的题，从 ai_unmatched 里减出来单记 write_rejected，各项加总不变。
+    const writeRejected = d ? Math.min(sent - lost - open, writeRejectedCount(d)) : 0;
     // #649 B: on a second click, fields that already showed a value (filledIds) went through the local rules only and
     // were not handed to the AI. They are counted on their own, not as not_sent.
     const already = d ? Math.min(Math.max(0, rest - handed), n(d.filledSkipped)) : 0;
@@ -457,7 +488,7 @@
       popup_internal: n(s?.popup), grouped: n(s?.grouped), page_chrome: n(s?.pageChrome), site_search: n(s?.siteSearch),
       outside_form: n(s?.outsideForm), no_label: n(s?.noLabel), scan_error: n(s?.scanError), out_of_scope: n(s?.outOfScope),
       secret, no_resume_mapping: noMapping, already_filled: already,
-      ai_unmatched: sent - lost - open, open_question: open, no_result: d ? lost : rest, not_sent: unsent,
+      ai_unmatched: sent - lost - open - writeRejected, write_rejected: writeRejected, open_question: open, no_result: d ? lost : rest, not_sent: unsent,
       // Matches left alone because the user or the page changed the field while the AI worked (#402).
       changed_while_waiting: n(input.keptCount),
       not_written: n(input.unfilledCount), unconfirmed: n(input.unconfirmedCount), unsynced: n(input.unsyncedCount)
@@ -513,6 +544,10 @@
     // daily tier a request without one always uses. Catch-ups never ask for one.
     const tiers = ["default", "strong"];
     const tier = tiers.includes(d?.tierUsed) ? d.tierUsed : tiers.includes(d?.tierRequested) ? d.tierRequested : "default";
+    const requests = Number.isInteger(d?.requests) && d.requests >= 0 ? d.requests + n(g.requests) : n(g.requests) > 0 ? n(g.requests) : null;
+    const rawStop = typeof d?.stopReason === "string" && d.stopReason ? d.stopReason
+      : typeof g.stopReason === "string" && g.stopReason ? g.stopReason : "";
+    const stopReason = !rawStop || rawStop === "none" ? "none" : AI_STOP_REASONS.includes(rawStop) ? rawStop : "other";
     const lines = [
       "[页面]",
       `url_path: ${pathTemplate(input.path)}`,
@@ -526,6 +561,7 @@
       "[填写]",
       `entry: ${ENTRIES.includes(input.entry) ? input.entry : "-"}`,
       `page_focused: ${flag(input.pageFocused)}`,
+      `recipe_status: ${RECIPE_STATUSES.includes(input.recipe?.status) ? input.recipe.status : "unused"}`,
       "",
       "[字段漏斗]",
       `dom_inputs: ${count(s?.domInputs)}`,
@@ -566,6 +602,8 @@
       // From the desktop (#299): how long the provider took to send its headers, and where a timeout stopped.
       `ai_first_byte_ms: ${called ? count(d?.firstByteMs) : "-"}`,
       `ai_timeout_stage: ${called && TIMEOUT_STAGES.includes(d?.timeoutStage) ? d.timeoutStage : "-"}`,
+      `ai_requests: ${count(requests)}`,
+      `ai_stop_reason: ${stopReason}`,
       `resume_fields: ${count(d?.resumeFields)}`,
       `resume_candidates: ${count(d?.candidateFields)}`,
       `prompt_bytes: ${count(d?.promptBytes)}`,
@@ -573,8 +611,35 @@
       "[性能]",
       `timings_ms: scan=${ms(input.scanMs)},match=${ms(input.roundTripMs)},fill=${ms(input.fillMs)},total=${ms(input.totalMs)}`
     ];
+    // #301 一键填写自动接着深度分析的结果（只有计数和固定枚举值）。
+    if (input.followOn && typeof input.followOn === "object") {
+      const fo = input.followOn;
+      const status = FOLLOW_ON_STATUSES.includes(fo.status) ? fo.status : "error";
+      lines.push("", "[接着深度分析]", `status: ${status}`);
+      if (status === "ran" || status === "interrupted") {
+        const outcome = FOLLOW_ON_OUTCOMES.includes(fo.outcome) ? fo.outcome : "other";
+        const gaveUp = {};
+        for (const [reason, value] of Object.entries(fo.fallbackGaveUp || {})) {
+          const cnt = n(value);
+          if (!cnt) continue;
+          const key = FALLBACK_GIVE_UP_REASONS.includes(reason) ? reason : "other";
+          gaveUp[key] = (gaveUp[key] || 0) + cnt;
+        }
+        lines.push(
+          `outcome: ${outcome}`,
+          `calls: ${count(fo.calls)}`,
+          `analysis_calls: ${count(fo.analysisCalls)}`,
+          `filled_more: ${count(fo.filledMore)}`,
+          `fallback_tried: ${count(fo.fallbackTried)}`,
+          `fallback_filled: ${count(fo.fallbackFilled)}`,
+          `fallback_gave_up: ${listed(gaveUp, FALLBACK_GIVE_UP_REASONS)}`
+        );
+      }
+    }
     // #497 Fields the AI saw and did not match: how many of each kind, and which of those kinds the resume has.
-    const missedFields = Array.isArray(input.aiMissed) ? input.aiMissed : [];
+    // writeCheck 拦下的题已单独记在 write_rejected，不计入公开层 [AI未匹配]。
+    const missedFields = (Array.isArray(input.aiMissed) ? input.aiMissed : [])
+      .filter(item => !isWriteRejectedReason(item?.missReason));
     if (missedFields.length) {
       const byKind = {};
       const inResume = new Set();
@@ -811,7 +876,7 @@
   }
   const api = { redact, hostname, os, frames, exception, pathTemplate, fillCategory, requestFailed, shownCode, fillDrops, labelSources, aiCalled,
     fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal,
-    privateReport, privateLayer, utf8Cut, utf8Length, codeMessage,
+    privateReport, privateLayer, utf8Cut, utf8Length, codeMessage, isWriteRejectedReason,
     AI_MISSED_MIN, PRIVATE_HEADER, PRIVATE_BYTES,
     // Names only, for the privacy-policy check; the allowlists themselves stay private.
     SECTION_NAMES: Object.freeze([...SECTIONS]), VALUE_KEYS: Object.freeze(Object.keys(VALUES)), KIND_NAMES: Object.freeze([...KIND_NAMES]) };

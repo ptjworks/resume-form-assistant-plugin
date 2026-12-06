@@ -110,6 +110,7 @@ test("the v1 block answers why a page had no fields, section by section", () => 
     "[填写]",
     "entry: panel",
     "page_focused: false",
+    "recipe_status: unused",
     "",
     "[字段漏斗]",
     "dom_inputs: 14",
@@ -146,6 +147,8 @@ test("the v1 block answers why a page had no fields, section by section", () => 
     "ai_latency_ms: -",
     "ai_first_byte_ms: -",
     "ai_timeout_stage: -",
+    "ai_requests: -",
+    "ai_stop_reason: none",
     "resume_fields: -",
     "resume_candidates: -",
     "prompt_bytes: -",
@@ -192,12 +195,13 @@ test("a two-level choice the fill stopped at keeps its closed reason code", () =
 });
 
 const V1_KEYS = ["url_path", "page_type", "page_type_reason", "dom_ready_at_scan", "scan_duration_ms",
-  "entry", "page_focused",
+  "entry", "page_focused", "recipe_status",
   "dom_inputs", "visible_fields", "candidates", "matched", "filled", "drop_reasons", "label_sources", "offer_skipped",
   "dom_elements", "iframes_total", "iframes_cross_origin", "same_origin_iframe_inputs", "shadow_roots_with_inputs",
   "custom_controls", "custom_libraries", "readonly_or_disabled", "edit_buttons",
   "error_category", "first_failing_stage", "error_code",
   "local_matches", "ai_fields", "ai_called", "ai_tier", "ai_matches", "ai_latency_ms", "ai_first_byte_ms", "ai_timeout_stage",
+  "ai_requests", "ai_stop_reason",
   "resume_fields", "resume_candidates", "prompt_bytes",
   "timings_ms"];
 
