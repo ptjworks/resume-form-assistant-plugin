@@ -25,6 +25,7 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { defaultModelClient } from "./lib/model-client.mjs";
 import { desktopComplete, desktopReply, rawStatus } from "./lib/desktop-standin.mjs";
+import { createPageClock, runWithClock } from "./lib/page-clock.mjs";
 import { benchResult, requestRow, rawWriter, ratio, pool, checkRealModel, outPath, parseRuns } from "./lib/bench-common.mjs";
 
 const require = createRequire(import.meta.url);
@@ -150,17 +151,19 @@ export function scoreField(spec, value) {
 // worker 按这些决定同一页后面的批次还发不发（BATCH_LOCAL_FAILURES），所以不能只交一个原因。
 // onContext(context)：拿到这次跑的 worker 上下文（难版评测的标准答案模型要用 worker 自己的 buildCatalog、refMatches 核对）。
 // fill（#674）：接着深度分析那一遍的填写——filledIds（网页上已经有内容的题，只走本地规则）、tier、maxCalls 照插件传给 worker；不给就是普通一键填写。
-export async function runPage(page, resumeFields, { mode, complete, run = 0, onContext = null, fill = null }) {
+// clock：worker 的 performance.now() 用这一页自己的时钟，跑分排队等并发位的时间不算进 8 分钟上限（lib/page-clock.mjs）；测试可以给一个假时间的。
+export async function runPage(page, resumeFields, { mode, complete, run = 0, onContext = null, fill = null, clock = createPageClock() }) {
   const requests = [];
   const context = vm.createContext({
     importScripts() {}, ResumeProAIHelpers: helpers, ResumeProProfile: profileApi, ResumeProRegions: regions,
-    AbortController, TextEncoder, performance, crypto: { randomUUID }
+    AbortController, TextEncoder, performance: { now: clock.now }, crypto: { randomUUID }
   });
   context.self = {
     postMessage(message) {
       if (message.kind !== "desktop-complete") return;
       const started = performance.now();
-      Promise.resolve().then(() => complete(message.system, message.user, { page: page.name, mode, run, purpose: message.purpose || "fill", tier: message.tier || null }))
+      Promise.resolve().then(() => runWithClock(clock, () => complete(message.system, message.user,
+        { page: page.name, mode, run, purpose: message.purpose || "fill", tier: message.tier || null })))
         // 替身自己出错：和插件连不上桌面一样，交给 worker 的是 unavailable（同一页不再发）；出错信息只进请求记录。
         .catch((error) => ({ ok: false, errorCode: String(error?.message || "request_failed").slice(0, 40), desktop: { ok: false, reason: "unavailable" } }))
         .then((reply) => {
@@ -190,9 +193,10 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0, onC
   // value 只给 --verbose 在控制台看（资料是虚构的），不写进结果文件。
   const fields = page.fields.map((spec) => ({ id: spec.id, label: spec.label, type: fieldType(spec), outcome: scoreField(spec, values.get(spec.id)),
     value: values.get(spec.id) ?? "" }));
-  // wallMs：这一页从交给 worker 到拿回结果用了多久（几批请求一个接一个发，和插件一样）。diagnostics 给难版评测看分批、跳过的原因。
+  // wallMs：这一页从交给 worker 到拿回结果用了多久（几批请求一个接一个发，和插件一样），含排队；queuedMs：其中排队等并发位、等暂停的时间。
+  // diagnostics 给难版评测看分批、跳过的原因。
   return { page: page.name, mode, fields, requests, ruleMatches: diagnostics.ruleMatches ?? 0, aiFields: diagnostics.aiFields ?? 0,
-    aiMatches: diagnostics.aiMatches ?? 0, errorCode: diagnostics.errorCode, wallMs, diagnostics };
+    aiMatches: diagnostics.aiMatches ?? 0, errorCode: diagnostics.errorCode, wallMs, queuedMs: Math.round(clock.pausedMs()), diagnostics };
 }
 
 const OUTCOMES = ["correct", "wrong", "missed", "empty", "written"];

@@ -567,6 +567,7 @@ export function pagesWriter(rawDir, model, task) {
     },
     page(row) {
       write({ item: row.page, run: row.run + 1, mode: row.mode, errorCode: row.errorCode || null, wallMs: row.wallMs,
+        ...(row.queuedMs ? { queuedMs: row.queuedMs } : {}),
         fields: row.fields.map((field) => ({ id: field.id, value: field.value })),
         requests: row.requests.map((request) => ({ ok: request.ok, reason: request.reason || "", httpStatus: request.httpStatus ?? null, ms: request.ms ?? null,
           ...(request.retried ? { retried: true } : {}) })) });
