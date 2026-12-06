@@ -16,7 +16,9 @@ export const STORAGE_KEY = 'feedbackStateV1';
 // #497 adds to 3 before any release carried it: field kinds, what each control is and how its popup waited,
 // the AI's misses by kind and a report for them, the property a TypeError failed on, the build, and the
 // private layer kept only in the relay.
-export const CONSENT_VERSION = 3;
+// 4 (#301): automatic reports wait for auto follow-on deep analysis and add [接着深度分析], recipe_status,
+// ai_requests, ai_stop_reason, write_rejected, and auto_deep entry.
+export const CONSENT_VERSION = 4;
 // The commit the release zip was packed from (first 8 hex digits), or `dev` for a copy loaded from the repository.
 const BUILD_ID = /^(?:[0-9a-f]{8}|dev)$/.test(BUILD) ? BUILD : 'dev';
 // chrome.management.getSelf().installType; getSelf needs no "management" permission.
@@ -72,7 +74,7 @@ export function createFeedback({ storage, fetchImpl = fetch, now = Date.now, uui
     const errorType = kind === 'exception' ? (['Error','TypeError','ReferenceError','SyntaxError','RangeError','URIError','EvalError','AggregateError'].includes(input.name) ? input.name : 'Error') : kind;
     const stack = kind === 'exception' ? String(input.stack || '').split('\n').filter(line => /^(?:[a-z][a-z0-9-]*\.js|link\/(?:[a-z][a-z0-9-]*\/)*[a-z][a-z0-9-]*\.mjs):\d{1,6}:\d{1,6}$/.test(line)).slice(0, 20).join('\n') : '';
     // Only manual feedback, which the user previews, may carry the job flow's [岗位] (#301). A manual report
-    // from someone who has not agreed to notice 3 carries what reports carried before #497 (`legacy`).
+    // from someone who has not agreed to the current notice (version 4) keeps the pre-#497 legacy report (`legacy`).
     const legacy = kind === 'manual' && input.legacy === true;
     // An exception's property (#497 failedProperty) is the only part of its message in the public report.
     const property = kind === 'exception' && typeof input.property === 'string' ? `[错误]\nerror_property: ${input.property}` : '';
@@ -85,7 +87,7 @@ export function createFeedback({ storage, fetchImpl = fetch, now = Date.now, uui
     const source = ['[来源]', `app_version: ${version}`, `os: ${os}`, ...(installType ? [`install: ${installType}`] : []),
       ...(legacy ? [] : [`build: ${BUILD_ID}`]), ...desktop, ...(host ? [`host: ${host}`] : [])].join('\n');
     // #497 The private layer: only in the relay, never in an issue. Not for a manual report from someone who has not
-    // agreed to notice 3. An exception's is its message, kept to the code's own English wording (codeMessage), here
+    // agreed to the current notice (version 4). An exception's is its message, kept to the code's own English wording (codeMessage), here
     // again whatever the page did.
     const message = kind === 'exception' && typeof input.message === 'string' ? core.codeMessage(input.message) : '';
     const raw = kind === 'exception' ? (message ? core.privateReport({ exception: { name: errorType, message } }) : '') : input.private;
@@ -222,8 +224,8 @@ export function installFeedback(api) {
       if (message.type === 'FEEDBACK_STATUS') return service.status();
       if (message.type === 'FEEDBACK_CONSENT') return service.setConsent(message.enabled === true);
       if (message.type === 'FEEDBACK_PREVIEW') {
-        // #497 Only someone who agreed to notice 3 sends what it added: the new report words and the private
-        // layer, both shown in the preview. Anyone else sends what manual reports carried before.
+        // #497 / #301 Only someone who agreed to the current notice (version 4) sends the newer report words and the
+        // private layer, both shown in the preview. Anyone else sends the pre-#497 legacy report.
         const legacy = (await service.status().catch(() => null))?.consent !== true;
         const input = { description: core.redact(message.description, 1400), diagnostics: core.diagnostics(message.diagnostics, { manual: true, legacy }),
           desktopVersion: await desktopVersion(), legacy, private: legacy ? '' : core.privateLayer(message.private) };

@@ -422,10 +422,11 @@ test('an install or update that leaves the choice open shows it right away; a ma
 });
 
 // #301：告知版本升到 2（自动报告多了安装方式、填写入口和网页焦点、AI 档位、下拉弹层有没有选项，AI 请求失败也上报）；
-// 升到 3（U2 U5：全部没填上的字段按失败原因码计数）。之前任一版本的同意都要重新询问。
-for (const old of [1, 2]) test(`a grant given under the version-${old} notice is asked again: nothing is sent until the user agrees; an opt-out stays`, async () => {
+// 升到 3（U2 U5：全部没填上的字段按失败原因码计数，#497 加私有层）；
+// 升到 4（#676 / #301：加 auto_deep、[接着深度分析] 与控件兜底、本站配方状态、AI 停止原因、写入前核对计数）。之前任一版本的同意都要重新询问。
+for (const old of [1, 2, 3]) test(`a grant given under the version-${old} notice is asked again: nothing is sent until the user agrees; an opt-out stays`, async () => {
   const { CONSENT_VERSION, installFeedback } = await import('../extension/link/feedback.mjs');
-  assert.equal(CONSENT_VERSION, 3);
+  assert.equal(CONSENT_VERSION, 4);
   const earlier = { consent: true, consentVersion: old, anonymousId: 'earlier-id', recent: {}, hourly: [], fillHourly: [] };
   const f = await fixture({ data: { feedbackStateV1: structuredClone(earlier) } });
   // Marked as renewed, so the choice can say the notice changed.
@@ -450,7 +451,7 @@ for (const old of [1, 2]) test(`a grant given under the version-${old} notice is
   assert.deepEqual(opened, ['chrome-extension://test/popup.html']);
   // Agreeing to the current notice starts sending again, under a new id.
   assert.deepEqual(await f.service.setConsent(true), { consent: true, decided: true });
-  assert.equal(f.data[f.key].consentVersion, 3);
+  assert.equal(f.data[f.key].consentVersion, 4);
   assert.equal('renewed' in f.data[f.key], false, 'a made choice clears the mark');
   await f.service.automatic(crash, 'c.liepin.com');
   assert.equal(f.calls.length, 1);

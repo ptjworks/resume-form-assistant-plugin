@@ -5,7 +5,7 @@
   const TYPES = new Set(["Error", "TypeError", "ReferenceError", "SyntaxError", "RangeError", "URIError", "EvalError", "AggregateError"]);
   const FILES = /^(?:[a-z][a-z0-9-]*\.js|link\/(?:[a-z][a-z0-9-]*\/)*[a-z][a-z0-9-]*\.mjs)$/;
   // The field names the reports showed before #497. A manual report from someone who has not agreed to
-  // notice 3 shows only these, as before (diagnostics({ legacy: true })).
+  // the current notice (version 4) keeps to this pre-#497 set (diagnostics({ legacy: true })).
   const LEGACY_LABELS = new Set(["姓名", "性别", "出生年月", "手机", "手机号", "邮箱", "学历", "学位", "学校", "专业", "毕业时间", "参加工作时间", "现居住地", "当前城市", "求职状态", "工作经历", "教育经历"]);
   // #497 What kind of field a report talks about, from its title: a fixed word, or `unknown`. This table is
   // for reports only. Local matching keeps its own (FIELD_SEMANTICS in ai-helpers.js); changing that one
@@ -36,7 +36,7 @@
     ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"]],
     ["薪资", ["薪资", "薪酬", "工资", "年薪", "月薪", "salary"]],
     ["现居住地", ["现居", "居住地", "居住城市", "当前城市", "所在城市", "所在地", "现住址", "currentcity", "location"]],
-    ["个人主页", ["主页", "博客", "作品集", "个人网站", "链接", "网址", "url", "github", "gitlab", "gitee", "scholar", "linkedin", "homepage", "website", "blog", "link", "portfolio"]],
+    ["个人主页", ["主页", "博客", "作品集", "个人网站", "链接", "网址", "url", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "website", "blog", "link", "portfolio"], ["公司", "单位", "企业", "雇主", "company", "employer"]],
     ["地址", ["地址", "住址", "address"]],
     ["国家地区", ["国籍", "国家", "地区", "country", "region"]],
     ["工作经历", ["工作经历", "工作经验", "任职经历", "workexperience"]],
@@ -52,8 +52,8 @@
     ["学校", ["学校", "院校", "大学", "学院", "高中", "school", "university", "college"]],
     ["研究方向", ["研究方向", "专业方向", "researchdirection", "researcharea", "researchinterest"]],
     ["院系", ["院系", "系别"]],
-    ["课程", ["课程", "专业课", "主修课", "course", "coursework"]],
-    ["专业", ["专业", "major", "specialty"]],
+    ["课程", ["课程", "专业课", "主修课", "course", "coursework"], ["开始", "结束", "起止", "起始", "时间", "日期", "date"]],
+    ["专业", ["专业", "major", "specialty"], ["课程", "专业课", "主修课"]],
     ["学历", ["学历", "培养层次", "教育程度", "degree"]],
     ["学位", ["学位"]],
     ["学习形式", ["学习形式", "学习方式", "培养方式", "全日制", "studymode"]],
@@ -62,7 +62,7 @@
     ["起止时间", ["开始时间", "结束时间", "起止", "起始", "入学时间", "在校时间", "时间", "日期", "date"]],
     ["描述", ["描述", "介绍", "评价", "说明", "内容", "职责", "业绩", "成果", "收获", "总结", "优势", "特长爱好", "兴趣爱好", "description", "summary", "achievement"]],
     ["姓名", ["姓名", "名字", "曾用名", "realname", "name"]]
-  ].map(([name, words]) => [name, words.map(word => foldKind(word))]);
+  ].map(([name, words, exclude = []]) => [name, words.map(word => foldKind(word)), exclude.map(word => foldKind(word))]);
   const KIND_NAMES = [...FIELD_KINDS.map(([name]) => name), "unknown"];
   function foldKind(text) {
     return String(text ?? "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
@@ -70,7 +70,8 @@
   function fieldKind(label) {
     const text = foldKind(String(label ?? "").slice(0, 200));
     if (!text) return "unknown";
-    return FIELD_KINDS.find(([, words]) => words.some(word => text.includes(word)))?.[0] || "unknown";
+    return FIELD_KINDS.find(([, words, exclude]) => words.some(word => text.includes(word))
+      && !exclude.some(word => text.includes(word)))?.[0] || "unknown";
   }
   const EXPERIENCE_NAMES = "教育经历|教育背景|学习经历|工作经历|工作经验|任职经历|任职经验|实习经历|实习经验|项目经历|校园经历|科研经历";
   const EXPERIENCE_GROUP = new RegExp(`^(?<section>${EXPERIENCE_NAMES})\\s*(?<index>\\d*)$`);
@@ -83,17 +84,38 @@
     return matched ? { section: experienceName(matched.section), index: Number(matched.index) } : null;
   }
 
-  // #301 仅用于判断 AI 漏配是否「资料里有」：社团、学生干部、校园活动、竞赛、项目、科研这类分组
-  // 不能借用工作经历里的职位、起止时间等计数；工作/实习合栏仍按工作经历放行。
+  // #301 仅用于判断 AI 漏配是否「资料里有」：先判社团/校园/学生/竞赛/科研，再判工作/实习（避免「社团任职经历」
+  // 命中「任职」借走工作经历），最后判项目（兼含工作/实习的合栏仍按工作放行）。
   function missSectionKind(group) {
     const text = String(group ?? "").normalize("NFKC").trim();
     if (!text) return "";
-    if (/(?<!学生)工作|实习|任职|employment|work\s*experience|internship/i.test(text)) return "";
-    if (/科研|学术|课题|research\s*experience/i.test(text)) return "科研经历";
-    if (/项目|project/i.test(text)) return "项目经历";
     if (/社团|学生干部|学生工作|校园|校内|学生活动|社会实践|志愿|义工|club|campus|student|volunteer|extracurricular/i.test(text)) return "校园经历";
     if (/竞赛|比赛|赛事|competition|contest/i.test(text)) return "竞赛";
+    if (/科研|学术|课题|research\s*experience/i.test(text)) return "科研经历";
+    if (/工作|实习|任职|employment|work\s*experience|internship/i.test(text)) return "";
+    if (/项目|project/i.test(text)) return "项目经历";
     return "";
+  }
+
+  // #301 简历里有值的字段覆盖了哪些受限分组（校园经历、竞赛、项目经历、科研经历），
+  // 供 isMissInResume 识别未编号的校园/竞赛等记录；工作/实习/教育/本网站回答等其他分组的字段名不借用。
+  const GENERIC_RESUME_GROUPS = /^(?:基本信息|个人信息|其他|其他信息|自定义|补充字段)?$/;
+  function resumeSectionKinds(fields) {
+    const sections = new Set();
+    for (const field of Array.isArray(fields) ? fields : []) {
+      if (!String(field?.value ?? "").trim()) continue;
+      const group = String(field.group ?? "").normalize("NFKC").trim();
+      const fromGroup = missSectionKind(group);
+      if (fromGroup) {
+        sections.add(fromGroup);
+        continue;
+      }
+      if (GENERIC_RESUME_GROUPS.test(group)) {
+        const fromKey = missSectionKind(field.key);
+        if (fromKey) sections.add(fromKey);
+      }
+    }
+    return sections;
   }
 
   // 已经明确编号的简历条目按实际行查类别。第 1 段没有职位、第 2 段有职位时，不能拿「1 条职位」判断第 2 段没有。
@@ -361,7 +383,8 @@
     + `|inputmode=(?:${INPUT_MODES.join("|")})|after=(?:${AFTER.join("|")})|overlay=(?:${OVERLAYS.join("|")})`
     + `|form=(?:${FORMS.join("|")})|(?:search|remote|multi|spinner)=(?:yes|no)|ver=(?:${VERSIONS.join("|")})|(?:open_ms|wait_ms)=\\d{1,6}`
     + `|reason=(?:${FILL_REASONS.join("|")}))$`);
-  // What a manual report from someone who has not agreed to notice 3 leaves out (#497): everything added since.
+  // What a manual report from someone who has not agreed to the current notice (version 4) leaves out:
+  // everything added in notice 3 (#497) and notice 4 (#301), keeping to the pre-#497 legacy format.
   const NEW_SECTIONS = new Set(["AI未匹配", "接着深度分析"]);
   const NEW_KEYS = new Set(["ai_missed", "ai_missed_in_resume", "ai_missed_with_data", "exception_type", "error_property",
     "recipe_status", "ai_requests", "ai_stop_reason",
@@ -716,8 +739,22 @@
 
   // Keep only v1 lines whose key and value are both in the closed vocabulary. The job flow's
   // [岗位] (#301) stays only in manual feedback, which the user previews before sending.
-  // `legacy` (#497): a manual report from someone who has not agreed to notice 3 keeps to what reports carried
-  // before it: none of the sections, keys and control words added since, and only the old field names.
+  // `legacy` (#497 / #301): a manual report from someone who has not agreed to the current notice (version 4)
+  // keeps to what reports carried before #497: none of the sections, keys and control words added since,
+  // `write_rejected` folded back into `ai_unmatched`, and only the old field names.
+  function legacyDrops(value) {
+    if (value === "-" || !value.includes("write_rejected=")) return value;
+    const counts = {};
+    for (const part of value.split(",")) {
+      const [key, raw] = part.split("=");
+      const count = Number(raw);
+      if (!key || !Number.isInteger(count) || count <= 0) continue;
+      const target = key === "write_rejected" ? "ai_unmatched" : key;
+      counts[target] = (counts[target] || 0) + count;
+    }
+    return DROPS.filter(key => key !== "write_rejected" && counts[key] > 0)
+      .map(key => `${key}=${counts[key]}`).join(",") || "-";
+  }
   function diagnostics(value, { manual = false, legacy = false } = {}) {
     const safe = [];
     let skipping = false;
@@ -737,6 +774,7 @@
           && (manual || !JOB_KEYS.test(entry[1])) && !(legacy && NEW_KEYS.has(entry[1]));
         // A category added since (ai_missed) reads as `unknown` in the old vocabulary, so [错误] keeps its category.
         if (known && legacy && entry[1] === "error_category" && !LEGACY_CATEGORIES.includes(entry[2])) safe.push("error_category: unknown");
+        else if (known && legacy && entry[1] === "drop_reasons") safe.push(`drop_reasons: ${legacyDrops(entry[2])}`);
         else if (known && (entry[1] !== "url_path" || safePath(entry[2]))) safe.push(line);
         continue;
       }
@@ -892,7 +930,7 @@
     });
   }
   const api = { redact, hostname, os, frames, exception, pathTemplate, fillCategory, requestFailed, shownCode, fillDrops, labelSources, aiCalled,
-    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind,
+    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind, resumeSectionKinds,
     privateReport, privateLayer, utf8Cut, utf8Length, codeMessage, isWriteRejectedReason,
     AI_MISSED_MIN, PRIVATE_HEADER, PRIVATE_BYTES,
     // Names only, for the privacy-policy check; the allowlists themselves stay private.

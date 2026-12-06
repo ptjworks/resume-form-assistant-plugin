@@ -134,8 +134,8 @@
   function readFeedbackAgreed() {
     try {
       Promise.resolve(chrome.storage?.local?.get?.("feedbackStateV1"))
-        // 后台只认当前版本的同意（link/feedback.mjs 的 CONSENT_VERSION，现在是 3）；读失败当没同意。
-        .then(found => { feedbackAgreed = found?.feedbackStateV1?.consent === true && found.feedbackStateV1.consentVersion >= 3; },
+        // 后台只认当前版本的同意（link/feedback.mjs 的 CONSENT_VERSION，现在是 4）；读失败当没同意。
+        .then(found => { feedbackAgreed = found?.feedbackStateV1?.consent === true && found.feedbackStateV1.consentVersion >= 4; },
           () => { feedbackAgreed = false; });
     } catch {
       feedbackAgreed = false;
@@ -283,7 +283,7 @@
         // 手动反馈附上的诊断（#215 v1）：只含结构和计数，后台还会再按白名单过滤一遍。
         // 这个标签页做过「保存岗位到桌面端」时再附上 [岗位]（#301），只有固定的词；自动报告不带它。
         diagnosticsReport: [diagnosticsPanel && !diagnosticsPanel.hidden ? lastFillReport : "", jobTraceReport()].filter(Boolean).join("\n\n"),
-        // #497 同一次填写的私有诊断：后台只在用户同意过第 3 版说明时带上，预览里显示。
+        // #497 同一次填写的私有诊断：后台只在用户同意过当前版本说明时带上，预览里显示。
         privateReport: diagnosticsPanel && !diagnosticsPanel.hidden ? privateText(lastPrivate) : "",
         // Job recognition runs in the page's controls; the side panel shows it and can cancel it.
         jobAssist: jobAssist && !jobAssist.hidden
@@ -2028,15 +2028,25 @@
     if (phaseOrOutcome === "completed") outcome = live.fillOutcome || "success";
     else if (["success", "partial", "failed", "stopped", "needs_action", "other"].includes(phaseOrOutcome)) outcome = phaseOrOutcome;
     else if (live.fillOutcome) outcome = live.fillOutcome;
+    const fallbackTried = pos(live.fallbackTried);
+    const fallbackFilled = pos(live.fallbackFilled);
+    const fallbackGaveUp = { ...live.fallbackGaveUp };
+    // #301 兜底请求还在路上时被 pagehide / 换页 / 超时打断：尚未结账的项归入 cancelled，保证 tried = filled + sum(gave_up)。
+    if (status === "interrupted" && fallbackTried > 0) {
+      let accounted = fallbackFilled;
+      for (const count of Object.values(fallbackGaveUp)) accounted += pos(count);
+      const pending = fallbackTried - accounted;
+      if (pending > 0) fallbackGaveUp.cancelled = pos(fallbackGaveUp.cancelled) + pending;
+    }
     return {
       status,
       outcome,
       calls,
       analysisCalls,
       filledMore: pos(live.filledMore),
-      fallbackTried: pos(live.fallbackTried),
-      fallbackFilled: pos(live.fallbackFilled),
-      fallbackGaveUp: { ...live.fallbackGaveUp }
+      fallbackTried,
+      fallbackFilled,
+      fallbackGaveUp
     };
   }
 
@@ -2052,8 +2062,19 @@
 
   function interruptPendingAutoReport(target, fallbackOutcome = "stopped") {
     if (!target || target.sent) return false;
-    const report = deepController?.report?.() || null;
-    return flushPendingAutoReport(target, buildFollowOnData(target, "interrupted", report, fallbackOutcome));
+    // 先置 sent 并摘掉定时器与 pendingAutoReport：下面 describe() 若因 stale 触发 invalidate -> onFinish，重入直接跳过，不重复发送。
+    target.sent = true;
+    clearPendingAutoReportTimers(target);
+    if (pendingAutoReport === target) pendingAutoReport = null;
+    let report = null;
+    if (target.started && target.requestId && deepController) {
+      const desc = deepController.describe?.();
+      if (desc?.requestId === target.requestId) report = deepController.report?.() || null;
+    }
+    const followOn = buildFollowOnData(target, "interrupted", report, fallbackOutcome);
+    const sent = sendAutoFeedback(target.kind, target.reportInput, target.hidden, followOn);
+    if (sent && fillSession === target.session) lastFillReport = sent;
+    return Boolean(sent);
   }
 
   function bindPendingAutoReportListeners() {
@@ -4224,6 +4245,7 @@
     // 资料里有值的字段类别，和脱敏要藏起来的资料值（扫描出错时还没算出来，结束时再补）。
     let resumeKindSet = new Set();
     let resumeKindCounts = new Map();
+    let resumeSections = new Set();
     const matchedByKind = new Map();
     let privateValues = null;
     // #301 选完后新出现的字段（#269）和首轮字段一样计入结果、诊断和留档；进诊断的只有计数。
@@ -4380,9 +4402,11 @@
       try {
         resumeKindSet = self.ResumeProFeedback?.resumeKinds?.(resumeFields) || new Set();
         resumeKindCounts = self.ResumeProFeedback?.resumeKindCounts?.(resumeFields) || new Map();
+        resumeSections = self.ResumeProFeedback?.resumeSectionKinds?.(resumeFields) || new Set();
       } catch {
         resumeKindSet = new Set();
         resumeKindCounts = new Map();
+        resumeSections = new Set();
       }
       phase = "roundTripMs";
       stage = "match";
@@ -4529,7 +4553,8 @@
           const label = ownKind === "unknown" ? self.ResumeProAIHelpers.normalizeText(meta.label) : ownKind;
           return familyRows.get(rowIndex)?.has(label) === true;
         }
-        // #301 社团、学生干部、校园活动、竞赛、项目、科研这类分组，资料里没有同类记录时不借用工作经历里的职位/起止时间。
+        // #301 社团、学生干部、校园活动、竞赛、项目、科研这类分组，资料里没有同类记录时不借用工作经历里的职位/起止时间；
+        // 资料里确实有这类记录（编号行或非编号分组）时按原逻辑算，不吞掉真漏配。
         const restrictedSection = self.ResumeProFeedback?.missSectionKind?.(sectionText) || '';
         if (restrictedSection) {
           const sectionRows = experienceRows.get(restrictedSection);
@@ -4537,7 +4562,9 @@
             return rowIndex ? sectionRows.get(rowIndex)?.has(kind) === true
               : Array.from(sectionRows.values()).some(kinds => kinds.has(kind));
           }
-          if (!(restrictedSection === '项目经历' && (resumeKindCounts.get('项目经历') || 0) > 0)) return false;
+          const hasSection = resumeSections.has(restrictedSection)
+            || (restrictedSection === '项目经历' && (resumeKindCounts.get('项目经历') || 0) > 0);
+          if (!hasSection) return false;
         }
         const experience = self.ResumeProFeedback?.experienceOrdinal?.(sectionText);
         const rows = experience && experienceRows.get(experience.section);
@@ -4729,6 +4756,7 @@
           try {
             resumeKindSet = self.ResumeProFeedback?.resumeKinds?.(resumeFields) || new Set();
             resumeKindCounts = self.ResumeProFeedback?.resumeKindCounts?.(resumeFields) || new Map();
+            resumeSections = self.ResumeProFeedback?.resumeSectionKinds?.(resumeFields) || new Set();
             for (const item of aiMisses) {
               if (!item.inResume && item.kind !== "unknown" && resumeKindSet.has(item.kind)) {
                 const writeRejected = Boolean(self.ResumeProFeedback?.isWriteRejectedReason?.(item.missReason));
@@ -8258,7 +8286,7 @@
   const controlShapes = new WeakMap();
   // 这次填写会话里选上的下拉、级联和单选，以及写上的可能带出别的列表的文本框有几个（见 setElementValue）。
   let choiceWrites = { session: null, count: 0 };
-  const DRIVER_KINDS = new Set(["学校", "专业", "学历", "学位", "公司", "职位", "籍贯户口", "现居住地", "地址", "国家地区"]);
+  const DRIVER_KINDS = new Set(["学校", "专业", "院系", "研究方向", "课程", "学历", "学位", "公司", "职位", "籍贯户口", "现居住地", "地址", "国家地区"]);
   // 没弹出（opened=none）只在插件点开过、弹层却没出来时才记（没有发现选项、级联等待超时）；
   // 被禁用、不支持这类还没去点开就停下的，不说弹层的事。
   function popupObserved(observed, reason) {

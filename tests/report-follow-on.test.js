@@ -208,12 +208,56 @@ test("ai_stop_reason、ai_requests、recipe_status 和 [接着深度分析] 遵�
   assert.ok(!forged.includes("fallback_gave_up:"), forged);
   assert.match(forged, /^\[接着深度分析\]\nstatus: ran$/m);
 
-  // legacy 模式（未同意告知 3 的手动反馈）裁掉新节和新键。
+  // legacy 模式（未同意新版说明的手动反馈）裁掉新节和新键。
   const legacy = core.diagnostics(ran, { legacy: true });
   assert.ok(!legacy.includes("[接着深度分析]"), legacy);
   assert.ok(!legacy.includes("recipe_status:"), legacy);
   assert.ok(!legacy.includes("ai_requests:"), legacy);
   assert.ok(!legacy.includes("ai_stop_reason:"), legacy);
+});
+
+test("legacy 过滤把 drop_reasons 里的 write_rejected 并回 ai_unmatched，加总不变，非 legacy 原样保留", () => {
+  // 场景 A：同时有 ai_unmatched 和 write_rejected，合并后加总不变（1+2+3+1 = 1+5+1）
+  const both = core.fillReport({
+    fieldCount: 8,
+    matched: 2,
+    filledCount: 1,
+    unfilledCount: 1,
+    diagnostics: {
+      ruleMatches: 1,
+      skippedNoContext: 1,
+      aiFields: 7,
+      aiMatches: 1,
+      promptBytes: 200,
+      errorCode: "none",
+      missReasons: { w1: "wrong_category", w2: "leave_blank", w3: "sensitive_field" }
+    }
+  });
+  assert.match(both, /^drop_reasons: no_resume_mapping=1,ai_unmatched=2,write_rejected=3,not_written=1$/m, both);
+  assert.match(core.diagnostics(both), /^drop_reasons: no_resume_mapping=1,ai_unmatched=2,write_rejected=3,not_written=1$/m);
+  const legacyBoth = core.diagnostics(both, { legacy: true });
+  assert.ok(!legacyBoth.includes("write_rejected"), legacyBoth);
+  assert.match(legacyBoth, /^drop_reasons: no_resume_mapping=1,ai_unmatched=5,not_written=1$/m, legacyBoth);
+
+  // 场景 B：只有 write_rejected（没有 ai_unmatched）+ open_question，按 DROPS 顺序生成 ai_unmatched 且加总不变
+  const onlyRejected = core.fillReport({
+    fieldCount: 4,
+    matched: 1,
+    filledCount: 1,
+    diagnostics: {
+      ruleMatches: 0,
+      aiFields: 4,
+      aiMatches: 1,
+      openUnanswered: 1,
+      promptBytes: 200,
+      errorCode: "none",
+      missReasons: { w1: "past_count", w2: "current_end" }
+    }
+  });
+  assert.match(onlyRejected, /^drop_reasons: write_rejected=2,open_question=1$/m, onlyRejected);
+  const legacyOnly = core.diagnostics(onlyRejected, { legacy: true });
+  assert.ok(!legacyOnly.includes("write_rejected"), legacyOnly);
+  assert.match(legacyOnly, /^drop_reasons: ai_unmatched=2,open_question=1$/m, legacyOnly);
 });
 
 // =========================================================================
@@ -239,7 +283,7 @@ function createFollowOnPage({
   const storageData = {
     ...(consent === true ? { deepAnalysisConsent: { version: 2, auto: true } }
       : consent && typeof consent === "object" ? { deepAnalysisConsent: consent } : {}),
-    ...(feedbackConsent ? { feedbackStateV1: { consent: true, consentVersion: 3 } } : {})
+    ...(feedbackConsent ? { feedbackStateV1: { consent: true, consentVersion: 4 } } : {})
   };
   const diagnostics = { hidden: true, open: false };
   const diagnosticsText = { value: "" };
@@ -667,7 +711,7 @@ test("5. content.js 端到端：只有 writeCheck 拦下的题不触发 ai_misse
 // 3. 真实 jsdom 集成：自动接着深度分析 + 真实 control-fallback.js 控件兜底计数与放弃原因
 // =========================================================================
 
-function buildJsdomFollowOnPage({ html, regularFill, analyze, deepFill, fallbackReply, consent = { version: 2, auto: true } }) {
+function buildJsdomFollowOnPage({ html, regularFill, analyze, deepFill, fallbackReply, consent = { version: 2, auto: true }, onStorageGet = null }) {
   const pageUrl = "https://jobs.example.test/apply/2026001";
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url: pageUrl, runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window;
@@ -693,10 +737,13 @@ function buildJsdomFollowOnPage({ html, regularFill, analyze, deepFill, fallback
   const sent = [];
   const storageData = {
     deepAnalysisConsent: consent,
-    feedbackStateV1: { consent: true, consentVersion: 3 }
+    feedbackStateV1: { consent: true, consentVersion: 4 }
   };
   const area = {
-    get: async (keys) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))])),
+    get: async (keys) => {
+      if (onStorageGet) await onStorageGet(keys);
+      return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))]));
+    },
     set: async (values) => { Object.assign(storageData, JSON.parse(JSON.stringify(values))); }
   };
   const bgStore = recipes.createStore(area);
@@ -1051,4 +1098,209 @@ test("真实 jsdom：预算不足（budget_short）和请求/回答失败（inva
   await pageB.waitUntil(async () => finished((await pageB.panel({ type: "RESUME_PANEL_STATUS" })).deep));
   assert.equal(pageB.autoReports().length, 1);
   assert.match(pageB.autoReports()[0].report.diagnostics, /fallback_tried: 3\nfallback_filled: 0\nfallback_gave_up: invalid_answer=1,open_failed=1,verify_failed=1$/m);
+});
+
+test("真实 jsdom：兜底请求在途时 pagehide 打断，fallback_tried 与 fallback_filled + sum(fallback_gave_up) 守恒", async (t) => {
+  const htmlTwo = `
+    <form class="apply-form">
+      <div class="row"><label>姓名</label><input id="name-in" type="text"></div>
+      <div class="row"><label>最高学历</label><div class="c_box"><input id="edu-in" type="text" readonly placeholder="请选择"><span class="c_trig_edu" id="edu-trig">▼</span></div></div>
+      <div class="row"><label>民族</label><div class="c_box"><input id="nation-in" type="text" readonly placeholder="请选择"><span class="c_trig_nation" id="nation-trig">▼</span></div></div>
+    </form>
+  `;
+  const makeTwoFill = (msg) => {
+    const vals = { "姓名": "测试用户", "最高学历": "硕士", "民族": "回族" };
+    return {
+      success: true,
+      matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: vals[f.label] || "" })),
+      diagnostics: { ruleMatches: 0, aiFields: msg.formFields.length, aiMatches: msg.formFields.length, calls: 1, requests: 1, promptBytes: 120, tierRequested: msg.tier || "default", tierUsed: msg.tier || "default", errorCode: "none" }
+    };
+  };
+  const makeAnalyze = (msg) => {
+    const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+    const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+    return {
+      success: true, tierUsed: "strong",
+      spec: {
+        pageState: "editing",
+        fields: [
+          { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+          { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" },
+          { ref: refOf("民族"), label: "民族", group: "基本信息", control: "custom-select" }
+        ]
+      }
+    };
+  };
+
+  // 场景 1：第 1 问请求在途时 pagehide，2 个未结账控件全部归入 cancelled
+  const step1Reached = deferred();
+  const step1Gate = deferred();
+  const page1 = buildJsdomFollowOnPage({
+    html: htmlTwo,
+    regularFill: makeTwoFill,
+    analyze: makeAnalyze,
+    deepFill: makeTwoFill,
+    fallbackReply: (msg) => {
+      if (msg.step === 1) {
+        step1Reached.resolve();
+        return step1Gate.promise;
+      }
+      return { success: false, errorCode: "cancelled" };
+    }
+  });
+  t.after(() => page1.cleanup());
+  for (const id of ["edu-in", "nation-in"]) {
+    const input = page1.doc.getElementById(id);
+    const revert = () => { if (input.value !== "") input.value = ""; };
+    input.addEventListener("input", revert);
+    input.addEventListener("change", revert);
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  await page1.w.ResumeProHighlightTest.runOneClickFill({ currentTarget: page1.doc.createElement("button") });
+  await step1Reached.promise;
+  assert.equal(page1.autoReports().length, 0, "兜底第 1 问在途，尚未发报告");
+  page1.w.dispatchEvent(new page1.w.Event("pagehide"));
+  assert.equal(page1.autoReports().length, 1, "pagehide 后立刻发一次报告");
+  assert.match(page1.autoReports()[0].report.diagnostics, /\[接着深度分析\]\nstatus: interrupted\noutcome: stopped\ncalls: 3\nanalysis_calls: 1\nfilled_more: 0\nfallback_tried: 2\nfallback_filled: 0\nfallback_gave_up: cancelled=2$/m);
+  step1Gate.resolve({ success: false, errorCode: "cancelled" });
+  await page1.waitUntil(async () => finished((await page1.panel({ type: "RESUME_PANEL_STATUS" })).deep));
+  assert.equal(page1.autoReports().length, 1, "在途兜底请求结束后不重复发送");
+
+  // 场景 2：第 1 问已有 1 项 model_give_up，第 2 问在途时 pagehide，剩 1 项归入 cancelled（1 + 1 = 2）
+  const step2Reached = deferred();
+  const step2Gate = deferred();
+  const page2 = buildJsdomFollowOnPage({
+    html: htmlTwo,
+    regularFill: makeTwoFill,
+    analyze: makeAnalyze,
+    deepFill: makeTwoFill,
+    fallbackReply: (msg) => {
+      if (msg.step === 1) {
+        const answers = {};
+        for (const item of msg.items) {
+          answers[item.id] = item.outline.includes("c_trig_edu")
+            ? { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig_edu/) }) }
+            : { valid: true, ...fullAnswer({ kind: "unknown", giveUp: true }) };
+        }
+        return { success: true, answers, tierUsed: "strong" };
+      }
+      step2Reached.resolve();
+      return step2Gate.promise;
+    }
+  });
+  t.after(() => page2.cleanup());
+  for (const id of ["edu-in", "nation-in"]) {
+    const input = page2.doc.getElementById(id);
+    const revert = () => { if (input.value !== "") input.value = ""; };
+    input.addEventListener("input", revert);
+    input.addEventListener("change", revert);
+  }
+  page2.doc.getElementById("edu-trig").addEventListener("click", () => {
+    const pop = page2.doc.createElement("div");
+    pop.className = "c_pop_edu";
+    pop.innerHTML = `<div class="c_list_wrap"><div class="c_opt_cell">硕士</div></div>`;
+    page2.doc.body.appendChild(pop);
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  await page2.w.ResumeProHighlightTest.runOneClickFill({ currentTarget: page2.doc.createElement("button") });
+  await step2Reached.promise;
+  assert.equal(page2.autoReports().length, 0, "兜底第 2 问在途，尚未发报告");
+  page2.w.dispatchEvent(new page2.w.Event("pagehide"));
+  assert.equal(page2.autoReports().length, 1);
+  assert.match(page2.autoReports()[0].report.diagnostics, /\[接着深度分析\]\nstatus: interrupted\noutcome: stopped\ncalls: 4\nanalysis_calls: 1\nfilled_more: 0\nfallback_tried: 2\nfallback_filled: 0\nfallback_gave_up: model_give_up=1,cancelled=1$/m);
+  step2Gate.resolve({ success: false, errorCode: "cancelled" });
+  await page2.waitUntil(async () => finished((await page2.panel({ type: "RESUME_PANEL_STATUS" })).deep));
+  assert.equal(page2.autoReports().length, 1);
+});
+
+test("真实 jsdom：第二轮在等待读取深度同意时 pagehide，不继承第一轮控制器的 calls 和 analysis_calls", async (t) => {
+  const html = `
+    <form class="apply-form">
+      <div class="row"><label>姓名</label><input id="name-in" type="text"></div>
+      <div class="row"><label>最高学历</label><input id="edu-in" type="text"></div>
+    </form>
+  `;
+  let round = 0;
+  let blockConsent = false;
+  let rejectEdu = true;
+  const consentReached = deferred();
+  const consentGate = deferred();
+  const page = buildJsdomFollowOnPage({
+    html,
+    onStorageGet: async (keys) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      if (blockConsent && list.includes("deepAnalysisConsent")) {
+        blockConsent = false;
+        consentReached.resolve();
+        await consentGate.promise;
+      }
+    },
+    regularFill: (msg) => {
+      round += 1;
+      if (round === 2) blockConsent = true;
+      const vals = { "姓名": "测试用户", "最高学历": "硕士" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: vals[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiFields: msg.formFields.length, aiMatches: msg.formFields.length, requests: 1, promptBytes: 120, errorCode: "none" }
+      };
+    },
+    analyze: (msg) => {
+      // 第一轮深度阶段允许写入最高学历，让第一轮顺利完成（calls=2, analysis_calls=1）
+      rejectEdu = false;
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "text" }
+          ]
+        }
+      };
+    },
+    deepFill: (msg) => {
+      const vals = { "姓名": "测试用户", "最高学历": "硕士" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: vals[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiFields: msg.formFields.length, aiMatches: msg.formFields.length, calls: 1, requests: 1, promptBytes: 120, tierRequested: "strong", tierUsed: "strong", errorCode: "none" }
+      };
+    },
+    fallbackReply: () => ({ success: false })
+  });
+  t.after(() => page.cleanup());
+
+  const eduIn = page.doc.getElementById("edu-in");
+  const revertEdu = () => { if (rejectEdu && eduIn.value !== "") eduIn.value = ""; };
+  eduIn.addEventListener("input", revertEdu);
+  eduIn.addEventListener("change", revertEdu);
+
+  await new Promise((r) => setTimeout(r, 30));
+  const fillBtn = page.doc.createElement("button");
+
+  // 第一轮：常规漏填最高学历 → 自动接着深度分析成功，留下 calls=2, analysis_calls=1 的控制器报告
+  await page.w.ResumeProHighlightTest.runOneClickFill({ currentTarget: fillBtn });
+  await page.waitUntil(async () => finished((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep));
+  assert.equal(page.autoReports().length, 1);
+  assert.match(page.autoReports()[0].report.diagnostics, /\[接着深度分析\]\nstatus: ran\noutcome: success\ncalls: 2\nanalysis_calls: 1\nfilled_more: 1/);
+
+  // 第二轮：清空并重新拒收最高学历；常规结束后卡在 readDeepConsent()，此时触发 pagehide
+  rejectEdu = true;
+  eduIn.value = "";
+  const round2Promise = page.w.ResumeProHighlightTest.runOneClickFill({ currentTarget: fillBtn });
+  await consentReached.promise;
+  assert.equal(page.autoReports().length, 1, "第二轮还在等读取同意，报告尚未发出");
+  page.w.dispatchEvent(new page.w.Event("pagehide"));
+  assert.equal(page.autoReports().length, 2, "第二轮在 pagehide 时立刻发一次 interrupted 报告");
+  const round2Diag = page.autoReports()[1].report.diagnostics;
+  assert.match(round2Diag, /\[接着深度分析\]\nstatus: interrupted\noutcome: stopped\ncalls: 0\nanalysis_calls: 0\nfilled_more: 0\nfallback_tried: 0\nfallback_filled: 0\nfallback_gave_up: -$/m);
+
+  // 放开延迟的读取后，第二轮不再补发重复报告
+  consentGate.resolve();
+  await round2Promise;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(page.autoReports().length, 2, "放开同意读取后绝不重复发送");
 });
