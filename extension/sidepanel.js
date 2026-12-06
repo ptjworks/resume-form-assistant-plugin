@@ -250,12 +250,15 @@
   const REPEAT_STOPPABLE = ["scanning", "planning", "executing", "filling"];
   const REPEAT_LABELS = { papers: "论文", education: "教育经历", work: "工作经历", internship: "实习经历", projects: "项目经历" };
   // #224 深度分析：页面上报、经过 normalizeDeep 的状态。#674 起没有单独的入口：一键填写没填全时页面自动接着做，
-  // 没选过同意时页面上报 deepAsk，侧栏显示说明卡片；配方过期时的「重新识别」由侧栏自己打开同一张卡片（deepConsentOpen）。
+  // 没选过同意时页面上报 deepAsk，侧栏显示说明卡片；配方过期时的「重新识别」、结束后的「重新分析」由侧栏自己打开同一张卡片。
   let deepView = null;
-  let deepConsentOpen = false;
-  // 侧栏自己打开的卡片是哪里来的：「重新识别」（page）还是结束后的「重新分析」（retry，照上一次重做）。
-  let deepConsentFor = "page";
-  let deepAskShown = false;
+  // 说明卡片是哪个入口打开的，确认、取消、卡片文字都只看它：null 没打开；"ask" 一键填写没填全时页面问的；
+  // "page" 配方过期时的「重新识别」；"retry" 结束后的「重新分析」（照上一次重做）。
+  let deepCardFrom = null;
+  // 页面现在挂着的那次询问的编号；答询问时带上，页面对得上才接着做。
+  let deepAskId = "";
+  // 用户关掉「重新识别 / 重新分析」卡片时还挂着的那次询问：同一次不再弹出来。
+  let deepAskSkipped = "";
   let deepPending = false;
   const DEEP_PHASES = ["idle", "outlining", "analyzing", "preview", "acting", "filling", "completed", "needs_action", "failed", "stopped"];
   const DEEP_ACTIVE = ["outlining", "analyzing", "preview", "acting", "filling"];
@@ -919,8 +922,8 @@
     sendToPage({ type: "RESUME_PANEL_DEEP", action: "highlight", requestId, planId, index }).catch(() => {});
   }
 
-  // 说明卡片：页面问的（一键填写没填全，deepAsk），或「重新识别」时侧栏自己打开的。
-  const consentShown = () => deepConsentOpen || deepAskShown;
+  // 说明卡片：页面问的（一键填写没填全，deepAsk），或「重新识别」「重新分析」时侧栏自己打开的。
+  const consentShown = () => deepCardFrom !== null;
 
   // 卡片的说法：一键填写那次问的只填空题、「不用了」会记住；「重新识别」是整页分析，「不用了」只关卡片；
   // 自动接着的那次结束后点「重新分析」，仍只填空题，「不用了」只关卡片。
@@ -935,7 +938,7 @@
       "只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
       "同意会记住，以后一键填写没填全时也会接着分析，可以在插件弹窗里改。「不用了」只关掉这张卡片。"]
   };
-  const consentKind = () => (deepAskShown ? "ask" : deepConsentFor === "retry" && deepView?.auto ? "retry" : "page");
+  const consentKind = () => (deepCardFrom === "retry" && !deepView?.auto ? "page" : deepCardFrom || "page");
 
   function renderDeep() {
     const view = deepView;
@@ -984,8 +987,8 @@
 
   function clearDeep() {
     deepView = null;
-    deepConsentOpen = false;
-    deepAskShown = false;
+    deepCardFrom = null;
+    deepAskId = "";
     recipeView = null;
     renderDeep();
   }
@@ -1019,8 +1022,7 @@
     if (deepPending) return;
     // The page reports whether the user has already agreed; the panel itself reads no storage.
     if (lastPageStatus?.deepConsent !== true) {
-      deepConsentOpen = true;
-      deepConsentFor = "page";
+      deepCardFrom = "page";
       renderDeep();
       return;
     }
@@ -1029,22 +1031,23 @@
 
   // The page remembers the answer (the panel writes no storage of its own) and only then starts.
   // 答的是一键填写没填全时的询问就带上 source: "ask"，页面接着那一次；「重新分析」问的带 source: "retry"，页面照上一次重做；
-  // 「重新识别」的同意是整页分析。页面记住了才收起卡片，记不住（saveFailed）就留着，可以再点。
+  // 「重新识别」的同意是整页分析。页面明确回了 ok 才收起卡片，别的（记不住、出错、没回）都留着，可以再点。
   async function confirmDeepConsent() {
-    if (deepPending) return;
-    const source = deepAskShown ? "ask" : deepConsentFor === "retry" ? "retry" : "";
-    await deepAction("consent", source ? { source } : {}, { answersConsent: true });
+    if (deepPending || !deepCardFrom) return;
+    const extra = deepCardFrom === "ask" ? { source: "ask", askId: deepAskId } : deepCardFrom === "retry" ? { source: "retry" } : {};
+    await deepAction("consent", extra, { answersConsent: true });
   }
 
   // 「不用了」：一键填写那次问的，页面记住不同意，以后没填全也不再问（插件弹窗里可以再打开）。
   // 「重新识别」「重新分析」的卡片只关掉，什么都不记。
   async function declineDeepConsent() {
-    if (deepPending) return;
-    if (deepAskShown) {
-      await deepAction("decline", { source: "ask" }, { answersConsent: true });
+    if (deepPending || !deepCardFrom) return;
+    if (deepCardFrom === "ask") {
+      await deepAction("decline", { source: "ask", askId: deepAskId }, { answersConsent: true });
       return;
     }
-    deepConsentOpen = false;
+    deepAskSkipped = deepAskId;
+    deepCardFrom = null;
     renderDeep();
   }
 
@@ -1060,15 +1063,13 @@
     renderDeep();
     try {
       const result = await sendToPage({ type: "RESUME_PANEL_DEEP", action, ...extra, ...(bound ? { requestId } : {}), ...(planId ? { planId } : {}) });
-      if (answersConsent && !result?.saveFailed) {
-        deepConsentOpen = false;
-        deepAskShown = false;
-      }
+      if (answersConsent && result?.ok === true) deepCardFrom = null;
       if (result?.error === "consent_required") {
-        deepConsentOpen = true;
-        deepConsentFor = action === "retry" ? "retry" : "page";
+        deepCardFrom = action === "retry" ? "retry" : "page";
       } else if (!result?.ok) {
         toast(result?.error || "操作未完成，请重试。");
+      } else if (result.expired === true) {
+        toast(typeof result.message === "string" && result.message ? result.message.slice(0, 200) : "这次询问已失效。");
       }
     } finally {
       deepPending = false;
@@ -2010,7 +2011,7 @@
     if (task === "deep") {
       if (consentShown()) {
         const kind = consentKind();
-        return { key: "consent", title: kind === "ask" ? "接着深度分析？" : deepConsentFor === "retry" ? "重新分析？" : "重新识别本页？", step: 0,
+        return { key: "consent", title: deepCardFrom === "ask" ? "接着深度分析？" : deepCardFrom === "retry" ? "重新分析？" : "重新识别本页？", step: 0,
           exit: { button: elements.deepConsentCancel, label: "不用了" }, desc: "开始前请确认要发送的内容",
           steps: kind === "page" ? TASK_STEPS.deep : TASK_STEPS.autoDeep };
       }
@@ -2591,10 +2592,13 @@
       repeatView = connected ? normalizeRepeat(response.repeat) : null;
       renderRepeat();
       deepView = connected ? normalizeDeep(response.deep) : null;
-      deepAskShown = connected && response.deepAsk === true;
+      // 页面问的卡片跟着页面走：询问没了就收起，新的询问（编号变了）照样弹出；侧栏自己打开的卡片不被询问顶掉。
+      deepAskId = connected && response.deepAsk === true && typeof response.deepAskId === "string" && /^[\w-]{1,64}$/.test(response.deepAskId)
+        ? response.deepAskId : "";
+      if (!connected || (deepCardFrom === "ask" && !deepAskId)) deepCardFrom = null;
+      else if (!deepCardFrom && deepAskId && deepAskId !== deepAskSkipped) deepCardFrom = "ask";
       recipeView = connected ? normalizeRecipe(response.recipe) : null;
       setUploadView(connected ? normalizeUpload(response.upload) : null, polledTabId);
-      if (!connected) deepConsentOpen = false;
       if (connected && response.openView === "settings-ai" && prevOpenView !== "settings-ai") {
         aiHintDismissed = false;
         aiUnconfigured = true;

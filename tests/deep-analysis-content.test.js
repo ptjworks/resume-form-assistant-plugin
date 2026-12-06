@@ -520,6 +520,8 @@ const firstOnly = (message) => {
 const threeFields = () => ({ success: true, tierUsed: "strong", spec: { pageState: "editing", fields: [
   { ref: "e1", label: "姓名", control: "text" }, { ref: "e2", label: "现居城市", control: "text" }, { ref: "e3", label: "邮箱", control: "text" }] } });
 const oneClick = (page) => page.helpers.runOneClickFill({ currentTarget: { disabled: false } });
+// 侧栏答一键填写的询问时带上页面上报的这次询问的编号。
+const answerAsk = async (page, action, extra = {}) => page.ask({ action, source: "ask", askId: (await page.status()).deepAskId, ...extra });
 const ended = (state) => ["completed", "failed", "stopped", "needs_action"].includes(state.phase);
 
 test("#674 one click: the normal fill leaves gaps, the deep analysis follows and fills only what is still empty, with no overwrite question", async () => {
@@ -575,7 +577,7 @@ test("#674 first time: the page asks in the side panel and sends nothing; 不用
   assert.equal(status.deepConsent, false);
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
   assert.equal(page.outlineCalls.length, 0, "not even an outline is built");
-  assert.equal((await page.ask({ action: "decline", source: "ask" })).ok, true);
+  assert.equal((await answerAsk(page, "decline")).ok, true);
   assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: false }));
   assert.equal((await page.status()).deepAsk, false);
   await oneClick(page);
@@ -595,13 +597,13 @@ test("#674 a no that cannot be saved keeps the question open, so the card comes 
   await oneClick(page);
   await tick();
   lockConsent(page);
-  assert.equal((await page.ask({ action: "decline", source: "ask" })).ok, false);
+  assert.equal((await answerAsk(page, "decline")).ok, false);
   assert.equal((await page.status()).deepAsk, true, "still asked");
-  assert.equal((await page.ask({ action: "consent", source: "ask" })).ok, false);
+  assert.equal((await answerAsk(page, "consent")).ok, false);
   assert.equal((await page.status()).deepAsk, true);
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
   unlockConsent(page);
-  assert.equal((await page.ask({ action: "decline", source: "ask" })).ok, true);
+  assert.equal((await answerAsk(page, "decline")).ok, true);
   assert.equal((await page.status()).deepAsk, false);
   assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: false }));
 });
@@ -636,7 +638,7 @@ test("#674 a decline that is not the fill's question (重新识别 card) does no
   await oneClick(page);
   await tick();
   assert.equal((await page.status()).deepAsk, true, "the fill still asks");
-  assert.equal((await page.ask({ action: "decline", source: "ask" })).ok, true);
+  assert.equal((await answerAsk(page, "decline")).ok, true);
   assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: false }));
 });
 
@@ -660,7 +662,7 @@ test("#674 the old click-to-send consent (version 1) is asked again; agreeing co
   await tick();
   assert.equal((await page.status()).deepAsk, true);
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
-  assert.equal((await page.ask({ action: "consent", source: "ask" })).ok, true);
+  assert.equal((await answerAsk(page, "consent")).ok, true);
   assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }));
   const done = await page.settle(ended);
   assert.equal(done.auto, true);
@@ -737,7 +739,8 @@ test("#674 a consent save that fails says so, so the side panel keeps the card",
   await oneClick(page);
   await tick();
   lockConsent(page);
-  for (const message of [{ action: "decline", source: "ask" }, { action: "consent", source: "ask" }, { action: "consent" }]) {
+  const askId = (await page.status()).deepAskId;
+  for (const message of [{ action: "decline", source: "ask", askId }, { action: "consent", source: "ask", askId }, { action: "consent" }]) {
     const reply = await page.ask(message);
     assert.equal(reply.ok, false);
     assert.equal(reply.saveFailed, true, JSON.stringify(message));
@@ -761,4 +764,58 @@ test("#674 agreeing again after 重新分析 asked for consent retries the follo
   assert.deepEqual(page.aiCalls("AI_FILL")[1].filledIds, ["deep-e1", "deep-e3"]);
   assert.equal(page.confirms(), 0);
   assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }));
+});
+
+test("#674 each question has its own id; an answer to an expired one saves the choice but never starts an analysis", async () => {
+  // 换了网址：问的是 A 页，B 页不拿来分析，也不退回整页分析。
+  const moved = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(moved);
+  await tick();
+  const askId = (await moved.status()).deepAskId;
+  assert.match(askId, /\S/);
+  moved.location.href = "https://jobs.example.test/apply/step-2";
+  const late = await moved.ask({ action: "consent", source: "ask", askId });
+  assert.equal(late.ok, true);
+  assert.equal(late.expired, true);
+  assert.match(late.message, /询问已失效/);
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(moved.aiCalls("AI_ANALYZE_PAGE").length, 0);
+  assert.equal((await moved.status()).deep.phase, "idle");
+  assert.equal(JSON.stringify(moved.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }), "the agreement itself is kept");
+
+  // 侧栏答的是上一次的询问（编号对不上）：同样不开始。
+  const other = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(other);
+  await tick();
+  const reply = await other.ask({ action: "consent", source: "ask", askId: "an-older-question" });
+  assert.equal(reply.expired, true);
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(other.aiCalls("AI_ANALYZE_PAGE").length, 0);
+  assert.equal((await other.status()).deep.phase, "idle");
+
+  // 「不用了」答的是失效的询问：记住不自动，别的什么都不做。
+  const no = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(no);
+  await tick();
+  const noId = (await no.status()).deepAskId;
+  no.location.href = "https://jobs.example.test/apply/step-2";
+  const declined = await no.ask({ action: "decline", source: "ask", askId: noId });
+  assert.equal(declined.ok, true);
+  assert.equal(declined.expired, true);
+  assert.equal(JSON.stringify(no.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: false }));
+});
+
+test("#674 the page changes address while the agreement is being saved: it is kept, the follow-on is not started", async () => {
+  const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  await tick();
+  const askId = (await page.status()).deepAskId;
+  let saved;
+  Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
+    get() { return saved; }, set(value) { saved = value; page.location.href = "https://jobs.example.test/apply/step-2"; } });
+  const reply = await page.ask({ action: "consent", source: "ask", askId });
+  assert.equal(reply.expired, true);
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0, "neither the follow-on nor a whole-page analysis");
+  assert.equal(JSON.stringify(saved), JSON.stringify({ version: 2, auto: true }));
 });

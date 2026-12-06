@@ -298,6 +298,7 @@
         // 同意过自动接着深度分析（#674 版本 2）才是 true；deepAsk：这次一键填写没填全、要接着做，等用户在侧栏同意或不同意。
         deepConsent: deepConsentSeen() === "on",
         deepAsk: deepAskOpen(),
+        deepAskId: deepAsk?.id || "",
         // #226 本站配方：只说有没有、上次是不是过期，不带网址和配方内容。
         recipe: recipeStatus(),
         // #429 上传简历后会覆盖已填内容的平台：侧栏提示先上传简历再填写。
@@ -2026,12 +2027,18 @@
     deepConsentCache = on ? "on" : "off";
   }
 
-  // #674 一键填写没填全、还没选过同意：记下这一次（网址、常规填写填了几项），等侧栏的回答。换了网址、又点了一次填写就作废。
+  // #674 一键填写没填全、还没选过同意：记下这一次（编号、网址、这次填写、常规填写填了几项），等侧栏的回答。
+  // 换了网址、又开始了一次填写就作废。侧栏答的时候带上编号，对不上的不接着做。
   let deepAsk = null;
   function deepAskOpen() {
-    if (deepAsk && deepAsk.href !== location.href) deepAsk = null;
+    if (deepAsk && (deepAsk.href !== location.href || deepAsk.session !== fillSession)) deepAsk = null;
     return Boolean(deepAsk);
   }
+  // 侧栏答的还是不是现在这一次询问。
+  function deepAskMatches(ask, askId) {
+    return Boolean(ask) && typeof askId === "string" && askId === ask.id && deepAskOpen() && deepAsk === ask;
+  }
+  const DEEP_ASK_EXPIRED = "这次询问已失效：选择已记住，这次不接着分析。";
 
   // 侧栏、网页里的「一键 AI 填写」都走这里：先照常填写，没填全再接着深度分析（#674）。
   // 辅助新增、深度填写、按配方填写直接调 handleAiFillClick，不会接着做。
@@ -2064,7 +2071,7 @@
     if (fillSession !== session || location.href !== href) return;
     if (consent === "off") return;
     if (consent === "ask") {
-      deepAsk = { href: location.href, before };
+      deepAsk = { id: newRequestId(), href: location.href, session: fillSession, before };
       return;
     }
     if (state.aiBusy || deepActive() || repeatActive()) return;
@@ -2312,15 +2319,18 @@
     // #674「不用了」：记住不同意，这次只做了常规填写，以后不再问（插件弹窗里可以再打开）。
     // 记不住就不清掉这次的询问：侧栏按状态把卡片放回来，用户可以再答一次。
     // 只有一键填写那次询问的「不用了」（source: "ask"）才记住不自动；别的来源什么都不记。
+    // 询问已经失效（换了网址、又填了一次、编号对不上）：照样记住选择，告诉侧栏这一次已失效。
     if (action === "decline") {
       if (message?.source !== "ask") return { ok: true };
+      const asked = deepAskOpen() ? deepAsk : null;
+      const current = deepAskMatches(asked, message?.askId);
       try {
         await writeDeepConsent(false);
       } catch {
         return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
       }
-      deepAsk = null;
-      return { ok: true };
+      if (deepAsk === asked) deepAsk = null;
+      return current ? { ok: true } : { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
     }
     if (action === "start" || action === "consent") {
       if (repeatActive()) return { ok: false, error: "AI 辅助新增正在进行，请先完成或停止。" };
@@ -2329,7 +2339,18 @@
       // 「重新分析」时问的（source: "retry"）：照上一次重做，自动接着的那次仍只填空着的题、带着常规填写的项数。
       // 配方过期时的「重新识别」（没有 source）：整页分析，同时收起那次询问。
       // 记不住就带上 saveFailed，侧栏留着卡片。
-      const asked = action === "consent" && message?.source === "ask" && deepAskOpen() ? deepAsk : null;
+      // 答一键询问的，询问失效了（换了网址、又填了一次、编号对不上，存同意的这一下也算）只记住同意，
+      // 不接着做，也绝不退回整页分析。
+      const fromAsk = action === "consent" && message?.source === "ask";
+      const asked = fromAsk && deepAskOpen() ? deepAsk : null;
+      if (fromAsk && !deepAskMatches(asked, message?.askId)) {
+        try {
+          await writeDeepConsent(true);
+        } catch {
+          return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
+        }
+        return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
+      }
       if (action === "consent") {
         try {
           await writeDeepConsent(true);
@@ -2337,8 +2358,12 @@
           return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
         }
       }
+      if (fromAsk) {
+        if (!deepAskMatches(asked, message?.askId)) return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
+        deepAsk = null;
+        return controller.start({ auto: true, before: asked.before });
+      }
       deepAsk = null;
-      if (asked) return controller.start({ auto: true, before: asked.before });
       return action === "consent" && message?.source === "retry" ? controller.retry() : controller.start();
     }
     if (action === "retry") return controller.retry();
