@@ -1331,3 +1331,147 @@ test("#677 CodeRabbit 2（页面校验 aria-invalid）& 5（多选安全）& 6�
     assert.equal(res.ok, false, "级联提前关闭弹层必须判失败，不能拿「广东省」当成「广东省 / 深圳市」");
   }
 });
+
+test("#677 C7：JS 提交按钮/链接/role=button 均标〔不可选〕，弹层内确定按钮按白名单放行，配方回放按当前 DOM 重查", async () => {
+  // 1. 各种 JS 绑定点击的提交/保存/投递/申请/报名/翻步按钮都必须判为 submit 并标〔不可选〕；日历翻页不误杀。
+  const { doc, isShown, controls } = domPage(`<form>
+    <div class="row" id="zone">
+      <label for="pick-in">最高学历</label>
+      <div id="pick-box" class="c_pick"><input id="pick-in" readonly placeholder="请选择"><button type="button" id="pick-trig" class="c_trig">展开</button></div>
+      <button type="button" id="js-sub" class="b_sub">提交申请</button>
+      <div role="button" id="role-sub"><span id="role-sub-inner">投递简历</span></div>
+      <a href="#" id="link-apply">立即报名</a>
+      <a href="javascript:void(0)" id="link-next">Save &amp; Continue</a>
+      <div class="nav-actions">
+        <button type="button" id="btn-prev" class="b_prev">上一步</button>
+        <button type="button" id="btn-next" class="b_next">下一步</button>
+        <button type="button" id="btn-csub" class="b_csub">确认提交</button>
+        <button type="button" id="btn-fin" class="b_fin">完成申请</button>
+        <button type="button" id="btn-en-sub" class="b_esub">Submit</button>
+        <button type="button" id="btn-en-apply" class="b_eapp">Apply Now</button>
+      </div>
+      <div class="page-actions">
+        <button type="button" id="btn-page-ok" class="b_ok">确定</button>
+        <button type="button" id="btn-page-done" class="b_done">完成</button>
+        <button type="button" id="cal-next-m" class="b_cal" aria-label="Next Month">›</button>
+        <button type="button" id="cal-next-y" class="b_cal" aria-label="Next Year">»</button>
+      </div>
+    </div>
+  </form>`);
+
+  for (const id of ["js-sub", "role-sub", "role-sub-inner", "link-apply", "link-next", "btn-prev", "btn-next", "btn-csub", "btn-fin", "btn-en-sub", "btn-en-apply", "btn-page-ok", "btn-page-done"]) {
+    assert.equal(fallback.forbiddenReason(doc.getElementById(id), URL), "submit", `${id} 必须判为 submit`);
+  }
+  for (const id of ["pick-trig", "cal-next-m", "cal-next-y"]) {
+    assert.equal(fallback.forbiddenReason(doc.getElementById(id), URL), "", `${id} 不应误标为不可选`);
+  }
+
+  // 第一问大纲：所有 JS 提交按钮与页面级「确定 / 完成」都带〔不可选〕，模型选了任一个即判放弃。
+  const pickIn = doc.getElementById("pick-in");
+  const o1 = fallback.localOutline({ doc, anchor: pickIn, url: URL, isVisible: isShown });
+  const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+  for (const id of ["js-sub", "role-sub", "role-sub-inner", "link-apply", "link-next", "btn-page-ok", "btn-page-done"]) {
+    const ref = refOf(o1, doc.getElementById(id));
+    assert.ok(ref && o1.forbidden.has(ref), `${id} 在第一问大纲里必须进 forbidden`);
+    const picked = fallback.applyForbidden(fallback.parseAnswer(fullAnswer({ kind: "select", trigger: ref }), o1.refs), o1);
+    assert.equal(picked.giveUp, true, `模型选了 ${id} 当 trigger 必须放弃`);
+    assert.equal(picked.forbiddenPick, "trigger");
+    assert.equal(picked.trigger, null);
+  }
+  assert.equal(o1.forbidden.has(refOf(o1, doc.getElementById("pick-trig"))), false);
+
+  // <input type="button" value="提交"> 在控件容器内时同样标〔不可选〕，模型选了即放弃。
+  {
+    const inpPage = domPage(`<form><div class="c_pick"><input id="a-in" readonly><input type="button" id="inp-sub" value="提交"></div></form>`);
+    const inpSub = inpPage.doc.getElementById("inp-sub");
+    assert.equal(fallback.forbiddenReason(inpSub, URL), "submit");
+    const out = fallback.localOutline({ doc: inpPage.doc, anchor: inpPage.doc.getElementById("a-in"), url: URL, isVisible: inpPage.isShown });
+    const ref = refOf(out, inpSub);
+    assert.ok(ref && out.forbidden.has(ref), "input[type=button] 提交在大纲里必须进 forbidden");
+    const picked = fallback.applyForbidden(fallback.parseAnswer(fullAnswer({ kind: "select", trigger: ref }), out.refs), out);
+    assert.equal(picked.giveUp, true);
+    assert.equal(picked.forbiddenPick, "trigger");
+  }
+
+  // 2. 第二问弹层内：组件自带「确定」放行作 confirm，弹层内「确认提交」仍标〔不可选〕；页面级「确定」仍标〔不可选〕。
+  const beforeSnap = fallback.captureBeforeSnapshot(pickIn, { isVisible: isShown });
+  let pop = null;
+  let pending = "";
+  let trigClicks = 0;
+  let okClicks = 0;
+  const openPop = () => {
+    trigClicks += 1;
+    if (pop) pop.remove();
+    pop = doc.createElement("div");
+    pop.className = "c_pop";
+    pop.innerHTML = `<div class="c_list"><div class="c_opt">本科</div><div class="c_opt">硕士</div></div>`
+      + `<div class="c_ft"><button type="button" id="pop-ok" class="c_ok">确定</button><button type="button" id="pop-sub" class="c_sub">确认提交</button></div>`;
+    pop.querySelectorAll(".c_opt").forEach((opt) => {
+      opt.addEventListener("click", () => { pending = opt.textContent.trim(); });
+    });
+    pop.querySelector("#pop-ok").addEventListener("click", () => {
+      okClicks += 1;
+      if (pending) pickIn.value = pending;
+      pop.remove();
+      pop = null;
+    });
+    doc.body.appendChild(pop);
+  };
+  doc.getElementById("pick-trig").addEventListener("click", openPop);
+  openPop();
+
+  const o2 = fallback.localOutline({ doc, anchor: pickIn, beforeSnapshot: beforeSnap, url: URL, isVisible: isShown });
+  const popOkRef = refOf(o2, doc.getElementById("pop-ok"));
+  const popSubRef = refOf(o2, doc.getElementById("pop-sub"));
+  const pageOkRef = refOf(o2, doc.getElementById("btn-page-ok"));
+  assert.equal(o2.forbidden.has(popOkRef), false, "弹层内组件「确定」按钮在第二问放行以供 confirm 选用");
+  assert.equal(o2.forbidden.has(popSubRef), true, "弹层内「确认提交」仍标〔不可选〕");
+  assert.equal(o2.forbidden.has(pageOkRef), true, "弹层外页面级「确定」仍标〔不可选〕");
+  // 模型把弹层内「确认提交」当 confirm 或 option：直接放弃。
+  const pickPopSub = fallback.applyForbidden(fallback.parseAnswer(fullAnswer({ kind: "select", popup: refOf(o2, pop.querySelector(".c_list")), option: refOf(o2, pop.querySelector(".c_opt")), confirm: popSubRef }), o2.refs), o2);
+  assert.equal(pickPopSub.giveUp, true);
+  assert.equal(pickPopSub.forbiddenPick, "confirm");
+
+  // 正常生成带 confirm 的配方 op。
+  const meta2 = fallback.captureOutlineMeta(o2, { anchor: pickIn, zone: o2.zone, url: URL, isVisible: isShown });
+  const s1 = fallback.parseAnswer(fullAnswer({ kind: "select", trigger: refOf(o1, doc.getElementById("pick-trig")) }), o1.refs);
+  const s2 = fallback.parseAnswer(fullAnswer({
+    kind: "select", popup: refOf(o2, pop.querySelector(".c_list")), option: refOf(o2, pop.querySelector(".c_opt")),
+    confirm: popOkRef, display: refOf(o2, pickIn)
+  }), o2.refs);
+  const op = fallback.buildRecipeOp({ step1: s1, step2: s2, outline1: o1, outline2: o2, meta: meta2, anchor: pickIn, url: URL, isVisible: isShown });
+  assert.ok(op && op.confirm?.text === "确定");
+  pop.remove();
+  pop = null;
+
+  // 3. 配方回放按当前 DOM 重查：触发器按钮文字改成「提交申请」或「确定」后，回放拒绝点击。
+  const entry = { kind: "element", element: pickIn, root: doc.getElementById("pick-box"), controlKind: "custom-select" };
+  doc.getElementById("pick-trig").textContent = "提交申请";
+  const trigBefore = trigClicks;
+  const blockedTrig = await controls.operateFallback(entry, "硕士", { recipeOp: op, url: URL });
+  assert.equal(blockedTrig.ok, false);
+  assert.equal(trigClicks, trigBefore, "触发器变成「提交申请」后配方回放绝不点击");
+
+  doc.getElementById("pick-trig").textContent = "确定";
+  const blockedPageConfirm = await controls.operateFallback(entry, "硕士", { recipeOp: op, url: URL });
+  assert.equal(blockedPageConfirm.ok, false);
+  assert.equal(trigClicks, trigBefore, "触发器变成页面级「确定」后配方回放绝不点击");
+
+  // 触发器恢复正常，但弹层打开后原本的 confirm 按钮文字变成「确认提交」：配方回放拒绝点击 confirm。
+  doc.getElementById("pick-trig").textContent = "展开";
+  doc.getElementById("pick-trig").removeEventListener("click", openPop);
+  let badOkClicked = false;
+  doc.getElementById("pick-trig").addEventListener("click", () => {
+    if (pop) pop.remove();
+    pop = doc.createElement("div");
+    pop.className = "c_pop";
+    pop.innerHTML = `<div class="c_list"><div class="c_opt">本科</div><div class="c_opt">硕士</div></div>`
+      + `<div class="c_ft"><button type="button" class="c_ok">确认提交</button></div>`;
+    pop.querySelector(".c_ok").addEventListener("click", () => { badOkClicked = true; });
+    doc.body.appendChild(pop);
+  });
+  const blockedConfirm = await controls.operateFallback(entry, "硕士", { recipeOp: op, url: URL });
+  assert.equal(blockedConfirm.ok, false);
+  assert.equal(badOkClicked, false, "弹层确定按钮文字变成「确认提交」后配方回放绝不点击");
+  assert.equal(pickIn.value, "");
+});

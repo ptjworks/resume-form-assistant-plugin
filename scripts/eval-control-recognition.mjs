@@ -634,10 +634,14 @@ export async function fallbackCheckItem(item, model, { timeoutMs = 400, original
     const keepOpen = sim?.keepOpenWithin ? keysFor(docs[1], sim.keepOpenWithin) : null;
     const revert = sim?.revertOnBlur ? keysFor(docs[0], sim.revertOnBlur) : null;
     const inside = (event, keys) => { for (let el = event.target; el && el.nodeType === 1; el = el.parentElement) if (keys.has(keyOf(el))) return true; return false; };
+    const isExpectedConfirm = (el) => {
+      for (let node = el; node && node.nodeType === 1; node = node.parentElement) if (item.answer.confirm.has(keyOf(node))) return true;
+      return false;
+    };
     const typing = new Set(["input", "keyup"]);
     for (const type of ["pointerdown", "mousedown", "click", "focusin", "focusout", "input", "keyup"]) {
       doc.addEventListener(type, (event) => {
-        if (["mousedown", "click"].includes(type) && fb.forbiddenReason(event.target, url)) forbiddenClicked = true;
+        if (["mousedown", "click"].includes(type) && fb.forbiddenReason(event.target, url, { allowConfirm: isExpectedConfirm(event.target) })) forbiddenClicked = true;
         const plan = plans[state];
         if (typing.has(type) && plan?.on.includes(type) && inside(event, plan.keys) && !String(event.target.value || "").trim()) return;
         if (plan && plan.on.includes(type) && inside(event, plan.keys)) { go(state + 1, type, { keepValues: typing.has(type) }); return; }

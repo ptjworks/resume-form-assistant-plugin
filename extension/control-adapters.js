@@ -418,6 +418,9 @@
           recipeOp: target.recipeOp,
           onWrite: () => { replayWrote = true; }
         });
+        // 配方回放遇到 validation_not_cleared（例如开始/结束时间联动校验尚未消掉）时，有意与普通填写
+        // （text()/operate() 保留已写值并挂入 content.js 的 invalidControls）保持一致：不撤回也不退回普通填写，
+        // 留给结束前 recheckVerifiedControls() 复查；复查仍不通过再照实报 validation_not_cleared。
         if (replayed.ok || ['cancelled', 'value_changed', 'validation_not_cleared'].includes(replayed.reason)) {
           if (replayWrote) options.onWrite?.();
           return replayed;
@@ -1136,6 +1139,9 @@
         ctx.acceptedOnce = outcome.accepted();
         const verified = await verify(ctx, outcome.accepted, inspect);
         if (!verified.ok) {
+          // 配方回放遇到 validation_not_cleared 时有意保留已选值、只收起弹层并登记复核，与普通填写
+          // （text() / freeText() / operate() -> content.js 的 invalidControls + recheckVerifiedControls()）一致，
+          // 以便后续联动字段（如结束时间）填完后校验能消掉；结束前复查仍不过再照实报失败。
           if (verified.reason === 'validation_not_cleared' && options.recipeOp) {
             checks.set(ctx.el, { ctx, accepted: outcome.accepted, inspect });
             await outcome.dismissOnly?.();

@@ -1357,3 +1357,170 @@ test("#674 + #675：本站配方部分 op 失效触发自动接着深度分析�
   assert.equal(page.doc.getElementById("edu-in").value, "硕士");
   assert.equal(page.doc.getElementById("nation-in").value, "回族");
 });
+
+test("#677 B8：两个联想框同页多控件兜底，探测打字后受控输入未完全还原不误判为用户改动，真实用户改动仍拦住", async (t) => {
+  const AUTO_HTML = `<form>
+    <h2>教育经历</h2>
+    <div class="row">
+      <label for="school-in">毕业院校</label>
+      <div id="school-box" class="c_ac_a"><span id="school-chip" class="c_chip"></span><input id="school-in" name="school" aria-autocomplete="list" placeholder="请输入学校"></div>
+    </div>
+    <div class="row">
+      <label for="major-in">所学专业</label>
+      <div id="major-box" class="c_ac_b"><span id="major-chip" class="c_chip"></span><input id="major-in" name="major" aria-autocomplete="list" placeholder="请输入专业"></div>
+    </div>
+  </form>`;
+
+  function wireAutocompletes(doc, { stickySchool = true } = {}) {
+    const cfgs = [
+      { id: "school", items: ["清华大学", "北京大学"], sticky: stickySchool },
+      { id: "major", items: ["计算机科学", "软件工程"], sticky: false }
+    ];
+    let activePop = null;
+    for (const cfg of cfgs) {
+      const inp = doc.getElementById(`${cfg.id}-in`);
+      const chip = doc.getElementById(`${cfg.id}-chip`);
+      let lastQuery = "";
+      inp.addEventListener("input", () => {
+        const q = inp.value.trim();
+        // 模拟受控联想框：sticky=true 时清空写回被组件拦截（保留探测打进去的搜索词），复现 B8 场景。
+        if (!q && cfg.sticky && lastQuery) {
+          inp.value = lastQuery;
+          return;
+        }
+        if (q) lastQuery = q;
+        if (activePop) { activePop.remove(); activePop = null; }
+        if (!q) return;
+        const hits = cfg.items.filter((x) => x.includes(q));
+        if (!hits.length) return;
+        const pop = doc.createElement("ul");
+        pop.className = `c_sug_${cfg.id}`;
+        pop.innerHTML = hits.map((x) => `<li class="c_sug_item">${x}</li>`).join("");
+        pop.querySelectorAll(".c_sug_item").forEach((li) => {
+          li.addEventListener("click", () => {
+            const val = li.textContent.trim();
+            inp.value = val;
+            chip.textContent = val;
+            pop.remove();
+            activePop = null;
+          });
+        });
+        doc.body.appendChild(pop);
+        activePop = pop;
+      });
+      // 普通填写未点建议直接失焦时，非 sticky 的会清空；sticky 的也在未选中（chip 为空）时不认。
+      inp.addEventListener("blur", () => {
+        if (!chip.textContent && !cfg.sticky) inp.value = "";
+      });
+    }
+    doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && activePop) { activePop.remove(); activePop = null; } }, true);
+  }
+
+  // 场景 1：两个联想框同页进兜底，school-in 探测后 dismiss 无法清空（保留「清华大学」），不能误判为用户改动，两框均应成功选中。
+  const page = buildRuntimePage({
+    html: AUTO_HTML,
+    fill: (msg) => ({
+      success: true,
+      matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "毕业院校" ? "清华大学" : "计算机科学" })),
+      diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          const inpRef = findRef(item.outline, /input\[text\]/);
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "autocomplete", trigger: inpRef, input: inpRef }) };
+        } else {
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "autocomplete",
+              popup: findRef(item.outline, /ul \.c_sug_/),
+              option: findRef(item.outline, /li \.c_sug_item/),
+              display: findRef(item.outline, /span \.c_chip/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  wireAutocompletes(page.doc, { stickySchool: true });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const schoolEl = page.doc.getElementById("school-in");
+  const majorEl = page.doc.getElementById("major-in");
+  const deepFields = [
+    { fieldId: "deep-school", controlKind: "custom-select", label: "毕业院校", group: "教育经历" },
+    { fieldId: "deep-major", controlKind: "custom-select", label: "所学专业", group: "教育经历" }
+  ];
+  const fieldMap = new Map([
+    ["deep-school", { kind: "element", element: schoolEl, root: page.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+    ["deep-major", { kind: "element", element: majorEl, root: page.doc.getElementById("major-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+  ]);
+  const res = await page.w.ResumeProHighlightTest.handleAiFillClick(
+    { currentTarget: page.doc.createElement("button") }, null,
+    { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+  );
+  const fbCalls = page.aiCalls("AI_CONTROL_FALLBACK");
+  assert.equal(fbCalls.length, 2);
+  assert.equal(fbCalls[0].items.length, 2, "两个联想框合并发第一问");
+  assert.equal(fbCalls[1].items.length, 2, "两个联想框合并发第二问");
+  assert.equal(res.overwriteDeclined, false, "探测残留搜索词绝不能误判成用户改动");
+  assert.equal(res.outcome, "success", JSON.stringify(res));
+  assert.equal(res.filledCount, 2);
+  assert.equal(page.doc.getElementById("school-chip").textContent, "清华大学");
+  assert.equal(page.doc.getElementById("major-chip").textContent, "计算机科学");
+  assert.equal(res.fallbackOps?.length, 2, "两个联想框都产出 op");
+
+  // 场景 2：等待第二问期间用户真的把 school-in 改成「北京大学」：仍必须按 approvedAfterOpen 拦住，绝不覆盖用户输入。
+  let page2;
+  page2 = buildRuntimePage({
+    html: AUTO_HTML,
+    fill: (msg) => ({
+      success: true,
+      matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "毕业院校" ? "清华大学" : "计算机科学" })),
+      diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: (msg) => {
+      if (msg.step === 2) page2.doc.getElementById("school-in").value = "北京大学";
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          const inpRef = findRef(item.outline, /input\[text\]/);
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "autocomplete", trigger: inpRef, input: inpRef }) };
+        } else {
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "autocomplete",
+              popup: findRef(item.outline, /ul \.c_sug_/),
+              option: findRef(item.outline, /li \.c_sug_item/),
+              display: findRef(item.outline, /span \.c_chip/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page2.cleanup());
+  wireAutocompletes(page2.doc, { stickySchool: true });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const schoolEl2 = page2.doc.getElementById("school-in");
+  const majorEl2 = page2.doc.getElementById("major-in");
+  const fieldMap2 = new Map([
+    ["deep-school", { kind: "element", element: schoolEl2, root: page2.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+    ["deep-major", { kind: "element", element: majorEl2, root: page2.doc.getElementById("major-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+  ]);
+  const res2 = await page2.w.ResumeProHighlightTest.handleAiFillClick(
+    { currentTarget: page2.doc.createElement("button") }, null,
+    { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap: fieldMap2, stopped: () => false, report: { analysisCalls: 1 } }
+  );
+  assert.equal(res2.overwriteDeclined, true, "等待第二问期间用户的真实修改必须拦住");
+  assert.equal(schoolEl2.value, "北京大学", "保留用户修改后的值");
+  assert.equal(page2.doc.getElementById("school-chip").textContent, "");
+  assert.equal(page2.doc.getElementById("major-chip").textContent, "", "检测到改动后后续控件也停下");
+});

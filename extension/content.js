@@ -5319,11 +5319,15 @@
                   } catch {
                     outline2 = null;
                   }
+                  let dismissedClean = true;
                   if (multi) {
-                    await opened.dismiss?.();
-                  } else {
-                    p.approvedAfterOpen = fillValueSnapshot(p.element);
+                    const dismissRes = await opened.dismiss?.();
+                    dismissedClean = dismissRes?.restored !== false;
                   }
+                  // 单控件保持弹层打开、多控件探测后收起：两者都在探测结束后记下本控件当前快照作为写入前基线，
+                  // 避免联想框探测打字后受控输入未完全还原时，beforeWrite 误判为用户改动而中断整次填写。
+                  p.approvedAfterOpen = fillValueSnapshot(p.element);
+                  p.keepSavedValues = !multi || !dismissedClean;
                   if (!outline2?.text) {
                     if (!multi) await opened.dismiss?.();
                     continue;
@@ -5375,7 +5379,7 @@
                     const expectedSnap = p.approvedAfterOpen !== undefined ? p.approvedAfterOpen : approvedValues.get(p.element);
                     const res = await controlOperator.operateFallback(p.element, p.match.value, {
                       step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
-                      savedValues: multi ? null : p.opened?.savedValues,
+                      savedValues: p.keepSavedValues ? p.opened?.savedValues : null,
                       url: p.url, exclude,
                       beforeWrite: makeBeforeWrite(p.element, expectedSnap),
                       isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element) && !p.recordFailure?.()

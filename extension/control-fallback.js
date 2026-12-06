@@ -50,6 +50,12 @@
   // 只有弹层内、去掉空白后命中组件确认词白名单且不命中禁用词的按钮才允许点击。
   const CONFIRM_ALLOW = /^(?:确定|确认|完成|选好了|ok|confirm|done)$/i;
   const CONFIRM_DENY = /提交|投递|保存|发送|申请|报名|下一步|下一题|上一步|继续|登录|注册|注销|删除|移除|清空|重置|退出|返回|关闭|取消|支付|submit|apply|save|send|next|prev|continue|register|signup|delete|remove|reset|clear|logout|signout|login|signin|cancel|back|close|pay/i;
+  // JS 绑定点击的提交/保存/投递/翻步按钮保守识别（按钮、role=button、input[type=button|image]、链接都查）。
+  // 日历翻页按钮（Next Month / Next Year / Previous Month 等）显式豁免，避免误杀控件自带翻页键。
+  const ACTION_SUBMIT_CN = /提交|保存|投递|申请|报名|下一步|上一步|下一题|上一题/;
+  const ACTION_SUBMIT_EN = /\b(?:(?:re)?submit|save|apply|next|continue)\b/i;
+  const CALENDAR_NAV_TEXT = /^(?:prev(?:ious)?|next|last)\s+(?:year|month|decade|week|day)s?$/i;
+  const NON_SUBMIT_ROLES = new Set(["combobox", "option", "listbox", "gridcell", "treeitem", "radio", "checkbox", "switch"]);
   const GENERIC_EMPTY = /^(?:暂无数据|无匹配数据|没有数据|无数据|这里什么都没有|暂无搜索结果|加载中|搜索中|no data|no results?|loading)/i;
   const GENERIC_ACTION = /^(?:确定|确认|完成|选好了|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
   const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
@@ -165,20 +171,71 @@
     return tag;
   }
 
-  // 插件代码不让模型选、也不让回放点的元素：会提交表单的按钮、会离开本页的链接（a / area 的跨页、跨站及哈希路由）、跨域框架，以及它们里面的元素。
-  function forbiddenReason(el, url = DEFAULT_URL) {
+  function actionNodeTexts(node) {
+    const out = [];
+    const push = (value) => {
+      const text = squash(value);
+      if (text && !out.includes(text)) out.push(text);
+    };
+    if (node.tagName === "INPUT") {
+      push(node.getAttribute?.("value"));
+      push(node.value);
+    } else {
+      push(node.textContent);
+    }
+    push(node.getAttribute?.("aria-label"));
+    push(node.getAttribute?.("title"));
+    return out;
+  }
+
+  function isActionLikeNode(node) {
+    const tag = String(node?.tagName || "").toUpperCase();
+    const role = safeRole(node);
+    if (NON_SUBMIT_ROLES.has(role)) return false;
+    if (tag === "BUTTON" || tag === "A" || tag === "AREA") return true;
+    if (tag === "INPUT") {
+      const type = String(node.getAttribute?.("type") || "text").toLowerCase();
+      return ["button", "submit", "reset", "image"].includes(type);
+    }
+    if (role === "button") {
+      // 包裹真实输入控件的字段外壳（如 Vant 的 .van-cell[role=button]）不是提交动作按钮。
+      if (node.querySelector?.("input:not([type=hidden]), textarea, select, [role=combobox]")) return false;
+      return true;
+    }
+    return false;
+  }
+
+  function actionForbiddenReason(node, { allowConfirm = false } = {}) {
+    if (!isActionLikeNode(node)) return "";
+    const texts = actionNodeTexts(node);
+    for (const text of texts) {
+      if (Array.from(text).length > 32) continue;
+      if (CALENDAR_NAV_TEXT.test(text)) continue;
+      if (ACTION_SUBMIT_CN.test(text) || ACTION_SUBMIT_EN.test(text)) return "submit";
+      // 控件内部的「确定 / 确认 / 完成」只在弹层里作确定按钮用时才放行，页面级确认/完成按钮一律标不可选。
+      if (!allowConfirm && isAllowedConfirmText(text)) return "submit";
+    }
+    return "";
+  }
+
+  // 插件代码不让模型选、也不让回放点的元素：会提交表单的按钮（含按动作词识别的 JS 提交/保存/投递/翻步按钮）、
+  // 会离开本页的链接（a / area 的跨页、跨站及哈希路由）、跨域框架，以及它们里面的元素。
+  // allowConfirm：仅在弹层内识别或校验组件自带「确定 / 确认 / 完成」按钮时为 true；硬禁用动作词任何位置都不放行。
+  function forbiddenReason(el, url = DEFAULT_URL, { allowConfirm = false } = {}) {
     for (let node = el; node && node.nodeType === 1 && node.tagName !== "BODY"; node = node.parentElement) {
       const tag = tagText(node, url);
       if (["button[submit]", "input[submit]", "input[image]"].includes(tag)) return "submit";
       if (tag === "a(跨页)" || tag === "a(跨站)" || tag === "area(跨页)" || tag === "area(跨站)") return "leave";
       if (node.tagName === "IFRAME" && isCrossOriginIframe(node, url)) return "cross-origin";
+      const byText = actionForbiddenReason(node, { allowConfirm });
+      if (byText) return byText;
     }
     return "";
   }
 
   // 控件附近的范围：从 anchor 往上找，直到再往上就会装进别的题目的输入框（按钮、链接不算题目，这样旁边的提交按钮也在范围里）。
   function zoneOf(anchor, shownIn = defaultSnapshotShown, exclude = () => false) {
-    const isField = (el) => !exclude(el) && (el.matches?.("input:not([type=hidden]), textarea, iframe, [role=combobox], [contenteditable]:not([contenteditable=false])")
+    const isField = (el) => !exclude(el) && (el.matches?.("input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]), textarea, iframe, [role=combobox], [contenteditable]:not([contenteditable=false])")
       || (el.matches?.("select") && shownIn(el)));
     let zone = anchor;
     for (let depth = 0; depth < 7; depth += 1) {
@@ -440,7 +497,7 @@
       elements.set(ref, row.el);
       refByEl.set(row.el, ref);
       if (row.inLayer && isAfter) layerRefs.add(ref);
-      if (forbiddenReason(row.el, url)) forbidden.add(ref);
+      if (forbiddenReason(row.el, url, { allowConfirm: Boolean(isAfter && row.inLayer) })) forbidden.add(ref);
     }
     const rootNode = anchor?.getRootNode?.();
     const byId = (id) => {
@@ -782,7 +839,7 @@
   }
 
   function isAllowedConfirmEl(el, { layerEl = null, popupEl = null, url = DEFAULT_URL } = {}) {
-    if (!el || el.nodeType !== 1 || forbiddenReason(el, url)) return false;
+    if (!el || el.nodeType !== 1 || forbiddenReason(el, url, { allowConfirm: true })) return false;
     const tag = String(el.tagName || "").toLowerCase();
     if (!/^[a-z][a-z0-9-]{0,19}$/.test(tag) || FORBIDDEN_SPEC_TAGS.has(tag)) return false;
     const container = layerEl || popupEl;
@@ -810,9 +867,10 @@
     const refByEl = new Map();
     for (const [ref, el] of outline?.elements || []) refByEl.set(el, ref);
     for (const [ref, el] of outline?.elements || []) {
+      const isLayer = Boolean(outline?.layerRefs?.has(ref));
       const nodeSpec = describeNode(el, { anchor, zone, redact });
       const popupSpec = describePopup(el, { zone, redact });
-      const confirmSpec = describeConfirm(el, { url, redact });
+      const confirmSpec = isLayer ? describeConfirm(el, { url, redact }) : null;
       const tag = String(el.tagName || "").toLowerCase();
       const role = safeRole(el);
       const cls = safeClasses(el, redact, 8);
@@ -824,7 +882,6 @@
         ? Array.from(el.parentElement.children).filter((child) => child.tagName === el.tagName && (!isVisible || isVisible(child))).length
         : 0;
       const inZone = Boolean(zone && zone.contains(el));
-      const isLayer = Boolean(outline?.layerRefs?.has(ref));
       const containsAnchor = Boolean(anchor && (el === anchor || el.contains(anchor)));
       nodes.set(ref, { el, nodeSpec, popupSpec, confirmSpec, tag, role, cls, parentRef, sibCount, inZone, isLayer, containsAnchor });
     }
@@ -921,7 +978,7 @@
 
     if ((triggerEl && forbiddenReason(triggerEl, url)) || (inputEl && forbiddenReason(inputEl, url))
       || (popupEl && forbiddenReason(popupEl, url)) || (optionEl && forbiddenReason(optionEl, url))
-      || (confirmEl && forbiddenReason(confirmEl, url))) return null;
+      || (confirmEl && forbiddenReason(confirmEl, url, { allowConfirm: true }))) return null;
 
     const trigger = triggerEl ? describeNode(triggerEl, { anchor, zone: zone1, redact }) : null;
     const input = inputEl ? describeNode(inputEl, { anchor, zone: zone1, redact }) : null;
@@ -1540,8 +1597,12 @@
       const freshLayer = appeared.value || null;
       guard.watch(ctx);
       const dismiss = async (reason = "") => {
-        guard.restore({ userEdited: ctx.userEdited, reason });
         if (freshLayer && !ctx.userEdited) await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
+        const res = guard.restore({ userEdited: ctx.userEdited, reason });
+        if (freshLayer && freshLayer.isConnected && h.visible(freshLayer) && !ctx.userEdited) {
+          await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
+        }
+        return res;
       };
       return { ok: true, beforeSnapshot, freshLayer, savedValues: guard, dispose: () => guard.dispose(), dismiss };
     } catch {
@@ -1578,6 +1639,10 @@
     };
 
     try {
+      if (forbiddenReason(ctx.el, url)) {
+        await cleanup("unsupported_control");
+        return { reason: "unsupported_control" };
+      }
       if (isRecipe) {
         const op = options.recipeOp;
         if (!op || !OP_KINDS.has(op.kind)) return { reason: "unsupported_control" };
@@ -1616,7 +1681,7 @@
         livePopup = step2.popup ? outline2?.elements?.get(step2.popup) : null;
         liveConfirm = step2.confirm ? outline2?.elements?.get(step2.confirm) : null;
         liveDisplay = step2.display ? outline2?.elements?.get(step2.display) : null;
-        if ((livePopup && forbiddenReason(livePopup, url)) || (liveConfirm && forbiddenReason(liveConfirm, url))) {
+        if ((livePopup && forbiddenReason(livePopup, url)) || (liveConfirm && forbiddenReason(liveConfirm, url, { allowConfirm: true }))) {
           await cleanup("unsupported_control");
           return { reason: "unsupported_control" };
         }
