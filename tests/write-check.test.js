@@ -632,3 +632,40 @@ test("#670 两段的值只差符号（C++、C#）的不算同一个值（#680 �
   assert.equal(valueOf(result, "w1-0"), "衡远科技");
   assert.equal(result.diagnostics.missReasons?.["w1-1"], "wrong_record");
 });
+
+test("#670 认段时职位名称、岗位名称、专业名称不算名称那一项：公司、职位名称各一段打平时按公司定（#680 第 3 轮评审）", async () => {
+  const result = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") },
+    { fieldId: "w1-1", ref: refOf(catalog, "工作经历2-职位") }
+  ])({ formFields: jobCard(1, ["公司名称", "职位名称"]), resumeFields: twoJobs });
+  assert.equal(valueOf(result, "w1-0"), "衡远科技");
+  assert.equal(result.diagnostics.missReasons?.["w1-1"], "wrong_record");
+});
+
+test("#670 卡片核对拦下的职位不按工作记录补回来，模型没答的照常补（#680 第 3 轮评审）", async () => {
+  // 同一家公司既有工作、也有实习，网页只有工作经历一栏：起止取自实习，职位取自工作，按实习那段算，职位不填。
+  const resumeFields = [
+    { group: "工作经历", key: "衡远工作经历-公司", value: "衡远科技" },
+    { group: "工作经历", key: "衡远工作经历-职位", value: "后端工程师" },
+    { group: "工作经历", key: "衡远工作经历-时间", value: "2025.09-至今" },
+    { group: "实习经历", key: "衡远实习经历-公司", value: "衡远科技" },
+    { group: "实习经历", key: "衡远实习经历-职位", value: "开发实习生" },
+    { group: "实习经历", key: "衡远实习经历-时间", value: "2024.07-2024.12" }
+  ];
+  const card = (answerPosition) => worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") },
+    ...(answerPosition ? [{ fieldId: "w1-1", ref: refOf(catalog, "工作经历1-职位") }] : []),
+    { fieldId: "w1-2", ref: refOf(catalog, "实习经历1-时间"), part: "start" },
+    { fieldId: "w1-3", ref: refOf(catalog, "实习经历1-时间"), part: "end" }
+  ])({ formFields: jobCard(1, ["公司名称", "职位", "开始时间", "结束时间"]).map((field, index) => index < 2
+    ? { ...field, workTitleRow: { id: "r1", role: index === 0 ? "company" : "position" } } : field), resumeFields });
+  const rejected = await card(true);
+  assert.equal(valueOf(rejected, "w1-1"), undefined);
+  assert.equal(rejected.diagnostics.missReasons?.["w1-1"], "wrong_record");
+  // 模型没答职位、起止取自工作那段的，照常按公司补上职位。
+  const unanswered = await worker((catalog) => [
+    { fieldId: "w1-0", ref: refOf(catalog, "工作经历1-公司") }
+  ])({ formFields: jobCard(1, ["公司名称", "职位"]).map((field, index) => ({ ...field, workTitleRow: { id: "r1", role: index === 0 ? "company" : "position" } })),
+    resumeFields: resumeFields.slice(0, 3) });
+  assert.equal(valueOf(unanswered, "w1-1"), "后端工程师");
+});

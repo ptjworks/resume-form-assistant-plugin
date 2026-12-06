@@ -741,14 +741,15 @@ async function handleAiFill(message, controller = new AbortController()) {
       return true;
     });
   const matchIndexes = new Map(matches.map((match, index) => [match.fieldId, index]));
-  const excludedFromCompletion = new Set([...matchedFieldIds, ...settled.filter(match => match.blocked).map(match => match.fieldId)]);
+  // 卡片核对拦下的（wrong_record）也不补：补回来的值照样和这张卡片取的那段对不上，还会盖掉诊断。模型没答的照常补。
+  const excludedFromCompletion = new Set([...matchedFieldIds, ...settled.filter(match => match.blocked).map(match => match.fieldId), ...mixed]);
   for (const match of completeExperienceDescriptions(formFields, matches, catalog, excludedFromCompletion)) {
     const index = matchIndexes.get(match.fieldId);
     if (index === undefined) matches.push(match);
     else matches[index] = match;
     seenMatchIds.add(match.fieldId);
   }
-  for (const match of completeWorkTitles(formFields, matches, catalog, seenMatchIds)) {
+  for (const match of completeWorkTitles(formFields, matches, catalog, new Set([...seenMatchIds, ...mixed]))) {
     matches.push(match);
     seenMatchIds.add(match.fieldId);
     // 公司可能由模型找到，职位是本地按同一条经历补上的。

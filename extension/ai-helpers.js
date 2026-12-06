@@ -1431,7 +1431,8 @@
   // 有一段每一项都算得上就不拦；不然算得上的项最多的那段算数；几段一样多时，按公司、学校、项目名称、奖项名称这类名称那一项定；
   // 还定不了，就拦下不是每一段都算得上的那几项。返回要拦下的 fieldId。
   // 没编号的分组不比：「教育背景」里本科院校、硕士院校本来就是两段。
-  const CARD_ANCHOR = /公司|单位|雇主|学校|院校|大学|项目名|名称\s*$|\bemployer\b|\bcompany\b|\bschool\b|\buniversity\b|\binstitution\b|\b(?:project|award|honou?r|prize|certificate|certification)\s*(?:name|title)\b/i;
+  // 名称那一项只认记录本身的名称（公司、学校、项目、奖项、证书、论文……）：职位名称、岗位名称、专业名称不算。
+  const CARD_ANCHOR = /公司|单位|雇主|学校|院校|大学|项目名|(?:奖项|获奖|奖励|荣誉|证书|竞赛|比赛|论文|专利|课题|活动)名称?\s*$|^\s*名称\s*$|\bemployer\b|\bcompany\b|\bschool\b|\buniversity\b|\binstitution\b|\b(?:project|award|honou?r|prize|certificate|certification)\s*(?:name|title)\b/i;
   function mixedRecordFields(fields, entries, context = {}) {
     const byId = new Map((fields || []).map((field) => [field?.fieldId, field]));
     const recordId = (source) => JSON.stringify([String(source.group ?? ""), source.record.label, source.record.index]);
