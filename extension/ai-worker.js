@@ -589,6 +589,7 @@ async function handleAiFill(message, controller = new AbortController()) {
   // 目录被裁剪的那几批里的题（trimmedUnanswered 数其中没答上的）。
   const trimmedFields = new Set();
   const rejectedReasons = new Map();
+  const acceptedSources = new WeakMap();
   if (remainingFormFields.length) {
     const apiStart = performance.now();
     // 选项读得到、却没有一项资料填得进去的下拉不发，记作没有对应的资料，不算 AI 没匹配上。
@@ -685,7 +686,7 @@ async function handleAiFill(message, controller = new AbortController()) {
       }
       if (batch.partial) batch.fields.forEach(field => trimmedFields.add(field.fieldId));
       try {
-        const found = refMatches(parseJsonContent(result.text), batch.fields, catalog, new Set(batch.candidates.map(entry => entry.ref)), withValues, rejectedReasons, pageSections);
+        const found = refMatches(parseJsonContent(result.text), batch.fields, catalog, new Set(batch.candidates.map(entry => entry.ref)), withValues, rejectedReasons, pageSections, acceptedSources);
         const valid = ResumeProAIHelpers.filterValidMatches(batch.fields, found);
         const validIds = new Set(valid.map(match => match.fieldId));
         for (const match of found) {
@@ -717,7 +718,21 @@ async function handleAiFill(message, controller = new AbortController()) {
   // 开放题（见 isOpinionField）的回答被拦下时（资料项太多、同一个回复里给了不同的值），和没有现成回答一样算开放题，不报成没写上。
   const opinion = isOpinionField;
   const opinionIds = new Set(formFields.filter(opinion).map(field => field.fieldId));
-  const settled = settleAnswers(aiMatches);
+  // #670 同一张经历卡片里，AI 给的各项要来自同一段：取自别的一段的那几项不填（几批的结果合在一起比）。
+  // 同一道题的几份回答不一样的（值不同，或有一份被拦下），settleAnswers 不会填，不参加投票；一样的由 mixedRecordFields 合成一票。
+  const firstAnswer = new Map();
+  const unsettled = new Set();
+  for (const match of aiMatches) {
+    const first = firstAnswer.get(match.fieldId);
+    if (!first) firstAnswer.set(match.fieldId, match);
+    else if (first.value !== match.value || first.blocked !== match.blocked) unsettled.add(match.fieldId);
+  }
+  const mixed = ResumeProAIHelpers.mixedRecordFields(formFields, aiMatches
+    .filter(match => !match.blocked && !unsettled.has(match.fieldId) && acceptedSources.has(match))
+    .map(match => ({ fieldId: match.fieldId, sources: acceptedSources.get(match) })),
+  { pageSections, sources: [...catalog.items].map(([ref, item]) => ({ ...item, record: catalog.records?.get(ref) || null })) });
+  mixed.forEach(fieldId => rejectedReasons.set(fieldId, "wrong_record"));
+  const settled = settleAnswers(aiMatches.filter(match => !mixed.has(match.fieldId)));
   const answers = settled.filter(match => !(match.blocked && opinionIds.has(match.fieldId)));
   const matches = ResumeProAIHelpers.filterValidMatches(formFields, [...ruleMatches, ...answers])
     .filter(match => {
@@ -726,14 +741,15 @@ async function handleAiFill(message, controller = new AbortController()) {
       return true;
     });
   const matchIndexes = new Map(matches.map((match, index) => [match.fieldId, index]));
-  const excludedFromCompletion = new Set([...matchedFieldIds, ...settled.filter(match => match.blocked).map(match => match.fieldId)]);
+  // 卡片核对拦下的（wrong_record）也不补：补回来的值照样和这张卡片取的那段对不上，还会盖掉诊断。模型没答的照常补。
+  const excludedFromCompletion = new Set([...matchedFieldIds, ...settled.filter(match => match.blocked).map(match => match.fieldId), ...mixed]);
   for (const match of completeExperienceDescriptions(formFields, matches, catalog, excludedFromCompletion)) {
     const index = matchIndexes.get(match.fieldId);
     if (index === undefined) matches.push(match);
     else matches[index] = match;
     seenMatchIds.add(match.fieldId);
   }
-  for (const match of completeWorkTitles(formFields, matches, catalog, seenMatchIds)) {
+  for (const match of completeWorkTitles(formFields, matches, catalog, new Set([...seenMatchIds, ...mixed]))) {
     matches.push(match);
     seenMatchIds.add(match.fieldId);
     // 公司可能由模型找到，职位是本地按同一条经历补上的。
@@ -1116,7 +1132,8 @@ function promptFields(fields, catalog, withValues = false) {
 // 条目里自己写了值的，整条不要；多选只去掉这样的几项，剩下的照拼。
 // withValues（发资料原文）时，没有 fits 的下拉、单选的「编号 + 选项」先按 optionMatch 核对，对得上就填那个选项；对不上的照只有编号处理。
 // 带 fits 的不看 AI 给的选项：fits 被裁空的题整题不发（trimmedOut），本批里带 fits 的 fits 都不空，编号要在 fits 里，值按编号映射到选项。
-function refMatches(payload, fields, catalog, allowed, withValues = false, rejectedReasons = null, pageSections = new Set()) {
+// acceptedSources：收下的每一份回答（结果对象本身）→ 值取自的资料项（带 record），handleAiFill 拿它核对同一张卡片是不是同一段（#670）。
+function refMatches(payload, fields, catalog, allowed, withValues = false, rejectedReasons = null, pageSections = new Set(), acceptedSources = null) {
   const source = Array.isArray(payload) ? payload : payload?.matches;
   if (!Array.isArray(source)) throw new Error("结果不是 JSON 数组。");
   const byId = new Map(fields.map(field => [field.fieldId, field]));
@@ -1215,7 +1232,9 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
         noteReject(field.fieldId, reason);
         return [];
       }
-      return [{ fieldId: field.fieldId, value, ...extra }];
+      const match = { fieldId: field.fieldId, value, ...extra };
+      acceptedSources?.set(match, checkSources);
+      return [match];
     };
     const option = withValues && !field.fits ? optionMatch(item, field, list, catalog, allowed) : null;
     if (option) return accept(option.value);
