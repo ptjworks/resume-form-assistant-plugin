@@ -1056,3 +1056,89 @@ test("#301 an education-level select that lists bare levels takes the same level
   assert.equal(helpers.choiceValue(mode, "自考"), "自考");
   assert.equal(helpers.findSelectOptionIndex(mode.options, "非全日制"), 2);
 });
+
+test("#301 exactProfileMatches matches unique 成绩排名 and 计算机 in basic info with strict guards", () => {
+  const profile = require("../extension/profile-fields.js");
+  const resume = profile.profileToResumeFields({
+    values: { classRank: "前 10%", computerLevel: "全国计算机等级考试二级" }
+  });
+  const local = (fields, resumeFields = resume, pageFields = fields) =>
+    helpers.localRuleMatches(fields, resumeFields, profile, pageFields);
+
+  // 基本信息里唯一的「成绩排名」得到专业排名的值；「计算机」得到计算机水平的值。
+  assert.deepEqual(
+    local([
+      textField("rank", "成绩排名", { group: "基本信息" }),
+      textField("comp", "计算机", { group: "基本信息" })
+    ]),
+    [
+      { fieldId: "rank", value: "前 10%" },
+      { fieldId: "comp", value: "全国计算机等级考试二级" }
+    ]
+  );
+
+  // 下拉题「计算机」也能通过 option synonyms 选中「全国计算机等级二级」。
+  assert.deepEqual(
+    local([
+      {
+        fieldId: "comp-select",
+        label: "计算机",
+        group: "语言与技能",
+        inputType: "select",
+        options: options(["请选择", "全国计算机等级一级", "全国计算机等级二级", "无"])
+      }
+    ]),
+    [{ fieldId: "comp-select", value: "全国计算机等级考试二级" }]
+  );
+
+  // 同一页「成绩排名」出现两次不配（直接同页出现两次，或补填时 pageFields 已有另一道同名题）。
+  assert.deepEqual(
+    local([
+      textField("r1", "成绩排名", { group: "基本信息" }),
+      textField("r2", "成绩排名", { group: "个人基本信息" })
+    ]),
+    []
+  );
+  assert.deepEqual(
+    local(
+      [textField("r1", "成绩排名", { group: "基本信息" })],
+      resume,
+      [textField("r1", "成绩排名", { group: "基本信息" }), textField("r2", "成绩排名", { group: "教育经历" })]
+    ),
+    []
+  );
+
+  // 在重复条目或教育经历分组里不配。
+  assert.deepEqual(
+    local([
+      textField("repeat", "成绩排名", { group: "基本信息", repeatIndex: 1 }),
+      textField("record", "计算机", { group: "基本信息", recordIndex: 2 }),
+      textField("edu-rank", "成绩排名", { group: "教育经历" }),
+      textField("edu-comp", "计算机", { group: "教育经历" })
+    ]),
+    []
+  );
+
+  // 「GPA」「绩点」「成绩」不配；「计算机科学与技术」「计算机等级证书」「计算机二级成绩」不配。
+  assert.deepEqual(
+    local([
+      textField("gpa", "GPA", { group: "基本信息" }),
+      textField("jd", "绩点", { group: "基本信息" }),
+      textField("score", "成绩", { group: "基本信息" }),
+      textField("cs", "计算机科学与技术", { group: "基本信息" }),
+      textField("cert", "计算机等级证书", { group: "基本信息" }),
+      textField("ncre2", "计算机二级成绩", { group: "基本信息" })
+    ]),
+    []
+  );
+
+  // 资料里专业排名有两个不同的值不配。
+  const conflictResume = [
+    ...resume,
+    { group: "基本信息", key: "专业排名", value: "前 20%" }
+  ];
+  assert.deepEqual(
+    local([textField("rank", "成绩排名", { group: "基本信息" })], conflictResume),
+    []
+  );
+});
