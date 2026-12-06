@@ -172,12 +172,12 @@ test("实时 DOM 局部大纲：脱敏遵循深度分析规则，排除插件侧
   // 点开后出现新弹层：带 beforeSnapshot 的第二问标出 +。
   const snap = step1.snapshot;
   const layer = doc.createElement("div");
-  layer.className = "c12345";
-  layer.innerHTML = `<ul class="c67890"><li class="c11111">大专</li><li class="c11111">本科</li><li class="c11111">硕士</li></ul>`;
+  layer.className = "c1a2b";
+  layer.innerHTML = `<ul class="c6d7e"><li class="c9f1a">大专</li><li class="c9f1a">本科</li><li class="c9f1a">硕士</li></ul>`;
   doc.body.appendChild(layer);
   const step2 = fallback.localOutline({ doc, anchor, beforeSnapshot: snap, url: URL, redact, isVisible: isShown, exclude });
   assert.match(step2.text, /\[点开后·新出现的层 1\]/);
-  assert.match(step2.text, /\+e\d+ li \.c11111 "硕士"/);
+  assert.match(step2.text, /\+e\d+ li \.c9f1a "硕士"/);
   assert.doesNotMatch(step2.text, /插件侧栏/);
 });
 
@@ -907,5 +907,427 @@ test("#677 评审 9：日期网格不降精度、不给月份值补 1 号", asyn
     assert.equal(res.ok, false, "月份值不能在日面板上补 1 号");
     assert.equal(day1Clicked, false, "不应点击 1 号");
     assert.equal(dpIn.value, "");
+  }
+});
+
+// ---- PR #677 CodeRabbit 评审项单测 -----------------------------------------
+
+test("#677 CodeRabbit 3：类名与属性值里的简历/敏感内容脱敏，普通组件类名保留", () => {
+  const { doc, isShown } = domPage(`<form>
+    <div class="row">
+      <label for="f">学校</label>
+      <div class="ant-select sd-Dropdown-dropdown-GmA2d user-林测试 phone-13800138000 mail-lin@test.com" role="林测试">
+        <input id="f" class="ant-select-input company-星辰科技" aria-haspopup="13800138000" readonly>
+      </div>
+    </div>
+  </form>`);
+  const redact = outlineApi.createRedactor(["林测试", "13800138000", "星辰科技"]);
+  const out = fallback.localOutline({ doc, anchor: doc.getElementById("f"), url: URL, redact, isVisible: isShown });
+  assert.doesNotMatch(out.text, /林测试|13800138000|lin@test\.com|星辰科技/, "类名和属性值不能泄露简历或敏感信息");
+  assert.match(out.text, /\.ant-select/, "普通组件库类名应保留");
+  assert.match(out.text, /\.sd-Dropdown-dropdown-GmA2d/, "CSS Module 常见组件类名应保留");
+  assert.match(out.text, /\.〔内容〕/, "命中的类名换成〔内容〕");
+  assert.match(out.text, /role=〔内容〕/, "命中的属性值换成〔内容〕");
+  assert.match(out.text, /aria-haspopup=〔内容〕/);
+});
+
+test("#677 CodeRabbit 4 & 6：点开前重拍基线快照、远端/提示层不当成控件弹层；等待期间用户编辑不被 dismiss 覆写", async () => {
+  // 1. 第一问发出后、点开前冒出的页面提示，不会进入点开后的新层，也不会被自动收起。
+  {
+    const { doc, isShown, controls } = domPage(`<form><div class="row"><div id="box" class="c_box"><input id="inp" readonly><span id="trig">▼</span></div></div></form>`);
+    const inp = doc.getElementById("inp"), trig = doc.getElementById("trig");
+    const setRect = (el, r) => { el.getBoundingClientRect = () => ({ ...r, right: r.left + r.width, bottom: r.top + r.height }); };
+    setRect(trig, { left: 40, top: 200, width: 200, height: 32 });
+    setRect(inp, { left: 40, top: 200, width: 180, height: 32 });
+    const o1 = fallback.localOutline({ doc, anchor: inp, url: URL, isVisible: isShown });
+    const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+    const s1 = fallback.parseAnswer(fullAnswer({ kind: "select", trigger: refOf(o1, trig) }), o1.refs);
+
+    // 在第一问等待期间，页面先冒出一个通知横幅；再点触发器后触发器什么也没打开，同时角落又冒出一个远端提示。
+    const preNotice = doc.createElement("div");
+    preNotice.className = "site-banner";
+    preNotice.textContent = "系统通知：请完善信息";
+    setRect(preNotice, { left: 880, top: 20, width: 260, height: 48 });
+    doc.body.appendChild(preNotice);
+
+    let remoteDismissed = false;
+    const remoteToast = doc.createElement("div");
+    remoteToast.setAttribute("role", "status");
+    remoteToast.textContent = "草稿已自动保存";
+    setRect(remoteToast, { left: 900, top: 24, width: 240, height: 44 });
+    trig.addEventListener("click", () => {
+      if (!remoteToast.isConnected) doc.body.appendChild(remoteToast);
+    });
+    doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && remoteToast.isConnected) remoteDismissed = true; }, true);
+
+    const opened = await controls.openFallbackControl({ kind: "element", element: inp, root: doc.getElementById("box"), controlKind: "custom-select" }, {
+      step1: s1, outline1: o1, url: URL
+    });
+    assert.equal(opened.ok, true);
+    assert.equal(opened.freshLayer, null, "远端通知和 status 提示不归属当前控件");
+    const o2 = fallback.localOutline({ doc, anchor: inp, beforeSnapshot: opened.beforeSnapshot, url: URL, isVisible: isShown });
+    assert.doesNotMatch(o2.text, /系统通知/, "第一问之后、点开之前出现的横幅已在基线里，不进第二问大纲");
+    assert.doesNotMatch(o2.text, /草稿已自动保存/, "不归属控件的 status 提示不进第二问大纲");
+    await opened.dismiss?.();
+    assert.equal(remoteDismissed, false, "不对无关提示自动发送关闭事件");
+  }
+
+  // 2. 等待第二问期间用户修改了联想框内容：模型给 giveUp 调 dismiss() 时绝不覆写用户改动；用户没改才恢复原值。
+  {
+    const { doc, isShown, controls } = domPage(`<form><div class="row"><input id="ac" role="combobox" value="旧学校"></div></form>`);
+    const ac = doc.getElementById("ac");
+    let pop = null;
+    ac.addEventListener("input", () => {
+      if (!ac.value.trim() || ac.value === "旧学校") return;
+      if (pop) pop.remove();
+      pop = doc.createElement("ul");
+      pop.className = "c_sug";
+      pop.innerHTML = `<li class="c_opt">北京大学</li>`;
+      doc.body.appendChild(pop);
+    });
+    const entry = { kind: "element", element: ac, root: ac, controlKind: "autocomplete" };
+    const o1 = fallback.localOutline({ doc, anchor: ac, url: URL, isVisible: isShown });
+    const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+    const s1 = fallback.parseAnswer(fullAnswer({ kind: "autocomplete", trigger: refOf(o1, ac), input: refOf(o1, ac) }), o1.refs);
+
+    // 场景 A：用户没改，dismiss 恢复「旧学校」
+    const openedA = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, value: "北京大学", url: URL });
+    assert.equal(openedA.ok, true);
+    assert.equal(ac.value, "北京大学");
+    await openedA.dismiss?.();
+    assert.equal(ac.value, "旧学校", "用户未改时恢复探针写进去的字");
+
+    // 场景 B：openFallbackControl 返回后（等待第二问期间）用户改成「清华大学」，dismiss 不能盖掉用户改动
+    const openedB = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, value: "北京大学", url: URL });
+    assert.equal(openedB.ok, true);
+    assert.equal(ac.value, "北京大学");
+    ac.value = "清华大学";
+    ac.dispatchEvent(new doc.defaultView.Event("input", { bubbles: true }));
+    await openedB.dismiss?.();
+    assert.equal(ac.value, "清华大学", "绝不能把用户在等待期间输入的内容还原掉");
+  }
+});
+
+test("#677 CodeRabbit 2（配方回放恢复）& 12（日历穿过年/月中间视图）& 11（镜像 display 不误判）", async () => {
+  // 1. 配方回放（autocomplete）打字后找不到弹层：先恢复回放自己打的字，再退回普通填写，不误触 beforeWrite 变更拦截。
+  {
+    const { doc, controls } = domPage(`<form><div class="row"><input id="ac" type="text" value=""></div></form>`);
+    const ac = doc.getElementById("ac");
+    let beforeWriteFailed = false;
+    const op = {
+      kind: "autocomplete",
+      trigger: { tag: "input", up: 0 },
+      input: { tag: "input", up: 0 },
+      popup: { tag: "ul", cls: ["never-appears"] },
+      option: { tag: "li", cls: ["c_opt"], depth: 1 },
+      display: { tag: "input", up: 0 }
+    };
+    const res = await controls.operate({ kind: "element", element: ac, root: ac, controlKind: "text", recipeOp: op }, "北京大学", {
+      beforeWrite: () => {
+        if (ac.value !== "") { beforeWriteFailed = true; return false; }
+        return true;
+      }
+    });
+    assert.equal(beforeWriteFailed, false, "退回普通填写前应已恢复回放打进去的字");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(ac.value, "北京大学");
+  }
+
+  // 2. 配方回放期间控件已经提交了无法撤回的部分改动（如级联第一级后关弹层）：不盲目退回普通填写，直接如实报失败。
+  {
+    const { doc, controls } = domPage(`<form><div class="row"><div id="cb"><input id="ci" readonly value=""><span id="ct">▼</span></div></div></form>`);
+    const ci = doc.getElementById("ci"), ct = doc.getElementById("ct");
+    let committed = "";
+    ci.addEventListener("input", () => { if (ci.value !== committed) ci.value = committed; });
+    ct.addEventListener("click", () => {
+      const pop = doc.createElement("ul");
+      pop.className = "c_cas";
+      pop.innerHTML = `<li class="c_copt">广东省</li>`;
+      pop.firstChild.addEventListener("click", () => { committed = "广东省"; ci.value = "广东省"; pop.remove(); });
+      doc.body.appendChild(pop);
+    });
+    let beforeWriteReturnedFalse = false;
+    const op = {
+      kind: "cascader",
+      trigger: { tag: "span", path: [0, 0, 1] },
+      popup: { tag: "ul", cls: ["c_cas"] },
+      option: { tag: "li", cls: ["c_copt"], depth: 1 },
+      display: { tag: "input", up: 0 }
+    };
+    const res = await controls.operate({ kind: "element", element: ci, root: doc.getElementById("cb"), controlKind: "cascader", recipeOp: op }, "广东省 / 深圳市", {
+      beforeWrite: () => {
+        if (ci.value !== "") { beforeWriteReturnedFalse = true; return false; }
+        return true;
+      }
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "selection_not_committed");
+    assert.equal(res.observed?.replayUnrecovered, true);
+    assert.equal(ci.value, "广东省");
+    assert.equal(beforeWriteReturnedFalse, false, "已提交不可撤回改动时不再盲目进普通填写重试（不误触 beforeWrite 停止整页）");
+  }
+
+  // 3. 日历穿过年/月中间视图（切换视图时卸载旧网格）：点年和月不点确定，直到日面板选到 15 号才点确定。
+  {
+    const { doc, isShown, controls } = domPage(`<form><div class="row"><div id="dp" class="c_dp"><input id="dp-in" readonly></div></div></form>`);
+    const dp = doc.getElementById("dp"), dpIn = doc.getElementById("dp-in");
+    let pop = null;
+    let curYear = 2026, curMonth = 6, curMode = "date", pending = "";
+    let confirmClicks = 0;
+    const renderCal = () => {
+      if (!pop) return;
+      pop.innerHTML = "";
+      const hd = doc.createElement("div");
+      hd.className = "c_hd";
+      const yBtn = doc.createElement("span");
+      yBtn.className = "c_ybtn";
+      yBtn.textContent = `${curYear}年`;
+      yBtn.addEventListener("click", () => { curMode = "year"; renderCal(); });
+      hd.appendChild(yBtn);
+      if (curMode === "date") {
+        const mBtn = doc.createElement("span");
+        mBtn.className = "c_mbtn";
+        mBtn.textContent = `${curMonth}月`;
+        hd.appendChild(mBtn);
+      }
+      pop.appendChild(hd);
+      const grid = doc.createElement("div");
+      grid.className = "c_grid";
+      if (curMode === "year") {
+        for (let y = 2020; y <= 2029; y += 1) {
+          const cell = doc.createElement("div");
+          cell.className = "c_cell";
+          cell.textContent = String(y);
+          cell.addEventListener("click", () => { curYear = y; curMode = "month"; renderCal(); });
+          grid.appendChild(cell);
+        }
+      } else if (curMode === "month") {
+        for (let m = 1; m <= 12; m += 1) {
+          const cell = doc.createElement("div");
+          cell.className = "c_cell";
+          cell.textContent = `${m}月`;
+          cell.addEventListener("click", () => { curMonth = m; curMode = "date"; renderCal(); });
+          grid.appendChild(cell);
+        }
+      } else {
+        for (let d = 1; d <= 30; d += 1) {
+          const cell = doc.createElement("div");
+          cell.className = "c_cell";
+          cell.textContent = String(d);
+          cell.addEventListener("click", () => { pending = `${curYear}-${String(curMonth).padStart(2, "0")}-${String(d).padStart(2, "0")}`; });
+          grid.appendChild(cell);
+        }
+      }
+      pop.appendChild(grid);
+      const ok = doc.createElement("button");
+      ok.type = "button";
+      ok.className = "c_ok";
+      ok.textContent = "确定";
+      ok.addEventListener("click", () => {
+        confirmClicks += 1;
+        if (pending) { dpIn.value = pending; pop.remove(); pop = null; }
+      });
+      pop.appendChild(ok);
+    };
+    dp.addEventListener("click", () => {
+      if (pop) pop.remove();
+      pop = doc.createElement("div");
+      pop.className = "c_cal";
+      renderCal();
+      doc.body.appendChild(pop);
+    });
+    const entry = { kind: "element", element: dpIn, root: dp, controlKind: "date" };
+    const o1 = fallback.localOutline({ doc, anchor: dpIn, url: URL, isVisible: isShown });
+    const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+    const s1 = fallback.parseAnswer(fullAnswer({ kind: "date", trigger: refOf(o1, dp) }), o1.refs);
+    const opened = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, url: URL });
+    assert.equal(opened.ok, true);
+    const o2 = fallback.localOutline({ doc, anchor: dpIn, beforeSnapshot: opened.beforeSnapshot, url: URL, isVisible: isShown });
+    const meta2 = fallback.captureOutlineMeta(o2, { anchor: dpIn, zone: o2.zone, url: URL });
+    const s2 = fallback.parseAnswer(fullAnswer({
+      kind: "date", popup: refOf(o2, pop.querySelector(".c_grid")), option: refOf(o2, pop.querySelector(".c_cell")),
+      confirm: refOf(o2, pop.querySelector(".c_ok")), display: refOf(o2, dpIn), dateMethod: "grid"
+    }), o2.refs);
+    const res = await controls.operateFallback(entry, "2024-09-15", { step1: s1, step2: s2, outline1: o1, outline2: o2, meta: meta2, url: URL });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(dpIn.value, "2024-09-15");
+    assert.equal(confirmClicks, 1, "只有在日面板点完目标日期后才点一次确定");
+  }
+
+  // 4. 联想框的独立 display 在点选项前就实时镜像了输入的搜索词：点不生效的选项不能误判成功。
+  {
+    const { doc, isShown, controls } = domPage(`<form><div class="row"><div id="ac"><span id="mirror"></span><input id="ac-in" role="combobox" value=""></div></div></form>`);
+    const acIn = doc.getElementById("ac-in"), mirror = doc.getElementById("mirror");
+    let pop = null;
+    acIn.addEventListener("input", () => {
+      mirror.textContent = acIn.value;
+      if (!acIn.value.trim()) return;
+      if (pop) pop.remove();
+      pop = doc.createElement("ul");
+      pop.className = "c_sug";
+      pop.innerHTML = `<li class="c_opt">北京大学</li>`;
+      pop.firstChild.addEventListener("click", () => { pop.remove(); });
+      doc.body.appendChild(pop);
+    });
+    const entry = { kind: "element", element: acIn, root: doc.getElementById("ac"), controlKind: "autocomplete" };
+    const o1 = fallback.localOutline({ doc, anchor: acIn, url: URL, isVisible: isShown });
+    const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+    const s1 = fallback.parseAnswer(fullAnswer({ kind: "autocomplete", trigger: refOf(o1, acIn), input: refOf(o1, acIn) }), o1.refs);
+    const opened = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, value: "北京大学", url: URL });
+    assert.equal(opened.ok, true);
+    const o2 = fallback.localOutline({ doc, anchor: acIn, beforeSnapshot: opened.beforeSnapshot, url: URL, isVisible: isShown });
+    const meta2 = fallback.captureOutlineMeta(o2, { anchor: acIn, zone: o2.zone, url: URL });
+    const s2 = fallback.parseAnswer(fullAnswer({
+      kind: "autocomplete", popup: refOf(o2, pop), option: refOf(o2, pop.firstChild), display: refOf(o2, mirror)
+    }), o2.refs);
+    const res = await controls.operateFallback(entry, "北京大学", { step1: s1, step2: s2, outline1: o1, outline2: o2, meta: meta2, url: URL, savedValues: opened.savedValues });
+    assert.equal(res.ok, false, "点选项前就镜像搜索词的 display 不算独立选中证据");
+    assert.equal(acIn.value, "", "失败后恢复原值");
+  }
+});
+
+test("#677 CodeRabbit 2（页面校验 aria-invalid）& 5（多选安全）& 6（级联提前关闭算失败）", async () => {
+  // 1. 兜底写入后页面仍标 aria-invalid="true"：返回 validation_not_cleared，不通过；事后标 aria-invalid 也会在 check() 失败。
+  {
+    const { doc, isShown, controls } = domPage(`<form><div class="row"><div id="bx" class="c_bx"><input id="in" readonly aria-invalid="true"></div></div></form>`);
+    const bx = doc.getElementById("bx"), inp = doc.getElementById("in");
+    let pop = null;
+    bx.addEventListener("click", () => {
+      if (pop) pop.remove();
+      pop = doc.createElement("ul");
+      pop.className = "c_ul";
+      pop.innerHTML = `<li class="c_li">硕士</li>`;
+      pop.firstChild.addEventListener("click", () => { inp.value = "硕士"; pop.remove(); });
+      doc.body.appendChild(pop);
+    });
+    const entry = { kind: "element", element: inp, root: bx, controlKind: "custom-select" };
+    const o1 = fallback.localOutline({ doc, anchor: inp, url: URL, isVisible: isShown });
+    const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+    const s1 = fallback.parseAnswer(fullAnswer({ kind: "select", trigger: refOf(o1, bx) }), o1.refs);
+    const opened = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, url: URL });
+    const o2 = fallback.localOutline({ doc, anchor: inp, beforeSnapshot: opened.beforeSnapshot, url: URL, isVisible: isShown });
+    const meta2 = fallback.captureOutlineMeta(o2, { anchor: inp, zone: o2.zone, url: URL });
+    const s2 = fallback.parseAnswer(fullAnswer({ kind: "select", popup: refOf(o2, pop), option: refOf(o2, pop.firstChild), display: refOf(o2, inp) }), o2.refs);
+    const bad = await controls.operateFallback(entry, "硕士", { step1: s1, step2: s2, outline1: o1, outline2: o2, meta: meta2, url: URL });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.reason, "validation_not_cleared");
+
+    // 清除 aria-invalid 后通过，再设为 aria-invalid="true" 时 check() 必须复核失败。
+    inp.removeAttribute("aria-invalid");
+    inp.value = "";
+    const opened2 = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, url: URL });
+    const o2b = fallback.localOutline({ doc, anchor: inp, beforeSnapshot: opened2.beforeSnapshot, url: URL, isVisible: isShown });
+    const meta2b = fallback.captureOutlineMeta(o2b, { anchor: inp, zone: o2b.zone, url: URL });
+    const s2b = fallback.parseAnswer(fullAnswer({ kind: "select", popup: refOf(o2b, pop), option: refOf(o2b, pop.firstChild), display: refOf(o2b, inp) }), o2b.refs);
+    const okRes = await controls.operateFallback(entry, "硕士", { step1: s1, step2: s2b, outline1: o1, outline2: o2b, meta: meta2b, url: URL });
+    assert.equal(okRes.ok, true);
+    inp.setAttribute("aria-invalid", "true");
+    const rechecked = controls.check(entry);
+    assert.equal(rechecked.ok, false);
+    assert.equal(rechecked.reason, "validation_not_cleared");
+  }
+
+  // 2. 多选：找不全不点第一下；已选的不重复点取消；多余已选项不误算成功；只显示「已选 2 项」按未确认（verification_timeout）处理。
+  {
+    const makeMulti = (initialSelected = [], displayMode = "tags") => {
+      const { doc, isShown, controls } = domPage(`<form><div class="row"><div id="ms" class="c_ms"><div id="ms-disp" class="c_disp"></div><input id="ms-in" readonly></div></div></form>`);
+      const ms = doc.getElementById("ms"), disp = doc.getElementById("ms-disp"), inp = doc.getElementById("ms-in");
+      const selected = new Set(initialSelected);
+      const clicks = [];
+      let pop = null;
+      const syncDisp = () => {
+        if (displayMode === "summary") {
+          disp.textContent = selected.size ? `已选 ${selected.size} 项` : "";
+        } else {
+          disp.innerHTML = [...selected].map((v) => `<span class="c_tag">${v}</span>`).join("");
+        }
+      };
+      syncDisp();
+      ms.addEventListener("click", () => {
+        if (pop) pop.remove();
+        pop = doc.createElement("ul");
+        pop.className = "c_mul";
+        for (const label of ["Java", "Python", "Go"]) {
+          const li = doc.createElement("li");
+          li.className = "c_mopt";
+          li.textContent = label;
+          li.setAttribute("aria-selected", selected.has(label) ? "true" : "false");
+          li.addEventListener("click", () => {
+            clicks.push(label);
+            if (selected.has(label)) selected.delete(label); else selected.add(label);
+            li.setAttribute("aria-selected", selected.has(label) ? "true" : "false");
+            syncDisp();
+          });
+          pop.appendChild(li);
+        }
+        doc.body.appendChild(pop);
+      });
+      doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && pop) { pop.remove(); pop = null; } }, true);
+      const run = async (value) => {
+        const entry = { kind: "element", element: inp, root: ms, controlKind: "custom-select" };
+        const o1 = fallback.localOutline({ doc, anchor: inp, url: URL, isVisible: isShown });
+        const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+        const s1 = fallback.parseAnswer(fullAnswer({ kind: "multi-select", trigger: refOf(o1, ms) }), o1.refs);
+        const opened = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, url: URL });
+        const o2 = fallback.localOutline({ doc, anchor: inp, beforeSnapshot: opened.beforeSnapshot, url: URL, isVisible: isShown });
+        const meta2 = fallback.captureOutlineMeta(o2, { anchor: inp, zone: o2.zone, url: URL });
+        const s2 = fallback.parseAnswer(fullAnswer({ kind: "multi-select", popup: refOf(o2, pop), option: refOf(o2, pop.firstChild), display: refOf(o2, disp) }), o2.refs);
+        return controls.operateFallback(entry, value, { step1: s1, step2: s2, outline1: o1, outline2: o2, meta: meta2, url: URL });
+      };
+      return { run, clicks, selected };
+    };
+
+    // 2a. 静态菜单缺少 Rust：第一下都不点
+    const mMissing = makeMulti([]);
+    const rMissing = await mMissing.run("Java、Rust");
+    assert.equal(rMissing.ok, false);
+    assert.deepEqual(mMissing.clicks, [], "找不全一个都不点");
+
+    // 2b. Java 已选，要选 Java、Python：不把 Java 点掉，只点 Python，精确核对 {Java, Python} 通过
+    const mPre = makeMulti(["Java"]);
+    const rPre = await mPre.run("Java、Python");
+    assert.equal(rPre.ok, true, JSON.stringify(rPre));
+    assert.deepEqual(mPre.clicks, ["Python"], "已选的 Java 不再点击");
+    assert.deepEqual([...mPre.selected].sort(), ["Java", "Python"]);
+
+    // 2c. Java 已选，只想要 Python：存在多余已选项，拒绝误算成功且不盲点
+    const mExtra = makeMulti(["Java"]);
+    const rExtra = await mExtra.run("Python");
+    assert.equal(rExtra.ok, false, "有多余已选项不能算成功");
+    assert.deepEqual(mExtra.clicks, [], "发现多余已选项不随意修改");
+
+    // 2d. 显示区只写「已选 2 项」拿不到可靠集合：按未确认（verification_timeout）处理
+    const mSum = makeMulti([], "summary");
+    const rSum = await mSum.run("Java、Python");
+    assert.equal(rSum.ok, false);
+    assert.equal(rSum.reason, "verification_timeout", "拿不到完整集合应报未确认");
+  }
+
+  // 3. 级联没到最后一级弹层就关了：算失败，绝不拿部分路径「广东省」核对通过。
+  {
+    const { doc, isShown, controls } = domPage(`<form><div class="row"><div id="cas" class="c_cas"><input id="cas-in" readonly></div></div></form>`);
+    const cas = doc.getElementById("cas"), casIn = doc.getElementById("cas-in");
+    let pop = null;
+    cas.addEventListener("click", () => {
+      if (pop) pop.remove();
+      pop = doc.createElement("div");
+      pop.className = "c_cpop";
+      const ul = doc.createElement("ul");
+      ul.innerHTML = `<li class="c_copt">广东省</li><li class="c_copt">浙江省</li>`;
+      // 点完一级就关弹层并只写入「广东省」，没有第二级深圳市
+      ul.firstChild.addEventListener("click", () => { casIn.value = "广东省"; pop.remove(); });
+      pop.appendChild(ul);
+      doc.body.appendChild(pop);
+    });
+    const entry = { kind: "element", element: casIn, root: cas, controlKind: "cascader" };
+    const o1 = fallback.localOutline({ doc, anchor: casIn, url: URL, isVisible: isShown });
+    const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+    const s1 = fallback.parseAnswer(fullAnswer({ kind: "cascader", trigger: refOf(o1, cas) }), o1.refs);
+    const opened = await controls.openFallbackControl(entry, { step1: s1, outline1: o1, url: URL });
+    const o2 = fallback.localOutline({ doc, anchor: casIn, beforeSnapshot: opened.beforeSnapshot, url: URL, isVisible: isShown });
+    const meta2 = fallback.captureOutlineMeta(o2, { anchor: casIn, zone: o2.zone, url: URL });
+    const s2 = fallback.parseAnswer(fullAnswer({ kind: "cascader", popup: refOf(o2, pop.querySelector("ul")), option: refOf(o2, pop.querySelector("li")), display: refOf(o2, casIn) }), o2.refs);
+    const res = await controls.operateFallback(entry, "广东省 / 深圳市", { step1: s1, step2: s2, outline1: o1, outline2: o2, meta: meta2, url: URL });
+    assert.equal(res.ok, false, "级联提前关闭弹层必须判失败，不能拿「广东省」当成「广东省 / 深圳市」");
   }
 });

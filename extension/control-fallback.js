@@ -217,6 +217,93 @@
     return defaultSnapshotShown(el);
   }
 
+  function nonZeroRectOf(el, isVisible = null) {
+    if (!el || el.nodeType !== 1) return null;
+    const readRect = (node) => {
+      if (typeof node.getBoundingClientRect !== "function") return null;
+      const r = node.getBoundingClientRect();
+      return r && r.width > 0 && r.height > 0 ? r : null;
+    };
+    const own = readRect(el);
+    if (own) return own;
+    let checked = 0;
+    for (const child of el.querySelectorAll?.("*") || []) {
+      if (checked >= 40) break;
+      checked += 1;
+      if (isVisible && !isVisible(child)) continue;
+      const r = readRect(child);
+      if (r) return r;
+    }
+    return null;
+  }
+
+  function wiredIdsOf(nodes, zone) {
+    const ids = new Set();
+    const collect = (el) => {
+      if (!el || el.nodeType !== 1) return;
+      for (const name of ["aria-controls", "aria-owns", "aria-activedescendant"]) {
+        const raw = attr(el, name);
+        if (!raw) continue;
+        for (const id of raw.split(/\s+/).filter(Boolean)) ids.add(id);
+      }
+    };
+    for (const node of nodes || []) collect(node);
+    if (zone?.querySelectorAll) {
+      for (const el of zone.querySelectorAll("[aria-controls], [aria-owns], [aria-activedescendant]")) collect(el);
+    }
+    return ids;
+  }
+
+  function hasRepeatedItems(layer, isVisible = null) {
+    if (!layer?.querySelectorAll) return false;
+    const byParent = new Map();
+    let count = 0;
+    for (const el of layer.querySelectorAll("*")) {
+      if (count >= 120) break;
+      count += 1;
+      if (SKIP_TAGS.has(el.tagName) || (isVisible && !isVisible(el))) continue;
+      const text = squash(el.textContent);
+      if (!text || text.length > 40) continue;
+      const key = `${el.tagName}|${el.getAttribute("role") || ""}`;
+      const p = el.parentElement;
+      if (!p) continue;
+      let map = byParent.get(p);
+      if (!map) { map = new Map(); byParent.set(p, map); }
+      const n = (map.get(key) || 0) + 1;
+      if (n >= 2) return true;
+      map.set(key, n);
+    }
+    return false;
+  }
+
+  // 判断新出现的层是否属于当前控件：优先认 ARIA 关联和包含关系；否则拒绝通知/状态栏，并核对与控件的位置或选项列表特征。
+  function layerBelongsToControl(layer, { anchor = null, triggerEl = null, inputEl = null, zone = null, root = null, isVisible = null } = {}) {
+    if (!layer || layer.nodeType !== 1) return false;
+    const wired = wiredIdsOf([anchor, triggerEl, inputEl, root], zone);
+    if (wired.size) {
+      if (layer.id && wired.has(layer.id)) return true;
+      for (const id of wired) {
+        if (Array.from(layer.querySelectorAll?.("[id]") || []).some((el) => el.id === id)) return true;
+      }
+    }
+    if ((zone && zone.contains(layer)) || (root && root.contains(layer)) || (triggerEl && triggerEl.contains(layer))) return true;
+    const role = safeRole(layer);
+    if (["alert", "status", "log", "marquee"].includes(role) || layer.hasAttribute?.("aria-live")) return false;
+    if (["dialog", "alertdialog"].includes(role) || layer.getAttribute?.("aria-modal") === "true"
+      || Boolean(layer.querySelector?.('[role="dialog"], [role="alertdialog"], [aria-modal="true"]'))) return true;
+    const cRect = nonZeroRectOf(triggerEl || inputEl || anchor, isVisible) || nonZeroRectOf(root || zone, isVisible);
+    const lRect = nonZeroRectOf(layer, isVisible);
+    if (cRect && lRect) {
+      const nearH = lRect.left <= cRect.right + 160 && lRect.right >= cRect.left - 160;
+      const nearV = lRect.top <= cRect.bottom + 160 && lRect.bottom >= cRect.top - 160;
+      if (nearH && nearV) return true;
+      // 底部弹起或挂在表单末尾的门户选项层（如 Vant Picker、去除了 ARIA 的 portal listbox）：与控件水平对齐且内含同类选项列表。
+      if (nearH && hasRepeatedItems(layer, isVisible)) return true;
+      return false;
+    }
+    return true;
+  }
+
   // 实时 DOM 点开前的可见元素快照：供点开后第二问标出新出现或刚显示出来的元素（行首 +）。
   function captureBeforeSnapshot(anchor, { isVisible = null, exclude = () => false } = {}) {
     const doc = anchor?.ownerDocument;
@@ -332,7 +419,10 @@
       const rootNode = anchor?.getRootNode?.();
       if (!snapshotMode && rootNode && rootNode !== activeDoc) collectFresh(rootNode);
       if (activeDoc.body) collectFresh(activeDoc.body);
-      const outer = candidates.filter((el) => !candidates.some((other) => other !== el && other.contains(el))).slice(0, 4);
+      const outer = candidates
+        .filter((el) => !candidates.some((other) => other !== el && other.contains(el)))
+        .filter((layer) => snapshotMode || layerBelongsToControl(layer, { anchor, zone, isVisible: shownIn }))
+        .slice(0, 4);
       outer.forEach((layer, index) => { rows.push({ header: `[点开后·新出现的层 ${index + 1}]` }); visit(layer, 0, true); });
       if (!outer.length) rows.push({ header: "[点开后·控件附近以外没有新出现的元素]" });
     }
@@ -372,6 +462,17 @@
       const isLabelText = !insideComponent && !inLayer && !el.closest("button, a[href], area[href], [role=button]");
       return redactor(own, MAX_TEXT, isLabelText ? (api?.LABEL || "label") : "");
     };
+    const redactedMark = api?.REDACTED || "〔内容〕";
+    const sanitizeClassToken = (token) => {
+      const spaced = token.replace(/[-_]+/g, " ");
+      const checked = redactor(spaced, 40);
+      if (checked === redactedMark || checked.includes(redactedMark)) return redactedMark;
+      const rawChecked = redactor(token, 40);
+      if ((rawChecked === redactedMark || rawChecked.includes(redactedMark)) && !/^[a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)+$/.test(token)) {
+        return redactedMark;
+      }
+      return clip(token, 40);
+    };
     const lines = [];
     for (const row of rows) {
       if (row.header) { lines.push(row.header); continue; }
@@ -380,12 +481,16 @@
       const el = row.el;
       const parts = [`${row.inLayer && isAfter ? "+" : ""}${refByEl.get(el)}`, tagText(el, url)];
       const classes = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
-      if (classes.length) parts.push(classes.slice(0, MAX_CLASSES).map((token) => `.${clip(token, 40)}`).join("") + (classes.length > MAX_CLASSES ? "…" : ""));
-      for (const name of SHOWN_ATTRS) if (el.hasAttribute(name)) parts.push(`${name}=${clip(squash(el.getAttribute(name)), 20) || "\"\""}`);
+      if (classes.length) parts.push(classes.slice(0, MAX_CLASSES).map((token) => `.${sanitizeClassToken(token)}`).join("") + (classes.length > MAX_CLASSES ? "…" : ""));
+      for (const name of SHOWN_ATTRS) {
+        if (!el.hasAttribute(name)) continue;
+        const rawVal = squash(el.getAttribute(name));
+        parts.push(`${name}=${rawVal ? redactor(rawVal, 20) : "\"\""}`);
+      }
       if (el.hasAttribute("readonly")) parts.push("只读");
       if (el.hasAttribute("disabled")) parts.push("禁用");
       const tabindex = el.getAttribute("tabindex");
-      if (tabindex !== null && Number(tabindex) >= 0) parts.push(`tabindex=${tabindex}`);
+      if (tabindex !== null && /^\s*\d{1,4}\s*$/.test(tabindex)) parts.push(`tabindex=${Number(tabindex)}`);
       if (el.hasAttribute("placeholder")) parts.push(`placeholder="${redactor(el.getAttribute("placeholder"), MAX_TEXT)}"`);
       for (const name of ["title", "aria-label"]) if (el.hasAttribute(name) && squash(el.getAttribute(name))) parts.push(`${name}="${redactor(el.getAttribute(name), MAX_TEXT)}"`);
       if (el.tagName === "LABEL" && el.hasAttribute("for")) { const target = byId(el.getAttribute("for")); parts.push(`for=${refByEl.get(target) || "片段外"}`); }
@@ -564,13 +669,15 @@
 
   function safeClasses(el, redact, limit = 4) {
     const outline = outlineApi();
+    const redactedMark = outline?.REDACTED || "〔内容〕";
     const tokens = String(el?.getAttribute?.("class") || "").split(/\s+/).filter(Boolean);
     const out = [];
     for (const token of tokens) {
       if (out.length >= limit) break;
       if (!/^[\w-]{1,40}$/.test(token)) continue;
-      if (outline && (token.includes(outline.REDACTED) || outline.sensitiveShape(token))) continue;
-      if (redact && redact(token, 40) !== token) continue;
+      const spaced = token.replace(/[-_]+/g, " ");
+      if (outline && (token.includes(redactedMark) || outline.sensitiveShape(token) || outline.sensitiveShape(spaced))) continue;
+      if (redact && (redact(token, 40) !== token || redact(spaced, 40).includes(redactedMark))) continue;
       out.push(token);
     }
     return out;
@@ -953,6 +1060,8 @@
         const inFresh = fresh(el) || (el.parentElement && fresh(el.parentElement))
           || Array.from(el.querySelectorAll(optionSpec?.tag || "*")).some((child) => shown(child) && fresh(child));
         if (!inFresh) continue;
+        const candLayer = layerOf(el, { anchor, zone, beforeSnapshot });
+        if (!layerBelongsToControl(candLayer, { anchor, zone, isVisible: shown })) continue;
         raw.push(el);
       }
     }
@@ -1130,7 +1239,12 @@
   }
 
   function inspectCalendarGrid(layerEl, popupEl, optionSpec, { isVisible, url }) {
-    const cells = locateOptions(popupEl, optionSpec, { isVisible, url, calendar: true });
+    // 切换年/月/日视图时，框架（如 AntD）常会卸载旧的 popupEl 并挂出新网格，此时退回在 calLayer 内定位新网格格子。
+    const livePopup = popupEl && popupEl.isConnected && isVisible(popupEl);
+    const gridRoot = livePopup ? popupEl : layerEl;
+    const gridOptionSpec = livePopup ? optionSpec : { ...optionSpec, depth: 0 };
+    const cells = locateOptions(gridRoot, gridOptionSpec, { isVisible, url, calendar: true });
+    const inCells = (el) => (livePopup && popupEl.contains(el)) || cells.some((c) => c === el || c.contains(el));
     // 日期网格里，上月/下月灰格往往带额外的类名修饰（即使类名哈希了，本月 28~31 个格子共享最多的类名组合）。
     const sigOf = (el) => Array.from(el.classList || []).sort().join(".");
     const sigCounts = new Map();
@@ -1141,10 +1255,10 @@
       if (count > majorityCount) { majoritySig = sig; majorityCount = count; }
     }
     const dayOf = (text) => /^\d{1,2}$/.test(squash(text)) ? Number(squash(text)) : 0;
-    const rawDays = cells.map((node, index) => ({ value: dayOf(node.textContent), node, index, sig: sigOf(node), disabled: cellDisabled(node, popupEl), other: cellOtherMonth(node, popupEl) }))
+    const rawDays = cells.map((node, index) => ({ value: dayOf(node.textContent), node, index, sig: sigOf(node), disabled: cellDisabled(node, gridRoot), other: cellOtherMonth(node, gridRoot) }))
       .filter((cell) => cell.value >= 1 && cell.value <= 31);
-    const months = cells.map((node) => ({ value: monthOf(node.textContent), node, disabled: cellDisabled(node, popupEl) })).filter((c) => c.value >= 1 && c.value <= 12);
-    const years = cells.map((node) => ({ value: yearOf(node.textContent), node, disabled: cellDisabled(node, popupEl) })).filter((c) => c.value >= 1900 && c.value <= 2100);
+    const months = cells.map((node) => ({ value: monthOf(node.textContent), node, disabled: cellDisabled(node, gridRoot) })).filter((c) => c.value >= 1 && c.value <= 12);
+    const years = cells.map((node) => ({ value: yearOf(node.textContent), node, disabled: cellDisabled(node, gridRoot) })).filter((c) => c.value >= 1900 && c.value <= 2100);
 
     // 过滤出本月的日格：排除明确 disabled/otherMonth；如果同名数字出现多次（1 号、30/31 号），优先选属于多数类名组合且位置合理的格子。
     const days = rawDays.filter((cell) => !cell.disabled && !cell.other);
@@ -1163,7 +1277,7 @@
 
     // 读取层内除网格外的年月标题和翻页按钮。
     const hasText = (el) => Boolean(squash(el.textContent));
-    const leaves = Array.from(layerEl.querySelectorAll("*")).filter((el) => !popupEl.contains(el) && isVisible(el) && hasText(el)
+    const leaves = Array.from(layerEl.querySelectorAll("*")).filter((el) => !inCells(el) && isVisible(el) && hasText(el)
       && !Array.from(el.children).some(hasText));
     const headYearNode = leaves.find((el) => yearOf(el.textContent));
     const headMonthNode = leaves.find((el) => monthOf(el.textContent));
@@ -1175,7 +1289,7 @@
     // 翻页按钮：按类名或箭头符号（« ‹ › » < >）识别。
     const navButtons = [];
     for (const el of layerEl.querySelectorAll("*")) {
-      if (popupEl.contains(el) || !isVisible(el) || forbiddenReason(el, url)) continue;
+      if (inCells(el) || !isVisible(el) || forbiddenReason(el, url)) continue;
       const txt = squash(el.textContent);
       const cls = String(el.getAttribute("class") || "").toLowerCase();
       let dir = 0, level = "";
@@ -1235,40 +1349,94 @@
     if (!node || node.nodeType !== 1) return false;
     const checkOne = (el) => el.getAttribute?.("aria-selected") === "true"
       || el.getAttribute?.("aria-checked") === "true"
+      || (el.tagName === "INPUT" && el.type === "checkbox" && el.checked === true)
       || String(el.getAttribute?.("class") || "").split(/\s+/).some((token) => OPTION_SELECTED_TOKEN.test(token));
     if (checkOne(node)) return true;
-    return Array.from(node.querySelectorAll?.("[aria-selected], [aria-checked], [class]") || []).some(checkOne);
+    return Array.from(node.querySelectorAll?.('[aria-selected], [aria-checked], [class], input[type="checkbox"]') || []).some(checkOne);
   }
 
   // ---------- 弹层打开与统一恢复清理 ----------
 
-  // 兜底开始前记住所有待改输入框的原值；失败、取消、异常时统一恢复（不覆写用户手动编辑过的内容）。
-  function createValueGuard(initialValues, h) {
-    const saved = new Map(initialValues || []);
+  // 兜底开始前记住所有待改输入框的原值，并持续跟踪等待期间的编辑：
+  // 失败/取消/异常时只恢复「仍等于兜底写进去的值且未被用户改动过」的输入框，绝不覆写用户输入。
+  function createValueGuard(initial, h) {
+    const entries = new Map();
+    if (initial?.entries instanceof Map) {
+      initial.dispose?.();
+      for (const [el, info] of initial.entries) entries.set(el, { ...info });
+    } else if (initial instanceof Map) {
+      for (const [el, prev] of initial) entries.set(el, { prev: String(prev ?? ""), owned: null, userTouched: false });
+    }
+    const cleanups = [];
+    const dispose = () => {
+      while (cleanups.length) {
+        const fn = cleanups.pop();
+        try { fn(); } catch {}
+      }
+    };
     return {
-      saved,
+      entries,
+      dispose,
       remember(el) {
         if (!el || el.nodeType !== 1 || !["INPUT", "TEXTAREA"].includes(el.tagName)) return;
-        if (!saved.has(el)) saved.set(el, String(el.value ?? ""));
+        if (!entries.has(el)) entries.set(el, { prev: String(el.value ?? ""), owned: null, userTouched: false });
       },
-      restore({ userEdited = false, reason = "" } = {}) {
-        if (userEdited || reason === "value_changed") return;
-        for (const [el, prev] of saved) {
+      noteWritten(el) {
+        if (!el || el.nodeType !== 1 || !["INPUT", "TEXTAREA"].includes(el.tagName)) return;
+        if (!entries.has(el)) entries.set(el, { prev: "", owned: String(el.value ?? ""), userTouched: false });
+        else entries.get(el).owned = String(el.value ?? "");
+      },
+      watch(ctx) {
+        dispose();
+        for (const [el, info] of entries) {
           if (!el || el.isConnected === false) continue;
-          if (String(el.value ?? "") !== prev) {
-            try {
-              h.write(el, prev);
-              h.input(el);
-            } catch { /* ignore cleanup errors */ }
+          const onEdit = (event) => {
+            if (ctx?.activating) return;
+            if (event.isTrusted) info.userTouched = true;
+            else if (info.owned !== null && String(el.value ?? "") !== info.owned) info.userTouched = true;
+          };
+          for (const type of ["input", "change", "keydown"]) {
+            el.addEventListener?.(type, onEdit, true);
+            cleanups.push(() => el.removeEventListener?.(type, onEdit, true));
           }
         }
+      },
+      restore({ userEdited = false, reason = "" } = {}) {
+        dispose();
+        if (userEdited || reason === "value_changed") return { restored: false, unrecovered: true };
+        let restored = true;
+        let unrecovered = false;
+        for (const [el, info] of entries) {
+          if (!el || el.isConnected === false) continue;
+          if (info.owned === null) continue;
+          const cur = String(el.value ?? "");
+          if (cur === info.prev) continue;
+          if (info.userTouched || cur !== info.owned) {
+            // 等待期间用户或页面改成了别的值：绝不覆写。
+            restored = false;
+            unrecovered = true;
+            continue;
+          }
+          try {
+            h.write(el, info.prev);
+            h.input(el);
+          } catch {
+            restored = false;
+            unrecovered = true;
+          }
+          if (String(el.value ?? "") !== info.prev) {
+            restored = false;
+            unrecovered = true;
+          }
+        }
+        return { restored, unrecovered };
       }
     };
   }
 
   function restoreSavedValues(savedValues, h, { userEdited = false, reason = "" } = {}) {
-    if (!savedValues || !h) return;
-    createValueGuard(savedValues, h).restore({ userEdited, reason });
+    if (!savedValues || !h) return { restored: true, unrecovered: false };
+    return createValueGuard(savedValues, h).restore({ userEdited, reason });
   }
 
   async function dismissPopup(ctx, layerEl, el, root, h, { force = false } = {}) {
@@ -1315,7 +1483,8 @@
     if (triggerEl && forbiddenReason(triggerEl, url)) return { ok: false, reason: "unsupported_control" };
     if (inputEl && forbiddenReason(inputEl, url)) return { ok: false, reason: "unsupported_control" };
 
-    const beforeSnapshot = outline1.snapshot || captureBeforeSnapshot(ctx.el, { isVisible: h.visible, exclude });
+    // #677 CodeRabbit 4：在真正点开之前即时拍一份基线快照，避免把第一问等待期间冒出的页面提示算成控件新层。
+    const beforeSnapshot = captureBeforeSnapshot(ctx.el, { isVisible: h.visible, exclude });
     const zone = outline1.zone?.isConnected ? outline1.zone : beforeSnapshot.zone;
     const guard = createValueGuard(null, h);
     guard.remember(ctx.el);
@@ -1328,7 +1497,10 @@
           const why = h.click(triggerEl, ctx);
           if (why) { guard.restore({ userEdited: ctx.userEdited, reason: why }); return { ok: false, reason: why }; }
         }
-        if (String(value || "").trim()) h.type(inputEl, String(value).trim(), ctx);
+        if (String(value || "").trim()) {
+          h.type(inputEl, String(value).trim(), ctx);
+          guard.noteWritten(inputEl);
+        }
       } else if (triggerEl) {
         const why = h.click(triggerEl, ctx);
         if (why) { guard.restore({ userEdited: ctx.userEdited, reason: why }); return { ok: false, reason: why }; }
@@ -1336,7 +1508,7 @@
         return { ok: false, reason: "unsupported_control" };
       }
 
-      // 等待页面出现新的可见元素或新层（先等 160ms；若模型指向的是控件外层容器且未展开，再点其内部的 anchor 元素一次）。
+      // 等待页面出现归属当前控件的新层（校验 ARIA 关联 / 包含关系 / 位置，排除无关页面提示）。
       const hasFresh = () => {
         const rootNode = ctx.el.getRootNode?.();
         const roots = rootNode && rootNode !== doc ? [rootNode, doc.body] : [doc.body];
@@ -1344,7 +1516,11 @@
           if (!root?.querySelectorAll) continue;
           for (const el of root.querySelectorAll("*")) {
             if (SKIP_TAGS.has(el.tagName) || exclude(el)) continue;
-            if (h.visible(el) && !beforeSnapshot.visible.has(el) && squash(el.textContent) !== "") return el;
+            if (!h.visible(el) || beforeSnapshot.visible.has(el) || squash(el.textContent) === "") continue;
+            const candLayer = layerOf(el, { anchor: ctx.el, zone, beforeSnapshot });
+            if (layerBelongsToControl(candLayer, { anchor: ctx.el, triggerEl, inputEl, zone, root: ctx.entry?.root, isVisible: h.visible })) {
+              return candLayer;
+            }
           }
         }
         return null;
@@ -1361,12 +1537,13 @@
         guard.restore({ userEdited: ctx.userEdited, reason: appeared.reason });
         return { ok: false, reason: appeared.reason };
       }
-      const freshLayer = appeared.value ? layerOf(appeared.value, { anchor: ctx.el, zone, beforeSnapshot }) : null;
+      const freshLayer = appeared.value || null;
+      guard.watch(ctx);
       const dismiss = async (reason = "") => {
         guard.restore({ userEdited: ctx.userEdited, reason });
-        if (freshLayer) await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
+        if (freshLayer && !ctx.userEdited) await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
       };
-      return { ok: true, beforeSnapshot, freshLayer, savedValues: guard.saved, dismiss };
+      return { ok: true, beforeSnapshot, freshLayer, savedValues: guard, dispose: () => guard.dispose(), dismiss };
     } catch {
       guard.restore({ userEdited: ctx.userEdited, reason: "operation_failed" });
       return { ok: false, reason: "operation_failed" };
@@ -1390,9 +1567,14 @@
     let livePopup = null, liveConfirm = null, liveDisplay = null, liveInput = null, liveZone = null;
     let beforeSnapshot = null;
     let activeLayer = null;
-    const cleanup = async (reason = "") => {
-      guard.restore({ userEdited: ctx.userEdited, reason });
+    const dismissOnly = async () => {
+      guard.dispose();
       if (activeLayer) await dismissPopup(ctx, activeLayer, ctx.el, liveZone, h, { force: true });
+    };
+    const cleanup = async (reason = "") => {
+      const res = guard.restore({ userEdited: ctx.userEdited, reason });
+      if (activeLayer) await dismissPopup(ctx, activeLayer, ctx.el, liveZone, h, { force: true });
+      return res;
     };
 
     try {
@@ -1468,6 +1650,7 @@
           if (stopped) { await cleanup(stopped); return { reason: stopped }; }
           h.focus(targetInput);
           h.write(targetInput, expected, ctx);
+          guard.noteWritten(targetInput);
           h.input(targetInput);
           const displayEl = (liveDisplay?.isConnected ? liveDisplay : null)
             || (displaySpec ? locateNode(displaySpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url, allowForbidden: true }) : null) || targetInput;
@@ -1485,10 +1668,10 @@
           const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
           if (done.reason) {
             const r = done.reason === "verification_timeout" ? "selection_not_committed" : done.reason;
-            await cleanup(r);
-            return { reason: r };
+            const cleaned = await cleanup(r);
+            return { reason: r, ...(cleaned.unrecovered ? { unrecoveredWrite: true } : {}) };
           }
-          return { accepted, cleanup };
+          return { accepted, cleanup, dismissOnly, dispose: () => guard.dispose() };
         }
       }
 
@@ -1512,6 +1695,7 @@
             if (why) { await cleanup(why); return { reason: why }; }
           }
           h.type(inEl, squash(desiredValue), ctx);
+          guard.noteWritten(inEl);
         } else if (trigEl) {
           const why = h.click(trigEl, ctx);
           if (why) { await cleanup(why); return { reason: why }; }
@@ -1590,13 +1774,13 @@
       }
 
       if (outcome?.reason) {
-        await cleanup(outcome.reason);
-        return outcome;
+        const cleaned = await cleanup(outcome.reason);
+        return { ...outcome, ...(cleaned.unrecovered ? { unrecoveredWrite: true } : {}) };
       }
-      return { ...outcome, cleanup };
+      return { ...outcome, cleanup, dismissOnly, dispose: () => guard.dispose() };
     } catch {
-      await cleanup("operation_failed");
-      return { reason: "operation_failed" };
+      const cleaned = await cleanup("operation_failed");
+      return { reason: "operation_failed", ...(cleaned.unrecovered ? { unrecoveredWrite: true } : {}) };
     }
   }
 
@@ -1625,6 +1809,7 @@
         const beforeSig = list.map((o) => o.full).join("\n");
         const query = helpers?.optionSearchText ? helpers.optionSearchText(desiredValue) : squash(desiredValue);
         h.write(searchIn, query, ctx);
+        guard?.noteWritten(searchIn);
         h.input(searchIn);
         const updated = await h.waitUntil(ctx, doc.documentElement, read, (cur) => cur.length > 0 && cur.map((o) => o.full).join("\n") !== beforeSig, Math.min(500, h.timeoutMs ?? 500));
         if (!updated.reason) {
@@ -1643,30 +1828,173 @@
     return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
   }
 
+  const MULTI_SUMMARY_PATTERN = /^(?:\+\s*\d+|已选\s*\d+\s*(?:项|个)?|\d+\s*(?:selected|items?|more))$/i;
+  const MULTI_IGNORE_LEAF = /^[×✕✖xX▼▾▴▲·•,，、;；|｜/／\s-]+$/;
+
+  function hasExplicitSelectionSemantics(list) {
+    return Array.isArray(list) && list.length > 0 && list.every((opt) => {
+      const el = opt?.node;
+      if (!el || el.nodeType !== 1) return false;
+      return el.hasAttribute("aria-selected") || el.hasAttribute("aria-checked")
+        || Boolean(el.querySelector?.('[aria-selected], [aria-checked], input[type="checkbox"]'));
+    });
+  }
+
+  function readExactMultiDisplay(displayEl, anchor, popupEl, knownTexts, isVisible, helpers, englishLevel) {
+    const rawItems = [];
+    const pushRaw = (text) => {
+      const v = squash(text);
+      if (!v || PLACEHOLDERISH.test(v) || MULTI_IGNORE_LEAF.test(v)) return;
+      rawItems.push(v);
+    };
+    const isSearchBox = (node) => node && node.tagName === "INPUT" && (node.type === "search" || (!node.readOnly && node.getAttribute("role") === "combobox"));
+    if (displayEl && displayEl.isConnected) {
+      if (displayEl.tagName === "INPUT") {
+        if (!isSearchBox(displayEl)) {
+          const val = squash(displayEl.value);
+          if (val && val !== squash(displayEl.getAttribute("placeholder"))) pushRaw(val);
+        }
+      } else {
+        const walker = displayEl.ownerDocument.createTreeWalker(displayEl, 4);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (!parent || SKIP_TAGS.has(parent.tagName)) continue;
+          if (popupEl && popupEl.contains(parent)) continue;
+          if (isVisible && !isVisible(parent)) continue;
+          if (parent.closest?.('[aria-hidden="true"]')) continue;
+          pushRaw(node.data);
+        }
+        if (!rawItems.length) {
+          for (const inp of displayEl.querySelectorAll("input:not([type=hidden])")) {
+            if (popupEl?.contains(inp) || isSearchBox(inp) || (isVisible && !isVisible(inp))) continue;
+            const val = squash(inp.value);
+            if (val && val !== squash(inp.getAttribute("placeholder"))) pushRaw(val);
+          }
+        }
+      }
+    }
+    if (!rawItems.length && anchor && anchor !== displayEl && anchor.tagName === "INPUT" && !isSearchBox(anchor)) {
+      const val = squash(anchor.value);
+      if (val && val !== squash(anchor.getAttribute("placeholder"))) pushRaw(val);
+    }
+    if (!rawItems.length) return { reliable: true, items: [] };
+
+    const matchesKnown = (token) => knownTexts.some((k) => textMatchesChoice(token, { text: k, full: k, value: k }, k, helpers, englishLevel));
+    const tokens = [];
+    for (const raw of rawItems) {
+      if (MULTI_SUMMARY_PATTERN.test(raw)) return { reliable: false, items: [] };
+      if (matchesKnown(raw)) {
+        tokens.push(raw);
+        continue;
+      }
+      const split = helpers?.splitMultipleValues ? helpers.splitMultipleValues(raw, knownTexts) : raw.split(/\s*[,，、;；|｜]\s*/).filter(Boolean);
+      if (!split.length) return { reliable: false, items: [] };
+      for (const piece of split) {
+        if (MULTI_SUMMARY_PATTERN.test(piece) || !matchesKnown(piece)) return { reliable: false, items: [] };
+        tokens.push(piece);
+      }
+    }
+    return { reliable: true, items: tokens };
+  }
+
+  function exactChoiceSetMatches(observedItems, wantedOpts, helpers, englishLevel) {
+    if (!Array.isArray(observedItems) || observedItems.length !== wantedOpts.length) return false;
+    const used = new Set();
+    for (const opt of wantedOpts) {
+      const idx = observedItems.findIndex((obs, i) => !used.has(i) && textMatchesChoice(obs, opt, opt.text, helpers, englishLevel));
+      if (idx < 0) return false;
+      used.add(idx);
+    }
+    return used.size === observedItems.length;
+  }
+
   async function runMultiSelect(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, englishLevel, helpers, custom, url, liveZone, clickOptionNode, clickConfirmIfNeeded }) {
     const doc = ctx.el.ownerDocument;
     const read = () => locateOptions(popupEl, optionSpec, { isVisible: h.visible, url });
     const ready = await h.waitUntil(ctx, doc.documentElement, read, (list) => list.length > 0);
     if (ready.reason) return { reason: ready.reason === "verification_timeout" ? "options_not_rendered" : ready.reason };
-    const wanted = helpers?.splitMultipleValues ? helpers.splitMultipleValues(desiredValue, ready.value.map((o) => o.text)) : [squash(desiredValue)].filter(Boolean);
+    const initialList = ready.value;
+    const knownTexts = initialList.map((o) => o.text);
+    const wanted = helpers?.splitMultipleValues ? helpers.splitMultipleValues(desiredValue, knownTexts) : [squash(desiredValue)].filter(Boolean);
     if (!wanted.length) return { reason: "no_option_match" };
-    const chosen = [];
+
+    // #677 CodeRabbit 7：第一下点击之前先把要选的项全部找出来，找不全一个都不点。
+    const planned = [];
+    const seenNodes = new Set();
     for (const part of wanted) {
-      const found = matchFromList(read(), part, ctx, helpers, custom, englishLevel);
+      const found = matchFromList(initialList, part, ctx, helpers, custom, englishLevel);
       if (!found.option) return { reason: found.reason || "no_option_match" };
-      const why = clickOptionNode(found.option.node);
-      if (why) return { reason: why };
-      chosen.push(found.option);
+      if (!seenNodes.has(found.option.node)) {
+        seenNodes.add(found.option.node);
+        planned.push({ part, option: found.option });
+      }
     }
+    const wantedOpts = planned.map((p) => p.option);
+    const allKnown = Array.from(new Set([...knownTexts, ...wanted]));
+
+    // #677 CodeRabbit 8 & 9：先读已有选中态；已经选上的多余项直接拒绝，已选上的目标项不再点击（免得反选取消）。
+    const explicit = hasExplicitSelectionSemantics(initialList);
+    const preDisplay = readExactMultiDisplay(displayEl, ctx.el, layerEl || popupEl, allKnown, h.visible, helpers, englishLevel);
+    const preSelectedOpts = explicit
+      ? initialList.filter((opt) => optionMarkedSelected(opt.node))
+      : (preDisplay.reliable
+        ? initialList.filter((opt) => preDisplay.items.some((item) => textMatchesChoice(item, opt, opt.text, helpers, englishLevel)))
+        : null);
+    if (preSelectedOpts === null) return { reason: "verification_timeout" };
+    const hasUnwantedPre = preSelectedOpts.some((opt) => !wantedOpts.some((w) => w.node === opt.node || textMatchesChoice(opt.text, w, w.text, helpers, englishLevel)));
+    if (hasUnwantedPre) return { reason: "selection_not_committed" };
+
+    let clickedAny = false;
+    for (const item of planned) {
+      const curList = read();
+      const found = matchFromList(curList, item.part, ctx, helpers, custom, englishLevel);
+      if (!found.option) {
+        return clickedAny
+          ? { reason: "verification_timeout", partialCommit: true }
+          : { reason: found.reason || "no_option_match" };
+      }
+      const already = hasExplicitSelectionSemantics(curList)
+        ? optionMarkedSelected(found.option.node)
+        : preSelectedOpts.some((pre) => pre.node === found.option.node || textMatchesChoice(pre.text, found.option, found.option.text, helpers, englishLevel));
+      if (already) continue;
+      const why = clickOptionNode(found.option.node);
+      if (why) return { reason: why, ...(clickedAny ? { partialCommit: true } : {}) };
+      clickedAny = true;
+    }
+
     const confirmWhy = clickConfirmIfNeeded();
-    if (confirmWhy) return { reason: confirmWhy };
-    const accepted = () => {
-      const shown = readDisplayValues(displayEl, ctx.el, popupEl, h.visible);
-      return chosen.every((opt) => shown.some((val) => norm(val).includes(norm(opt.text)) || textMatchesChoice(val, opt, opt.text, helpers, englishLevel)));
+    if (confirmWhy) return { reason: confirmWhy, ...(clickedAny ? { partialCommit: true } : {}) };
+
+    // 核对完整已选集合（不能少也不能多）：弹窗开着且有显式选中态时两边都对；拿不到可靠集合按未确认（verification_timeout）处理。
+    const checkDisplayExact = () => {
+      const obs = readExactMultiDisplay(displayEl, ctx.el, layerEl || popupEl, allKnown, h.visible, helpers, englishLevel);
+      if (!obs.reliable) return { status: "unreliable" };
+      return exactChoiceSetMatches(obs.items, wantedOpts, helpers, englishLevel) ? { status: "ok" } : { status: "mismatch" };
     };
-    const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
-    if (done.reason) return { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason };
+    const checkPopupExact = () => {
+      if (!popupEl.isConnected || !h.visible(popupEl)) return { status: "closed" };
+      const curList = read();
+      if (!hasExplicitSelectionSemantics(curList)) return { status: "none" };
+      const selected = curList.filter((opt) => optionMarkedSelected(opt.node)).map((opt) => opt.text);
+      return exactChoiceSetMatches(selected, wantedOpts, helpers, englishLevel) ? { status: "ok" } : { status: "mismatch" };
+    };
+    const readyNow = () => {
+      const d = checkDisplayExact();
+      const p = checkPopupExact();
+      if (d.status !== "ok") return false;
+      if (p.status === "mismatch") return false;
+      return true;
+    };
+    const done = await h.waitUntil(ctx, doc.documentElement, readyNow, Boolean);
+    if (done.reason) {
+      const d = checkDisplayExact();
+      if (done.reason === "verification_timeout" && d.status === "unreliable") {
+        return { reason: "verification_timeout", ...(clickedAny ? { partialCommit: true } : {}) };
+      }
+      return { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason, ...(clickedAny ? { partialCommit: true } : {}) };
+    }
     await dismissPopup(ctx, layerEl || popupEl, ctx.el, liveZone, h);
+    const accepted = () => checkDisplayExact().status === "ok";
     return { accepted };
   }
 
@@ -1731,10 +2059,12 @@
           return null;
         }, Boolean);
         if (nextReady.reason) return { reason: nextReady.reason === "verification_timeout" ? "cascade_timeout" : nextReady.reason };
-        if (nextReady.value.closed) break;
+        // #677 CodeRabbit 10：还没选到最后一级弹层就关了，直接算失败，不能拿部分路径核对通过。
+        if (nextReady.value.closed) return { reason: "selection_not_committed" };
         colIndex = nextReady.value.nextCol;
       }
     }
+    if (chosenLabels.length < parts.length) return { reason: "selection_not_committed" };
 
     const confirmWhy = clickConfirmIfNeeded();
     if (confirmWhy) return { reason: confirmWhy };
@@ -1751,6 +2081,7 @@
     if (box && !box.readOnly && !box.disabled && !forbiddenReason(box, url) && squash(box.value) !== wanted) {
       h.focus(box);
       h.type(box, wanted, ctx);
+      guard?.noteWritten(box);
       const refreshed = await h.waitUntil(ctx, doc.documentElement, () => {
         if (currentPopup?.isConnected && h.visible(currentPopup) && locateOptions(currentPopup, optionSpec, { isVisible: h.visible, url }).length) return currentPopup;
         return locatePopup(popupSpec, { doc, anchor: ctx.el, zone: liveZone, beforeSnapshot, isVisible: h.visible, exclude, optionSpec, url });
@@ -1768,6 +2099,10 @@
     // 2. 弹层关闭，且该选项进入了选中状态（aria-selected / aria-checked / selected 类名）。
     const optionNode = found.option.node;
     const wasSelected = optionMarkedSelected(optionNode);
+    const separateDisplayOk = () => Boolean(displayEl && displayEl !== box && displayEl.isConnected)
+      && readDisplayValuesExcluding(displayEl, box, currentPopup, h.visible).some((val) => textMatchesChoice(val, found.option, wanted, helpers, false));
+    // 如果点选项之前 display 就已经显示了输入的搜索词（实时镜像），不能把它当成点选项产生的选中证据。
+    const displayMatchedBeforeClick = separateDisplayOk();
     let selectedObserved = false;
     const checkSelected = () => {
       if (selectedObserved) return;
@@ -1792,12 +2127,10 @@
       const why = clickOptionNode(optionNode);
       checkSelected();
       if (why) return { reason: why };
-      const separateDisplayOk = () => Boolean(displayEl && displayEl !== box && displayEl.isConnected)
-        && readDisplayValuesExcluding(displayEl, box, currentPopup, h.visible).some((val) => textMatchesChoice(val, found.option, wanted, helpers, false));
       const popupClosed = () => !currentPopup.isConnected || !h.visible(currentPopup);
       const accepted = () => {
         checkSelected();
-        if (separateDisplayOk()) return true;
+        if (!displayMatchedBeforeClick && separateDisplayOk()) return true;
         if (popupClosed() && selectedObserved) {
           return !box || !box.isConnected || textMatchesChoice(box.value, found.option, wanted, helpers, false);
         }
@@ -1926,6 +2259,7 @@
     if (done.reason === "verification_timeout" && editableInput && calLayer.isConnected && h.visible(calLayer) && !h.stop(ctx, true)) {
       guard?.remember(editableInput);
       h.write(editableInput, expected, ctx);
+      guard?.noteWritten(editableInput);
       h.input(editableInput);
       await new Promise((resolve) => setTimeout(resolve, 20));
       const cell = clickTargetCell();

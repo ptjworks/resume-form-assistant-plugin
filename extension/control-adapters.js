@@ -409,8 +409,27 @@
 
     async function operate(target, desiredValue, options = {}) {
       if (target?.recipeOp && !options.skipRecipeOp && scope.ResumeProControlFallback) {
-        const replayed = await operateFallback(target, desiredValue, { ...options, recipeOp: target.recipeOp });
-        if (replayed.ok || ['cancelled', 'value_changed'].includes(replayed.reason)) return replayed;
+        const el = target?.kind === 'element' ? target.element : target;
+        const preValue = isInput(el) || isA(el, 'HTMLTextAreaElement') ? String(el.value ?? '') : null;
+        const preText = preValue === null && el && typeof el.textContent === 'string' ? String(el.textContent) : null;
+        let replayWrote = false;
+        const replayed = await operateFallback(target, desiredValue, {
+          ...options,
+          recipeOp: target.recipeOp,
+          onWrite: () => { replayWrote = true; }
+        });
+        if (replayed.ok || ['cancelled', 'value_changed', 'validation_not_cleared'].includes(replayed.reason)) {
+          if (replayWrote) options.onWrite?.();
+          return replayed;
+        }
+        // #677 CodeRabbit 2：只有回放干净恢复到操作前状态、没有遗留已提交变动时，才退回普通填写；否则如实报失败。
+        const connected = Boolean(el && el.isConnected !== false);
+        const restored = connected && (preValue !== null ? String(el.value ?? '') === preValue
+          : preText !== null ? String(el.textContent ?? '') === preText : true);
+        if (!restored || replayed.observed?.unrecoveredWrite || replayed.observed?.partialCommit) {
+          if (replayWrote) options.onWrite?.();
+          return { ...replayed, observed: { ...replayed.observed, replayUnrecovered: true } };
+        }
         return operate(target, desiredValue, { ...options, skipRecipeOp: true });
       }
       const el = target?.kind === 'element' ? target.element : target;
@@ -1074,7 +1093,7 @@
       try {
         const opened = await fb.openForStep2(ctx, host, options);
         if (!opened?.ok) return result(false, opened?.reason || 'operation_failed', ctx);
-        return { ...result(true, '', ctx), beforeSnapshot: opened.beforeSnapshot, freshLayer: opened.freshLayer, savedValues: opened.savedValues, dismiss: opened.dismiss };
+        return { ...result(true, '', ctx), beforeSnapshot: opened.beforeSnapshot, freshLayer: opened.freshLayer, savedValues: opened.savedValues, dispose: opened.dispose, dismiss: opened.dismiss };
       } catch {
         return result(false, 'operation_failed', ctx);
       } finally {
@@ -1093,20 +1112,42 @@
       }
       const unwatch = watchFallback(ctx);
       let outcome = null;
+      const inspect = () => {
+        if (deps.inspectText) {
+          const verdict = deps.inspectText(ctx.el, String(ctx.el.value ?? ''), true);
+          if (verdict && !verdict.ok) return verdict;
+        }
+        if (ctx.el.getAttribute?.('aria-invalid') === 'true' || ctx.entry?.root?.getAttribute?.('aria-invalid') === 'true') {
+          return { ok: false, reason: 'validation_not_cleared' };
+        }
+        return { ok: true, reason: '' };
+      };
       try {
         outcome = await fb.execute(ctx, desiredValue, host, options);
-        if (outcome?.reason) return result(false, outcome.reason, ctx);
-        if (outcome?.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
-        const verified = await verify(ctx, outcome.accepted);
-        if (!verified.ok) {
-          await outcome.cleanup?.(verified.reason);
-          return verified;
+        if (outcome?.reason) {
+          return result(false, outcome.reason, ctx, {
+            ...(outcome.unrecoveredWrite ? { unrecoveredWrite: true } : {}),
+            ...(outcome.partialCommit ? { partialCommit: true } : {})
+          });
         }
-        checks.set(ctx.el, { ctx, accepted: outcome.accepted });
+        if (outcome?.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+        ctx.acceptedOnce = outcome.accepted();
+        const verified = await verify(ctx, outcome.accepted, inspect);
+        if (!verified.ok) {
+          if (verified.reason === 'validation_not_cleared' && options.recipeOp) {
+            checks.set(ctx.el, { ctx, accepted: outcome.accepted, inspect });
+            await outcome.dismissOnly?.();
+            return verified;
+          }
+          const cleaned = await outcome.cleanup?.(verified.reason);
+          return result(false, verified.reason, ctx, cleaned?.unrecovered ? { unrecoveredWrite: true } : {});
+        }
+        outcome.dispose?.();
+        checks.set(ctx.el, { ctx, accepted: outcome.accepted, inspect });
         return verified;
       } catch {
-        await outcome?.cleanup?.('operation_failed');
-        return result(false, 'operation_failed', ctx);
+        const cleaned = await outcome?.cleanup?.('operation_failed');
+        return result(false, 'operation_failed', ctx, cleaned?.unrecovered ? { unrecoveredWrite: true } : {});
       } finally {
         unwatch();
       }

@@ -4902,7 +4902,7 @@
               url: entryDocument(element)?.URL || location.href
             })) {
               fallbackQueue.push({
-                match, element, fieldMeta, reason,
+                match, element, fieldMeta, reason, recordFailure,
                 labelEntry: unfilledLabels.length > labels ? unfilledLabels[labels] : null,
                 controlEntry: unfilledControls.length > controls ? unfilledControls[controls] : null,
                 privateEntry: privateUnfilled.length > privates ? privateUnfilled[privates] : null,
@@ -4956,6 +4956,14 @@
           const prepared = [];
           for (const item of fallbackQueue) {
             if (!isFieldBindingCurrent(item.element) || item.element.kind !== "element" || item.element.element?.isConnected === false) continue;
+            const recErr = item.recordFailure?.();
+            if (recErr) {
+              if (item.controlEntry) {
+                item.controlEntry.reasonCode = recErr;
+                item.controlEntry.reason = TEXT_FILL_FAILURE_LABELS[recErr] || item.controlEntry.reason;
+              }
+              continue;
+            }
             const snap = fillValueSnapshot(item.element);
             if (snap !== null && snap !== approvedValues.get(item.element)) continue;
             const doc = entryDocument(item.element);
@@ -5028,123 +5036,160 @@
               }
               const openedList = [];
               const multi = survivors.length > 1;
-              for (const p of survivors) {
-                if (!isCurrent() || overwriteDeclined) break;
-                const opened = await controlOperator.openFallbackControl(p.element, {
-                  step1: p.step1, outline1: p.outline1, value: p.match.value, url: p.url, exclude,
-                  beforeWrite: makeBeforeWrite(p.element, approvedValues.get(p.element)),
-                  isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element)
-                });
-                if (overwriteDeclined || !isCurrent()) {
-                  if (opened?.ok) await opened.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
-                  break;
-                }
-                if (!opened?.ok) continue;
-                let outline2 = null;
-                let meta2 = null;
-                try {
-                  outline2 = fb.localOutline({
-                    doc: p.doc, anchor: p.element.element, beforeSnapshot: opened.beforeSnapshot || p.outline1.snapshot,
-                    url: p.url, redact: outlineRedact, isVisible: isVisibleInOwnDocument, exclude
-                  });
-                  meta2 = fb.captureOutlineMeta(outline2, {
-                    anchor: p.element.element, zone: outline2.zone, url: p.url, isVisible: isVisibleInOwnDocument, redact: strictRedact
-                  });
-                } catch {
-                  outline2 = null;
-                }
-                if (multi) {
-                  await opened.dismiss?.();
-                } else {
-                  p.approvedAfterOpen = fillValueSnapshot(p.element);
-                }
-                if (!outline2?.text) {
-                  if (!multi) await opened.dismiss?.();
-                  continue;
-                }
-                openedList.push({ ...p, opened, outline2, meta2 });
-              }
-              const openedById = new Map(openedList.map(p => [p.id, p]));
-              const packed2 = openedList.length && isCurrent() && !overwriteDeclined
-                ? fb.packBatchItems(2, openedList.map(p => ({
-                  id: p.id, outline: p.outline2.text, refs: [...p.outline2.refs.keys()], forbidden: [...p.outline2.forbidden]
-                }))) : { kept: [], dropped: [] };
-              markFallbackDropped(packed2.dropped, openedById);
-              const step2Payload = packed2.kept;
-              if (step2Payload.length) {
-                button.textContent = "正在识别难操作控件...";
-                fallbackRequestId = `${requestId}-fb-2`;
-                deep.onRequest?.(fallbackRequestId);
-                diagnostics.calls = (Number(diagnostics.calls) || 0) + 1;
-                let reply2 = null;
-                try {
-                  reply2 = await self.ResumeProAIClient.send({ type: "AI_CONTROL_FALLBACK", requestId: fallbackRequestId, step: 2, items: step2Payload });
-                } catch {
-                  reply2 = null;
-                }
-                fallbackRequestId = null;
-                button.textContent = "正在填写网页...";
-                const sentIds = new Set(step2Payload.map(item => item.id));
-                for (const p of openedList) {
-                  if (!isCurrent() || overwriteDeclined) {
-                    if (!multi) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
-                    break;
-                  }
-                  const step2 = sentIds.has(p.id) && reply2?.success && reply2.answers
-                    ? fb.applyForbidden(reply2.answers[p.id], p.outline2.forbidden) : null;
-                  if (!step2?.valid || step2.giveUp || step2.forbiddenPick) {
-                    if (!multi) await p.opened?.dismiss?.();
+              try {
+                for (const p of survivors) {
+                  if (!isCurrent() || overwriteDeclined) break;
+                  // #677 CodeRabbit 1：探测前再过一次 recordFailure()，公司、学校等依赖记录变了就不碰。
+                  const preProbeErr = p.recordFailure?.();
+                  if (preProbeErr) {
+                    if (p.controlEntry) {
+                      p.controlEntry.reasonCode = preProbeErr;
+                      p.controlEntry.reason = TEXT_FILL_FAILURE_LABELS[preProbeErr] || p.controlEntry.reason;
+                    }
                     continue;
                   }
-                  const expectedSnap = p.approvedAfterOpen !== undefined ? p.approvedAfterOpen : approvedValues.get(p.element);
-                  const res = await controlOperator.operateFallback(p.element, p.match.value, {
-                    step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
-                    savedValues: multi ? null : p.opened?.savedValues,
-                    url: p.url, exclude,
-                    beforeWrite: makeBeforeWrite(p.element, expectedSnap),
-                    isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element)
+                  const opened = await controlOperator.openFallbackControl(p.element, {
+                    step1: p.step1, outline1: p.outline1, value: p.match.value, url: p.url, exclude,
+                    beforeWrite: makeBeforeWrite(p.element, approvedValues.get(p.element)),
+                    isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element) && !p.recordFailure?.()
                   });
                   if (overwriteDeclined || !isCurrent()) {
-                    if (!multi && !res?.ok) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
+                    if (opened?.ok) await opened.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
                     break;
                   }
-                  if (res?.ok) {
-                    textFillFailures.delete(p.element.element);
-                    if (p.labelEntry !== null) {
-                      const idx = unfilledLabels.lastIndexOf(p.labelEntry);
-                      if (idx >= 0) unfilledLabels.splice(idx, 1);
-                    }
-                    if (p.controlEntry) {
-                      const idx = unfilledControls.indexOf(p.controlEntry);
-                      if (idx >= 0) unfilledControls.splice(idx, 1);
-                    }
-                    if (p.privateEntry) {
-                      const idx = privateUnfilled.indexOf(p.privateEntry);
-                      if (idx >= 0) privateUnfilled.splice(idx, 1);
-                    }
-                    if (p.wasUnconfirmed) unconfirmedCount = Math.max(0, unconfirmedCount - 1);
-                    filledCount += 1;
-                    if (res.observed?.dayDefaulted) {
-                      dayDefaultedControls.add(p.element.element);
-                      dayDefaulted += 1;
-                    }
-                    const confirmedForRecipe = Boolean(p.element.deepRef && controlOperator.check(p.element)?.ok);
-                    const op = confirmedForRecipe ? fb.buildRecipeOp({
-                      step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
-                      anchor: p.element.element, url: p.url, redact: strictRedact, isVisible: isVisibleInOwnDocument
-                    }) : null;
-                    verifiedControls.push({
-                      element: p.element, fieldMeta: p.fieldMeta, value: p.match.value, after: fillValueSnapshot(p.element),
-                      isNew: newFieldIds.has(p.match.fieldId), fieldId: p.match.fieldId,
-                      ...(op ? { fallbackOp: { deepRef: p.element.deepRef, op } } : {})
+                  if (!opened?.ok) continue;
+                  let outline2 = null;
+                  let meta2 = null;
+                  try {
+                    outline2 = fb.localOutline({
+                      doc: p.doc, anchor: p.element.element, beforeSnapshot: opened.beforeSnapshot || p.outline1.snapshot,
+                      url: p.url, redact: outlineRedact, isVisible: isVisibleInOwnDocument, exclude
                     });
-                    highlightFilledField(p.element, p.match.value);
-                  } else if (!multi) {
-                    await p.opened?.dismiss?.(res?.reason || "");
+                    meta2 = fb.captureOutlineMeta(outline2, {
+                      anchor: p.element.element, zone: outline2.zone, url: p.url, isVisible: isVisibleInOwnDocument, redact: strictRedact
+                    });
+                  } catch {
+                    outline2 = null;
                   }
+                  if (multi) {
+                    await opened.dismiss?.();
+                  } else {
+                    p.approvedAfterOpen = fillValueSnapshot(p.element);
+                  }
+                  if (!outline2?.text) {
+                    if (!multi) await opened.dismiss?.();
+                    continue;
+                  }
+                  openedList.push({ ...p, opened, outline2, meta2 });
                 }
-              } else {
-                for (const p of openedList) if (!multi) await p.opened?.dismiss?.();
+                const openedById = new Map(openedList.map(p => [p.id, p]));
+                const packed2 = openedList.length && isCurrent() && !overwriteDeclined
+                  ? fb.packBatchItems(2, openedList.map(p => ({
+                    id: p.id, outline: p.outline2.text, refs: [...p.outline2.refs.keys()], forbidden: [...p.outline2.forbidden]
+                  }))) : { kept: [], dropped: [] };
+                markFallbackDropped(packed2.dropped, openedById);
+                const step2Payload = packed2.kept;
+                if (step2Payload.length) {
+                  button.textContent = "正在识别难操作控件...";
+                  fallbackRequestId = `${requestId}-fb-2`;
+                  deep.onRequest?.(fallbackRequestId);
+                  diagnostics.calls = (Number(diagnostics.calls) || 0) + 1;
+                  let reply2 = null;
+                  try {
+                    reply2 = await self.ResumeProAIClient.send({ type: "AI_CONTROL_FALLBACK", requestId: fallbackRequestId, step: 2, items: step2Payload });
+                  } catch {
+                    reply2 = null;
+                  }
+                  fallbackRequestId = null;
+                  button.textContent = "正在填写网页...";
+                  const sentIds = new Set(step2Payload.map(item => item.id));
+                  for (const p of openedList) {
+                    if (!isCurrent() || overwriteDeclined) {
+                      if (!multi) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
+                      break;
+                    }
+                    const step2 = sentIds.has(p.id) && reply2?.success && reply2.answers
+                      ? fb.applyForbidden(reply2.answers[p.id], p.outline2.forbidden) : null;
+                    if (!step2?.valid || step2.giveUp || step2.forbiddenPick) {
+                      if (!multi) await p.opened?.dismiss?.();
+                      continue;
+                    }
+                    // #677 CodeRabbit 1：最终写入前再过一次 recordFailure()。
+                    const preWriteErr = p.recordFailure?.();
+                    if (preWriteErr) {
+                      if (!multi) await p.opened?.dismiss?.();
+                      if (p.controlEntry) {
+                        p.controlEntry.reasonCode = preWriteErr;
+                        p.controlEntry.reason = TEXT_FILL_FAILURE_LABELS[preWriteErr] || p.controlEntry.reason;
+                      }
+                      continue;
+                    }
+                    const expectedSnap = p.approvedAfterOpen !== undefined ? p.approvedAfterOpen : approvedValues.get(p.element);
+                    const res = await controlOperator.operateFallback(p.element, p.match.value, {
+                      step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
+                      savedValues: multi ? null : p.opened?.savedValues,
+                      url: p.url, exclude,
+                      beforeWrite: makeBeforeWrite(p.element, expectedSnap),
+                      isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element) && !p.recordFailure?.()
+                    });
+                    if (overwriteDeclined || !isCurrent()) {
+                      if (!multi && !res?.ok) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
+                      break;
+                    }
+                    if (res?.ok) {
+                      textFillFailures.delete(p.element.element);
+                      if (p.labelEntry !== null) {
+                        const idx = unfilledLabels.lastIndexOf(p.labelEntry);
+                        if (idx >= 0) unfilledLabels.splice(idx, 1);
+                      }
+                      if (p.controlEntry) {
+                        const idx = unfilledControls.indexOf(p.controlEntry);
+                        if (idx >= 0) unfilledControls.splice(idx, 1);
+                      }
+                      if (p.privateEntry) {
+                        const idx = privateUnfilled.indexOf(p.privateEntry);
+                        if (idx >= 0) privateUnfilled.splice(idx, 1);
+                      }
+                      if (p.wasUnconfirmed) unconfirmedCount = Math.max(0, unconfirmedCount - 1);
+                      filledCount += 1;
+                      if (res.observed?.dayDefaulted) {
+                        dayDefaultedControls.add(p.element.element);
+                        dayDefaulted += 1;
+                      }
+                      const confirmedForRecipe = Boolean(p.element.deepRef && controlOperator.check(p.element)?.ok);
+                      const op = confirmedForRecipe ? fb.buildRecipeOp({
+                        step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
+                        anchor: p.element.element, url: p.url, redact: strictRedact, isVisible: isVisibleInOwnDocument
+                      }) : null;
+                      verifiedControls.push({
+                        element: p.element, fieldMeta: p.fieldMeta, value: p.match.value, after: fillValueSnapshot(p.element),
+                        isNew: newFieldIds.has(p.match.fieldId), fieldId: p.match.fieldId,
+                        ...(op ? { fallbackOp: { deepRef: p.element.deepRef, op } } : {})
+                      });
+                      highlightFilledField(p.element, p.match.value);
+                    } else {
+                      if (!multi) await p.opened?.dismiss?.(res?.reason || "");
+                      if (res?.reason === "verification_timeout" && !p.wasUnconfirmed) {
+                        if (p.labelEntry !== null) {
+                          const idx = unfilledLabels.lastIndexOf(p.labelEntry);
+                          if (idx >= 0) unfilledLabels.splice(idx, 1);
+                        }
+                        unconfirmedCount += 1;
+                        if (p.controlEntry) {
+                          p.controlEntry.reasonCode = "verification_timeout";
+                          p.controlEntry.reason = TEXT_FILL_FAILURE_LABELS.verification_timeout || "未确认";
+                        }
+                      } else if (res?.reason === "validation_not_cleared" && p.controlEntry) {
+                        p.controlEntry.reasonCode = "validation_not_cleared";
+                        p.controlEntry.reason = TEXT_FILL_FAILURE_LABELS.validation_not_cleared || "页面仍提示无效";
+                      }
+                    }
+                  }
+                } else {
+                  for (const p of openedList) if (!multi) await p.opened?.dismiss?.();
+                }
+              } finally {
+                for (const p of openedList) p.opened?.dispose?.();
               }
             }
           }

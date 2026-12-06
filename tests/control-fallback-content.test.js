@@ -720,3 +720,191 @@ test("#677 评审 7：保存配方 op 前再核一次，事后被页面改回的
   assert.equal(Boolean(eduField?.op), false, "事后被改回的最高学历绝不保存 op");
   assert.equal(Boolean(nationField?.op), true, "复核仍通过的民族正常保存 op");
 });
+
+test("#677 CodeRabbit 1：兜底探测前和写入前复查 recordFailure，依赖的公司记录变了就不写", async (t) => {
+  const html = `<form>
+    <section class="work-row" id="work-1">
+      <div class="row"><label for="comp-in">公司名称</label><input id="comp-in" name="company" value="星辰科技"></div>
+      <div class="row"><label for="title-in">职位名称</label><div id="title-box" class="c_pick"><input id="title-in" name="title" readonly placeholder="请选择"><span id="title-trig" class="c_trig">▼</span></div></div>
+    </section>
+  </form>`;
+  let fallbackStep = 0;
+  let trigClicked = false;
+  let page;
+  page = buildRuntimePage({
+    html,
+    fill: () => ({
+      success: true,
+      matches: [{ fieldId: "deep-title", value: "后端工程师", workTitleCompany: { fieldId: "deep-comp", value: "星辰科技" } }],
+      diagnostics: { ruleMatches: 0, aiMatches: 1, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: (msg) => {
+      fallbackStep = msg.step;
+      // 第一问返回前，公司字段被页面改成另一家公司；兜底探测前必须发现 recordFailure 并放弃，不点开也不写入！
+      if (msg.step === 1) page.doc.getElementById("comp-in").value = "另一家公司";
+      const answers = {};
+      for (const item of msg.items) {
+        answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig/) }) };
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  const row = page.doc.getElementById("work-1");
+  const compEl = page.doc.getElementById("comp-in");
+  const titleEl = page.doc.getElementById("title-in");
+  const trig = page.doc.getElementById("title-trig");
+  trig.addEventListener("click", () => { trigClicked = true; });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const compItem = compEl.closest(".row");
+  const titleItem = titleEl.closest(".row");
+  const titleBox = page.doc.getElementById("title-box");
+  const deepFields = [
+    { fieldId: "deep-comp", controlKind: "text", label: "公司名称", group: "工作经历 1" },
+    { fieldId: "deep-title", controlKind: "custom-select", label: "职位名称", group: "工作经历 1" }
+  ];
+  const fieldMap = new Map([
+    ["deep-comp", {
+      kind: "element", element: compEl, root: compEl, controlKind: "text",
+      binding: { root: compEl, item: compItem, elements: [compEl], label: "公司名称", controlKind: "text", workTitleRow: row, workTitleRole: "company", section: "工作经历 1" }
+    }],
+    ["deep-title", {
+      kind: "element", element: titleEl, root: titleBox, controlKind: "unsupported-custom", deepRef: "e2",
+      binding: { root: titleBox, item: titleItem, elements: [titleEl], label: "职位名称", controlKind: "custom-select", workTitleRow: row, section: "工作经历 1" }
+    }]
+  ]);
+  const btn = page.doc.createElement("button");
+  const result = await page.w.ResumeProHighlightTest.handleAiFillClick(
+    { currentTarget: btn }, null,
+    { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+  );
+  assert.equal(fallbackStep, 1);
+  assert.equal(trigClicked, false, "公司记录变化后，探测前必须拦住，不能点开触发器");
+  assert.equal(titleEl.value, "");
+  assert.equal(result.filledCount, 0);
+  assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, 1, "被 recordFailure 拦住后不再发第二问");
+
+  // 子场景 B：探测通过后、第二问返回前公司字段才变化 -> 最终写入前必须拦住并收起已点开的弹层，绝不点选项写入。
+  let optClicked = false;
+  let popB = null;
+  let pageB;
+  pageB = buildRuntimePage({
+    html,
+    fill: () => ({
+      success: true,
+      matches: [{ fieldId: "deep-title", value: "后端工程师", workTitleCompany: { fieldId: "deep-comp", value: "星辰科技" } }],
+      diagnostics: { ruleMatches: 0, aiMatches: 1, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: (msg) => {
+      if (msg.step === 2) pageB.doc.getElementById("comp-in").value = "另一家公司";
+      const answers = {};
+      for (const item of msg.items) {
+        answers[item.id] = msg.step === 1
+          ? { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig/) }) }
+          : { valid: true, ...fullAnswer({ kind: "select", popup: findRef(item.outline, /ul \.c_tlist/), option: findRef(item.outline, /li \.c_topt/), display: findRef(item.outline, /input\[text\]/) }) };
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => pageB.cleanup());
+  const rowB = pageB.doc.getElementById("work-1");
+  const compB = pageB.doc.getElementById("comp-in");
+  const titleB = pageB.doc.getElementById("title-in");
+  const titleBoxB = pageB.doc.getElementById("title-box");
+  pageB.doc.getElementById("title-trig").addEventListener("click", () => {
+    if (popB) popB.remove();
+    popB = pageB.doc.createElement("ul");
+    popB.className = "c_tlist";
+    popB.innerHTML = `<li class="c_topt">后端工程师</li>`;
+    popB.firstChild.addEventListener("click", () => { optClicked = true; titleB.value = "后端工程师"; popB.remove(); });
+    pageB.doc.body.appendChild(popB);
+  });
+  pageB.doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && popB) { popB.remove(); popB = null; } }, true);
+  await new Promise((r) => setTimeout(r, 30));
+  const fieldMapB = new Map([
+    ["deep-comp", {
+      kind: "element", element: compB, root: compB, controlKind: "text",
+      binding: { root: compB, item: compB.closest(".row"), elements: [compB], label: "公司名称", controlKind: "text", workTitleRow: rowB, workTitleRole: "company", section: "工作经历 1" }
+    }],
+    ["deep-title", {
+      kind: "element", element: titleB, root: titleBoxB, controlKind: "unsupported-custom", deepRef: "e2",
+      binding: { root: titleBoxB, item: titleB.closest(".row"), elements: [titleB], label: "职位名称", controlKind: "custom-select", workTitleRow: rowB, section: "工作经历 1" }
+    }]
+  ]);
+  const resB = await pageB.w.ResumeProHighlightTest.handleAiFillClick(
+    { currentTarget: pageB.doc.createElement("button") }, null,
+    { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap: fieldMapB, stopped: () => false, report: { analysisCalls: 1 } }
+  );
+  assert.equal(optClicked, false, "最终写入前公司变了，绝不点击选项");
+  assert.equal(titleB.value, "");
+  assert.equal(popB?.isConnected ?? false, false, "拦住后应把已打开的弹层收起");
+  assert.equal(resB.filledCount, 0);
+});
+
+test("#677 CodeRabbit 2：兜底写入后页面仍标 aria-invalid 时不算填上、不记进配方 op", async (t) => {
+  const page = buildRuntimePage({
+    html: TWO_PICKERS_HTML,
+    analyze: (msg) => {
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" },
+            { ref: refOf("民族"), label: "民族", group: "基本信息", control: "custom-select" }
+          ]
+        }
+      };
+    },
+    fill: (msg) => {
+      const val = { "姓名": "测试用户", "最高学历": "硕士", "民族": "回族" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: val[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 3, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      };
+    },
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig_/) }) };
+        } else {
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "select",
+              popup: findRef(item.outline, /div \.c_list_wrap/),
+              option: findRef(item.outline, /div \.c_opt_cell/),
+              confirm: findRef(item.outline, /button \.c_ok "(?:确定|确认)"/),
+              display: findRef(item.outline, /input\[text\]/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  wireCustomPickers(page.doc);
+  // 最高学历一直带 aria-invalid="true"（页面校验不通过），民族正常通过。
+  page.doc.getElementById("edu-in").setAttribute("aria-invalid", "true");
+  await new Promise((r) => setTimeout(r, 30));
+
+  await page.panel({ type: "RESUME_PANEL_FILL" });
+  await page.waitUntil(async () => !(await page.panel({ type: "RESUME_PANEL_STATUS" })).busy);
+  page.doc.getElementById("name-in").value = "";
+
+  await page.panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+  await page.waitUntil(async () => !deep.ACTIVE.includes((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep.phase));
+  const savedRecipe = page.storageData[recipes.STORAGE_KEY]?.sites?.["jobs.example.test"]?.["/apply/*"];
+  assert.ok(savedRecipe);
+  const eduField = savedRecipe.fields.find((f) => f.label === "最高学历");
+  const nationField = savedRecipe.fields.find((f) => f.label === "民族");
+  assert.equal(Boolean(eduField?.op), false, "页面仍标 aria-invalid 的最高学历不记配方 op");
+  assert.equal(Boolean(nationField?.op), true, "校验通过的民族正常记配方 op");
+});
