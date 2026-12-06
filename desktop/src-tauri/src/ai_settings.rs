@@ -276,6 +276,12 @@ fn clean_preset(preset: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty() && is_valid_provider_id(value))
 }
 
+/// 只在地址是 `opencode.ai` 及其子域时保留 `opencode-go` 预设，其余一律置为 `None`。
+fn resolve_preset(preset: Option<String>, api_url: &str) -> Option<String> {
+    let preset = clean_preset(preset)?;
+    (preset == OPENCODE_GO_PRESET_ID && is_opencode_host(api_url)).then_some(preset)
+}
+
 pub fn save_provider(data_root: &Path, input: ProviderInput) -> Result<SaveOutcome, String> {
     validate(data_root, &input)?;
     let name = input.name.trim().to_string();
@@ -290,7 +296,7 @@ pub fn save_provider(data_root: &Path, input: ProviderInput) -> Result<SaveOutco
             let preset = if host_changed {
                 None
             } else {
-                incoming_preset.or_else(|| existing.preset.clone())
+                resolve_preset(incoming_preset.or_else(|| existing.preset.clone()), &api_url)
             };
             *existing = AiProvider { id: id.clone(), name, api_url, model, preset };
             (id, host_changed)
@@ -301,7 +307,8 @@ pub fn save_provider(data_root: &Path, input: ProviderInput) -> Result<SaveOutco
             }
             let id = uuid::Uuid::new_v4().to_string();
             let api_url = normalize_api_url(&input.api_url, DEFAULT_API_URL);
-            settings.providers.push(AiProvider { id: id.clone(), name, api_url, model, preset: incoming_preset });
+            let preset = resolve_preset(incoming_preset, &api_url);
+            settings.providers.push(AiProvider { id: id.clone(), name, api_url, model, preset });
             if active(&settings).is_none() {
                 settings.active_provider_id = Some(id.clone());
             }
@@ -1019,5 +1026,32 @@ mod tests {
         }).unwrap();
         assert!(moved.host_changed);
         assert_eq!(load(dir.path()).providers[0].preset, None);
+    }
+
+    #[test]
+    fn new_provider_with_non_opencode_url_clears_opencode_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = save_provider(dir.path(), ProviderInput {
+            id: None,
+            name: "第三方".into(),
+            api_url: "https://relay.example/v1".into(),
+            model: "m1".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        }).unwrap();
+        let saved = load(dir.path());
+        let found = saved.providers.iter().find(|p| p.id == other.provider_id).unwrap();
+        assert_eq!(found.preset, None, "非 OpenCode 地址新建时不应保留 opencode-go 预设");
+
+        // opencode.ai 子域新建时保留 opencode-go 预设。
+        let sub = save_provider(dir.path(), ProviderInput {
+            id: None,
+            name: "OpenCode 子域".into(),
+            api_url: "https://go.opencode.ai/v1".into(),
+            model: "m1".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        }).unwrap();
+        let saved = load(dir.path());
+        let found = saved.providers.iter().find(|p| p.id == sub.provider_id).unwrap();
+        assert_eq!(found.preset.as_deref(), Some(OPENCODE_GO_PRESET_ID));
     }
 }

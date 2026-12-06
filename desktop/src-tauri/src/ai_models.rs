@@ -430,6 +430,7 @@ enum CachedCatalog {
     Ready {
         models: HashMap<String, CatalogModel>,
         fetched_at: Instant,
+        last_refresh_failed_at: Option<Instant>,
     },
     Failed {
         failed_at: Instant,
@@ -446,7 +447,11 @@ impl CachedCatalog {
 }
 
 enum CatalogLookup {
-    Ready(HashMap<String, CatalogModel>, Duration),
+    Ready {
+        models: HashMap<String, CatalogModel>,
+        age: Duration,
+        refresh_cooling_down: bool,
+    },
     Failed,
 }
 
@@ -474,24 +479,50 @@ fn insert_cache_entry(key: CatalogCacheKey, entry: CachedCatalog) {
 fn store_cached_catalog(models_url: &str, api_key: &str, models: HashMap<String, CatalogModel>) {
     insert_cache_entry(
         catalog_cache_key(models_url, api_key),
-        CachedCatalog::Ready { models, fetched_at: Instant::now() },
+        CachedCatalog::Ready {
+            models,
+            fetched_at: Instant::now(),
+            last_refresh_failed_at: None,
+        },
     );
 }
 
+/// 仅在当前不存在未过期的 `Ready` 目录缓存时才写负缓存；
+/// 刷新已有目录失败时保留仍有效的 `Ready` 目录（仅记录刷新冷却时间），避免冲掉已知模型的路由。
 fn store_failed_catalog(models_url: &str, api_key: &str) {
-    insert_cache_entry(
-        catalog_cache_key(models_url, api_key),
-        CachedCatalog::Failed { failed_at: Instant::now() },
-    );
+    let key = catalog_cache_key(models_url, api_key);
+    if let Ok(mut cache) = catalog_cache().lock() {
+        if let Some(CachedCatalog::Ready { fetched_at, last_refresh_failed_at, .. }) = cache.get_mut(&key) {
+            if fetched_at.elapsed() < CATALOG_CACHE_TTL {
+                *last_refresh_failed_at = Some(Instant::now());
+                return;
+            }
+        }
+        if cache.len() >= MAX_CACHED_CATALOGS && !cache.contains_key(&key) {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, item)| item.timestamp())
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(key, CachedCatalog::Failed { failed_at: Instant::now() });
+    }
 }
 
 fn lookup_cached_catalog(models_url: &str, api_key: &str) -> Option<CatalogLookup> {
     let cache = catalog_cache().lock().ok()?;
     let entry = cache.get(&catalog_cache_key(models_url, api_key))?;
     match entry {
-        CachedCatalog::Ready { models, fetched_at } => {
+        CachedCatalog::Ready { models, fetched_at, last_refresh_failed_at } => {
             let age = fetched_at.elapsed();
-            (age < CATALOG_CACHE_TTL).then(|| CatalogLookup::Ready(models.clone(), age))
+            (age < CATALOG_CACHE_TTL).then(|| CatalogLookup::Ready {
+                models: models.clone(),
+                age,
+                refresh_cooling_down: last_refresh_failed_at
+                    .is_some_and(|failed_at| failed_at.elapsed() < CATALOG_FAILURE_TTL),
+            })
         }
         CachedCatalog::Failed { failed_at } => {
             (failed_at.elapsed() < CATALOG_FAILURE_TTL).then_some(CatalogLookup::Failed)
@@ -499,17 +530,33 @@ fn lookup_cached_catalog(models_url: &str, api_key: &str) -> Option<CatalogLooku
     }
 }
 
+/// 模型目录/列表的跳转校验：
+/// - 同源（同协议、同主机、同端口）允许跟随；
+/// - 同主机且双方都是各自默认端口（80 -> 443）的 `http -> https` 升级也允许跟随；
+/// - 其余跨主机、跨端口或 `https -> http` 降级一律停下，避免 Key 泄漏。
+fn allow_models_redirect(origin: &url::Url, target: &url::Url) -> bool {
+    let same_host = match (origin.host_str(), target.host_str()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    if !same_host {
+        return false;
+    }
+    let same_origin = origin.scheme() == target.scheme()
+        && origin.port_or_known_default() == target.port_or_known_default();
+    let http_to_https_upgrade = origin.scheme() == "http"
+        && target.scheme() == "https"
+        && origin.port_or_known_default() == Some(80)
+        && target.port_or_known_default() == Some(443);
+    same_origin || http_to_https_upgrade
+}
+
 fn build_models_client(timeout: Duration) -> Result<reqwest::Client, CommandError> {
-    // 只跟随同源跳转：跨源跳转一律停下，确保 `x-api-key` 和 `Authorization` 都不会泄漏给别的主机。
+    // 只跟随同源或同主机默认端口 http->https 升级跳转，其余一律停下，确保 Key 不泄漏给别的主机。
     let redirects = reqwest::redirect::Policy::custom(|attempt| {
-        let first = attempt.previous().first().cloned();
-        let stays = first.as_ref().is_some_and(|origin| {
-            origin.scheme() == attempt.url().scheme()
-                && origin.host_str().map(str::to_ascii_lowercase)
-                    == attempt.url().host_str().map(str::to_ascii_lowercase)
-                && origin.port_or_known_default() == attempt.url().port_or_known_default()
-        });
-        if stays && attempt.previous().len() <= MAX_REDIRECTS {
+        let allowed = !attempt.previous().is_empty()
+            && attempt.previous().iter().all(|prev| allow_models_redirect(prev, attempt.url()));
+        if allowed && attempt.previous().len() <= MAX_REDIRECTS {
             attempt.follow()
         } else {
             attempt.stop()
@@ -562,9 +609,12 @@ pub async fn resolve_catalog_route(
     let models_url = resolve_endpoints(provider_api_url).and_then(|e| e.models_url)?;
     match lookup_cached_catalog(&models_url, api_key) {
         Some(CatalogLookup::Failed) => return None,
-        Some(CatalogLookup::Ready(cached, age)) => {
+        Some(CatalogLookup::Ready { models: cached, age, refresh_cooling_down }) => {
             let resolved = resolve_model_from_catalog(&cached, provider_api_url, model_id);
-            if resolved != CatalogResolution::NotFound || age < CATALOG_MISS_REFRESH_AFTER {
+            if resolved != CatalogResolution::NotFound
+                || age < CATALOG_MISS_REFRESH_AFTER
+                || refresh_cooling_down
+            {
                 return Some(resolved);
             }
         }
@@ -1654,14 +1704,108 @@ mod tests {
 
         // 换了 Key 拿不到旧 Key 的目录。
         assert!(lookup_cached_catalog(url, "sk-key-b").is_none());
-        assert!(matches!(lookup_cached_catalog(url, "sk-key-a"), Some(CatalogLookup::Ready(m, _)) if m.contains_key("m1")));
+        assert!(matches!(lookup_cached_catalog(url, "sk-key-a"), Some(CatalogLookup::Ready { models, .. }) if models.contains_key("m1")));
 
         // 空目录整份替换旧缓存，不残留旧条目。
         store_cached_catalog(url, "sk-key-a", HashMap::new());
         match lookup_cached_catalog(url, "sk-key-a") {
-            Some(CatalogLookup::Ready(m, _)) => assert!(m.is_empty(), "旧条目不应残留：{m:?}"),
+            Some(CatalogLookup::Ready { models, .. }) => assert!(models.is_empty(), "旧条目不应残留：{models:?}"),
             _ => panic!("空目录应写入并替换旧缓存"),
         }
+    }
+
+    #[test]
+    fn redirect_policy_allows_same_origin_and_default_port_http_to_https_upgrade_only() {
+        let parse = |s: &str| url::Url::parse(s).unwrap();
+        // 同源、同主机默认端口 http->https 升级允许跟随。
+        assert!(allow_models_redirect(
+            &parse("http://api.example.com/v1/models"),
+            &parse("https://api.example.com/v1/models"),
+        ));
+        assert!(allow_models_redirect(
+            &parse("http://API.EXAMPLE.COM:80/v1/models"),
+            &parse("https://api.example.com:443/v2/models"),
+        ));
+        assert!(allow_models_redirect(
+            &parse("https://api.example.com/v1/models"),
+            &parse("https://api.example.com/v2/models"),
+        ));
+
+        // 跨主机、跨非默认端口、https->http 降级一律停下。
+        assert!(!allow_models_redirect(
+            &parse("http://api.example.com/v1/models"),
+            &parse("https://other.example.com/v1/models"),
+        ));
+        assert!(!allow_models_redirect(
+            &parse("https://api.example.com/v1/models"),
+            &parse("http://api.example.com/v1/models"),
+        ));
+        assert!(!allow_models_redirect(
+            &parse("http://api.example.com:8080/v1/models"),
+            &parse("https://api.example.com/v1/models"),
+        ));
+        assert!(!allow_models_redirect(
+            &parse("http://api.example.com/v1/models"),
+            &parse("https://api.example.com:8443/v1/models"),
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_preserves_still_valid_ready_catalog_cache() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let provider_url = format!("http://{addr}/v1/chat/completions");
+        let models_url = format!("http://{addr}/v1/models");
+        let api_key = "sk-preserve-ready";
+
+        // 预置一条 70 秒前拉到的有效 Ready 目录（超过 60 秒刷新门槛、未满 10 分钟 TTL）。
+        let mut initial = HashMap::new();
+        initial.insert(
+            "msg-model".into(),
+            CatalogModel {
+                id: "msg-model".into(),
+                recommended_api: Some("messages".into()),
+                apis: BTreeMap::from([("messages".into(), Some(format!("http://{addr}/anthropic/v1")))]),
+                max_output_tokens: Some(8000),
+                supports_temperature: Some(false),
+            },
+        );
+        insert_cache_entry(
+            catalog_cache_key(&models_url, api_key),
+            CachedCatalog::Ready {
+                models: initial,
+                fetched_at: Instant::now() - Duration::from_secs(70),
+                last_refresh_failed_at: None,
+            },
+        );
+
+        // 服务器只预期收到 1 次 /models 刷新请求并返回 500。
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        });
+
+        // 1. 查目录里没有的新模型触发刷新，刷新失败返回 None（由调用方按地址回退）。
+        assert_eq!(
+            resolve_catalog_route(&provider_url, api_key, "127.0.0.1", "unknown-model", Duration::from_secs(2)).await,
+            None
+        );
+        server.join().unwrap();
+
+        // 2. 未过期的 Ready 目录必须保留：已知的 messages 模型仍能命中缓存走 Messages，且不触发网络请求。
+        let known = resolve_catalog_route(&provider_url, api_key, "127.0.0.1", "msg-model", Duration::from_secs(2)).await;
+        assert!(
+            matches!(known, Some(CatalogResolution::Route(ref r)) if r.protocol == Protocol::Messages),
+            "刷新失败不应冲掉未过期的 Ready 目录：{known:?}"
+        );
+
+        // 3. 冷却期内再查未知模型也不重复打失败的 /models，直接返回 NotFound 回退按地址发。
+        assert_eq!(
+            resolve_catalog_route(&provider_url, api_key, "127.0.0.1", "unknown-model", Duration::from_secs(2)).await,
+            Some(CatalogResolution::NotFound)
+        );
     }
 
     #[tokio::test]

@@ -431,7 +431,7 @@ fn error_patterns() -> &'static ErrorPatterns {
     static PATTERNS: OnceLock<ErrorPatterns> = OnceLock::new();
     PATTERNS.get_or_init(|| ErrorPatterns {
         explicit_quota: Regex::new(
-            r"(?i)GoUsageLimitError|credit\s+balance|insufficient[ _-]?(?:balance|credits?|funds|quota)|out\s+of\s+credits|\b(?:rolling|weekly|monthly)\s+usage\s+limit\b|余额不足|额度(?:已)?(?:用完|用尽|不足)|配额(?:已)?(?:用完|用尽|不足)",
+            r"(?i)GoUsageLimitError|credit\s+balance\s+(?:is\s+)?(?:too\s+low|exhausted|depleted|insufficient|zero|empty)|insufficient[ _-]?(?:credit\s+balance|balance|credits?|funds|quota)|out\s+of\s+credits|\b(?:rolling|weekly|monthly)\s+usage\s+limit\b|余额不足|额度(?:已)?(?:用完|用尽|不足)|配额(?:已)?(?:用完|用尽|不足)",
         )
         .expect("explicit quota pattern"),
         rate_words: Regex::new(
@@ -500,8 +500,8 @@ async fn read_error_body(mut response: reqwest::Response, by: Option<tokio::time
 }
 
 fn http_status_error(status: u16, body: &str, host: &str) -> CommandError {
-    // 401/403 一律保持鉴权/权限错误，不做额度判断；400/429 只在明确额度证据出现时才归 402。
-    let quota = matches!(status, 400 | 429) && looks_like_quota(body);
+    // 400/401/403/429 只在结构化额度错误码或明确额度/余额不足文案命中时归 402，其余保持原状态码。
+    let quota = matches!(status, 400 | 401 | 403 | 429) && looks_like_quota(body);
     if quota {
         return CommandError {
             code: "AI_HTTP_402".into(),
@@ -533,7 +533,7 @@ async fn checked_status(
     let status = response.status();
     let code = status.as_u16();
     if !status.is_success() {
-        let body = if matches!(code, 400 | 429) {
+        let body = if matches!(code, 400 | 401 | 403 | 429) {
             read_error_body(response, by).await
         } else {
             String::new()
@@ -1607,10 +1607,22 @@ mod tests {
                 "Key 不对或没有权限",
             ),
             (
+                "401 Unauthorized",
+                serde_json::json!({ "error": { "code": "insufficient_quota", "message": "quota exhausted" } }),
+                "AI_HTTP_402",
+                "额度或余额不足",
+            ),
+            (
                 "403 Forbidden",
-                serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "本月额度已用完，insufficient balance" } }),
+                serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "not allowed" } }),
                 "AI_HTTP_403",
                 "Key 不对或没有权限",
+            ),
+            (
+                "403 Forbidden",
+                serde_json::json!({ "type": "error", "error": { "type": "GoUsageLimitError", "message": "Weekly usage limit reached", "limitName": "weekly" } }),
+                "AI_HTTP_402",
+                "额度或余额不足",
             ),
             (
                 "402 Payment Required",
@@ -1662,6 +1674,12 @@ mod tests {
             ),
             (
                 "400 Bad Request",
+                serde_json::json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "Invalid credit balance format" } }),
+                "AI_HTTP_400",
+                "HTTP 400",
+            ),
+            (
+                "400 Bad Request",
                 serde_json::json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "This model supports at most 8192 tokens per request" } }),
                 "AI_HTTP_400",
                 "HTTP 400",
@@ -1693,7 +1711,7 @@ mod tests {
     async fn messages_stream_error_events_map_to_matching_codes_without_leaking_body() {
         let cases = [
             // 先看 error.type：即使 message 里出现余额/额度词，仍先按 authentication_error / rate_limit_error 分类。
-            (serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "bad key secret, credit balance" } }), "AI_HTTP_401"),
+            (serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "bad key secret, credit balance is too low" } }), "AI_HTTP_401"),
             (serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "forbidden secret, insufficient balance" } }), "AI_HTTP_403"),
             (serde_json::json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down secret, weekly usage limit" } }), "AI_HTTP_429"),
             (serde_json::json!({ "type": "error", "error": { "type": "GoUsageLimitError", "message": "weekly limit secret", "limitName": "weekly" } }), "AI_HTTP_402"),
