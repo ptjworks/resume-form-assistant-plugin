@@ -1035,3 +1035,25 @@ test("#674 the follow-on session keeps the normal fill's fields for the submit-t
   assert.ok(controls.includes(page.inputs[0]), "filled by the normal fill");
   assert.ok(controls.includes(page.inputs[1]), "filled by the follow-on");
 });
+
+test("#674 the follow-on session takes over the unsynced count and a sync check that has not run yet", async () => {
+  let pending = null;
+  const page = deepPage({ existing: ["", "", ""], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: () => {
+      const session = page.helpers.getFillSession();
+      session.unsyncedControls.add(page.inputs[0]);
+      session.unsynced = 1;
+      page.helpers.scheduleUnsyncedCheck(session, null);
+      pending = page.timers.at(-1);
+      return threeFields();
+    } });
+  page.helpers.setSubmitCheckDelayMs(5000);
+  await oneClick(page);
+  assert.equal((await page.settle(ended)).phase, "completed");
+  const session = page.helpers.getFillSession();
+  assert.ok(session.followsFill, "this is the follow-on's own session");
+  assert.equal(session.unsynced, 1);
+  assert.equal(pending.cleared, true, "the old session's timer is cleared");
+  const again = page.timers.find((timer) => timer.id === session.checkTimer);
+  assert.ok(again && !again.cleared, "the check is scheduled again on the new session");
+});

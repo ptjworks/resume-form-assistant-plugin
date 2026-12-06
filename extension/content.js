@@ -4022,6 +4022,9 @@
       // 断开的、值被改过的照旧由同步和检查时排除。
       for (const [element, value] of prior?.controls || []) if (!session.controls.has(element)) session.controls.set(element, value);
       for (const element of prior?.unsyncedControls || []) if (session.controls.has(element)) session.unsyncedControls.add(element);
+      session.unsynced = session.unsyncedControls.size;
+      // 常规填写提交后还没跑的检查：开新会话时旧定时器被清掉了（checkTimer 留着编号），在新会话上照原来的表单再排一次。
+      if (prior && prior.checkTimer !== null) scheduleUnsyncedCheck(session, prior.checkForm ?? null);
     }
 
     try {
@@ -6859,6 +6862,7 @@
     if (session.checkTimer !== null) {
       window.clearTimeout(session.checkTimer);
     }
+    session.checkForm = form;
     session.checkTimer = window.setTimeout(() => {
       session.checkTimer = null;
       if (session !== fillSession) {
@@ -10459,6 +10463,7 @@
       recordFilledTextControl,
       finalSyncFillSession,
       checkUnsyncedControls,
+      scheduleUnsyncedCheck,
       getFillSession() {
         return fillSession;
       },
