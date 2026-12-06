@@ -36,7 +36,8 @@
     ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"]],
     ["薪资", ["薪资", "薪酬", "工资", "年薪", "月薪", "salary"]],
     ["现居住地", ["现居", "居住地", "居住城市", "当前城市", "所在城市", "所在地", "现住址", "currentcity", "location"]],
-    ["个人主页", ["主页", "博客", "作品集", "个人网站", "链接", "网址", "url", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "website", "blog", "link", "portfolio"], ["公司", "单位", "企业", "雇主", "company", "employer"]],
+    ["个人主页", ["个人主页", "个人网站", "博客", "作品集", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "blog", "portfolio"]],
+    ["个人主页", ["主页", "链接", "网址", "url", "link", "website"], ["公司", "单位", "企业", "雇主", "company", "employer", "学校", "院校", "大学", "学院", "school", "university", "college", "获奖", "奖项", "荣誉", "award", "证书", "certificate"]],
     ["地址", ["地址", "住址", "address"]],
     ["国家地区", ["国籍", "国家", "地区", "country", "region"]],
     ["工作经历", ["工作经历", "工作经验", "任职经历", "workexperience"]],
@@ -51,7 +52,7 @@
     ["证书", ["证书", "资格", "certificate"]],
     ["学校", ["学校", "院校", "大学", "学院", "高中", "school", "university", "college"]],
     ["研究方向", ["研究方向", "专业方向", "researchdirection", "researcharea", "researchinterest"]],
-    ["院系", ["院系", "系别"]],
+    ["院系", ["院系", "系别", "department"]],
     ["课程", ["课程", "专业课", "主修课", "course", "coursework"], ["开始", "结束", "起止", "起始", "时间", "日期", "date"]],
     ["专业", ["专业", "major", "specialty"], ["课程", "专业课", "主修课"]],
     ["学历", ["学历", "培养层次", "教育程度", "degree"]],
@@ -63,7 +64,7 @@
     ["描述", ["描述", "介绍", "评价", "说明", "内容", "职责", "业绩", "成果", "收获", "总结", "优势", "特长爱好", "兴趣爱好", "description", "summary", "achievement"]],
     ["姓名", ["姓名", "名字", "曾用名", "realname", "name"]]
   ].map(([name, words, exclude = []]) => [name, words.map(word => foldKind(word)), exclude.map(word => foldKind(word))]);
-  const KIND_NAMES = [...FIELD_KINDS.map(([name]) => name), "unknown"];
+  const KIND_NAMES = [...new Set(FIELD_KINDS.map(([name]) => name)), "unknown"];
   function foldKind(text) {
     return String(text ?? "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
   }
@@ -84,15 +85,17 @@
     return matched ? { section: experienceName(matched.section), index: Number(matched.index) } : null;
   }
 
-  // #301 仅用于判断 AI 漏配是否「资料里有」：先判社团/校园/学生/竞赛/科研，再判工作/实习（避免「社团任职经历」
-  // 命中「任职」借走工作经历），最后判项目（兼含工作/实习的合栏仍按工作放行）。
+  // #301 仅用于判断 AI 漏配是否「资料里有」：先判实习（避免「Student Internship Experience」命中 student），
+  // 再判社团/校园/学生/竞赛/科研，再判工作/任职（避免「社团任职经历」命中「任职」借走工作经历），
+  // 最后判项目（兼含工作/实习的合栏仍按工作放行）。
   function missSectionKind(group) {
     const text = String(group ?? "").normalize("NFKC").trim();
     if (!text) return "";
+    if (/实习|\bintern(?:ship)?s?\b/i.test(text)) return "";
     if (/社团|学生干部|学生工作|校园|校内|学生活动|社会实践|志愿|义工|club|campus|student|volunteer|extracurricular/i.test(text)) return "校园经历";
     if (/竞赛|比赛|赛事|competition|contest/i.test(text)) return "竞赛";
     if (/科研|学术|课题|research\s*experience/i.test(text)) return "科研经历";
-    if (/工作|实习|任职|employment|work\s*experience|internship/i.test(text)) return "";
+    if (/工作|任职|employment|work\s*experience/i.test(text)) return "";
     if (/项目|project/i.test(text)) return "项目经历";
     return "";
   }
@@ -585,8 +588,8 @@
     const tiers = ["default", "strong"];
     const tier = tiers.includes(d?.tierUsed) ? d.tierUsed : tiers.includes(d?.tierRequested) ? d.tierRequested : "default";
     const requests = Number.isInteger(d?.requests) && d.requests >= 0 ? d.requests + n(g.requests) : n(g.requests) > 0 ? n(g.requests) : null;
-    const rawStop = typeof d?.stopReason === "string" && d.stopReason ? d.stopReason
-      : typeof g.stopReason === "string" && g.stopReason ? g.stopReason : "";
+    const firstStop = typeof d?.stopReason === "string" && d.stopReason && d.stopReason !== "none" ? d.stopReason : "";
+    const rawStop = firstStop || (typeof g.stopReason === "string" && g.stopReason ? g.stopReason : "");
     const stopReason = !rawStop || rawStop === "none" ? "none" : AI_STOP_REASONS.includes(rawStop) ? rawStop : "other";
     const lines = [
       "[页面]",

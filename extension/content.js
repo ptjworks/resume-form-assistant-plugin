@@ -2122,14 +2122,7 @@
       }
     };
     pendingAutoReport = target;
-    return target;
-  }
-
-  function watchPendingAutoReport(target, requestId) {
-    if (!target || target.sent) return;
-    target.requestId = typeof requestId === "string" ? requestId : "";
-    target.started = true;
-    clearPendingAutoReportTimers(target);
+    // 从暂留这一刻起计算 15 分钟上限与每秒换页检查，避免 readDeepConsent / controller.start 卡住时报告长期悬挂。
     const cap = Number.isFinite(followOnReportTimeoutMs) && followOnReportTimeoutMs > 0
       ? followOnReportTimeoutMs : FOLLOW_ON_REPORT_TIMEOUT_MS;
     target.timer = window.setTimeout(() => {
@@ -2143,13 +2136,20 @@
       }
       if (location.href !== target.href) interruptPendingAutoReport(target, "stopped");
     }, 1000);
+    return target;
+  }
+
+  function watchPendingAutoReport(target, requestId) {
+    if (!target || target.sent) return;
+    target.requestId = typeof requestId === "string" ? requestId : "";
+    target.started = true;
   }
 
   function finishPendingAutoReport(report) {
     const target = pendingAutoReport;
-    if (!target || target.sent) return;
+    if (!target || target.sent || !target.started) return;
     const desc = deepController ? deepController.describe() : null;
-    if (target.requestId && desc?.requestId && desc.requestId !== target.requestId) return;
+    if (!target.requestId || desc?.requestId !== target.requestId) return;
     if (report && report.auto !== true) return;
     const phase = desc?.phase || "";
     const status = phase === "completed" || phase === "needs_action" ? "ran" : "interrupted";
@@ -6115,7 +6115,8 @@
       if (autoReportKind) {
         try {
           const hidden = feedbackAgreed ? privateText(privateHolder) : "";
-          if (reportControl) {
+          // 未同意自动报告时不把报告留到接着深度分析结束，照旧立刻交给后台按未同意丢弃，避免等待期间用户点同意后补发。
+          if (reportControl && feedbackAgreed) {
             reportControl.report = holdPendingAutoReport({ kind: autoReportKind, reportInput, hidden, session, href: fillUrl });
           } else {
             sendAutoFeedback(autoReportKind, reportInput, hidden);

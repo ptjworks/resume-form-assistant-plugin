@@ -159,6 +159,15 @@ test("ai_stop_reason、ai_requests、recipe_status 和 [接着深度分析] 遵�
   });
   assert.match(withCatchUp, /^ai_requests: 5$/m);
   assert.match(withCatchUp, /^ai_stop_reason: requests$/m);
+  // 首轮 stopReason 显式为 "none" 时不得盖住补填的 stopReason（requests / time）。
+  for (const catchReason of ["requests", "time"]) {
+    const out = core.fillReport({
+      ...base,
+      diagnostics: { errorCode: "none", requests: 2, stopReason: "none" },
+      grown: { found: 1, requests: 2, stopReason: catchReason }
+    });
+    assert.match(out, new RegExp(`^ai_stop_reason: ${catchReason}$`, "m"), `first=none + grown=${catchReason}`);
+  }
 
   // [接着深度分析]：未跑的状态只写 status；不在枚举里的 status 归 error。
   for (const status of ["not_needed", "not_allowed", "consent_off", "consent_ask", "error"]) {
@@ -631,6 +640,140 @@ test("3. 接着那次出错、取消、pagehide、换路由、超过等待上限
   });
   await timedOut.settle(finished);
   assert.equal(timedOut.autoReports().length, 1, "超时补发后即使深度分析完成也绝不重复发送");
+
+  // 3f. controller.start 一直不返回：从 holdPendingAutoReport 开始的 15 分钟上限照样触发发出，不悬挂、不重发
+  const startReached = deferred();
+  const startGate = deferred();
+  const hungStart = createFollowOnPage({
+    labels: ["姓名", "现居城市"],
+    failInputIndices: [1],
+    deepAnalysisApi: {
+      ...deep,
+      createController(deps) {
+        const inner = deep.createController(deps);
+        return {
+          ...inner,
+          start() {
+            startReached.resolve();
+            return startGate.promise;
+          }
+        };
+      }
+    }
+  });
+  hungStart.helpers.setFollowOnReportTimeoutMs(5000);
+  await tick();
+  const hungRun = hungStart.helpers.runOneClickFill({ currentTarget: hungStart.fillButton });
+  await startReached.promise;
+  assert.equal(hungStart.autoReports().length, 0, "start 卡住且未到时限时暂未发出");
+  const hungTimer = hungStart.timers.find((t) => !t.cleared && t.delay === 5000);
+  assert.ok(hungTimer, "holdPendingAutoReport 阶段就必须启动上限定时器");
+  hungTimer.cleared = true;
+  hungTimer.callback();
+  assert.equal(hungStart.autoReports().length, 1, "start 一直不返回，到时限照样发出");
+  assert.match(hungStart.autoReports()[0].report.diagnostics, /\[接着深度分析\]\nstatus: interrupted\noutcome: other\ncalls: 0\nanalysis_calls: 0\nfilled_more: 0/);
+  startGate.resolve({ ok: false, error: "expired" });
+  await hungRun;
+  assert.equal(hungStart.autoReports().length, 1, "事后 start 返回也绝不重复发送");
+});
+
+test("3b. finishPendingAutoReport 只处理 started 为真的目标；同步结束路径仍正常发出", async () => {
+  // 场景 A：A 的报告还在等 start（started === false），此时 B 触发 onFinish，绝不能把 A 带着 B 的计数发出去
+  let capturedOnFinish = null;
+  const startReached = deferred();
+  const startGate = deferred();
+  const crossRun = createFollowOnPage({
+    labels: ["姓名", "现居城市"],
+    failInputIndices: [1],
+    deepAnalysisApi: {
+      ...deep,
+      createController(deps) {
+        capturedOnFinish = deps.onFinish;
+        const inner = deep.createController(deps);
+        return {
+          ...inner,
+          start(opts) {
+            startReached.resolve();
+            return startGate.promise.then(() => inner.start(opts));
+          }
+        };
+      }
+    }
+  });
+  await tick();
+  const runPromise = crossRun.helpers.runOneClickFill({ currentTarget: crossRun.fillButton });
+  await startReached.promise;
+  assert.equal(typeof capturedOnFinish, "function");
+  capturedOnFinish({ auto: true, calls: 6, analysisCalls: 3 });
+  assert.equal(crossRun.autoReports().length, 0, "target.started 为假时，无关 onFinish 不得带走挂起报告");
+  crossRun.inputs[1].setRejectWrites(false);
+  startGate.resolve();
+  await runPromise;
+  const end = await crossRun.settle(finished);
+  assert.equal(end.phase, "completed");
+  assert.equal(crossRun.autoReports().length, 1);
+  assert.match(crossRun.autoReports()[0].report.diagnostics, /\[接着深度分析\]\nstatus: ran\noutcome: success\ncalls: 2\nanalysis_calls: 1\nfilled_more: 1/);
+
+  // 场景 B：controller.start 返回前就同步结束（onFinish 触发时 started 尚为假），continueWithDeep 兜底补调仍正常发出一次
+  const syncFinish = createFollowOnPage({
+    labels: ["姓名", "现居城市"],
+    failInputIndices: [1],
+    deepAnalysisApi: {
+      ...deep,
+      createController(deps) {
+        let doneReport = null;
+        let doneId = "";
+        return {
+          active: () => false,
+          describe: () => ({ phase: doneId ? "completed" : "idle", requestId: doneId, auto: Boolean(doneId) }),
+          report: () => doneReport,
+          invalidate() {},
+          async start() {
+            doneId = "sync-req-1";
+            doneReport = { auto: true, calls: 2, analysisCalls: 1 };
+            deps.onFinish(doneReport);
+            return { ok: true, requestId: doneId };
+          }
+        };
+      }
+    }
+  });
+  await tick();
+  await syncFinish.helpers.runOneClickFill({ currentTarget: syncFinish.fillButton });
+  assert.equal(syncFinish.autoReports().length, 1, "start 同步结束时由 continueWithDeep 兜底发出一次");
+  assert.match(syncFinish.autoReports()[0].report.diagnostics, /\[接着深度分析\]\nstatus: ran\noutcome: success\ncalls: 2\nanalysis_calls: 1\nfilled_more: 0/);
+});
+
+test("3c. 未同意自动报告时不把报告留到深度分析结束：立刻按原路交给后台，等待期间同意也不会补发", async () => {
+  const analyzeGate = deferred();
+  const unconsented = createFollowOnPage({
+    feedbackConsent: false,
+    labels: ["姓名", "现居城市"],
+    failInputIndices: [1],
+    deepAnalyze: () => analyzeGate.promise
+  });
+  await tick();
+  await unconsented.helpers.runOneClickFill({ currentTarget: unconsented.fillButton });
+  await tick();
+  // 未同意时不会 hold，常规填写结束后立刻走 sendAutoFeedback（不带 [接着深度分析]，后台按未同意丢弃）。
+  assert.equal(unconsented.autoReports().length, 1, "未同意时不留到深度分析结束");
+  assert.ok(!unconsented.autoReports()[0].report.diagnostics.includes("[接着深度分析]"), "未同意时直接发常规报告给后台处理，不进暂留流程");
+  // 模拟用户在等待深度分析期间开启同意，深度分析结束后绝不能把刚才的旧错补发出来。
+  unconsented.storageData.feedbackStateV1 = { consent: true, consentVersion: 4 };
+  unconsented.inputs[1].setRejectWrites(false);
+  analyzeGate.resolve({
+    success: true, tierUsed: "strong",
+    spec: {
+      pageState: "editing",
+      fields: [
+        { ref: "e1", label: "姓名", group: "基本信息", control: "text" },
+        { ref: "e2", label: "现居城市", group: "基本信息", control: "text" }
+      ]
+    }
+  });
+  const end = await unconsented.settle(finished);
+  assert.equal(end.phase, "completed");
+  assert.equal(unconsented.autoReports().length, 1, "深度分析结束后绝不补发同意前留下的报告");
 });
 
 test("4. 手动「重新识别」深度分析照旧不发自动报告", async () => {

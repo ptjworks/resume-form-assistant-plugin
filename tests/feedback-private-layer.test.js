@@ -439,28 +439,30 @@ test("先填了学校这类文本框、再点开的下拉：列表可能按填�
   assert.doesNotMatch(report.private, /计算机科学/);
 });
 
-test("#301 院系拆出专业后仍在 DRIVER_KINDS 中：先写入所属院系、再打开所学专业下拉且选项不匹配时，私有报告不收选项", async (t) => {
-  const select = twoSelects([["major", "所学专业", ["计算机科学", "数学"]]]);
-  const body = select.body.replace('<form><h3>教育信息</h3>', `<form><h3>教育信息</h3>${item("所属院系", '<input id="dept">')}`);
-  const p = page(t, {
-    body,
-    setup: select.setup,
-    resume: { 所属院系: "计算机学院", 专业: "历史学" },
-    ai: (message, ids) => ({
-      success: true,
-      matches: [
-        { fieldId: ids["所属院系"], value: "计算机学院" },
-        { fieldId: ids["所学专业"], value: "历史学" }
-      ].filter((match) => match.fieldId),
-      diagnostics: { ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 2, promptBytes: 500, apiMs: 800, errorCode: "none" }
-    })
-  });
-  const result = await p.run();
-  assert.equal(p.doc.getElementById("dept").value, "计算机学院", p.ui.diag.value);
-  assert.equal(result.unfilledCount, 1);
-  const report = p.reports.find((entry) => entry.kind === "fill_partial");
-  assert.match(report?.private || "", /^label: 所学专业\nsection: 教育信息\nkind: 专业\nreason: no_option_match$/m);
-  assert.doesNotMatch(report.private, /计算机科学|数学|options:/, "先填院系后点开的联动专业下拉，私有报告不得收录选项列表");
+test("#301 院系（含英文 Department）拆出专业后仍在 DRIVER_KINDS 中：先写入院系、再打开所学专业下拉且选项不匹配时，私有报告不收选项", async (t) => {
+  for (const [deptLabel, deptValue] of [["所属院系", "计算机学院"], ["Department", "School of Computer Science"]]) {
+    const select = twoSelects([["major", "所学专业", ["计算机科学", "数学"]]]);
+    const body = select.body.replace('<form><h3>教育信息</h3>', `<form><h3>教育信息</h3>${item(deptLabel, '<input id="dept">')}`);
+    const p = page(t, {
+      body,
+      setup: select.setup,
+      resume: { [deptLabel]: deptValue, 专业: "历史学" },
+      ai: (message, ids) => ({
+        success: true,
+        matches: [
+          { fieldId: ids[deptLabel], value: deptValue },
+          { fieldId: ids["所学专业"], value: "历史学" }
+        ].filter((match) => match.fieldId),
+        diagnostics: { ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 2, promptBytes: 500, apiMs: 800, errorCode: "none" }
+      })
+    });
+    const result = await p.run();
+    assert.equal(p.doc.getElementById("dept").value, deptValue, `${deptLabel}: ${p.ui.diag.value}`);
+    assert.equal(result.unfilledCount, 1, deptLabel);
+    const report = p.reports.find((entry) => entry.kind === "fill_partial");
+    assert.match(report?.private || "", /^label: 所学专业\nsection: 教育信息\nkind: 专业\nreason: no_option_match$/m, deptLabel);
+    assert.doesNotMatch(report.private, /计算机科学|数学|options:/, `先填 ${deptLabel} 后点开的联动专业下拉，私有报告不得收录选项列表`);
+  }
 });
 
 test("扫描阶段因 no_label 丢弃的控件也进入私有层大纲，附带 name、邻近文本线索与未知组件 cls 前缀", async (t) => {
@@ -683,7 +685,8 @@ test("#301 研究方向、院系、专业课程不再归成「专业」，资料
   assert.equal(core.fieldKind("系别"), "院系");
   assert.equal(core.fieldKind("专业课程"), "课程");
   assert.equal(core.fieldKind("主修课程"), "课程");
-  assert.equal(core.fieldKind("department"), "unknown");
+  assert.equal(core.fieldKind("department"), "院系");
+  assert.equal(core.fieldKind("Department"), "院系");
   assert.equal(core.fieldKind("专业"), "专业");
   assert.equal(core.fieldKind("所学专业"), "专业");
   assert.equal(core.fieldKind("Major"), "专业");
@@ -819,18 +822,26 @@ test("#301 复选框（「没有实习经历」「至今」这类）不算进 ai
   assert.equal(p.reports.length, 0, "3 个复选框即使题目命中资料类别也不算进 ai_missed_in_resume，不触发 ai_missed");
 });
 
-test("#301 新词不抢走原有类别：Scholarship Award、公司官网链接、课程开始时间各归原类，个人主页与课程照旧命中", () => {
+test("#301 新词不抢走原有类别：学校/获奖/证书/公司链接与课程时间各归原类，个人主页强弱词与 KIND_NAMES 去重均正确", () => {
+  assert.equal(core.KIND_NAMES.length, new Set(core.KIND_NAMES).size, "个人主页拆成两行后 KIND_NAMES 必须去重");
   // 新词边界反例：不该被个人主页 / 课程抢走
   assert.equal(core.fieldKind("Scholarship Award"), "获奖");
   assert.equal(core.fieldKind("公司官网链接"), "公司");
   assert.equal(core.fieldKind("单位网址"), "公司");
   assert.equal(core.fieldKind("Company Website"), "公司");
+  assert.equal(core.fieldKind("学校网址"), "学校");
+  assert.equal(core.fieldKind("学校主页"), "学校");
+  assert.equal(core.fieldKind("University Website"), "学校");
+  assert.equal(core.fieldKind("获奖链接"), "获奖");
+  assert.equal(core.fieldKind("Award Link"), "获奖");
+  assert.equal(core.fieldKind("证书链接"), "证书");
+  assert.equal(core.fieldKind("Certificate URL"), "证书");
   assert.equal(core.fieldKind("课程开始时间"), "起止时间");
   assert.equal(core.fieldKind("专业课程开始时间"), "起止时间");
   assert.equal(core.fieldKind("课程结束日期"), "起止时间");
   assert.equal(core.fieldKind("Course Start Date"), "起止时间");
-  // 原有个人主页与课程用例照旧命中
-  for (const label of ["个人主页", "个人主页地址", "GitHub", "Google Scholar", "Scholar主页", "作品链接", "Portfolio URL", "个人博客"]) {
+  // 个人主页强词 / 弱词与课程用例照旧命中
+  for (const label of ["个人主页", "个人主页地址", "GitHub", "GitHub 项目地址", "Google Scholar", "Scholar主页", "作品链接", "Personal Website", "Portfolio URL", "个人博客"]) {
     assert.equal(core.fieldKind(label), "个人主页", label);
   }
   for (const label of ["专业课程", "主修课程", "核心课程", "Coursework"]) {
@@ -838,10 +849,15 @@ test("#301 新词不抢走原有类别：Scholarship Award、公司官网链接�
   }
 });
 
-test("#301 分组判断方向 A：「社团任职经历」先判校园经历，不命中「任职」借用工作经历", async (t) => {
+test("#301 分组判断方向 A：「社团任职经历」先判校园经历，不命中「任职」借用工作经历；「Student Internship Experience」先判实习按工作放行", async (t) => {
   assert.equal(core.missSectionKind("社团任职经历"), "校园经历");
   assert.equal(core.missSectionKind("学生干部任职"), "校园经历");
+  assert.equal(core.missSectionKind("学生工作经历"), "校园经历");
   assert.equal(core.missSectionKind("工作/项目经历"), "", "工作与项目合栏仍按工作经历放行");
+  assert.equal(core.missSectionKind("Student Internship Experience"), "", "英文实习分组不得命中 student 归成校园经历");
+  assert.equal(core.missSectionKind("Student Intern"), "");
+  assert.equal(core.missSectionKind("在校实习经历"), "");
+  assert.equal(core.missSectionKind("International Competition"), "竞赛", "intern 单词边界不得误伤 International");
 
   const workOnlyGroups = [
     { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
@@ -874,6 +890,39 @@ test("#301 分组判断方向 A：「社团任职经历」先判校园经历，�
   const result = await p.run();
   assert.equal(result.filledCount, 1);
   assert.equal(p.reports.length, 0, "资料只有工作经历时，「社团任职经历」里的职务与起止时间不得借用工作经历触发 ai_missed");
+
+  // 反例：英文 Student Internship Experience 走实习/工作放行，资料有实习经历时照旧算有数据
+  const internBody = `<form>
+    <section><h3>基本信息</h3>${item("姓名", '<input id="name">')}</section>
+    <section><h3>Student Internship Experience</h3>
+      ${item("Position", '<input id="intern-role">')}
+      ${item("Start Date", '<input id="intern-start">')}
+      ${item("End Date", '<input id="intern-end">')}
+    </section>
+  </form>`;
+  const pIntern = page(t, {
+    body: internBody,
+    groups: [
+      { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
+      { name: "实习经历 1", fields: [
+        { key: "实习经历1-职位", value: "软件实习生" },
+        { key: "实习经历1-开始时间", value: "2024-06" },
+        { key: "实习经历1-结束时间", value: "2024-09" }
+      ] }
+    ],
+    ai: (message) => ({
+      success: true, matches: [],
+      diagnostics: {
+        ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 500, apiMs: 200, errorCode: "none",
+        unansweredIds: message.formFields.filter((f) => f.label !== "姓名").map((f) => f.fieldId)
+      }
+    })
+  });
+  await pIntern.run();
+  const internReport = pIntern.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(internReport, "Student Internship Experience 应按工作/实习放行并触发 ai_missed");
+  assert.equal(lineOf(internReport.diagnostics, "error_category"), "ai_missed");
+  assert.equal(lineOf(internReport.diagnostics, "ai_missed_with_data"), "3");
 });
 
 test("#301 分组判断方向 B：资料里确实有竞赛或未编号校园经历时，「竞赛经历 1」「校园经历」的漏配照旧算有数据", async (t) => {
