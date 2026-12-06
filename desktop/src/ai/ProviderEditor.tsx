@@ -62,6 +62,16 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
 
   useEffect(() => invalidateModels, []);
 
+  const effectivePreset = (() => {
+    if (provider?.preset === OPENCODE_GO_PRESET_ID && sameOrigin(apiUrl, provider.apiUrl)) {
+      return OPENCODE_GO_PRESET_ID;
+    }
+    if (!provider && preset?.id === OPENCODE_GO_PRESET_ID && sameOrigin(apiUrl, preset.apiUrl)) {
+      return OPENCODE_GO_PRESET_ID;
+    }
+    return null;
+  })();
+
   const fetchModels = () => {
     if (!invoke || modelsBusy) return;
     const mine = ++request.current;
@@ -70,6 +80,7 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
       providerId: provider?.id ?? null,
       apiUrl,
       key: key.trim() === "" ? null : key,
+      ...(effectivePreset ? { preset: effectivePreset } : {}),
     })
       .then((result) => {
         if (request.current !== mine) return;
@@ -84,16 +95,6 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
         if (request.current === mine) setModelsBusy(false);
       });
   };
-
-  const effectivePreset = (() => {
-    if (provider?.preset === OPENCODE_GO_PRESET_ID && sameOrigin(apiUrl, provider.apiUrl)) {
-      return OPENCODE_GO_PRESET_ID;
-    }
-    if (!provider && preset?.id === OPENCODE_GO_PRESET_ID && sameOrigin(apiUrl, preset.apiUrl)) {
-      return OPENCODE_GO_PRESET_ID;
-    }
-    return null;
-  })();
 
   const save = async (event: FormEvent) => {
     event.preventDefault();

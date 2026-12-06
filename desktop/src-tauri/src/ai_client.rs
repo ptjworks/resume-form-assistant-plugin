@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::ai_settings::{is_opencode_host, Protocol};
+use crate::ai_settings::{is_opencode_host, MessagesAuth, Protocol};
 use crate::commands::CommandError;
 
 /// 15 秒后界面出「还在等」，60 秒硬超时。超时按失败处理，不入库。
@@ -186,7 +186,8 @@ impl ChatClient {
         model: &str,
         body: &Value,
     ) -> Result<String, CommandError> {
-        self.send(Protocol::ChatCompletions, api_url, api_key, host, model, body).await
+        self.send(Protocol::ChatCompletions, MessagesAuth::XApiKey, api_url, api_key, host, model, body)
+            .await
     }
 
     /// 和 `chat` 一样，另外交回这次多久收到响应头、超时停在哪一步（#299）。
@@ -199,28 +200,35 @@ impl ChatClient {
         model: &str,
         body: &Value,
     ) -> (Result<String, CommandError>, Timing) {
-        self.send_timed(Protocol::ChatCompletions, api_url, api_key, host, model, body).await
+        self.send_timed(Protocol::ChatCompletions, MessagesAuth::XApiKey, api_url, api_key, host, model, body)
+            .await
     }
 
-    /// 按指定协议发一次请求，返回模型输出的正文（#650）。
+    /// 按指定协议和 Messages 鉴权方式发一次请求，返回模型输出的正文（#650）。
     ///
     /// 出错信息里带主机名和模型名，**不带 Key、不带完整地址、不带请求正文**。
+    #[allow(clippy::too_many_arguments)]
     pub async fn send(
         &self,
         protocol: Protocol,
+        messages_auth: MessagesAuth,
         api_url: &str,
         api_key: &str,
         host: &str,
         model: &str,
         body: &Value,
     ) -> Result<String, CommandError> {
-        self.send_timed(protocol, api_url, api_key, host, model, body).await.0
+        self.send_timed(protocol, messages_auth, api_url, api_key, host, model, body)
+            .await
+            .0
     }
 
     /// 和 `send` 一样，另外交回这次多久收到响应头、超时停在哪一步（#299、#650）。
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_timed(
         &self,
         protocol: Protocol,
+        messages_auth: MessagesAuth,
         api_url: &str,
         api_key: &str,
         host: &str,
@@ -230,8 +238,14 @@ impl ChatClient {
         let pending_before = self.connects.pending();
         let mut first_byte = None;
         let result = match self.stream {
-            Some(limits) => self.send_streamed(protocol, limits, api_url, api_key, host, model, body, &mut first_byte).await,
-            None => self.send_whole(protocol, api_url, api_key, host, model, body, &mut first_byte).await,
+            Some(limits) => {
+                self.send_streamed(protocol, messages_auth, limits, api_url, api_key, host, model, body, &mut first_byte)
+                    .await
+            }
+            None => {
+                self.send_whole(protocol, messages_auth, api_url, api_key, host, model, body, &mut first_byte)
+                    .await
+            }
         };
         let timeout_stage = match &result {
             Err(err) if err.code == "AI_TIMEOUT" => Some(if first_byte.is_some() {
@@ -246,9 +260,11 @@ impl ChatClient {
         (result, Timing { first_byte, timeout_stage })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_whole(
         &self,
         protocol: Protocol,
+        messages_auth: MessagesAuth,
         api_url: &str,
         api_key: &str,
         host: &str,
@@ -258,7 +274,7 @@ impl ChatClient {
     ) -> Result<String, CommandError> {
         let started = Instant::now();
         let response = self
-            .request(protocol, api_url, api_key, body)
+            .request(protocol, messages_auth, api_url, api_key, body)
             .send()
             .await
             .map_err(|err| self.send_failed(&err, host, model, started))?;
@@ -272,6 +288,7 @@ impl ChatClient {
     async fn send_streamed(
         &self,
         protocol: Protocol,
+        messages_auth: MessagesAuth,
         limits: StreamLimits,
         api_url: &str,
         api_key: &str,
@@ -286,7 +303,12 @@ impl ChatClient {
         let finish_by = start + limits.total;
         let mut body = body.clone();
         body["stream"] = Value::Bool(true);
-        let response = match tokio::time::timeout_at(first_reply_by, self.request(protocol, api_url, api_key, &body).send()).await {
+        let response = match tokio::time::timeout_at(
+            first_reply_by,
+            self.request(protocol, messages_auth, api_url, api_key, &body).send(),
+        )
+        .await
+        {
             Err(_) => {
                 log_line(host, model, "timeout", started);
                 return Err(timeout_error(limits.first_reply.as_secs(), host, model));
@@ -343,14 +365,21 @@ impl ChatClient {
         Ok(content)
     }
 
-    fn request(&self, protocol: Protocol, api_url: &str, api_key: &str, body: &Value) -> reqwest::RequestBuilder {
+    fn request(
+        &self,
+        protocol: Protocol,
+        messages_auth: MessagesAuth,
+        api_url: &str,
+        api_key: &str,
+        body: &Value,
+    ) -> reqwest::RequestBuilder {
         let mut request = self.inner.post(api_url).json(body);
-        request = match protocol {
-            Protocol::ChatCompletions => request.bearer_auth(api_key),
-            Protocol::Messages if is_opencode_host(api_url) => request
+        request = match (protocol, messages_auth) {
+            (Protocol::ChatCompletions, _) => request.bearer_auth(api_key),
+            (Protocol::Messages, MessagesAuth::Bearer) => request
                 .bearer_auth(api_key)
                 .header("anthropic-version", ANTHROPIC_VERSION),
-            Protocol::Messages => request
+            (Protocol::Messages, MessagesAuth::XApiKey) => request
                 .header("x-api-key", api_key)
                 .header("anthropic-version", ANTHROPIC_VERSION),
         };
@@ -1389,29 +1418,53 @@ mod tests {
     }
 
     #[test]
-    fn messages_auth_header_uses_bearer_for_opencode_and_x_api_key_for_other_hosts() {
+    fn messages_auth_header_follows_route_even_on_opencode_host() {
         let client = ChatClient::with_timeout(Duration::from_secs(5)).unwrap();
-        let body = serde_json::json!({ "model": "claude-haiku-5-5", "max_tokens": 100 });
+        let body = serde_json::json!({ "model": "minimax-m3", "max_tokens": 100 });
 
+        // 走目录选出的 OpenCode Messages 路线：Bearer + anthropic-version + x-opencode-session，不发 x-api-key。
         for url in [
             "https://opencode.ai/inference/go/anthropic/v1/messages",
             "https://go.opencode.ai/v1/messages",
         ] {
-            let req = client.request(Protocol::Messages, url, "sk-oc-test", &body).build().unwrap();
+            let req = client
+                .request(Protocol::Messages, MessagesAuth::Bearer, url, "sk-oc-test", &body)
+                .build()
+                .unwrap();
             assert_eq!(req.headers().get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer sk-oc-test"), "{url}");
             assert_eq!(req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()), Some(ANTHROPIC_VERSION), "{url}");
-            assert!(req.headers().get("x-api-key").is_none(), "OpenCode 不应发 x-api-key：{url}");
+            assert!(req.headers().get("x-api-key").is_none(), "走目录的 Messages 不应发 x-api-key：{url}");
             assert!(req.headers().get("x-opencode-session").is_some(), "{url}");
         }
 
+        // 直接填 opencode.ai 的 /messages 地址：x-api-key + anthropic-version + x-opencode-session，不发 Authorization。
+        let direct_oc = client
+            .request(
+                Protocol::Messages,
+                MessagesAuth::XApiKey,
+                "https://opencode.ai/zen/go/v1/messages",
+                "sk-oc-test",
+                &body,
+            )
+            .build()
+            .unwrap();
+        assert_eq!(direct_oc.headers().get("x-api-key").and_then(|v| v.to_str().ok()), Some("sk-oc-test"));
+        assert_eq!(direct_oc.headers().get("anthropic-version").and_then(|v| v.to_str().ok()), Some(ANTHROPIC_VERSION));
+        assert!(direct_oc.headers().get("authorization").is_none(), "直填 opencode.ai /messages 不应发 Bearer");
+        assert!(direct_oc.headers().get("x-opencode-session").is_some(), "opencode.ai 仍应带会话头");
+
+        // 其他主机直填 /messages：x-api-key + anthropic-version，不发 Authorization 也不带会话头。
         for url in [
             "https://relay.example/v1/messages",
             "https://opencode.ai.relay.example/v1/messages",
         ] {
-            let req = client.request(Protocol::Messages, url, "sk-ant-test", &body).build().unwrap();
+            let req = client
+                .request(Protocol::Messages, MessagesAuth::XApiKey, url, "sk-ant-test", &body)
+                .build()
+                .unwrap();
             assert_eq!(req.headers().get("x-api-key").and_then(|v| v.to_str().ok()), Some("sk-ant-test"), "{url}");
             assert_eq!(req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()), Some(ANTHROPIC_VERSION), "{url}");
-            assert!(req.headers().get("authorization").is_none(), "非 OpenCode Messages 不应发 Bearer：{url}");
+            assert!(req.headers().get("authorization").is_none(), "直填 Messages 不应发 Bearer：{url}");
             assert!(req.headers().get("x-opencode-session").is_none(), "{url}");
         }
     }
@@ -1432,7 +1485,7 @@ mod tests {
             "messages": [{ "role": "user", "content": "USER" }]
         });
         let text = client
-            .send(Protocol::Messages, &format!("{base}/v1/messages"), "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &body)
+            .send(Protocol::Messages, MessagesAuth::XApiKey, &format!("{base}/v1/messages"), "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &body)
             .await
             .unwrap();
         assert_eq!(text, "[{\"fieldId\":\"f1\",\"value\":\"张三\"}]");
@@ -1454,7 +1507,7 @@ mod tests {
         let client = ChatClient::with_timeout(Duration::from_secs(5)).unwrap();
         let body = serde_json::json!({ "model": "m1", "max_tokens": 100, "messages": [{ "role": "user", "content": "简历正文" }] });
         let err = client
-            .send(Protocol::Messages, &format!("{origin}/v1/messages"), "sk-ant-secret", "origin", "m1", &body)
+            .send(Protocol::Messages, MessagesAuth::XApiKey, &format!("{origin}/v1/messages"), "sk-ant-secret", "origin", "m1", &body)
             .await
             .unwrap_err();
         assert_eq!(err.code, "AI_HTTP_307");
@@ -1481,7 +1534,7 @@ mod tests {
         let client = ChatClient::streaming(limits(5_000, 2_000, 5_000)).unwrap();
         let body = serde_json::json!({ "model": "claude-haiku-5-5", "max_tokens": 8192, "system": "SYS", "messages": [{ "role": "user", "content": "USER" }] });
         let (result, timing) = client
-            .send_timed(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &body)
+            .send_timed(Protocol::Messages, MessagesAuth::XApiKey, &url, "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &body)
             .await;
         assert_eq!(result.unwrap(), "[{\"fieldId\":\"f1\",\"value\":\"李四\"}]");
         assert!(timing.first_byte.is_some());
@@ -1501,7 +1554,7 @@ mod tests {
         let (url, server) = serve_paced(&format!("{head}\r\n\r\n"), vec![(600, body.into())]);
         let client = ChatClient::streaming(limits(2_000, 250, 5_000)).unwrap();
         let (result, timing) = client
-            .send_timed(Protocol::Messages, &url, "sk-ant-test", "h", "m1", &serde_json::json!({ "model": "m1", "max_tokens": 100 }))
+            .send_timed(Protocol::Messages, MessagesAuth::XApiKey, &url, "sk-ant-test", "h", "m1", &serde_json::json!({ "model": "m1", "max_tokens": 100 }))
             .await;
         let request = server.join().unwrap();
         assert_eq!(result.unwrap(), "[]");
@@ -1520,7 +1573,7 @@ mod tests {
         let (url, server) = serve_paced(SSE_HEAD, steps);
         let client = ChatClient::streaming(limits(5_000, 500, 10_000)).unwrap();
         let (result, timing) = client
-            .send_timed(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &serde_json::json!({ "model": "claude-haiku-5-5", "max_tokens": 100 }))
+            .send_timed(Protocol::Messages, MessagesAuth::XApiKey, &url, "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &serde_json::json!({ "model": "claude-haiku-5-5", "max_tokens": 100 }))
             .await;
         server.join().unwrap();
         let err = result.unwrap_err();
@@ -1589,7 +1642,7 @@ mod tests {
         let (url, server) = serve_paced(SSE_HEAD, steps);
         let client = ChatClient::streaming(limits(5_000, 1_000, 5_000)).unwrap();
         let err = client
-            .send(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "m1", &serde_json::json!({}))
+            .send(Protocol::Messages, MessagesAuth::XApiKey, &url, "sk-ant-test", "api.anthropic.com", "m1", &serde_json::json!({}))
             .await
             .unwrap_err();
         server.join().unwrap();
@@ -1696,7 +1749,7 @@ mod tests {
         for (status_line, payload, expected_code, expected_hint) in cases {
             let (base, handle) = serve_raw(status_json_reply(status_line, payload));
             let err = client
-                .send(Protocol::Messages, &format!("{base}/v1/messages"), "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &serde_json::json!({}))
+                .send(Protocol::Messages, MessagesAuth::XApiKey, &format!("{base}/v1/messages"), "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &serde_json::json!({}))
                 .await
                 .unwrap_err();
             handle.join().unwrap();
@@ -1727,7 +1780,7 @@ mod tests {
             ];
             let (url, server) = serve_paced(SSE_HEAD, steps);
             let err = client
-                .send(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "m1", &serde_json::json!({}))
+                .send(Protocol::Messages, MessagesAuth::XApiKey, &url, "sk-ant-test", "api.anthropic.com", "m1", &serde_json::json!({}))
                 .await
                 .unwrap_err();
             server.join().unwrap();
@@ -1745,7 +1798,7 @@ mod tests {
             let (url, _server) = serve_after(0, head.as_bytes().to_vec());
             let client = ChatClient::streaming(limits(500, 500, 2_000)).unwrap();
             let err = client
-                .send(Protocol::Messages, &url, "sk-bad", "api.anthropic.com", "m1", &serde_json::json!({}))
+                .send(Protocol::Messages, MessagesAuth::XApiKey, &url, "sk-bad", "api.anthropic.com", "m1", &serde_json::json!({}))
                 .await
                 .unwrap_err();
             assert_eq!(err.code, expected);

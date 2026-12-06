@@ -8,9 +8,7 @@ use serde_json::{json, Value};
 
 use crate::ai_client::{ChatClient, StreamLimits, TimeoutStage, Timing};
 use crate::ai_models::{self, CatalogResolution, ResolvedRoute};
-use crate::ai_settings::{
-    host_of, is_opencode_host, protocol_from_url, AiProvider, Protocol, OPENCODE_GO_PRESET_ID,
-};
+use crate::ai_settings::{self, host_of, protocol_from_url, AiProvider, MessagesAuth, Protocol};
 use crate::commands::CommandError;
 
 /// Anthropic Messages 必填的 `max_tokens` 默认值（无模型目录上限时使用，兼容 8K 输出上限的模型）。
@@ -108,10 +106,7 @@ pub fn check_provider_unchanged(
 }
 
 fn uses_model_catalog(provider: &AiProvider) -> bool {
-    if protocol_from_url(&provider.api_url) == Protocol::Messages {
-        return false;
-    }
-    provider.preset.as_deref() == Some(OPENCODE_GO_PRESET_ID) || is_opencode_host(&provider.api_url)
+    ai_settings::uses_model_catalog(&provider.api_url, provider.preset.as_deref())
 }
 
 async fn resolve_route(
@@ -124,6 +119,7 @@ async fn resolve_route(
     if !uses_model_catalog(provider) {
         return Ok(ResolvedRoute {
             protocol: url_protocol,
+            messages_auth: MessagesAuth::XApiKey,
             api_url: provider.api_url.clone(),
             max_output_tokens: None,
             send_temperature: true,
@@ -149,6 +145,7 @@ async fn resolve_route(
         }),
         Some(CatalogResolution::NotFound) | None => Ok(ResolvedRoute {
             protocol: url_protocol,
+            messages_auth: MessagesAuth::XApiKey,
             api_url: provider.api_url.clone(),
             max_output_tokens: None,
             send_temperature: true,
@@ -248,7 +245,7 @@ async fn complete_evidence_with_budget(
     };
     let client = ChatClient::with_timeout(remaining)?;
     client
-        .send(route.protocol, &route.api_url, key, &host, &provider.model, &body)
+        .send(route.protocol, route.messages_auth, &route.api_url, key, &host, &provider.model, &body)
         .await
 }
 
@@ -324,7 +321,7 @@ async fn complete_timed_with_catalog_cap(
         Err(err) => return (Err(err), Timing::default()),
     };
     let (text, timing) = client
-        .send_timed(route.protocol, &route.api_url, key, &host, &provider.model, &body)
+        .send_timed(route.protocol, route.messages_auth, &route.api_url, key, &host, &provider.model, &body)
         .await;
     let text = text.and_then(|text| {
         if text.chars().count() > MAX_OUTPUT_CHARS {
@@ -372,7 +369,7 @@ async fn departure(peer_gone: &dyn Fn() -> bool) {
 mod tests {
     use super::*;
     use crate::ai_client::TimeoutStage;
-    use crate::ai_settings::AiProvider;
+    use crate::ai_settings::{AiProvider, OPENCODE_GO_PRESET_ID};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -862,10 +859,11 @@ mod tests {
         assert_eq!(requests.len(), 6);
         assert!(requests[0].starts_with("GET /zen/go/v1/models "));
 
+        // 走目录选出来的 Messages 路线发 Authorization: Bearer + anthropic-version，不发 x-api-key。
         let (msg_head, msg_body) = requests[1].split_once("\r\n\r\n").unwrap();
-        assert!(msg_head.to_ascii_lowercase().contains("x-api-key: sk-oc-test"), "{msg_head}");
+        assert!(msg_head.to_ascii_lowercase().contains("authorization: bearer sk-oc-test"), "{msg_head}");
         assert!(msg_head.to_ascii_lowercase().contains("anthropic-version: 2023-06-01"), "{msg_head}");
-        assert!(!msg_head.to_ascii_lowercase().contains("authorization:"), "{msg_head}");
+        assert!(!msg_head.to_ascii_lowercase().contains("x-api-key:"), "{msg_head}");
         let parsed_msg: Value = serde_json::from_str(msg_body).unwrap();
         assert_eq!(parsed_msg["max_tokens"], 8000);
         assert!(parsed_msg.get("temperature").is_none(), "capabilities.temperature=false 不应带 temperature：{parsed_msg}");
@@ -1083,5 +1081,24 @@ mod tests {
         assert_eq!(err.code, "AI_TIMEOUT");
         assert!(elapsed < Duration::from_millis(850), "目录耗时应计入总时限，实际耗时 {elapsed:?}");
         let _ = server.join();
+    }
+
+    #[tokio::test]
+    async fn direct_opencode_messages_url_resolves_to_x_api_key_without_catalog_lookup() {
+        let direct = AiProvider {
+            id: "direct-oc".into(),
+            name: "OpenCode 直连".into(),
+            api_url: "https://opencode.ai/zen/go/v1/messages".into(),
+            model: "minimax-m3".into(),
+            preset: None,
+        };
+        assert!(!uses_model_catalog(&direct));
+        let route = resolve_route(&direct, "sk-oc-test", "opencode.ai", Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(route.protocol, Protocol::Messages);
+        assert_eq!(route.messages_auth, MessagesAuth::XApiKey);
+        assert_eq!(route.api_url, "https://opencode.ai/zen/go/v1/messages");
+        assert!(route.send_temperature);
     }
 }

@@ -56,15 +56,30 @@ test("从预设新建：填好地址，保存时连 Key 一起交出去", async 
 test("OpenCode Go 预设预填地址、说明支持 chat/completions 和 messages，并保存预设标识", async () => {
   const user = userEvent.setup();
   const preset = PRESETS.find((p) => p.id === "opencode-go")!;
-  const { calls } = mount({ preset }, () => saved());
+  const { calls } = mount({ preset }, (command) =>
+    command === "list_ai_models_cmd"
+      ? { models: ["claude-haiku-5-5"], hiddenCount: 0, unsupportedCount: 0, host: "opencode.ai" }
+      : saved(),
+  );
   expect(screen.getByLabelText("接口地址")).toHaveProperty("value", "https://opencode.ai/zen/go/v1");
   expect(screen.getByText("支持走 chat/completions 和 messages 的模型，按模型自动选。走 responses 的模型（如 Grok、GPT）暂时用不了。")).toBeTruthy();
   expect(screen.getByText("按模型自动选")).toBeTruthy();
   expect(screen.getByLabelText("模型名称")).toHaveProperty("placeholder", "deepseek-v4.1-flash");
+  await user.click(screen.getByRole("button", { name: "获取模型" }));
+  await waitFor(() => expect(calls.some((c) => c.command === "list_ai_models_cmd")).toBe(true));
+  expect(calls[0]).toEqual({
+    command: "list_ai_models_cmd",
+    args: {
+      providerId: null,
+      apiUrl: "https://opencode.ai/zen/go/v1",
+      key: null,
+      preset: "opencode-go",
+    },
+  });
   await user.type(screen.getByLabelText("模型名称"), "claude-haiku-5-5");
   await user.click(screen.getByRole("button", { name: "保存配置" }));
-  await waitFor(() => expect(calls.length).toBe(1));
-  expect(calls[0]).toEqual({
+  await waitFor(() => expect(calls.length).toBe(2));
+  expect(calls[1]).toEqual({
     command: "save_ai_provider_cmd",
     args: {
       provider: {
