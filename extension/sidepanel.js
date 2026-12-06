@@ -253,6 +253,8 @@
   // 没选过同意时页面上报 deepAsk，侧栏显示说明卡片；配方过期时的「重新识别」由侧栏自己打开同一张卡片（deepConsentOpen）。
   let deepView = null;
   let deepConsentOpen = false;
+  // 侧栏自己打开的卡片是哪里来的：「重新识别」（page）还是结束后的「重新分析」（retry，照上一次重做）。
+  let deepConsentFor = "page";
   let deepAskShown = false;
   let deepPending = false;
   const DEEP_PHASES = ["idle", "outlining", "analyzing", "preview", "acting", "filling", "completed", "needs_action", "failed", "stopped"];
@@ -920,21 +922,26 @@
   // 说明卡片：页面问的（一键填写没填全，deepAsk），或「重新识别」时侧栏自己打开的。
   const consentShown = () => deepConsentOpen || deepAskShown;
 
-  // 两种卡片的说法不同：一键填写那次问的只填空题、「不用了」会记住；「重新识别」是整页分析，「不用了」只关卡片。
+  // 卡片的说法：一键填写那次问的只填空题、「不用了」会记住；「重新识别」是整页分析，「不用了」只关卡片；
+  // 自动接着的那次结束后点「重新分析」，仍只填空题，「不用了」只关卡片。
   const CONSENT_TEXT = {
     ask: ["常规填写没填全时，插件会接着做深度分析",
       "只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
       "选择会记住，可以在插件弹窗里改。不同意就只做常规填写。"],
     page: ["重新识别会对本页做一次深度分析",
       "要改已经有内容的题时会先问你。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
+      "同意会记住，以后一键填写没填全时也会接着分析，可以在插件弹窗里改。「不用了」只关掉这张卡片。"],
+    retry: ["重新分析会接着常规填写再做一次深度分析",
+      "只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
       "同意会记住，以后一键填写没填全时也会接着分析，可以在插件弹窗里改。「不用了」只关掉这张卡片。"]
   };
+  const consentKind = () => (deepAskShown ? "ask" : deepConsentFor === "retry" && deepView?.auto ? "retry" : "page");
 
   function renderDeep() {
     const view = deepView;
     elements.deepConsent.hidden = !consentShown();
     if (consentShown()) {
-      const [lead, fill, choice] = CONSENT_TEXT[deepAskShown ? "ask" : "page"];
+      const [lead, fill, choice] = CONSENT_TEXT[consentKind()];
       elements.deepConsentLead.textContent = lead;
       elements.deepConsentFill.textContent = fill;
       elements.deepConsentChoice.textContent = choice;
@@ -1013,6 +1020,7 @@
     // The page reports whether the user has already agreed; the panel itself reads no storage.
     if (lastPageStatus?.deepConsent !== true) {
       deepConsentOpen = true;
+      deepConsentFor = "page";
       renderDeep();
       return;
     }
@@ -1020,28 +1028,27 @@
   }
 
   // The page remembers the answer (the panel writes no storage of its own) and only then starts.
-  // 答的是一键填写没填全时的询问就带上 source: "ask"，页面接着那一次；「重新识别」的同意是整页分析。
+  // 答的是一键填写没填全时的询问就带上 source: "ask"，页面接着那一次；「重新分析」问的带 source: "retry"，页面照上一次重做；
+  // 「重新识别」的同意是整页分析。页面记住了才收起卡片，记不住（saveFailed）就留着，可以再点。
   async function confirmDeepConsent() {
     if (deepPending) return;
-    const asked = deepAskShown;
-    deepConsentOpen = false;
-    deepAskShown = false;
-    renderDeep();
-    await deepAction("consent", asked ? { source: "ask" } : {});
+    const source = deepAskShown ? "ask" : deepConsentFor === "retry" ? "retry" : "";
+    await deepAction("consent", source ? { source } : {}, { answersConsent: true });
   }
 
   // 「不用了」：一键填写那次问的，页面记住不同意，以后没填全也不再问（插件弹窗里可以再打开）。
-  // 「重新识别」的卡片只关掉，什么都不记。
+  // 「重新识别」「重新分析」的卡片只关掉，什么都不记。
   async function declineDeepConsent() {
     if (deepPending) return;
-    const asked = deepAskShown;
+    if (deepAskShown) {
+      await deepAction("decline", { source: "ask" }, { answersConsent: true });
+      return;
+    }
     deepConsentOpen = false;
-    deepAskShown = false;
     renderDeep();
-    if (asked) await deepAction("decline", { source: "ask" });
   }
 
-  async function deepAction(action, extra = {}) {
+  async function deepAction(action, extra = {}, { answersConsent = false } = {}) {
     if (deepPending) return;
     const requestId = deepView?.requestId || "";
     const bound = ["stop", "confirm", "cancel"].includes(action);
@@ -1053,8 +1060,13 @@
     renderDeep();
     try {
       const result = await sendToPage({ type: "RESUME_PANEL_DEEP", action, ...extra, ...(bound ? { requestId } : {}), ...(planId ? { planId } : {}) });
+      if (answersConsent && !result?.saveFailed) {
+        deepConsentOpen = false;
+        deepAskShown = false;
+      }
       if (result?.error === "consent_required") {
         deepConsentOpen = true;
+        deepConsentFor = action === "retry" ? "retry" : "page";
       } else if (!result?.ok) {
         toast(result?.error || "操作未完成，请重试。");
       }
@@ -1997,9 +2009,10 @@
     }
     if (task === "deep") {
       if (consentShown()) {
-        return { key: "consent", title: deepAskShown ? "接着深度分析？" : "重新识别本页？", step: 0,
+        const kind = consentKind();
+        return { key: "consent", title: kind === "ask" ? "接着深度分析？" : deepConsentFor === "retry" ? "重新分析？" : "重新识别本页？", step: 0,
           exit: { button: elements.deepConsentCancel, label: "不用了" }, desc: "开始前请确认要发送的内容",
-          steps: deepAskShown ? TASK_STEPS.autoDeep : TASK_STEPS.deep };
+          steps: kind === "page" ? TASK_STEPS.deep : TASK_STEPS.autoDeep };
       }
       const view = deepView;
       const exit = view.canStop ? { button: elements.deepStop, label: "停止" }

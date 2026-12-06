@@ -345,3 +345,59 @@ test("#226 recipe mode uses the same task card with its own title and steps, and
   await ui.poll();
   assert.equal(ui.get("deep-meta").textContent, "按本站填法填写，没有做页面分析；匹配简历调用模型 1 次。");
 });
+
+test("#674 the consent card stays up until the page saved the answer; a failed save leaves it there to answer again", async () => {
+  for (const button of ["deep-consent-confirm", "deep-consent-cancel"]) {
+    const ui = await sidePanel();
+    ui.state.status = { ...ui.state.status, deepAsk: true };
+    await ui.poll();
+    let answer;
+    ui.state.deepReply = () => new Promise((resolve) => { answer = resolve; });
+    ui.get(button).listeners.click();
+    await tick();
+    assert.equal(ui.get("deep-consent").hidden, false, `${button}: the card waits for the page`);
+    assert.equal(ui.get(button).disabled, true, `${button}: no second answer while the first is on its way`);
+    answer({ ok: false, error: "没能记住你的选择，请重试。", saveFailed: true });
+    await tick(); await tick(); await tick();
+    assert.equal(ui.get("deep-consent").hidden, false, `${button}: a failed save keeps the card`);
+    assert.equal(ui.get(button).disabled, false);
+    ui.state.deepReply = () => { ui.state.status = { ...ui.state.status, deepAsk: false }; return { ok: true }; };
+    await ui.click(button);
+    assert.equal(ui.get("deep-consent").hidden, true, `${button}: saved, so the card closes`);
+  }
+
+  const ui = await sidePanel();
+  ui.state.status = { ...ui.state.status, recipe: { saved: true, stale: true } };
+  await ui.poll();
+  await ui.click("recipe-reanalyze");
+  ui.state.deepReply = () => ({ ok: false, error: "没能记住你的选择，请重试。", saveFailed: true });
+  await ui.click("deep-consent-confirm");
+  assert.equal(ui.get("deep-consent").hidden, false, "the 重新识别 card does not come back by polling, so it must stay");
+  ui.state.deepReply = () => ({ ok: true, requestId: "deep-2" });
+  await ui.click("deep-consent-confirm");
+  assert.equal(ui.get("deep-consent").hidden, true);
+  assert.deepEqual(ui.deepCalls().map(({ action, source }) => [action, source]), [["consent", undefined], ["consent", undefined]]);
+});
+
+test("#674 重新分析 after the consent was turned off: the card says it continues the follow-on run, and agreeing retries that run", async () => {
+  const ui = await sidePanel();
+  ui.state.status = { ...ui.state.status, deep: view("failed", { auto: true, message: "常规填写已填 2 项。深度分析没有完成。" }) };
+  await ui.poll();
+  ui.state.deepReply = (message) => (message.action === "retry" ? { ok: false, error: "consent_required" } : { ok: true, requestId: "deep-2" });
+  await ui.click("deep-retry");
+  assert.equal(ui.get("deep-consent").hidden, false);
+  assert.equal(ui.get("task-title").textContent, "重新分析？");
+  assert.match(ui.get("deep-consent-fill").textContent, /只填还空着的题/, "the retried run still fills only empty questions");
+  assert.match(ui.get("deep-consent-choice").textContent, /「不用了」只关掉这张卡片/);
+  await ui.click("deep-consent-confirm");
+  assert.deepEqual(ui.deepCalls().map(({ action, source }) => [action, source]), [["retry", undefined], ["consent", "retry"]]);
+
+  const other = await sidePanel();
+  other.state.status = { ...other.state.status, deep: view("failed", { auto: true }) };
+  await other.poll();
+  other.state.deepReply = () => ({ ok: false, error: "consent_required" });
+  await other.click("deep-retry");
+  await other.click("deep-consent-cancel");
+  assert.deepEqual(other.deepCalls().map(({ action }) => action), ["retry"], "不用了 here only closes the card");
+  assert.equal(other.get("deep-consent").hidden, true);
+});

@@ -1404,3 +1404,19 @@ test("#674 the recipe of an automatic run is judged on both fills together again
   await h.settle(finished);
   assert.deepEqual(judged, { filled: 4, baseline: 3 }, "3 from the normal fill plus 1 more is better than 3");
 });
+
+test("#674 an automatic run that clicked 编辑 first names the normal fill's count once", async () => {
+  const h = actionHarness();
+  const { requestId } = await h.controller.start({ auto: true, before: { filled: 2 } });
+  const state = await h.settle(previewing);
+  h.controller.confirm(requestId, state.planId);
+  const done = await h.settle(finished);
+  assert.equal(done.phase, "completed", done.message);
+  assert.equal(done.message, "已完成：编辑 1 处。常规填写已填 2 项，接着深度分析又填了 1 项。请核对网页内容。");
+
+  const empty = actionHarness({ fill: async () => ({ outcome: "success", filledCount: 0, unfilledCount: 0, unconfirmedCount: 0, calls: 0, noEmpty: true }) });
+  const second = await empty.controller.start({ auto: true, before: { filled: 3 } });
+  empty.controller.confirm(second.requestId, (await empty.settle(previewing)).planId);
+  const quiet = await empty.settle(finished);
+  assert.equal(quiet.message, "已完成：编辑 1 处。常规填写已填 3 项。深度分析找到的题都已经有内容，没有再填。");
+});

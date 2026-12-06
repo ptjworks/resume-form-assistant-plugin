@@ -2317,7 +2317,7 @@
       try {
         await writeDeepConsent(false);
       } catch {
-        return { ok: false, error: "没能记住你的选择，请重试。" };
+        return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
       }
       deepAsk = null;
       return { ok: true };
@@ -2326,17 +2326,20 @@
       if (repeatActive()) return { ok: false, error: "AI 辅助新增正在进行，请先完成或停止。" };
       // 同意：用户在侧栏的说明里点了同意，记住后再开始；记不住就不开始。
       // 侧栏答的是一键填写没填全时的询问（source: "ask"）：接着那一次，只填空着的题。
+      // 「重新分析」时问的（source: "retry"）：照上一次重做，自动接着的那次仍只填空着的题、带着常规填写的项数。
       // 配方过期时的「重新识别」（没有 source）：整页分析，同时收起那次询问。
+      // 记不住就带上 saveFailed，侧栏留着卡片。
       const asked = action === "consent" && message?.source === "ask" && deepAskOpen() ? deepAsk : null;
       if (action === "consent") {
         try {
           await writeDeepConsent(true);
         } catch {
-          return { ok: false, error: "没能记住你的选择，请重试。" };
+          return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
         }
       }
       deepAsk = null;
-      return asked ? controller.start({ auto: true, before: asked.before }) : controller.start();
+      if (asked) return controller.start({ auto: true, before: asked.before });
+      return action === "consent" && message?.source === "retry" ? controller.retry() : controller.start();
     }
     if (action === "retry") return controller.retry();
     const planId = typeof message?.planId === "string" ? message.planId : "";
@@ -4627,6 +4630,8 @@
           kept.push(meta?.label || meta?.placeholder || meta?.name || "未命名字段");
         };
         for (const match of sortedMatches) {
+          // #674 自动接着的深度分析：开始时就有内容的题一律不写，等模型时被清空了也不写（worker 给它们的是本地规则的匹配）。
+          if (deep?.onlyEmpty && filledAtStart.has(match.fieldId)) continue;
           let entry = fieldMap.get(match.fieldId);
           if (entry && !plain) approvedValues.set(entry, fillValueSnapshot(entry));
           else if (entry && !isFieldBindingCurrent(entry)) {
@@ -4655,9 +4660,8 @@
           // 不填的（blocked）不用问要不要覆盖。
           // 网站解析简历填上的（#429 第 4 项）不是用户手动改的，有资料就填，不问。
           if (entry && !match.blocked && !pageFilled.has(entry) && hasExistingValue(entry)) {
-            // #674 自动接着的深度分析只填空着的题：有内容的（常规填上的、网站解析的、等 AI 时用户刚填的）都保留，不问要不要覆盖。
-            // 开始时就有内容的不算「等 AI 时有改动」，不提示。
-            if (deep?.onlyEmpty) { if (!filledAtStart.has(match.fieldId)) keep(match); continue; }
+            // #674 自动接着的深度分析只填空着的题：等 AI 时用户刚填上的保留，不问要不要覆盖。
+            if (deep?.onlyEmpty) { keep(match); continue; }
             if (!parsedBySite(entry)) occupied.add(entry);
           }
           later.push(match);

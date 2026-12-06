@@ -423,8 +423,9 @@
     const now = deps.now || (() => Date.now());
 
     // #674 自动接着做的一次：结束时的文案前面先说常规填写填了几项；「网页没有改动」只说深度分析这一段（常规填写已经改过网页）。
+    // 填写那一步自己说了的（前面可能还有「已完成：编辑 1 处。」）不再加。
     function autoText(run, phase, message) {
-      if (!run.auto || ACTIVE.includes(phase) || message.startsWith("常规填写")) return message;
+      if (!run.auto || ACTIVE.includes(phase) || message.includes("常规填写已填")) return message;
       return `常规填写已填 ${run.before?.filled || 0} 项。${message.replace(/网页没有改动/g, "深度分析没有改动网页")}`;
     }
     function stale(run) {
@@ -972,7 +973,7 @@
       const tail = `${unfilled ? `${unfilled} 项没填上，` : ""}${unconfirmed ? `${unconfirmed} 项未确认，` : ""}请核对网页内容。`;
       if (run.auto) report.keptFilled = count(result?.keptFilled);
       if (run.auto && result?.noEmpty && !run.stopped && !stale(run)) {
-        set(run, "completed", `常规填写已填 ${run.before?.filled || 0} 项。深度分析找到的题都已经有内容，没有再填。`, { result: counts });
+        set(run, "completed", `${after}常规填写已填 ${run.before?.filled || 0} 项。深度分析找到的题都已经有内容，没有再填。`, { result: counts });
       } else if (run.stopped || stale(run)) {
         set(run, "stopped", `${run.invalid || stale(run) || "已停止。"}${after}停止前已填写 ${filled} 项，${tail}`, { result: counts });
       } else if (result?.overwriteDeclined && !filled) {

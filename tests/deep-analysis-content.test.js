@@ -718,3 +718,47 @@ test("#674 a click that does not start a fill never continues an earlier one", a
   await tick();
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
 });
+
+test("#674 a field that had a value when the follow-on started is never written, even if the user clears it while the model works", async () => {
+  const page = deepPage({ existing: ["", "", "用户自己填的"], fillProbe: customControlsProbe, analyze: threeFields,
+    fill: (message, inputs) => {
+      if (message.tier) { inputs[0].value = ""; inputs[2].value = ""; }
+      return firstOnly(message);
+    } });
+  await oneClick(page);
+  const done = await page.settle(ended);
+  assert.equal(done.phase, "completed", done.message);
+  assert.deepEqual(page.inputs.map((input) => input.value), ["", "AI-deep-e2", ""], "the local matches for the cleared fields are not written back");
+  assert.equal(page.confirms(), 0);
+});
+
+test("#674 a consent save that fails says so, so the side panel keeps the card", async () => {
+  const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  await tick();
+  lockConsent(page);
+  for (const message of [{ action: "decline", source: "ask" }, { action: "consent", source: "ask" }, { action: "consent" }]) {
+    const reply = await page.ask(message);
+    assert.equal(reply.ok, false);
+    assert.equal(reply.saveFailed, true, JSON.stringify(message));
+  }
+  unlockConsent(page);
+});
+
+test("#674 agreeing again after 重新分析 asked for consent retries the follow-on run: same normal-fill count, only empty fields", async () => {
+  let analyses = 0;
+  const page = deepPage({ existing: ["", "", "用户自己填的"], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: () => (++analyses === 1 ? { success: true, spec: { pageState: "editing", fields: [{ ref: "e9", control: "text" }] } } : threeFields()) });
+  await oneClick(page);
+  assert.equal((await page.settle(ended)).phase, "failed");
+  page.storageData.deepAnalysisConsent = { version: 2, auto: false };
+  assert.deepEqual(await page.ask({ action: "retry" }), { ok: false, error: "consent_required" });
+  assert.equal((await page.ask({ action: "consent", source: "retry" })).ok, true);
+  const done = await page.settle(ended);
+  assert.equal(done.phase, "completed", done.message);
+  assert.equal(done.auto, true);
+  assert.equal(done.message, "常规填写已填 1 项，接着深度分析又填了 1 项。请核对网页内容。");
+  assert.deepEqual(page.aiCalls("AI_FILL")[1].filledIds, ["deep-e1", "deep-e3"]);
+  assert.equal(page.confirms(), 0);
+  assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }));
+});
