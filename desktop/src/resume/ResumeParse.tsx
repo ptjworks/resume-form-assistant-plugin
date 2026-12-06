@@ -458,7 +458,9 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
       let reply: string;
       try {
         const { system, user } = buildRequest(chunks[segIndex].text);
-        reply = await invoke<string>("ai_complete_cmd", { system, user, requestId, providerId: provider.id });
+        reply = await invoke<string>("ai_complete_cmd", {
+          system, user, requestId, providerId: provider.id, apiUrl: provider.apiUrl, model: provider.model,
+        });
       } catch (error) {
         inflightRequestId.current = null;
         if (!mountedRef.current) return;
@@ -602,9 +604,9 @@ export function useResumeParse({ onCreated, extract = extractResume, pickers = n
     try {
       // 未超分段阈值的短简历 chunks[0].text 就是原文；若经 splitResumeText 归一成单段，发出的与确认时核对的保持一致。
       const { system, user } = buildRequest(chunks[0]?.text ?? text);
-      // 后端会自己再核实一遍「当前使用」是不是还是确认外发时看到的这个服务商
-      // （AI_PROVIDER_CHANGED）：这里传的 providerId 就是确认时快照的那个 id。
-      reply = await invoke<string>("ai_complete_cmd", { system, user, requestId, providerId: provider.id });
+      reply = await invoke<string>("ai_complete_cmd", {
+        system, user, requestId, providerId: provider.id, apiUrl: provider.apiUrl, model: provider.model,
+      });
     } catch (error) {
       inflightRequestId.current = null;
       if (!mountedRef.current) return;
