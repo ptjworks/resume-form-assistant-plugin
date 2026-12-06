@@ -5,10 +5,14 @@ import { useInvoke } from "../react/invoke.tsx";
 import {
   describeCommandError,
   describeModelsResult,
+  describeProtocolBadge,
   describeProviderKey,
   describeTransportRisk,
   describeUrlSecrets,
+  isMessagesUrl,
   matchModels,
+  OPENCODE_GO_PRESET_ID,
+  sameOrigin,
 } from "./ai-settings.ts";
 import type { Message, Preset } from "./ai-settings.ts";
 import { ClearKeyDialog } from "./ProviderDialogs.tsx";
@@ -81,6 +85,16 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
       });
   };
 
+  const effectivePreset = (() => {
+    if (provider?.preset === OPENCODE_GO_PRESET_ID && sameOrigin(apiUrl, provider.apiUrl)) {
+      return OPENCODE_GO_PRESET_ID;
+    }
+    if (!provider && preset?.id === OPENCODE_GO_PRESET_ID && sameOrigin(apiUrl, preset.apiUrl)) {
+      return OPENCODE_GO_PRESET_ID;
+    }
+    return null;
+  })();
+
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!invoke || busy) return;
@@ -88,7 +102,13 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
     setMessage(null);
     try {
       const result = await invoke<SaveProviderResult>("save_ai_provider_cmd", {
-        provider: { id: provider?.id ?? null, name, apiUrl, model },
+        provider: {
+          id: provider?.id ?? null,
+          name,
+          apiUrl,
+          model,
+          ...(effectivePreset ? { preset: effectivePreset } : {}),
+        },
         key: key.trim() === "" ? null : key,
       });
       setKey("");
@@ -117,9 +137,9 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
       <header className="settings-card-head has-aside">
         <div>
           <h2 id={field("title")}>{provider ? "编辑服务商配置" : `添加服务商${preset && preset.id !== "custom" ? `：${preset.name}` : ""}`}</h2>
-          <p>配置 OpenAI 兼容格式的 Chat Completions 接口，只保存在这台电脑上。</p>
+          <p>支持 Chat Completions 和 Anthropic Messages 接口，配置只保存在这台电脑上。</p>
         </div>
-        <span className="settings-chip">OpenAI 兼容</span>
+        <span className="settings-chip">{describeProtocolBadge(apiUrl, effectivePreset)}</span>
       </header>
       <form className="settings-form ai-config-form" onSubmit={save}>
         <div className="settings-field">
@@ -140,7 +160,7 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
             autoComplete="off"
             spellCheck={false}
           />
-          <p className="field-hint">填 Base URL 就行，保存时补全成 /chat/completions；自定义代理路径保持原样。</p>
+          <p className="field-hint">填 Base URL 时补全成 /chat/completions；以 /messages 结尾按 Anthropic Messages 发送。</p>
           {risk ? <p role="status" className="settings-inline-msg" data-tone={risk.tone}>{risk.text}</p> : null}
           {secrets ? <p role="status" className="settings-inline-msg" data-tone={secrets.tone}>{secrets.text}</p> : null}
           {preset?.keyPage ? (
@@ -181,7 +201,7 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
               id={field("model")}
               value={model}
               onChange={(event) => setModel(event.target.value)}
-              placeholder={preset?.modelHint || "deepseek-chat"}
+              placeholder={preset?.modelHint || (isMessagesUrl(apiUrl) ? "填写模型名" : "deepseek-chat")}
               autoComplete="off"
               spellCheck={false}
             />
@@ -189,7 +209,7 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
               {modelsBusy ? "正在获取…" : "获取模型"}
             </button>
           </div>
-          <p className="field-hint">获取模型只发 Key，不发简历；失败不影响保存，随时可以手填。</p>
+          <p className="field-hint">获取模型只发 Key，不发简历；部分接口没有模型列表，拉不到可直接手填。</p>
           {candidates.length ? (
             <ul className="model-candidates" aria-label="可选模型">
               {candidates.map((id) => (

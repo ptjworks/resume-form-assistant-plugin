@@ -8,7 +8,7 @@ export interface Message {
 export interface Preset {
   id: string;
   name: string;
-  /** Base URL，保存时由桌面补全 /chat/completions。自定义为空。 */
+  /** 接口地址（Base URL 保存时补全 /chat/completions；以 /messages 结尾保持原样）。自定义为空。 */
   apiUrl: string;
   /** 去哪里申请 Key。只显示为可复制的文字，不在应用里打开外部网页。 */
   keyPage: string;
@@ -17,7 +17,9 @@ export interface Preset {
   note?: string;
 }
 
-// 只列 OpenAI 兼容 Chat Completions 的常用服务商。模型名不预填：各家更新快。
+export const OPENCODE_GO_PRESET_ID = "opencode-go";
+
+// 常用服务商预设。模型名不预填：各家更新快。
 export const PRESETS: Preset[] = [
   { id: "deepseek", name: "DeepSeek", apiUrl: "https://api.deepseek.com/v1", keyPage: "https://platform.deepseek.com/api_keys", modelHint: "deepseek-chat" },
   { id: "qwen", name: "通义千问", apiUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", keyPage: "https://bailian.console.aliyun.com/", modelHint: "qwen-plus" },
@@ -26,12 +28,55 @@ export const PRESETS: Preset[] = [
   { id: "doubao", name: "豆包（火山方舟）", apiUrl: "https://ark.cn-beijing.volces.com/api/v3", keyPage: "https://console.volcengine.com/ark", modelHint: "" },
   { id: "openrouter", name: "OpenRouter", apiUrl: "https://openrouter.ai/api/v1", keyPage: "https://openrouter.ai/keys", modelHint: "" },
   { id: "openai", name: "OpenAI", apiUrl: "https://api.openai.com/v1", keyPage: "https://platform.openai.com/api-keys", modelHint: "gpt-4o-mini" },
+  { id: "anthropic", name: "Anthropic (Claude)", apiUrl: "https://api.anthropic.com/v1/messages", keyPage: "https://console.anthropic.com/settings/keys", modelHint: "" },
   {
-    id: "opencode-go", name: "OpenCode Go", apiUrl: "https://opencode.ai/zen/go/v1", keyPage: "https://opencode.ai/v2/docs/console/go", modelHint: "deepseek-v4.1-flash",
-    note: "只能用走 Chat Completions 的模型：OpenCode 文档模型表里 Endpoint 是 chat/completions 的那些。走 responses 或 messages 的模型（如 Grok、GPT、MiniMax、Qwen）在这里用不了。",
+    id: OPENCODE_GO_PRESET_ID, name: "OpenCode Go", apiUrl: "https://opencode.ai/zen/go/v1", keyPage: "https://opencode.ai/v2/docs/console/go", modelHint: "deepseek-v4.1-flash",
+    note: "支持走 chat/completions 和 messages 的模型，桌面按模型目录选协议。走 responses 的模型（如 Grok、GPT）暂不支持。",
   },
   { id: "custom", name: "自定义", apiUrl: "", keyPage: "", modelHint: "" },
 ];
+
+/** 地址路径是否以 `/messages` 结尾（与后端 `protocol_from_url` 一致）。 */
+export function isMessagesUrl(apiUrl: string): boolean {
+  const value = apiUrl.trim();
+  if (!value) return false;
+  let path = "";
+  try {
+    path = new URL(value).pathname;
+  } catch {
+    const rest = value.split("://")[1] ?? value;
+    const beforeQuery = rest.split(/[?#]/)[0] ?? "";
+    const slash = beforeQuery.indexOf("/");
+    path = slash >= 0 ? beforeQuery.slice(slash) : "";
+  }
+  return path.replace(/\/+$/, "").toLowerCase().endsWith("/messages");
+}
+
+function isOpenCodeHost(apiUrl: string): boolean {
+  try {
+    const host = new URL(apiUrl.trim()).hostname.replace(/\.+$/, "").toLowerCase();
+    return host === "opencode.ai" || host.endsWith(".opencode.ai");
+  } catch {
+    return false;
+  }
+}
+
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    const ua = new URL(a.trim());
+    const ub = new URL(b.trim());
+    return ua.origin === ub.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** 编辑器右上角只读协议标识：协议由地址或模型目录自动判定，不让用户手选。 */
+export function describeProtocolBadge(apiUrl: string, preset?: string | null): string {
+  if (isMessagesUrl(apiUrl)) return "Anthropic Messages";
+  if (preset === OPENCODE_GO_PRESET_ID || isOpenCodeHost(apiUrl)) return "按模型目录选协议";
+  return "Chat Completions";
+}
 
 /** 一个服务商的 Key 状态。凭据库本身出错时优先说出错。 */
 export function describeProviderKey(provider: { keyConfigured: boolean }, credentialError: string | null): Message {
@@ -121,11 +166,14 @@ export function describeUrlSecrets(apiUrl: string): Message | null {
 
 /** 获取模型成功后的提示：几个能填、几个藏了、问的哪台主机。 */
 export function describeModelsResult(view: ModelListView): Message {
-  const hidden = view.hiddenCount > 0 ? `另有 ${view.hiddenCount} 个非对话模型已隐藏。` : "";
+  const parts: string[] = [];
+  if (view.hiddenCount > 0) parts.push(`另有 ${view.hiddenCount} 个非对话模型已隐藏。`);
+  if ((view.unsupportedCount ?? 0) > 0) parts.push(`另有 ${view.unsupportedCount} 个暂不支持协议的模型已隐藏。`);
+  const extra = parts.join("");
   if (view.models.length === 0) {
-    return { tone: "warn", text: `问过 ${view.host} 了，列表里没有能填的对话模型。${hidden}可直接手填模型名称。` };
+    return { tone: "warn", text: `问过 ${view.host} 了，列表里没有能填的对话模型。${extra}可直接手填模型名称。` };
   }
-  return { tone: "ok", text: `从 ${view.host} 拿到 ${view.models.length} 个模型，点一个填进去，也可直接手填。${hidden}` };
+  return { tone: "ok", text: `从 ${view.host} 拿到 ${view.models.length} 个模型，点一个填进去，也可直接手填。${extra}` };
 }
 
 /** 完全一致优先，然后前缀（含 vendor/ 后半段），最后子串。 */

@@ -298,6 +298,8 @@ export interface AiProviderView {
   /** 只有主机名，不含完整地址。 */
   host: string;
   keyConfigured: boolean;
+  /** 可选预设标识（如 `opencode-go`）；按模型目录选协议时使用。 */
+  preset?: string | null;
 }
 
 export interface AiSettingsView {
@@ -321,6 +323,7 @@ export interface SaveProviderResult {
 export interface ModelListView {
   models: string[];
   hiddenCount: number;
+  unsupportedCount?: number;
   host: string;
 }
 

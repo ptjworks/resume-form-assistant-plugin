@@ -33,6 +33,7 @@ export function charLength(text: string): number {
 const STOP_REMAINING_CODES = new Set([
   "AI_PROVIDER_CHANGED",
   "AI_NOT_CONFIGURED",
+  "AI_UNSUPPORTED_PROTOCOL",
   "AI_NETWORK",
   "AI_CLIENT_INIT_FAILED",
   "AI_HTTP_401",
