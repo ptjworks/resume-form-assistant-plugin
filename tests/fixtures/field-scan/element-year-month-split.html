@@ -1,0 +1,77 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>结构 1：Element 年、月分开的下拉，题目只在旁边</title></head>
+<body>
+<!-- #301 结构 1（Element UI 2）：每段经历的起止时间是四个 el-select（占位「年」「月」），
+     「开始时间」「结束时间」是挨着下拉的普通文字，不是 el-form-item__label。没有任何输入值或个人资料。 -->
+<form class="el-form resume-form">
+  <div class="resume-module">
+    <div class="module-title">教育经历</div>
+    <div class="edu-item">
+      <div class="el-form-item"><label class="el-form-item__label">学校名称</label>
+        <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+      <div class="el-form-item"><label class="el-form-item__label">专业</label>
+        <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+      <div class="el-form-item">
+        <div class="el-form-item__content">
+          <div class="date-range">
+            <div class="time-wrap">
+              <div class="time-text">开始时间</div>
+              <div class="selects">
+                <div class="el-select el-select--small"><div class="el-input el-input--small el-input--suffix"><input type="text" readonly="readonly" autocomplete="off" placeholder="年" class="el-input__inner"><span class="el-input__suffix"><span class="el-input__suffix-inner"><i class="el-select__caret el-input__icon el-icon-arrow-up"></i></span></span></div></div>
+                <div class="el-select el-select--small"><div class="el-input el-input--small el-input--suffix"><input type="text" readonly="readonly" autocomplete="off" placeholder="月" class="el-input__inner"><span class="el-input__suffix"><span class="el-input__suffix-inner"><i class="el-select__caret el-input__icon el-icon-arrow-up"></i></span></span></div></div>
+              </div>
+            </div>
+            <div class="time-wrap">
+              <div class="time-text">结束时间</div>
+              <div class="selects">
+                <div class="el-select el-select--small"><div class="el-input el-input--small el-input--suffix"><input type="text" readonly="readonly" autocomplete="off" placeholder="年" class="el-input__inner"></div></div>
+                <div class="el-select el-select--small"><div class="el-input el-input--small el-input--suffix"><input type="text" readonly="readonly" autocomplete="off" placeholder="月" class="el-input__inner"></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="resume-module">
+    <div class="module-title">工作经历</div>
+    <div class="work-item">
+      <div class="el-form-item"><label class="el-form-item__label">公司名称</label>
+        <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+      <div class="el-form-item">
+        <div class="el-form-item__content">
+          <div class="date-range">
+            <div class="time-wrap"><div class="time-text">开始时间</div><div class="selects">
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="年" class="el-input__inner"></div></div>
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="月" class="el-input__inner"></div></div>
+            </div></div>
+            <div class="time-wrap"><div class="time-text">结束时间</div><div class="selects">
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="年" class="el-input__inner"></div></div>
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="月" class="el-input__inner"></div></div>
+            </div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="work-item">
+      <div class="el-form-item"><label class="el-form-item__label">公司名称</label>
+        <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+      <div class="el-form-item">
+        <div class="el-form-item__content">
+          <div class="date-range">
+            <div class="time-wrap"><div class="time-text">开始时间</div><div class="selects">
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="年" class="el-input__inner"></div></div>
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="月" class="el-input__inner"></div></div>
+            </div></div>
+            <div class="time-wrap"><div class="time-text">结束时间</div><div class="selects">
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="年" class="el-input__inner"></div></div>
+              <div class="el-select"><div class="el-input el-input--suffix"><input type="text" readonly="readonly" placeholder="月" class="el-input__inner"></div></div>
+            </div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button type="button" class="el-button"><span>+ 添加工作经历</span></button>
+  </div>
+</form>
+</body></html>

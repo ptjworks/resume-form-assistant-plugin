@@ -1029,6 +1029,248 @@
     return null;
   }
 
+  // #301 起止时间这类日期题，题目常常不挨着控件，每个控件自己的表单项里读不到：
+  //  · 年、月分开的下拉（占位「年」「月」，原生下拉看提示项）：一组是一个日期，起止就是两组。题目是每组前面的字
+  //    （「开始时间」「结束时间」各管一组），或者整块前面的「起止时间」「就读时间」，这时第一组是开始、第二组是结束。
+  //    叫「开始时间 - 年份」「起止时间（开始） - 月份」：填写时按题目取一段起止的哪一头（ai-helpers.js 的 spanSide），
+  //    「年份」「月份」让没有选项可读的下拉也能只收年或月（ai-worker.js 的 asksPartOnly）。
+  //  · 开始、结束两个单独的日期框（占位写着开始时间、结束时间）：题目是两个框前面的「项目时间」「起止时间」，
+  //    和区间日期组件一样叫「项目时间（开始）」，记下是哪一头（rangePart）。
+  // 范围：从控件往上，只装着这几个日期控件（和「至今」勾选）的最大一层；题目从这一层里控件前面的字找，没有再看这一层前面紧挨着的兄弟。
+  // 题目要像在问时间（带时间、日期、起止这类字）：卡片标题「工作经历 1」不能被当成题目、把所在区块抢走。
+  const DATE_QUESTION = /时间|日期|年月|起止|期间|时段|\b(?:date|period|time|duration)\b/i;
+  // 题目只说了一段起止的一头（「开始时间」）：两头都说了（「开始和结束时间」）、都没说（「起止时间」）的不算。
+  // 和填写时取哪一头（ai-helpers.js 的 SPAN_START / SPAN_END）认同一批字：这里当成没说哪一头、加上「（开始）」的题目，
+  // 填写时不能又认出另一头（「Graduation date」），不然两头都有，取不出值。
+  const START_WORDS = /开始|起始|入学|入职|(?:^|[\s(（【\[:：])起(?=$|[\s)）】\]:：])|\b(?:start|from|begin|enrol|admission)/i;
+  const END_WORDS = /结束|截止|终止|毕业|离职|(?:^|[\s(（【\[:：])止(?=$|[\s)）】\]:：])|\b(?:end|until)\b|\bgraduat/i;
+  function oneSided(text) {
+    return START_WORDS.test(text) !== END_WORDS.test(text);
+  }
+  // 说了开始、结束里的任意一头（含两头都说了的）。
+  function namesEnd(text) {
+    return START_WORDS.test(text) || END_WORDS.test(text);
+  }
+
+  // 题目是 label / title / 标题类元素里的字，和表单项里明确标出的题目一样可靠（STRONG_SOURCES）；
+  // 只是一段普通文字、或拿占位文字当题目的，按松散文字算。
+  function dateSource(kind, labelEl) {
+    return labelEl && (isLabelLike(labelEl) || isHeadingLike(labelEl)) ? kind : `${kind}-text`;
+  }
+  const RANGE_SEPARATOR = /^(?:至|到|~|～|-|—|–|―|－|to)$/i;
+  const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
+  // 年、月、日三档：认法、题目里的叫法。
+  const DATE_UNITS = [[/^(?:年|年份|year)$/i, "年份"], [/^(?:月|月份|month)$/i, "月份"], [/^(?:日|号|day)$/i, "日"]];
+  const MAX_DATE_SCOPE_DEPTH = 8;
+
+  // 只问年、月或日的下拉、框：返回 0（年）、1（月）、2（日），别的返回 -1。
+  function dateUnitOf(el) {
+    const texts = [attr(el, "placeholder"), attr(el, "aria-label")];
+    if (el.tagName === "SELECT") texts.push(Array.from(el.options || []).find((option) => !String(option.value ?? "").trim())?.textContent);
+    for (const value of texts) {
+      const text = squash(value).replace(/^(?:请(?:选择)?|选择)/, "").replace(/[-—.。…:：\s]+$/, "").trim();
+      const unit = DATE_UNITS.findIndex(([pattern]) => pattern.test(text));
+      if (unit >= 0) return unit;
+    }
+    return -1;
+  }
+
+  // 「至今」勾选：返回装着它和那两个字的外框（读题目时跳过），别的返回 null。
+  function presentToggle(el) {
+    if (inputType(el) !== "checkbox") return null;
+    const holder = el.closest("label") || el.labels?.[0] || el.parentElement;
+    if (holder && PRESENT_TOGGLE.test(squash(holder.textContent))) return holder;
+    // 「至今」只写在勾选自己的 aria-label / title 上（外面没有字，或外框里还有题目）：只跳过勾选本身。
+    return [attr(el, "aria-label"), attr(el, "title")].some((text) => PRESENT_TOGGLE.test(squash(text))) ? el : null;
+  }
+
+  // 往上找只装着日期控件（isMember）和「至今」勾选的最大一层。
+  function dateScope(control, ctx, isMember) {
+    const boundaries = boundaryControls(ctx);
+    let found = null;
+    for (let node = control.root.parentElement, depth = 0; node && node !== ctx.body && node.tagName !== "HTML" && depth < MAX_DATE_SCOPE_DEPTH;
+      node = node.parentElement, depth += 1) {
+      const inside = Array.from(node.querySelectorAll(CONTROL_SELECTOR)).filter((el) => boundaries.has(el));
+      const toggles = inside.map(presentToggle);
+      if (inside.some((el, index) => !toggles[index] && !isMember(el))) break;
+      if (customRadioGroups(ctx).some(({ group }) => node.contains(group))) break;
+      found = { node, members: inside.filter((el, index) => !toggles[index]), toggles: toggles.filter(Boolean) };
+    }
+    return found;
+  }
+
+  // 一段字里的题目：最后一段字所在的 label / title 类元素（没有就是它所在的元素）里的字，要像在问时间。连接字「至」「-」不算。
+  // 题目本身在问时间：只看末尾括号说明以外的字。「教育背景(按时间倒序,从最高学历填至高中)」是区块标题，不是日期题。
+  function asksDate(text) {
+    return DATE_QUESTION.test(String(text).replace(/[(（【\[][^()（）【】\[\]]*[)）】\]]$/, ""));
+  }
+
+  function dateQuestion(segments, scope) {
+    const kept = segments.filter((segment) => !RANGE_SEPARATOR.test(segment.text));
+    if (!kept.length) return null;
+    const last = kept[kept.length - 1];
+    const holder = labelLikeAncestor(last.el, scope) || last.el;
+    const text = cleanLabel(joinSegments(kept.filter((segment) => holder.contains(segment.node))));
+    if (!text || text.length > MAX_SECTION_CHARS || !asksDate(text)) return null;
+    return { text, labelEl: holder === scope ? null : holder };
+  }
+
+  // 这一层前面紧挨着的兄弟（Moka 把「起止时间」单独放一行，下面才是两个日期框）。碰到控件、或第一段字不像在问时间就不取。
+  function scopeSiblingQuestion(scope, ctx) {
+    for (let node = scope.previousSibling; node; node = node.previousSibling) {
+      if (node.nodeType === 1 && containsBoundary(node, ctx)) return null;
+      const segments = node.nodeType === 3 ? (squash(node.data) ? [{ text: squash(node.data), el: scope.parentElement, node }] : [])
+        : node.nodeType === 1 && !skipTextElement(node, ctx, new Set()) ? usefulSegments(textSegments(node, ctx, new Set()), []) : [];
+      if (!segments.length) continue;
+      const text = cleanLabel(joinSegments(segments));
+      return text && text.length <= MAX_SECTION_CHARS && asksDate(text) ? { text, labelEl: node.nodeType === 1 ? node : null } : null;
+    }
+    return null;
+  }
+
+  function scopeLead(scope, skip, first, ctx) {
+    return usefulSegments(textSegments(scope, ctx, new Set(skip)), []).filter((segment) => isBefore(segment.node, first));
+  }
+
+  function unitRoot(el, ctx) {
+    return el.tagName === "SELECT" ? el : customSelectRoot(el, ctx) || el;
+  }
+
+  // 扫描结果里每个年月下拉认出的那一组（页面节点）：按交出去的控件对象存在这里，不放在控件对象上，
+  // 字段描述、消息、报告怎么拼都碰不到它。只给填写前核对（isBindingCurrent）用，控件对象没人引用了就跟着回收。
+  const DATE_GROUPS = new WeakMap();
+  // 起止日期的题目没写进字段名时（两头都说了的「入学至毕业时间」改叫「开始时间」「结束时间」，或改用占位），
+  // 原来的题目记在这里，同样只给填写前核对用：题目换了，字段名一样也不认。
+  const DATE_QUESTIONS = new WeakMap();
+  // 同一组的几个下拉之间只能有单位、连接字（「[年]年[月]月」，一段字里也可能是「年 /」）：夹着别的字，是挨在一起的几道题。
+  const UNIT_TEXT = /^(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.)(?:\s*(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.))*$/;
+
+  // 年、月分开的下拉。扫描时记下这一层、几个下拉和各自是年还是月（dateGroup）：有的下拉选好值以后占位文字就没了，
+  // 填写前核对时按记下的认，只要这一层里还是这几个下拉；题目文字照样重读。
+  function dateUnitLabel(control, ctx) {
+    if (control.kind !== "element" || !["select", "custom-select", "text"].includes(control.controlKind)) return null;
+    let scope, roots, units, toggles;
+    const recorded = DATE_GROUPS.get(control);
+    if (recorded) {
+      if (!recorded.scope?.isConnected || !recorded.scope.contains(control.root)) return null;
+      const boundaries = boundaryControls(ctx);
+      const inside = Array.from(recorded.scope.querySelectorAll(CONTROL_SELECTOR)).filter((el) => boundaries.has(el));
+      toggles = inside.map(presentToggle).filter(Boolean);
+      const now = [...new Set(inside.filter((el) => !presentToggle(el)).map((el) => unitRoot(el, ctx)))];
+      if (now.length !== recorded.roots.length || now.some((root, index) => root !== recorded.roots[index])) return null;
+      // 选好值以后占位可能没了（读不出单位）照样认；读得出、却和记下的不是同一个单位，就不是原来那一组了。
+      const unitNow = (root) => inside.filter((el) => root === el || root.contains(el)).map(dateUnitOf).find((unit) => unit >= 0);
+      if (now.some((root, index) => { const unit = unitNow(root); return unit !== undefined && unit !== recorded.units[index]; })) return null;
+      ({ scope, roots, units } = recorded);
+    } else {
+      if (!control.elements.some((el) => dateUnitOf(el) >= 0)) return null;
+      const found = dateScope(control, ctx, (el) => dateUnitOf(el) >= 0);
+      if (!found) return null;
+      scope = found.node;
+      toggles = found.toggles;
+      roots = [...new Set(found.members.map((el) => unitRoot(el, ctx)))];
+      units = roots.map((root) => found.members.filter((el) => root === el || root.contains(el)).map(dateUnitOf).find((unit) => unit >= 0));
+    }
+    const index = roots.indexOf(control.root);
+    if (index < 0 || roots.length < 2) return null;
+    // 按年、月、日的顺序分组：又从年（或不比上一个更细的）开始就是下一组。最多两组（开始、结束），两组要一样。
+    const groups = [];
+    units.forEach((unit, at) => {
+      const current = groups[groups.length - 1];
+      if (!current || unit <= units[current[current.length - 1]]) groups.push([at]);
+      else current.push(at);
+    });
+    if (groups.length > 2 || (groups.length === 2 && groups[0].map((at) => units[at]).join() !== groups[1].map((at) => units[at]).join())) return null;
+    const skip = [...roots, ...toggles];
+    const first = (group) => roots[groups[group][0]];
+    const last = (group) => roots[groups[group][groups[group].length - 1]];
+    const segments = usefulSegments(textSegments(scope, ctx, new Set(skip)), []);
+    if (groups.some((list, at) => segments.some((segment) => isBefore(first(at), segment.node) && isBefore(segment.node, last(at))
+      && !UNIT_TEXT.test(segment.text)))) return null;
+    const lead = segments.filter((segment) => isBefore(segment.node, first(0)));
+    const mid = groups.length === 2 ? segments.filter((segment) => isBefore(last(0), segment.node) && isBefore(segment.node, first(1))) : [];
+    const group = groups.findIndex((list) => list.includes(index));
+    // 两组中间除了连接字、单位字还有别的字：要么是第二组自己的题目（「结束时间」），要么是另一道题
+    // （「到岗时间 年 月 实习时长 年 月」）。两组各有像时间的题目才各用各的，不然两组都不在这里取。
+    const midText = mid.filter((segment) => !RANGE_SEPARATOR.test(segment.text) && !UNIT_TEXT.test(segment.text));
+    const own = midText.length ? [dateQuestion(lead, scope), dateQuestion(mid, scope)] : [];
+    if (midText.length && !(own[0] && own[1])) return null;
+    let question = own.length ? own[group] : null;
+    let side = "";
+    let questionText = "";
+    if (!question) {
+      question = dateQuestion(lead, scope) || scopeSiblingQuestion(scope, ctx);
+      // 只有一组年月、后面是「至今」勾选（结束那头只能勾至今）：这一组是开始。题目说了哪一头的照旧用题目。
+      if (groups.length === 1 && toggles.length && question && !namesEnd(question.text)) side = "开始";
+      if (groups.length === 2 && question) {
+        // 两组共用的题目只说了一头（「开始时间」年 月 至 年 月）：结束那组说不清是什么，两组都不在这里取。
+        if (oneSided(question.text)) return null;
+        side = group === 0 ? "开始" : "结束";
+        // 两头都说了（「开始和结束时间」「入学至毕业时间」）：再加「（结束）」，题目里开始、结束都有，填写时（spanSide）
+        // 取不出哪一头。这两组就叫「开始时间」「结束时间」；题目元素照样认领，不当区块标题。
+        // 原来的题目另外记下（questionText），填写前核对时题目换了（「合同开始和结束时间」变成「培训……」）就不认。
+        if (namesEnd(question.text)) {
+          questionText = question.text;
+          question = { ...question, text: `${side}时间` };
+          side = "";
+        }
+      }
+    }
+    if (!question) return null;
+    return { text: `${question.text}${side ? `（${side}）` : ""} - ${DATE_UNITS[units[index]][1]}`, source: dateSource("date-part", question.labelEl),
+      labelEl: question.labelEl, question: scope, dateGroup: { scope, roots, units }, questionText };
+  }
+
+  // 单个日期框（不是区间组件的一半）：返回组件根，别的返回 null。
+  function singleDateRoot(el, ctx) {
+    if (el.tagName !== "INPUT") return null;
+    if (DATE_TYPES.has(inputType(el))) return el;
+    const root = datePickerRoot(el, ctx);
+    if (!root || pickerTypeOf(root, ctx) === "period") return null;
+    const boundaries = boundaryControls(ctx);
+    return Array.from(root.querySelectorAll("input")).filter((input) => boundaries.has(input)).length === 1 ? root : null;
+  }
+
+  function pickerSide(el) {
+    const hint = `${attr(el, "placeholder")} ${attr(el, "aria-label")}`;
+    if (/开始|起始|\b(?:start|from)\b/i.test(hint)) return "开始";
+    if (/结束|截止|\b(?:end|to)\b/i.test(hint)) return "结束";
+    return "";
+  }
+
+  // 开始、结束两个单独的日期框。填写前核对时（控件上已经记着是哪一头）占位文字没了的那一个按位置算。
+  function datePairLabel(control, ctx) {
+    if (control.kind !== "element" || !["date-picker", "date"].includes(control.controlKind)) return null;
+    if (singleDateRoot(control.element, ctx) !== control.root) return null;
+    const found = dateScope(control, ctx, (el) => Boolean(singleDateRoot(el, ctx)));
+    if (!found || found.members.length !== 2) return null;
+    const roots = found.members.map((el) => singleDateRoot(el, ctx));
+    const index = roots.indexOf(control.root);
+    if (index < 0 || roots[0] === roots[1]) return null;
+    const sides = found.members.map(pickerSide);
+    if (control.rangePart) sides.forEach((side, at) => { if (!side) sides[at] = at === 0 ? "开始" : "结束"; });
+    if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
+    const question = dateQuestion(scopeLead(found.node, [...roots, ...found.toggles], roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
+    // 只有「项目时间」「起止时间」这类不说哪一头的才两格共用，题目后面加「（开始）」「（结束）」。
+    if (question && !namesEnd(question.text)) {
+      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node, rangePart: sides[index] };
+    }
+    // 题目说了开始或结束：再加「（结束）」，题目里两头都有，填写时（spanSide）取不出哪一头。题目元素照样认领（labelEl），
+    // 不让它被当成后面字段的区块标题；原来的题目另外记下（questionText），填写前核对时题目换了就不认。
+    const anchor = question ? { labelEl: question.labelEl, questionText: question.text } : { labelEl: null };
+    // 两头都说了（「开始和结束时间」「入学至毕业时间」）：和年月下拉一样，两格叫「开始时间」「结束时间」。
+    if (question && !oneSided(question.text)) {
+      return { ...anchor, text: `${sides[index]}时间`, source: dateSource("date-range", question.labelEl), question: found.node, rangePart: sides[index], sideInText: true };
+    }
+    // 只说了一头（「开始时间 [框] 至 结束时间 [框]」），或前面没有题目：占位「开始时间」「结束时间」本身说得清，就用它当题目，
+    // 好让这两格跟着所在经历分组。题目里已经说了是哪一头（sideInText），不再加「（开始）」。照样记下 rangePart：
+    // 选好值后占位文字没了，填写前核对时按位置认出是哪一头，题目用扫描时记下的。
+    const placeholder = cleanLabel(squash(attr(control.element, "placeholder")).replace(PLACEHOLDER_PROMPT_PREFIX, ""));
+    const own = placeholder || (control.rangePart && control.rangeInLabel ? control.label : "");
+    return own && DATE_QUESTION.test(own)
+      ? { ...anchor, text: own, source: "date-range-text", question: found.node, rangePart: sides[index], sideInText: true } : null;
+  }
+
   // 占位文字只用来判断能不能填，不当字段名，也不进「加到我的信息」。
   function placeholderHint(control) {
     for (const value of placeholdersOf(control)) {
@@ -1062,6 +1304,8 @@
     return explicitLabel(control, ctx)
       || bossLabel(control, item, ctx)
       || itemLabel(control, item, ctx)
+      || dateUnitLabel(control, ctx)
+      || datePairLabel(control, ctx)
       || tableLabel(control, item, ctx)
       || gridLabel(control, item, ctx)
       || siblingLabel(control, item, ctx)
@@ -1071,7 +1315,27 @@
       || { text: "", source: "none", labelEl: null };
   }
 
-  const STRONG_SOURCES = new Set(["explicit", "item", "table", "table-header"]);
+  // 把读到的题目记到控件上。起止两个日期框的题目带着是哪一头（rangePart），题目后面加「（开始）」「（结束）」，和区间日期组件一样。
+  function applyResolved(control, resolved) {
+    if (resolved.rangePart) control.rangePart = resolved.rangePart;
+    control.rangeInLabel = Boolean(resolved.sideInText);
+    control.label = resolved.text && control.rangePart && !control.rangeInLabel ? `${resolved.text}（${control.rangePart}）` : resolved.text;
+    control.labelSource = resolved.source;
+    control.labelEl = resolved.labelEl;
+    control.tableRow = resolved.row || null;
+    control.question = resolved.question || null;
+    control.clusterPart = resolved.part || "";
+    // 认出的那一组只记在 DATE_GROUPS 里，控件对象上不放（交出去的控件、大纲条目都不带它）。
+    if (resolved.dateGroup) DATE_GROUPS.set(control, resolved.dateGroup);
+    else DATE_GROUPS.delete(control);
+    if (resolved.questionText) DATE_QUESTIONS.set(control, resolved.questionText);
+    else DATE_QUESTIONS.delete(control);
+    return resolved;
+  }
+
+  // date-part、date-range：年月分开的下拉、开始结束两个日期框，题目是 label / 标题类元素里的字（见 dateSource）。
+  // 以前这类题目经一题多框（clusterLabel）读到时来源是 item，照样算可靠，不因为换了读法被当成表单外的控件。
+  const STRONG_SOURCES = new Set(["explicit", "item", "table", "table-header", "date-part", "date-range"]);
   const OFFERABLE_SOURCES = new Set(["explicit", "item", "item-text", "table", "table-header", "sibling"]);
   // #408 判断「控件一个都没读出来」时不算数的跳过原因：读出错，以及本来就不填的页头、站内搜索、表单外和文件框。
   const UNREADABLE_REASONS = new Set(["scanError", "pageChrome", "siteSearch", "outsideForm", "file"]);
@@ -1145,7 +1409,7 @@
   function markRecordRows(controls) {
     const containers = new Map();
     for (const control of controls) {
-      const section = normalizeKey(control.section);
+      const section = recordSection(control);
       if (!control.sectionRoot || !RECORD_SECTION.test(section)) continue;
       for (let row = control.root.parentElement; row && row !== control.sectionRoot; row = row.parentElement) {
         const cls = attr(row, "class");
@@ -1178,6 +1442,43 @@
           control.recordIndex = index + 1;
           assigned.set(control, row);
         }));
+      }
+    }
+  }
+
+  // 区块标题后面带的括号说明（「教育背景(按时间倒序,从最高学历填至高中)」）不影响认是哪类经历。
+  function recordSection(control) {
+    return normalizeKey(control.section).replace(/[(（【\[][^()（）【】\[\]]*[)）】\]]$/, "");
+  }
+
+  // #301 表格里一行一个字段（学历、毕业院校……一行一题，几段经历依次往下排）：按行认不出条目（markRecordRows 要一行里有几道题）。
+  // 同一区块里的字段都各占表格的一行（tr 里只有它一题），按页面顺序题目一轮一轮重复（每轮至少两题、至少两轮、
+  // 每轮题目和顺序都一样）时，一轮就是一条。有的条目少一题、顺序不同的不认，照旧只按题目各自数第几次出现（repeatIndex）。
+  // 不是表格行的（div 块里两三题一排，#581）不按题目顺序猜条目：那里的条目号只认实际的行容器。区块里已经按行认出条目的不再管。
+  function markRecordRuns(controls) {
+    const rowOf = (control) => control.root.closest("tr");
+    const perRow = new Map();
+    for (const control of controls) {
+      const row = rowOf(control);
+      if (row) perRow.set(row, (perRow.get(row) || 0) + 1);
+    }
+    const sections = new Map();
+    for (const control of controls) {
+      if (!control.sectionRoot || !control.label || !RECORD_SECTION.test(recordSection(control))) continue;
+      if (!sections.has(control.sectionRoot)) sections.set(control.sectionRoot, new Map());
+      const byText = sections.get(control.sectionRoot);
+      if (!byText.has(control.section)) byText.set(control.section, []);
+      byText.get(control.section).push(control);
+    }
+    for (const byText of sections.values()) {
+      for (const list of byText.values()) {
+        if (list.some((control) => control.recordIndex)) continue;
+        if (!list.every((control) => perRow.get(rowOf(control)) === 1 && control.sectionRoot.contains(rowOf(control)))) continue;
+        const keys = list.map((control) => normalizeKey(control.label));
+        const width = keys.indexOf(keys[0], 1);
+        if (width < 2 || keys.length % width !== 0 || new Set(keys.slice(0, width)).size !== width) continue;
+        if (!keys.every((key, index) => key === keys[index % width])) continue;
+        list.forEach((control, index) => { control.recordIndex = Math.floor(index / width) + 1; });
       }
     }
   }
@@ -1290,13 +1591,7 @@
       try {
         if (!itemByRoot.has(control.root)) itemByRoot.set(control.root, findItem(control.root, ctx));
         control.item = itemByRoot.get(control.root);
-        const resolved = resolveLabel(control, control.item, ctx);
-        control.label = resolved.text && control.rangePart ? `${resolved.text}（${control.rangePart}）` : resolved.text;
-        control.labelSource = resolved.source;
-        control.labelEl = resolved.labelEl;
-        control.tableRow = resolved.row || null;
-        control.question = resolved.question || null;
-        control.clusterPart = resolved.part || "";
+        const resolved = applyResolved(control, resolveLabel(control, control.item, ctx));
         control.searchLike = control.controlKind === "text" && control.elements.some(looksSearchLike);
         control.chrome = isPageChrome(control.root);
         // 禁用的控件和文件框只用来划分表单项边界，不填写。
@@ -1356,6 +1651,7 @@
     const kept = controls.filter((control) => control.fillable);
     markWorkTitleRows(kept);
     markRecordRows(kept);
+    markRecordRuns(kept);
     // #408 控件一个都没读出来：出错的之外，只剩页头导航、站内搜索、表单外的控件和文件框（这些本来就不填）。
     // 有读出来、只是禁用或对不上题目的控件时不算，没填的原因在它们身上。
     const unreadable = Boolean(fault) && !kept.length
@@ -1459,7 +1755,7 @@
   }
 
   function publicControl(control, idCounts = new Map()) {
-    return {
+    const published = {
       kind: control.kind,
       controlKind: control.controlKind,
       element: control.element,
@@ -1482,11 +1778,16 @@
       pickerType: control.pickerType || "",
       rangePart: control.rangePart || "",
       clusterPart: control.clusterPart || "",
+      rangeInLabel: Boolean(control.rangeInLabel),
       mixed: Boolean(control.mixed),
       placeholder: attr(control.element, "placeholder"),
       // Local-only anchors: field descriptors and reports do not include these.
       anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name")
     };
+    const dateGroup = DATE_GROUPS.get(control);
+    if (dateGroup) DATE_GROUPS.set(published, dateGroup);
+    if (DATE_QUESTIONS.has(control)) DATE_QUESTIONS.set(published, DATE_QUESTIONS.get(control));
+    return published;
   }
 
   // 用之前再确认一次：控件还在、还在原来的表单项里、表单项没混进别的控件、题目没变。
@@ -1501,7 +1802,8 @@
     // 只靠占位文字的下拉选好值后占位文字会消失（#301 Moka 年 / 月）：没冒出别的题目就还是同一个。文本框不放宽。
     if (control.labelSource === "placeholder") return resolved.source === "placeholder"
       || (["custom-select", "cascader"].includes(control.controlKind) && resolved.source === "none");
-    const label = resolved.text && control.rangePart ? `${resolved.text}（${control.rangePart}）` : resolved.text;
+    const label = resolved.text && control.rangePart && !resolved.sideInText ? `${resolved.text}（${control.rangePart}）` : resolved.text;
+    if ((resolved.questionText || "") !== (DATE_QUESTIONS.get(control) || "")) return false;
     return Boolean(label) && label === control.label;
   }
 
@@ -1621,12 +1923,7 @@
       try {
         if (!itemByRoot.has(control.root)) itemByRoot.set(control.root, findItem(control.root, ctx));
         control.item = itemByRoot.get(control.root);
-        const resolved = resolveLabel(control, control.item, ctx);
-        control.label = resolved.text && control.rangePart ? `${resolved.text}（${control.rangePart}）` : resolved.text;
-        control.labelSource = resolved.source;
-        control.labelEl = resolved.labelEl;
-        control.question = resolved.question || null;
-        control.clusterPart = resolved.part || "";
+        const resolved = applyResolved(control, resolveLabel(control, control.item, ctx));
         control.disabled = isDisabledControl(control, ctx) || Boolean(resolved.affix);
         control.chrome = isPageChrome(control.root);
         control.searchLike = control.controlKind === "text" && control.elements.some(looksSearchLike);

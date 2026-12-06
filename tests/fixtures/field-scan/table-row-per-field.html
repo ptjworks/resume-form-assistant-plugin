@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>结构 5：表格里一行一个字段的多段经历</title></head>
+<body>
+<!-- #301 结构 5：一张表格里依次排着 4 段教育，每段 5 行、一行一个字段，题目在同一行前一格。没有任何输入值或个人资料。 -->
+<form name="apply">
+  <div class="part">
+    <h3>基本信息</h3>
+    <table class="tb">
+      <tr><td class="lbl">姓名</td><td><input type="text" name="name"></td></tr>
+      <tr><td class="lbl">手机号码</td><td><input type="text" name="mobile"></td></tr>
+    </table>
+  </div>
+  <div class="part">
+    <h3>教育背景(按时间倒序,从最高学历填至高中)</h3>
+    <table class="tb">
+      <tr><td class="lbl">学历</td><td><select name="edu1_degree"><option value="">请选择</option><option value="本科">本科</option><option value="硕士">硕士</option></select></td></tr>
+      <tr><td class="lbl">毕业院校</td><td><input type="text" name="edu1_school"></td></tr>
+      <tr><td class="lbl">所学专业</td><td><input type="text" name="edu1_major"></td></tr>
+      <tr><td class="lbl">是否全日制</td><td><select name="edu1_fulltime"><option value="">请选择</option><option value="是">是</option><option value="否">否</option></select></td></tr>
+      <tr><td class="lbl">起止时间</td><td><input type="text" name="edu1_period" readonly class="Wdate"></td></tr>
+      <tr><td class="lbl">学历</td><td><select name="edu2_degree"><option value="">请选择</option><option value="本科">本科</option><option value="硕士">硕士</option></select></td></tr>
+      <tr><td class="lbl">毕业院校</td><td><input type="text" name="edu2_school"></td></tr>
+      <tr><td class="lbl">所学专业</td><td><input type="text" name="edu2_major"></td></tr>
+      <tr><td class="lbl">是否全日制</td><td><select name="edu2_fulltime"><option value="">请选择</option><option value="是">是</option><option value="否">否</option></select></td></tr>
+      <tr><td class="lbl">起止时间</td><td><input type="text" name="edu2_period" readonly class="Wdate"></td></tr>
+      <tr><td class="lbl">学历</td><td><select name="edu3_degree"><option value="">请选择</option><option value="本科">本科</option><option value="硕士">硕士</option></select></td></tr>
+      <tr><td class="lbl">毕业院校</td><td><input type="text" name="edu3_school"></td></tr>
+      <tr><td class="lbl">所学专业</td><td><input type="text" name="edu3_major"></td></tr>
+      <tr><td class="lbl">是否全日制</td><td><select name="edu3_fulltime"><option value="">请选择</option><option value="是">是</option><option value="否">否</option></select></td></tr>
+      <tr><td class="lbl">起止时间</td><td><input type="text" name="edu3_period" readonly class="Wdate"></td></tr>
+      <tr><td class="lbl">学历</td><td><select name="edu4_degree"><option value="">请选择</option><option value="本科">本科</option><option value="硕士">硕士</option></select></td></tr>
+      <tr><td class="lbl">毕业院校</td><td><input type="text" name="edu4_school"></td></tr>
+      <tr><td class="lbl">所学专业</td><td><input type="text" name="edu4_major"></td></tr>
+      <tr><td class="lbl">是否全日制</td><td><select name="edu4_fulltime"><option value="">请选择</option><option value="是">是</option><option value="否">否</option></select></td></tr>
+      <tr><td class="lbl">起止时间</td><td><input type="text" name="edu4_period" readonly class="Wdate"></td></tr>
+    </table>
+  </div>
+</form>
+</body></html>

@@ -530,7 +530,7 @@ test("#301 side-by-side selects without region names fall back to their placehol
   const doc = load(`<form><ul><li><p>出生日期：</p><ul><li><select name="y"><option value="">年</option></select></li>
     <li><select name="m"><option value="">月</option></select></li></ul></li><li><p>姓名：</p><input></li></ul></form>`);
   t.after(() => doc.defaultView.close());
-  assert.deepEqual(labels(scan(doc)), ["出生日期 - 年", "出生日期 - 月", "姓名"]);
+  assert.deepEqual(labels(scan(doc)), ["出生日期 - 年份", "出生日期 - 月份", "姓名"]);
 });
 
 // PR #540 审查（B1/C1/A6）：name、id 认不出省市县时，名字取自提示项，选了省以后市的提示项会换。认出的名字记在控件上，核对时不重读。
@@ -560,7 +560,7 @@ test("#540 region names are matched as whole words: approver, capacity and texta
     <li><select name="capacity"><option value="">月</option></select></li>
     <li><select id="textarea"><option value="">日</option></select></li></ul></li></ul></form>`);
   t.after(() => doc.defaultView.close());
-  assert.deepEqual(labels(scan(doc)), ["出生日期 - 年", "出生日期 - 月", "出生日期 - 日"]);
+  assert.deepEqual(labels(scan(doc)), ["出生日期 - 年份", "出生日期 - 月份", "出生日期 - 日"]);
 });
 
 test("#540 province, cityId and area_code are still recognised as 省, 市 and 区县", (t) => {

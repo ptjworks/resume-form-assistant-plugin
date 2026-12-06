@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>结构 2：年、月分开的下拉，题目是区块标题</title></head>
+<body>
+<!-- #301 结构 2（没有组件库）：一组四个自制下拉（role=combobox，占位「年」「月」），外面是 month-range-select，
+     中间一个「至」，后面一个「至今」勾选；题目「就读时间」「起止时间」是这一块的标题。没有任何输入值或个人资料。 -->
+<form class="apply-form">
+  <section class="form-section">
+    <h3 class="section-title">教育经历</h3>
+    <div class="record-card">
+      <div class="form-row"><div class="form-label">学校</div><div class="form-control"><input type="text" placeholder="请输入学校"></div></div>
+      <div class="form-block">
+        <h4 class="block-title">就读时间</h4>
+        <div class="month-range-select">
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="年"></div>
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="月"></div>
+          <span class="range-sep">至</span>
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="年"></div>
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="月"></div>
+          <label class="now-check"><input type="checkbox"> 至今</label>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="form-section">
+    <h3 class="section-title">工作经历</h3>
+    <div class="record-card">
+      <div class="form-row"><div class="form-label">公司</div><div class="form-control"><input type="text" placeholder="请输入公司"></div></div>
+      <div class="form-block">
+        <h4 class="block-title">起止时间</h4>
+        <div class="month-range-select">
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="年"></div>
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="月"></div>
+          <span class="range-sep">至</span>
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="年"></div>
+          <div class="month-select"><input class="select-input" role="combobox" aria-expanded="false" readonly placeholder="月"></div>
+          <label class="now-check"><input type="checkbox"> 至今</label>
+        </div>
+      </div>
+    </div>
+  </section>
+</form>
+</body></html>
