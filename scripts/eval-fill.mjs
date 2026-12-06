@@ -149,7 +149,8 @@ export function scoreField(spec, value) {
 // 交给 worker 的和插件从桌面收到的一样（lib/desktop-standin.mjs 的 desktopReply）：原因、HTTP 状态码、超时停在哪一步、多久收到响应头。
 // worker 按这些决定同一页后面的批次还发不发（BATCH_LOCAL_FAILURES），所以不能只交一个原因。
 // onContext(context)：拿到这次跑的 worker 上下文（难版评测的标准答案模型要用 worker 自己的 buildCatalog、refMatches 核对）。
-export async function runPage(page, resumeFields, { mode, complete, run = 0, onContext = null }) {
+// fill（#674）：接着深度分析那一遍的填写——filledIds（网页上已经有内容的题，只走本地规则）、tier、maxCalls 照插件传给 worker；不给就是普通一键填写。
+export async function runPage(page, resumeFields, { mode, complete, run = 0, onContext = null, fill = null }) {
   const requests = [];
   const context = vm.createContext({
     importScripts() {}, ResumeProAIHelpers: helpers, ResumeProProfile: profileApi, ResumeProRegions: regions,
@@ -178,7 +179,9 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0, onC
   vm.runInContext(WORKER, context);
   onContext?.(context);
   const started = performance.now();
-  const result = JSON.parse(JSON.stringify(await context.handleAiFill({ formFields: page.formFields, resumeFields, sendValues: mode === "values" })));
+  const result = JSON.parse(JSON.stringify(await context.handleAiFill({ formFields: page.formFields, resumeFields, sendValues: mode === "values",
+    ...(fill?.filledIds?.length ? { filledIds: fill.filledIds } : {}),
+    ...(fill?.tier ? { tier: fill.tier } : {}), ...(Number.isInteger(fill?.maxCalls) ? { maxCalls: fill.maxCalls } : {}) })));
   const wallMs = Math.round(performance.now() - started);
   // 资料是空的这类 worker 早退（no_resume_fields）没有 matches：当作一题没填，原因留在 diagnostics。
   const matches = Array.isArray(result.matches) ? result.matches : [];

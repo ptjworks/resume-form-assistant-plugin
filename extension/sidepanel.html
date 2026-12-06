@@ -89,7 +89,6 @@
               <button class="fill-button" id="fill-button" type="button">一键 AI 填写</button>
               <button class="cancel-button" id="cancel-button" type="button" hidden>取消 AI 等待（保留本地匹配）</button>
               <div class="fill-links">
-                <button class="deep-button" id="deep-button" type="button" title="让 AI 先看懂页面结构再填写，适合常规填写漏填或填不上的页面">深度分析本页</button>
                 <button class="repeat-button" id="repeat-button" type="button">辅助新增经历</button>
               </div>
               <p id="recipe-line" class="recipe-line" hidden><span class="recipe-line__label">已记住本站填法</span><span id="recipe-state" class="chip chip--warn" hidden>可能已过期</span><button id="recipe-reanalyze" type="button" title="重新让 AI 识别这个页面；效果更好时会更新本站填法">重新识别</button><button id="recipe-delete" type="button" title="忘掉这个页面的填法，只影响本站这一条">忘掉</button></p>
@@ -110,10 +109,6 @@
                   <button id="upload-result-open" type="button" hidden>打开桌面简历资料</button>
                   <button id="upload-result-dismiss" type="button">知道了</button>
                 </div>
-              </div>
-              <div id="deep-offer" class="deep-offer" role="region" aria-label="深度分析本页" hidden>
-                <p class="deep-offer__text">常规填写效果不理想？可以让 AI 先看懂这个页面的结构，再重新匹配和填写。</p>
-                <button id="deep-offer-start" type="button">深度分析本页</button>
               </div>
             </section>
             <div id="feedback-notice-root" hidden></div>
@@ -230,15 +225,16 @@
 
               <div class="task-flow" id="task-flow-deep" data-task="deep">
                 <div id="deep-consent" class="repeat-card deep-card" hidden>
-                  <p class="repeat-card__message">深度分析会把本页的<strong>结构和字段名</strong>发给桌面设置的强模型（没有设置强模型时用当前服务商），找出常规填写漏掉的字段，通常需要 10～60 秒。</p>
+                  <p class="repeat-card__message"><span id="deep-consent-lead">常规填写没填全时，插件会接着做深度分析</span>：把本页的<strong>结构和字段名</strong>发给桌面设置的强模型（没有设置强模型时用当前服务商），找出漏掉的题，通常要多等 10～60 秒。</p>
                   <ul class="deep-card__list">
                     <li>不发送输入框里已有的内容，密码框整体跳过；页面上像手机号、邮箱、证件号或和你简历相同的文字，发送前换成「〔内容〕」。题目里的本科、英语、同意这类常见词照常发送，见隐私政策。</li>
-                    <li>分析之后的填写匹配和「一键 AI 填写」一样，会把相关的简历字段发给 AI。</li>
-                    <li>需要先点「编辑」「展开」或「添加」时，会先列出要点的按钮，你确认后才点；不会提交、保存、删除或投递。点完通常只重新分析有变化的部分；每次分析最多调用 6 次模型，次数不够就停下并提示。</li>
+                    <li id="deep-consent-fill">只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。</li>
+                    <li>需要先点「编辑」「展开」或「添加」时，会先列出要点的按钮，你确认后才点；不会提交、保存、删除或投递。每次最多调用 6 次模型，次数不够就停下并提示。</li>
+                    <li id="deep-consent-choice">选择会记住，可以在插件弹窗里改。不同意就只做常规填写。</li>
                   </ul>
                   <div class="repeat-card__actions task-foot">
-                    <button type="button" id="deep-consent-confirm" class="repeat-card__primary">同意并开始分析</button>
-                    <button type="button" id="deep-consent-cancel">取消</button>
+                    <button type="button" id="deep-consent-confirm" class="repeat-card__primary">同意</button>
+                    <button type="button" id="deep-consent-cancel">不用了</button>
                   </div>
                 </div>
                 <div id="deep-card" class="repeat-card deep-card" hidden>

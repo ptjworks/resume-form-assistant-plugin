@@ -55,6 +55,18 @@
         <div class="actions" id="send-values-actions" hidden><button type="button" id="send-values-retry">重新读取</button></div>
         <p id="send-values-result" class="result" role="status" aria-live="polite" hidden></p>
       </section>
+      <section class="card" id="deep-auto" aria-labelledby="deep-auto-title">
+        <div class="card-head card-head--split">
+          <span class="card-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M8 10.5h5M10.5 8v5"/></svg></span>
+          <div class="card-heading">
+            <h2 id="deep-auto-title">没填全时接着深度分析</h2>
+            <p class="card-sub">第一次用到时在侧栏问你</p>
+          </div>
+          <label class="feedback-switch"><input type="checkbox" id="deep-auto-toggle" disabled>接着分析</label>
+        </div>
+        <p class="info-box">打开后，一键填写没填全时，会接着把本页的结构和字段名发给桌面设置的强模型（没有设置时用当前服务商），找出漏掉的题再填，只填还空着的。输入框里已有的内容不发，每次最多调用 6 次模型。关闭后只做常规填写。</p>
+        <p id="deep-auto-result" class="result" role="status" aria-live="polite" hidden></p>
+      </section>
       <section class="card" id="migration" aria-labelledby="migration-title" hidden>
         <div class="card-head card-head--split">
           <span class="card-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h12"/><path d="m12 6 6 6-6 6"/><path d="M20 4v16"/></svg></span>

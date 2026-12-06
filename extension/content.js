@@ -238,6 +238,7 @@
     if (sender.id && sender.id !== chrome.runtime.id) return false;
 
     if (message.type === "RESUME_PANEL_STATUS") {
+      panelPolledAt = Date.now();
       const button = shadowRoot?.querySelector("#resume-pro-ai-fill");
       const status = shadowRoot?.querySelector("#resume-pro-status");
       const cancel = shadowRoot?.querySelector("#resume-pro-cancel-fill");
@@ -292,10 +293,13 @@
         submitConfirm: panelSubmitSnapshot(),
         // AI 辅助新增条目 from the side panel (#188); also held in this page's memory only.
         repeat: describeRepeat(),
-        // 深度分析本页 (#224)：阶段、我们自己的文案和计数；入口要不要突出由上一次常规填写决定。
+        // 深度分析 (#224)：阶段、我们自己的文案和计数。#674 起侧栏没有单独的入口：一键填写没填全时自动接着做。
         deep: describeDeep(),
         deepOffer: deepOfferLevel(),
-        deepConsent: deepConsentSeen(),
+        // 同意过自动接着深度分析（#674 版本 2）才是 true；deepAsk：这次一键填写没填全、要接着做，等用户在侧栏同意或不同意。
+        deepConsent: deepConsentSeen() === "on",
+        deepAsk: deepAskOpen(),
+        deepAskId: deepAsk?.id || "",
         // #226 本站配方：只说有没有、上次是不是过期，不带网址和配方内容。
         recipe: recipeStatus(),
         // #429 上传简历后会覆盖已填内容的平台：侧栏提示先上传简历再填写。
@@ -848,7 +852,7 @@
       showStatus(result?.status === "missing_template" ? "这个模板在桌面里已经删掉了" : result?.status === "ok" ? "模板已切换。" : "桌面暂时无法切换模板。", result?.status === "ok" ? "success" : "error");
     });
 
-    aiFillButton.addEventListener("click", handleAiFillClick);
+    aiFillButton.addEventListener("click", runOneClickFill);
     sidebar.querySelector("#resume-pro-repeat-fill").addEventListener("click", handleRepeatFillClick);
     openManagerButton?.addEventListener("click", () => state.desktopMode === "ready" ? openManager("home") : openDesktopAction(state.desktopMode));
     sidebar.querySelector("#resume-pro-open-ai")?.addEventListener("click", () => {
@@ -1973,9 +1977,10 @@
     return { ok: false, error: "当前操作不可用。" };
   }
 
-  // #224「深度分析本页」：编排在 deep-analysis.js，这里只注入本页的能力。大纲、编号和元素的对应
+  // #224 深度分析：编排在 deep-analysis.js，这里只注入本页的能力。大纲、编号和元素的对应
   // 只放在这次分析的内存里；结束、停止或换页后丢掉。#225：「编辑 / 展开 / 新增」先在侧栏预览，
   // 用户确认后由 page-actions.js 逐个执行并核验（新增复用 form-agent.js）。
+  // #674：一键填写没填全时，同一次点击里自动接着做（runOneClickFill → continueWithDeep），只填还空着的题。
   let deepController = null;
   let deepHighlighter = null;
   const DEEP_CONSENT_KEY = "deepAnalysisConsent";
@@ -1994,21 +1999,133 @@
     return deepController;
   }
 
-  // 首次说明是否已经同意过：侧栏不读 storage，由这里上报。读取是异步的，先回上一次读到的结果。
-  let deepConsentCache = false;
+  // 同意状态（#674）："on" 同意自动接着深度分析，"off" 不同意（记住了，不再问），"ask" 没选过或只有旧版本 1 的同意。
+  // 侧栏不读 storage，由这里上报。读取是异步的，先回上一次读到的结果；读不到就当没选过（会问），不沿用上一次的「同意」。
+  let deepConsentCache = "ask";
+  function consentOf(stored) {
+    return self.ResumeProDeepAnalysis?.consentState?.(stored?.[DEEP_CONSENT_KEY]) || "ask";
+  }
   function deepConsentSeen() {
     try {
       Promise.resolve(chrome.storage.local.get([DEEP_CONSENT_KEY]))
-        .then(stored => { deepConsentCache = stored?.[DEEP_CONSENT_KEY]?.version === 1; })
-        .catch(() => {});
+        .then(stored => { deepConsentCache = consentOf(stored); })
+        .catch(() => { deepConsentCache = "ask"; });
     } catch {
-      // 扩展重新加载后旧页面拿不到 storage：照旧回上一次的结果，开始时还会再查。
+      // 扩展重新加载后旧页面拿不到 storage：当没选过，开始时还会再查。
+      deepConsentCache = "ask";
     }
     return deepConsentCache;
+  }
+  async function readDeepConsent() {
+    try {
+      deepConsentCache = consentOf(await chrome.storage.local.get([DEEP_CONSENT_KEY]));
+    } catch {
+      deepConsentCache = "ask";
+      return "ask";
+    }
+    return deepConsentCache;
+  }
+  async function writeDeepConsent(on) {
+    await chrome.storage.local.set({ [DEEP_CONSENT_KEY]: self.ResumeProDeepAnalysis.consentValue(on) });
+    deepConsentCache = on ? "on" : "off";
+  }
+
+  // #674 一键填写没填全、还没选过同意：记下这一次（编号、网址、这次填写、常规填写填了几项），等侧栏的回答。
+  // 换了网址、又开始了一次填写就作废。侧栏答的时候带上编号，对不上的不接着做。
+  let deepAsk = null;
+  function deepAskOpen() {
+    if (deepAsk && (deepAsk.href !== location.href || deepAsk.session !== fillSession)) deepAsk = null;
+    return Boolean(deepAsk);
+  }
+  // 发起接着的深度分析的那次填写是否还是当前的：同一网址，当前会话是它本身或它接着做的填写。
+  function sameFill(session, href) {
+    return Boolean(session) && location.href === href && (fillSession === session || fillSession?.followsFill === session);
+  }
+  // 侧栏答的还是不是现在这一次询问。
+  function deepAskMatches(ask, askId) {
+    return Boolean(ask) && typeof askId === "string" && askId === ask.id && deepAskOpen() && deepAsk === ask;
+  }
+  const DEEP_ASK_EXPIRED = "这次询问已失效：选择已记住，这次不接着分析。";
+
+  // 侧栏、网页里的「一键 AI 填写」都走这里：先照常填写，没填全再接着深度分析（#674）。
+  // 辅助新增、深度填写、按配方填写直接调 handleAiFillClick，不会接着做。
+  async function runOneClickFill(event) {
+    deepAsk = null;
+    // 先在后台读一次同意，扫描完要给提示时用的是新的（不等它：不能晚于网页按钮的同步处理）。
+    deepConsentSeen();
+    const previous = fillSession;
+    // 点击时的网址：常规填写期间（比如等新控件时）单页应用换了路由，就不拿新页面接着分析。
+    const clickedAt = location.href;
+    const result = await handleAiFillClick(event);
+    // 这次点击没有真的开始填写（正忙、桌面没准备好、没有资料）：上一次填写的结果不拿来接着做。
+    if (fillSession === previous) return result;
+    try {
+      await continueWithDeep(clickedAt);
+    } catch {
+      // 接着做只是锦上添花：出错不影响这次常规填写的结果。
+    }
+    return result;
+  }
+
+  // 常规填写结束后：按 offerLevel 还有没填上、没确认或扫描不到的题（prominent）才接着做；取消、拒绝覆盖、服务商出错都不接着做。
+  async function continueWithDeep(clickedAt) {
+    const summary = fillSession?.summary || null;
+    if (!summary || summary.assisted || summary.deep || state.aiBusy || deepActive() || repeatActive()) return;
+    if (location.href !== clickedAt) return;
+    // 停了、拒绝覆盖、服务商出错（含补填请求）先排除，配方过期的突出提示也不越过。
+    if (!self.ResumeProDeepAnalysis?.followOnAllowed?.(summary)) return;
+    if (deepOfferLevel() !== "prominent") return;
+    const controller = deepAnalysis();
+    if (!controller) return;
+    const before = { filled: Number(summary.filledCount) || 0 };
+    // 读同意要等一下：这期间又开始了一次填写、或者同一文档换了路由，就不拿这一页的判断去分析下一页。
+    const session = fillSession;
+    const href = location.href;
+    const consent = await readDeepConsent();
+    if (fillSession !== session || location.href !== href) return;
+    if (consent === "off") return;
+    if (consent === "ask") {
+      deepAsk = { id: newRequestId(), href: location.href, session: fillSession, before };
+      noteDeepAskOnPage();
+      return;
+    }
+    if (state.aiBusy || deepActive() || repeatActive()) return;
+    // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，也不开始。
+    const started = await controller.start({ auto: true, before, still: () => sameFill(session, href) });
+    // 第二次没读到同意（读失败当没选过）：和没选过一样在侧栏问，不悄悄放弃。
+    if (started?.error === "consent_required" && fillSession === session && location.href === href) {
+      deepAsk = { id: newRequestId(), href, session, before };
+      noteDeepAskOnPage();
+    }
+  }
+
+  // 侧栏要问同意、侧栏又没开着：网页上的结果后面接一句，请用户打开侧栏点同意（零字段、扫描出错时已经说过的不重复）。
+  function noteDeepAskOnPage() {
+    const text = deepNextText();
+    if (!text.startsWith("打开侧栏")) return;
+    const status = shadowRoot?.querySelector("#resume-pro-status");
+    if (!status) return;
+    const current = String(status.textContent || "");
+    if (current.includes(text)) return;
+    showStatus(`${current}${text}`, String(status.className || "").includes("is-error") ? "error" : "success", true);
   }
 
   function deepActive() {
     return Boolean(deepController?.active());
+  }
+
+  // 网页上「接着用深度分析」那一句（#674）：还没选过同意、侧栏又没开着（最近没来查状态，开着时每 1.5 秒查一次），
+  // 网页没法替用户打开侧栏，就照实请用户打开侧栏同意；侧栏开着或同意过照旧。
+  let panelPolledAt = 0;
+  const PANEL_SEEN_MS = 5000;
+  function deepNextText() {
+    return deepConsentCache === "ask" && Date.now() - panelPolledAt > PANEL_SEEN_MS
+      ? "打开侧栏点同意，就接着用深度分析再找一次。" : "接下来用深度分析再找一次。";
+  }
+
+  // 一键填写没填全时会不会接着深度分析（#674）：用户没说不要。没选过的也算，会在侧栏问。
+  function deepFollows() {
+    return Boolean(self.ResumeProDeepAnalysis && self.ResumeProPageOutline) && deepConsentCache !== "off";
   }
 
   function describeDeep() {
@@ -2065,14 +2182,7 @@
       newRequestId,
       busy: () => repeatActive() ? "AI 辅助新增正在进行，请先完成或停止。"
         : state.aiBusy ? "已有填写正在进行，请先完成或停止。" : "",
-      consented: async () => {
-        try {
-          const stored = await chrome.storage.local.get([DEEP_CONSENT_KEY]);
-          return stored?.[DEEP_CONSENT_KEY]?.version === 1;
-        } catch {
-          return false;
-        }
-      },
+      consented: async () => (await readDeepConsent()) === "on",
       acquire: () => { state.aiBusy = true; state.suggestedView = null; },
       release: () => { state.aiBusy = false; },
       async prepare() {
@@ -2132,6 +2242,7 @@
       planActions: self.ResumeProPageActions && self.ResumeProFormAgent ? planDeepActions : null,
       // #226 站点配方：保存（深度分析效果更好时）、配方模式下找按钮和字段。
       baseline: deepBaseline,
+      filledSnapshot: filledControlsSnapshot,
       recipeActionLocators: recipeApi() ? ({ items, outline }) => recipeApi().actionLocators(items, outline) : null,
       recipeSectionLocators: recipeApi() ? ({ sections, outline }) => recipeApi().sectionLocators(sections, outline) : null,
       draftRecipe: recipeApi() ? draftDeepRecipe : null,
@@ -2140,7 +2251,7 @@
         recipeCache.loaded = false;
         if (fillSession?.summary?.deep) {
           fillSession.summary.recipe = info;
-          writeFillDiagnostics({ ...fillSession.summary, unsyncedCount: fillSession.unsynced });
+          writeFillDiagnostics({ ...fillSession.summary, unsyncedCount: fillSession.unsynced }, fillSession.diagnosticsBefore);
         }
       },
       recipeActions: recipeApi() ? ({ recipe, outline }) => recipeApi().locateActions(recipe, outline) : null,
@@ -2158,6 +2269,23 @@
         const fillButton = shadowRoot?.querySelector("#resume-pro-ai-fill");
         if (options.mode === "recipe") noteRecipeUse(options.fields ? "hit" : "stale");
         if (!fillButton) return { outcome: "failed", filledCount: 0, unconfirmedCount: 0, unfilledCount: 0, error: "填写控件不可用。" };
+        // #674 自动接着做：只填现在还空着的题（常规填写刚填上的、用户自己填的、网站解析简历填上的都不动）。一题都不剩就不发请求。
+        // 有内容的题照样交给 worker（filledIds）：本地规则要看整张表才不会把「姓名」填进「导师姓名」，AI 只收到空着的题。
+        // 开始接着做时有内容的题（options.filledAtStart）也算有内容：等模型期间被清空也不填。
+        if (options.onlyEmpty && options.fields) {
+          const started = Array.isArray(options.filledAtStart) ? options.filledAtStart : null;
+          options.startedFilledIds = new Set(started ? options.fields.filter(field => {
+            const entry = options.fieldMap.get(field.fieldId);
+            return markedAtStart(started, entry);
+          }).map(field => field.fieldId) : []);
+          const empty = options.fields.filter(field => {
+            const entry = options.fieldMap.get(field.fieldId);
+            return entry && !options.startedFilledIds.has(field.fieldId) && !hasExistingValue(entry);
+          });
+          options.report.keptFilled = options.fields.length - empty.length;
+          if (!empty.length) return { outcome: "success", filledCount: 0, unconfirmedCount: 0, unfilledCount: 0, error: "", calls: 0, noEmpty: true,
+            keptFilled: options.report.keptFilled };
+        }
         options.report.fillStarted = true;
         // 交给普通一键填写：它自己占用并释放忙碌状态。网页里的填写按钮可能还停在读桌面之前的禁用状态
         // （刷新后的页面不会主动读桌面），先按 prepare() 刚读到的桌面状态重画，和普通填写的入口一致。
@@ -2236,19 +2364,68 @@
     const requestId = typeof message?.requestId === "string" ? message.requestId : "";
     const controller = deepAnalysis();
     if (!controller) return { ok: false, error: "当前网页无法使用深度分析。" };
+    // #674「不用了」：记住不同意，这次只做了常规填写，以后不再问（插件弹窗里可以再打开）。
+    // 记不住就不清掉这次的询问：侧栏按状态把卡片放回来，用户可以再答一次。
+    // 只有一键填写那次询问的「不用了」（source: "ask"）才记住不自动；别的来源什么都不记。
+    // 询问已经失效（换了网址、又填了一次、编号对不上）：照样记住选择，告诉侧栏这一次已失效。
+    if (action === "decline") {
+      if (message?.source !== "ask") return { ok: true };
+      const asked = deepAskOpen() ? deepAsk : null;
+      const current = deepAskMatches(asked, message?.askId);
+      try {
+        await writeDeepConsent(false);
+      } catch {
+        return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
+      }
+      if (deepAsk === asked) deepAsk = null;
+      return current ? { ok: true } : { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
+    }
     if (action === "start" || action === "consent") {
       if (repeatActive()) return { ok: false, error: "AI 辅助新增正在进行，请先完成或停止。" };
-      // 「同意并开始分析」：用户在侧栏的首次说明里点了同意，记住后再开始；记不住就不开始。
+      // 同意：用户在侧栏的说明里点了同意，记住后再开始；记不住就不开始。
+      // 侧栏答的是一键填写没填全时的询问（source: "ask"）：接着那一次，只填空着的题。
+      // 「重新分析」时问的（source: "retry"）：照上一次重做，自动接着的那次仍只填空着的题、带着常规填写的项数。
+      // 配方过期时的「重新识别」（没有 source）：整页分析，同时收起那次询问。
+      // 记不住就带上 saveFailed，侧栏留着卡片。
+      // 答一键询问的，询问失效了（换了网址、又填了一次、编号对不上，存同意的这一下也算）只记住同意，
+      // 不接着做，也绝不退回整页分析。
+      const fromAsk = action === "consent" && message?.source === "ask";
+      const asked = fromAsk && deepAskOpen() ? deepAsk : null;
+      if (fromAsk && !deepAskMatches(asked, message?.askId)) {
+        try {
+          await writeDeepConsent(true);
+        } catch {
+          return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
+        }
+        // 挂着的询问一起收起：同意已经记下了，卡片不再弹回来让用户点「不用了」反过来。
+        if (asked && deepAsk === asked) deepAsk = null;
+        return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
+      }
       if (action === "consent") {
         try {
-          await chrome.storage.local.set({ [DEEP_CONSENT_KEY]: { version: 1 } });
-          deepConsentCache = true;
+          await writeDeepConsent(true);
         } catch {
-          return { ok: false, error: "没能记住你的选择，请重试。" };
+          return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
         }
       }
-      return controller.start();
+      if (fromAsk) {
+        if (!deepAskMatches(asked, message?.askId)) {
+          if (deepAsk === asked) deepAsk = null;
+          return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
+        }
+        // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，同样按失效处理。
+        // 询问只在真的开始了、或者已经失效时收起；别的没开始（正忙、没读到同意）留着，侧栏再答还是接着这一次。
+        const started = await controller.start({ auto: true, before: asked.before, still: () => sameFill(asked.session, asked.href) });
+        const expired = started?.error === "expired";
+        if ((started?.ok === true || expired) && deepAsk === asked) deepAsk = null;
+        return expired ? { ok: true, expired: true, message: DEEP_ASK_EXPIRED } : started;
+      }
+      const pending = deepAsk;
+      const started = await (action === "consent" && message?.source === "retry" ? controller.retry() : controller.start());
+      if (started?.ok === true && deepAsk === pending) deepAsk = null;
+      return started;
     }
+    if (action === "retry") return controller.retry();
     const planId = typeof message?.planId === "string" ? message.planId : "";
     if (action === "stop") return controller.stop(requestId);
     if (action === "confirm") return controller.confirm(requestId, planId);
@@ -2864,7 +3041,7 @@
     panelFillStarting = true;
     let running;
     try {
-      running = handleAiFillClick({ currentTarget: button });
+      running = runOneClickFill({ currentTarget: button });
     } finally {
       panelFillStarting = false;
     }
@@ -3355,7 +3532,7 @@
       releaseFillButton(button);
       // 诊断：有填写就补在那次填写的诊断后面，没有填写只写上传这一行。
       const summary = filled && fillSession?.summary ? fillSession.summary : null;
-      if (summary) writeFillDiagnostics({ ...summary, unsyncedCount: fillSession.unsynced, upload: upload.report });
+      if (summary) writeFillDiagnostics({ ...summary, unsyncedCount: fillSession.unsynced, upload: upload.report }, fillSession.diagnosticsBefore);
       else writeUploadDiagnostics(upload.report);
     }
   }
@@ -3550,6 +3727,42 @@
     return { recipe };
   }
 
+  // #674 自动接着的深度分析开始时有内容的题（只在内存里）：用常规填写同一套扫描和排除（密码、验证码这类不读），
+  // 记下有内容的字段的控件。深度分析的编号来自之后生成的大纲，和这里的字段编号对不上，填写时按控件是不是同一个来对。
+  // 不记外框：日期范围的开始、结束共用一个外框，按外框对会把空着的结束那格当成有内容。
+  // 小米的年月区间开始、结束共用一个隐藏输入框：连同是哪一头（rangePart）一起记，一起对。
+  // 控件被网站重建过的认不出来，填写时仍按当时的内容判断。
+  function filledControlsSnapshot() {
+    const scanned = scanFillableFields();
+    const marks = [];
+    for (const field of scanned.fields) {
+      const entry = scanned.fieldMap.get(field.fieldId);
+      if (!entry) continue;
+      let has = false;
+      try {
+        has = hasExistingValue(entry);
+      } catch {
+        has = false;
+      }
+      if (!has) continue;
+      const part = rangePartOf(entry);
+      for (const element of [entry.element, ...(entry.elements || [])]) {
+        if (element && !marks.some(mark => mark.element === element && mark.part === part)) marks.push({ element, part });
+      }
+    }
+    return marks;
+  }
+
+  function rangePartOf(entry) {
+    return String(entry?.binding?.rangePart || entry?.rangePart || "");
+  }
+
+  function markedAtStart(marks, entry) {
+    const part = rangePartOf(entry);
+    return [entry?.element, ...(entry?.elements || [])].some(element => element
+      && marks.some(mark => mark.element === element && mark.part === part));
+  }
+
   // 深度分析的效果基线：同一页面（同一网址、这次打开）上一次普通一键填写确认填上的数量；
   // 普通扫描一个字段都没有时就是 0。都没有就不比较、不保存。
   function deepBaseline() {
@@ -3727,7 +3940,7 @@
     const button = event.currentTarget;
     // #301 诊断：这次填写从哪里开始，开始时网页有没有焦点（点侧栏时网页失焦，有的下拉、日历要焦点才弹出）。
     // 要在第一个 await 之前读：侧栏的标记只在 click() 同步派发期间有效。
-    const entry = assisted ? "assist" : deep ? (deep.mode === "recipe" ? "recipe" : "deep") : panelFillStarting ? "panel" : "other";
+    const entry = assisted ? "assist" : deep ? (deep.mode === "recipe" ? "recipe" : deep.onlyEmpty ? "auto_deep" : "deep") : panelFillStarting ? "panel" : "other";
     const pageFocused = typeof document.hasFocus === "function" ? document.hasFocus() : null;
     const failed = error => ({ outcome: "failed", filledCount: 0, unconfirmedCount: 0, error });
     if (button.disabled || state.aiBusy) return failed("busy");
@@ -3842,7 +4055,22 @@
     const fillUrl = location.href;
     let overwriteDeclined = false;
     // 辅助新增条目是同一次一键填写的延续，接着用当前会话；其余每次都开新会话，上一次的记录清掉。
+    // #674 自动接着的深度分析：先记下常规填写的诊断，这次的诊断接在它后面，不覆盖。
+    const diagnosticsBefore = deep?.onlyEmpty ? shadowRoot?.querySelector("#resume-pro-diagnostics-text")?.value || "" : "";
+    const prior = fillSession;
     const session = assisted && fillSession ? fillSession : beginFillSession();
+    if (diagnosticsBefore) session.diagnosticsBefore = diagnosticsBefore;
+    // 接着的深度分析自己的填写开了新会话，仍算发起它的那次常规填写（「重新分析」靠它判断还是不是同一次）。
+    if (deep?.onlyEmpty && session !== prior) {
+      session.followsFill = prior?.followsFill || prior;
+      // 常规填写写过的字段接着留在会话里：提交前照样补一次聚焦 / 失焦同步（只填空题，这些字段不会再登记一遍）。
+      // 断开的、值被改过的照旧由同步和检查时排除。
+      for (const [element, value] of prior?.controls || []) if (!session.controls.has(element)) session.controls.set(element, value);
+      for (const element of prior?.unsyncedControls || []) if (session.controls.has(element)) session.unsyncedControls.add(element);
+      session.unsynced = session.unsyncedControls.size;
+      // 常规填写提交后还没跑的检查：开新会话时旧定时器被清掉了（checkTimer 留着编号），在新会话上照原来的表单再排一次。
+      if (prior && prior.checkTimer !== null) scheduleUnsyncedCheck(session, prior.checkForm ?? null);
+    }
 
     try {
       let scanned;
@@ -3915,7 +4143,7 @@
         hinted = !assisted && !scanned.fields.length;
         const hint = hinted
           ? withFillProbe(api => api.emptyPageHint(probe, { notForm: pageType?.type === "unknown", form: pageType?.type === "application_form",
-            deepAvailable: Boolean(self.ResumeProDeepAnalysis && self.ResumeProPageOutline), frameUntitled: stats?.frameUntitled }), "") : "";
+            deepAvailable: deepFollows(), deepText: deepNextText(), frameUntitled: stats?.frameUntitled }), "") : "";
         throw new Error(`没找到可填写的输入框。${hint}`);
       }
       if (!assisted) closeProfileOffer();
@@ -4448,9 +4676,13 @@
       deep?.onRequest?.(requestId);
       requested = true;
       // #649 B：没填完再点一次时，上次问过 AI、现在已经有内容的字段只走本地规则，AI 只收到还空着的题。
+      // #674 自动接着的深度分析：网页上有内容的题同样只走本地规则（写的时候也不动它们，见下面的 onlyEmpty）。
       const filledIds = plain ? fields.filter(field => {
         try { return filledBeforeAi(fieldMap.get(field.fieldId)); } catch { return false; }
+      }).map(field => field.fieldId) : deep?.onlyEmpty ? fields.filter(field => {
+        try { const entry = fieldMap.get(field.fieldId); return !entry || deep.startedFilledIds?.has(field.fieldId) || hasExistingValue(entry); } catch { return true; }
       }).map(field => field.fieldId) : [];
+      const filledAtStart = new Set(deep?.onlyEmpty ? filledIds : []);
       if (plain) rememberAskedAi(fields, fieldMap);
       aiFrom = performance.now();
       const pending = self.ResumeProAIClient.send({
@@ -4549,6 +4781,8 @@
           kept.push(meta?.label || meta?.placeholder || meta?.name || "未命名字段");
         };
         for (const match of sortedMatches) {
+          // #674 自动接着的深度分析：开始时就有内容的题一律不写，等模型时被清空了也不写（worker 给它们的是本地规则的匹配）。
+          if (deep?.onlyEmpty && filledAtStart.has(match.fieldId)) continue;
           let entry = fieldMap.get(match.fieldId);
           if (entry && !plain) approvedValues.set(entry, fillValueSnapshot(entry));
           else if (entry && !isFieldBindingCurrent(entry)) {
@@ -4576,7 +4810,11 @@
           // 先填时页面跟着带出值的另一半（Moka 的月份）不算已有内容。
           // 不填的（blocked）不用问要不要覆盖。
           // 网站解析简历填上的（#429 第 4 项）不是用户手动改的，有资料就填，不问。
-          if (entry && !match.blocked && !pageFilled.has(entry) && hasExistingValue(entry) && !parsedBySite(entry)) occupied.add(entry);
+          if (entry && !match.blocked && !pageFilled.has(entry) && hasExistingValue(entry)) {
+            // #674 自动接着的深度分析只填空着的题：等 AI 时用户刚填上的保留，不问要不要覆盖。
+            if (deep?.onlyEmpty) { keep(match); continue; }
+            if (!parsedBySite(entry)) occupied.add(entry);
+          }
           later.push(match);
         }
         let overwriteApproved = true;
@@ -5304,8 +5542,8 @@
         // 本扩展代码的位置，诊断记 scan_exception，页面结构在 finally 里补上。网页上不显示英文原文。
         scanFault = reportError(error);
         diagnostics = { errorCode: "scan_exception" };
-        failure = `读这个页面的表单时出错了。${!assisted && !deep && self.ResumeProDeepAnalysis && self.ResumeProPageOutline
-          ? "可以试试下方的「深度分析本页」。" : "可以把侧栏的「填写诊断」复制给我们。"}`;
+        failure = `读这个页面的表单时出错了。${!assisted && !deep && deepFollows()
+          ? deepNextText() : "可以把侧栏的「填写诊断」复制给我们。"}`;
         hinted = true;
       } else {
         failure = error.message || "AI 填写失败。";
@@ -5369,7 +5607,7 @@
         entry, pageFocused, genericCustom, genericLocked, scanFault, earlyFilled, keptCount: kept.length, missingWorkRows,
         // #497 公开报告只用类别和「资料里有没有」，题目留在私有诊断。
         aiMissed: aiMisses.map(item => ({ kind: item.kind, inResume: item.inResume })),
-        // 「深度分析本页」入口判断用（#224）；只有计数和标记。
+        // 是否接着深度分析的判断用（#224、#674）；只有计数和标记。
         scannedCustom, cancelled: cancelRequested, overwriteDeclined, assisted: Boolean(assisted),
         // #226 本站配方：命中 / 过期 / 未使用及计数（深度分析保存的结果稍后补上）。
         recipe: recipeUse,
@@ -5389,7 +5627,7 @@
       // 侧栏的一键填写前看过上传框、没出卡片：上传那一行补在这次填写的诊断后面（只在这一次）。
       if (entry === "panel" && upload.reportForFill && upload.report) reportInput.upload = upload.report;
       upload.reportForFill = false;
-      writeFillDiagnostics(reportInput);
+      writeFillDiagnostics(reportInput, session.diagnosticsBefore);
       // #497 私有诊断的材料：有没写上的、AI 没匹配上的字段、扫描丢弃的字段（本次填写存在故障时），或扫描出错时才留。
       // 拼成文字（要遍历整页做大纲）留到用得上时：同意了自动报告、这次要发的时候（放开忙碌状态之后），或手动反馈预览的时候。
       // 没同意自动报告的人，自动报告和手动反馈都不带私有层：页面元素和资料值不留到下一次填写。
@@ -5782,20 +6020,28 @@
   }
 
   // 深度分析在填写之前就结束了（校验没过、需要先点编辑、AI 失败）：诊断只写深度分析这几行。
+  // #674 自动接着做的一次：前面常规填写的诊断留着（手动反馈照样带上它），深度分析这几行接在后面。
   function writeDeepDiagnostics(report) {
     if (!report) return;
-    lastFillReport = "";
-    lastPrivate = null;
     const panel = shadowRoot?.querySelector("#resume-pro-diagnostics");
     const text = shadowRoot?.querySelector("#resume-pro-diagnostics-text");
+    // 重新分析又没进入填写：从记下的常规诊断整段重写，不在上一次的后面接着拼。
+    const session = fillSession;
+    const base = report.auto !== true ? "" : session?.diagnosticsBefore
+      || (session ? (session.deepDiagnosticsBase ??= text?.value || "") : text?.value || "");
+    const keep = Boolean(base);
+    if (!keep) {
+      lastFillReport = "";
+      lastPrivate = null;
+    }
     if (!panel || !text) return;
     const code = /^(?:[a-z_]{1,32}|http_\d{3})$/.test(report.errorCode || "") ? report.errorCode : "";
-    text.value = [
-      `网申快填 v${chrome.runtime.getManifest().version}`,
-      `${report.mode === "recipe" ? "按本站配方填写" : "深度分析"}没有进入填写${code ? `；错误码：${code}` : ""}`,
+    const lines = [
+      `${report.mode === "recipe" ? "按本站配方填写" : report.auto ? "接着的深度分析" : "深度分析"}没有进入填写${code ? `；错误码：${code}` : ""}`,
       ...formatDeepDiagnostics(report),
       ...(report.recipe ? [formatRecipeDiagnostics(report.recipe)] : [])
-    ].join("\n");
+    ];
+    text.value = keep ? [base, "", ...lines].join("\n") : [`网申快填 v${chrome.runtime.getManifest().version}`, ...lines].join("\n");
     panel.hidden = false;
     panel.open = true;
   }
@@ -6897,7 +7143,8 @@
     }
   }
 
-  function writeFillDiagnostics(input) {
+  // before：自动接着的深度分析开始时常规填写的诊断（#674），这次的接在它后面。
+  function writeFillDiagnostics(input, before = "") {
     try {
       lastFillReport = self.ResumeProFeedback?.fillReport?.(input) || "";
     } catch {
@@ -6906,7 +7153,7 @@
     const panel = shadowRoot?.querySelector("#resume-pro-diagnostics");
     const text = shadowRoot?.querySelector("#resume-pro-diagnostics-text");
     if (panel && text) {
-      text.value = formatFillDiagnostics(input);
+      text.value = before ? [before, "", "接着的深度分析：", formatFillDiagnostics(input)].join("\n") : formatFillDiagnostics(input);
       panel.hidden = false;
       panel.open = true;
     }
@@ -6959,7 +7206,7 @@
       showStatus("页面表单状态已同步。", "success");
     }
     if (before !== flagged.size && session.summary) {
-      writeFillDiagnostics({ ...session.summary, unsyncedCount: session.unsynced });
+      writeFillDiagnostics({ ...session.summary, unsyncedCount: session.unsynced }, session.diagnosticsBefore);
     }
   }
 
@@ -6968,6 +7215,7 @@
     if (session.checkTimer !== null) {
       window.clearTimeout(session.checkTimer);
     }
+    session.checkForm = form;
     session.checkTimer = window.setTimeout(() => {
       session.checkTimer = null;
       if (session !== fillSession) {
@@ -10517,6 +10765,7 @@
       formatFillDiagnostics,
       getHighlightTargets,
       handleAiFillClick,
+      runOneClickFill,
       setUploadClock(clock) {
         uploadClock = clock;
       },
@@ -10566,6 +10815,10 @@
       endFillSession,
       recordFilledTextControl,
       finalSyncFillSession,
+      checkUnsyncedControls,
+      scheduleUnsyncedCheck,
+      filledControlsSnapshot,
+      markedAtStart,
       getFillSession() {
         return fillSession;
       },

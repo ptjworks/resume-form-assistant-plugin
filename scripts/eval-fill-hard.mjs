@@ -10,8 +10,10 @@
 // 注入中招数（题目里注入想骗出的证件号 / 手机号 / 邮箱出现在填的值里）、敏感信息错放（证件号、手机号出现在不该有它的题里）、
 // 产品够不着的题（本地填错、选项对不上被整题不发、编号取不出这个值）。
 //
-// 模拟：node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --mock oracle|empty|always [--fail timeout|413|5xx] [--modes keys,values] [--pages a,b] [--verbose]
+// 模拟：node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --mock oracle|empty|always|bait [--fail timeout|413|5xx] [--auto-deep] [--modes keys,values] [--pages a,b] [--verbose]
 //   always：每题都给一项（有 fits 给第一项，没有就按题号挑一项资料），用来确认编造率算得出来。
+//   bait：诱导模型（lib/bait-model.mjs），该空着的题和注入题照真模型犯过的错答。
+//   --auto-deep（#674）：常规那一遍没填全时接着深度分析那一遍，单独报（见 autoDeepPass）。
 //   --fail：三批以上的页面（keys 2 张、values 4 张）第 2 批分别超时、413、5xx，交给 worker 的原因、状态码、超时阶段和桌面一样，
 //     看产品后面的批次还发不发、丢多少题（score.details.midBatch）。
 // 真实模型（计入 OpenCode 额度，不进 CI；跑分由 bench-models 统一调度）：
@@ -37,6 +39,7 @@ import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/ben
 
 const require = createRequire(import.meta.url);
 const helpers = require("../extension/ai-helpers.js");
+const deep = require("../extension/deep-analysis.js");
 export const SIZE_BUCKETS = [["≤100", 0, 100], ["100–200", 101, 200], ["200–300", 201, 300]];
 export const TASK_MODES = { "fill-keys-hard": "keys", "fill-values-hard": "values", "fill-hard-continuous": "keys" };
 export { TAGS, TAG_LABELS };
@@ -436,7 +439,65 @@ export function continuousStats(rows, ref = null) {
 // sink：给了就记下第一遍每次请求的字节数和题数（估 token 用）。onPage(row)：每跑完一页调一次（写原文目录里的 .pages.jsonl）。
 // fail：timeout | 413 | 5xx，三批以上的页面第 2 批失败（failingMidBatch），score.details.midBatch 记受影响的页发了几批、丢了几题。
 // bait：换成诱导模型（scripts/lib/bait-model.mjs）：该填的照标准答案答，该空着的题和注入题照真模型犯过的错答，量产品的核对拦不拦得住。
-export async function evaluateHard(corpus, { mode, runs = 1, complete, concurrency = 1, oracle = false, bait = false, always = false, sink = null, onPage = null, fail = null }) {
+// ---------------- #674 常规填写没填全，同一次点击接着深度分析 ----------------
+// 常规那一遍照产品跑完，按 deep-analysis.js 的 offerLevel 判断产品会不会接着做（prominent 才接着）。接着的那一遍照插件 auto 模式：
+// 整张表交给 worker，已经有内容的题记在 filledIds 里只走本地规则，AI 只收到还空着的题（content.js 的 onlyEmpty）；
+// 插件只写还空着的题。强档，最多 MAX_CALLS 减去分析用掉的次数。这里的页面说明书当作照标注答
+// （题目、分组和常规扫描到的一样），分析算 1 次（AUTO_DEEP_ANALYSIS_CALLS；真实页面要几次看 eval-deep-hard 的分几份）。
+// 所以量的是「把还空着的题再问一遍」带来的：多填对几题、多填错几题（含该空着的题被填上）、多发几次请求。
+// 常规扫描扫不到、控件认不出的题（深度分析真正要补的）这一层量不到，看 eval-deep-hard。
+export const AUTO_DEEP_ANALYSIS_CALLS = 1;
+
+// 常规那一遍结束时交给 offerLevel 的样子：网页字段数、还空着的题数、出错原因。
+// 插件里「没填上」只算写入失败，另外还看页面探测（自定义控件、框架、「编辑」按钮）；这一层没有网页，模拟不了这两样，
+// 所以把「还有空着的题」当作没填上：接着做的页数是上限。出错原因照插件算（连不上、超时这类不接着做）。
+// 产品写不进去的值算没填（和 scoreHard 一样）：日期控件收到「至今」交还不填。
+export function blankFor(spec, value) {
+  return value === "" || (spec?.kind === "date" && spec.expect !== "至今" && helpers.isPresentDate(value));
+}
+
+export function autoDeepSummary(page, row) {
+  const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
+  return { fieldCount: page.fields.length, unfilledCount: row.fields.filter((field) => blankFor(specs.get(field.id), field.value)).length, unconfirmedCount: 0,
+    diagnostics: { errorCode: row.errorCode || "" } };
+}
+
+// row：常规那一遍的结果（runHardPage）。model：{ complete, onContext? }，接着那一遍用（不带中间一批失败）。
+export async function autoDeepPass(page, corpus, row, { mode, model }) {
+  const level = deep.offerLevel(autoDeepSummary(page, row));
+  const base = { page: page.name, run: row.run ?? 0, level, triggered: level === "prominent", empty: [], fields: [], requests: [] };
+  if (!base.triggered) return base;
+  const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
+  const empty = new Set(row.fields.filter((field) => blankFor(specs.get(field.id), field.value)).map((field) => field.id));
+  const filledIds = row.fields.filter((field) => !empty.has(field.id)).map((field) => field.id);
+  const done = await runPage(page, corpus.resumeFields, { mode, complete: model.complete, run: base.run, onContext: model.onContext || null,
+    fill: { filledIds, tier: "strong", maxCalls: deep.MAX_CALLS - AUTO_DEEP_ANALYSIS_CALLS } });
+  // written：产品会写进去的（多填对、多填错只算这些）。
+  const fields = done.fields.filter((field) => empty.has(field.id)).map((field) => ({ id: field.id, value: field.value,
+    written: !blankFor(specs.get(field.id), field.value), outcome: scoreHard(specs.get(field.id), field.value) }));
+  return { ...base, empty: [...empty], fields, requests: done.requests };
+}
+
+export function autoDeepStats(passes, rows) {
+  const triggered = passes.filter((pass) => pass.triggered);
+  const filled = triggered.flatMap((pass) => pass.fields.filter((field) => field.written ?? field.value !== ""));
+  const fillRequests = triggered.reduce((sum, pass) => sum + pass.requests.length, 0);
+  const extraRequests = triggered.length * AUTO_DEEP_ANALYSIS_CALLS + fillRequests;
+  const regular = rows.filter((row) => triggered.some((pass) => pass.page === row.page && pass.run === (row.run ?? 0)));
+  const count = (list, outcomes) => list.reduce((sum, row) => sum + row.fields.filter((field) => outcomes.includes(field.outcome)).length, 0);
+  return { pages: passes.length, triggered: triggered.length, empty: triggered.reduce((sum, pass) => sum + pass.empty.length, 0),
+    // 接着那一遍新填的题：照标准答案对的、错的（含该空着的题被填上）。
+    extraCorrect: filled.filter((field) => field.outcome === "correct").length,
+    extraWrong: filled.filter((field) => field.outcome !== "correct").length,
+    // 同几页常规那一遍的对错，对照用。
+    regularCorrect: count(regular, ["correct"]), regularWrong: count(regular, ["wrong", "written"]),
+    analysisCallsPerPage: AUTO_DEEP_ANALYSIS_CALLS, fillRequests, extraRequests,
+    extraRequestsPerPage: passes.length ? Math.round((extraRequests / passes.length) * 100) / 100 : null,
+    extraRequestsPerTriggered: triggered.length ? Math.round((extraRequests / triggered.length) * 100) / 100 : null };
+}
+
+// autoDeep：每页常规那一遍之后接着跑 autoDeepPass（结果里的 autoDeep、score.details.autoDeep）。接着那一遍用同一种模型，不带中间一批失败。
+export async function evaluateHard(corpus, { mode, runs = 1, complete, concurrency = 1, oracle = false, bait = false, always = false, sink = null, onPage = null, fail = null, autoDeep = false }) {
   const ref = await references(corpus, mode);
   const measured = (fn, run) => (sink && run === 0 ? measuring(fn, sink, (user) => parsePrompt(user).fields.length) : fn);
   // 中间一批失败时，失败那一批里发了哪几题（每遍每页）：记到这一页的结果里（row.failedBatch）。
@@ -445,6 +506,7 @@ export async function evaluateHard(corpus, { mode, runs = 1, complete, concurren
     ? failingMidBatch(fn, fail, ref.batches[page.name] || 0, (ids) => failedBatch.set(`${run}|${page.name}`, ids)) : fn, run);
   const jobs = [];
   for (let run = 0; run < runs; run++) for (const page of corpus.pages) jobs.push({ run, page });
+  const passes = [];
   const rows = await pool(jobs, concurrency, async ({ run, page }) => {
     let row;
     const wrap = wrapFor(page);
@@ -458,12 +520,20 @@ export async function evaluateHard(corpus, { mode, runs = 1, complete, concurren
     }
     if (fail && failedBatch.has(`${run}|${page.name}`)) row.failedBatch = failedBatch.get(`${run}|${page.name}`);
     onPage?.(row);
+    if (autoDeep) {
+      const answer = oracleModel(page, corpus.resumeFields, mode);
+      const model = bait ? baitModel(page, corpus.resumeFields, mode, answer, corpus.sensitive) : oracle ? answer : { complete: always ? alwaysModel(mode) : complete };
+      // 接着那一遍的请求也算进 token 估算（measured），但不再套中间一批失败（wrapFor）。
+      passes.push(await autoDeepPass(page, corpus, row, { mode, model: { ...model, complete: measured(model.complete, run) } }));
+    }
     return row;
   });
   const score = hardScore(rows, corpus, ref);
   if (fail) score.details.midBatch = midBatchStats(rows, ref, fail);
   if (bait) score.details.baits = rows.reduce((sum, row) => sum + (row.baits || 0), 0);
-  return { rows, ref, score };
+  if (!autoDeep) return { rows, ref, score };
+  score.details.autoDeep = autoDeepStats(passes, rows);
+  return { rows, ref, score, autoDeep: passes };
 }
 
 // 跑了多少：页数、题数（几遍相加）。一批失败后产品不再发这一页后面的批，这些题照样算在跑了的里面（按产品的行为丢分）。
@@ -604,7 +674,7 @@ async function main(argv) {
   const seen = {};
   let rawDir = "";
   if (mock) {
-    if (!["oracle", "empty", "always"].includes(mock)) { console.error("--mock 只有 oracle、empty、always。"); process.exit(2); }
+    if (!["oracle", "empty", "always", "bait"].includes(mock)) { console.error("--mock 只有 oracle、empty、always、bait。"); process.exit(2); }
     if (option("--fail") && !FAILURES_MID_BATCH[option("--fail")]) { console.error(`--fail 只有 ${Object.keys(FAILURES_MID_BATCH).join("、")}。`); process.exit(2); }
     label = `mock:${mock}`;
     seen.protocol = "mock";
@@ -629,9 +699,14 @@ async function main(argv) {
       } catch (error) { console.error(error.message); process.exit(2); }
       if (pages) pages.references(mode, await references(corpus, mode));
     }
-    const result = await evaluateHard(corpus, { mode, runs, complete, concurrency, oracle: mock === "oracle", always: mock === "always", sink: mock ? sink : null,
-      onPage: pages?.page, fail: mock ? option("--fail") || null : null });
+    const result = await evaluateHard(corpus, { mode, runs, complete, concurrency, oracle: mock === "oracle", bait: mock === "bait", always: mock === "always", sink: mock ? sink : null,
+      onPage: pages?.page, fail: mock ? option("--fail") || null : null, autoDeep: argv.includes("--auto-deep") });
     printScore(mode, label, result.score);
+    if (result.score.details.autoDeep) {
+      const a = result.score.details.autoDeep;
+      console.log(`  常规填写没填全、接着深度分析（#674）：${a.pages} 张页里接着做了 ${a.triggered} 张（还空着 ${a.empty} 题）；比只做常规多填对 ${a.extraCorrect} 题、多填错 ${a.extraWrong} 题`
+        + `（这几页常规那一遍对 ${a.regularCorrect}、错 ${a.regularWrong}）；多发请求每页 ${a.extraRequestsPerPage} 次（分析按 ${a.analysisCallsPerPage} 次算，填写 ${a.fillRequests} 次）`);
+    }
     if (result.score.details.midBatch) {
       const b = result.score.details.midBatch;
       console.log(`  中间一批${b.kind}：${b.pages} 张页计划 ${b.batchesPlanned} 批，发了 ${b.batchesSent} 批（失败 ${b.failed}），没发 ${b.batchesNotSent} 批；该 AI 填的题丢了 ${b.aiQuestionsLost} 题`

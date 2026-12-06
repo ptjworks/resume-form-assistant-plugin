@@ -490,7 +490,8 @@ test("two groups claiming the same experience type are ambiguous; with an edit i
   const analysed = analyse(view.doc, both);
   const deferred = plan(view.doc, analysed.built, analysed.checked.spec, records("教育经历", 2));
   assert.deepEqual(deferred.items.map((item) => item.kind), ["edit"]);
-  assert.match(deferred.blocked.join(), /完成后再点一次「深度分析本页」来新增/);
+  // #674 没有单独的深度分析按钮了：说的是侧栏结果里一定有的「重新分析」，不靠一键填写是否接着做。
+  assert.match(deferred.blocked.join(), /完成后在侧栏点「重新分析」来新增/);
 });
 
 test("a spec that reuses one add button for two groups, or one row for two groups, is void", () => {

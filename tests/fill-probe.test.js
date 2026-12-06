@@ -298,7 +298,7 @@ test("the empty-page hint prefers the edit button, then locked inputs, frames an
 test("an application page with no clues asks the user to wait for the page or open the part to fill", () => {
   assert.equal(probe.emptyPageHint(EMPTY, { form: true }), "请等网页加载完，或先点开要填写的部分，再试一次。");
   assert.match(probe.emptyPageHint({ ...EMPTY, editButtons: 1 }, { form: true }), /先点网页上的「编辑」/);
-  assert.match(probe.emptyPageHint({ ...EMPTY, custom: { total: 2, byLibrary: {} } }, { form: true, deepAvailable: true }), /深度分析本页/);
+  assert.match(probe.emptyPageHint({ ...EMPTY, custom: { total: 2, byLibrary: {} } }, { form: true, deepAvailable: true }), /接下来用深度分析再找一次/);
   assert.match(probe.emptyPageHint({ ...EMPTY, frames: { total: 1, crossOrigin: 1, frameInputs: 0 } }, { form: true }), /内嵌框架/);
 });
 
@@ -366,9 +366,9 @@ test("a same-origin frame that cannot be queried counts as unreadable instead of
 
 test("#224: with 深度分析本页 available, same-origin frames and custom controls point to it; cross-origin frames do not", () => {
   const deep = { deepAvailable: true };
-  assert.match(probe.emptyPageHint({ ...EMPTY, frames: { total: 1, crossOrigin: 0, frameInputs: 2 } }, deep), /深度分析本页/);
-  assert.match(probe.emptyPageHint({ ...EMPTY, shadowHosts: 1 }, deep), /深度分析本页/);
-  assert.match(probe.emptyPageHint({ ...EMPTY, custom: { total: 2, byLibrary: {} } }, deep), /深度分析本页/);
+  assert.match(probe.emptyPageHint({ ...EMPTY, frames: { total: 1, crossOrigin: 0, frameInputs: 2 } }, deep), /接下来用深度分析再找一次/);
+  assert.match(probe.emptyPageHint({ ...EMPTY, shadowHosts: 1 }, deep), /接下来用深度分析再找一次/);
+  assert.match(probe.emptyPageHint({ ...EMPTY, custom: { total: 2, byLibrary: {} } }, deep), /接下来用深度分析再找一次/);
   assert.doesNotMatch(probe.emptyPageHint({ ...EMPTY, frames: { total: 1, crossOrigin: 1, frameInputs: 0 } }, deep), /深度分析/,
     "a cross-origin frame is out of reach for the deep analysis too");
   assert.match(probe.emptyPageHint({ ...EMPTY, editButtons: 1 }, deep), /先点网页上的「编辑」/, "view mode still says 编辑 first");
@@ -379,4 +379,12 @@ test("#224: an unfilled field from a deep fill says which control kind it was op
     { label: "x", control: { tag: "input" }, operated: "<b>evil</b>" }]);
   assert.match(lines.join("\n"), /民族：input\[text\]｜按 custom-select 操作｜值没有写上/);
   assert.doesNotMatch(lines.join("\n"), /evil/);
+});
+
+test("#674 the deep-analysis sentence of the empty-page hint can be replaced by the caller", () => {
+  const text = "打开侧栏点同意，就接着用深度分析再找一次。";
+  const options = { form: true, deepAvailable: true, deepText: text };
+  assert.equal(probe.emptyPageHint({ ...EMPTY, custom: { total: 2, byLibrary: {} } }, options), `这个网页用的输入控件一键填写暂时识别不了。${text}`);
+  assert.equal(probe.emptyPageHint({ ...EMPTY, frames: { total: 1, crossOrigin: 0, frameInputs: 2 } }, options), `表单可能在网页的内嵌框架里，一键填写读不到。${text}`);
+  assert.equal(probe.emptyPageHint(EMPTY, { ...options, frameUntitled: 3 }), `表单在网页的内嵌框架里，一键填写没认出字段。${text}`);
 });

@@ -32,10 +32,9 @@ test('填写 tab: template on top, full-width 一键 AI 填写, then two light t
   const at = (marker) => { const index = fill.indexOf(marker); assert.notEqual(index, -1, marker); return index; };
   assert.ok(!fill.includes('page-domain'), '网站域名标签已去掉');
   assert.ok(!fill.includes('template-edit'), '「编辑字段」只留在简历字段页的「管理字段」');
-  assert.ok(at('id="fill-button"') < at('id="deep-button"'));
-  assert.ok(at('id="deep-button"') < at('id="repeat-button"'));
+  assert.ok(at('id="fill-button"') < at('id="repeat-button"'));
+  assert.ok(!fill.includes('id="deep-button"') && !fill.includes('id="deep-offer"'), '#674 深度分析没有单独的按钮，没填全时一键填写自动接着做');
   assert.match(fill, /id="fill-button" type="button">一键 AI 填写<\/button>/);
-  assert.match(fill, /id="deep-button"[^>]*>深度分析本页<\/button>/);
   assert.match(fill, /id="repeat-button" type="button">辅助新增经历<\/button>/);
   assert.match(fill, /id="job-save-button"[^>]*>保存岗位<\/button>/);
   assert.match(fill, /id="submit-confirm-button"[^>]*>我已投递<\/button>/);
