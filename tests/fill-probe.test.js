@@ -380,3 +380,11 @@ test("#224: an unfilled field from a deep fill says which control kind it was op
   assert.match(lines.join("\n"), /民族：input\[text\]｜按 custom-select 操作｜值没有写上/);
   assert.doesNotMatch(lines.join("\n"), /evil/);
 });
+
+test("#674 the deep-analysis sentence of the empty-page hint can be replaced by the caller", () => {
+  const text = "打开侧栏点同意，就接着用深度分析再找一次。";
+  const options = { form: true, deepAvailable: true, deepText: text };
+  assert.equal(probe.emptyPageHint({ ...EMPTY, custom: { total: 2, byLibrary: {} } }, options), `这个网页用的输入控件一键填写暂时识别不了。${text}`);
+  assert.equal(probe.emptyPageHint({ ...EMPTY, frames: { total: 1, crossOrigin: 0, frameInputs: 2 } }, options), `表单可能在网页的内嵌框架里，一键填写读不到。${text}`);
+  assert.equal(probe.emptyPageHint(EMPTY, { ...options, frameUntitled: 3 }), `表单在网页的内嵌框架里，一键填写没认出字段。${text}`);
+});

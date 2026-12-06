@@ -647,7 +647,8 @@ test("#674 the page changes address while the consent is being read: the follow-
   const stored = page.storageData.deepAnalysisConsent;
   let armed = false;
   Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
-    get() { if (armed) { armed = false; page.location.href = "https://jobs.example.test/apply/step-2"; } return stored; } });
+    // 常规填写的请求发出去以后的那次读（接着做之前读同意）才换网址；点击一开始的后台预读不算。
+    get() { if (armed && page.aiCalls("AI_FILL").length) { armed = false; page.location.href = "https://jobs.example.test/apply/step-2"; } return stored; } });
   armed = true;
   await oneClick(page);
   for (let i = 0; i < 20; i++) await tick();
@@ -838,9 +839,10 @@ test("#674 a new fill that starts while the analysis waits for the consent read 
   // 自动接着：读同意（controller.start 里那次）的时候又开始了一次填写，旧的不开始。
   const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
   const stored = page.storageData.deepAnalysisConsent;
+  // 读同意：1 点击时的后台预读，2 接着做之前，3 controller 开始前。
   let reads = 0;
   Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
-    get() { if (++reads === 2) page.helpers.beginFillSession(); return stored; } });
+    get() { if (++reads === 3) page.helpers.beginFillSession(); return stored; } });
   await oneClick(page);
   for (let i = 0; i < 20; i++) await tick();
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
@@ -905,9 +907,10 @@ test("#674 an agreement that is saved but does not start the run keeps the quest
 test("#674 the follow-on finds the consent unreadable at the second read: it asks instead of dropping silently", async () => {
   const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
   const stored = page.storageData.deepAnalysisConsent;
+  // 读同意：1 点击时的后台预读，2 接着做之前，3 controller 开始前。
   let reads = 0;
   Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
-    get() { if (++reads === 2) throw new Error("storage gone"); return stored; } });
+    get() { if (++reads === 3) throw new Error("storage gone"); return stored; } });
   await oneClick(page);
   for (let i = 0; i < 20; i++) await tick();
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
@@ -961,4 +964,23 @@ test("#674 重新分析 after a new fill or a new address is a manual re-analysi
   const manual = await moved.settle(ended);
   assert.equal(manual.auto, false);
   assert.equal("filledIds" in moved.aiCalls("AI_FILL").at(-1), false, "a manual run is not limited to empty fields");
+});
+
+test("#674 with the consent not chosen and the side panel closed, the page says to open the side panel instead of promising the analysis", async () => {
+  const hints = [];
+  const probe = { ...customControlsProbe, emptyPageHint: (_probe, options) => { hints.push(options); return options.deepAvailable ? options.deepText : ""; } };
+  const closed = deepPage({ consent: false, existing: [], fillProbe: probe, fill: firstOnly, analyze: threeFields });
+  await oneClick(closed);
+  assert.equal(hints.at(-1).deepText, "打开侧栏点同意，就接着用深度分析再找一次。");
+
+  // 侧栏开着（刚来查过状态）：侧栏里会问，照旧说接着找。
+  const open = deepPage({ consent: false, existing: [], fillProbe: probe, fill: firstOnly, analyze: threeFields });
+  await open.status();
+  await oneClick(open);
+  assert.equal(hints.at(-1).deepText, "接下来用深度分析再找一次。");
+
+  // 同意过：不用侧栏也会接着做。
+  const agreed = deepPage({ existing: [], fillProbe: probe, fill: firstOnly, analyze: threeFields });
+  await oneClick(agreed);
+  assert.equal(hints.at(-1).deepText, "接下来用深度分析再找一次。");
 });

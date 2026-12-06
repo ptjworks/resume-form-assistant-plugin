@@ -211,7 +211,8 @@ test("a frame whose inputs the scan cannot title says the form is in a frame, no
   const page = await openFramedPage({ top: `${SHELL}<iframe id="main"></iframe>`, frames: { main: "<div><input><input><textarea></textarea></div>" } });
   const result = await page.fill();
   assert.equal(result.fieldCount, 0);
-  assert.equal(result.error, "没找到可填写的输入框。表单在网页的内嵌框架里，一键填写没认出字段。接下来用深度分析再找一次。");
+  // #674 还没选过同意、侧栏没开：请用户打开侧栏同意。
+  assert.equal(result.error, "没找到可填写的输入框。表单在网页的内嵌框架里，一键填写没认出字段。打开侧栏点同意，就接着用深度分析再找一次。");
   assert.equal(page.reports.length, 1);
   for (const line of ["error_category: iframe_same_origin", "dom_inputs: 41", "visible_fields: 3", "drop_reasons: invisible=38,no_label=3"]) {
     assert.ok(lines(page.reports[0].diagnostics).includes(line), `${line}\n${page.reports[0].diagnostics}`);

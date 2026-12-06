@@ -238,6 +238,7 @@
     if (sender.id && sender.id !== chrome.runtime.id) return false;
 
     if (message.type === "RESUME_PANEL_STATUS") {
+      panelPolledAt = Date.now();
       const button = shadowRoot?.querySelector("#resume-pro-ai-fill");
       const status = shadowRoot?.querySelector("#resume-pro-status");
       const cancel = shadowRoot?.querySelector("#resume-pro-cancel-fill");
@@ -2050,6 +2051,8 @@
   // 辅助新增、深度填写、按配方填写直接调 handleAiFillClick，不会接着做。
   async function runOneClickFill(event) {
     deepAsk = null;
+    // 先在后台读一次同意，扫描完要给提示时用的是新的（不等它：不能晚于网页按钮的同步处理）。
+    deepConsentSeen();
     const previous = fillSession;
     const result = await handleAiFillClick(event);
     // 这次点击没有真的开始填写（正忙、桌面没准备好、没有资料）：上一次填写的结果不拿来接着做。
@@ -2091,6 +2094,15 @@
 
   function deepActive() {
     return Boolean(deepController?.active());
+  }
+
+  // 网页上「接着用深度分析」那一句（#674）：还没选过同意、侧栏又没开着（最近没来查状态，开着时每 1.5 秒查一次），
+  // 网页没法替用户打开侧栏，就照实请用户打开侧栏同意；侧栏开着或同意过照旧。
+  let panelPolledAt = 0;
+  const PANEL_SEEN_MS = 5000;
+  function deepNextText() {
+    return deepConsentCache === "ask" && Date.now() - panelPolledAt > PANEL_SEEN_MS
+      ? "打开侧栏点同意，就接着用深度分析再找一次。" : "接下来用深度分析再找一次。";
   }
 
   // 一键填写没填全时会不会接着深度分析（#674）：用户没说不要。没选过的也算，会在侧栏问。
@@ -4049,7 +4061,7 @@
         hinted = !assisted && !scanned.fields.length;
         const hint = hinted
           ? withFillProbe(api => api.emptyPageHint(probe, { notForm: pageType?.type === "unknown", form: pageType?.type === "application_form",
-            deepAvailable: deepFollows(), frameUntitled: stats?.frameUntitled }), "") : "";
+            deepAvailable: deepFollows(), deepText: deepNextText(), frameUntitled: stats?.frameUntitled }), "") : "";
         throw new Error(`没找到可填写的输入框。${hint}`);
       }
       if (!assisted) closeProfileOffer();
@@ -5162,7 +5174,7 @@
         scanFault = reportError(error);
         diagnostics = { errorCode: "scan_exception" };
         failure = `读这个页面的表单时出错了。${!assisted && !deep && deepFollows()
-          ? "接下来用深度分析再找一次。" : "可以把侧栏的「填写诊断」复制给我们。"}`;
+          ? deepNextText() : "可以把侧栏的「填写诊断」复制给我们。"}`;
         hinted = true;
       } else {
         failure = error.message || "AI 填写失败。";

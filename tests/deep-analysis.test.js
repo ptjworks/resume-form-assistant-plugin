@@ -1435,3 +1435,15 @@ test("#674 retry keeps the follow-on only while the fill that started it is stil
   assert.equal(manual.auto, false, "another fill or another address: a manual re-analysis");
   assert.equal(manual.before, null, "the old normal-fill count is not carried over");
 });
+
+test("#674 a finished follow-on run whose fill is no longer current is reported as a manual run, matching what 重新分析 will do", async () => {
+  let current = true;
+  const h = harness({ analyze: async (request) => { h.calls.analyze.push(request); return { success: false, errorCode: "timeout", error: "超时" }; } });
+  await h.controller.start({ auto: true, before: { filled: 2 }, still: () => current });
+  await h.settle(finished);
+  assert.equal(h.controller.describe().auto, true);
+  current = false;
+  const shown = h.controller.describe();
+  assert.equal(shown.auto, false, "the card will not promise empty-only filling");
+  assert.equal(shown.before, null);
+});

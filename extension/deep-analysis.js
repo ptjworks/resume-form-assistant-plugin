@@ -1104,13 +1104,18 @@
       if (starting || ACTIVE.includes(state.phase)) return Promise.resolve({ ok: false, error: "深度分析正在进行，请先等待或停止。" });
       // 自动接着的那次：发起它的那次填写和网址都还对得上，才照样只填空题、带着常规填写的项数；
       // 等的期间又填了一次或换了网址，就按手动重新分析（不带旧的项数，也不只填空题）。
-      let same = state.auto;
+      return followOnStill() ? start({ auto: true, before: state.before, still: state.still || undefined }) : start();
+    }
+
+    // 自动接着的那次，发起它的那次填写和网址还对得上（#674）：侧栏的说明和「重新分析」实际做的都按它。
+    function followOnStill() {
+      if (!state.auto) return false;
+      if (!state.still) return true;
       try {
-        if (same && state.still) same = Boolean(state.still());
+        return Boolean(state.still());
       } catch {
-        same = false;
+        return false;
       }
-      return same ? start({ auto: true, before: state.before, still: state.still || undefined }) : start();
     }
 
     // 侧栏能看到的全部内容：固定的阶段、我们自己写的文案和计数、预览项（固定格式「区块：按钮」，
@@ -1131,8 +1136,8 @@
       return {
         phase: state.phase,
         mode: state.mode,
-        auto: state.auto,
-        before: state.before ? { ...state.before } : null,
+        // 对不上了就按手动报：卡片不说「只填还空着的题」，和「重新分析」实际做的一致。
+        ...(followOnStill() ? { auto: true, before: state.before ? { ...state.before } : null } : { auto: false, before: null }),
         requestId: state.requestId,
         message: shownMessage(),
         notes: [...state.notes],
