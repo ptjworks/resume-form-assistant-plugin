@@ -152,11 +152,59 @@ test("#301 PR #685 review: a question naming both ends is shared by the two grou
     </form></body>`).window.document;
   t.after(() => doc.defaultView.close());
   const result = scan(doc);
-  assert.deepEqual(result.controls.filter((control) => control.controlKind === "custom-select").map((control) => control.label),
-    ["开始和结束时间（开始） - 年份", "开始和结束时间（开始） - 月份", "开始和结束时间（结束） - 年份", "开始和结束时间（结束） - 月份"]);
+  const selects = result.controls.filter((control) => control.controlKind === "custom-select");
+  // 两头都说了的题目照样认领给这两组（不当区块），但每组叫「开始时间」「结束时间」：填写时要取得出是哪一头。
+  assert.deepEqual(selects.map((control) => [control.label, control.group]), [
+    ["开始时间 - 年份", "工作经历"], ["开始时间 - 月份", "工作经历"], ["结束时间 - 年份", "工作经历"], ["结束时间 - 月份", "工作经历"]]);
+  assert.deepEqual(selects.map((control) => helpers.datePart("2019.09-2023.06", /年份/.test(control.label) ? "year" : "month", control)),
+    ["2019", "09", "2023", "06"]);
   const pickers = result.controls.filter((control) => control.controlKind === "date-picker");
   assert.deepEqual(pickers.map((control) => [control.label, control.rangePart]), [["开始时间", "开始"], ["结束时间", "结束"]]);
   assert.deepEqual(pickers.map((control) => helpers.rangeDateValue("2019.09-2023.06", control.label)), ["2019.09", "2023.06"]);
+});
+
+test("#301 PR #685 review round 3: a shared question naming both ends still lets the fill take the right end", (t) => {
+  const select = (unit) => `<div class="el-select"><div class="el-input"><input readonly placeholder="${unit}" class="el-input__inner"></div></div>`;
+  const picker = (part) => `<div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="${part}"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>教育经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">学校名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="range"><label class="title">入学至毕业时间</label>${select("年")}${select("月")}<span>至</span>${select("年")}${select("月")}</div>
+    <div class="el-form-item"><label class="el-form-item__label">专业</label><div class="el-form-item__content"><input></div></div>
+    <div class="pair"><label class="title">开始和结束时间</label>${picker("开始时间")}<span>-</span>${picker("结束时间")}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  const selects = result.controls.filter((control) => control.controlKind === "custom-select");
+  assert.deepEqual(selects.map((control) => helpers.datePart("2019.09-2023.06", /年份/.test(control.label) ? "year" : "month", control)),
+    ["2019", "09", "2023", "06"], JSON.stringify(selects.map((control) => control.label)));
+  const pickers = result.controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => helpers.rangeDateValue("2019.09-2023.06", control.label)), ["2019.09", "2023.06"],
+    JSON.stringify(pickers.map((control) => control.label)));
+  // 题目元素认领给日期控件，不当后面字段的区块标题。
+  assert.ok(result.controls.every((control) => control.section === "教育经历"), JSON.stringify(result.controls.map(row)));
+});
+
+test("#301 PR #685 review round 3: another question between two year/month groups keeps them apart", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>实习意向</h3>
+    <div class="el-form-item"><label class="el-form-item__label">意向城市</label><div class="el-form-item__content"><input></div></div>
+    <div class="row"><span>到岗时间</span><select><option value="">年</option></select><select><option value="">月</option></select>
+      <span>实习时长</span><select><option value="">年</option></select><select><option value="">月</option></select></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const found = labels(scan(doc));
+  assert.ok(!found.some((label) => /到岗时间（(?:开始|结束)）/.test(label)), JSON.stringify(found));
+});
+
+test("#301 PR #685 review round 3: neither scanned controls nor outline entries carry the recorded group as their own property", (t) => {
+  const doc = page("element-year-month-split");
+  t.after(() => doc.defaultView.close());
+  const scanned = scan(doc).controls.filter((control) => /年份|月份/.test(control.label));
+  const outlined = scanner.outlineControls(doc, { isVisible }).filter((control) => /年份|月份/.test(control.label));
+  assert.equal(scanned.length, 12);
+  assert.equal(outlined.length, 12);
+  assert.ok([...scanned, ...outlined].every((control) => !Object.prototype.hasOwnProperty.call(control, "dateGroup")));
+  // 核对照样能用扫描时认出的那一组。
+  assert.ok(scanned.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
 });
 
 test("#301 PR #685 review: year and month dropdowns under a labelled date question stay in the form region", (t) => {

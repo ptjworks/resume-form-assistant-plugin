@@ -1045,6 +1045,10 @@
   function oneSided(text) {
     return START_WORDS.test(text) !== END_WORDS.test(text);
   }
+  // 说了开始、结束里的任意一头（含两头都说了的）。
+  function namesEnd(text) {
+    return START_WORDS.test(text) || END_WORDS.test(text);
+  }
 
   // 题目是 label / title / 标题类元素里的字，和表单项里明确标出的题目一样可靠（STRONG_SOURCES）；
   // 只是一段普通文字、或拿占位文字当题目的，按松散文字算。
@@ -1134,7 +1138,7 @@
   function dateUnitLabel(control, ctx) {
     if (control.kind !== "element" || !["select", "custom-select", "text"].includes(control.controlKind)) return null;
     let scope, roots, units, toggles;
-    const recorded = control.dateGroup || DATE_GROUPS.get(control);
+    const recorded = DATE_GROUPS.get(control);
     if (recorded) {
       if (!recorded.scope?.isConnected || !recorded.scope.contains(control.root)) return null;
       const boundaries = boundaryControls(ctx);
@@ -1171,14 +1175,26 @@
     const lead = segments.filter((segment) => isBefore(segment.node, first(0)));
     const mid = groups.length === 2 ? segments.filter((segment) => isBefore(last(0), segment.node) && isBefore(segment.node, first(1))) : [];
     const group = groups.findIndex((list) => list.includes(index));
-    const own = mid.length ? [dateQuestion(lead, scope), dateQuestion(mid, scope)] : [];
-    let question = own[0] && own[1] ? own[group] : null;
+    // 两组中间除了连接字、单位字还有别的字：要么是第二组自己的题目（「结束时间」），要么是另一道题
+    // （「到岗时间 年 月 实习时长 年 月」）。两组各有像时间的题目才各用各的，不然两组都不在这里取。
+    const midText = mid.filter((segment) => !RANGE_SEPARATOR.test(segment.text) && !UNIT_TEXT.test(segment.text));
+    const own = midText.length ? [dateQuestion(lead, scope), dateQuestion(mid, scope)] : [];
+    if (midText.length && !(own[0] && own[1])) return null;
+    let question = own.length ? own[group] : null;
     let side = "";
     if (!question) {
       question = dateQuestion(lead, scope) || scopeSiblingQuestion(scope, ctx);
-      // 两组共用的题目只说了一头（「开始时间」年 月 至 年 月）：结束那组说不清是什么，两组都不在这里取。
-      if (groups.length === 2 && question && oneSided(question.text)) return null;
-      if (groups.length === 2) side = group === 0 ? "开始" : "结束";
+      if (groups.length === 2 && question) {
+        // 两组共用的题目只说了一头（「开始时间」年 月 至 年 月）：结束那组说不清是什么，两组都不在这里取。
+        if (oneSided(question.text)) return null;
+        side = group === 0 ? "开始" : "结束";
+        // 两头都说了（「开始和结束时间」「入学至毕业时间」）：再加「（结束）」，题目里开始、结束都有，填写时（spanSide）
+        // 取不出哪一头。这两组就叫「开始时间」「结束时间」；题目元素照样认领，不当区块标题。
+        if (namesEnd(question.text)) {
+          question = { ...question, text: `${side}时间` };
+          side = "";
+        }
+      }
     }
     if (!question) return null;
     return { text: `${question.text}${side ? `（${side}）` : ""} - ${DATE_UNITS[units[index]][1]}`, source: dateSource("date-part", question.labelEl),
@@ -1215,8 +1231,9 @@
     if (control.rangePart) sides.forEach((side, at) => { if (!side) sides[at] = at === 0 ? "开始" : "结束"; });
     if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
     const question = dateQuestion(scopeLead(found.node, [...roots, ...found.toggles], roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
-    // 前面的题目只说了一头（「开始时间」）：给结束那格会成「开始时间（结束）」，两头都说了，填写时取不出哪一头。改用各自的占位。
-    if (question && !oneSided(question.text)) {
+    // 前面的题目说了开始或结束（「开始时间」「开始和结束时间」）：后面再加「（结束）」，题目里两头都有，填写时取不出哪一头。
+    // 改用各自的占位（「开始时间」「结束时间」）。只有「项目时间」「起止时间」这类不说哪一头的才两格共用。
+    if (question && !namesEnd(question.text)) {
       return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node, rangePart: sides[index] };
     }
     // 前面没有题目：占位「开始时间」「结束时间」本身说得清，就用它当题目，好让这两格跟着所在经历分组。
@@ -1282,7 +1299,9 @@
     control.tableRow = resolved.row || null;
     control.question = resolved.question || null;
     control.clusterPart = resolved.part || "";
-    control.dateGroup = resolved.dateGroup || null;
+    // 认出的那一组只记在 DATE_GROUPS 里，控件对象上不放（交出去的控件、大纲条目都不带它）。
+    if (resolved.dateGroup) DATE_GROUPS.set(control, resolved.dateGroup);
+    else DATE_GROUPS.delete(control);
     return resolved;
   }
 
@@ -1737,7 +1756,8 @@
       // Local-only anchors: field descriptors and reports do not include these.
       anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name")
     };
-    if (control.dateGroup) DATE_GROUPS.set(published, control.dateGroup);
+    const dateGroup = DATE_GROUPS.get(control);
+    if (dateGroup) DATE_GROUPS.set(published, dateGroup);
     return published;
   }
 
