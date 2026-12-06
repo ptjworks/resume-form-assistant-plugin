@@ -17,6 +17,8 @@
 // - 按遍数一轮一轮来（先每个模型跑第 1 遍，再第 2 遍……），一轮里按 --models 的顺序一个模型一个模型跑
 //   （--parallel-models 可以同时跑几个模型，但那样每个模型的额度用量就分不开了）。一个模型的几个任务同时跑。
 // - 并发：同时在路上的请求总数不超过 --concurrency（最多 8），单个模型不超过 --per-model（最多 3）。
+//   填表的请求排在深度分析、简历这些长请求后面等并发位、或者等 rolling 暂停结束时，这一页的时钟停着（scripts/lib/page-clock.mjs）：
+//   #649 B「从第一次请求算起 8 分钟不再发新的」只算这一页自己发请求、等回答的时间。每页排队多久记在原文旁注的 queuedMs。
 // - 已有结果文件（<模型>__<任务>__r<遍>.json）就跳过：中途停了，再跑同一条命令接着跑。没跑完的任务不写结果。
 // - 额度保护：每个模型开跑前、跑完后各查一次 OpenCode Go 用量（GET {base}/usage），记进 _usage.jsonl，
 //   前后的差记进 _quota.jsonl（实测这个模型用了多少额度）；跑的时候每分钟也查一次。
@@ -47,6 +49,7 @@ import { ROOT, TASKS, safeName, safeNameClashes, insideRepo, parseRuns, repairJs
 import { usageComplete } from "./lib/model-client.mjs";
 import { currentVersions, describeVersions, sameVersions, versionDirName } from "./lib/bench-version.mjs";
 import { TASK_KIND, isPublicCorpus, publicCorpus, resolveCorpus } from "./lib/hard-corpus.mjs";
+import { counted, notCounted } from "./lib/page-clock.mjs";
 
 export const MAX_CONCURRENCY = 8;
 export const MAX_PER_MODEL = 3;
@@ -226,7 +229,8 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
     }
   });
 
-  const askModel = async (model, where, args) => {
+  // 排队等并发位、等暂停结束的时间不算进填表这一页的时钟（lib/page-clock.mjs：#649 B 的 8 分钟上限按它算），真正发请求那段照算。
+  const askModel = (model, where, args) => notCounted(async () => {
     if (!limiters.has(model)) limiters.set(model, createLimiter(perModel));
     for (let attempt = 0; ; attempt++) {
       await waitWhilePaused();
@@ -237,7 +241,7 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
         if (state.stopped) return stoppedReply("bench_stopped");
         if (state.exhausted.has(model)) return stoppedReply("quota_exhausted");
         const signal = args.signal ? AbortSignal.any([args.signal, abort.signal]) : abort.signal;
-        return client.complete({ ...args, model, signal });
+        return counted(() => client.complete({ ...args, model, signal }));
       }));
       if (result.errorCode === "quota_exhausted" && !result.skipped && isRollingLimit(result) && !state.stopped) {
         if (attempt >= MAX_ROLLING_RETRIES) { stopAll(`rolling 限额暂停 ${MAX_ROLLING_RETRIES} 次后还是撞限额（${model}）`); return result; }
@@ -248,7 +252,7 @@ export async function runBench({ models, tasks, runs = 3, client, resultsDir, ra
       if (result.errorCode === "quota_exhausted" && !result.skipped) onQuota(model, result, where);
       return result;
     }
-  };
+  });
 
   // 查一次用量，记下来；周用量到线就全部停下，rolling 到线就暂停。
   const checkUsage = async (meta, { noPause = false } = {}) => {
