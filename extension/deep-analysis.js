@@ -1,10 +1,20 @@
-// #224「深度分析本页」：脱敏页面大纲 → 强模型给出页面说明书 → 插件严格校验 → 沿用现有填写流程。
+// #224 深度分析：脱敏页面大纲 → 强模型给出页面说明书 → 插件严格校验 → 沿用现有填写流程。
 // 这里只放规则和编排，用到的网页、AI 和填写能力都由 content.js 注入；ai-worker.js 也引入本文件取提示词。
 // #225 起：说明书要求「编辑 / 展开 / 新增」时，先在侧栏预览动作，用户确认后才由 page-actions.js 逐个执行并核验。
 // #226 起：深度分析的效果比同一页面的普通填写好时存成本站配方（page-recipe.js）；配方需要先点按钮时，
 // 一键填写也走这里的「配方模式」：同样先预览、确认后执行，再按配方定位字段填写，不调用强模型页面分析。
+// #674 起：侧栏不再单独放入口。一键填写没填全时，同一次点击里自动接着做（auto），只填还空着的题；配方过期时的「重新识别」照旧整页分析。
 (function attachResumeProDeepAnalysis(scope) {
   const MAX_CALLS = 6;
+  // #674 同意（chrome.storage.local 的 deepAnalysisConsent）：版本 1 是「点了才发」，不算自动接着发的同意，要再问一次。
+  // { version: 2, auto: true } 同意（常规填写没填全时自动接着深度分析），{ version: 2, auto: false } 不同意、记住了不再问。
+  const CONSENT_VERSION = 2;
+  const consentState = value => (plainObjectValue(value) && value.version === CONSENT_VERSION && typeof value.auto === "boolean"
+    ? (value.auto ? "on" : "off") : "ask");
+  const consentValue = on => ({ version: CONSENT_VERSION, auto: on === true });
+  function plainObjectValue(value) {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  }
   const MAX_LABEL = 30;
   const MAX_PRE_ACTIONS = 5;
   const MAX_SECTIONS = 20;
@@ -393,7 +403,7 @@
   const RECIPE_NOTES = {
     saved: "已保存为本站配方：下次在这个页面一键填写时会先按配方找字段，不再做页面分析（匹配简历仍用日常模型）。",
     replaced: "已更新本站配方：下次在这个页面一键填写时会按新的配方找字段。",
-    no_baseline: "这次没有可以对比的普通填写结果，没有保存本站配方。可以先点「一键 AI 填写」，效果不好再深度分析。",
+    no_baseline: "这次没有可以对比的普通填写结果，没有保存本站配方。",
     not_better: "这次填上的字段没有比普通填写多，没有保存本站配方。",
     nothing_filled: "这次没有确认填上的字段，没有保存本站配方。",
     unsafe: "这个网页的地址或字段名里可能有个人信息，没有保存本站配方。",
@@ -408,9 +418,15 @@
   // 再重新生成大纲、重新分析一次（这一轮提出的动作一律不执行），最后照常填写。分析、匹配共用一份 6 次的预算。
   // #649：重新分析只发有变化的份，没变的沿用第一轮；点之前估计次数不够时先告诉用户，点完就停。
   function createController(deps) {
-    const state = { phase: "idle", mode: "analyze", requestId: "", message: "", since: 0, notes: [], progress: null, result: null, run: null, report: null };
+    const state = { phase: "idle", mode: "analyze", auto: false, before: null, requestId: "", message: "", since: 0, notes: [], progress: null, result: null,
+      run: null, report: null };
     const now = deps.now || (() => Date.now());
 
+    // #674 自动接着做的一次：结束时的文案前面先说常规填写填了几项；「网页没有改动」只说深度分析这一段（常规填写已经改过网页）。
+    function autoText(run, phase, message) {
+      if (!run.auto || ACTIVE.includes(phase) || message.startsWith("常规填写")) return message;
+      return `常规填写已填 ${run.before?.filled || 0} 项。${message.replace(/网页没有改动/g, "深度分析没有改动网页")}`;
+    }
     function stale(run) {
       if (run.invalid) return run.invalid;
       if (deps.url() !== run.url) return "网页地址已变化，深度分析已停止。";
@@ -419,8 +435,9 @@
     function stopped(run) {
       return run.stopped || state.run !== run || Boolean(stale(run));
     }
-    function set(run, phase, message, extra = {}) {
+    function set(run, phase, text, extra = {}) {
       if (state.run !== run) return false;
+      const message = autoText(run, phase, text);
       if (state.phase === "preview" && phase !== "preview") deps.highlight?.(null);
       if (state.phase !== phase || state.message !== message) state.since = now();
       state.phase = phase;
@@ -452,7 +469,10 @@
     }
 
     let starting = false;
-    async function start() {
+    // options.auto（#674）：一键填写没填全，同一次点击里接着做；before 是常规填写填上的项数，结果里接着说。
+    async function start(options = {}) {
+      const auto = options?.auto === true;
+      const before = auto ? { filled: count(options.before?.filled) } : null;
       // 先同步占住：两次几乎同时的「开始」不能都在等确认状态时通过检查。
       if (starting || ACTIVE.includes(state.phase)) return { ok: false, error: "深度分析正在进行，请先等待或停止。" };
       const busy = deps.busy?.();
@@ -471,8 +491,8 @@
       } catch {
         baseline = null;
       }
-      const run = begin("analyze", { baseline });
-      set(run, "outlining", "正在生成脱敏的页面大纲…");
+      const run = begin("analyze", { baseline, auto, before });
+      set(run, "outlining", auto ? "常规填写没填全，接着深度分析：正在生成脱敏的页面大纲…" : "正在生成脱敏的页面大纲…");
       execute(run).catch(() => {
         if (!run.done) set(run, "failed", "深度分析没有完成，网页没有改动。");
       });
@@ -484,13 +504,15 @@
         budget: createBudget(MAX_CALLS), outline: null, fillRequestId: "", plan: null, merged: null, resumeValues: [], ...extra };
       state.run = run;
       state.mode = mode;
+      state.auto = run.auto === true;
+      state.before = run.before ? { ...run.before } : null;
       state.requestId = run.requestId;
       state.notes = [];
       state.progress = null;
       state.result = null;
       state.report = { mode, outlineChars: 0, parts: 0, analysedParts: 0, truncated: false, truncatedControls: 0, clippedControls: 0, collapsed: 0, reusedParts: 0,
         specFields: 0, usedFields: 0, overridden: 0, validation: "", tierUsed: "", calls: 0, analysisCalls: 0, limit: MAX_CALLS,
-        budgetExhausted: false, budgetShort: false, errorCode: "", rounds: 0, actions: null, recipe: null };
+        budgetExhausted: false, budgetShort: false, errorCode: "", rounds: 0, actions: null, recipe: null, auto: run.auto === true, keptFilled: 0 };
       deps.acquire?.();
       return run;
     }
@@ -578,7 +600,7 @@
       const input = prepared?.input && prepared.input.fields.length ? prepared.input : null;
       if (!input) {
         report.recipe.status = "stale";
-        state.notes.push("本站配方可能已过期，这次按普通规则扫描填写。可以重新深度分析本页。");
+        state.notes.push("本站配方可能已过期，这次按普通规则扫描填写。可以点「重新识别」。");
         state.notes.splice(0, Math.max(0, state.notes.length - 3));
       }
       report.usedFields = input ? input.fields.length : 0;
@@ -660,7 +682,7 @@
       if (round > 1 && toAnalyze + 1 > run.budget.remaining()) {
         report.budgetShort = true;
         set(run, "needs_action", `前面的操作已经完成。重新分析有变化的部分要 ${toAnalyze} 次模型调用，这次只剩 ${run.budget.remaining()} 次，`
-          + "不够再填写，没有继续分析，也没有填写。请再点一次「深度分析本页」。");
+          + "不够再填写，没有继续分析，也没有填写。请再点一次「一键 AI 填写」。");
         return null;
       }
       const merged = { pageState: [], preActions: [], sections: [], fields: [] };
@@ -745,13 +767,13 @@
         state.report.actions = { planned: countKinds(plan.items), done: countKinds([]), stop: "", manual: plan.manual.length, blocked: plan.blocked.length };
         if (!plan.items.length && plan.manual.length) {
           const names = describeActions(merged.preActions.filter(action => action.leaves), outline.nodes);
-          set(run, "needs_action", `需要先在网页上手动点击${names}（可能会打开新页面），等输入框出现后，在出现输入框的页面再点「深度分析本页」。这一次没有填写任何内容。`);
+          set(run, "needs_action", `需要先在网页上手动点击${names}（可能会打开新页面），等输入框出现后，在出现输入框的页面再点「一键 AI 填写」。这一次没有填写任何内容。`);
           return;
         }
         if (!plan.items.length && plan.blocked.length && !merged.fields.length) {
           state.notes.push(...plan.blocked);
           state.notes.splice(0, Math.max(0, state.notes.length - 3));
-          set(run, "needs_action", "有的条目不能自动新增（原因见下方），网页上也没有可以填写的字段。请先手动处理，再点「深度分析本页」。网页没有改动。");
+          set(run, "needs_action", "有的条目不能自动新增（原因见下方），网页上也没有可以填写的字段。请先手动处理，再点「一键 AI 填写」。网页没有改动。");
           return;
         }
         if (plan.items.length || plan.blocked.length) {
@@ -765,7 +787,7 @@
             ? "有的条目不能自动新增（原因见下方）。可以继续填写网页上现有的字段，也可以取消后手动处理。"
             : run.plan.reanalyze
               ? "确认后会依次点击下面的按钮，每点一下都核对网页确实出现了新的输入框，然后重新分析并填写。不会保存、提交或删除。"
-              : "这一页内容多，这次剩下的模型调用次数不够点完后重新分析和填写：确认后只依次点击下面的按钮（每点一下都核对网页确实出现了新的输入框），点完就停，请再点一次「深度分析本页」来填写。不会保存、提交或删除。",
+              : "这一页内容多，这次剩下的模型调用次数不够点完后重新分析和填写：确认后只依次点击下面的按钮（每点一下都核对网页确实出现了新的输入框），点完就停，请再点一次「一键 AI 填写」来填写。不会保存、提交或删除。",
           { progress: null });
           return;
         }
@@ -774,8 +796,8 @@
         const names = describeActions(merged.preActions, outline.nodes);
         const crossPage = merged.preActions.some(action => action.leaves);
         set(run, "needs_action", crossPage
-          ? `需要先在网页上手动点击${names}（可能会打开新页面），等输入框出现后，在出现输入框的页面再点「深度分析本页」。这一次没有填写任何内容。`
-          : `需要先在网页上手动点击${names}，等输入框出现后再点「深度分析本页」。这一次没有填写任何内容。`);
+          ? `需要先在网页上手动点击${names}（可能会打开新页面），等输入框出现后，在出现输入框的页面再点「一键 AI 填写」。这一次没有填写任何内容。`
+          : `需要先在网页上手动点击${names}，等输入框出现后再点「一键 AI 填写」。这一次没有填写任何内容。`);
         return;
       }
       await fillWith(run, merged, outline, { addNote: wantsAdd && (!deps.planActions || !run.templateFields.length) });
@@ -831,7 +853,7 @@
       // 点完以后不管从哪个出口停下（次数不够、重新分析失败），都要看得到，所以先记上（#653 评审）。
       const notFollowed = Array.isArray(result.notFollowed) ? result.notFollowed.filter(entry => FOLLOW_SKIP_NOTES[entry?.reason]) : [];
       const followNote = notFollowed.length
-        ? `${notFollowed.map(entry => `${entry.label.replace(/，再把.*$/, "")}后：${FOLLOW_SKIP_NOTES[entry.reason]}`).join("；")}，没有自动补条目；请手动点「添加」补齐后，再点一次「深度分析本页」。`
+        ? `${notFollowed.map(entry => `${entry.label.replace(/，再把.*$/, "")}后：${FOLLOW_SKIP_NOTES[entry.reason]}`).join("；")}，没有自动补条目；请手动点「添加」补齐后，再点一次「一键 AI 填写」。`
         : "";
       if (followNote) {
         report.actions.notFollowed = notFollowed.map(entry => entry.reason);
@@ -844,7 +866,7 @@
       // 仍用 ?. 防以后改动（#649 D 跟进 B8）。
       if (run.plan?.reanalyze === false) {
         report.budgetShort = true;
-        set(run, "needs_action", `${doneSummary(report.actions.done)}这次剩下的模型调用次数不够重新分析和填写，没有填写。请再点一次「深度分析本页」。`);
+        set(run, "needs_action", `${doneSummary(report.actions.done)}这次剩下的模型调用次数不够重新分析和填写，没有填写。请再点一次「一键 AI 填写」。`);
         return;
       }
       if (run.mode === "recipe") {
@@ -869,7 +891,7 @@
           again = null;
         }
         const adds = (again?.items || []).filter(item => item.kind === "add").map(item => item.label);
-        if (adds.length) state.notes.push(`网页上的经历条目比简历少（${adds.join("、")}），这一次不再自动新增；填写完成后可以再点一次「深度分析本页」来新增。`);
+        if (adds.length) state.notes.push(`网页上的经历条目比简历少（${adds.join("、")}），这一次不再自动新增；填写完成后可以再点一次「一键 AI 填写」来新增。`);
       }
       // 没补条目的那条放回最后，后面几条提示再多也不会把它挤掉（和原来一样）。
       if (followNote) {
@@ -930,6 +952,8 @@
         fieldMap: prepared.fieldMap,
         tier: "strong",
         maxCalls: run.budget.remaining(),
+        // #674 自动接着做：只填还空着的题，常规填写刚填上的、用户自己填的都不改，也就不问要不要覆盖。
+        onlyEmpty: run.auto === true,
         stopped: () => stopped(run),
         onRequest: id => { run.fillRequestId = id; },
         report
@@ -946,7 +970,10 @@
       const unconfirmed = Number(result?.unconfirmedCount) || 0;
       const counts = { fields: prepared.fields.length, filled, unfilled, unconfirmed };
       const tail = `${unfilled ? `${unfilled} 项没填上，` : ""}${unconfirmed ? `${unconfirmed} 项未确认，` : ""}请核对网页内容。`;
-      if (run.stopped || stale(run)) {
+      if (run.auto) report.keptFilled = count(result?.keptFilled);
+      if (run.auto && result?.noEmpty && !run.stopped && !stale(run)) {
+        set(run, "completed", `常规填写已填 ${run.before?.filled || 0} 项。深度分析找到的题都已经有内容，没有再填。`, { result: counts });
+      } else if (run.stopped || stale(run)) {
         set(run, "stopped", `${run.invalid || stale(run) || "已停止。"}${after}停止前已填写 ${filled} 项，${tail}`, { result: counts });
       } else if (result?.overwriteDeclined && !filled) {
         // 用户在覆盖确认里点了取消，或填写途中改了字段：照普通填写的保护停下，不是失败。
@@ -958,7 +985,9 @@
           state.notes.push(note);
           state.notes.splice(0, Math.max(0, state.notes.length - 3));
         }
-        set(run, "completed", `${after}深度填写：AI 找到 ${prepared.fields.length} 个字段，已填写 ${filled} 项。${tail}`, { result: counts });
+        set(run, "completed", run.auto
+          ? `${after}常规填写已填 ${run.before?.filled || 0} 项，接着深度分析又填了 ${filled} 项。${tail}`
+          : `${after}深度填写：AI 找到 ${prepared.fields.length} 个字段，已填写 ${filled} 项。${tail}`, { result: counts });
       } else {
         const why = result?.error && result.error !== "busy" ? result.error : "填写没有开始。";
         set(run, "failed", `${after}深度填写没有完成：${why}`, { result: counts });
@@ -970,9 +999,12 @@
     async function saveRecipe(run, result) {
       const report = state.report;
       if (run.mode !== "analyze" || !deps.saveRecipe) return "";
+      // #674 自动接着做的一次只填了空着的题：和常规填写比的是两次加起来填上的。
+      const judged = run.auto && Number.isInteger(run.baseline?.filled)
+        ? { ...result, filledCount: (Number(result?.filledCount) || 0) + run.baseline.filled } : result;
       let outcome;
       try {
-        outcome = await deps.saveRecipe({ draft: run.recipeDraft, validation: report.validation, result, baseline: run.baseline,
+        outcome = await deps.saveRecipe({ draft: run.recipeDraft, validation: report.validation, result: judged, baseline: run.baseline,
           current: () => !stopped(run) });
       } catch {
         outcome = { status: "save_failed" };
@@ -1057,8 +1089,14 @@
 
     function dismiss() {
       if (ACTIVE.includes(state.phase)) return { ok: false, error: "深度分析还在进行。" };
-      Object.assign(state, { phase: "idle", mode: "analyze", requestId: "", message: "", notes: [], progress: null, result: null, run: null });
+      Object.assign(state, { phase: "idle", mode: "analyze", auto: false, before: null, requestId: "", message: "", notes: [], progress: null, result: null, run: null });
       return { ok: true };
+    }
+
+    // 结束后「重新分析」：和上一次同一种（自动接着做的仍只填空着的题，结果里照样带常规填写的项数）。
+    function retry() {
+      if (starting || ACTIVE.includes(state.phase)) return Promise.resolve({ ok: false, error: "深度分析正在进行，请先等待或停止。" });
+      return start({ auto: state.auto, before: state.before });
     }
 
     // 侧栏能看到的全部内容：固定的阶段、我们自己写的文案和计数、预览项（固定格式「区块：按钮」，
@@ -1079,6 +1117,8 @@
       return {
         phase: state.phase,
         mode: state.mode,
+        auto: state.auto,
+        before: state.before ? { ...state.before } : null,
         requestId: state.requestId,
         message: shownMessage(),
         notes: [...state.notes],
@@ -1094,14 +1134,14 @@
     }
 
     return {
-      start, startRecipe, stop, confirm, cancel, highlight, invalidate, dismiss, describe,
+      start, startRecipe, retry, stop, confirm, cancel, highlight, invalidate, dismiss, describe,
       active: () => ACTIVE.includes(state.phase),
       report: () => state.report ? { ...state.report } : null
     };
   }
 
   const api = {
-    MAX_CALLS, MAX_LABEL, CONTROLS, PHASES, ACTIVE, ALLOW, DENY, ANALYZE_SYSTEM_PROMPT, DOMAIN_LABELS, RECIPE_NOTES,
+    MAX_CALLS, MAX_LABEL, CONSENT_VERSION, consentState, consentValue, CONTROLS, PHASES, ACTIVE, ALLOW, DENY, ANALYZE_SYSTEM_PROMPT, DOMAIN_LABELS, RECIPE_NOTES,
     analyzeUserPrompt, parseSpecText, validateSpec, effectiveControl, cleanHints, createBudget, offerLevel,
     toFillInput, createController, buttonAllowed
   };

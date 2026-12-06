@@ -24,9 +24,6 @@
     repeatCancel: document.getElementById("repeat-cancel"),
     repeatStop: document.getElementById("repeat-stop"),
     repeatDismiss: document.getElementById("repeat-dismiss"),
-    deepButton: document.getElementById("deep-button"),
-    deepOffer: document.getElementById("deep-offer"),
-    deepOfferStart: document.getElementById("deep-offer-start"),
     deepConsent: document.getElementById("deep-consent"),
     deepConsentConfirm: document.getElementById("deep-consent-confirm"),
     deepConsentCancel: document.getElementById("deep-consent-cancel"),
@@ -249,10 +246,11 @@
   const REPEAT_ACTIVE = ["scanning", "planning", "preview", "executing", "filling"];
   const REPEAT_STOPPABLE = ["scanning", "planning", "executing", "filling"];
   const REPEAT_LABELS = { papers: "论文", education: "教育经历", work: "工作经历", internship: "实习经历", projects: "项目经历" };
-  // #224 深度分析本页：页面上报、经过 normalizeDeep 的状态；首次说明在侧栏自己显示，确认后记住。
+  // #224 深度分析：页面上报、经过 normalizeDeep 的状态。#674 起没有单独的入口：一键填写没填全时页面自动接着做，
+  // 没选过同意时页面上报 deepAsk，侧栏显示说明卡片；配方过期时的「重新识别」由侧栏自己打开同一张卡片（deepConsentOpen）。
   let deepView = null;
-  let deepOffer = "none";
   let deepConsentOpen = false;
+  let deepAskShown = false;
   let deepPending = false;
   const DEEP_PHASES = ["idle", "outlining", "analyzing", "preview", "acting", "filling", "completed", "needs_action", "failed", "stopped"];
   const DEEP_ACTIVE = ["outlining", "analyzing", "preview", "acting", "filling"];
@@ -745,19 +743,14 @@
     elements.cancelButton.textContent = typeof status?.cancelLabel === "string" && status.cancelLabel ? status.cancelLabel : "取消 AI 等待（保留本地匹配）";
     elements.repeatButton.disabled = desktopMode !== "ready" || !selectedTemplate() || currentTabId === null
       || Boolean(status?.busy) || repeating || repeatPending || deepRunning;
-    elements.deepButton.disabled = desktopMode !== "ready" || !hasData || currentTabId === null
+    const deepBlocked = desktopMode !== "ready" || !hasData || currentTabId === null
       || Boolean(status?.busy) || repeating || deepRunning || deepPending;
-    // 突出提示只跟着上一次常规填写的结果走；认证、网络、未配置这类失败页面会报 none。
-    elements.deepOffer.hidden = filling || repeating || deepRunning || deepOffer !== "prominent"
-      || elements.deepButton.disabled || elements.fillResult.hidden;
-    // 同一时间只有一个入口：结果下面出现提示卡时，按钮区那行次要入口收起来。
-    elements.deepButton.hidden = filling || !elements.deepOffer.hidden;
-    // 已记住本站填法：保存过才显示。重新识别就是深度分析本页（同样的首次说明、取消和调用上限）。
+    // 已记住本站填法：保存过才显示。重新识别是整页的深度分析（同一份同意、同样的取消和调用上限）。
     elements.recipeLine.hidden = !recipeView?.saved || filling || repeating || deepRunning;
     // 没过期时整行只说「已记住本站填法」；过期了再补一个提示。
     elements.recipeState.hidden = !recipeView?.stale;
     elements.recipeState.textContent = recipeView?.stale ? "可能已过期" : "";
-    elements.recipeReanalyze.disabled = elements.deepButton.disabled;
+    elements.recipeReanalyze.disabled = deepBlocked;
     elements.recipeDelete.disabled = recipePending || currentTabId === null || Boolean(status?.busy) || deepRunning;
     // While the page fills, the card says so with the page's own phase text; no made-up percentage.
     elements.fillProgress.hidden = !filling;
@@ -875,6 +868,9 @@
     return {
       phase: raw.phase,
       mode: raw.mode === "recipe" ? "recipe" : "analyze",
+      // #674 一键填写没填全、接着做的一次，和常规填写填上的项数。
+      auto: raw.mode !== "recipe" && raw.auto === true,
+      before: raw.auto === true && raw.before && typeof raw.before === "object" ? { filled: count(raw.before.filled) } : null,
       requestId,
       message: typeof raw.message === "string" ? raw.message.slice(0, 300) : "",
       notes: Array.isArray(raw.notes) ? raw.notes.filter(note => typeof note === "string").slice(0, 3).map(note => note.slice(0, 200)) : [],
@@ -918,10 +914,13 @@
     sendToPage({ type: "RESUME_PANEL_DEEP", action: "highlight", requestId, planId, index }).catch(() => {});
   }
 
+  // 说明卡片：页面问的（一键填写没填全，deepAsk），或「重新识别」时侧栏自己打开的。
+  const consentShown = () => deepConsentOpen || deepAskShown;
+
   function renderDeep() {
     const view = deepView;
-    elements.deepConsent.hidden = !deepConsentOpen;
-    const shown = !deepConsentOpen && Boolean(view && view.phase !== "idle");
+    elements.deepConsent.hidden = !consentShown();
+    const shown = !consentShown() && Boolean(view && view.phase !== "idle");
     elements.deepCard.hidden = !shown;
     if (shown) {
       elements.deepCard.dataset.phase = view.phase;
@@ -943,7 +942,7 @@
       elements.deepMeta.hidden = !(finished && (view.budget?.used || (recipeMode && view.result)));
       elements.deepMeta.textContent = !finished ? ""
         : recipeMode ? `按本站填法填写，没有做页面分析；匹配简历调用模型 ${view.budget?.used || 0} 次。`
-          : view.budget?.used ? `本次共调用模型 ${view.budget.used} 次。` : "";
+          : view.budget?.used ? (view.auto ? `深度分析调用模型 ${view.budget.used} 次。` : `本次共调用模型 ${view.budget.used} 次。`) : "";
       elements.deepStop.hidden = !view.canStop;
       elements.deepRetry.hidden = !["needs_action", "failed", "stopped"].includes(view.phase);
       elements.deepDismiss.hidden = !finished;
@@ -959,8 +958,8 @@
 
   function clearDeep() {
     deepView = null;
-    deepOffer = "none";
     deepConsentOpen = false;
+    deepAskShown = false;
     recipeView = null;
     renderDeep();
   }
@@ -989,7 +988,7 @@
     await pollStatus();
   }
 
-  // The first use explains what is sent and waits for the user's yes; that answer is remembered.
+  // 重新识别：没同意过（#674 版本 2）先说明要发什么，等用户同意；同意记在页面那边。
   async function startDeep() {
     if (deepPending) return;
     // The page reports whether the user has already agreed; the panel itself reads no storage.
@@ -1005,8 +1004,18 @@
   async function confirmDeepConsent() {
     if (deepPending) return;
     deepConsentOpen = false;
+    deepAskShown = false;
     renderDeep();
     await deepAction("consent");
+  }
+
+  // 「不用了」：页面记住不同意，以后一键填写没填全也不再问（插件弹窗里可以再打开）。
+  async function declineDeepConsent() {
+    if (deepPending) return;
+    deepConsentOpen = false;
+    deepAskShown = false;
+    renderDeep();
+    await deepAction("decline");
   }
 
   async function deepAction(action) {
@@ -1884,6 +1893,8 @@
     submit: ["读取岗位", "核对信息", "选择申请", "确认结果"],
     repeat: ["扫描网页", "制定计划", "预览计划", "执行中", "结束"],
     deep: ["确认说明", "分析页面", "确认操作", "填写网页", "结束"],
+    // #674 一键填写没填全、接着做的：第一步是已经做完的常规填写。
+    autoDeep: ["常规填写", "分析页面", "确认操作", "填写网页", "结束"],
     recipe: ["核对网页", "确认操作", "填写网页", "结束"],
     archive: ["是否留档", "选择申请", "留档结果"],
     upload: ["确认文件", "上传", "填写"]
@@ -1898,7 +1909,7 @@
     if (JOB_ACTIVE.has(jobPhase) || (jobPhase === "result" && jobSave?.result)) return "job";
     if (SUBMIT_ACTIVE.has(submitConfirm?.phase || "idle")) return "submit";
     if (repeatView && repeatView.phase !== "idle") return "repeat";
-    if (deepConsentOpen || (deepView && deepView.phase !== "idle")) return "deep";
+    if (consentShown() || (deepView && deepView.phase !== "idle")) return "deep";
     if (uploadView?.phase === "offer") return "upload";
     if (fillArchive) return "archive";
     return "";
@@ -1962,9 +1973,10 @@
         unsure: view.phase === "failed" || view.phase === "stopped" };
     }
     if (task === "deep") {
-      if (deepConsentOpen) {
-        return { key: "consent", title: "深度分析本页", step: 0, exit: { button: elements.deepConsentCancel, label: "取消" },
-          desc: "开始前请确认要发送的内容" };
+      if (consentShown()) {
+        return { key: "consent", title: deepAskShown ? "接着深度分析？" : "重新识别本页？", step: 0,
+          exit: { button: elements.deepConsentCancel, label: "不用了" }, desc: "开始前请确认要发送的内容",
+          steps: deepAskShown ? TASK_STEPS.autoDeep : TASK_STEPS.deep };
       }
       const view = deepView;
       const exit = view.canStop ? { button: elements.deepStop, label: "停止" }
@@ -1998,8 +2010,8 @@
         failed: "这次没有完成",
         stopped: "已停止"
       }[view.phase] || "";
-      return { key: view.phase, title: "深度分析本页", step: steps[view.phase] ?? 4, error: view.phase === "failed", exit, desc,
-        unsure: ["failed", "stopped", "needs_action"].includes(view.phase) };
+      return { key: view.phase, title: view.auto ? "接着深度分析" : "深度分析", step: steps[view.phase] ?? 4, error: view.phase === "failed", exit, desc,
+        steps: view.auto ? TASK_STEPS.autoDeep : TASK_STEPS.deep, unsure: ["failed", "stopped", "needs_action"].includes(view.phase) };
     }
     if (task === "upload") {
       return { key: "offer", title: "上传文件到网页", step: 0, exit: { button: elements.uploadCancel, label: "取消" },
@@ -2075,7 +2087,7 @@
     taskPhase = key;
     if (!task && previous && (focusInPanel || !active || active === document.body)) {
       // Back where the flow was started, or its entry button when that control is gone.
-      const entry = { job: elements.jobSaveButton, submit: elements.submitButton, repeat: elements.repeatButton, deep: elements.deepButton,
+      const entry = { job: elements.jobSaveButton, submit: elements.submitButton, repeat: elements.repeatButton, deep: elements.fillButton,
         upload: elements.fillButton, archive: elements.fillButton }[previous];
       const target = [taskReturnFocus, entry, elements.fillButton, templatePicker?.trigger || elements.templateSelect].find(usableFocus);
       target?.focus?.();
@@ -2543,7 +2555,7 @@
       repeatView = connected ? normalizeRepeat(response.repeat) : null;
       renderRepeat();
       deepView = connected ? normalizeDeep(response.deep) : null;
-      deepOffer = connected && ["prominent", "secondary", "none"].includes(response.deepOffer) ? response.deepOffer : "none";
+      deepAskShown = connected && response.deepAsk === true;
       recipeView = connected ? normalizeRecipe(response.recipe) : null;
       setUploadView(connected ? normalizeUpload(response.upload) : null, polledTabId);
       if (!connected) deepConsentOpen = false;
@@ -2765,25 +2777,18 @@
   elements.repeatCancel.addEventListener("click", () => { repeatAction("cancel").catch(() => {}); });
   elements.repeatStop.addEventListener("click", () => { repeatAction("stop").catch(() => {}); });
   elements.repeatDismiss.addEventListener("click", () => { repeatAction("dismiss").catch(() => {}); });
-  for (const entry of [elements.deepButton, elements.deepOfferStart]) {
-    entry.addEventListener("click", () => {
-      if (elements.deepButton.disabled) return;
-      startDeep().catch(() => toast("无法开始深度分析。"));
-    });
-  }
   elements.recipeReanalyze.addEventListener("click", () => {
     if (elements.recipeReanalyze.disabled) return;
     startDeep().catch(() => toast("无法开始深度分析。"));
   });
   elements.recipeDelete.addEventListener("click", () => { deleteRecipe().catch(() => toast("没能忘掉本站填法，请稍后再试。")); });
   elements.deepConsentConfirm.addEventListener("click", () => { confirmDeepConsent().catch(() => toast("无法开始深度分析。")); });
-  elements.deepConsentCancel.addEventListener("click", () => { deepConsentOpen = false; renderDeep(); });
+  elements.deepConsentCancel.addEventListener("click", () => { declineDeepConsent().catch(() => toast("没能记住你的选择，请重试。")); });
   elements.deepStop.addEventListener("click", () => { deepAction("stop").catch(() => {}); });
   elements.deepConfirm.addEventListener("click", () => { deepAction("confirm").catch(() => toast("操作未完成，请重试。")); });
   elements.deepCancel.addEventListener("click", () => { deepAction("cancel").catch(() => {}); });
-  elements.deepRetry.addEventListener("click", () => {
-    deepAction("dismiss").then(() => startDeep()).catch(() => toast("无法开始深度分析。"));
-  });
+  // 重新分析：页面按上一次的同一种重来（自动接着做的仍只填空着的题）。没同意过时页面回 consent_required，卡片会打开。
+  elements.deepRetry.addEventListener("click", () => { deepAction("retry").catch(() => toast("无法开始深度分析。")); });
   elements.deepDismiss.addEventListener("click", () => { deepAction("dismiss").catch(() => {}); });
   elements.uploadConfirm.addEventListener("click", () => { uploadAction("confirm").catch(() => toast("没能开始上传，请重试。")); });
   elements.uploadFill.addEventListener("click", () => { uploadAction("fill").catch(() => toast("无法开始填写。")); });

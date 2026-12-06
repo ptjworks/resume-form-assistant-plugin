@@ -59,7 +59,7 @@ function recipePage({ labels = ["姓名", "现居城市"], analyze, fill, button
   const inputs = [];
   const sent = [];
   const outlineCalls = [];
-  const storageData = { deepAnalysisConsent: { version: 1 } };
+  const storageData = { deepAnalysisConsent: { version: 2, auto: true } };
   const area = {
     get: async (keys) => Object.fromEntries(keys.filter((key) => key in storageData).map((key) => [key, JSON.parse(JSON.stringify(storageData[key]))])),
     set: async (values) => {

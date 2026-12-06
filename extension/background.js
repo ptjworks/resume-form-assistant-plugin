@@ -139,6 +139,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
+// #674「没填全时接着深度分析」（插件弹窗的开关）：存的就是深度分析的同意（chrome.storage.local 的 deepAnalysisConsent）。
+// 状态 on / off / ask：只有版本 2 算选过，旧版本 1（点了才发）、没存过、坏的都是 ask。改：只认插件自己的页面。
+// 内容脚本自己读这份同意，侧栏里点同意 / 不用了也由内容脚本写。
+const DEEP_CONSENT_KEY = "deepAnalysisConsent";
+const deepConsentState = value => (value && typeof value === "object" && value.version === 2 && typeof value.auto === "boolean"
+  ? (value.auto ? "on" : "off") : "ask");
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "DEEP_AUTO_STATUS") {
+    chrome.storage.local.get(DEEP_CONSENT_KEY)
+      .then(stored => sendResponse({ ok: true, state: deepConsentState(stored?.[DEEP_CONSENT_KEY]) }))
+      .catch(() => sendResponse({ ok: false, state: "ask" }));
+    return true;
+  }
+  if (message?.type === "DEEP_AUTO_SET") {
+    if (sender?.id !== chrome.runtime.id || !sender?.url?.startsWith(chrome.runtime.getURL(""))) {
+      sendResponse({ ok: false, error: "forbidden" });
+      return false;
+    }
+    const on = message.enabled === true;
+    chrome.storage.local.set({ [DEEP_CONSENT_KEY]: { version: 2, auto: on } })
+      .then(() => sendResponse({ ok: true, state: on ? "on" : "off" }))
+      .catch(() => sendResponse({ ok: false, error: "storage_failed" }));
+    return true;
+  }
+  return false;
+});
+
 // #226 站点配方只在这里写入：所有保存、删除、更新最近使用排成一队，两个网页同时保存也不会互相覆盖。
 // 只接受本扩展内容脚本（网页顶层）发来的请求，并且只能写它自己所在网页的那一条（按发送方网址重新归类核对）。
 // 配方是本机缓存：这里不转发、不上传，也不交给桌面。

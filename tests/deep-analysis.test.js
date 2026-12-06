@@ -551,7 +551,7 @@ test("the panel snapshot carries only fixed fields and counts, never page text o
   const h = harness();
   await h.controller.start();
   const done = await h.settle(finished);
-  assert.deepEqual(Object.keys(done).sort(), ["budget", "canCancel", "canConfirm", "canStop", "message", "mode", "notes", "phase", "plan", "planId",
+  assert.deepEqual(Object.keys(done).sort(), ["auto", "before", "budget", "canCancel", "canConfirm", "canStop", "message", "mode", "notes", "phase", "plan", "planId",
     "progress", "requestId", "result"]);
   assert.deepEqual(done.result, { fields: 1, filled: 1, unfilled: 0, unconfirmed: 0 });
   assert.deepEqual([done.plan, done.planId, done.canConfirm, done.canCancel], [[], "", false, false], "no plan outside the preview");
@@ -648,7 +648,7 @@ test("a cross-page 编辑 link is not clicked or voided: the user is told it ope
   await h.controller.start();
   const done = await h.settle(finished);
   assert.equal(done.phase, "needs_action");
-  assert.match(done.message, /手动点击「编辑」（可能会打开新页面），等输入框出现后，在出现输入框的页面再点「深度分析本页」/);
+  assert.match(done.message, /手动点击「编辑」（可能会打开新页面），等输入框出现后，在出现输入框的页面再点「一键 AI 填写」/);
   assert.equal(h.calls.fill.length, 0);
 });
 
@@ -972,7 +972,7 @@ test("first 3 parts with a button in every part: before any click the user is to
   const { preview, done } = await confirmPlan(h);
   assert.match(preview.message, /次数不够点完后重新分析和填写.*点完就停/);
   assert.equal(done.phase, "needs_action");
-  assert.match(done.message, /^已完成：编辑 1 处。这次剩下的模型调用次数不够重新分析和填写，没有填写。请再点一次「深度分析本页」。$/);
+  assert.match(done.message, /^已完成：编辑 1 处。这次剩下的模型调用次数不够重新分析和填写，没有填写。请再点一次「一键 AI 填写」。$/);
   assert.equal(h.round(), 1, "the outline is not even rebuilt");
   assert.equal(h.calls.analyze.length, 3);
   assert.equal(h.calls.fill.length, 0);
@@ -991,7 +991,7 @@ test("#653 C2 too few calls while this site has a recipe: it still stops after t
   const { preview, done } = await confirmPlan(h);
   assert.match(preview.message, /点完就停/);
   assert.equal(done.phase, "needs_action");
-  assert.match(done.message, /没有填写。请再点一次「深度分析本页」。$/);
+  assert.match(done.message, /没有填写。请再点一次「一键 AI 填写」。$/);
   assert.deepEqual(recipe, [], "a deep-analysis run never switches to the recipe");
   assert.equal(h.calls.fill.length, 0);
   assert.equal(h.controller.report().budgetShort, true);
@@ -1316,4 +1316,91 @@ test("#226 recipe mode names a group whose 添加 is not on this page, and still
   assert.deepEqual(preview.plan, [{ text: "教育经历：添加 ×1" }]);
   assert.ok(preview.notes.some((note) => note === "论文的「添加」按钮在这个网页上找不到，这次不新增。"), JSON.stringify(preview.notes));
   assert.equal(h.controller.report().actions.missingAdds, 1);
+});
+
+// ---- #674 一键填写没填全时自动接着深度分析 ---------------------------------------------------------
+
+test("#674 consent: only version 2 counts; on, off and anything else (none, version 1, junk) asks again", () => {
+  assert.equal(deep.CONSENT_VERSION, 2);
+  assert.equal(deep.consentState({ version: 2, auto: true }), "on");
+  assert.equal(deep.consentState({ version: 2, auto: false }), "off");
+  assert.equal(deep.consentState({ version: 1 }), "ask", "the old click-to-send consent does not cover sending on its own");
+  for (const value of [undefined, null, "yes", { version: 2 }, { version: 2, auto: "true" }, { version: 3, auto: true }]) {
+    assert.equal(deep.consentState(value), "ask", JSON.stringify(value));
+  }
+  assert.deepEqual(deep.consentValue(true), { version: 2, auto: true });
+  assert.deepEqual(deep.consentValue(false), { version: 2, auto: false });
+});
+
+test("#674 an automatic run fills only what is still empty and says how it follows the normal fill", async () => {
+  const h = harness();
+  const started = await h.controller.start({ auto: true, before: { filled: 3, unfilled: 1, unconfirmed: 0 } });
+  assert.equal(started.ok, true);
+  const first = h.controller.describe();
+  assert.equal(first.auto, true);
+  assert.deepEqual(first.before, { filled: 3 });
+  const done = await h.settle(finished);
+  assert.equal(done.phase, "completed");
+  assert.equal(h.calls.fill[0].onlyEmpty, true, "the fill is told to leave anything with a value alone");
+  assert.equal(h.calls.fill[0].tier, "strong");
+  assert.equal(h.calls.fill[0].maxCalls, 5, "same budget as before: six calls for analysis and fill together");
+  assert.equal(done.message, "常规填写已填 3 项，接着深度分析又填了 1 项。请核对网页内容。");
+  assert.equal(h.controller.report().auto, true);
+});
+
+test("#674 a manual run (重新识别) keeps the old behaviour: no onlyEmpty, no follow-on wording", async () => {
+  const h = harness();
+  await h.controller.start();
+  const done = await h.settle(finished);
+  assert.equal(h.calls.fill[0].onlyEmpty, false);
+  assert.equal(done.auto, false);
+  assert.match(done.message, /^深度填写：AI 找到 1 个字段，已填写 1 项/);
+});
+
+test("#674 an automatic run that finds nothing left empty ends quietly and says so", async () => {
+  const h = harness({ fill: async (options) => { h.calls.fill.push(options); return { outcome: "success", filledCount: 0, unfilledCount: 0, unconfirmedCount: 0, calls: 0, noEmpty: true }; } });
+  await h.controller.start({ auto: true, before: { filled: 2 } });
+  const done = await h.settle(finished);
+  assert.equal(done.phase, "completed");
+  assert.equal(done.message, "常规填写已填 2 项。深度分析找到的题都已经有内容，没有再填。");
+  assert.deepEqual(done.budget, { used: 1, limit: 6 });
+});
+
+test("#674 an automatic run counts what is left and says when nothing more could be filled", async () => {
+  const h = harness({ fill: async (options) => { h.calls.fill.push(options); return { outcome: "partial", filledCount: 0, unfilledCount: 2, unconfirmedCount: 1, calls: 1 }; } });
+  await h.controller.start({ auto: true, before: { filled: 4 } });
+  const done = await h.settle(finished);
+  assert.equal(done.message, "常规填写已填 4 项，接着深度分析又填了 0 项。2 项没填上，1 项未确认，请核对网页内容。");
+});
+
+test("#674 stopping an automatic run works like any other run", async () => {
+  const reply = deferred();
+  const h = harness({ analyze: (request) => { h.calls.analyze.push(request); return reply.promise; } });
+  const { requestId } = await h.controller.start({ auto: true, before: { filled: 1 } });
+  await h.settle((state) => state.phase === "analyzing");
+  assert.equal(h.controller.stop(requestId).ok, true);
+  reply.resolve({ success: true, spec: { pageState: "editing", fields: [{ ref: "e1", label: "姓名", control: "text" }] } });
+  const done = await h.settle(finished);
+  assert.equal(done.phase, "stopped");
+  assert.equal(h.calls.fill.length, 0);
+});
+
+test("#674 retry repeats the same kind of run with the same normal-fill counts", async () => {
+  const h = harness({ analyze: async (request) => { h.calls.analyze.push(request); return { success: false, errorCode: "timeout", error: "超时" }; } });
+  await h.controller.start({ auto: true, before: { filled: 5 } });
+  await h.settle(finished);
+  assert.equal((await h.controller.retry()).ok, true);
+  const again = h.controller.describe();
+  assert.equal(again.auto, true);
+  assert.deepEqual(again.before, { filled: 5 });
+  assert.equal(h.calls.analyze.length, 2);
+});
+
+test("#674 the recipe of an automatic run is judged on both fills together against the normal fill", async () => {
+  let judged = null;
+  const h = harness({ baseline: () => ({ filled: 3 }), draftRecipe: () => ({ ok: true, recipe: {} }),
+    saveRecipe: async ({ result, baseline }) => { judged = { filled: result.filledCount, baseline: baseline.filled }; return { status: "saved", fields: 4 }; } });
+  await h.controller.start({ auto: true, before: { filled: 3 } });
+  await h.settle(finished);
+  assert.deepEqual(judged, { filled: 4, baseline: 3 }, "3 from the normal fill plus 1 more is better than 3");
 });

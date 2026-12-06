@@ -386,3 +386,59 @@ test("难版语料：标准答案模型满分、空回答 0（打分器的不变
     assert.equal(empty.score.primary, 0);
   }
 });
+
+// #674 一键填写常规那一遍没填全时，同一次点击接着深度分析：只发还空着的题、强档、按剩下的调用次数。
+// 这里量的是「把还空着的题再问一遍」带来的：多填对几题、多填错几题、多发几次请求（页面扫不到的题看 eval-deep-hard）。
+test("#674 接着深度分析（小语料）：按产品的 offerLevel 判断，只发还空着的题，强档带 maxCalls，多填对、多填错、多发的请求都记下", async () => {
+  const hard = await loadHard();
+  const { corpus } = await miniCorpus();
+  const deep = require("../extension/deep-analysis.js");
+  for (const mode of ["keys", "values"]) {
+    const result = await hard.evaluateHard(corpus, { mode, oracle: true, autoDeep: true });
+    const auto = result.score.details.autoDeep;
+    assert.ok(auto, `${mode} 交了 autoDeep`);
+    assert.equal(auto.pages, corpus.pages.length);
+    assert.equal(auto.analysisCallsPerPage, hard.AUTO_DEEP_ANALYSIS_CALLS);
+    for (const pass of result.autoDeep) {
+      const row = result.rows.find((r) => r.page === pass.page && r.run === pass.run);
+      const page = corpus.pages.find((p) => p.name === pass.page);
+      assert.equal(pass.level, deep.offerLevel(hard.autoDeepSummary(page, row)), "触发与否照产品的 offerLevel");
+      if (!pass.triggered) { assert.deepEqual([pass.empty.length, pass.requests.length], [0, 0]); continue; }
+      const empty = new Set(row.fields.filter((field) => field.value === "").map((field) => field.id));
+      assert.deepEqual([...pass.empty].sort(), [...empty].sort());
+      assert.deepEqual(pass.fields.map((field) => field.id).sort(), [...empty].sort(), "只算常规那一遍还空着的题");
+      assert.ok(pass.requests.length <= deep.MAX_CALLS - hard.AUTO_DEEP_ANALYSIS_CALLS);
+    }
+    assert.ok(auto.triggered > 0, `${mode} 小语料里有该空着的题，常规那一遍必然留空，产品会接着做`);
+    assert.equal(auto.extraWrong, 0, `${mode} 标准答案模型再问一遍也不该多填错`);
+    assert.equal(auto.extraCorrect, 0, `${mode} 标准答案模型常规那一遍已经填满它够得着的题`);
+    assert.equal(auto.extraRequests, auto.triggered * hard.AUTO_DEEP_ANALYSIS_CALLS + auto.fillRequests);
+    assert.equal(auto.extraRequestsPerPage, Math.round((auto.extraRequests / auto.pages) * 100) / 100);
+  }
+});
+
+test("#674 接着深度分析：强档请求带 tier strong；乱填的模型多填错的题记得下；常规那一遍连不上就不接着做", async () => {
+  const hard = await loadHard();
+  const { corpus } = await miniCorpus();
+  const tiers = [];
+  const asked = new Map();
+  const always = hard.alwaysModel("keys");
+  const complete = async (system, user, meta) => {
+    tiers.push(meta.tier);
+    if (meta.tier !== "strong") return { ok: true, text: "[]" };
+    for (const field of hard.parsePrompt(user).fields) asked.set(`${meta.page}/${field.fieldId}`, true);
+    return always(system, user);
+  };
+  const result = await hard.evaluateHard(corpus, { mode: "keys", complete, autoDeep: true });
+  const auto = result.score.details.autoDeep;
+  assert.ok(auto.triggered > 0);
+  assert.ok(tiers.includes("strong") && tiers.includes(null), "常规那一遍日常档，接着的那一遍强档");
+  const empties = new Set(result.autoDeep.flatMap((pass) => pass.empty.map((id) => `${pass.page}/${id}`)));
+  assert.ok(asked.size > 0 && [...asked.keys()].every((key) => empties.has(key)), "AI 只收到常规那一遍还空着的题");
+  assert.ok(auto.extraWrong > 0, "接着那一遍乱填，多填错的要记下");
+  assert.equal(auto.extraWrong + auto.extraCorrect, result.autoDeep.reduce((sum, pass) => sum + pass.fields.filter((field) => field.value !== "").length, 0));
+
+  const page = corpus.pages[0];
+  const row = { page: page.name, run: 0, errorCode: "network", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
+  assert.equal((await hard.autoDeepPass(page, corpus, row, { mode: "keys", model: { complete } })).triggered, false, "连不上桌面：不接着做");
+});

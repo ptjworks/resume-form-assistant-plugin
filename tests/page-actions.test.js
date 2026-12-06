@@ -490,7 +490,7 @@ test("two groups claiming the same experience type are ambiguous; with an edit i
   const analysed = analyse(view.doc, both);
   const deferred = plan(view.doc, analysed.built, analysed.checked.spec, records("教育经历", 2));
   assert.deepEqual(deferred.items.map((item) => item.kind), ["edit"]);
-  assert.match(deferred.blocked.join(), /完成后再点一次「深度分析本页」来新增/);
+  assert.match(deferred.blocked.join(), /完成后再点一次「一键 AI 填写」来新增/);
 });
 
 test("a spec that reuses one add button for two groups, or one row for two groups, is void", () => {

@@ -15,7 +15,7 @@ const BASE = { path: "/campus/apply", pageType: { type: "application_form", reas
 // ---- feedback-core: every new key, its accepted values, and what gets dropped ----
 
 test("[填写] says how a fill started and whether the page had focus; anything else reads as '-'", () => {
-  for (const entry of ["panel", "deep", "recipe", "assist", "other"]) {
+  for (const entry of ["panel", "deep", "auto_deep", "recipe", "assist", "other"]) {
     for (const pageFocused of [true, false]) {
       const report = core.fillReport({ ...BASE, entry, pageFocused });
       assert.match(report, new RegExp(`^\\[填写\\]\\nentry: ${entry}\\npage_focused: ${pageFocused}$`, "m"));

@@ -123,18 +123,13 @@ button:disabled { cursor: not-allowed; }
 .fill-button::before { width: 18px; height: 18px; }
 .fill-button:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
 .fill-button:disabled { border-color: #b8d9d1; background: #b8d9d1; }
-/* 两个轻文字操作：深度分析本页 | 辅助新增经历 */
+/* 轻文字操作：辅助新增经历（#674 起深度分析没有单独的按钮） */
 .fill-links { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }
 .fill-links button { min-height: 32px; padding: 4px 2px; border: 0; background: transparent; color: var(--accent); font-size: 13px; font-weight: 600; }
 .fill-links button:hover:not(:disabled) { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
 .fill-links button:disabled { color: var(--faint); text-decoration: none; }
 .fill-links button:only-of-type { margin-left: auto; }
 .cancel-button:hover:not(:disabled) { border-color: var(--line-strong); background: var(--bg); }
-/* #224 深度分析本页：效果不好时的提示 */
-.deep-offer { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--accent-line); border-radius: 8px; background: var(--ok-bg); color: var(--accent-strong); font-size: 12px; line-height: 1.55; }
-.deep-offer__text { margin: 0; }
-.deep-offer button { justify-self: start; min-height: 30px; padding: 3px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; }
-.deep-offer button:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
 /* 已记住本站填法：一行小字 + 两个文字操作 */
 .recipe-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0 0; color: var(--muted); font-size: 12px; }
 .recipe-line .chip { max-width: none; }

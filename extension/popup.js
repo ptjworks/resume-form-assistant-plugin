@@ -291,9 +291,30 @@
     await renderSendValues();
   });
 
+  // #674「没填全时接着深度分析」：存的是深度分析的同意，由后台读写，这一页不自己写存储。没选过（ask）显示为关，另说一句。
+  const ASK_DEEP_AUTO = "还没选过：第一次用到时会在侧栏问你。";
+  async function renderDeepAuto() {
+    const status = await send({ type: "DEEP_AUTO_STATUS" });
+    const known = status?.ok === true;
+    $("deep-auto-toggle").checked = known && status.state === "on";
+    $("deep-auto-toggle").disabled = !known;
+    if (!known) report("deep-auto-result", "没读到这项设置，请稍后再打开这一页。", "warn");
+    else if (status.state === "ask") report("deep-auto-result", ASK_DEEP_AUTO);
+    else if ($("deep-auto-result").textContent === ASK_DEEP_AUTO) report("deep-auto-result", "");
+  }
+  $("deep-auto-toggle").addEventListener("change", async (event) => {
+    const enabled = event.currentTarget.checked;
+    event.currentTarget.disabled = true;
+    const result = await send({ type: "DEEP_AUTO_SET", enabled });
+    report("deep-auto-result", result?.ok !== true ? "没保存上，请再试一次。"
+      : enabled ? "已打开：一键填写没填全时会接着深度分析。" : "已关闭：只做常规填写。", result?.ok === true ? "ok" : "warn");
+    await renderDeepAuto();
+  });
+
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.legacyImport) renderMigration().catch(() => {});
     if (area === "local" && changes.aiSendResumeValues) renderSendValues().catch(() => {});
+    if (area === "local" && changes.deepAnalysisConsent) renderDeepAuto().catch(() => {});
   });
 
   $("plugin-version").textContent = chrome.runtime.getManifest().version;
@@ -301,4 +322,5 @@
   renderDesktop().catch(() => {});
   renderMigration().catch(() => {});
   renderSendValues().catch(() => {});
+  renderDeepAuto().catch(() => {});
 })();

@@ -26,7 +26,9 @@ function deepPage({ consent = true, analyze, fill, confirm = () => true, existin
   const location = new URL(url);
   const inputs = [];
   const sent = [];
-  const storageData = consent ? { deepAnalysisConsent: { version: 1 } } : {};
+  // consent：true 是 #674 的同意（版本 2，自动接着做），false 是没选过，对象原样存（旧版本 1、不同意）。
+  const storageData = consent === true ? { deepAnalysisConsent: { version: 2, auto: true } }
+    : consent && typeof consent === "object" ? { deepAnalysisConsent: consent } : {};
   const outlineCalls = [];
   const diagnostics = { hidden: true, open: false };
   const diagnosticsText = { value: "" };
@@ -115,7 +117,7 @@ test("first use: nothing is analysed until the user agrees, and the agreement is
   assert.equal(page.outlineCalls.length, 0, "not even an outline is built");
   const started = await page.ask({ action: "consent" });
   assert.equal(started.ok, true);
-  assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 1 }));
+  assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }));
   await page.settle(finished);
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 1);
   await tick();
@@ -494,4 +496,157 @@ test("#225 a page that leaves while the actions run is reported to the executor 
   assert.equal(seen, "navigated");
   assert.equal(done.phase, "stopped");
   assert.equal(page.aiCalls("AI_FILL").length, 0);
+});
+
+// --- #674 一键填写没填全时自动接着深度分析 ----------------------------------------------------------
+// 页面上有常规扫描没认出的自定义控件：offerLevel 给 prominent（和侧栏原来突出提示的条件一样）。
+const customControlsProbe = {
+  probePage: () => ({ custom: { total: 2, byLibrary: {} }, frames: { total: 0, crossOrigin: 0, frameInputs: 0 }, shadowHosts: 0, editButtons: 0, locked: 0 }),
+  pageType: () => ({ type: "application_form" }),
+  hasClues: () => true,
+  emptyPageHint: () => "",
+  uncountedControls: () => 0,
+  uncountedLocked: () => 0,
+  FORM_INPUTS: 3
+};
+// 常规填写的 AI 只答第一题；深度填写（强档）照 worker：filledIds 里的题不交给 AI，但本地规则照样给匹配（插件不该写它们）。
+const firstOnly = (message) => {
+  const filled = new Set(message.filledIds || []);
+  const asked = message.tier ? message.formFields.filter((field) => !filled.has(field.fieldId)) : message.formFields.slice(0, 1);
+  const rules = message.tier ? message.formFields.filter((field) => filled.has(field.fieldId)).map((field) => ({ fieldId: field.fieldId, value: `RULE-${field.fieldId}` })) : [];
+  return { success: true, matches: [...asked.map((field) => ({ fieldId: field.fieldId, value: `${message.tier ? "AI" : "R"}-${field.fieldId}` })), ...rules],
+    diagnostics: { ruleMatches: rules.length, aiMatches: asked.length, calls: 1, errorCode: "none" } };
+};
+const threeFields = () => ({ success: true, tierUsed: "strong", spec: { pageState: "editing", fields: [
+  { ref: "e1", label: "姓名", control: "text" }, { ref: "e2", label: "现居城市", control: "text" }, { ref: "e3", label: "邮箱", control: "text" }] } });
+const oneClick = (page) => page.helpers.runOneClickFill({ currentTarget: { disabled: false } });
+const ended = (state) => ["completed", "failed", "stopped", "needs_action"].includes(state.phase);
+
+test("#674 one click: the normal fill leaves gaps, the deep analysis follows and fills only what is still empty, with no overwrite question", async () => {
+  const page = deepPage({ existing: ["", "", "用户自己填的"], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  const done = await page.settle(ended);
+  assert.equal(done.phase, "completed", done.message);
+  assert.equal(done.auto, true);
+  const [normal, strong] = page.aiCalls("AI_FILL");
+  assert.equal("tier" in normal, false, "the normal fill is unchanged");
+  assert.equal(strong.tier, "strong");
+  // 整张表都交给 worker（本地规则要看上下文，不然「姓名」会填进「导师姓名」），有内容的记在 filledIds 里，AI 只收到空着的题。
+  assert.deepEqual(strong.formFields.map((field) => field.fieldId), ["deep-e1", "deep-e2", "deep-e3"]);
+  assert.deepEqual(strong.filledIds, ["deep-e1", "deep-e3"], "only the field that is still empty goes to the model");
+  assert.equal(page.confirms(), 0, "nothing with a value is touched, so nothing asks to overwrite");
+  assert.deepEqual(page.inputs.map((input) => input.value), [page.inputs[0].value, "AI-deep-e2", "用户自己填的"]);
+  assert.match(page.inputs[0].value, /^R-/, "what the normal fill wrote stays");
+  assert.equal(done.message, "常规填写已填 1 项，接着深度分析又填了 1 项。请核对网页内容。");
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 1);
+  assert.match(page.diagnosticsText.value, /深度分析模型调用：2\/6/);
+});
+
+test("#674 a follow-on run that ends before filling keeps the normal fill's diagnostics and adds its own lines", async () => {
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: () => ({ success: true, spec: { pageState: "editing", fields: [{ ref: "e9", control: "text" }] } }) });
+  await oneClick(page);
+  const done = await page.settle(ended);
+  assert.equal(done.phase, "failed");
+  assert.match(done.message, /^常规填写已填 1 项。AI 给出的页面说明没有通过校验，已全部作废，深度分析没有改动网页。/);
+  const text = page.diagnosticsText.value;
+  assert.ok(text.indexOf("接着的深度分析没有进入填写") > 0, text);
+  assert.match(text.slice(0, text.indexOf("接着的深度分析")), /网申快填 v/, "the normal fill's lines come first");
+  assert.match(text, /校验：analyze_invalid（unknown_ref）/);
+});
+
+test("#674 a field the user fills while the analysis runs is left alone; with nothing empty the fill is not sent", async () => {
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: () => { page.inputs[1].value = "我自己写的"; const reply = threeFields(); reply.spec.fields.pop(); return reply; } });
+  await oneClick(page);
+  const done = await page.settle(ended);
+  assert.equal(done.phase, "completed", done.message);
+  assert.equal(page.aiCalls("AI_FILL").length, 1, "only the normal fill's request");
+  assert.equal(page.inputs[1].value, "我自己写的");
+  assert.equal(done.message, "常规填写已填 1 项。深度分析找到的题都已经有内容，没有再填。");
+});
+
+test("#674 first time: the page asks in the side panel and sends nothing; 不用了 is remembered and never asked again", async () => {
+  const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  await tick();
+  let status = await page.status();
+  assert.equal(status.deepAsk, true);
+  assert.equal(status.deepConsent, false);
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
+  assert.equal(page.outlineCalls.length, 0, "not even an outline is built");
+  assert.equal((await page.ask({ action: "decline" })).ok, true);
+  assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: false }));
+  assert.equal((await page.status()).deepAsk, false);
+  await oneClick(page);
+  await tick();
+  status = await page.status();
+  assert.equal(status.deepAsk, false, "a remembered no is not asked again");
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
+});
+
+test("#674 the old click-to-send consent (version 1) is asked again; agreeing continues this click's fill", async () => {
+  const page = deepPage({ consent: { version: 1 }, existing: ["", "", "用户自己填的"], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  assert.equal((await page.status()).deepConsent, false);
+  await oneClick(page);
+  await tick();
+  assert.equal((await page.status()).deepAsk, true);
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
+  assert.equal((await page.ask({ action: "consent" })).ok, true);
+  assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }));
+  const done = await page.settle(ended);
+  assert.equal(done.auto, true);
+  assert.deepEqual(page.aiCalls("AI_FILL")[1].filledIds, ["deep-e1", "deep-e3"], "only the empty field goes to the model");
+  assert.equal(page.confirms(), 0);
+  assert.equal((await page.status()).deepAsk, false);
+});
+
+test("#674 no follow-on when the normal fill filled everything, failed at the provider, or the user declined to overwrite", async () => {
+  const full = deepPage({ existing: ["", ""] });
+  await oneClick(full);
+  await tick();
+  assert.equal(full.aiCalls("AI_ANALYZE_PAGE").length, 0, "nothing left: no deep analysis");
+  assert.equal((await full.status()).deepAsk, false);
+
+  const auth = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: () => ({ success: false, error: "Key 无效", diagnostics: { errorCode: "auth" } }) });
+  await oneClick(auth);
+  await tick();
+  assert.equal(auth.aiCalls("AI_ANALYZE_PAGE").length, 0, "the deep analysis would fail the same way");
+
+  const declined = deepPage({ existing: ["用户自己填的", ""], fillProbe: customControlsProbe, confirm: () => false });
+  await oneClick(declined);
+  await tick();
+  assert.equal(declined.confirms(), 1);
+  assert.equal(declined.aiCalls("AI_ANALYZE_PAGE").length, 0, "the user said no: nothing more happens");
+  assert.equal((await declined.status()).deepAsk, false);
+});
+
+test("#674 a new click drops an unanswered question; stop ends the follow-on run", async () => {
+  const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly });
+  await oneClick(page);
+  await tick();
+  assert.equal((await page.status()).deepAsk, true);
+  page.location.href = "https://jobs.example.test/apply/step-2";
+  assert.equal((await page.status()).deepAsk, false, "a question about another address is gone");
+
+  const reply = deferred();
+  const running = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: () => reply.promise });
+  await oneClick(running);
+  const state = await running.settle((s) => s.phase === "analyzing");
+  assert.equal((await running.ask({ action: "stop", requestId: state.requestId })).ok, true);
+  reply.resolve(threeFields());
+  const done = await running.settle(ended);
+  assert.equal(done.phase, "stopped");
+  assert.match(done.message, /^常规填写已填 1 项。已停止，深度分析没有改动网页。$/);
+  assert.equal(running.aiCalls("AI_FILL").length, 1);
+});
+
+test("#674 a click that does not start a fill never continues an earlier one", async () => {
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await page.helpers.handleAiFillClick({ currentTarget: { disabled: false } });
+  assert.equal((await page.status()).deepOffer, "prominent");
+  const result = await page.helpers.runOneClickFill({ currentTarget: { disabled: true } });
+  assert.equal(result.error, "busy");
+  await tick();
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
 });
