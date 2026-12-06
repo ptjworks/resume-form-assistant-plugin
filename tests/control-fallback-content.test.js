@@ -1,0 +1,585 @@
+// #675（#649 第 3 批 b）：ai-worker + ai-host + content.js 控件兜底端到端集成测试。
+// 验证：仅深度填写（tier=strong）触发兜底、多控件两问合并一次发、预算计数与不足时不发、
+// 选了〔不可选〕元素放弃、核对没过不写、第 2 批写入前核对照旧、成功后记进配方 v1 并可回放与退回。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { JSDOM } = require("jsdom");
+
+const helpers = require("../extension/ai-helpers.js");
+const deep = require("../extension/deep-analysis.js");
+const outlineApi = require("../extension/page-outline.js");
+const recipes = require("../extension/page-recipe.js");
+const fallback = require("../extension/control-fallback.js");
+const workerSource = fs.readFileSync(path.join(__dirname, "..", "extension", "ai-worker.js"), "utf8");
+const hostSource = fs.readFileSync(path.join(__dirname, "..", "extension", "ai-host.js"), "utf8");
+
+const TEMPLATE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const URL = "https://jobs.example.test/apply/2024001";
+const store = () => ({
+  templates: [{ id: TEMPLATE, name: "模板", groups: [{ name: "基本信息", fields: [
+    { key: "姓名", value: "测试用户" },
+    { key: "最高学历", value: "硕士" },
+    { key: "民族", value: "回族" }
+  ] }] }],
+  activeTemplateId: TEMPLATE
+});
+
+const fullAnswer = (fields = {}) => ({
+  kind: "select", family: "generic", trigger: null, input: null, popup: null, option: null,
+  confirm: null, display: null, dateMethod: null, giveUp: false, ...fields
+});
+
+function createWorker(respond) {
+  const sent = [];
+  let seq = 0;
+  const context = vm.createContext({
+    importScripts() {},
+    ResumeProAIHelpers: helpers,
+    ResumeProProfile: require("../extension/profile-fields.js"),
+    ResumeProFormAgent: require("../extension/form-agent.js"),
+    ResumeProDeepAnalysis: deep,
+    ResumeProControlFallback: fallback,
+    AbortController, TextEncoder, performance: { now: () => 0 },
+    crypto: { randomUUID: () => `call-${++seq}` }
+  });
+  context.self = {
+    ResumeProDeepAnalysis: deep,
+    ResumeProControlFallback: fallback,
+    postMessage(message) {
+      sent.push(message);
+      if (message.kind === "desktop-complete") {
+        Promise.resolve(respond(message)).then((reply) => {
+          context.self.onmessage({ data: { kind: "desktop-result", callId: message.callId, reply } });
+        });
+      }
+    }
+  };
+  vm.runInContext(workerSource, context);
+  let msgId = 0;
+  const ask = (message) => new Promise((resolve) => {
+    const id = ++msgId;
+    context.self.onmessage({ data: { id, message, sender: { tab: { id: 3 }, frameId: 0, documentId: "doc" } } });
+    const poll = () => {
+      const hit = sent.find((item) => item.id === id && item.reply);
+      if (hit) resolve(hit.reply); else setImmediate(poll);
+    };
+    poll();
+  });
+  return { context, sent, ask, desktop: () => sent.filter((item) => item.kind === "desktop-complete") };
+}
+
+test("ai-worker 处理 AI_CONTROL_FALLBACK：只发局部大纲不带填写值，校验单条和批量回答，不回传模型原文，支持取消", async () => {
+  assert.match(hostSource, /"AI_CONTROL_FALLBACK"/, "ai-host 转发 AI_CONTROL_FALLBACK");
+  assert.match(workerSource, /importScripts\([^)]*"control-fallback\.js"/, "ai-worker 加载 control-fallback.js");
+
+  const env = createWorker((call) => {
+    assert.equal(call.purpose, "fill");
+    assert.equal(call.tier, "strong");
+    if (call.user.includes("[控件 c1]")) {
+      return { ok: true, tier: "strong", text: JSON.stringify({
+        c1: fullAnswer({ kind: "select", trigger: "e1" }),
+        c2: fullAnswer({ kind: "date", trigger: "e2" })
+      }) };
+    }
+    return { ok: true, tier: "strong", text: JSON.stringify(fullAnswer({ kind: "select", trigger: "e1" })) };
+  });
+
+  // 单控件
+  const single = await env.ask({
+    type: "AI_CONTROL_FALLBACK", requestId: "fb-1", step: 1,
+    items: [{ id: "c1", outline: "[点开前·控件附近]\ne1 div .c12345", refs: ["e1"], forbidden: [] }]
+  });
+  assert.equal(single.success, true);
+  assert.equal(single.answers.c1.valid, true);
+  assert.equal(single.answers.c1.trigger, "e1");
+  assert.equal("text" in single, false, "不回传模型原文");
+  assert.equal(env.desktop()[0].system, fallback.SYSTEM_PROMPT);
+
+  // 多控件合并
+  const batch = await env.ask({
+    type: "AI_CONTROL_FALLBACK", requestId: "fb-2", step: 1,
+    items: [
+      { id: "c1", outline: "[点开前·控件附近]\ne1 div .c11111", refs: ["e1"], forbidden: [] },
+      { id: "c2", outline: "[点开前·控件附近]\ne1 div .c22222\n  e2 input[text]", refs: ["e1", "e2"], forbidden: [] }
+    ]
+  });
+  assert.equal(batch.success, true);
+  assert.equal(batch.answers.c1.trigger, "e1");
+  assert.equal(batch.answers.c2.trigger, "e2");
+  assert.equal(env.desktop().length, 2);
+
+  // 取消通道复用 CANCEL_AI_FILL
+  let release;
+  const cancellable = createWorker(() => new Promise((resolve) => { release = resolve; }));
+  const pending = cancellable.ask({
+    type: "AI_CONTROL_FALLBACK", requestId: "fb-cancel", step: 1,
+    items: [{ id: "c1", outline: "e1 div", refs: ["e1"], forbidden: [] }]
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  cancellable.context.self.onmessage({ data: { id: 99, message: { type: "CANCEL_AI_FILL", requestId: "fb-cancel" }, sender: { tab: { id: 3 }, frameId: 0, documentId: "doc" } } });
+  const aborted = await pending;
+  assert.equal(aborted.success, false);
+  assert.equal(aborted.errorCode, "cancelled");
+  assert.ok(cancellable.sent.some((item) => item.kind === "desktop-cancel"));
+  release?.({ ok: true, text: "{}" });
+});
+
+// 用真实 jsdom + 真实 content.js + 真实 control-adapters / custom-controls / control-fallback / page-recipe / deep-analysis 跑端到端。
+function buildRuntimePage({ html, analyze, fill, fallbackReply, failStorage = false }) {
+  const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url: URL, runScripts: "outside-only", pretendToBeVisual: true });
+  const w = dom.window;
+  const isShown = (el) => {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (node.hidden || node.getAttribute("data-vis") === "0" || node.getAttribute("aria-hidden") === "true") return false;
+      const style = node.getAttribute("style") || "";
+      if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(style)) return false;
+    }
+    return true;
+  };
+  w.Element.prototype.getBoundingClientRect = function () {
+    return isShown(this)
+      ? { x: 10, y: 10, left: 10, top: 10, width: 160, height: 32, right: 170, bottom: 42, toJSON() { return this; } }
+      : { x: 0, y: 0, left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, toJSON() { return this; } };
+  };
+  w.Element.prototype.getClientRects = function () { return isShown(this) ? [this.getBoundingClientRect()] : []; };
+  w.TextEncoder = TextEncoder;
+  w.CSSStyleSheet = class { replaceSync() {} };
+  w.fetch = async () => ({ ok: true, status: 200, text: async () => "" });
+  w.confirm = () => true;
+
+  const sent = [];
+  const storageData = { deepAnalysisConsent: { version: 1 } };
+  const area = {
+    get: async (keys) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))])),
+    set: async (values) => { if (failStorage) throw new Error("quota"); Object.assign(storageData, JSON.parse(JSON.stringify(values))); }
+  };
+  const bgStore = recipes.createStore(area);
+  const listeners = [];
+  const desktopData = {
+    templates: [{ id: TEMPLATE, name: "模板", fieldCount: 3 }],
+    activeTemplate: store().templates[0],
+    profile: { values: {}, family: [], custom: [] },
+    profileRevision: 0
+  };
+  w.chrome = {
+    runtime: {
+      id: "test-ext",
+      getURL: (p) => `chrome-extension://test-ext/${p}`,
+      getManifest: () => ({ version: "0.5.2" }),
+      onMessage: { addListener: (fn) => listeners.push(fn) },
+      sendMessage: async (message) => {
+        sent.push(JSON.parse(JSON.stringify(message)));
+        if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data: desktopData };
+        if (message.type === "STORE_REVIEW_FILL_COMPLETED") return { due: false };
+        if (message.type === "AI_SEND_VALUES_STATUS") return { ok: true, enabled: false };
+        if (message.type === "ENSURE_AI_HOST" || message.type === "AI_HOST_READY") return { ready: true };
+        if (message.type?.startsWith("RECIPE_")) {
+          const key = recipes.pageKey(URL);
+          if (message.type === "RECIPE_SAVE") {
+            const replaced = Boolean(recipes.findRecipe((await bgStore.read()).store, key));
+            const saved = await bgStore.save(key.host, key.path, message.recipe);
+            return { ok: saved.ok, error: saved.error, replaced };
+          }
+          const r = message.type === "RECIPE_DELETE" ? await bgStore.remove(key.host, key.path) : await bgStore.touch(key.host, key.path);
+          return { ok: r.ok };
+        }
+        if (message.type === "AI_ANALYZE_PAGE") return analyze(message, w.document);
+        if (message.type === "AI_FILL") return fill(message, w.document);
+        if (message.type === "AI_CONTROL_FALLBACK") return fallbackReply(message, w.document);
+        if (message.type === "CANCEL_AI_FILL") return { cancelled: true };
+        return { status: "ok" };
+      }
+    },
+    storage: {
+      local: area,
+      onChanged: { addListener() {} }
+    }
+  };
+  w.__RESUME_PRO_TEST__ = true;
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
+  const scripts = manifest.content_scripts[0].js.filter((file) => file !== "webmail.js");
+  const ctx = dom.getInternalVMContext();
+  for (const file of scripts) {
+    const src = fs.readFileSync(path.join(__dirname, "..", "extension", file), "utf8");
+    new vm.Script(src, { filename: file }).runInContext(ctx);
+  }
+  w.ResumeProHighlightTest.setTextCommitWaitMs(0);
+
+  const panel = (message) => new Promise((resolve) => {
+    listeners[0](message, { id: "test-ext" }, (reply) => resolve(reply === undefined ? undefined : JSON.parse(JSON.stringify(reply))));
+  });
+  const wait = (ms = 15) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitUntil = async (fn, limit = 15000) => {
+    const end = Date.now() + limit;
+    while (Date.now() < end) {
+      if (await fn()) return;
+      await wait(15);
+    }
+    throw new Error(`timeout; deep=${JSON.stringify((await panel({ type: "RESUME_PANEL_STATUS" })).deep)}`);
+  };
+
+  return {
+    dom, w, doc: w.document, sent, storageData, panel, waitUntil,
+    aiCalls: (type) => sent.filter((m) => m.type === type),
+    cleanup: () => w.close()
+  };
+}
+
+function wireCustomPickers(doc) {
+  const configs = [
+    { boxId: "edu-box", trigId: "edu-trig", inId: "edu-in", items: ["本科", "硕士", "博士"], confirm: false },
+    { boxId: "nation-box", trigId: "nation-trig", inId: "nation-in", items: ["汉族", "回族", "满族"], confirm: true, okText: "确定" }
+  ];
+  let activePopup = null;
+  for (const cfg of configs) {
+    const trig = doc.getElementById(cfg.trigId);
+    const input = doc.getElementById(cfg.inId);
+    let committed = "";
+    let pending = "";
+    // 模拟受控只读选择器（React/Vue）：直接改 input.value 会被组件撤回；
+    // 且只有点独立的触发元素（无语义类名、纯 div 选项，像 #301 的哈希变体）才展开，现有代码认不出。
+    const revert = () => { if (input.value !== committed) input.value = committed; };
+    input.addEventListener("input", revert);
+    input.addEventListener("change", revert);
+    trig.addEventListener("click", () => {
+      if (activePopup) activePopup.remove();
+      const pop = doc.createElement("div");
+      pop.className = `c_pop_${cfg.boxId}`;
+      pop.innerHTML = `<div class="c_list_wrap">${cfg.items.map((t) => `<div class="c_opt_cell">${t}</div>`).join("")}</div>`
+        + (cfg.confirm ? `<div class="c_ft"><button type="button" class="c_ok">${cfg.okText}</button></div>` : "");
+      pop.querySelectorAll(".c_opt_cell").forEach((cell) => {
+        cell.addEventListener("click", () => {
+          pending = cell.textContent.trim();
+          if (!cfg.confirm) { committed = pending; input.value = committed; pop.remove(); activePopup = null; }
+        });
+      });
+      if (cfg.confirm) {
+        pop.querySelector(".c_ok").addEventListener("click", () => {
+          if (pending) { committed = pending; input.value = committed; }
+          pop.remove();
+          activePopup = null;
+        });
+      }
+      doc.body.appendChild(pop);
+      activePopup = pop;
+    });
+    input._resetCommitted = () => { committed = ""; pending = ""; input.value = ""; };
+  }
+  doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && activePopup) { activePopup.remove(); activePopup = null; } }, true);
+}
+
+const TWO_PICKERS_HTML = `<form>
+  <h2>基本信息</h2>
+  <div class="row"><label for="name-in">姓名</label><input id="name-in" name="name"></div>
+  <div class="row"><label for="edu-in">最高学历</label><div id="edu-box" class="c_pick_a"><input id="edu-in" name="degree" readonly placeholder="请选择"><span id="edu-trig" class="c_trig_a">▼</span></div></div>
+  <div class="row"><label for="nation-in">民族</label><div id="nation-box" class="c_pick_b"><input id="nation-in" name="nation" readonly placeholder="请选择"><span id="nation-trig" class="c_trig_b">▼</span></div></div>
+</form>`;
+
+// 从大纲文字里找出包含某个片段（类名或标签）的行编号，方便模拟模型按运行时发出的真实大纲作答。
+const findRef = (outline, regex) => {
+  for (const line of outline.split("\n")) {
+    const m = /^\s*\+?(e\d+)\s+(.*)$/.exec(line);
+    if (m && regex.test(m[2])) return m[1];
+  }
+  return null;
+};
+
+test("深度填写多控件失败：两问各合并发一次，计数算进 6 次预算，成功后把 op 记进配方 v1 并可在普通一键填写时回放", async (t) => {
+  const page = buildRuntimePage({
+    html: TWO_PICKERS_HTML,
+    analyze: (msg) => {
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" },
+            { ref: refOf("民族"), label: "民族", group: "基本信息", control: "custom-select" }
+          ]
+        }
+      };
+    },
+    fill: (msg) => {
+      const val = { "姓名": "测试用户", "最高学历": "硕士", "民族": "回族" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: val[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 3, calls: 1, errorCode: "none", ...(msg.tier ? { tierRequested: msg.tier, tierUsed: msg.tier } : {}) }
+      };
+    },
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          const trigger = findRef(item.outline, /span \.c_trig_/);
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger }) };
+        } else {
+          const popup = findRef(item.outline, /div \.c_list_wrap/);
+          const option = findRef(item.outline, /div \.c_opt_cell/);
+          const confirm = findRef(item.outline, /button \.c_ok "(?:确定|确认)"/);
+          const display = findRef(item.outline, /input\[text\]/);
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", popup, option, confirm, display }) };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  wireCustomPickers(page.doc);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 1. 先跑普通一键填写：不触发兜底，两个自定义控件写不上，只有姓名填上（作为配方基线 filled=1）。
+  const plainStart = await page.panel({ type: "RESUME_PANEL_FILL" });
+  assert.equal(plainStart.ok, true);
+  await page.waitUntil(async () => !(await page.panel({ type: "RESUME_PANEL_STATUS" })).busy);
+  assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, 0, "常规填写不做兜底");
+  assert.equal(page.doc.getElementById("name-in").value, "测试用户");
+  assert.equal(page.doc.getElementById("edu-in").value, "");
+  assert.equal(page.doc.getElementById("nation-in").value, "");
+
+  // 清空后启动深度分析。
+  page.doc.getElementById("name-in").value = "";
+  const deepStart = await page.panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+  assert.equal(deepStart.ok, true);
+  await page.waitUntil(async () => !deep.ACTIVE.includes((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep.phase));
+  const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+  assert.equal(status.deep.phase, "completed", status.deep.message);
+
+  // 两个失败控件合并发：第一问 1 次、第二问 1 次，共 2 次兜底请求。
+  const fbCalls = page.aiCalls("AI_CONTROL_FALLBACK");
+  assert.equal(fbCalls.length, 2, "第一问一起发一次，第二问一起发一次");
+  assert.equal(fbCalls[0].step, 1);
+  assert.equal(fbCalls[0].items.length, 2);
+  assert.equal(fbCalls[1].step, 2);
+  assert.equal(fbCalls[1].items.length, 2);
+  // 发出去的大纲不带填写值。
+  assert.ok(!JSON.stringify(fbCalls).includes("测试用户"));
+  // 两个控件都兜底填上，且总预算算进 6 次（1 分析 + 1 匹配 + 2 兜底 = 4/6）。
+  assert.equal(page.doc.getElementById("edu-in").value, "硕士");
+  assert.equal(page.doc.getElementById("nation-in").value, "回族");
+  assert.deepEqual(status.deep.budget, { used: 4, limit: 6 });
+
+  // 2. 配方已保存为 v1，且带两个控件的 op。
+  const stored = page.storageData[recipes.STORAGE_KEY];
+  assert.ok(stored, "recipe saved");
+  assert.equal(stored.v, 1);
+  const savedRecipe = stored.sites["jobs.example.test"]["/apply/*"];
+  assert.ok(savedRecipe);
+  const withOp = savedRecipe.fields.filter((f) => Boolean(f.op));
+  assert.equal(withOp.length, 2, "两个兜底成功并核对通过的控件记进了配方");
+  assert.ok(!JSON.stringify(savedRecipe).includes("测试用户"));
+
+  // 3. 清空页面，再点普通一键填写：命中本站配方并回放 op，不再调用页面分析或控件兜底！
+  await page.panel({ type: "RESUME_PANEL_DEEP", action: "dismiss" });
+  for (const id of ["name-in", "edu-in", "nation-in"]) {
+    const el = page.doc.getElementById(id);
+    if (el._resetCommitted) el._resetCommitted();
+    else el.value = "";
+  }
+  const fbBefore = page.aiCalls("AI_CONTROL_FALLBACK").length;
+  const anBefore = page.aiCalls("AI_ANALYZE_PAGE").length;
+  await page.panel({ type: "RESUME_PANEL_FILL" });
+  await page.waitUntil(async () => !(await page.panel({ type: "RESUME_PANEL_STATUS" })).busy);
+  assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, fbBefore, "回放不发兜底请求");
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, anBefore, "命中配方不发页面分析");
+  assert.equal(page.doc.getElementById("edu-in").value, "硕士");
+  assert.equal(page.doc.getElementById("nation-in").value, "回族");
+});
+
+test("剩余次数不够 2 次时不做兜底，结果里说明，不发出兜底请求", async (t) => {
+  const page = buildRuntimePage({
+    html: TWO_PICKERS_HTML,
+    analyze: (msg) => {
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" }
+          ]
+        }
+      };
+    },
+    fill: (msg) => ({
+      success: true,
+      matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "姓名" ? "测试用户" : "硕士" })),
+      // 模拟填写阶段已经用了 4 次（加上 1 次分析 = 5 次，只剩 1 次，不够兜底的两问）。
+      diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 4, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: () => { throw new Error("次数不够不应发送兜底请求"); }
+  });
+  t.after(() => page.cleanup());
+  wireCustomPickers(page.doc);
+  await new Promise((r) => setTimeout(r, 30));
+
+  await page.panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+  await page.waitUntil(async () => !deep.ACTIVE.includes((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep.phase));
+  const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+  assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, 0);
+  assert.deepEqual(status.deep.budget, { used: 5, limit: 6 });
+  assert.ok(status.deep.notes.some((note) => /调用上限|次数/.test(note)), JSON.stringify(status.deep.notes));
+});
+
+test("模型选了〔不可选〕元素（提交按钮/离开链接）直接放弃不点；核对没过不记进配方也不再问第二次", async (t) => {
+  let submitClicked = false;
+  let leaveClicked = false;
+  const html = `<form>
+    <h2>基本信息</h2>
+    <div class="row"><label for="name-in">姓名</label><input id="name-in" name="name"></div>
+    <div class="row">
+      <label for="edu-in">最高学历</label>
+      <div id="edu-box" class="c_pick_a"><input id="edu-in" name="degree" readonly placeholder="请选择"></div>
+      <button id="sub-btn">提交申请</button>
+    </div>
+    <div class="row">
+      <label for="nation-in">民族</label>
+      <div id="nation-box" class="c_pick_b"><input id="nation-in" name="nation" readonly placeholder="请选择"><span id="nation-trig" class="c_trig_b">▼</span></div>
+      <a id="leave-link" href="/other-page">离开本页</a>
+    </div>
+  </form>`;
+  const page = buildRuntimePage({
+    html,
+    analyze: (msg) => {
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" },
+            { ref: refOf("民族"), label: "民族", group: "基本信息", control: "custom-select" }
+          ]
+        }
+      };
+    },
+    fill: (msg) => {
+      const val = { "姓名": "测试用户", "最高学历": "硕士", "民族": "回族" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: val[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 3, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      };
+    },
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          // 第一个控件故意选提交按钮（〔不可选〕），第二个控件正常点开但在第二问故意不更新值（核对失败）。
+          const submitRef = findRef(item.outline, /button\[submit\].*〔不可选〕/);
+          if (submitRef) {
+            answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: submitRef }) };
+          } else {
+            answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig_b/) }) };
+          }
+        } else {
+          // 第二个控件在第二问指到一个点完不会改值的选项（核对失败）。
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "select",
+              popup: findRef(item.outline, /div \.c_broken/),
+              option: findRef(item.outline, /div \.c_opt/),
+              display: findRef(item.outline, /input\[text\]/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  page.doc.getElementById("sub-btn").addEventListener("click", () => { submitClicked = true; });
+  page.doc.getElementById("leave-link").addEventListener("click", () => { leaveClicked = true; });
+  // 两个控件都模拟受控只读；第二个点开后弹层里的选项点了不会改 input.value（核对必败）。
+  for (const id of ["edu-in", "nation-in"]) {
+    const inp = page.doc.getElementById(id);
+    const keepEmpty = () => { if (inp.value) inp.value = ""; };
+    inp.addEventListener("input", keepEmpty);
+    inp.addEventListener("change", keepEmpty);
+  }
+  let brokenPop = null;
+  page.doc.getElementById("nation-trig").addEventListener("click", () => {
+    if (brokenPop) brokenPop.remove();
+    brokenPop = page.doc.createElement("div");
+    brokenPop.className = "c_broken_wrap";
+    brokenPop.innerHTML = `<div class="c_broken"><div class="c_opt">汉族</div><div class="c_opt">回族</div></div>`;
+    page.doc.body.appendChild(brokenPop);
+  });
+  page.doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && brokenPop) { brokenPop.remove(); brokenPop = null; } }, true);
+  await new Promise((r) => setTimeout(r, 30));
+
+  await page.panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+  await page.waitUntil(async () => !deep.ACTIVE.includes((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep.phase));
+
+  assert.equal(submitClicked, false, "绝不点击提交按钮");
+  assert.equal(leaveClicked, false, "绝不点击离开链接");
+  assert.equal(page.doc.getElementById("edu-in").value, "");
+  assert.equal(page.doc.getElementById("nation-in").value, "");
+  // 第一问 1 次、第二问 1 次（仅对第二个控件），不会因失败再问第二次。
+  const fbCalls = page.aiCalls("AI_CONTROL_FALLBACK");
+  assert.equal(fbCalls.length, 2);
+  assert.equal(fbCalls[1].items.length, 1, "选中〔不可选〕的第一个控件不进第二问");
+  assert.equal(brokenPop?.isConnected ?? false, false, "核对失败后收起弹层");
+  // 失败的控件绝不写入配方 op。
+  const stored = page.storageData[recipes.STORAGE_KEY]?.sites?.["jobs.example.test"]?.["/apply/*"];
+  assert.equal(stored?.fields?.some((f) => Boolean(f.op)) || false, false);
+});
+
+test("第 2 批写入前核对拦截的项（blocked）和值问题（no_option_match）不触发控件兜底", async (t) => {
+  const html = `<form>
+    <h2>基本信息</h2>
+    <div class="row"><label for="name-in">姓名</label><input id="name-in" name="name"></div>
+    <div class="row"><label for="edu-in">最高学历</label><div id="edu-box" class="c_pick_a"><input id="edu-in" name="degree" readonly placeholder="请选择"></div></div>
+    <div class="row"><label for="city-in">期望城市</label><select id="city-in" name="city"><option value="">请选择</option><option value="bj">北京</option></select></div>
+  </form>`;
+  const page = buildRuntimePage({
+    html,
+    analyze: (msg) => {
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" },
+            { ref: refOf("期望城市"), label: "期望城市", group: "基本信息", control: "native-select" }
+          ]
+        }
+      };
+    },
+    fill: (msg) => ({
+      success: true,
+      matches: msg.formFields.map((f) => {
+        if (f.label === "姓名") return { fieldId: f.fieldId, value: "测试用户" };
+        // 模拟第 2 批写入前核对拦截
+        if (f.label === "最高学历") return { fieldId: f.fieldId, value: "硕士", blocked: "value_shape_mismatch" };
+        // 值问题（no_option_match）
+        return { fieldId: f.fieldId, value: "火星" };
+      }),
+      diagnostics: { ruleMatches: 0, aiMatches: 3, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: () => { throw new Error("拦截项和值问题不应触发控件兜底"); }
+  });
+  t.after(() => page.cleanup());
+  await new Promise((r) => setTimeout(r, 30));
+
+  await page.panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+  await page.waitUntil(async () => !deep.ACTIVE.includes((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep.phase));
+  assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, 0);
+  assert.equal(page.doc.getElementById("edu-in").value, "");
+  assert.equal(page.doc.getElementById("city-in").value, "");
+});

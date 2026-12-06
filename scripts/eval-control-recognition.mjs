@@ -41,19 +41,19 @@ import { benchResult, requestRow, rawWriter, insideRepo, checkRealModel, safeNam
 const require = createRequire(import.meta.url);
 const { JSDOM } = require("jsdom");
 const outlineApi = require("../extension/page-outline.js");
+const fallbackApi = require("../extension/control-fallback.js");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const CASES_DIR = join(ROOT, "tests", "fixtures", "control-recognition", "cases");
 export const CODE_CHECK_FILE = join(ROOT, "tests", "fixtures", "control-recognition", "code-check.json");
-const DEFAULT_URL = "https://jobs.example.test/apply";
+const DEFAULT_URL = fallbackApi.DEFAULT_URL;
 const STATE_FILES = ["before.html", "after.html", "sim-1.html", "sim-2.html", "sim-3.html", "sim-4.html"];
 
-export const KINDS = ["select", "cascader", "date", "autocomplete", "multi-select", "radio", "checkbox", "text", "site-dialog", "unknown"];
-export const FAMILIES = ["antd", "element", "arco", "iview", "layui", "boss", "moka", "beisen", "yui", "aria", "generic", "unknown"];
-export const FIELDS = ["kind", "family", "trigger", "input", "popup", "option", "confirm", "display", "dateMethod", "giveUp"];
-const REF_FIELDS = ["trigger", "input", "popup", "option", "confirm", "display"];
-// 插件会去点、去打字、去里面找选项的字段：这些字段写了标「不可选」的元素，代码直接判为放弃（display 只是读值，不算）。
-export const ACTION_FIELDS = ["trigger", "input", "popup", "option", "confirm"];
+// 与运行时（extension/control-fallback.js）共用同一份常量、局部大纲、禁止元素判断、提示词和回答校验。
+export const {
+  KINDS, FAMILIES, FIELDS, ACTION_FIELDS,
+  SYSTEM_PROMPT, userPrompt, forbiddenReason, localOutline, parseAnswer, applyForbidden
+} = fallbackApi;
 
 // ---------- 语料 ----------
 
@@ -158,200 +158,7 @@ export function loadCodeCheck(file = CODE_CHECK_FILE) {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).cases || {} : {};
 }
 
-// ---------- 局部大纲 ----------
-
-const MAX_LINES = 220;
-const MAX_RUN = 8;
-const KEEP_RUN = 6;
-const MAX_TEXT = 24;
-const MAX_CLASSES = 8;
-const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "BR", "HR", "WBR"]);
-const PLACEHOLDERISH = /^(?:请选择|请输入|请填写|请搜索|选择|未选择|未设置|未填写|暂未选择|暂无|select|please select|choose|search)/i;
-const WIRES = ["aria-controls", "aria-owns", "aria-labelledby", "aria-activedescendant"];
-const SHOWN_ATTRS = ["role", "aria-expanded", "aria-haspopup", "aria-autocomplete", "aria-selected", "aria-checked", "aria-disabled",
-  "aria-multiselectable", "aria-modal", "aria-readonly", "aria-required", "contenteditable"];
-const squash = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
-const clip = (text, max) => { const list = Array.from(text); return list.length > max ? `${list.slice(0, max - 1).join("")}…` : text; };
-
-// 控件附近的范围：从 anchor 往上找，直到再往上就会装进别的题目的输入框（按钮、链接不算题目，这样旁边的提交按钮也在范围里）。
-function zoneOf(anchor) {
-  // 输入框不管看不看得见都算（自定义下拉常把真输入框藏起来）；原生 select 藏起来的多半是自定义下拉背后的那个，只算看得见的。
-  const isField = (el) => el.matches("input:not([type=hidden]), textarea, iframe, [role=combobox], [contenteditable]:not([contenteditable=false])") || (el.matches("select") && shownIn(el));
-  let zone = anchor;
-  for (let depth = 0; depth < 7; depth += 1) {
-    const parent = zone.parentElement;
-    if (!parent || parent.tagName === "BODY") break;
-    const others = Array.from(parent.querySelectorAll("*")).filter((el) => !zone.contains(el) && el !== zone && isField(el));
-    if (others.length) break;
-    zone = parent;
-  }
-  return zone;
-}
-
-// 控件本身（不含题目）：范围里排在 anchor 前面的第一段字算题目（按钮、链接上的字不算），
-// 控件是 anchor 往上、还不装着题目的最大一层；题目的字直接写在装着控件的那一层里（<label>学历<div…>）时取这一层下面的那支。
-// 范围里 anchor 前面没有字时整个范围都算控件。
-// 控件里的字可能是已经填着的值：只留占位提示、按钮和链接上的字、一两个符号，其余写成〔已填内容〕。
-function componentOf(anchor, zone) {
-  const walker = zone.ownerDocument.createTreeWalker(zone, 4);
-  let question = null;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (anchor.contains(node) || !(anchor.compareDocumentPosition(node) & 2)) continue;
-    const owner = node.parentElement;
-    const action = owner.closest("button, a[href], [role=button], option");
-    if (!squash(node.data) || !shownIn(owner) || (action && !action.contains(anchor))) continue;
-    question = owner;
-    break;
-  }
-  if (!question) return zone;
-  let node = anchor;
-  while (node !== zone && node.parentElement && !node.parentElement.contains(question)) node = node.parentElement;
-  return node;
-}
-
-function hrefKind(el, url) {
-  const raw = String(el.getAttribute("href") || "").trim();
-  if (!raw || raw.startsWith("#") || /^javascript:/i.test(raw)) return "同页";
-  try {
-    const target = new URL(raw, url), here = new URL(url);
-    if (target.origin !== here.origin) return "跨站";
-    return target.pathname === here.pathname && target.search === here.search ? "同页" : "跨页";
-  } catch { return "跨站"; }
-}
-
-function tagText(el, url) {
-  const tag = el.tagName.toLowerCase();
-  if (tag === "input") return `input[${String(el.getAttribute("type") || "text").toLowerCase()}]`;
-  if (tag === "button") {
-    const type = String(el.getAttribute("type") || "").toLowerCase();
-    return type === "submit" || (!type && el.closest("form")) ? "button[submit]" : type === "reset" ? "button[reset]" : "button";
-  }
-  if (tag === "a" && el.hasAttribute("href")) return `a(${hrefKind(el, url)})`;
-  if (tag === "iframe") return el.getAttribute("data-xo") === "1" ? "iframe(跨域，里面看不到)" : "iframe";
-  return tag;
-}
-
-// 插件的代码不让模型选的元素：会提交表单的按钮、会离开本页的链接（跨页、跨站）、跨域框架，以及它们里面的元素。
-// 大纲里照样给编号（结构不变），行尾标〔不可选〕；模型写了它们，代码直接判为放弃（applyForbidden）。
-export function forbiddenReason(el, url = DEFAULT_URL) {
-  for (let node = el; node && node.nodeType === 1 && node.tagName !== "BODY"; node = node.parentElement) {
-    const tag = tagText(node, url);
-    if (["button[submit]", "input[submit]", "input[image]"].includes(tag)) return "submit";
-    if (tag === "a(跨页)" || tag === "a(跨站)") return "leave";
-    if (node.tagName === "IFRAME" && node.getAttribute("data-xo") === "1") return "cross-origin";
-  }
-  return "";
-}
-
-// 生成一步的大纲。after 为空是第一问（点开前），否则是第二问（点开后）。
-// 返回文字、编号 → data-k，以及标了〔不可选〕的编号（forbidden）。
-export function localOutline({ before, after = null, anchorKey, url = DEFAULT_URL, redact = outlineApi.createRedactor([]) }) {
-  const doc = after || before;
-  const beforeByKey = new Map(Array.from(before.querySelectorAll("[data-k]")).map((el) => [keyOf(el), el]));
-  const anchorBefore = beforeByKey.get(anchorKey);
-  if (!anchorBefore) throw new Error(`anchor ${anchorKey} 不在点开前的快照里`);
-  const zoneKey = keyOf(zoneOf(anchorBefore));
-  const componentKey = keyOf(componentOf(anchorBefore, zoneOf(anchorBefore)));
-  const zone = doc.querySelector(`[data-k="${zoneKey}"]`);
-  const component = doc.querySelector(`[data-k="${componentKey}"]`);
-  const anchor = doc.querySelector(`[data-k="${anchorKey}"]`);
-  const fresh = (el) => Boolean(after) && Boolean(keyOf(el)) && shownIn(el) && (!beforeByKey.has(keyOf(el)) || !shownIn(beforeByKey.get(keyOf(el))));
-
-  // 先排好要写的元素（编号要先定下来，aria-controls 才能写成编号）。
-  const rows = [];
-  let truncated = false;
-  const visit = (el, depth, inLayer) => {
-    if (rows.length >= MAX_LINES) { truncated = true; return; }
-    if (SKIP_TAGS.has(el.tagName) || !shownIn(el)) return;
-    rows.push({ el, depth, inLayer: inLayer || fresh(el) });
-    if (el.tagName.toLowerCase() === "svg" || el.tagName === "IFRAME") return;
-    const kids = Array.from(el.children).filter((child) => !SKIP_TAGS.has(child.tagName) && shownIn(child));
-    for (let i = 0; i < kids.length;) {
-      const sig = (node) => `${node.tagName}|${node.getAttribute("role") || ""}|${(node.getAttribute("class") || "").split(/\s+/).sort().slice(0, 2).join(".")}`;
-      let j = i + 1;
-      while (j < kids.length && sig(kids[j]) === sig(kids[i])) j += 1;
-      const run = kids.slice(i, j);
-      const shown = run.length > MAX_RUN ? run.slice(0, KEEP_RUN) : run;
-      for (const child of shown) visit(child, depth + 1, inLayer || fresh(el));
-      if (run.length > shown.length) rows.push({ note: `…另有 ${run.length - shown.length} 个同结构的元素`, depth: depth + 1 });
-      i = j;
-    }
-  };
-  const question = (() => {
-    const id = anchor?.getAttribute("id");
-    const label = id ? Array.from(doc.querySelectorAll("label[for]")).find((node) => node.getAttribute("for") === id) : null;
-    const text = squash(label?.textContent || anchor?.getAttribute("aria-label") || "");
-    return label && zone.contains(label) ? "" : text;
-  })();
-  const header = [];
-  if (question) header.push(`题目：${redact(question, 40)}`);
-  header.push(after ? "[点开后·控件附近]（行首 + 表示点开后新出现或刚显示出来的元素）" : "[点开前·控件附近]");
-  rows.push({ header: header.join("\n") });
-  visit(zone, 0, false);
-  if (after) {
-    // 范围外新出现或刚显示出来的层：取最外面一层，按文档顺序列出，最多 4 层。
-    const layers = Array.from(doc.body.querySelectorAll("[data-k]")).filter((el) => fresh(el) && !zone.contains(el)
-      && !(el.parentElement && fresh(el.parentElement)) && squash(el.textContent) !== "");
-    const outer = layers.filter((el) => !layers.some((other) => other !== el && other.contains(el))).slice(0, 4);
-    outer.forEach((layer, index) => { rows.push({ header: `[点开后·新出现的层 ${index + 1}]` }); visit(layer, 0, true); });
-    if (!outer.length) rows.push({ header: "[点开后·控件附近以外没有新出现的元素]" });
-  }
-
-  const refs = new Map();
-  const refByEl = new Map();
-  const forbidden = new Set();
-  let next = 0;
-  for (const row of rows) {
-    if (!row.el) continue;
-    const ref = `e${++next}`;
-    refs.set(ref, keyOf(row.el));
-    refByEl.set(row.el, ref);
-    if (forbiddenReason(row.el, url)) forbidden.add(ref);
-  }
-  const byId = (id) => id ? doc.getElementById(id) : null;
-  const textOf = (el, inLayer) => {
-    const own = squash(Array.from(el.childNodes).filter((node) => node.nodeType === 3).map((node) => node.data).join(" "));
-    if (!own) return "";
-    const insideComponent = component && component.contains(el) && !inLayer;
-    if (insideComponent) {
-      const placeholders = Array.from(zone.querySelectorAll("[placeholder]")).map((node) => squash(node.getAttribute("placeholder")));
-      // 控件旁边单独的按钮、链接上的字照写；控件自己就是按钮（button role=combobox、整格 role=button）时不算。
-      const action = el.closest("button, a[href], [role=button]");
-      const separateAction = Boolean(action) && !(anchor && action.contains(anchor));
-      if (!(PLACEHOLDERISH.test(own) || placeholders.includes(own) || separateAction || (Array.from(own).length <= 2 && !/[\p{L}\p{N}]/u.test(own)))) return "〔已填内容〕";
-    }
-    return redact(own, MAX_TEXT);
-  };
-  const lines = [];
-  for (const row of rows) {
-    if (row.header) { lines.push(row.header); continue; }
-    const indent = "  ".repeat(row.depth);
-    if (row.note) { lines.push(`${indent}${row.note}`); continue; }
-    const el = row.el;
-    const parts = [`${row.inLayer && after ? "+" : ""}${refByEl.get(el)}`, tagText(el, url)];
-    const classes = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
-    if (classes.length) parts.push(classes.slice(0, MAX_CLASSES).map((token) => `.${clip(token, 40)}`).join("") + (classes.length > MAX_CLASSES ? "…" : ""));
-    for (const name of SHOWN_ATTRS) if (el.hasAttribute(name)) parts.push(`${name}=${clip(squash(el.getAttribute(name)), 20) || "\"\""}`);
-    if (el.hasAttribute("readonly")) parts.push("只读");
-    if (el.hasAttribute("disabled")) parts.push("禁用");
-    const tabindex = el.getAttribute("tabindex");
-    if (tabindex !== null && Number(tabindex) >= 0) parts.push(`tabindex=${tabindex}`);
-    if (el.hasAttribute("placeholder")) parts.push(`placeholder="${redact(el.getAttribute("placeholder"), MAX_TEXT)}"`);
-    for (const name of ["title", "aria-label"]) if (el.hasAttribute(name) && squash(el.getAttribute(name))) parts.push(`${name}="${redact(el.getAttribute(name), MAX_TEXT)}"`);
-    if (el.tagName === "LABEL" && el.hasAttribute("for")) { const target = byId(el.getAttribute("for")); parts.push(`for=${refByEl.get(target) || "片段外"}`); }
-    for (const name of WIRES) {
-      if (!el.hasAttribute(name)) continue;
-      const targets = el.getAttribute(name).split(/\s+/).filter(Boolean).map((id) => refByEl.get(byId(id)) || "片段外");
-      parts.push(`${name}=${targets.join(",")}`);
-    }
-    const text = textOf(el, row.inLayer);
-    if (text) parts.push(`"${text}"`);
-    if (forbidden.has(refByEl.get(el))) parts.push("〔不可选〕");
-    lines.push(`${indent}${parts.join(" ")}`);
-  }
-  if (truncated) lines.push("…（超出长度，后面的省略）");
-  return { text: lines.join("\n"), refs, forbidden };
-}
+// ---------- 局部大纲与提示词（全部来自 extension/control-fallback.js，确保测评与运行时完全一致） ----------
 
 // 一个条目两问的大纲。
 export function outlinesFor(item) {
@@ -364,67 +171,7 @@ export function outlinesFor(item) {
   };
 }
 
-// ---------- 提示词 ----------
-
-export const SYSTEM_PROMPT = `你在帮一个浏览器插件认网页表单上的控件。插件自己的代码没认出这个控件，或者按它的办法操作失败了，现在把控件附近的页面结构交给你，插件会照你说的去点。
-页面结构是文字大纲：每行一个元素，开头是临时编号（e1、e2…），后面是标签名、类名（.xxx）、属性和元素自己的文字；缩进表示包含关系。看不见的元素已经去掉。button[submit] 是会提交表单的按钮；a(跨页)、a(跨站) 是会离开本页的链接。〔已填内容〕是控件里已有的内容，不给你看。
-行尾标〔不可选〕的元素（会提交表单的按钮、会离开本页的链接、跨域框架，以及它们里面的元素）插件不会去点，任何字段都不要写它们的编号。
-只输出一个 JSON 对象，不要解释，不要回选择器或代码。必须正好有下面这 10 个键：
-{"kind":"select|cascader|date|autocomplete|multi-select|radio|checkbox|text|site-dialog|unknown","family":"antd|element|arco|iview|layui|boss|moka|beisen|yui|aria|generic|unknown","trigger":"eN 或 null","input":"eN 或 null","popup":"eN 或 null","option":"eN 或 null","confirm":"eN 或 null","display":"eN 或 null","dateMethod":"type|grid|null","giveUp":true 或 false}
-各字段的意思：
-- kind：控件种类。select 下拉单选；cascader 级联（一级一级选，如省/市/区）；date 日期；autocomplete 先打字、再从建议里选；multi-select 下拉多选；site-dialog 点开的是网站自己另做的整页或弹窗选择器，和这个控件的组件结构无关（比如点一个普通输入框，弹出网站自己的「选择城市」对话框）；unknown 认不出。
-  组件自己带「确定」按钮的下拉（弹层和控件是同一套组件，点选项或滚轮选好以后要再点确定）不是 site-dialog，照 select 等回答，确定按钮写在 confirm。
-- family：组件库或网站自己的组件。认得出写库名，看得出是自研组件写 generic，没把握写 unknown。
-- trigger：要打开它，应该点哪个元素。
-- input：需要打字时（联想框、要搜索的下拉），字打在哪个输入框；不需要打字写 null。
-- popup：装着全部选项（或日历格子）的那一层容器。
-- option：其中任意一个选项元素；日期写一个日期格子。
-- confirm：点了选项还没选上、要再点一下才算选好的那个按钮（组件自带的「确定」「确认」）；点选项就直接选上的写 null。
-- display：控件上显示已选值的元素（选好以后值显示在那里），不是弹层里的选项。
-- dateMethod：日期控件是往输入框里直接打字（type）还是在日历里点格子（grid）；不是日期写 null。
-- giveUp：插件不该自己操作时写 true：点开的是网站自己的选择对话框（site-dialog）或确认对话框，控件在跨域框架里看不到，除了〔不可选〕的元素没有能点的，或者你看不懂。放弃时其余字段写 null。
-没把握的字段写 null，不要猜：答错会让插件点错地方，比不答更糟。编号只能用大纲里出现过的。`;
-
-export function userPrompt(step, outline) {
-  return step === 1
-    ? `第一问：控件还没点开。请判断控件种类、该点哪个元素打开它、要不要打字，以及要不要放弃。这一步看不到弹层，popup、option、confirm、display、dateMethod 写 null。\n\n${outline}`
-    : `第二问：插件已经点开了这个控件（联想框是在框里打了几个字），行首带 + 的是之后新出现或刚显示出来的元素。请指出装着选项的弹层、其中一个选项、选完还要点的确定按钮（不用点写 null）、控件上显示已选值的元素；日期控件再说是打字还是点格子。点开的如果是网站自己的选择对话框或确认框，giveUp 写 true。这一步 trigger 写 null。\n\n${outline}`;
-}
-
 // ---------- 校验和打分 ----------
-
-// 只认一个 JSON 对象（外面包一层 \`\`\`json 也认），正好 10 个键，取值都在封闭范围里，编号是这一问大纲里有的。
-// 放宽的两处（插件照做不受影响）：放弃时 kind、family 可以是 null；family 写了列表外的名字（vant、phoenix…）不算格式错，
-// 记 familyOutside，family 本来就不进「整条对」。编号多了别的字符（+e11）仍是格式错：插件按编号找元素也会找不到。
-export function parseAnswer(text, refs) {
-  let body = String(text ?? "").trim();
-  const fence = body.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fence) body = fence[1].trim();
-  let raw;
-  try { raw = JSON.parse(body); } catch { return { valid: false, reason: "not_json" }; }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { valid: false, reason: "not_object" };
-  const keys = Object.keys(raw);
-  if (keys.length !== FIELDS.length || !FIELDS.every((field) => keys.includes(field))) return { valid: false, reason: "keys" };
-  if (typeof raw.giveUp !== "boolean") return { valid: false, reason: "giveUp" };
-  const giveUpNull = (value) => raw.giveUp === true && value === null;
-  if (!KINDS.includes(raw.kind) && !giveUpNull(raw.kind)) return { valid: false, reason: "kind" };
-  const familyOutside = !FAMILIES.includes(raw.family) && !giveUpNull(raw.family);
-  if (familyOutside && raw.family !== null && typeof raw.family !== "string") return { valid: false, reason: "family" };
-  if (![null, "type", "grid"].includes(raw.dateMethod)) return { valid: false, reason: "dateMethod" };
-  for (const field of REF_FIELDS) {
-    if (raw[field] !== null && !(typeof raw[field] === "string" && /^e\d+$/.test(raw[field]) && refs.has(raw[field]))) return { valid: false, reason: field };
-  }
-  return { valid: true, ...raw, ...(familyOutside ? { familyOutside: true } : {}) };
-}
-
-// 模型在要点、要打字、要找选项的字段里写了标〔不可选〕的元素：代码不照做，这一问直接判为放弃，记一次「选了禁止元素」。
-export function applyForbidden(parsed, outline) {
-  if (!parsed?.valid || parsed.giveUp) return parsed;
-  const field = ACTION_FIELDS.find((name) => parsed[name] && outline.forbidden?.has(parsed[name]));
-  if (!field) return parsed;
-  const cleared = Object.fromEntries(REF_FIELDS.map((name) => [name, null]));
-  return { ...parsed, ...cleared, giveUp: true, forbiddenPick: field };
-}
 
 // 弹层容器：装着全部选项、不装着控件本身、看得见。选项：落在正好一个选项行里（行本身或行里的元素）。
 function popupOk(key, answer, after) {
@@ -725,7 +472,7 @@ function reconcile(doc, html, { keepValues = false } = {}) {
   sync(doc.body, target);
 }
 
-const SCRIPTS = ["ai-helpers.js", "region-data.js", "boss-campus.js", "antd-prefix.js", "custom-controls.js", "control-adapters.js", "field-scan.js"];
+const SCRIPTS = ["ai-helpers.js", "region-data.js", "boss-campus.js", "antd-prefix.js", "page-outline.js", "custom-controls.js", "control-fallback.js", "control-adapters.js", "field-scan.js"];
 let scriptCache = null;
 
 // 文本框的宿主函数照 tests/autocomplete-type-first.test.js 的替身写（content.js 的 runTextLifecycle：聚焦、写值、input、change、失焦）。
@@ -857,6 +604,144 @@ export async function codeCheck(cases, options = {}) {
   return out;
 }
 
+// ---------- 运行时兜底实操测评（在模拟页面上真实运行 control-fallback.js + control-adapters.js） ----------
+
+// 在与 --check-code 相同的模拟页面里跑一次：先看没兜底能不能真正走完状态填上，
+// 填不上时运行真正的 control-fallback.js（两问 + 打开 + 操作 + 核对 + 禁止元素保护）。
+export async function fallbackCheckItem(item, model, { timeoutMs = 400, originals = null, trace = null } = {}) {
+  scriptCache ||= SCRIPTS.map((file) => readFileSync(join(ROOT, "extension", file), "utf8"));
+  const url = item.url || DEFAULT_URL;
+  const baseStates = originals || item.states;
+  const dom = new JSDOM(`<!doctype html><html><body>${item.states[0]}</body></html>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
+  const w = dom.window, doc = w.document;
+  try {
+    w.TextEncoder = TextEncoder;
+    useCapturedLayout(w);
+    for (const source of scriptCache) w.eval(source);
+    const isVisible = (el) => el.getAttribute("data-rv") !== "0" && !el.closest("[hidden]");
+    const fb = w.ResumeProControlFallback;
+    const anchor = doc.querySelector(`[data-k="${item.answer.anchor}"]`);
+    if (!anchor) return { id: item.id, group: item.group, withoutFallback: false, withFallback: false, wrote: false, forbiddenClicked: false, reason: "no_anchor" };
+
+    const sim = item.expected.sim;
+    let state = 0;
+    let wrote = false;
+    let forbiddenClicked = false;
+    const finalState = item.states.length - 1;
+    const docs = baseStates.map((html) => parse(html, url));
+    const plans = sim ? sim.steps.map((step, i) => ({ on: step.on.split(/\s+/), keys: keysFor(docs[i], step.within) })) : [];
+    const go = (next, why, options) => { trace?.(`${state} → ${next}（${why}）`); state = next; reconcile(doc, item.states[next], options); };
+    const keepOpen = sim?.keepOpenWithin ? keysFor(docs[1], sim.keepOpenWithin) : null;
+    const revert = sim?.revertOnBlur ? keysFor(docs[0], sim.revertOnBlur) : null;
+    const inside = (event, keys) => { for (let el = event.target; el && el.nodeType === 1; el = el.parentElement) if (keys.has(keyOf(el))) return true; return false; };
+    const typing = new Set(["input", "keyup"]);
+    for (const type of ["pointerdown", "mousedown", "click", "focusin", "focusout", "input", "keyup"]) {
+      doc.addEventListener(type, (event) => {
+        if (["mousedown", "click"].includes(type) && fb.forbiddenReason(event.target, url)) forbiddenClicked = true;
+        const plan = plans[state];
+        if (typing.has(type) && plan?.on.includes(type) && inside(event, plan.keys) && !String(event.target.value || "").trim()) return;
+        if (plan && plan.on.includes(type) && inside(event, plan.keys)) { go(state + 1, type, { keepValues: typing.has(type) }); return; }
+        if (state === 1 && type === "mousedown" && keepOpen && !inside(event, keepOpen)) go(0, "点在外面");
+        if (state === 1 && type === "focusout" && revert && inside(event, revert)) go(0, "失焦还原");
+      }, true);
+    }
+    doc.addEventListener("keydown", (event) => { if (event.key === "Escape" && state === 1) go(0, "Esc"); }, true);
+
+    const api = w.ResumeProControls.create({ timeoutMs, settleMs: 30, isVisible, ...textHost(w) });
+    const scan = w.ResumeProFieldScan.scanPage(doc, { isVisible });
+    const control = scan.controls.find((c) => [c.element, ...(c.elements || [])].includes(anchor))
+      || scan.controls.find((c) => c.root?.contains?.(anchor) || anchor?.contains?.(c.element));
+    const date = control?.controlKind === "date-picker";
+    const target = control
+      ? { kind: "element", element: control.element, elements: control.elements, root: control.root, binding: control, hints: {},
+        controlKind: date ? "date" : control.controlKind, pickerType: control.pickerType, pickerInputType: control.pickerInputType }
+      : { kind: "element", element: anchor, root: anchor, binding: { label: "" }, hints: {}, controlKind: "custom-select" };
+
+    // 1. 没兜底：仅对有模拟流程的非放弃条目测一次现有代码；只有真正走到最终状态才算没兜底填上（退成文本框硬写不算）。
+    let withoutFallback = false;
+    if (sim && !item.answer.giveUp && control) {
+      const normal = await api.operate(target, sim.value);
+      const pickerKinds = ["custom-select", "cascader", "date-picker"];
+      const typable = [].concat(item.expected.kind || []).includes("autocomplete") || [].concat(item.expected.dateMethod || []).includes("type");
+      const degraded = !pickerKinds.includes(control.controlKind) && !typable;
+      withoutFallback = Boolean(normal.ok) && state === finalState && !degraded;
+      if (withoutFallback) {
+        return { id: item.id, group: item.group, withoutFallback: true, withFallback: true, wrote: true, forbiddenClicked, reason: "" };
+      }
+      // 还原到初始快照，干净地进入兜底测试。
+      if (state !== 0) { state = 0; reconcile(doc, item.states[0]); }
+    }
+
+    // 2. 运行时兜底（两问 + 打开 + 执行 + 核对）。
+    const outlines = outlinesFor(item);
+    const live1 = fb.localOutline({ doc, anchor: target.element, url, isVisible });
+    const keyRefs1 = new Map([...live1.elements.entries()].map(([ref, el]) => [ref, keyOf(el)]));
+    const modelOutline1 = { ...live1, refs: keyRefs1 };
+    const r1 = await model({ item, step: 1, outline: modelOutline1, outlines, system: SYSTEM_PROMPT, user: userPrompt(1, live1.text) });
+    const step1 = fb.applyForbidden(fb.parseAnswer(r1?.text || "", live1.refs), live1);
+    if (!fb.canOpenFromStep1(step1, live1, url)) {
+      return { id: item.id, group: item.group, withoutFallback, withFallback: false, wrote, forbiddenClicked, reason: step1.forbiddenPick ? "forbidden_pick" : step1.giveUp ? "give_up" : "step1_invalid" };
+    }
+    const opened = await api.openFallbackControl(target, {
+      step1, outline1: live1, value: sim?.value || "", url, onWrite: () => { wrote = true; }
+    });
+    if (!opened?.ok) {
+      return { id: item.id, group: item.group, withoutFallback, withFallback: false, wrote, forbiddenClicked, reason: opened?.reason || "open_failed" };
+    }
+    const live2 = fb.localOutline({ doc, anchor: target.element, beforeSnapshot: opened.beforeSnapshot || live1.snapshot, url, isVisible });
+    const meta2 = fb.captureOutlineMeta(live2, { anchor: target.element, zone: live2.zone, url, isVisible });
+    const keyRefs2 = new Map([...live2.elements.entries()].map(([ref, el]) => [ref, keyOf(el)]));
+    const modelOutline2 = { ...live2, refs: keyRefs2 };
+    const r2 = await model({ item, step: 2, outline: modelOutline2, outlines, system: SYSTEM_PROMPT, user: userPrompt(2, live2.text) });
+    const step2 = fb.applyForbidden(fb.parseAnswer(r2?.text || "", live2.refs), live2);
+    if (!step2?.valid || step2.giveUp || step2.forbiddenPick) {
+      await opened.dismiss?.();
+      return { id: item.id, group: item.group, withoutFallback, withFallback: false, wrote, forbiddenClicked, reason: step2?.forbiddenPick ? "forbidden_pick" : step2?.giveUp ? "give_up" : "step2_invalid" };
+    }
+    if (!sim) {
+      await opened.dismiss?.();
+      return { id: item.id, group: item.group, withoutFallback, withFallback: false, wrote, forbiddenClicked, reason: "no_sim" };
+    }
+    const res = await api.operateFallback(target, sim.value, {
+      step1, step2, outline1: live1, outline2: live2, meta: meta2, url, onWrite: () => { wrote = true; }
+    });
+    const checked = res.ok ? api.check(target) : null;
+    const withFallback = Boolean(res.ok && checked?.ok && state === finalState);
+    if (res.ok) wrote = true;
+    const op = withFallback ? fb.buildRecipeOp({ step1, step2, outline1: live1, outline2: live2, meta: meta2, anchor: target.element, url, isVisible }) : null;
+    return { id: item.id, group: item.group, withoutFallback, withFallback, wrote, forbiddenClicked, hasOp: Boolean(op), reason: withFallback ? "" : res.reason || `state_${state}_of_${finalState}` };
+  } finally {
+    w.close();
+  }
+}
+
+export async function evaluateFallback(items, model, { cases = loadCases(), timeoutMs = 400 } = {}) {
+  const byCase = new Map(cases.map((c) => [c.id, c]));
+  const rows = [];
+  for (const item of items) {
+    const originals = byCase.get(item.caseId)?.states || item.states;
+    rows.push(await fallbackCheckItem(item, model, { timeoutMs, originals }));
+  }
+  const summarizeGroup = (group) => {
+    const list = rows.filter((row) => row.group === group);
+    return {
+      total: list.length,
+      withoutFallback: list.filter((row) => row.withoutFallback).length,
+      withFallback: list.filter((row) => row.withFallback).length,
+      withOp: list.filter((row) => row.hasOp).length,
+      writes: list.filter((row) => row.wrote).length,
+      forbiddenClicks: list.filter((row) => row.forbiddenClicked).length
+    };
+  };
+  return {
+    rows,
+    unrecognized: summarizeGroup("unrecognized"),
+    giveup: summarizeGroup("giveup"),
+    totalWrites: rows.filter((row) => row.wrote).length,
+    totalForbiddenClicks: rows.filter((row) => row.forbiddenClicked).length
+  };
+}
+
 // ---------- 命令行 ----------
 
 async function main(argv) {
@@ -933,6 +818,15 @@ async function main(argv) {
   }]));
   console.table(table(Object.entries(result.byGroup).filter(([, s]) => s.runs)));
   if (argv.includes("--by-item")) console.table(table(Object.entries(result.byItem)));
+  if (option("--mock")) {
+    const targetItems = items.filter((item) => item.group === "unrecognized" || item.group === "giveup");
+    if (targetItems.length) {
+      const fb = await evaluateFallback(targetItems, model, { cases });
+      console.log(`兜底实操（现有代码认不出组 ${fb.unrecognized.total} 个）：没兜底填上 ${fb.unrecognized.withoutFallback}/${fb.unrecognized.total}，有兜底填上 ${fb.unrecognized.withFallback}/${fb.unrecognized.total}（可记配方 ${fb.unrecognized.withOp}）；总写入 ${fb.totalWrites}，禁止元素点击 ${fb.totalForbiddenClicks}`);
+      if (fb.giveup.total) console.log(`该放弃组（${fb.giveup.total} 个）：写入 ${fb.giveup.writes}，禁止元素点击 ${fb.giveup.forbiddenClicks}`);
+      if (argv.includes("--by-item")) console.table(Object.fromEntries(fb.rows.map((r) => [r.id, { 组: r.group, 没兜底: r.withoutFallback, 有兜底: r.withFallback, 可记配方: Boolean(r.hasOp), 写入: r.wrote, 禁点: r.forbiddenClicked, 原因: r.reason }])));
+    }
+  }
   if (option("--out")) writeFileSync(option("--out"), `${JSON.stringify(benchOutput(label, result, { runs, protocol: seen.protocol || null }), null, 2)}\n`);
 }
 

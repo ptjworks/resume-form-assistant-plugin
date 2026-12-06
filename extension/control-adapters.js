@@ -85,9 +85,11 @@
       if (['custom-select', 'cascader'].includes(ctx.kind)) {
         const info = scope.ResumeProCustomControls?.describe(ctx.entry);
         const root = info?.root;
-        if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
-        if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled'))) return 'control_disabled';
-        if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
+        if (!(ctx.fallback && !scope.ResumeProCustomControls)) {
+          if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
+          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled'))) return 'control_disabled';
+          if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
+        }
       }
       if (ctx.kind === 'date' && ['date', 'month', 'datetime-local', 'time', 'week'].includes(ctx.el.type) && ctx.el.readOnly) return 'unsupported_control';
       if (ctx.options.isCurrent && !ctx.options.isCurrent()) return 'cancelled';
@@ -142,10 +144,10 @@
       const ViewPointerEvent = el.ownerDocument?.defaultView?.PointerEvent || (typeof PointerEvent === 'function' ? PointerEvent : null);
       // Framework options may commit on pointerdown/mousedown, before click.
       // Account for that attempt before dispatching, preserving native activation.
-      if (committing && ['custom-select', 'cascader'].includes(ctx.kind)) markWrite(ctx);
+      if (committing && (ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind))) markWrite(ctx);
       const dispatch = event => {
         const previous = ctx.activating;
-        if (committing && ['custom-select', 'cascader'].includes(ctx.kind)) ctx.activating = true;
+        if (committing && (ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind))) ctx.activating = true;
         try { el.dispatchEvent(event); } finally { ctx.activating = previous; }
       };
       if (ViewPointerEvent) dispatch(new ViewPointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
@@ -167,7 +169,7 @@
       // Cancel default activation while still letting selection handlers run.
       // Native checkbox/radio activation keeps its normal toggle behavior.
       const preventDefaultActivation = event => event.preventDefault();
-      const cancelDefault = el.tagName === 'BUTTON' || ['custom-select', 'cascader'].includes(ctx.kind);
+      const cancelDefault = el.tagName === 'BUTTON' || ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind);
       if (cancelDefault) el.addEventListener('click', preventDefaultActivation, { capture: true });
       ctx.activating = true;
       // SVG icons (#269 北森的单选圈) have no click(); dispatch the same activation event instead.
@@ -406,6 +408,11 @@
     }
 
     async function operate(target, desiredValue, options = {}) {
+      if (target?.recipeOp && !options.skipRecipeOp && scope.ResumeProControlFallback) {
+        const replayed = await operateFallback(target, desiredValue, { ...options, recipeOp: target.recipeOp });
+        if (replayed.ok || ['cancelled', 'value_changed'].includes(replayed.reason)) return replayed;
+        return operate(target, desiredValue, { ...options, skipRecipeOp: true });
+      }
       const el = target?.kind === 'element' ? target.element : target;
       const nodes = target?.kind === 'radio' ? target.elements || [] : el ? [el] : [];
       // PR1 accepts the shared hint contract for future adapters. Native types and
@@ -1036,9 +1043,68 @@
         return result(false, 'operation_failed', saved.ctx);
       }
     }
+    function buildFallbackCtx(target, options) {
+      const el = target?.kind === 'element' ? target.element : target;
+      const nodes = target?.kind === 'radio' ? target.elements || [] : el ? [el] : [];
+      const ctx = { el: nodes[0], nodes, entry: target, options, hints: cleanHints(options.hints), kind: kindOf(target, el), wrote: false, userEdited: false, fallback: true };
+      ctx.startedEditable = isInput(ctx.el) && !ctx.el.readOnly;
+      return ctx;
+    }
+    function watchFallback(ctx) {
+      const track = event => {
+        if (!event.isTrusted || ctx.activating) return;
+        if (event.currentTarget === ctx.el.ownerDocument
+          && !ctx.entry?.root?.contains(event.target) && !ctx.el.contains(event.target) && !ctx.popup?.contains(event.target)) return;
+        ctx.userEdited = true;
+      };
+      const watched = Array.from(new Set([...ctx.nodes, ctx.entry?.root].filter(Boolean)));
+      if (ctx.el?.ownerDocument) watched.push(ctx.el.ownerDocument);
+      for (const node of watched) for (const type of ['input', 'change', 'keydown', 'pointerdown']) node.addEventListener?.(type, track, true);
+      return () => {
+        for (const node of watched) for (const type of ['input', 'change', 'keydown', 'pointerdown']) node.removeEventListener?.(type, track, true);
+      };
+    }
+    async function openFallbackControl(target, options = {}) {
+      const ctx = buildFallbackCtx(target, options);
+      const fb = scope.ResumeProControlFallback;
+      if (!fb || !ctx.el) return result(false, 'unsupported_control', ctx);
+      const refused = stop(ctx, true);
+      if (refused) return result(false, refused, ctx);
+      const unwatch = watchFallback(ctx);
+      try {
+        const opened = await fb.openForStep2(ctx, host, options);
+        if (!opened?.ok) return result(false, opened?.reason || 'operation_failed', ctx);
+        return { ...result(true, '', ctx), beforeSnapshot: opened.beforeSnapshot, freshLayer: opened.freshLayer, dismiss: opened.dismiss };
+      } catch {
+        return result(false, 'operation_failed', ctx);
+      } finally {
+        unwatch();
+      }
+    }
+    async function operateFallback(target, desiredValue, options = {}) {
+      const ctx = buildFallbackCtx(target, options);
+      const fb = scope.ResumeProControlFallback;
+      if (!fb || !ctx.el) return result(false, 'unsupported_control', ctx);
+      if (ctx.el && typeof ctx.el === 'object') checks.delete(ctx.el);
+      const refused = stop(ctx, true);
+      if (refused) return result(false, refused, ctx);
+      const unwatch = watchFallback(ctx);
+      try {
+        const outcome = await fb.execute(ctx, desiredValue, host, options);
+        if (outcome?.reason) return result(false, outcome.reason, ctx);
+        if (outcome?.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+        const verified = await verify(ctx, outcome.accepted);
+        if (verified.ok) checks.set(ctx.el, { ctx, accepted: outcome.accepted });
+        return verified;
+      } catch {
+        return result(false, 'operation_failed', ctx);
+      } finally {
+        unwatch();
+      }
+    }
     // 交给 custom-controls.js 的宿主操作：写值、派发事件、等待和核对都在这里。
     const host = { helpers, visible, click, stop, write, input, type, waitUntil, blur, focus, timeoutMs };
-    return { operate, check };
+    return { operate, check, openFallbackControl, operateFallback };
   }
   scope.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)) };
 })(typeof self !== 'undefined' ? self : globalThis);

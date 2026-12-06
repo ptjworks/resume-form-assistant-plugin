@@ -614,7 +614,7 @@
     // is off (see prepareUpload) and filling works as before.
     const helpers = ["ResumeProFeedback", "ResumeProAIClient", "ResumeProAIHelpers", "ResumeProAntdPrefix", "ResumeProIsBossCampus", "ResumeProRegions", "ResumeProCustomControls",
       "ResumeProControls", "ResumeProProfile", "ResumeProResumeData", "ResumeProFormAgent", "ResumeProFillProbe",
-      "ResumeProFieldScan", "ResumeProPageOutline", "ResumeProDeepAnalysis", "ResumeProPageActions",
+      "ResumeProFieldScan", "ResumeProPageOutline", "ResumeProControlFallback", "ResumeProDeepAnalysis", "ResumeProPageActions",
       "ResumeProPageRecipe", "ResumeProSiteKnowledge", "ResumeProSidebarState"];
     const missing = helpers.find((name) => !self[name]);
     if (missing) throw new TypeError(`${missing} is not loaded`);
@@ -3437,6 +3437,12 @@
     if (!located.ok) return { recipe: info, input: null };
     const prepared = self.ResumeProDeepAnalysis.toFillInput(api.toSpecFields(located.entries), outline.nodes,
       { optionText: getRadioOptionLabel, pickerInputType: inferPickerInputType });
+    // #675：配方字段带兜底记下来的操作方式（op）时挂到控件入口上，填写时按它回放，失败则退回普通填写。
+    for (const item of located.entries) {
+      if (!item.field?.op) continue;
+      const entry = prepared.fieldMap.get(`deep-${item.ref}`);
+      if (entry) entry.recipeOp = item.field.op;
+    }
     // 定位到了却用不了（控件已经不在、暂不支持）的同样算没找到，再按同一个门槛判断一次。
     const usable = located.located - prepared.dropped;
     if (!prepared.fields.length || usable / located.total < api.MIN_RATIO || located.total - usable > api.MAX_FAILED) {
@@ -3564,7 +3570,7 @@
     if (actions === null) return { ok: false, status: "unlocatable" };
     const built = api.buildRecipe({ fields, outline, sections, sectionsBefore, actions, tier, now: Date.now() });
     if (!built.ok) return { ok: false, status: built.reason === "privacy" ? "unsafe" : built.reason === "too_large" ? "too_large" : "unlocatable" };
-    return { ok: true, key, recipe: built.recipe, missingSections: built.missingSections || [] };
+    return { ok: true, key, recipe: built.recipe, fieldRefs: built.fieldRefs || [], redact: outline.redact, missingSections: built.missingSections || [] };
   }
 
   async function saveDeepRecipe({ draft, validation, result, baseline, current }) {
@@ -3573,9 +3579,12 @@
     const decision = api.saveDecision({ validation, result, baseline, stopped: !current() });
     if (!decision.save) return { status: decision.reason };
     if (!draft?.ok) return { status: draft?.status || "unlocatable" };
-    const { key, recipe } = draft;
+    const { key, recipe: draftRecipe } = draft;
     // 换页、停止之后迟到的结果不保存。
     if (!current() || !currentRecipeKey() || recipeId(currentRecipeKey()) !== recipeId(key)) return { status: "cancelled" };
+    const recipe = Array.isArray(result?.fallbackOps) && result.fallbackOps.length && typeof api.attachOperations === "function"
+      ? api.attachOperations(draftRecipe, draft.fieldRefs, result.fallbackOps, { redact: draft.redact })
+      : draftRecipe;
     let reply = null;
     try {
       reply = await chrome.runtime.sendMessage({ type: "RECIPE_SAVE", host: key.host, path: key.path, recipe });
@@ -3765,6 +3774,7 @@
     let earlyFrom = null;
     let aiPending = false;
     let aiDoneAt = null;
+    let fallbackRequestId = null;
     // 等 AI 期间被改过、没有覆盖的字段名；诊断里只记个数。
     const kept = [];
     let diagnostics = {};
@@ -3933,6 +3943,8 @@
       phaseStart = performance.now();
       // 补填新出现字段时发出的 AI 请求（#269）：停止时一并取消，不等它返回。
       let catchUpRequestId = null;
+      const fallbackQueue = [];
+      let fallbackBudgetSkipped = false;
 
       const fieldMetaMap = new Map(fields.map((f) => [f.fieldId, f]));
       const domOrderMap = new Map(fields.map((field, index) => [field.fieldId, index]));
@@ -4109,6 +4121,7 @@
               ? { ok: true } : { ok: false, reason: 'element_disconnected' };
           }
           if (checked && !checked.ok) {
+            item.recheckFailed = true;
             filledCount -= 1;
             if (item.isNew) supplemented -= 1;
             rememberLeftover(item.element, checked);
@@ -4382,6 +4395,7 @@
             writeCancelled = true; cancelRequested = true; cancelButton.disabled = true;
             overlayWatch?.stop(true);
             if (catchUpRequestId) self.ResumeProAIClient.cancel(catchUpRequestId).catch(() => {});
+            if (fallbackRequestId) self.ResumeProAIClient.cancel(fallbackRequestId).catch(() => {});
             showStatus('已停止后续填写，请核对网页中已填写的内容。', 'error', true);
             return;
           }
@@ -4874,7 +4888,25 @@
           } else {
             const labels = unfilledLabels.length;
             const controls = unfilledControls.length;
+            const privates = privateUnfilled.length;
+            const unconfirmedBefore = unconfirmedCount;
             noteControlFailure(element, fieldMeta, match.value, reason);
+            // #675：仅深度填写（tier=strong）且为控件操作失败时加入本轮兜底队列，循环后按两问合并发送。
+            if (!assisted && deep?.tier === "strong" && self.ResumeProControlFallback?.shouldFallback({
+              tier: deep.tier,
+              entry: element,
+              match,
+              reason,
+              url: entryDocument(element)?.URL || location.href
+            })) {
+              fallbackQueue.push({
+                match, element, fieldMeta, reason,
+                labelEntry: unfilledLabels.length > labels ? unfilledLabels[labels] : null,
+                controlEntry: unfilledControls.length > controls ? unfilledControls[controls] : null,
+                privateEntry: privateUnfilled.length > privates ? privateUnfilled[privates] : null,
+                wasUnconfirmed: unconfirmedCount > unconfirmedBefore
+              });
+            }
             // #402 先填时选项还没出来：照常记下没填上，AI 回来后再试一次（见 settleAi）。联动组的下一级会被挡住，不算。
             if (waitingAi && OPTIONS_LATE.has(reason) && fieldMeta?.cascadeGroup === undefined && early.includes(match)
               && unfilledLabels.length > labels) {
@@ -4900,6 +4932,192 @@
           if (partnerNow !== null && partnerNow !== partnerBefore) {
             approvedValues.set(partner, partnerNow);
             if (waitingAi) pageFilled.add(partner);
+          }
+        }
+      }
+      // #675 控件兜底：深度填写里控件操作失败的项，本轮合并做一次「点开前 + 点开后」两问识别。
+      // 只在剩余次数够两问（>= 2）时发，计数并入本次填写的 calls，与深度分析共用 6 次上限；常规填写不会进入这里。
+      if (!assisted && deep?.tier === "strong" && fallbackQueue.length && isCurrent() && !overwriteDeclined
+        && self.ResumeProControlFallback && self.ResumeProPageOutline && controlOperator?.openFallbackControl && controlOperator?.operateFallback) {
+        const fb = self.ResumeProControlFallback;
+        const maxCalls = Number.isInteger(deep.maxCalls) ? deep.maxCalls : null;
+        const usedBefore = Number(diagnostics.calls) || 0;
+        const remainingCalls = maxCalls === null ? Infinity : Math.max(0, maxCalls - usedBefore);
+        if (remainingCalls < 2) {
+          diagnostics.budgetExhausted = true;
+          fallbackBudgetSkipped = true;
+        } else {
+          const resumeVals = deepResumeValues(resumeFields);
+          const outlineRedact = self.ResumeProPageOutline.createRedactor(resumeVals, { labelWords: true, cookieWording: true });
+          const strictRedact = self.ResumeProPageOutline.createRedactor(resumeVals);
+          const exclude = el => Boolean(el?.closest?.(`#${SIDEBAR_ID}`));
+          const prepared = [];
+          for (const item of fallbackQueue) {
+            if (!isFieldBindingCurrent(item.element) || item.element.kind !== "element" || item.element.element?.isConnected === false) continue;
+            const snap = fillValueSnapshot(item.element);
+            if (snap !== null && snap !== approvedValues.get(item.element)) continue;
+            const doc = entryDocument(item.element);
+            const pageUrl = doc?.URL || location.href;
+            let outline1 = null;
+            try {
+              outline1 = fb.localOutline({
+                doc, anchor: item.element.element, url: pageUrl, redact: outlineRedact, isVisible: isVisibleInOwnDocument, exclude
+              });
+            } catch {
+              outline1 = null;
+            }
+            if (!outline1?.text) continue;
+            prepared.push({ ...item, id: `c${prepared.length + 1}`, doc, url: pageUrl, outline1 });
+          }
+          const step1Payload = fb.fitBatchItems(1, prepared.map(p => ({
+            id: p.id, outline: p.outline1.text, refs: [...p.outline1.refs.keys()], forbidden: [...p.outline1.forbidden]
+          })));
+          if (step1Payload.length) {
+            const byId = new Map(prepared.map(p => [p.id, p]));
+            const makeBeforeWrite = (entry, expectedValue) => (userEdited = false) => {
+              if (overwriteDeclined || !isCurrent()) return false;
+              const currentValue = fillValueSnapshot(entry);
+              if (!userEdited && currentValue !== null && currentValue === expectedValue) return true;
+              overwriteDeclined = true;
+              cancelRequested = true;
+              outcome = filledCount ? "partial" : "failed";
+              showStatus(`填写期间检测到字段内容变化，已停止后续填写，保留该字段的现有内容。此前已填写 ${filledCount} 项，请核对网页。`, "error", true);
+              return false;
+            };
+            button.textContent = "正在识别难操作控件...";
+            fallbackRequestId = `${requestId}-fb-1`;
+            deep.onRequest?.(fallbackRequestId);
+            diagnostics.calls = (Number(diagnostics.calls) || 0) + 1;
+            let reply1 = null;
+            try {
+              reply1 = await self.ResumeProAIClient.send({ type: "AI_CONTROL_FALLBACK", requestId: fallbackRequestId, step: 1, items: step1Payload });
+            } catch {
+              reply1 = null;
+            }
+            fallbackRequestId = null;
+            button.textContent = "正在填写网页...";
+            if (isCurrent() && !overwriteDeclined && reply1?.success && reply1.answers) {
+              const survivors = [];
+              for (const sentItem of step1Payload) {
+                const p = byId.get(sentItem.id);
+                if (!p) continue;
+                const step1 = fb.applyForbidden(reply1.answers[p.id], p.outline1.forbidden);
+                if (!fb.canOpenFromStep1(step1, p.outline1, p.url)) continue;
+                survivors.push({ ...p, step1 });
+              }
+              const openedList = [];
+              const multi = survivors.length > 1;
+              for (const p of survivors) {
+                if (!isCurrent() || overwriteDeclined) break;
+                const opened = await controlOperator.openFallbackControl(p.element, {
+                  step1: p.step1, outline1: p.outline1, value: p.match.value, url: p.url, exclude,
+                  beforeWrite: makeBeforeWrite(p.element, approvedValues.get(p.element)),
+                  isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element)
+                });
+                if (overwriteDeclined || !isCurrent()) {
+                  if (opened?.ok) await opened.dismiss?.();
+                  break;
+                }
+                if (!opened?.ok) continue;
+                let outline2 = null;
+                let meta2 = null;
+                try {
+                  outline2 = fb.localOutline({
+                    doc: p.doc, anchor: p.element.element, beforeSnapshot: opened.beforeSnapshot || p.outline1.snapshot,
+                    url: p.url, redact: outlineRedact, isVisible: isVisibleInOwnDocument, exclude
+                  });
+                  meta2 = fb.captureOutlineMeta(outline2, {
+                    anchor: p.element.element, zone: outline2.zone, url: p.url, isVisible: isVisibleInOwnDocument, redact: strictRedact
+                  });
+                } catch {
+                  outline2 = null;
+                }
+                if (multi) {
+                  await opened.dismiss?.();
+                } else {
+                  p.approvedAfterOpen = fillValueSnapshot(p.element);
+                }
+                if (!outline2?.text) {
+                  if (!multi) await opened.dismiss?.();
+                  continue;
+                }
+                openedList.push({ ...p, opened, outline2, meta2 });
+              }
+              const step2Payload = openedList.length && isCurrent() && !overwriteDeclined
+                ? fb.fitBatchItems(2, openedList.map(p => ({
+                  id: p.id, outline: p.outline2.text, refs: [...p.outline2.refs.keys()], forbidden: [...p.outline2.forbidden]
+                }))) : [];
+              if (step2Payload.length) {
+                button.textContent = "正在识别难操作控件...";
+                fallbackRequestId = `${requestId}-fb-2`;
+                deep.onRequest?.(fallbackRequestId);
+                diagnostics.calls = (Number(diagnostics.calls) || 0) + 1;
+                let reply2 = null;
+                try {
+                  reply2 = await self.ResumeProAIClient.send({ type: "AI_CONTROL_FALLBACK", requestId: fallbackRequestId, step: 2, items: step2Payload });
+                } catch {
+                  reply2 = null;
+                }
+                fallbackRequestId = null;
+                button.textContent = "正在填写网页...";
+                const sentIds = new Set(step2Payload.map(item => item.id));
+                for (const p of openedList) {
+                  if (!isCurrent() || overwriteDeclined) {
+                    if (!multi) await p.opened?.dismiss?.();
+                    break;
+                  }
+                  const step2 = sentIds.has(p.id) && reply2?.success && reply2.answers
+                    ? fb.applyForbidden(reply2.answers[p.id], p.outline2.forbidden) : null;
+                  if (!step2?.valid || step2.giveUp || step2.forbiddenPick) {
+                    if (!multi) await p.opened?.dismiss?.();
+                    continue;
+                  }
+                  const expectedSnap = p.approvedAfterOpen !== undefined ? p.approvedAfterOpen : approvedValues.get(p.element);
+                  const res = await controlOperator.operateFallback(p.element, p.match.value, {
+                    step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
+                    url: p.url, exclude,
+                    beforeWrite: makeBeforeWrite(p.element, expectedSnap),
+                    isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element)
+                  });
+                  if (overwriteDeclined || !isCurrent()) break;
+                  if (res?.ok) {
+                    textFillFailures.delete(p.element.element);
+                    if (p.labelEntry !== null) {
+                      const idx = unfilledLabels.lastIndexOf(p.labelEntry);
+                      if (idx >= 0) unfilledLabels.splice(idx, 1);
+                    }
+                    if (p.controlEntry) {
+                      const idx = unfilledControls.indexOf(p.controlEntry);
+                      if (idx >= 0) unfilledControls.splice(idx, 1);
+                    }
+                    if (p.privateEntry) {
+                      const idx = privateUnfilled.indexOf(p.privateEntry);
+                      if (idx >= 0) privateUnfilled.splice(idx, 1);
+                    }
+                    if (p.wasUnconfirmed) unconfirmedCount = Math.max(0, unconfirmedCount - 1);
+                    filledCount += 1;
+                    if (res.observed?.dayDefaulted) {
+                      dayDefaultedControls.add(p.element.element);
+                      dayDefaulted += 1;
+                    }
+                    const op = p.element.deepRef ? fb.buildRecipeOp({
+                      step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
+                      anchor: p.element.element, url: p.url, redact: strictRedact, isVisible: isVisibleInOwnDocument
+                    }) : null;
+                    verifiedControls.push({
+                      element: p.element, fieldMeta: p.fieldMeta, value: p.match.value, after: fillValueSnapshot(p.element),
+                      isNew: newFieldIds.has(p.match.fieldId), fieldId: p.match.fieldId,
+                      ...(op ? { fallbackOp: { deepRef: p.element.deepRef, op } } : {})
+                    });
+                    highlightFilledField(p.element, p.match.value);
+                  } else if (!multi) {
+                    await p.opened?.dismiss?.();
+                  }
+                }
+              } else {
+                for (const p of openedList) if (!multi) await p.opened?.dismiss?.();
+              }
+            }
           }
         }
       }
@@ -4937,7 +5155,8 @@
         + (grownLeft.length ? `新出现的 ${grownLeft.length} 项没有补填：${summarizeLabels(grownLeft.map(field => field.label))}，请手动补上。`
           + (grownWarning !== response.warning ? grownWarning : '') : '')
         + (kept.length ? `等 AI 时有改动的 ${kept.length} 项没有覆盖：${summarizeLabels(kept)}，请核对。` : '')
-        + (missingWorkRows ? `工作/实习经历还差 ${missingWorkRows} 条，可点「辅助新增经历」预览并添加。` : "");
+        + (missingWorkRows ? `工作/实习经历还差 ${missingWorkRows} 条，可点「辅助新增经历」预览并添加。` : "")
+        + (fallbackBudgetSkipped ? "本次调用次数不足，未对失败控件做进一步识别。" : "");
       // 补填自己失败、没有列进「请手动补上」的：补填请求的警告放在这几题前面（首轮的警告已经在状态行里）。
       const grownNote = grownWarning && grownWarning !== response.warning ? grownWarning : "";
       const retryNote = retryLeft.length || catchUpLimited
@@ -5031,6 +5250,9 @@
       if (aiPending) {
         aiPending = false;
         try { Promise.resolve(self.ResumeProAIClient.cancel(requestId)).catch(() => {}); } catch { /* the request ends on its own */ }
+      }
+      if (fallbackRequestId) {
+        try { Promise.resolve(self.ResumeProAIClient.cancel(fallbackRequestId)).catch(() => {}); } catch { /* the request ends on its own */ }
       }
       // 填写耗时 = 先填的时间 + AI 回来后填写的时间；等 AI 的时间算在匹配里。
       if (earlyFrom !== null) earlyFillMs = performance.now() - earlyFrom;
@@ -5135,8 +5357,10 @@
         }, activeTemplate).catch(() => {});
       }
     }
+    const fallbackOps = verifiedControls.filter(item => item.fallbackOp && !item.recheckFailed).map(item => item.fallbackOp);
     return { outcome, filledCount, unconfirmedCount, unfilledCount: unfilledLabels.length, error: failure, overwriteDeclined,
-      fieldCount: fieldCount + grown.found, calls: Number(diagnostics.calls) || 0, budgetExhausted: Boolean(diagnostics.budgetExhausted) };
+      fieldCount: fieldCount + grown.found, calls: Number(diagnostics.calls) || 0, budgetExhausted: Boolean(diagnostics.budgetExhausted),
+      ...(fallbackOps.length ? { fallbackOps } : {}) };
   }
 
   function summarizeLabels(labels, limit = 5) {
