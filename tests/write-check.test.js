@@ -179,9 +179,15 @@ test("以机器人为条件的说法是蜜罐，照样不填；以资料为条�
     "若您是机器人，请勿填写此项", "Website (if you are an automated program, do not fill in this field)",
     "If you are a real human, leave this field blank", "If you are a real human being, leave this blank", "If you are a robot please leave this blank",
     "If you are a human and not a bot, leave this field blank", "If you are a real person or a bot, leave this field blank",
-    "If you are a human user, leave this field blank", "如果你不是机器人，请勿填写此项"]) {
+    "If you are a human user, leave this field blank", "如果你不是机器人，请勿填写此项",
+    // 以「是真人」开头的，后面接什么都不是资料条件（和改前一样）。
+    "If you are a human who is not a bot, leave this field blank", "If you are a person who is not a robot, leave this blank",
+    "如果你是真人而不是机器人，请勿填写"]) {
     assert.equal(check({ label }, blog, "a.example.com"), "leave_blank", label);
   }
+  // 机器人后面接 and / or 的，并列的是资料条件，照常填。
+  assert.equal(check({ label: "If you are a bot or have no website, leave this field blank" }, blog, "a.example.com"), "");
+  assert.equal(check({ label: "个人博客（如果是机器人或没有博客，请勿填写）" }, blog, "a.example.com"), "");
   assert.equal(check({ label: "博客", placeholder: "如果是机器人，请勿填写" }, blog, "a.example.com"), "leave_blank");
   // 条件说的是资料（有没有、是不是）的，照常填。
   assert.equal(check({ label: "个人博客（如果没有，请勿填写）" }, blog, "a.example.com"), "");
@@ -198,7 +204,9 @@ test("「请勿填写任何内容」「Do not enter any text」是整栏别填�
   const blog = [item("补充字段", "个人博客", "a.example.com")];
   for (const label of ["请勿填写任何内容", "网址（请勿填写任何内容）", "Do not enter any text", "Website 2 (Do not enter any text here)",
     "此栏请勿输入任何内容", "Do not type any information in this field", "Website (Do not enter any text (here))",
-    "Website (Do not enter any text into this field)"]) {
+    "Website (Do not enter any text into this field)",
+    // 只填数字的例外只管「任何文字」「any text」：说的是此栏、this field 的照样别填。
+    "Do not fill in this field (digits only)", "请勿填写此栏（只填数字）"]) {
     assert.equal(check({ label }, blog, "a.example.com"), "leave_blank", label);
   }
   // 后面说了只填数字的，「任何文字」是不许写字母、汉字。

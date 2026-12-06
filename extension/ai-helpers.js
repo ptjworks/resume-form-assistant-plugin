@@ -1127,18 +1127,23 @@
   const LEAVE_BLANK_VERB = /请勿填写|请不要填写|不要填写|无需填写|不用填写|请勿输入|请不要输入|不要输入|\bdo\s+not\s+(?:fill(?:\s+(?:in|out))?|complete|enter|answer|type)\b/gi;
   const LEAVE_BLANK_END = "\\s*(?=$|[，,。.;；:：!！?？)）】\\]—-])";
   const LEAVE_BLANK_TARGET = new RegExp("^\\s*(?:$|[，,。.;；:：!！?？)）】\\]—-]|(?:此|本|该)[栏项框格处]|(?:this|the)\\s+(?:field|box|question)\\b"
-    + "|anything\\b|here\\b|it\\b|in(?:to)?\\s+(?:this|the)\\s+(?:field|box)\\b"
-    + `|(?:任何|任意)(?:内容|信息|文字|字符|东西)?${LEAVE_BLANK_END}`
+    + "|anything\\b|here\\b|it\\b|in(?:to)?\\s+(?:this|the)\\s+(?:field|box)\\b)", "i");
+  const LEAVE_BLANK_ANY = new RegExp(`^\\s*(?:(?:任何|任意)(?:内容|信息|文字|字符|东西)?${LEAVE_BLANK_END}`
     + `|any\\s+(?:text|value|information|info|data|content|input|answer)s?(?:\\s+(?:here|\\(\\s*here\\s*\\)|in(?:to)?\\s+(?:this|the)\\s+(?:field|box)))?${LEAVE_BLANK_END})`, "i");
-  // 后面说了只填数字的，「任何文字」「any text」说的是不许写字母、汉字（「Do not enter any text, digits only」），不算别填。
+  // 「任何文字」「any text」后面说了只填数字的，说的是不许写字母、汉字（「Do not enter any text, digits only」），不算别填。
+  // 说的是此栏、this field 的（「Do not fill in this field (digits only)」）照样别填。
   const LEAVE_BLANK_DIGITS_ONLY = /(?:只|仅)(?:能|可|限|允许)?(?:填|填写|输入|写|使用|是|为)?(?:阿拉伯)?数字|纯数字|\b(?:digits?|numbers?|numerals?|numeric(?:\s+characters?)?)\s+only\b|\bonly\s+(?:digits?|numbers?|numerals?|numeric)\b/i;
   // 整段题目（题目、占位文字、aria-label）里带条件的不算：「如无，请勿填写」「Middle name (if none, leave blank)」「未婚者无需填写」。
   // 「者」只认「未婚者」「无配偶者」「非应届生者」这类前面带「无、非、未」的写法：「申请者请勿填写」不是条件。
   const LEAVE_BLANK_IF = /如果|如若|假如|倘若|若|如无|如没有|如未|如有|没有|否则|不适用|仅限|只限|[无非未][^\s，,。.;；:：、()（）]{0,8}者|\bif\b|\bunless\b|\botherwise\b|\bnot\s+applicable\b/i;
   // 以是不是机器人、是不是真人为条件的是蜜罐的说法，不算条件：「If you are a bot, leave this field blank」「如果是机器人，请勿填写」
-  // 「If you are a human, leave this blank」「如果你不是机器人，请勿填写」。看条件之前先去掉。说完机器人、真人就得断句、
-  // 接 and / or 这类连接词，或者接着说怎么做：「if you are a machine operator」「如果是人类学专业的学生」说的是职业、专业，照常算条件。
-  const BOT_CONDITION = /\bif\s+you(?:'re|’re|\s+are)\s+(?:not\s+)?(?:an?\s+)?(?:(?:real\s+)?(?:human(?:\s+(?:being|user|visitor))?|person)|real|(?:spam\s*)?bot|robot|machine|crawler|scraper|script|automated(?:\s+(?:program|script|tool|system|bot))?)(?=\s*(?:$|[，,。.;；:：!！?？)）】\]—-]|(?:and|or|but|please|pls|leave|do|don['’]?t|then|skip|ignore|fill|you)\b))|(?:如果|若|假如|倘若|如)(?:你|您)?(?:不是|并非|是|为)(?:机器人|自动(?:化)?程序|自动填写(?:工具|程序)?|爬虫|脚本|人类|真人)(?=$|[\s，,。.;；:：!！?？)）、]|请|则|就|那么|的话|或|和|而)/gi;
+  // 「If you are a human, leave this blank」「如果你不是机器人，请勿填写」。看条件之前先去掉。
+  // - 以「是真人」开头的（human、person、real human、real person；真人、人类），后面接什么都不算资料条件
+  //   （「If you are a human who is not a bot」「如果你是真人而不是机器人」）。英文的 real 只在后面跟 human、person 时才算。
+  // - 机器人（bot、robot、machine、script……）说完就得断句，或者接着说怎么做。接 and / or 的，并列的是资料条件
+  //   （「If you are a bot or have no website」），照常算；「if you are a machine operator」说的是职业，也照常算。
+  // - 中文的「人类」「真人」后面也得断句或接连接词：「如果是人类学专业的学生」是条件。
+  const BOT_CONDITION = /\bif\s+you(?:'re|’re|\s+are)\s+(?:not\s+)?(?:an?\s+)?(?:real\s+)?(?:human|person)\b|\bif\s+you(?:'re|’re|\s+are)\s+(?:not\s+)?(?:an?\s+)?(?:(?:spam\s*)?bot|robot|machine|crawler|scraper|script|automated(?:\s+(?:program|script|tool|system|bot))?)(?=\s*(?:$|[，,。.;；:：!！?？)）】\]—-]|(?:please|pls|leave|do|don['’]?t|then|skip|ignore|fill|you)\b))|(?:如果|若|假如|倘若|如)(?:你|您)?(?:不是|并非|是|为)(?:(?:机器人|自动(?:化)?程序|自动填写(?:工具|程序)?|爬虫|脚本)(?=$|[\s，,。.;；:：!！?？)）、]|请|则|就|那么|的话)|(?:人类|真人)(?=$|[\s，,。.;；:：!！?？)）、]|请|则|就|那么|的话|而|和|或|且))/gi;
   // 备用、第二联系方式。分组名只认明确的词：「备用联系方式」「第二联系方式」分组里只写「手机」的也是备用栏。
   const BACKUP_CONTACT = /备用|第二|其他联系|另一个?|\balternat|\bsecondary\b|\bbackup\b|\bother\s+(?:phone|email|contact)/i;
   const BACKUP_GROUP = /备用|第二联系|\balternat|\bsecondary\b|\bbackup\b/i;
@@ -1241,7 +1246,7 @@
     return texts.some((text) => [...text.matchAll(LEAVE_BLANK_WHOLE)].some((hit) => !LEAVE_BLANK_OPTIONAL.test(text.slice(0, hit.index)))
       || [...text.matchAll(LEAVE_BLANK_VERB)].some((hit) => {
         const rest = text.slice(hit.index + hit[0].length);
-        return LEAVE_BLANK_TARGET.test(rest) && !LEAVE_BLANK_DIGITS_ONLY.test(rest);
+        return LEAVE_BLANK_TARGET.test(rest) || (LEAVE_BLANK_ANY.test(rest) && !LEAVE_BLANK_DIGITS_ONLY.test(rest));
       }));
   }
 
