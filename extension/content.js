@@ -3721,11 +3721,10 @@
     return { recipe };
   }
 
-  // 深度分析的效果基线：同一页面（同一网址、这次打开）上一次普通一键填写确认填上的数量；
-  // 普通扫描一个字段都没有时就是 0。都没有就不比较、不保存。
   // #674 自动接着的深度分析开始时有内容的题（只在内存里）：用常规填写同一套扫描和排除（密码、验证码这类不读），
-  // 记下有内容的字段的控件和自定义控件的外框。深度分析的编号来自之后生成的大纲，和这里的字段编号对不上，
-  // 填写时按控件对：同一个、在外框里或包着它，就算开始时有内容。控件被网站重建过的认不出来，填写时仍按当时的内容判断。
+  // 记下有内容的字段的控件。深度分析的编号来自之后生成的大纲，和这里的字段编号对不上，填写时按控件是不是同一个来对。
+  // 不记外框：日期范围的开始、结束共用一个外框，按外框对会把空着的结束那格当成有内容。
+  // 控件被网站重建过的认不出来，填写时仍按当时的内容判断。
   function filledControlsSnapshot() {
     const scanned = scanFillableFields();
     const marks = [];
@@ -3739,7 +3738,7 @@
         has = false;
       }
       if (!has) continue;
-      for (const element of [entry.element, ...(entry.elements || []), entry.binding?.root, entry.root]) {
+      for (const element of [entry.element, ...(entry.elements || [])]) {
         if (element && !marks.includes(element)) marks.push(element);
       }
     }
@@ -3747,11 +3746,11 @@
   }
 
   function markedAtStart(marks, element) {
-    if (!element) return false;
-    return marks.some(mark => mark === element || (typeof mark.contains === "function" && mark.contains(element))
-      || (typeof element.contains === "function" && element.contains(mark)));
+    return Boolean(element) && marks.includes(element);
   }
 
+  // 深度分析的效果基线：同一页面（同一网址、这次打开）上一次普通一键填写确认填上的数量；
+  // 普通扫描一个字段都没有时就是 0。都没有就不比较、不保存。
   function deepBaseline() {
     if (lastPlainFill && lastPlainFill.href === location.href) return { filled: lastPlainFill.filled };
     try {

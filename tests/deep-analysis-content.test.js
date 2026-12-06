@@ -1043,6 +1043,27 @@ test("#674 the starting snapshot only reads the fields the normal fill scans, ne
   assert.ok(!marks.includes(page.inputs[1]), "the empty one is not");
 });
 
+test("#674 a date range whose start has a value still gets its empty end filled (both share one outer box)", async () => {
+  const scanner = fakeFieldScan();
+  let page = null;
+  const range = { isConnected: true, contains: (element) => page.inputs.includes(element), matches: () => false,
+    querySelector: () => null, querySelectorAll: () => [], closest: () => null };
+  const fieldScan = { ...scanner, scanPage(doc, options) {
+    const scanned = scanner.scanPage(doc, options);
+    for (const control of scanned.controls) Object.assign(control, { root: range, pickerRoot: range });
+    return scanned;
+  } };
+  page = deepPage({ existing: ["2024-09", ""], fieldScan, labels: ["开始", "结束"], fillProbe: customControlsProbe, analyze: () => ({ success: true, tierUsed: "strong",
+    spec: { pageState: "editing", fields: [{ ref: "e1", label: "开始", control: "text" }, { ref: "e2", label: "结束", control: "text" }] } }),
+    fill: (message) => (message.tier ? firstOnly(message) : { success: true, matches: [], diagnostics: { ruleMatches: 0, aiMatches: 0, calls: 1, errorCode: "none" } }) });
+  await oneClick(page);
+  const done = await page.settle(ended);
+  assert.equal(done.phase, "completed", done.message);
+  assert.equal(done.message, "常规填写已填 0 项，接着深度分析又填了 1 项。请核对网页内容。");
+  assert.deepEqual(page.aiCalls("AI_FILL").at(-1).filledIds, ["deep-e1"]);
+  assert.deepEqual(page.inputs.map((input) => input.value), ["2024-09", "AI-deep-e2"]);
+});
+
 test("#674 the address the click started on must still be current: a page that changes during the normal fill is not analysed", async () => {
   // 没扫到字段：常规填写等新控件时单页应用换了路由，这次填写不算取消，offerLevel 照样是 prominent。
   const probe = { ...customControlsProbe, probePage: (...args) => { page.location.href = "https://jobs.example.test/apply/step-2"; return customControlsProbe.probePage(...args); } };
