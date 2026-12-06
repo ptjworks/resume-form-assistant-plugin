@@ -28,8 +28,10 @@
   const DOMAINS = new Set(["education", "work", "internship", "projects", "papers"]);
   const TIERS = new Set(["strong", "default", ""]);
   const OP_KINDS = new Set(["select", "cascader", "date", "autocomplete", "multi-select"]);
-  const OP_FORBIDDEN_TAGS = new Set(["a", "area", "form", "iframe", "frame", "script", "style", "object", "embed"]);
-  const OP_CONFIRM_DENY = /提交|投递|保存|发送|申请|报名|下一步|下一题|继续|完成|登录|注册|删除|清空|重置|退出|关闭|取消|submit|apply|save|send|next|delete|remove|reset|cancel|close/i;
+  // 运行时（control-fallback.js）缺席时的兜底副本；加载了 control-fallback.js 时直接共用它那一份。
+  const FALLBACK_OP_FORBIDDEN_TAGS = new Set(["script", "style", "template", "noscript", "iframe", "frame", "object", "embed", "a", "area", "form", "meta", "link"]);
+  const FALLBACK_CONFIRM_ALLOW = /^(?:确定|确认|完成|选好了|ok|confirm|done)$/i;
+  const FALLBACK_CONFIRM_DENY = /提交|投递|保存|发送|申请|报名|下一步|下一题|上一步|继续|登录|注册|注销|删除|移除|清空|重置|退出|返回|关闭|取消|支付|submit|apply|save|send|next|prev|continue|register|signup|delete|remove|reset|clear|logout|signout|login|signin|cancel|back|close|pay/i;
   const OP_KEYS = new Set(["kind", "dateMethod", "trigger", "input", "popup", "option", "confirm", "display"]);
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // 「请输入」「请选择」这类占位文字每个框都一样，只能加分，不能单独当作找到字段的依据。
@@ -40,6 +42,7 @@
 
   const outlineApi = () => scope.ResumeProPageOutline || (typeof require === "function" ? require("./page-outline.js") : null);
   const deepApi = () => scope.ResumeProDeepAnalysis || (typeof require === "function" ? require("./deep-analysis.js") : null);
+  const fallbackApi = () => scope.ResumeProControlFallback || (typeof require === "function" ? require("./control-fallback.js") : null);
   const plainObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
   const squash = text => String(text ?? "").replace(/\s+/g, " ").trim();
   const bare = text => String(text ?? "").replace(/[\s\p{P}\p{S}\p{Co}\p{M}\p{Cf}]/gu, "");
@@ -462,7 +465,16 @@
   // ---- 兜底控件操作描述（field.op，v1 可选字段） ------------------------------
 
   function cleanOpTag(raw) {
-    return typeof raw === "string" && /^[a-z][a-z0-9-]{0,19}$/.test(raw) && !OP_FORBIDDEN_TAGS.has(raw) ? raw : "";
+    const forbidden = fallbackApi()?.FORBIDDEN_SPEC_TAGS || FALLBACK_OP_FORBIDDEN_TAGS;
+    return typeof raw === "string" && /^[a-z][a-z0-9-]{0,19}$/.test(raw) && !forbidden.has(raw) ? raw : "";
+  }
+  function isAllowedConfirmText(text) {
+    const fb = fallbackApi();
+    if (fb?.isAllowedConfirmText) return fb.isAllowedConfirmText(text);
+    const trimmed = squash(text);
+    if (!trimmed || Array.from(trimmed).length > 12) return false;
+    const compact = trimmed.replace(/\s+/g, "");
+    return !FALLBACK_CONFIRM_DENY.test(compact) && FALLBACK_CONFIRM_ALLOW.test(compact);
   }
   function cleanOpRole(raw) {
     return typeof raw === "string" && /^[a-z]{2,24}$/.test(raw) ? raw : "";
@@ -556,7 +568,10 @@
     if (!plainObject(raw) || !hasOnlyKeys(raw, CONFIRM_SPEC_KEYS)) return null;
     const tag = cleanOpTag(raw.tag);
     if (!tag) return null;
-    const spec = { tag };
+    if (typeof raw.text !== "string") return null;
+    const text = squash(raw.text);
+    if (!isAllowedConfirmText(text) || !safeText(text)) return null;
+    const spec = { tag, text };
     if (raw.role !== undefined) {
       const role = cleanOpRole(raw.role);
       if (!role) return null;
@@ -565,12 +580,6 @@
     const cls = cleanOpClasses(raw.cls);
     if (cls === null) return null;
     if (cls.length) spec.cls = cls;
-    if (raw.text !== undefined) {
-      if (typeof raw.text !== "string") return null;
-      const text = squash(raw.text);
-      if (!text || Array.from(text).length > 12 || OP_CONFIRM_DENY.test(text) || !safeText(text)) return null;
-      spec.text = text;
-    }
     return spec;
   }
 

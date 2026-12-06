@@ -27,6 +27,8 @@
     "value_not_committed",
     "value_reverted"
   ]);
+  const TEXT_REVERT_REASONS = new Set(["value_not_committed", "value_reverted"]);
+  const CUSTOM_CONTROL_KINDS = new Set(["custom-select", "cascader", "date", "date-picker", "autocomplete"]);
   const NON_FALLBACK_CONTROL_KINDS = new Set(["native-select", "radio", "checkbox", "textarea", "contenteditable"]);
   const NATIVE_NON_FALLBACK_INPUTS = new Set(["file", "password", "hidden", "submit", "reset", "button", "image", "checkbox", "radio", "date", "month", "datetime-local", "time", "week", "range", "color"]);
 
@@ -38,15 +40,18 @@
   const USER_BUDGET_BYTES = 45_000;
   const MAX_BATCH_ITEMS = 12;
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "BR", "HR", "WBR"]);
-  const FORBIDDEN_SPEC_TAGS = new Set(["script", "style", "template", "noscript", "iframe", "frame", "object", "embed", "a", "form", "meta", "link"]);
+  // 运行时与配方共用的禁用标签（不允许出现在 op 或确认按钮中）。
+  const FORBIDDEN_SPEC_TAGS = new Set(["script", "style", "template", "noscript", "iframe", "frame", "object", "embed", "a", "area", "form", "meta", "link"]);
   const PLACEHOLDERISH = /^(?:请选择|请输入|请填写|请搜索|选择|未选择|未设置|未填写|暂未选择|暂无|select|please select|choose|search)/i;
   const WIRES = ["aria-controls", "aria-owns", "aria-labelledby", "aria-activedescendant"];
   const SHOWN_ATTRS = ["role", "aria-expanded", "aria-haspopup", "aria-autocomplete", "aria-selected", "aria-checked", "aria-disabled",
     "aria-multiselectable", "aria-modal", "aria-readonly", "aria-required", "contenteditable"];
-  // 弹层里确定按钮的禁止词：不能把提交、删除、保存、投递、取消、返回一类按钮当成确认按钮。
-  const CONFIRM_DENY = /提交|保存|删除|移除|下一步|上一步|投递|退出|返回|取消|登录|注销|发送|支付|清空|重置|submit|save|delete|remove|next|prev|apply|logout|signout|login|signin|cancel|back|reset|send|pay/i;
+  // 弹层里确定按钮采用白名单 + 禁用词双校验（运行时与配方共用一份）：
+  // 只有弹层内、去掉空白后命中组件确认词白名单且不命中禁用词的按钮才允许点击。
+  const CONFIRM_ALLOW = /^(?:确定|确认|完成|选好了|ok|confirm|done)$/i;
+  const CONFIRM_DENY = /提交|投递|保存|发送|申请|报名|下一步|下一题|上一步|继续|登录|注册|注销|删除|移除|清空|重置|退出|返回|关闭|取消|支付|submit|apply|save|send|next|prev|continue|register|signup|delete|remove|reset|clear|logout|signout|login|signin|cancel|back|close|pay/i;
   const GENERIC_EMPTY = /^(?:暂无数据|无匹配数据|没有数据|无数据|这里什么都没有|暂无搜索结果|加载中|搜索中|no data|no results?|loading)/i;
-  const GENERIC_ACTION = /^(?:确定|确认|完成|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
+  const GENERIC_ACTION = /^(?:确定|确认|完成|选好了|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
   const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
   const PATH_SEPARATORS = /[\s\u3000/／>＞→\-－—·•,，、|｜]+/g;
   const PRESENT = /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i;
@@ -65,7 +70,19 @@
 
   // ---------- 触发条件 ----------
 
+  function isCustomControlEntry(entry, el) {
+    if (CUSTOM_CONTROL_KINDS.has(entry?.controlKind)) return true;
+    if (entry?.pickerType) return true;
+    if (!el || el.nodeType !== 1) return false;
+    const role = String(el.getAttribute?.("role") || "").toLowerCase();
+    if (["combobox", "listbox", "spinbutton"].includes(role)) return true;
+    if (el.hasAttribute?.("aria-haspopup") || el.hasAttribute?.("aria-autocomplete") || el.hasAttribute?.("aria-controls")) return true;
+    if (el.readOnly) return true;
+    return false;
+  }
+
   // 深度填写（tier=strong）且为控件操作失败时才做兜底。常规填写、值问题、写入前核对拦截、原生非自定义控件都不兜底。
+  // value_reverted / value_not_committed 仅在自定义控件（下拉、日期、级联、联想框等）上触发，普通文本框不触发。
   function shouldFallback({ tier, entry, match, reason, url = DEFAULT_URL } = {}) {
     if (tier !== "strong") return false;
     if (!entry || !match || match.blocked) return false;
@@ -75,6 +92,7 @@
     const el = entry.kind === "element" ? entry.element : entry;
     if (!el || el.nodeType !== 1 || el.isConnected === false || el.disabled) return false;
     if (NON_FALLBACK_CONTROL_KINDS.has(entry.controlKind)) return false;
+    if (TEXT_REVERT_REASONS.has(reason) && !isCustomControlEntry(entry, el)) return false;
     const tag = String(el.tagName || "").toUpperCase();
     if (tag === "SELECT" || tag === "TEXTAREA") return false;
     if (tag === "INPUT" && NATIVE_NON_FALLBACK_INPUTS.has(String(el.getAttribute?.("type") || "text").toLowerCase())) return false;
@@ -84,14 +102,35 @@
 
   // ---------- 禁止元素与局部大纲 ----------
 
+  function resolveBaseUrl(el, url) {
+    const base = el?.ownerDocument?.baseURI;
+    if (base && /^https?:/i.test(base)) return base;
+    const baseEl = el?.ownerDocument?.querySelector?.("base[href]");
+    if (baseEl) {
+      try { return new URL(baseEl.getAttribute("href") || "", url).href; } catch { /* fall through */ }
+    }
+    return url;
+  }
+
   function hrefKind(el, url) {
     const raw = String(el.getAttribute("href") || "").trim();
-    if (!raw || raw.startsWith("#")) return "同页";
+    if (raw === "#") return "同页";
+    if (/^#(?:\/|!)/.test(raw)) return "跨页";
+    if (raw.startsWith("#")) return "同页";
     if (/^javascript:/i.test(raw)) return /^javascript:\s*(?:void\s*\(?\s*0\s*\)?\s*;?|;|\/\/.*)?\s*$/i.test(raw) ? "同页" : "跨页";
+    const baseUrl = resolveBaseUrl(el, url);
     try {
-      const target = new URL(raw, url), here = new URL(url);
+      const here = new URL(url);
+      if (!raw) {
+        const base = new URL(baseUrl);
+        if (base.origin !== here.origin) return "跨站";
+        return base.pathname === here.pathname && base.search === here.search ? "同页" : "跨页";
+      }
+      const target = new URL(raw, baseUrl);
       if (target.origin !== here.origin) return "跨站";
-      return target.pathname === here.pathname && target.search === here.search ? "同页" : "跨页";
+      if (target.pathname !== here.pathname || target.search !== here.search) return "跨页";
+      if (/^#(?:\/|!)/.test(target.hash)) return "跨页";
+      return "同页";
     } catch { return "跨站"; }
   }
 
@@ -101,7 +140,7 @@
     const src = String(el.getAttribute("src") || "").trim();
     if (src && !/^about:blank$/i.test(src) && !/^javascript:/i.test(src)) {
       try {
-        if (new URL(src, url).origin !== new URL(url).origin) return true;
+        if (new URL(src, resolveBaseUrl(el, url)).origin !== new URL(url).origin) return true;
       } catch {
         return true;
       }
@@ -121,17 +160,17 @@
       const type = String(el.getAttribute("type") || "").toLowerCase();
       return type === "submit" || (!type && el.closest("form")) ? "button[submit]" : type === "reset" ? "button[reset]" : "button";
     }
-    if (tag === "a" && el.hasAttribute("href")) return `a(${hrefKind(el, url)})`;
+    if ((tag === "a" || tag === "area") && el.hasAttribute("href")) return `${tag}(${hrefKind(el, url)})`;
     if (tag === "iframe") return isCrossOriginIframe(el, url) ? "iframe(跨域，里面看不到)" : "iframe";
     return tag;
   }
 
-  // 插件代码不让模型选、也不让回放点的元素：会提交表单的按钮、会离开本页的链接（跨页、跨站）、跨域框架，以及它们里面的元素。
+  // 插件代码不让模型选、也不让回放点的元素：会提交表单的按钮、会离开本页的链接（a / area 的跨页、跨站及哈希路由）、跨域框架，以及它们里面的元素。
   function forbiddenReason(el, url = DEFAULT_URL) {
     for (let node = el; node && node.nodeType === 1 && node.tagName !== "BODY"; node = node.parentElement) {
       const tag = tagText(node, url);
       if (["button[submit]", "input[submit]", "input[image]"].includes(tag)) return "submit";
-      if (tag === "a(跨页)" || tag === "a(跨站)") return "leave";
+      if (tag === "a(跨页)" || tag === "a(跨站)" || tag === "area(跨页)" || tag === "area(跨站)") return "leave";
       if (node.tagName === "IFRAME" && isCrossOriginIframe(node, url)) return "cross-origin";
     }
     return "";
@@ -160,7 +199,7 @@
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (anchor.contains(node) || !(anchor.compareDocumentPosition(node) & 2)) continue;
       const owner = node.parentElement;
-      const action = owner?.closest?.("button, a[href], [role=button], option");
+      const action = owner?.closest?.("button, a[href], area[href], [role=button], option");
       if (!owner || !squash(node.data) || !shownIn(owner) || (action && !action.contains(anchor))) continue;
       question = owner;
       break;
@@ -302,6 +341,7 @@
     const elements = new Map();
     const refByEl = new Map();
     const forbidden = new Set();
+    const layerRefs = new Set();
     let next = 0;
     for (const row of rows) {
       if (!row.el) continue;
@@ -309,6 +349,7 @@
       refs.set(ref, snapshotMode ? keyOf(row.el) : row.el);
       elements.set(ref, row.el);
       refByEl.set(row.el, ref);
+      if (row.inLayer && isAfter) layerRefs.add(ref);
       if (forbiddenReason(row.el, url)) forbidden.add(ref);
     }
     const rootNode = anchor?.getRootNode?.();
@@ -323,12 +364,12 @@
       const insideComponent = component && component.contains(el) && !inLayer;
       if (insideComponent) {
         const placeholders = Array.from(zone.querySelectorAll("[placeholder]")).map((node) => squash(node.getAttribute("placeholder")));
-        const action = el.closest("button, a[href], [role=button]");
+        const action = el.closest("button, a[href], area[href], [role=button]");
         const separateAction = Boolean(action) && !(anchor && action.contains(anchor));
         if (!(PLACEHOLDERISH.test(own) || placeholders.includes(own) || separateAction || (Array.from(own).length <= 2 && !/[\p{L}\p{N}]/u.test(own)))) return "〔已填内容〕";
       }
       // 控件附近、控件本体外的非按钮文字是题目：允许深度分析白名单里的两字题目词（「本科」等）。
-      const isLabelText = !insideComponent && !inLayer && !el.closest("button, a[href], [role=button]");
+      const isLabelText = !insideComponent && !inLayer && !el.closest("button, a[href], area[href], [role=button]");
       return redactor(own, MAX_TEXT, isLabelText ? (api?.LABEL || "label") : "");
     };
     const lines = [];
@@ -361,7 +402,7 @@
     if (truncated) lines.push("…（超出长度，后面的省略）");
 
     const snapshot = !snapshotMode && !isAfter ? captureBeforeSnapshot(anchor, { isVisible, exclude }) : null;
-    return { text: lines.join("\n"), refs, elements, forbidden, zone, component, anchor, ...(snapshot ? { snapshot } : {}) };
+    return { text: lines.join("\n"), refs, elements, forbidden, layerRefs, zone, component, anchor, ...(snapshot ? { snapshot } : {}) };
   }
 
   // ---------- 提示词与回答校验 ----------
@@ -418,14 +459,26 @@
     return encodeURIComponent(json).replace(/%[0-9A-F]{2}/gi, "_").length;
   }
 
-  // 把一批控件装进单次请求的字节预算内（不拆成多次请求，装不下的放弃）。
-  function fitBatchItems(step, items, maxBytes = USER_BUDGET_BYTES) {
+  // 把一批控件装进单次请求的上限（数量 MAX_BATCH_ITEMS + 字节预算 maxBytes），返回保留项和被裁项及原因（不悄悄丢掉）。
+  function packBatchItems(step, items, maxBytes = USER_BUDGET_BYTES) {
+    const list = Array.isArray(items) ? items : [];
     const kept = [];
-    for (const item of (items || []).slice(0, MAX_BATCH_ITEMS)) {
+    const dropped = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      if (kept.length >= MAX_BATCH_ITEMS) {
+        dropped.push({ item, reason: "too_many" });
+        continue;
+      }
       const next = [...kept, item];
       if (encodedUserBytes(batchUserPrompt(step, next)) <= maxBytes) kept.push(item);
+      else dropped.push({ item, reason: "too_large" });
     }
-    return kept;
+    return { kept, dropped };
+  }
+
+  function fitBatchItems(step, items, maxBytes = USER_BUDGET_BYTES) {
+    return packBatchItems(step, items, maxBytes).kept;
   }
 
   function hasRef(refs, ref) {
@@ -486,14 +539,14 @@
       return { ok: parsed.valid, ...(parsed.valid ? {} : { reason: parsed.reason }), answers: { [items[0].id]: parsed } };
     }
     const allowedIds = new Set(items.map((item) => item.id));
-    if (Object.keys(raw).some((key) => !allowedIds.has(key))) return { ok: false, reason: "unknown_id", answers: {} };
+    const ignoredIds = Object.keys(raw).filter((key) => !allowedIds.has(key));
     const answers = {};
     for (const item of items) {
       answers[item.id] = Object.prototype.hasOwnProperty.call(raw, item.id)
         ? parseAnswerObject(raw[item.id], item.refs)
         : { valid: false, reason: "missing" };
     }
-    return { ok: true, answers };
+    return { ok: true, answers, ...(ignoredIds.length ? { ignoredIds } : {}) };
   }
 
   // 第一问回答是否足以点开控件（有合法 trigger，或联想框有可打字的 input）。
@@ -613,12 +666,28 @@
     return { tag, ...(role ? { role } : {}), ...(cls.length ? { cls } : {}), ...(inZone ? { inZone: true } : {}) };
   }
 
-  function describeConfirm(confirmEl, { url = DEFAULT_URL, redact = null } = {}) {
-    if (!confirmEl || confirmEl.nodeType !== 1 || forbiddenReason(confirmEl, url)) return null;
+  // 确定按钮文字白名单 + 禁用词（运行时和配方共用这一个判断）。
+  function isAllowedConfirmText(text) {
+    const trimmed = squash(text);
+    if (!trimmed || Array.from(trimmed).length > 12) return false;
+    const compact = trimmed.replace(/\s+/g, "");
+    return !CONFIRM_DENY.test(compact) && CONFIRM_ALLOW.test(compact);
+  }
+
+  function isAllowedConfirmEl(el, { layerEl = null, popupEl = null, url = DEFAULT_URL } = {}) {
+    if (!el || el.nodeType !== 1 || forbiddenReason(el, url)) return false;
+    const tag = String(el.tagName || "").toLowerCase();
+    if (!/^[a-z][a-z0-9-]{0,19}$/.test(tag) || FORBIDDEN_SPEC_TAGS.has(tag)) return false;
+    const container = layerEl || popupEl;
+    if (container && !container.contains(el)) return false;
+    const text = squash(el.textContent || el.getAttribute("aria-label") || "");
+    return isAllowedConfirmText(text);
+  }
+
+  function describeConfirm(confirmEl, { url = DEFAULT_URL, redact = null, layerEl = null, popupEl = null } = {}) {
+    if (!isAllowedConfirmEl(confirmEl, { layerEl, popupEl, url })) return null;
     const tag = String(confirmEl.tagName || "").toLowerCase();
-    if (!/^[a-z][a-z0-9-]{0,19}$/.test(tag) || FORBIDDEN_SPEC_TAGS.has(tag)) return null;
     const text = squash(confirmEl.textContent || confirmEl.getAttribute("aria-label") || "");
-    if (!text || Array.from(text).length > 12 || CONFIRM_DENY.test(text)) return null;
     const outline = outlineApi();
     if (outline && (text.includes(outline.REDACTED) || outline.sensitiveShape(text))) return null;
     if (redact && redact(text, 12) !== text) return null;
@@ -647,8 +716,48 @@
       const sibCount = el.parentElement
         ? Array.from(el.parentElement.children).filter((child) => child.tagName === el.tagName && (!isVisible || isVisible(child))).length
         : 0;
-      nodes.set(ref, { el, nodeSpec, popupSpec, confirmSpec, tag, role, cls, parentRef, sibCount });
+      const inZone = Boolean(zone && zone.contains(el));
+      const isLayer = Boolean(outline?.layerRefs?.has(ref));
+      const containsAnchor = Boolean(anchor && (el === anchor || el.contains(anchor)));
+      nodes.set(ref, { el, nodeSpec, popupSpec, confirmSpec, tag, role, cls, parentRef, sibCount, inZone, isLayer, containsAnchor });
     }
+    const topRefOf = (ref) => {
+      let cur = ref;
+      let guard = 0;
+      while (nodes.get(cur)?.parentRef && guard < 32) { cur = nodes.get(cur).parentRef; guard += 1; }
+      return cur;
+    };
+    const layerRootOf = (ref) => {
+      if (!nodes.get(ref)?.isLayer) return null;
+      let cur = ref;
+      let guard = 0;
+      while (guard < 32) {
+        const p = nodes.get(cur)?.parentRef;
+        const pm = p ? nodes.get(p) : null;
+        if (!pm || !pm.isLayer || pm.containsAnchor) break;
+        cur = p;
+        guard += 1;
+      }
+      return cur;
+    };
+    const sameLayer = (popupRef, targetRef) => {
+      if (!nodes.has(popupRef) || !nodes.has(targetRef)) return false;
+      const pm = nodes.get(popupRef), tm = nodes.get(targetRef);
+      if (pm.isLayer || tm.isLayer) {
+        const pr = layerRootOf(popupRef), tr = layerRootOf(targetRef);
+        return Boolean(pr && tr && pr === tr);
+      }
+      if (pm.inZone !== tm.inZone) return false;
+      if (!pm.inZone) return topRefOf(popupRef) === topRefOf(targetRef);
+      let cur = targetRef;
+      let guard = 0;
+      while (cur && guard < 16) {
+        if (cur === popupRef) return true;
+        cur = nodes.get(cur)?.parentRef || null;
+        guard += 1;
+      }
+      return false;
+    };
     const optionSpecFromSnapshot = (popupRef, optionRef) => {
       if (!nodes.has(popupRef) || !nodes.has(optionRef)) return null;
       // 按快照里的父链找到选项行（同标签兄弟 >= 2 的最内层，且位于 popupRef 之下）。
@@ -679,6 +788,7 @@
     };
     return {
       nodes,
+      sameLayer,
       optionSpecFor: (popupRef, optionRef) => {
         const pop = outline?.elements?.get(popupRef);
         const opt = outline?.elements?.get(optionRef);
@@ -716,9 +826,17 @@
       || meta?.optionSpecFor?.(step2.popup, step2.option) || null;
     if (!(kind === "date" && dateMethod === "type") && (!popup || !option)) return null;
 
-    const confirm = (confirmEl ? describeConfirm(confirmEl, { url, redact }) : null)
-      || (step2.confirm ? meta?.nodes?.get(step2.confirm)?.confirmSpec || null : null);
-    if (step2.confirm && !confirm) return null;
+    const popupLayer = popupEl?.isConnected ? layerOf(popupEl, { anchor, zone: zone2, beforeSnapshot: outline1?.snapshot || null }) : null;
+    let confirm = null;
+    if (step2.confirm) {
+      if (confirmEl?.isConnected && popupEl?.isConnected) {
+        confirm = describeConfirm(confirmEl, { url, redact, layerEl: popupLayer || popupEl, popupEl });
+      } else if (meta?.sameLayer?.(step2.popup, step2.confirm)) {
+        const snap = meta.nodes?.get(step2.confirm)?.confirmSpec || null;
+        if (snap && isAllowedConfirmText(snap.text)) confirm = snap;
+      }
+      if (!confirm) return null;
+    }
     const display = (displayEl ? describeNode(displayEl, { anchor, zone: zone2, redact }) : null)
       || (step2.display ? meta?.nodes?.get(step2.display)?.nodeSpec || null : null);
 
@@ -863,15 +981,14 @@
   }
 
   function locateConfirm(confirmSpec, { layerEl, popupEl, isVisible = null, url = DEFAULT_URL } = {}) {
-    if (!confirmSpec) return null;
+    if (!confirmSpec || !isAllowedConfirmText(confirmSpec.text)) return null;
     const scopeRoot = layerEl || popupEl;
     if (!scopeRoot) return null;
     const target = norm(confirmSpec.text);
     const pool = Array.from(scopeRoot.querySelectorAll(confirmSpec.tag)).filter((el) => {
       if (isVisible && !isVisible(el)) return false;
-      if (forbiddenReason(el, url)) return false;
+      if (!isAllowedConfirmEl(el, { layerEl, popupEl, url })) return false;
       const text = squash(el.textContent || el.getAttribute("aria-label") || "");
-      if (!text || CONFIRM_DENY.test(text)) return false;
       return norm(text) === target;
     });
     if (confirmSpec.cls?.length) {
@@ -1079,26 +1196,112 @@
     return { mode, rawDays, days, pickDay, months, years, headYear, headMonth, headYearNode: headYearNode || headBothNode, headMonthNode: headMonthNode || headBothNode, button };
   }
 
-  // ---------- 弹层打开与清理 ----------
+  // 读 display 元素上的显示值，显式排除某个节点（如联想框搜索输入框本身）和弹层，避免把打进去的搜索词当成已选值。
+  function readDisplayValuesExcluding(displayEl, excludeNode, popupEl, isVisible) {
+    const out = [];
+    if (!displayEl || !displayEl.isConnected || displayEl === excludeNode) return out;
+    const add = (text) => {
+      const v = squash(text);
+      if (!v || PLACEHOLDERISH.test(v)) return;
+      if (!out.includes(v)) out.push(v);
+    };
+    const readInput = (input) => {
+      if (!input || input.tagName !== "INPUT" || input === excludeNode) return;
+      const val = squash(input.value);
+      if (val && val !== squash(input.getAttribute("placeholder"))) add(val);
+    };
+    readInput(displayEl);
+    const inputs = Array.from(displayEl.querySelectorAll("input:not([type=hidden])"))
+      .filter((node) => node !== excludeNode && !excludeNode?.contains?.(node) && !popupEl?.contains?.(node) && (!isVisible || isVisible(node)));
+    inputs.forEach(readInput);
+    const parts = [];
+    const walker = displayEl.ownerDocument.createTreeWalker(displayEl, 4);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || SKIP_TAGS.has(parent.tagName)) continue;
+      if (excludeNode && (parent === excludeNode || excludeNode.contains(parent))) continue;
+      if (popupEl && popupEl.contains(parent)) continue;
+      if (isVisible && !isVisible(parent)) continue;
+      const text = squash(node.data);
+      if (text) parts.push(text);
+    }
+    const text = squash(parts.join(" "));
+    if (text) add(text);
+    return out;
+  }
 
-  async function dismissPopup(ctx, layerEl, el, root, h) {
-    if (!layerEl || !layerEl.isConnected || !h.visible(layerEl) || h.stop(ctx)) return;
+  const OPTION_SELECTED_TOKEN = /(?:^|[-_])(?:selected|checked)(?:$|[-_])/i;
+  function optionMarkedSelected(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const checkOne = (el) => el.getAttribute?.("aria-selected") === "true"
+      || el.getAttribute?.("aria-checked") === "true"
+      || String(el.getAttribute?.("class") || "").split(/\s+/).some((token) => OPTION_SELECTED_TOKEN.test(token));
+    if (checkOne(node)) return true;
+    return Array.from(node.querySelectorAll?.("[aria-selected], [aria-checked], [class]") || []).some(checkOne);
+  }
+
+  // ---------- 弹层打开与统一恢复清理 ----------
+
+  // 兜底开始前记住所有待改输入框的原值；失败、取消、异常时统一恢复（不覆写用户手动编辑过的内容）。
+  function createValueGuard(initialValues, h) {
+    const saved = new Map(initialValues || []);
+    return {
+      saved,
+      remember(el) {
+        if (!el || el.nodeType !== 1 || !["INPUT", "TEXTAREA"].includes(el.tagName)) return;
+        if (!saved.has(el)) saved.set(el, String(el.value ?? ""));
+      },
+      restore({ userEdited = false, reason = "" } = {}) {
+        if (userEdited || reason === "value_changed") return;
+        for (const [el, prev] of saved) {
+          if (!el || el.isConnected === false) continue;
+          if (String(el.value ?? "") !== prev) {
+            try {
+              h.write(el, prev);
+              h.input(el);
+            } catch { /* ignore cleanup errors */ }
+          }
+        }
+      }
+    };
+  }
+
+  function restoreSavedValues(savedValues, h, { userEdited = false, reason = "" } = {}) {
+    if (!savedValues || !h) return;
+    createValueGuard(savedValues, h).restore({ userEdited, reason });
+  }
+
+  async function dismissPopup(ctx, layerEl, el, root, h, { force = false } = {}) {
+    if (!layerEl || !layerEl.isConnected || !h.visible(layerEl)) return;
+    if (ctx.userEdited) return;
+    if (!force && h.stop(ctx)) return;
     const custom = customApi();
-    if (custom?.dismissLayer) {
+    if (!force && custom?.dismissLayer) {
       await custom.dismissLayer(ctx, el, root || el, layerEl, h);
       return;
     }
     const doc = el?.ownerDocument;
     if (!doc) return;
     const View = doc.defaultView;
+    const waitGone = (ms) => new Promise((resolve) => {
+      if (!layerEl.isConnected || !h.visible(layerEl)) return resolve();
+      const end = Date.now() + ms;
+      const tick = () => {
+        if (!layerEl.isConnected || !h.visible(layerEl) || Date.now() >= end) return resolve();
+        setTimeout(tick, 20);
+      };
+      setTimeout(tick, 20);
+    });
     if (View?.KeyboardEvent) {
-      el.dispatchEvent(new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
-      await h.waitUntil(ctx, doc.documentElement, () => !layerEl.isConnected || !h.visible(layerEl), Boolean, 300);
+      try { el.dispatchEvent(new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true })); } catch {}
+      await waitGone(250);
     }
-    if (layerEl.isConnected && h.visible(layerEl) && !h.stop(ctx) && doc.body && View?.MouseEvent) {
-      doc.body.dispatchEvent(new View.MouseEvent("mousedown", { bubbles: true }));
-      doc.body.dispatchEvent(new View.MouseEvent("mouseup", { bubbles: true }));
-      await h.waitUntil(ctx, doc.documentElement, () => !layerEl.isConnected || !h.visible(layerEl), Boolean, 300);
+    if (layerEl.isConnected && h.visible(layerEl) && !ctx.userEdited && doc.body && View?.MouseEvent) {
+      try {
+        doc.body.dispatchEvent(new View.MouseEvent("mousedown", { bubbles: true }));
+        doc.body.dispatchEvent(new View.MouseEvent("mouseup", { bubbles: true }));
+      } catch {}
+      await waitGone(250);
     }
   }
 
@@ -1114,53 +1317,60 @@
 
     const beforeSnapshot = outline1.snapshot || captureBeforeSnapshot(ctx.el, { isVisible: h.visible, exclude });
     const zone = outline1.zone?.isConnected ? outline1.zone : beforeSnapshot.zone;
-    const prevInputVal = inputEl?.tagName === "INPUT" ? String(inputEl.value ?? "") : null;
+    const guard = createValueGuard(null, h);
+    guard.remember(ctx.el);
+    guard.remember(inputEl);
 
-    if (step1.kind === "autocomplete" && inputEl && inputEl.tagName === "INPUT" && !inputEl.readOnly && !inputEl.disabled) {
-      h.focus(inputEl);
-      if (triggerEl && triggerEl !== inputEl) {
-        const why = h.click(triggerEl, ctx);
-        if (why) return { ok: false, reason: why };
-      }
-      if (String(value || "").trim()) h.type(inputEl, String(value).trim(), ctx);
-    } else if (triggerEl) {
-      const why = h.click(triggerEl, ctx);
-      if (why) return { ok: false, reason: why };
-    } else {
-      return { ok: false, reason: "unsupported_control" };
-    }
-
-    // 等待页面出现新的可见元素或新层（先等 160ms；若模型指向的是控件外层容器且未展开，再点其内部的 anchor 元素一次）。
-    const hasFresh = () => {
-      const rootNode = ctx.el.getRootNode?.();
-      const roots = rootNode && rootNode !== doc ? [rootNode, doc.body] : [doc.body];
-      for (const root of roots) {
-        if (!root?.querySelectorAll) continue;
-        for (const el of root.querySelectorAll("*")) {
-          if (SKIP_TAGS.has(el.tagName) || exclude(el)) continue;
-          if (h.visible(el) && !beforeSnapshot.visible.has(el) && squash(el.textContent) !== "") return el;
+    try {
+      if (step1.kind === "autocomplete" && inputEl && inputEl.tagName === "INPUT" && !inputEl.readOnly && !inputEl.disabled) {
+        h.focus(inputEl);
+        if (triggerEl && triggerEl !== inputEl) {
+          const why = h.click(triggerEl, ctx);
+          if (why) { guard.restore({ userEdited: ctx.userEdited, reason: why }); return { ok: false, reason: why }; }
         }
+        if (String(value || "").trim()) h.type(inputEl, String(value).trim(), ctx);
+      } else if (triggerEl) {
+        const why = h.click(triggerEl, ctx);
+        if (why) { guard.restore({ userEdited: ctx.userEdited, reason: why }); return { ok: false, reason: why }; }
+      } else {
+        return { ok: false, reason: "unsupported_control" };
       }
-      return null;
-    };
-    const firstWait = Math.min(160, h.timeoutMs ?? 160);
-    let appeared = await h.waitUntil(ctx, doc.documentElement, hasFresh, Boolean, firstWait);
-    if (appeared.reason === "verification_timeout" && triggerEl && triggerEl !== ctx.el && triggerEl.contains(ctx.el)
-      && !forbiddenReason(ctx.el, url) && !h.stop(ctx, true)) {
-      const innerWhy = h.click(ctx.el, ctx);
-      if (innerWhy) return { ok: false, reason: innerWhy };
-      appeared = await h.waitUntil(ctx, doc.documentElement, hasFresh, Boolean, Math.min(300, h.timeoutMs ?? 300));
+
+      // 等待页面出现新的可见元素或新层（先等 160ms；若模型指向的是控件外层容器且未展开，再点其内部的 anchor 元素一次）。
+      const hasFresh = () => {
+        const rootNode = ctx.el.getRootNode?.();
+        const roots = rootNode && rootNode !== doc ? [rootNode, doc.body] : [doc.body];
+        for (const root of roots) {
+          if (!root?.querySelectorAll) continue;
+          for (const el of root.querySelectorAll("*")) {
+            if (SKIP_TAGS.has(el.tagName) || exclude(el)) continue;
+            if (h.visible(el) && !beforeSnapshot.visible.has(el) && squash(el.textContent) !== "") return el;
+          }
+        }
+        return null;
+      };
+      const firstWait = Math.min(160, h.timeoutMs ?? 160);
+      let appeared = await h.waitUntil(ctx, doc.documentElement, hasFresh, Boolean, firstWait);
+      if (appeared.reason === "verification_timeout" && triggerEl && triggerEl !== ctx.el && triggerEl.contains(ctx.el)
+        && !forbiddenReason(ctx.el, url) && !h.stop(ctx, true)) {
+        const innerWhy = h.click(ctx.el, ctx);
+        if (innerWhy) { guard.restore({ userEdited: ctx.userEdited, reason: innerWhy }); return { ok: false, reason: innerWhy }; }
+        appeared = await h.waitUntil(ctx, doc.documentElement, hasFresh, Boolean, Math.min(300, h.timeoutMs ?? 300));
+      }
+      if (appeared.reason && appeared.reason !== "verification_timeout") {
+        guard.restore({ userEdited: ctx.userEdited, reason: appeared.reason });
+        return { ok: false, reason: appeared.reason };
+      }
+      const freshLayer = appeared.value ? layerOf(appeared.value, { anchor: ctx.el, zone, beforeSnapshot }) : null;
+      const dismiss = async (reason = "") => {
+        guard.restore({ userEdited: ctx.userEdited, reason });
+        if (freshLayer) await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
+      };
+      return { ok: true, beforeSnapshot, freshLayer, savedValues: guard.saved, dismiss };
+    } catch {
+      guard.restore({ userEdited: ctx.userEdited, reason: "operation_failed" });
+      return { ok: false, reason: "operation_failed" };
     }
-    if (appeared.reason && appeared.reason !== "verification_timeout") return { ok: false, reason: appeared.reason };
-    const freshLayer = appeared.value ? layerOf(appeared.value, { anchor: ctx.el, zone, beforeSnapshot }) : null;
-    const dismiss = async () => {
-      if (prevInputVal !== null && inputEl?.isConnected && String(inputEl.value ?? "") !== prevInputVal && !h.stop(ctx)) {
-        h.write(inputEl, prevInputVal);
-        h.input(inputEl);
-      }
-      if (freshLayer) await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h);
-    };
-    return { ok: true, beforeSnapshot, freshLayer, dismiss };
   }
 
   // ---------- 核心执行器（兜底第二问 + 配方 op 回放共用） ----------
@@ -1173,173 +1383,221 @@
     const helpers = h.helpers || scope.ResumeProAIHelpers;
     const custom = customApi();
     const isRecipe = Boolean(options.recipeOp);
+    const guard = createValueGuard(options.savedValues, h);
+    guard.remember(ctx.el);
 
     let kind, dateMethod, triggerSpec, inputSpec, popupSpec, optionSpec, confirmSpec, displaySpec;
     let livePopup = null, liveConfirm = null, liveDisplay = null, liveInput = null, liveZone = null;
     let beforeSnapshot = null;
-
-    if (isRecipe) {
-      const op = options.recipeOp;
-      if (!op || !OP_KINDS.has(op.kind)) return { reason: "unsupported_control" };
-      kind = op.kind;
-      dateMethod = op.dateMethod || null;
-      triggerSpec = op.trigger || null;
-      inputSpec = op.input || null;
-      popupSpec = op.popup || null;
-      optionSpec = op.option || null;
-      confirmSpec = op.confirm || null;
-      displaySpec = op.display || null;
-      liveZone = zoneOf(ctx.el, (el) => liveVisible(el, h.visible, exclude), exclude);
-    } else {
-      const { step1, step2, outline1, outline2, meta } = options;
-      if (!step1?.valid || !step2?.valid || step1.giveUp || step2.giveUp || step1.forbiddenPick || step2.forbiddenPick) {
-        return { reason: "unsupported_control" };
-      }
-      kind = OP_KINDS.has(step2.kind) ? step2.kind : OP_KINDS.has(step1.kind) ? step1.kind : "";
-      if (!kind) return { reason: "unsupported_control" };
-      dateMethod = step2.dateMethod || null;
-      liveZone = outline2?.zone?.isConnected ? outline2.zone : outline1?.zone?.isConnected ? outline1.zone : zoneOf(ctx.el, (el) => liveVisible(el, h.visible, exclude), exclude);
-
-      const trigEl = step1.trigger ? outline1?.elements?.get(step1.trigger) : null;
-      const inEl = step1.input ? outline1?.elements?.get(step1.input) : null;
-      if ((trigEl && forbiddenReason(trigEl, url)) || (inEl && forbiddenReason(inEl, url))) return { reason: "unsupported_control" };
-      triggerSpec = trigEl ? describeNode(trigEl, { anchor: ctx.el, zone: outline1?.zone || liveZone }) : null;
-      inputSpec = inEl ? describeNode(inEl, { anchor: ctx.el, zone: outline1?.zone || liveZone }) : null;
-      liveInput = inEl?.isConnected ? inEl : null;
-
-      livePopup = step2.popup ? outline2?.elements?.get(step2.popup) : null;
-      liveConfirm = step2.confirm ? outline2?.elements?.get(step2.confirm) : null;
-      liveDisplay = step2.display ? outline2?.elements?.get(step2.display) : null;
-      if ((livePopup && forbiddenReason(livePopup, url)) || (liveConfirm && forbiddenReason(liveConfirm, url))) return { reason: "unsupported_control" };
-
-      popupSpec = meta?.nodes?.get(step2.popup)?.popupSpec || (livePopup ? describePopup(livePopup, { zone: liveZone }) : null);
-      optionSpec = meta?.optionSpecFor?.(step2.popup, step2.option)
-        || (livePopup && step2.option ? describeOptionItem(livePopup, outline2?.elements?.get(step2.option), { isVisible: h.visible }) : null);
-      confirmSpec = step2.confirm ? (meta?.nodes?.get(step2.confirm)?.confirmSpec || (liveConfirm ? describeConfirm(liveConfirm, { url }) : null)) : null;
-      displaySpec = step2.display ? (meta?.nodes?.get(step2.display)?.nodeSpec || (liveDisplay ? describeNode(liveDisplay, { anchor: ctx.el, zone: liveZone }) : null)) : null;
-      beforeSnapshot = outline1?.snapshot || null;
-    }
-
-    // 1. 直接打字型日期（不需要弹层）：
-    if (kind === "date" && dateMethod === "type") {
-      const targetInput = (liveInput?.isConnected ? liveInput : null)
-        || (inputSpec ? locateNode(inputSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null)
-        || (ctx.el.tagName === "INPUT" ? ctx.el : null);
-      if (targetInput && !targetInput.readOnly && !targetInput.disabled && !forbiddenReason(targetInput, url)) {
-        const rawDate = helpers?.rangeDateValue?.(desiredValue, [ctx.entry?.binding?.label, targetInput.getAttribute("placeholder")].filter(Boolean).join(" ")) ?? desiredValue;
-        const target = dateTarget(rawDate, helpers);
-        if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
-        const mode = target.d ? "date" : target.m ? "month" : "year";
-        const expected = mode === "date" ? `${target.y}-${pad2(target.m)}-${pad2(target.d)}` : mode === "month" ? `${target.y}-${pad2(target.m)}` : String(target.y);
-        const stopped = h.stop(ctx, true);
-        if (stopped) return { reason: stopped };
-        h.focus(targetInput);
-        h.write(targetInput, expected, ctx);
-        h.input(targetInput);
-        const View = doc.defaultView;
-        if (View?.KeyboardEvent) targetInput.dispatchEvent(new View.KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
-        const displayEl = (liveDisplay?.isConnected ? liveDisplay : null)
-          || (displaySpec ? locateNode(displaySpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url, allowForbidden: true }) : null) || targetInput;
-        const numeric = (text) => helpers?.numericDateText?.(text) ?? text;
-        const accepted = () => readDisplayValues(displayEl, ctx.el, null, h.visible).some((v) => shownDate(numeric(v), mode) === expected);
-        const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
-        return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
-      }
-    }
-
-    // 2. 确保弹层已打开（单控件常驻开着可直接用；多控件批处理或配方回放时按结构重新点开并定位）。
-    let popupEl = livePopup && livePopup.isConnected && h.visible(livePopup) && !livePopup.contains(ctx.el) && !forbiddenReason(livePopup, url) ? livePopup : null;
-    if (!popupEl) {
-      beforeSnapshot = captureBeforeSnapshot(ctx.el, { isVisible: h.visible, exclude });
-      liveZone = beforeSnapshot.zone;
-      const trigEl = triggerSpec ? locateNode(triggerSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null;
-      const inEl = (liveInput?.isConnected ? liveInput : null)
-        || (inputSpec ? locateNode(inputSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null);
-      if (triggerSpec && !trigEl && !(kind === "autocomplete" && inEl)) return { reason: "options_not_rendered" };
-      if (trigEl && forbiddenReason(trigEl, url)) return { reason: "unsupported_control" };
-      if (inEl && forbiddenReason(inEl, url)) return { reason: "unsupported_control" };
-
-      if (kind === "autocomplete" && inEl && inEl.tagName === "INPUT" && !inEl.readOnly && !inEl.disabled) {
-        h.focus(inEl);
-        if (trigEl && trigEl !== inEl) {
-          const why = h.click(trigEl, ctx);
-          if (why) return { reason: why };
-        }
-        h.type(inEl, squash(desiredValue), ctx);
-      } else if (trigEl) {
-        const why = h.click(trigEl, ctx);
-        if (why) return { reason: why };
-      } else {
-        return { reason: "unsupported_control" };
-      }
-      const findPop = () => locatePopup(popupSpec, {
-        doc, anchor: ctx.el, zone: liveZone, beforeSnapshot, isVisible: h.visible, exclude, optionSpec, url
-      });
-      let opened = await h.waitUntil(ctx, doc.documentElement, findPop, Boolean, Math.min(200, h.timeoutMs ?? 200));
-      if (opened.reason === "verification_timeout" && trigEl && trigEl !== ctx.el && trigEl.contains(ctx.el)
-        && !forbiddenReason(ctx.el, url) && !h.stop(ctx, true)) {
-        const innerWhy = h.click(ctx.el, ctx);
-        if (innerWhy) return { reason: innerWhy };
-        opened = await h.waitUntil(ctx, doc.documentElement, findPop, Boolean);
-      }
-      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
-      popupEl = opened.value;
-      liveConfirm = null;
-    }
-
-    if (!popupEl || popupEl.contains(ctx.el) || forbiddenReason(popupEl, url)) return { reason: "unsupported_control" };
-    if (!optionSpec) return { reason: "unsupported_control" };
-
-    const layerEl = layerOf(popupEl, { anchor: ctx.el, zone: liveZone, beforeSnapshot });
-    ctx.popup = layerEl || popupEl;
-    const displayEl = (liveDisplay?.isConnected ? liveDisplay : null)
-      || (displaySpec ? locateNode(displaySpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url, allowForbidden: true }) : null)
-      || ctx.el;
-    const getConfirm = () => {
-      if (!confirmSpec && !liveConfirm) return null;
-      if (liveConfirm && liveConfirm.isConnected && h.visible(liveConfirm) && !forbiddenReason(liveConfirm, url)) return liveConfirm;
-      return confirmSpec ? locateConfirm(confirmSpec, { layerEl, popupEl, isVisible: h.visible, url }) : null;
+    let activeLayer = null;
+    const cleanup = async (reason = "") => {
+      guard.restore({ userEdited: ctx.userEdited, reason });
+      if (activeLayer) await dismissPopup(ctx, activeLayer, ctx.el, liveZone, h, { force: true });
     };
 
-    const englishLevel = Boolean(helpers?.isEnglishLevelLabel?.(ctx.entry?.binding?.label));
-    const clickOptionNode = (node) => {
-      const target = custom?.optionTarget ? custom.optionTarget(node) : node;
-      const hit = target && !forbiddenReason(target, url) ? target : node;
-      if (!hit || forbiddenReason(hit, url)) return "unsupported_control";
-      return h.click(hit, ctx, true);
-    };
-    const clickConfirmIfNeeded = () => {
-      if (!confirmSpec && !liveConfirm) return "";
-      const btn = getConfirm();
-      if (!btn || forbiddenReason(btn, url)) return "selection_not_committed";
-      const txt = squash(btn.textContent || btn.getAttribute("aria-label") || "");
-      if (CONFIRM_DENY.test(txt)) return "unsupported_control";
-      return h.click(btn, ctx, true);
-    };
-
-    let outcome;
     try {
+      if (isRecipe) {
+        const op = options.recipeOp;
+        if (!op || !OP_KINDS.has(op.kind)) return { reason: "unsupported_control" };
+        if (op.confirm && !isAllowedConfirmText(op.confirm.text)) return { reason: "unsupported_control" };
+        kind = op.kind;
+        dateMethod = op.dateMethod || null;
+        triggerSpec = op.trigger || null;
+        inputSpec = op.input || null;
+        popupSpec = op.popup || null;
+        optionSpec = op.option || null;
+        confirmSpec = op.confirm || null;
+        displaySpec = op.display || null;
+        liveZone = zoneOf(ctx.el, (el) => liveVisible(el, h.visible, exclude), exclude);
+      } else {
+        const { step1, step2, outline1, outline2, meta } = options;
+        if (!step1?.valid || !step2?.valid || step1.giveUp || step2.giveUp || step1.forbiddenPick || step2.forbiddenPick) {
+          await cleanup("unsupported_control");
+          return { reason: "unsupported_control" };
+        }
+        kind = OP_KINDS.has(step2.kind) ? step2.kind : OP_KINDS.has(step1.kind) ? step1.kind : "";
+        if (!kind) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+        dateMethod = step2.dateMethod || null;
+        liveZone = outline2?.zone?.isConnected ? outline2.zone : outline1?.zone?.isConnected ? outline1.zone : zoneOf(ctx.el, (el) => liveVisible(el, h.visible, exclude), exclude);
+
+        const trigEl = step1.trigger ? outline1?.elements?.get(step1.trigger) : null;
+        const inEl = step1.input ? outline1?.elements?.get(step1.input) : null;
+        if ((trigEl && forbiddenReason(trigEl, url)) || (inEl && forbiddenReason(inEl, url))) {
+          await cleanup("unsupported_control");
+          return { reason: "unsupported_control" };
+        }
+        triggerSpec = trigEl ? describeNode(trigEl, { anchor: ctx.el, zone: outline1?.zone || liveZone }) : null;
+        inputSpec = inEl ? describeNode(inEl, { anchor: ctx.el, zone: outline1?.zone || liveZone }) : null;
+        liveInput = inEl?.isConnected ? inEl : null;
+        guard.remember(liveInput);
+
+        livePopup = step2.popup ? outline2?.elements?.get(step2.popup) : null;
+        liveConfirm = step2.confirm ? outline2?.elements?.get(step2.confirm) : null;
+        liveDisplay = step2.display ? outline2?.elements?.get(step2.display) : null;
+        if ((livePopup && forbiddenReason(livePopup, url)) || (liveConfirm && forbiddenReason(liveConfirm, url))) {
+          await cleanup("unsupported_control");
+          return { reason: "unsupported_control" };
+        }
+
+        popupSpec = meta?.nodes?.get(step2.popup)?.popupSpec || (livePopup ? describePopup(livePopup, { zone: liveZone }) : null);
+        optionSpec = meta?.optionSpecFor?.(step2.popup, step2.option)
+          || (livePopup && step2.option ? describeOptionItem(livePopup, outline2?.elements?.get(step2.option), { isVisible: h.visible }) : null);
+        confirmSpec = step2.confirm ? (meta?.nodes?.get(step2.confirm)?.confirmSpec || (liveConfirm ? describeConfirm(liveConfirm, { url }) : null)) : null;
+        if (step2.confirm && !confirmSpec) {
+          activeLayer = livePopup?.isConnected ? layerOf(livePopup, { anchor: ctx.el, zone: liveZone, beforeSnapshot: outline1?.snapshot || null }) : null;
+          await cleanup("unsupported_control");
+          return { reason: "unsupported_control" };
+        }
+        displaySpec = step2.display ? (meta?.nodes?.get(step2.display)?.nodeSpec || (liveDisplay ? describeNode(liveDisplay, { anchor: ctx.el, zone: liveZone }) : null)) : null;
+        beforeSnapshot = outline1?.snapshot || null;
+      }
+
+      // 1. 直接打字型日期（不需要弹层）：
+      if (kind === "date" && dateMethod === "type") {
+        const targetInput = (liveInput?.isConnected ? liveInput : null)
+          || (inputSpec ? locateNode(inputSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null)
+          || (ctx.el.tagName === "INPUT" ? ctx.el : null);
+        if (targetInput && !targetInput.readOnly && !targetInput.disabled && !forbiddenReason(targetInput, url)) {
+          guard.remember(targetInput);
+          const rawDate = helpers?.rangeDateValue?.(desiredValue, [ctx.entry?.binding?.label, targetInput.getAttribute("placeholder")].filter(Boolean).join(" ")) ?? desiredValue;
+          const target = dateTarget(rawDate, helpers);
+          if (!target || target.y < 1900 || target.y > 2100) { await cleanup("invalid_date"); return { reason: "invalid_date" }; }
+          const mode = target.d ? "date" : target.m ? "month" : "year";
+          const expected = mode === "date" ? `${target.y}-${pad2(target.m)}-${pad2(target.d)}` : mode === "month" ? `${target.y}-${pad2(target.m)}` : String(target.y);
+          const stopped = h.stop(ctx, true);
+          if (stopped) { await cleanup(stopped); return { reason: stopped }; }
+          h.focus(targetInput);
+          h.write(targetInput, expected, ctx);
+          h.input(targetInput);
+          const displayEl = (liveDisplay?.isConnected ? liveDisplay : null)
+            || (displaySpec ? locateNode(displaySpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url, allowForbidden: true }) : null) || targetInput;
+          const numeric = (text) => helpers?.numericDateText?.(text) ?? text;
+          const matchesPrecision = (v) => {
+            const n = numeric(v);
+            if (shownDate(n, mode) !== expected) return false;
+            if (mode === "month" && shownDate(n, "date")) return false;
+            if (mode === "year" && shownDate(n, "month")) return false;
+            return true;
+          };
+          const View = doc.defaultView;
+          if (View?.KeyboardEvent) targetInput.dispatchEvent(new View.KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+          const accepted = () => readDisplayValues(displayEl, ctx.el, null, h.visible).some(matchesPrecision);
+          const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
+          if (done.reason) {
+            const r = done.reason === "verification_timeout" ? "selection_not_committed" : done.reason;
+            await cleanup(r);
+            return { reason: r };
+          }
+          return { accepted, cleanup };
+        }
+      }
+
+      // 2. 确保弹层已打开（单控件常驻开着可直接用；多控件批处理或配方回放时按结构重新点开并定位）。
+      let popupEl = livePopup && livePopup.isConnected && h.visible(livePopup) && !livePopup.contains(ctx.el) && !forbiddenReason(livePopup, url) ? livePopup : null;
+      if (!popupEl) {
+        beforeSnapshot = captureBeforeSnapshot(ctx.el, { isVisible: h.visible, exclude });
+        liveZone = beforeSnapshot.zone;
+        const trigEl = triggerSpec ? locateNode(triggerSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null;
+        const inEl = (liveInput?.isConnected ? liveInput : null)
+          || (inputSpec ? locateNode(inputSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null);
+        guard.remember(inEl);
+        if (triggerSpec && !trigEl && !(kind === "autocomplete" && inEl)) { await cleanup("options_not_rendered"); return { reason: "options_not_rendered" }; }
+        if (trigEl && forbiddenReason(trigEl, url)) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+        if (inEl && forbiddenReason(inEl, url)) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+
+        if (kind === "autocomplete" && inEl && inEl.tagName === "INPUT" && !inEl.readOnly && !inEl.disabled) {
+          h.focus(inEl);
+          if (trigEl && trigEl !== inEl) {
+            const why = h.click(trigEl, ctx);
+            if (why) { await cleanup(why); return { reason: why }; }
+          }
+          h.type(inEl, squash(desiredValue), ctx);
+        } else if (trigEl) {
+          const why = h.click(trigEl, ctx);
+          if (why) { await cleanup(why); return { reason: why }; }
+        } else {
+          await cleanup("unsupported_control");
+          return { reason: "unsupported_control" };
+        }
+        const findPop = () => locatePopup(popupSpec, {
+          doc, anchor: ctx.el, zone: liveZone, beforeSnapshot, isVisible: h.visible, exclude, optionSpec, url
+        });
+        let opened = await h.waitUntil(ctx, doc.documentElement, findPop, Boolean, Math.min(200, h.timeoutMs ?? 200));
+        if (opened.reason === "verification_timeout" && trigEl && trigEl !== ctx.el && trigEl.contains(ctx.el)
+          && !forbiddenReason(ctx.el, url) && !h.stop(ctx, true)) {
+          const innerWhy = h.click(ctx.el, ctx);
+          if (innerWhy) { await cleanup(innerWhy); return { reason: innerWhy }; }
+          opened = await h.waitUntil(ctx, doc.documentElement, findPop, Boolean);
+        }
+        if (opened.reason) {
+          const r = opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason;
+          await cleanup(r);
+          return { reason: r };
+        }
+        popupEl = opened.value;
+        liveConfirm = null;
+      }
+
+      if (!popupEl || popupEl.contains(ctx.el) || forbiddenReason(popupEl, url)) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+      const layerEl = layerOf(popupEl, { anchor: ctx.el, zone: liveZone, beforeSnapshot });
+      activeLayer = layerEl || popupEl;
+      ctx.popup = activeLayer;
+      if (!optionSpec) { await cleanup("unsupported_control"); return { reason: "unsupported_control" }; }
+
+      const displayEl = (liveDisplay?.isConnected ? liveDisplay : null)
+        || (displaySpec ? locateNode(displaySpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url, allowForbidden: true }) : null)
+        || ctx.el;
+      const getConfirm = () => {
+        if (!confirmSpec && !liveConfirm) return null;
+        if (liveConfirm && liveConfirm.isConnected && h.visible(liveConfirm)
+          && isAllowedConfirmEl(liveConfirm, { layerEl, popupEl, url })) return liveConfirm;
+        return confirmSpec ? locateConfirm(confirmSpec, { layerEl, popupEl, isVisible: h.visible, url }) : null;
+      };
+      // 如果指定了确定按钮却找不到弹层内符合白名单的按钮，直接放弃而不点任何东西。
+      if ((confirmSpec || liveConfirm) && !getConfirm()) {
+        await cleanup("unsupported_control");
+        return { reason: "unsupported_control" };
+      }
+
+      const englishLevel = Boolean(helpers?.isEnglishLevelLabel?.(ctx.entry?.binding?.label));
+      const clickOptionNode = (node) => {
+        const target = custom?.optionTarget ? custom.optionTarget(node) : node;
+        const hit = target && !forbiddenReason(target, url) ? target : node;
+        if (!hit || forbiddenReason(hit, url)) return "unsupported_control";
+        return h.click(hit, ctx, true);
+      };
+      const clickConfirmIfNeeded = () => {
+        if (!confirmSpec && !liveConfirm) return "";
+        const btn = getConfirm();
+        // 点击前再次用统一白名单 + 禁用词 + 弹层归属核对一次。
+        if (!btn || !isAllowedConfirmEl(btn, { layerEl, popupEl, url })) return "unsupported_control";
+        return h.click(btn, ctx, true);
+      };
+
+      let outcome;
       if (kind === "select") {
-        outcome = await runSelect(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, englishLevel, helpers, custom, url, clickOptionNode, clickConfirmIfNeeded });
+        outcome = await runSelect(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, englishLevel, helpers, custom, url, guard, clickOptionNode, clickConfirmIfNeeded });
       } else if (kind === "multi-select") {
         outcome = await runMultiSelect(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, englishLevel, helpers, custom, url, liveZone, clickOptionNode, clickConfirmIfNeeded });
       } else if (kind === "cascader") {
         outcome = await runCascader(ctx, desiredValue, h, { popupEl, layerEl, popupSpec, optionSpec, displayEl, helpers, custom, url, clickOptionNode, clickConfirmIfNeeded });
       } else if (kind === "autocomplete") {
-        outcome = await runAutocomplete(ctx, desiredValue, h, { popupEl, layerEl, popupSpec, optionSpec, displayEl, inputEl: liveInput || (inputSpec ? locateNode(inputSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null), helpers, custom, url, doc, liveZone, beforeSnapshot, exclude, clickOptionNode });
+        outcome = await runAutocomplete(ctx, desiredValue, h, { popupEl, layerEl, popupSpec, optionSpec, displayEl, inputEl: liveInput || (inputSpec ? locateNode(inputSpec, { anchor: ctx.el, zone: liveZone, isVisible: h.visible, url }) : null), helpers, custom, url, doc, liveZone, beforeSnapshot, exclude, guard, clickOptionNode });
       } else if (kind === "date") {
-        outcome = await runDateGrid(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, liveZone, helpers, url, clickConfirmIfNeeded });
+        outcome = await runDateGrid(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, liveZone, helpers, url, guard, clickConfirmIfNeeded });
       } else {
         outcome = { reason: "unsupported_control" };
       }
-    } catch {
-      outcome = { reason: "operation_failed" };
-    }
 
-    if (outcome?.reason && !h.stop(ctx)) {
-      await dismissPopup(ctx, layerEl || popupEl, ctx.el, liveZone, h);
+      if (outcome?.reason) {
+        await cleanup(outcome.reason);
+        return outcome;
+      }
+      return { ...outcome, cleanup };
+    } catch {
+      await cleanup("operation_failed");
+      return { reason: "operation_failed" };
     }
-    return outcome;
   }
 
   function matchFromList(list, value, ctx, helpers, custom, englishLevel, exactOnly = false) {
@@ -1351,7 +1609,7 @@
     return idx >= 0 ? { option: list[idx] } : { reason: "no_option_match" };
   }
 
-  async function runSelect(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, englishLevel, helpers, custom, url, clickOptionNode, clickConfirmIfNeeded }) {
+  async function runSelect(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, englishLevel, helpers, custom, url, guard, clickOptionNode, clickConfirmIfNeeded }) {
     const doc = ctx.el.ownerDocument;
     const read = () => locateOptions(popupEl, optionSpec, { isVisible: h.visible, url });
     const ready = await h.waitUntil(ctx, doc.documentElement, read, (list) => list.length > 0);
@@ -1363,6 +1621,7 @@
       const searchIn = Array.from((layerEl || popupEl).querySelectorAll("input")).find((el) => h.visible(el) && !el.readOnly && !el.disabled
         && ["text", "search"].includes(el.type) && !forbiddenReason(el, url));
       if (searchIn) {
+        guard?.remember(searchIn);
         const beforeSig = list.map((o) => o.full).join("\n");
         const query = helpers?.optionSearchText ? helpers.optionSearchText(desiredValue) : squash(desiredValue);
         h.write(searchIn, query, ctx);
@@ -1484,9 +1743,10 @@
     return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
   }
 
-  async function runAutocomplete(ctx, desiredValue, h, { popupEl, layerEl, popupSpec, optionSpec, displayEl, inputEl, helpers, custom, url, doc, liveZone, beforeSnapshot, exclude, clickOptionNode }) {
+  async function runAutocomplete(ctx, desiredValue, h, { popupEl, layerEl, popupSpec, optionSpec, displayEl, inputEl, helpers, custom, url, doc, liveZone, beforeSnapshot, exclude, guard, clickOptionNode }) {
     const wanted = squash(desiredValue);
     const box = inputEl && inputEl.isConnected ? inputEl : (ctx.el.tagName === "INPUT" ? ctx.el : null);
+    guard?.remember(box);
     let currentPopup = popupEl;
     if (box && !box.readOnly && !box.disabled && !forbiddenReason(box, url) && squash(box.value) !== wanted) {
       h.focus(box);
@@ -1502,14 +1762,58 @@
     if (ready.reason) return { reason: ready.reason === "verification_timeout" ? "options_not_rendered" : ready.reason };
     const found = matchFromList(ready.value, wanted, ctx, helpers, custom, false, true);
     if (!found.option) return { reason: found.reason || "no_option_match" };
-    const why = clickOptionNode(found.option.node);
-    if (why) return { reason: why };
-    const accepted = () => readDisplayValues(displayEl, ctx.el, currentPopup, h.visible).some((val) => textMatchesChoice(val, found.option, wanted, helpers, false));
-    const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
-    return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
+
+    // #677 评审 7：不能把搜索输入框里刚打进去的词当成已选值，必须有独立选中证据：
+    // 1. 模型指的独立 display 元素（排除搜索框本身）显示了选中值；或
+    // 2. 弹层关闭，且该选项进入了选中状态（aria-selected / aria-checked / selected 类名）。
+    const optionNode = found.option.node;
+    const wasSelected = optionMarkedSelected(optionNode);
+    let selectedObserved = false;
+    const checkSelected = () => {
+      if (selectedObserved) return;
+      if (!wasSelected && optionMarkedSelected(optionNode)) {
+        selectedObserved = true;
+        return;
+      }
+      if (!optionNode.isConnected && currentPopup?.isConnected) {
+        const matched = Array.from(currentPopup.querySelectorAll(optionSpec.tag)).find((el) =>
+          optionMarkedSelected(el) && textMatchesChoice(el.textContent, found.option, wanted, helpers, false)
+        );
+        if (matched) selectedObserved = true;
+      }
+    };
+    const Observer = doc.defaultView?.MutationObserver || (typeof MutationObserver === "function" ? MutationObserver : null);
+    let obs = null;
+    if (Observer && currentPopup) {
+      obs = new Observer(checkSelected);
+      obs.observe(currentPopup, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-selected", "aria-checked", "class"] });
+    }
+    try {
+      const why = clickOptionNode(optionNode);
+      checkSelected();
+      if (why) return { reason: why };
+      const separateDisplayOk = () => Boolean(displayEl && displayEl !== box && displayEl.isConnected)
+        && readDisplayValuesExcluding(displayEl, box, currentPopup, h.visible).some((val) => textMatchesChoice(val, found.option, wanted, helpers, false));
+      const popupClosed = () => !currentPopup.isConnected || !h.visible(currentPopup);
+      const accepted = () => {
+        checkSelected();
+        if (separateDisplayOk()) return true;
+        if (popupClosed() && selectedObserved) {
+          return !box || !box.isConnected || textMatchesChoice(box.value, found.option, wanted, helpers, false);
+        }
+        return false;
+      };
+      const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
+      if (done.reason) return { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason };
+      // 触发失焦以检测 revertOnBlur 类的未真正提交行为。
+      if (box && box.isConnected && doc.activeElement === box) h.blur(box);
+      return { accepted };
+    } finally {
+      obs?.disconnect();
+    }
   }
 
-  async function runDateGrid(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, liveZone, helpers, url, clickConfirmIfNeeded }) {
+  async function runDateGrid(ctx, desiredValue, h, { popupEl, layerEl, optionSpec, displayEl, liveZone, helpers, url, guard, clickConfirmIfNeeded }) {
     const doc = ctx.el.ownerDocument;
     const hint = [ctx.entry?.binding?.label, ctx.el?.getAttribute?.("placeholder"), ctx.el?.getAttribute?.("aria-label")].filter(Boolean).join(" ");
     const raw = helpers?.rangeDateValue?.(desiredValue, hint) ?? desiredValue;
@@ -1525,40 +1829,52 @@
       return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
     }
 
+    // #677 评审 9：严格匹配目标精度——完整日期（YYYY-MM-DD）只在日面板选到那一天才算成功，
+    // 月、年面板不算；月份值（YYYY-MM）绝不在日面板上补 1 号当成对上。
     const target = dateTarget(raw, helpers);
     if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
+    const targetPrecision = target.d ? "date" : target.m ? "month" : "year";
     const inspect = () => inspectCalendarGrid(calLayer, popupEl, optionSpec, { isVisible: h.visible, url });
     let view = inspect();
     if (!view.mode) return { reason: "unsupported_control" };
-    const mode = view.mode;
-    if (mode !== "year" && !target.m) return { reason: "invalid_date" };
-    const dayDefaulted = mode === "date" && !target.d;
-    const want = { y: target.y, m: target.m || 1, d: target.d || 1 };
-    const expected = mode === "date" ? `${want.y}-${pad2(want.m)}-${pad2(want.d)}` : mode === "month" ? `${want.y}-${pad2(want.m)}` : String(want.y);
+    if (view.mode !== targetPrecision) return { reason: "invalid_date" };
+
+    const want = { y: target.y, m: target.m || 0, d: target.d || 0 };
+    const expected = targetPrecision === "date" ? `${want.y}-${pad2(want.m)}-${pad2(want.d)}`
+      : targetPrecision === "month" ? `${want.y}-${pad2(want.m)}` : String(want.y);
     const numeric = (text) => helpers?.numericDateText?.(text) ?? text;
-    const accepted = () => readDisplayValues(displayEl, ctx.el, calLayer, h.visible).some((v) => shownDate(numeric(v), mode) === expected);
+    const matchesPrecision = (v) => {
+      const n = numeric(v);
+      if (shownDate(n, targetPrecision) !== expected) return false;
+      if (targetPrecision === "month" && shownDate(n, "date")) return false;
+      if (targetPrecision === "year" && shownDate(n, "month")) return false;
+      return true;
+    };
+    const accepted = () => readDisplayValues(displayEl, ctx.el, calLayer, h.visible).some(matchesPrecision);
 
     const editableInput = Array.from((liveZone || ctx.el).querySelectorAll ? (liveZone || ctx.el).querySelectorAll("input") : [])
       .concat(ctx.el.tagName === "INPUT" ? [ctx.el] : [])
       .find((el) => !el.readOnly && !el.disabled && ["text", "search"].includes(el.type) && !forbiddenReason(el, url));
 
+    // 只在当前面板正好是目标精度时才返回可提交的格子；更粗的面板（年/月）只作钻取导航，不算最终选中。
     const clickTargetCell = () => {
       view = inspect();
-      if (view.mode === "date" && (!view.headYear || view.headYear === want.y) && (!view.headMonth || view.headMonth === want.m)) {
+      if (view.mode !== targetPrecision) return null;
+      if (targetPrecision === "date" && (!view.headYear || view.headYear === want.y) && (!view.headMonth || view.headMonth === want.m)) {
         return view.pickDay(want.d);
       }
-      if (view.mode === "month" && (!view.headYear || view.headYear === want.y)) {
+      if (targetPrecision === "month" && (!view.headYear || view.headYear === want.y)) {
         const hits = view.months.filter((c) => c.value === want.m && !c.disabled);
         return hits.length === 1 ? hits[0].node : null;
       }
-      if (view.mode === "year") {
+      if (targetPrecision === "year") {
         const hits = view.years.filter((c) => c.value === want.y && !c.disabled);
         return hits.length === 1 ? hits[0].node : null;
       }
       return null;
     };
 
-    // 逐级翻到目标年月再点格子。
+    // 逐级翻到目标年月（以及从粗面板钻取到目标精度面板）再点格子。
     for (let step = 0; step < 40; step += 1) {
       if (!calLayer.isConnected || !h.visible(calLayer)) break;
       const cell = clickTargetCell();
@@ -1580,10 +1896,18 @@
       } else if (view.mode === "month") {
         if (view.headYear && view.headYear !== want.y) {
           nav = view.button("year", want.y < view.headYear ? -1 : 1) || view.headYearNode;
+        } else if (targetPrecision === "date") {
+          const hits = view.months.filter((c) => c.value === want.m && !c.disabled);
+          if (hits.length === 1) nav = hits[0].node;
         }
       } else if (view.mode === "year") {
-        const ys = view.years.map((c) => c.value);
-        if (ys.length) nav = view.button("year", want.y < Math.min(...ys) ? -1 : 1);
+        const hits = view.years.filter((c) => c.value === want.y && !c.disabled);
+        if (hits.length === 1 && targetPrecision !== "year") {
+          nav = hits[0].node;
+        } else {
+          const ys = view.years.map((c) => c.value);
+          if (ys.length) nav = view.button("year", want.y < Math.min(...ys) ? -1 : 1);
+        }
       }
       if (!nav || forbiddenReason(nav, url)) break;
       const sig = () => {
@@ -1600,6 +1924,7 @@
     let done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean, Math.min(200, h.timeoutMs ?? 200));
     // 部分带可编辑框的日历（如简道云）需要先往框里输入日期让日历定位，再点选对应格子才提交。
     if (done.reason === "verification_timeout" && editableInput && calLayer.isConnected && h.visible(calLayer) && !h.stop(ctx, true)) {
+      guard?.remember(editableInput);
       h.write(editableInput, expected, ctx);
       h.input(editableInput);
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1613,17 +1938,18 @@
       }
     }
     if (done.reason) return { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason };
-    return { accepted, dayDefaulted };
+    return { accepted };
   }
 
   const api = {
     DEFAULT_URL, KINDS, FAMILIES, FIELDS, REF_FIELDS, ACTION_FIELDS, OP_KINDS, FALLBACK_REASONS,
-    USER_BUDGET_BYTES, MAX_BATCH_ITEMS, CONFIRM_DENY,
+    USER_BUDGET_BYTES, MAX_BATCH_ITEMS, FORBIDDEN_SPEC_TAGS, CONFIRM_ALLOW, CONFIRM_DENY,
     SYSTEM_PROMPT, BATCH_SYSTEM_PROMPT,
     shouldFallback, forbiddenReason, localOutline, captureBeforeSnapshot,
-    systemPromptFor, userPrompt, batchUserPrompt, fitBatchItems,
+    isAllowedConfirmText, isAllowedConfirmEl,
+    systemPromptFor, userPrompt, batchUserPrompt, packBatchItems, fitBatchItems,
     parseAnswer, parseBatchAnswers, applyForbidden, canOpenFromStep1,
-    captureOutlineMeta, buildRecipeOp, openForStep2, execute,
+    captureOutlineMeta, buildRecipeOp, openForStep2, execute, restoreSavedValues,
     // 供测试和回放使用的结构定位辅助
     locateNode, locatePopup, locateOptions, locateConfirm, readDisplayValues
   };

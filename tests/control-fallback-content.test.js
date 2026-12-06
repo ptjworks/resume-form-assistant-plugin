@@ -583,3 +583,140 @@ test("第 2 批写入前核对拦截的项（blocked）和值问题（no_option_
   assert.equal(page.doc.getElementById("edu-in").value, "");
   assert.equal(page.doc.getElementById("city-in").value, "");
 });
+
+test("#677 评审 5：超过 12 个失败控件被裁掉时记录放弃原因并在状态和诊断里可见", async (t) => {
+  const rows = Array.from({ length: 13 }, (_, i) => `<div class="row"><label for="p${i}">自定义项${i + 1}</label><div id="b${i}" class="c_pick"><input id="p${i}" name="f${i}" readonly placeholder="请选择"><span id="t${i}" class="c_trig">▼</span></div></div>`).join("\n");
+  const html = `<form><h2>基本信息</h2>${rows}</form>`;
+  const page = buildRuntimePage({
+    html,
+    analyze: (msg) => {
+      const fields = [];
+      for (const line of msg.outline.split("\n")) {
+        const m = /^\s*(e\d+)\s+.*←\s*(自定义项\d+)$/.exec(line);
+        if (m) fields.push({ ref: m[1], label: m[2], group: "基本信息", control: "custom-select" });
+      }
+      return { success: true, tierUsed: "strong", spec: { pageState: "editing", fields } };
+    },
+    fill: (msg) => ({
+      success: true,
+      matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: "硕士" })),
+      diagnostics: { ruleMatches: 0, aiMatches: msg.formFields.length, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+    }),
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) answers[item.id] = { valid: true, ...fullAnswer({ kind: "unknown", giveUp: true }) };
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  for (let i = 0; i < 13; i += 1) {
+    const inp = page.doc.getElementById(`p${i}`);
+    const keepEmpty = () => { if (inp.value) inp.value = ""; };
+    inp.addEventListener("input", keepEmpty);
+    inp.addEventListener("change", keepEmpty);
+  }
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 用 handleAiFillClick 直接跑以加速（不触发 13*2s 通用控件等待，用 unsupported_control 直接进兜底）。
+  const deepFields = Array.from({ length: 13 }, (_, i) => ({
+    fieldId: `deep-e${i + 1}`, controlKind: "custom-select", label: `自定义项${i + 1}`, group: "基本信息"
+  }));
+  const fieldMap = new Map();
+  for (let i = 0; i < 13; i += 1) {
+    const el = page.doc.getElementById(`p${i}`);
+    fieldMap.set(`deep-e${i + 1}`, {
+      kind: "element", element: el, root: page.doc.getElementById(`b${i}`), controlKind: "unsupported-custom", deepRef: `e${i + 1}`
+    });
+  }
+  const btn = page.doc.createElement("button");
+  const result = await page.w.ResumeProHighlightTest.handleAiFillClick(
+    { currentTarget: btn }, null,
+    { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+  );
+  const fbCalls = page.aiCalls("AI_CONTROL_FALLBACK");
+  assert.equal(fbCalls.length, 1);
+  assert.equal(fbCalls[0].items.length, 12, "只发前 12 个");
+  assert.equal(result.fallbackDropped, 1, "明确记录裁掉 1 个");
+  assert.match(result.fallbackNote, /数量过多|太多/, "结果说明里能看到原因");
+  const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+  assert.match(status.diagnostics, /数量过多|太多/, "诊断里也能看到放弃原因");
+});
+
+test("#677 评审 7：保存配方 op 前再核一次，事后被页面改回的控件绝不把 op 存进配方", async (t) => {
+  const html = `<form>
+    <h2>基本信息</h2>
+    <div class="row"><label for="name-in">姓名</label><input id="name-in" name="name"></div>
+    <div class="row"><label for="edu-in">最高学历</label><div id="edu-box" class="c_pick_a"><input id="edu-in" name="degree" readonly placeholder="请选择"><span id="edu-trig" class="c_trig_a">▼</span></div></div>
+    <div class="row"><label for="nation-in">民族</label><div id="nation-box" class="c_pick_b"><input id="nation-in" name="nation" readonly placeholder="请选择"><span id="nation-trig" class="c_trig_b">▼</span></div></div>
+  </form>`;
+  const page = buildRuntimePage({
+    html,
+    analyze: (msg) => {
+      const refs = msg.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+      const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+      return {
+        success: true, tierUsed: "strong",
+        spec: {
+          pageState: "editing",
+          fields: [
+            { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+            { ref: refOf("最高学历"), label: "最高学历", group: "基本信息", control: "custom-select" },
+            { ref: refOf("民族"), label: "民族", group: "基本信息", control: "custom-select" }
+          ]
+        }
+      };
+    },
+    fill: (msg) => {
+      const val = { "姓名": "测试用户", "最高学历": "硕士", "民族": "回族" };
+      return {
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: val[f.label] || "" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 3, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      };
+    },
+    fallbackReply: (msg) => {
+      const answers = {};
+      for (const item of msg.items) {
+        if (msg.step === 1) {
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "select", trigger: findRef(item.outline, /span \.c_trig_/) }) };
+        } else {
+          answers[item.id] = {
+            valid: true,
+            ...fullAnswer({
+              kind: "select",
+              popup: findRef(item.outline, /div \.c_list_wrap/),
+              option: findRef(item.outline, /div \.c_opt_cell/),
+              confirm: findRef(item.outline, /button \.c_ok "(?:确定|确认)"/),
+              display: findRef(item.outline, /input\[text\]/)
+            })
+          };
+        }
+      }
+      return { success: true, answers, tierUsed: "strong" };
+    }
+  });
+  t.after(() => page.cleanup());
+  wireCustomPickers(page.doc);
+  // 模拟第二个控件点开时把第一个控件（edu-in）的值悄悄回滚为空：填完当时通过、保存配方前复核会发现被改回。
+  page.doc.getElementById("nation-trig").addEventListener("click", () => {
+    const edu = page.doc.getElementById("edu-in");
+    if (edu.value) edu._resetCommitted();
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 先跑普通填写建立基线（filled=1）。
+  await page.panel({ type: "RESUME_PANEL_FILL" });
+  await page.waitUntil(async () => !(await page.panel({ type: "RESUME_PANEL_STATUS" })).busy);
+  page.doc.getElementById("name-in").value = "";
+
+  await page.panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+  await page.waitUntil(async () => !deep.ACTIVE.includes((await page.panel({ type: "RESUME_PANEL_STATUS" })).deep.phase));
+  assert.equal(page.doc.getElementById("edu-in").value, "");
+  assert.equal(page.doc.getElementById("nation-in").value, "回族");
+  const savedRecipe = page.storageData[recipes.STORAGE_KEY]?.sites?.["jobs.example.test"]?.["/apply/*"];
+  assert.ok(savedRecipe, "民族填上使总数高于基线，配方已保存");
+  const eduField = savedRecipe.fields.find((f) => f.label === "最高学历");
+  const nationField = savedRecipe.fields.find((f) => f.label === "民族");
+  assert.equal(Boolean(eduField?.op), false, "事后被改回的最高学历绝不保存 op");
+  assert.equal(Boolean(nationField?.op), true, "复核仍通过的民族正常保存 op");
+});

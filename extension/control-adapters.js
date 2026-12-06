@@ -1074,7 +1074,7 @@
       try {
         const opened = await fb.openForStep2(ctx, host, options);
         if (!opened?.ok) return result(false, opened?.reason || 'operation_failed', ctx);
-        return { ...result(true, '', ctx), beforeSnapshot: opened.beforeSnapshot, freshLayer: opened.freshLayer, dismiss: opened.dismiss };
+        return { ...result(true, '', ctx), beforeSnapshot: opened.beforeSnapshot, freshLayer: opened.freshLayer, savedValues: opened.savedValues, dismiss: opened.dismiss };
       } catch {
         return result(false, 'operation_failed', ctx);
       } finally {
@@ -1087,16 +1087,25 @@
       if (!fb || !ctx.el) return result(false, 'unsupported_control', ctx);
       if (ctx.el && typeof ctx.el === 'object') checks.delete(ctx.el);
       const refused = stop(ctx, true);
-      if (refused) return result(false, refused, ctx);
+      if (refused) {
+        fb.restoreSavedValues?.(options.savedValues, host, { userEdited: ctx.userEdited, reason: refused });
+        return result(false, refused, ctx);
+      }
       const unwatch = watchFallback(ctx);
+      let outcome = null;
       try {
-        const outcome = await fb.execute(ctx, desiredValue, host, options);
+        outcome = await fb.execute(ctx, desiredValue, host, options);
         if (outcome?.reason) return result(false, outcome.reason, ctx);
         if (outcome?.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
         const verified = await verify(ctx, outcome.accepted);
-        if (verified.ok) checks.set(ctx.el, { ctx, accepted: outcome.accepted });
+        if (!verified.ok) {
+          await outcome.cleanup?.(verified.reason);
+          return verified;
+        }
+        checks.set(ctx.el, { ctx, accepted: outcome.accepted });
         return verified;
       } catch {
+        await outcome?.cleanup?.('operation_failed');
         return result(false, 'operation_failed', ctx);
       } finally {
         unwatch();

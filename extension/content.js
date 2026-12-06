@@ -3775,6 +3775,8 @@
     let aiPending = false;
     let aiDoneAt = null;
     let fallbackRequestId = null;
+    let fallbackDroppedCount = 0;
+    const fallbackDroppedReasons = new Set();
     // 等 AI 期间被改过、没有覆盖的字段名；诊断里只记个数。
     const kept = [];
     let diagnostics = {};
@@ -4969,11 +4971,30 @@
             if (!outline1?.text) continue;
             prepared.push({ ...item, id: `c${prepared.length + 1}`, doc, url: pageUrl, outline1 });
           }
-          const step1Payload = fb.fitBatchItems(1, prepared.map(p => ({
+          const DROP_TEXT = {
+            too_many: "本次失败控件数量过多，未交给 AI",
+            too_large: "控件大纲超出大小限制，未交给 AI"
+          };
+          const markFallbackDropped = (droppedList, map) => {
+            for (const item of droppedList || []) {
+              const p = map.get(item?.item?.id);
+              if (!p) continue;
+              const why = item.reason === "too_large" ? "too_large" : "too_many";
+              fallbackDroppedCount += 1;
+              fallbackDroppedReasons.add(why);
+              const note = DROP_TEXT[why];
+              if (p.controlEntry) {
+                p.controlEntry.reason = p.controlEntry.reason ? `${p.controlEntry.reason}（${note}）` : note;
+              }
+            }
+          };
+          const byId = new Map(prepared.map(p => [p.id, p]));
+          const packed1 = fb.packBatchItems(1, prepared.map(p => ({
             id: p.id, outline: p.outline1.text, refs: [...p.outline1.refs.keys()], forbidden: [...p.outline1.forbidden]
           })));
+          markFallbackDropped(packed1.dropped, byId);
+          const step1Payload = packed1.kept;
           if (step1Payload.length) {
-            const byId = new Map(prepared.map(p => [p.id, p]));
             const makeBeforeWrite = (entry, expectedValue) => (userEdited = false) => {
               if (overwriteDeclined || !isCurrent()) return false;
               const currentValue = fillValueSnapshot(entry);
@@ -5015,7 +5036,7 @@
                   isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element)
                 });
                 if (overwriteDeclined || !isCurrent()) {
-                  if (opened?.ok) await opened.dismiss?.();
+                  if (opened?.ok) await opened.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
                   break;
                 }
                 if (!opened?.ok) continue;
@@ -5043,10 +5064,13 @@
                 }
                 openedList.push({ ...p, opened, outline2, meta2 });
               }
-              const step2Payload = openedList.length && isCurrent() && !overwriteDeclined
-                ? fb.fitBatchItems(2, openedList.map(p => ({
+              const openedById = new Map(openedList.map(p => [p.id, p]));
+              const packed2 = openedList.length && isCurrent() && !overwriteDeclined
+                ? fb.packBatchItems(2, openedList.map(p => ({
                   id: p.id, outline: p.outline2.text, refs: [...p.outline2.refs.keys()], forbidden: [...p.outline2.forbidden]
-                }))) : [];
+                }))) : { kept: [], dropped: [] };
+              markFallbackDropped(packed2.dropped, openedById);
+              const step2Payload = packed2.kept;
               if (step2Payload.length) {
                 button.textContent = "正在识别难操作控件...";
                 fallbackRequestId = `${requestId}-fb-2`;
@@ -5063,7 +5087,7 @@
                 const sentIds = new Set(step2Payload.map(item => item.id));
                 for (const p of openedList) {
                   if (!isCurrent() || overwriteDeclined) {
-                    if (!multi) await p.opened?.dismiss?.();
+                    if (!multi) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
                     break;
                   }
                   const step2 = sentIds.has(p.id) && reply2?.success && reply2.answers
@@ -5075,11 +5099,15 @@
                   const expectedSnap = p.approvedAfterOpen !== undefined ? p.approvedAfterOpen : approvedValues.get(p.element);
                   const res = await controlOperator.operateFallback(p.element, p.match.value, {
                     step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
+                    savedValues: multi ? null : p.opened?.savedValues,
                     url: p.url, exclude,
                     beforeWrite: makeBeforeWrite(p.element, expectedSnap),
                     isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element)
                   });
-                  if (overwriteDeclined || !isCurrent()) break;
+                  if (overwriteDeclined || !isCurrent()) {
+                    if (!multi && !res?.ok) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
+                    break;
+                  }
                   if (res?.ok) {
                     textFillFailures.delete(p.element.element);
                     if (p.labelEntry !== null) {
@@ -5100,7 +5128,8 @@
                       dayDefaultedControls.add(p.element.element);
                       dayDefaulted += 1;
                     }
-                    const op = p.element.deepRef ? fb.buildRecipeOp({
+                    const confirmedForRecipe = Boolean(p.element.deepRef && controlOperator.check(p.element)?.ok);
+                    const op = confirmedForRecipe ? fb.buildRecipeOp({
                       step1: p.step1, step2, outline1: p.outline1, outline2: p.outline2, meta: p.meta2,
                       anchor: p.element.element, url: p.url, redact: strictRedact, isVisible: isVisibleInOwnDocument
                     }) : null;
@@ -5111,7 +5140,7 @@
                     });
                     highlightFilledField(p.element, p.match.value);
                   } else if (!multi) {
-                    await p.opened?.dismiss?.();
+                    await p.opened?.dismiss?.(res?.reason || "");
                   }
                 }
               } else {
@@ -5149,6 +5178,11 @@
         ? "partial" : "success";
       const supplementNote = (supplemented ? `（其中新出现的字段补填 ${supplemented} 项）` : "")
         + (dayDefaulted ? `（${dayDefaulted} 项日期资料里只有年月，已按 1 日填写）` : "");
+      const fallbackDroppedReasonText = fallbackDroppedReasons.has("too_many") && fallbackDroppedReasons.has("too_large")
+        ? "数量过多或大纲超出大小限制"
+        : fallbackDroppedReasons.has("too_large") ? "大纲超出大小限制" : "数量过多";
+      const fallbackDroppedNote = fallbackDroppedCount
+        ? `有 ${fallbackDroppedCount} 个失败控件因${fallbackDroppedReasonText}，没有交给 AI 识别。` : "";
       const unfilledNote = (unfilledLabels.length
         ? `${unfilledLabels.length} 项没填上：${summarizeLabels(unfilledLabels)}，请手动补上。` : '')
         + (unconfirmedCount ? `${unconfirmedCount} 项未确认，请核对网页。` : '')
@@ -5156,7 +5190,8 @@
           + (grownWarning !== response.warning ? grownWarning : '') : '')
         + (kept.length ? `等 AI 时有改动的 ${kept.length} 项没有覆盖：${summarizeLabels(kept)}，请核对。` : '')
         + (missingWorkRows ? `工作/实习经历还差 ${missingWorkRows} 条，可点「辅助新增经历」预览并添加。` : "")
-        + (fallbackBudgetSkipped ? "本次调用次数不足，未对失败控件做进一步识别。" : "");
+        + (fallbackBudgetSkipped ? "本次调用次数不足，未对失败控件做进一步识别。" : "")
+        + fallbackDroppedNote;
       // 补填自己失败、没有列进「请手动补上」的：补填请求的警告放在这几题前面（首轮的警告已经在状态行里）。
       const grownNote = grownWarning && grownWarning !== response.warning ? grownWarning : "";
       const retryNote = retryLeft.length || catchUpLimited
@@ -5293,6 +5328,7 @@
         scannedCustom, cancelled: cancelRequested, overwriteDeclined, assisted: Boolean(assisted),
         // #226 本站配方：命中 / 过期 / 未使用及计数（深度分析保存的结果稍后补上）。
         recipe: recipeUse,
+        fallbackDropped: fallbackDroppedCount ? { count: fallbackDroppedCount, reasons: [...fallbackDroppedReasons] } : null,
         // 总调用次数 = 分析阶段（deep.report.analysisCalls）+ 本次匹配（diagnostics.calls）。
         deep: deep ? { ...deep.report, calls: (Number(deep.report?.analysisCalls) || 0) + (Number(diagnostics.calls) || 0),
           budgetExhausted: Boolean(deep.report?.budgetExhausted || diagnostics.budgetExhausted) } : null };
@@ -5357,10 +5393,20 @@
         }, activeTemplate).catch(() => {});
       }
     }
-    const fallbackOps = verifiedControls.filter(item => item.fallbackOp && !item.recheckFailed).map(item => item.fallbackOp);
+    const fallbackOps = verifiedControls
+      .filter(item => item.fallbackOp && !item.recheckFailed
+        && (!isFieldBindingCurrent(item.element) || Boolean(controlOperator?.check(item.element)?.ok)))
+      .map(item => item.fallbackOp);
+    const fallbackNote = fallbackDroppedCount
+      ? `有 ${fallbackDroppedCount} 个失败控件因${
+        fallbackDroppedReasons.has("too_many") && fallbackDroppedReasons.has("too_large")
+          ? "数量过多或大纲超出大小限制"
+          : fallbackDroppedReasons.has("too_large") ? "大纲超出大小限制" : "数量过多"
+      }，没有交给 AI 识别。` : "";
     return { outcome, filledCount, unconfirmedCount, unfilledCount: unfilledLabels.length, error: failure, overwriteDeclined,
       fieldCount: fieldCount + grown.found, calls: Number(diagnostics.calls) || 0, budgetExhausted: Boolean(diagnostics.budgetExhausted),
-      ...(fallbackOps.length ? { fallbackOps } : {}) };
+      ...(fallbackOps.length ? { fallbackOps } : {}),
+      ...(fallbackDroppedCount ? { fallbackDropped: fallbackDroppedCount, fallbackNote } : {}) };
   }
 
   function summarizeLabels(labels, limit = 5) {
@@ -5603,6 +5649,11 @@
       ...(Number.isInteger(result.earlyFilled) && result.earlyFilled > 0 ? [`AI 返回前先填：${result.earlyFilled} 项`] : []),
       ...(result.missingWorkRows > 0 ? [`工作/实习经历还需新增 ${count(result.missingWorkRows)} 条`] : []),
       ...(result.deep ? formatDeepDiagnostics(result.deep) : []),
+      ...(result.fallbackDropped?.count > 0 ? [`控件兜底：有 ${count(result.fallbackDropped.count)} 个失败控件因${
+        result.fallbackDropped.reasons?.includes("too_many") && result.fallbackDropped.reasons?.includes("too_large")
+          ? "数量过多或大纲超出大小限制"
+          : result.fallbackDropped.reasons?.includes("too_large") ? "大纲超出大小限制" : "数量过多"
+      }，未交给 AI 识别`] : []),
       ...(result.recipe ? [formatRecipeDiagnostics(result.recipe, d)] : []),
       // #429 第 4 项：这次一键填写前后的上传，只有计数和原因码。
       ...(result.upload ? [formatUploadDiagnostics(result.upload)] : []),
