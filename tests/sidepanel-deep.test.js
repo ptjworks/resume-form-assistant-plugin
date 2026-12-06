@@ -486,3 +486,26 @@ test("#674 closing the 重新识别 card skips only the question that was open w
   assert.equal(ui.get("deep-consent").hidden, false, "a question that came up while the card was open still shows");
   assert.equal(ui.get("task-title").textContent, "接着深度分析？");
 });
+
+test("#674 an agreement the page saved but could not start keeps the card's source", async () => {
+  const ui = await sidePanel();
+  ui.state.status = { ...ui.state.status, deepAsk: true, deepAskId: "ask-1" };
+  await ui.poll();
+  ui.state.deepReply = () => ({ ok: false, error: "consent_required" });
+  await ui.click("deep-consent-confirm");
+  assert.equal(ui.get("deep-consent").hidden, false);
+  assert.equal(ui.get("task-title").textContent, "接着深度分析？", "not turned into 重新识别");
+  assert.equal(ui.get("panel-toast").hidden, false);
+  ui.state.deepReply = () => ({ ok: true });
+  await ui.click("deep-consent-confirm");
+  assert.deepEqual(ui.deepCalls().map(({ action, source, askId }) => [action, source, askId]), [["consent", "ask", "ask-1"], ["consent", "ask", "ask-1"]]);
+
+  const retry = await sidePanel();
+  retry.state.status = { ...retry.state.status, deep: view("failed", { auto: true }) };
+  await retry.poll();
+  retry.state.deepReply = () => ({ ok: false, error: "consent_required" });
+  await retry.click("deep-retry");
+  await retry.click("deep-consent-confirm");
+  assert.equal(retry.get("task-title").textContent, "重新分析？");
+  assert.deepEqual(retry.deepCalls().map(({ action, source }) => [action, source]), [["retry", undefined], ["consent", "retry"]]);
+});

@@ -1070,8 +1070,12 @@
       const result = await sendToPage({ type: "RESUME_PANEL_DEEP", action, ...extra, ...(bound ? { requestId } : {}), ...(planId ? { planId } : {}) });
       if (answersConsent && result?.ok === true) deepCardFrom = null;
       if (result?.error === "consent_required") {
-        deepCardFrom = action === "retry" ? "retry" : "page";
-        deepAskAtOpen = deepAskId;
+        // 点「同意」后页面存好了却没读到（没开始）：卡片保持原来的来源，再点还是答同一件事。
+        if (action === "consent") toast("没能确认刚才的选择，请再点一次。");
+        else {
+          deepCardFrom = action === "retry" ? "retry" : "page";
+          deepAskAtOpen = deepAskId;
+        }
       } else if (!result?.ok) {
         toast(result?.error || "操作未完成，请重试。");
       } else if (result.expired === true) {

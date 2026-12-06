@@ -2078,7 +2078,11 @@
     }
     if (state.aiBusy || deepActive() || repeatActive()) return;
     // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，也不开始。
-    await controller.start({ auto: true, before, still: () => fillSession === session && location.href === href });
+    const started = await controller.start({ auto: true, before, still: () => fillSession === session && location.href === href });
+    // 第二次没读到同意（读失败当没选过）：和没选过一样在侧栏问，不悄悄放弃。
+    if (started?.error === "consent_required" && fillSession === session && location.href === href) {
+      deepAsk = { id: newRequestId(), href, session, before };
+    }
   }
 
   function deepActive() {
@@ -2212,7 +2216,7 @@
         recipeCache.loaded = false;
         if (fillSession?.summary?.deep) {
           fillSession.summary.recipe = info;
-          writeFillDiagnostics({ ...fillSession.summary, unsyncedCount: fillSession.unsynced });
+          writeFillDiagnostics({ ...fillSession.summary, unsyncedCount: fillSession.unsynced }, fillSession.diagnosticsBefore);
         }
       },
       recipeActions: recipeApi() ? ({ recipe, outline }) => recipeApi().locateActions(recipe, outline) : null,
@@ -2363,14 +2367,18 @@
       }
       if (fromAsk) {
         if (!deepAskMatches(asked, message?.askId)) return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
-        deepAsk = null;
         // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，同样按失效处理。
+        // 询问只在真的开始了、或者已经失效时收起；别的没开始（正忙、没读到同意）留着，侧栏再答还是接着这一次。
         const started = await controller.start({ auto: true, before: asked.before,
           still: () => fillSession === asked.session && location.href === asked.href });
-        return started?.error === "expired" ? { ok: true, expired: true, message: DEEP_ASK_EXPIRED } : started;
+        const expired = started?.error === "expired";
+        if ((started?.ok === true || expired) && deepAsk === asked) deepAsk = null;
+        return expired ? { ok: true, expired: true, message: DEEP_ASK_EXPIRED } : started;
       }
-      deepAsk = null;
-      return action === "consent" && message?.source === "retry" ? controller.retry() : controller.start();
+      const pending = deepAsk;
+      const started = await (action === "consent" && message?.source === "retry" ? controller.retry() : controller.start());
+      if (started?.ok === true && deepAsk === pending) deepAsk = null;
+      return started;
     }
     if (action === "retry") return controller.retry();
     const planId = typeof message?.planId === "string" ? message.planId : "";
@@ -3954,7 +3962,10 @@
     const fillUrl = location.href;
     let overwriteDeclined = false;
     // 辅助新增条目是同一次一键填写的延续，接着用当前会话；其余每次都开新会话，上一次的记录清掉。
+    // #674 自动接着的深度分析：先记下常规填写的诊断，这次的诊断接在它后面，不覆盖。
+    const diagnosticsBefore = deep?.onlyEmpty ? shadowRoot?.querySelector("#resume-pro-diagnostics-text")?.value || "" : "";
     const session = assisted && fillSession ? fillSession : beginFillSession();
+    if (diagnosticsBefore) session.diagnosticsBefore = diagnosticsBefore;
 
     try {
       let scanned;
@@ -5220,7 +5231,7 @@
       // 侧栏的一键填写前看过上传框、没出卡片：上传那一行补在这次填写的诊断后面（只在这一次）。
       if (entry === "panel" && upload.reportForFill && upload.report) reportInput.upload = upload.report;
       upload.reportForFill = false;
-      writeFillDiagnostics(reportInput);
+      writeFillDiagnostics(reportInput, session.diagnosticsBefore);
       // #497 私有诊断的材料：有没写上的、AI 没匹配上的字段、扫描丢弃的字段（本次填写存在故障时），或扫描出错时才留。
       // 拼成文字（要遍历整页做大纲）留到用得上时：同意了自动报告、这次要发的时候（放开忙碌状态之后），或手动反馈预览的时候。
       // 没同意自动报告的人，自动报告和手动反馈都不带私有层：页面元素和资料值不留到下一次填写。
@@ -6715,7 +6726,8 @@
     }
   }
 
-  function writeFillDiagnostics(input) {
+  // before：自动接着的深度分析开始时常规填写的诊断（#674），这次的接在它后面。
+  function writeFillDiagnostics(input, before = "") {
     try {
       lastFillReport = self.ResumeProFeedback?.fillReport?.(input) || "";
     } catch {
@@ -6724,7 +6736,7 @@
     const panel = shadowRoot?.querySelector("#resume-pro-diagnostics");
     const text = shadowRoot?.querySelector("#resume-pro-diagnostics-text");
     if (panel && text) {
-      text.value = formatFillDiagnostics(input);
+      text.value = before ? [before, "", "接着的深度分析：", formatFillDiagnostics(input)].join("\n") : formatFillDiagnostics(input);
       panel.hidden = false;
       panel.open = true;
     }
@@ -6777,7 +6789,7 @@
       showStatus("页面表单状态已同步。", "success");
     }
     if (before !== flagged.size && session.summary) {
-      writeFillDiagnostics({ ...session.summary, unsyncedCount: session.unsynced });
+      writeFillDiagnostics({ ...session.summary, unsyncedCount: session.unsynced }, session.diagnosticsBefore);
     }
   }
 

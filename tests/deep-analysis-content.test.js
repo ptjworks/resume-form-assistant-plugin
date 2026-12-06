@@ -860,3 +860,56 @@ test("#674 a new fill that starts while the analysis waits for the consent read 
   for (let i = 0; i < 20; i++) await tick();
   assert.equal(asked.aiCalls("AI_ANALYZE_PAGE").length, 0);
 });
+
+test("#674 once the follow-on run fills, its diagnostics follow the normal fill's instead of replacing them", async () => {
+  for (const outcome of ["filled", "failed"]) {
+    let normal = "";
+    const page = deepPage({ existing: ["", "", ""], fillProbe: customControlsProbe, analyze: threeFields,
+      fill: (message) => {
+        if (!message.tier) return firstOnly(message);
+        normal = page.diagnosticsText.value;
+        return outcome === "filled" ? firstOnly(message) : { success: false, error: "AI 请求超时。", diagnostics: { calls: 1, errorCode: "timeout" } };
+      } });
+    await oneClick(page);
+    const done = await page.settle(ended);
+    assert.equal(done.phase, outcome === "filled" ? "completed" : "failed", done.message);
+    const text = page.diagnosticsText.value;
+    assert.match(normal, /网申快填 v/);
+    assert.ok(text.startsWith(normal), `${outcome}: the normal fill's lines stay first`);
+    assert.match(text.slice(normal.length), /接着的深度分析/, outcome);
+    assert.match(text.slice(normal.length), /深度分析模型调用/, outcome);
+  }
+});
+
+test("#674 an agreement that is saved but does not start the run keeps the question open", async () => {
+  // 存好同意后，开始前那次读同意失败（start 回 consent_required）：询问还挂着，同一个编号。
+  const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  await tick();
+  const askId = (await page.status()).deepAskId;
+  let value;
+  Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
+    get() { if (value) throw new Error("storage gone"); return value; }, set(next) { value = next; } });
+  const reply = await page.ask({ action: "consent", source: "ask", askId });
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, "consent_required");
+  Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true, writable: true, value });
+  const status = await page.status();
+  assert.equal(status.deepAsk, true);
+  assert.equal(status.deepAskId, askId, "the same question, so answering again continues this fill");
+  assert.equal((await page.ask({ action: "consent", source: "ask", askId })).ok, true);
+  const done = await page.settle(ended);
+  assert.equal(done.auto, true, "still the follow-on run, not a whole-page analysis");
+});
+
+test("#674 the follow-on finds the consent unreadable at the second read: it asks instead of dropping silently", async () => {
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  const stored = page.storageData.deepAnalysisConsent;
+  let reads = 0;
+  Object.defineProperty(page.storageData, "deepAnalysisConsent", { configurable: true, enumerable: true,
+    get() { if (++reads === 2) throw new Error("storage gone"); return stored; } });
+  await oneClick(page);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
+  assert.equal((await page.status()).deepAsk, true);
+});
