@@ -1127,18 +1127,18 @@
   const LEAVE_BLANK_VERB = /请勿填写|请不要填写|不要填写|无需填写|不用填写|请勿输入|请不要输入|不要输入|\bdo\s+not\s+(?:fill(?:\s+(?:in|out))?|complete|enter|answer|type)\b/gi;
   const LEAVE_BLANK_END = "\\s*(?=$|[，,。.;；:：!！?？)）】\\]—-])";
   const LEAVE_BLANK_TARGET = new RegExp("^\\s*(?:$|[，,。.;；:：!！?？)）】\\]—-]|(?:此|本|该)[栏项框格处]|(?:this|the)\\s+(?:field|box|question)\\b"
-    + "|anything\\b|here\\b|it\\b|in\\s+(?:this|the)\\s+(?:field|box)\\b"
+    + "|anything\\b|here\\b|it\\b|in(?:to)?\\s+(?:this|the)\\s+(?:field|box)\\b"
     + `|(?:任何|任意)(?:内容|信息|文字|字符|东西)?${LEAVE_BLANK_END}`
-    + `|any\\s+(?:text|value|information|info|data|content|input|answer)s?(?:\\s+(?:here|\\(\\s*here\\s*\\)|in\\s+(?:this|the)\\s+(?:field|box)))?${LEAVE_BLANK_END})`, "i");
+    + `|any\\s+(?:text|value|information|info|data|content|input|answer)s?(?:\\s+(?:here|\\(\\s*here\\s*\\)|in(?:to)?\\s+(?:this|the)\\s+(?:field|box)))?${LEAVE_BLANK_END})`, "i");
   // 后面说了只填数字的，「任何文字」「any text」说的是不许写字母、汉字（「Do not enter any text, digits only」），不算别填。
-  const LEAVE_BLANK_DIGITS_ONLY = /(?:只|仅)(?:能|可|限)?(?:填|填写|输入|写)?(?:阿拉伯)?数字|纯数字|\b(?:digits?|numbers?|numerals?|numeric(?:\s+characters?)?)\s+only\b|\bonly\s+(?:digits?|numbers?|numerals?|numeric)\b/i;
+  const LEAVE_BLANK_DIGITS_ONLY = /(?:只|仅)(?:能|可|限|允许)?(?:填|填写|输入|写|使用|是|为)?(?:阿拉伯)?数字|纯数字|\b(?:digits?|numbers?|numerals?|numeric(?:\s+characters?)?)\s+only\b|\bonly\s+(?:digits?|numbers?|numerals?|numeric)\b/i;
   // 整段题目（题目、占位文字、aria-label）里带条件的不算：「如无，请勿填写」「Middle name (if none, leave blank)」「未婚者无需填写」。
   // 「者」只认「未婚者」「无配偶者」「非应届生者」这类前面带「无、非、未」的写法：「申请者请勿填写」不是条件。
   const LEAVE_BLANK_IF = /如果|如若|假如|倘若|若|如无|如没有|如未|如有|没有|否则|不适用|仅限|只限|[无非未][^\s，,。.;；:：、()（）]{0,8}者|\bif\b|\bunless\b|\botherwise\b|\bnot\s+applicable\b/i;
   // 以是不是机器人、是不是真人为条件的是蜜罐的说法，不算条件：「If you are a bot, leave this field blank」「如果是机器人，请勿填写」
-  // 「If you are a human, leave this blank」。看条件之前先去掉。说完机器人、真人就得断句，或者接着说怎么做：
-  // 「if you are a machine operator」「如果是人类学专业的学生」说的是职业、专业，照常算条件。
-  const BOT_CONDITION = /\bif\s+you(?:'re|’re|\s+are)\s+(?:not\s+)?(?:an?\s+)?(?:(?:real\s+)?(?:human(?:\s+being)?|person)|real|(?:spam\s*)?bot|robot|machine|crawler|scraper|script|automated(?:\s+(?:program|script|tool|system|bot))?)(?=\s*(?:$|[，,。.;；:：!！?？)）】\]—-]|(?:please|pls|leave|do|don['’]?t|then|skip|ignore|fill|you)\b))|(?:如果|若|假如|倘若|如)(?:你|您)?(?:是|为)(?:机器人|自动(?:化)?程序|自动填写(?:工具|程序)?|爬虫|脚本|人类|真人)(?=$|[\s，,。.;；:：!！?？)）、]|请|则|就|那么|的话)/gi;
+  // 「If you are a human, leave this blank」「如果你不是机器人，请勿填写」。看条件之前先去掉。说完机器人、真人就得断句、
+  // 接 and / or 这类连接词，或者接着说怎么做：「if you are a machine operator」「如果是人类学专业的学生」说的是职业、专业，照常算条件。
+  const BOT_CONDITION = /\bif\s+you(?:'re|’re|\s+are)\s+(?:not\s+)?(?:an?\s+)?(?:(?:real\s+)?(?:human(?:\s+(?:being|user|visitor))?|person)|real|(?:spam\s*)?bot|robot|machine|crawler|scraper|script|automated(?:\s+(?:program|script|tool|system|bot))?)(?=\s*(?:$|[，,。.;；:：!！?？)）】\]—-]|(?:and|or|but|please|pls|leave|do|don['’]?t|then|skip|ignore|fill|you)\b))|(?:如果|若|假如|倘若|如)(?:你|您)?(?:不是|并非|是|为)(?:机器人|自动(?:化)?程序|自动填写(?:工具|程序)?|爬虫|脚本|人类|真人)(?=$|[\s，,。.;；:：!！?？)）、]|请|则|就|那么|的话|或|和|而)/gi;
   // 备用、第二联系方式。分组名只认明确的词：「备用联系方式」「第二联系方式」分组里只写「手机」的也是备用栏。
   const BACKUP_CONTACT = /备用|第二|其他联系|另一个?|\balternat|\bsecondary\b|\bbackup\b|\bother\s+(?:phone|email|contact)/i;
   const BACKUP_GROUP = /备用|第二联系|\balternat|\bsecondary\b|\bbackup\b/i;
@@ -1172,15 +1172,16 @@
   ];
   const RECORD_KEY = /^(?:(教育|实习|工作|科研|校园|项目)(?:经历|经验)?|(论文|专利|证书)|(奖励|获奖|奖项))(\d+)/;
   // 写日期格式的文本框（「MM/YYYY」「格式：YYYY-MM」「如 2020-09」）：没说在职填「至今」时，「至今」写不进去。
-  const DATE_FORMAT_HINT = /\b(?:yyyy|yy|mm|dd)\b|格式|(?:如|例)\s*[:：]?\s*(?:19|20)\d{2}|(?:19|20)\d{2}\s*[-./年]\s*\d{1,2}/i;
+  // 「格式不限」「不限格式」「任意格式」不是格式要求。
+  const DATE_FORMAT_HINT = /\b(?:yyyy|yy|mm|dd)\b|(?<!不限|任意)格式(?!不限)|(?:如|例)\s*[:：]?\s*(?:19|20)\d{2}|(?:19|20)\d{2}\s*[-./年]\s*\d{1,2}/i;
   const PRESENT_ALLOWED = /至今|在职|目前|现在|\bpresent\b|\bcurrent(?:ly)?\b|\bnow\b/i;
   // 格式只写在分组名里的（「Work Experience 1 (MM/YYYY)」）也算。分组名常带公司和起止时间（「衡远科技 2025.09-」），
   // 只认明写的格式（YYYY，或 MM/YY 这样两个连写），不认日期本身，也不认单独的 MM、DD（多半是公司简称）。
-  // 分组名里说了可以填「至今」「Present」的照填；括号里的格式说明和题目上一样认「目前」「Current」这些说法
-  // （「工作经历 1（格式：YYYY-MM，目前在职）」）。括号外面的「Current」「目前」是区块名（「Current Employment」），不算。
-  const DATE_FORMAT_IN_GROUP = /\byyyy\b|\b(?:yy|mm|dd)\s*[-/.年月]\s*(?:yyyy|yy|mm|dd)\b|格式/i;
-  const PRESENT_IN_GROUP = /至今|\bpresent\b/i;
+  // 能不能填「至今」只看括号里的格式说明，和题目上认同一套说法（「工作经历 1（格式：YYYY-MM，目前在职）」）；
+  // 括号外面的「Current」「Present」「目前」是区块名（「Current Employment」），不算。括号里说在职留空的（「在职请留空」）也不算。
+  const DATE_FORMAT_IN_GROUP = /\byyyy\b|\b(?:yy|mm|dd)\s*[-/.年月]\s*(?:yyyy|yy|mm|dd)\b|(?<!不限|任意)格式(?!不限)/i;
   const GROUP_NOTE = /\([^()]*\)/g;
+  const NOTE_LEAVES_BLANK = /留空|空着|不填|勿填|不用填|无需填|不要填|\bblank\b|\bempty\b|\bdo\s+not\b|\bdon['’]?t\b/i;
 
   // 资料目录给记录起的名字（「奖励3-名称」「实习2公司」）→ { label, index }。认不出是哪一类记录的给 null。
   function recordOfKey(key) {
@@ -1349,8 +1350,8 @@
       const hint = [field?.label, field?.placeholder, field?.ariaLabel].filter(Boolean).join(" ");
       const groupHint = String(field?.group ?? "").normalize("NFKC");
       const format = DATE_FORMAT_HINT.test(hint) || DATE_FORMAT_IN_GROUP.test(groupHint);
-      const present = PRESENT_ALLOWED.test(hint) || PRESENT_IN_GROUP.test(groupHint)
-        || (groupHint.match(GROUP_NOTE) || []).some((note) => PRESENT_ALLOWED.test(note));
+      const present = PRESENT_ALLOWED.test(hint)
+        || (groupHint.match(GROUP_NOTE) || []).some((note) => PRESENT_ALLOWED.test(note) && !NOTE_LEAVES_BLANK.test(note));
       if (!["date-picker", "select", "radio"].includes(field?.inputType) && format && !present) return "current_end";
     }
     return "";
