@@ -2054,11 +2054,13 @@
     // 先在后台读一次同意，扫描完要给提示时用的是新的（不等它：不能晚于网页按钮的同步处理）。
     deepConsentSeen();
     const previous = fillSession;
+    // 点击时的网址：常规填写期间（比如等新控件时）单页应用换了路由，就不拿新页面接着分析。
+    const clickedAt = location.href;
     const result = await handleAiFillClick(event);
     // 这次点击没有真的开始填写（正忙、桌面没准备好、没有资料）：上一次填写的结果不拿来接着做。
     if (fillSession === previous) return result;
     try {
-      await continueWithDeep();
+      await continueWithDeep(clickedAt);
     } catch {
       // 接着做只是锦上添花：出错不影响这次常规填写的结果。
     }
@@ -2066,9 +2068,12 @@
   }
 
   // 常规填写结束后：按 offerLevel 还有没填上、没确认或扫描不到的题（prominent）才接着做；取消、拒绝覆盖、服务商出错都不接着做。
-  async function continueWithDeep() {
+  async function continueWithDeep(clickedAt) {
     const summary = fillSession?.summary || null;
     if (!summary || summary.assisted || summary.deep || state.aiBusy || deepActive() || repeatActive()) return;
+    if (location.href !== clickedAt) return;
+    // 停了、拒绝覆盖、服务商出错（含补填请求）先排除，配方过期的突出提示也不越过。
+    if (!self.ResumeProDeepAnalysis?.followOnAllowed?.(summary)) return;
     if (deepOfferLevel() !== "prominent") return;
     const controller = deepAnalysis();
     if (!controller) return;
@@ -3507,7 +3512,7 @@
       releaseFillButton(button);
       // 诊断：有填写就补在那次填写的诊断后面，没有填写只写上传这一行。
       const summary = filled && fillSession?.summary ? fillSession.summary : null;
-      if (summary) writeFillDiagnostics({ ...summary, unsyncedCount: fillSession.unsynced, upload: upload.report });
+      if (summary) writeFillDiagnostics({ ...summary, unsyncedCount: fillSession.unsynced, upload: upload.report }, fillSession.diagnosticsBefore);
       else writeUploadDiagnostics(upload.report);
     }
   }
@@ -3988,7 +3993,13 @@
     const session = assisted && fillSession ? fillSession : beginFillSession();
     if (diagnosticsBefore) session.diagnosticsBefore = diagnosticsBefore;
     // 接着的深度分析自己的填写开了新会话，仍算发起它的那次常规填写（「重新分析」靠它判断还是不是同一次）。
-    if (deep?.onlyEmpty && session !== prior) session.followsFill = prior?.followsFill || prior;
+    if (deep?.onlyEmpty && session !== prior) {
+      session.followsFill = prior?.followsFill || prior;
+      // 常规填写写过的字段接着留在会话里：提交前照样补一次聚焦 / 失焦同步（只填空题，这些字段不会再登记一遍）。
+      // 断开的、值被改过的照旧由同步和检查时排除。
+      for (const [element, value] of prior?.controls || []) if (!session.controls.has(element)) session.controls.set(element, value);
+      for (const element of prior?.unsyncedControls || []) if (session.controls.has(element)) session.unsyncedControls.add(element);
+    }
 
     try {
       let scanned;

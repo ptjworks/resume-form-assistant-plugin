@@ -404,7 +404,8 @@ test("#674 接着深度分析（小语料）：按产品的 offerLevel 判断，
       const page = corpus.pages.find((p) => p.name === pass.page);
       assert.equal(pass.level, deep.offerLevel(hard.autoDeepSummary(page, row)), "触发与否照产品的 offerLevel");
       if (!pass.triggered) { assert.deepEqual([pass.empty.length, pass.requests.length], [0, 0]); continue; }
-      const empty = new Set(row.fields.filter((field) => field.value === "").map((field) => field.id));
+      const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
+      const empty = new Set(row.fields.filter((field) => hard.blankFor(specs.get(field.id), field.value)).map((field) => field.id));
       assert.deepEqual([...pass.empty].sort(), [...empty].sort());
       assert.deepEqual(pass.fields.map((field) => field.id).sort(), [...empty].sort(), "只算常规那一遍还空着的题");
       assert.ok(pass.requests.length <= deep.MAX_CALLS - hard.AUTO_DEEP_ANALYSIS_CALLS);
@@ -436,9 +437,23 @@ test("#674 接着深度分析：强档请求带 tier strong；乱填的模型多
   const empties = new Set(result.autoDeep.flatMap((pass) => pass.empty.map((id) => `${pass.page}/${id}`)));
   assert.ok(asked.size > 0 && [...asked.keys()].every((key) => empties.has(key)), "AI 只收到常规那一遍还空着的题");
   assert.ok(auto.extraWrong > 0, "接着那一遍乱填，多填错的要记下");
-  assert.equal(auto.extraWrong + auto.extraCorrect, result.autoDeep.reduce((sum, pass) => sum + pass.fields.filter((field) => field.value !== "").length, 0));
+  assert.equal(auto.extraWrong + auto.extraCorrect, result.autoDeep.reduce((sum, pass) => sum + pass.fields.filter((field) => field.written).length, 0));
 
   const page = corpus.pages[0];
   const row = { page: page.name, run: 0, errorCode: "network", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
   assert.equal((await hard.autoDeepPass(page, corpus, row, { mode: "keys", model: { complete } })).triggered, false, "连不上桌面：不接着做");
+});
+
+test("#674 接着深度分析：日期控件里的「至今」照打分算没填，产品写不进去的不算多填", async () => {
+  const hard = await loadHard();
+  const date = { id: "d", kind: "date", expect: "2020-09" };
+  assert.equal(hard.blankFor(date, "至今"), true, "日期控件收到「至今」交还不填");
+  assert.equal(hard.blankFor({ ...date, expect: "至今" }, "至今"), false);
+  assert.equal(hard.blankFor({ id: "t", kind: "text", expect: "至今" }, "至今"), false);
+  assert.equal(hard.blankFor(date, ""), true);
+  const pass = { page: "p", run: 0, triggered: true, empty: ["d"], requests: [{}],
+    fields: [{ id: "d", value: "至今", written: false, outcome: "missed" }, { id: "e", value: "x", written: true, outcome: "wrong" }] };
+  const stats = hard.autoDeepStats([pass], [{ page: "p", run: 0, fields: [] }]);
+  assert.equal(stats.extraWrong, 1, "只算产品会写进去的那一项");
+  assert.equal(stats.extraCorrect, 0);
 });

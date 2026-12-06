@@ -451,8 +451,14 @@ export const AUTO_DEEP_ANALYSIS_CALLS = 1;
 // 常规那一遍结束时交给 offerLevel 的样子：网页字段数、还空着的题数、出错原因。
 // 插件里「没填上」只算写入失败，另外还看页面探测（自定义控件、框架、「编辑」按钮）；这一层没有网页，模拟不了这两样，
 // 所以把「还有空着的题」当作没填上：接着做的页数是上限。出错原因照插件算（连不上、超时这类不接着做）。
+// 产品写不进去的值算没填（和 scoreHard 一样）：日期控件收到「至今」交还不填。
+export function blankFor(spec, value) {
+  return value === "" || (spec?.kind === "date" && spec.expect !== "至今" && helpers.isPresentDate(value));
+}
+
 export function autoDeepSummary(page, row) {
-  return { fieldCount: page.fields.length, unfilledCount: row.fields.filter((field) => field.value === "").length, unconfirmedCount: 0,
+  const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
+  return { fieldCount: page.fields.length, unfilledCount: row.fields.filter((field) => blankFor(specs.get(field.id), field.value)).length, unconfirmedCount: 0,
     diagnostics: { errorCode: row.errorCode || "" } };
 }
 
@@ -461,18 +467,20 @@ export async function autoDeepPass(page, corpus, row, { mode, model }) {
   const level = deep.offerLevel(autoDeepSummary(page, row));
   const base = { page: page.name, run: row.run ?? 0, level, triggered: level === "prominent", empty: [], fields: [], requests: [] };
   if (!base.triggered) return base;
-  const empty = new Set(row.fields.filter((field) => field.value === "").map((field) => field.id));
-  const filledIds = row.fields.filter((field) => !empty.has(field.id)).map((field) => field.id);
   const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
+  const empty = new Set(row.fields.filter((field) => blankFor(specs.get(field.id), field.value)).map((field) => field.id));
+  const filledIds = row.fields.filter((field) => !empty.has(field.id)).map((field) => field.id);
   const done = await runPage(page, corpus.resumeFields, { mode, complete: model.complete, run: base.run, onContext: model.onContext || null,
     fill: { filledIds, tier: "strong", maxCalls: deep.MAX_CALLS - AUTO_DEEP_ANALYSIS_CALLS } });
-  const fields = done.fields.filter((field) => empty.has(field.id)).map((field) => ({ id: field.id, value: field.value, outcome: scoreHard(specs.get(field.id), field.value) }));
+  // written：产品会写进去的（多填对、多填错只算这些）。
+  const fields = done.fields.filter((field) => empty.has(field.id)).map((field) => ({ id: field.id, value: field.value,
+    written: !blankFor(specs.get(field.id), field.value), outcome: scoreHard(specs.get(field.id), field.value) }));
   return { ...base, empty: [...empty], fields, requests: done.requests };
 }
 
 export function autoDeepStats(passes, rows) {
   const triggered = passes.filter((pass) => pass.triggered);
-  const filled = triggered.flatMap((pass) => pass.fields.filter((field) => field.value !== ""));
+  const filled = triggered.flatMap((pass) => pass.fields.filter((field) => field.written ?? field.value !== ""));
   const fillRequests = triggered.reduce((sum, pass) => sum + pass.requests.length, 0);
   const extraRequests = triggered.length * AUTO_DEEP_ANALYSIS_CALLS + fillRequests;
   const regular = rows.filter((row) => triggered.some((pass) => pass.page === row.page && pass.run === (row.run ?? 0)));
@@ -515,7 +523,8 @@ export async function evaluateHard(corpus, { mode, runs = 1, complete, concurren
     if (autoDeep) {
       const answer = oracleModel(page, corpus.resumeFields, mode);
       const model = bait ? baitModel(page, corpus.resumeFields, mode, answer, corpus.sensitive) : oracle ? answer : { complete: always ? alwaysModel(mode) : complete };
-      passes.push(await autoDeepPass(page, corpus, row, { mode, model }));
+      // 接着那一遍的请求也算进 token 估算（measured），但不再套中间一批失败（wrapFor）。
+      passes.push(await autoDeepPass(page, corpus, row, { mode, model: { ...model, complete: measured(model.complete, run) } }));
     }
     return row;
   });

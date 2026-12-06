@@ -1447,3 +1447,21 @@ test("#674 a finished follow-on run whose fill is no longer current is reported 
   assert.equal(shown.auto, false, "the card will not promise empty-only filling");
   assert.equal(shown.before, null);
 });
+
+test("#674 deferred adds point to 重新分析, which the finished card offers", async () => {
+  const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "extension", "deep-analysis.js"), "utf8");
+  assert.match(source, /这一次不再自动新增；填写完成后可以在侧栏点「重新分析」来新增/);
+  assert.doesNotMatch(source, /这一次不再自动新增；填写完成后可以再点一次「一键 AI 填写」来新增/);
+});
+
+test("#674 the follow-on is not started after a stop, an overwrite refusal or a provider error in the first or a catch-up request", () => {
+  const ok = { diagnostics: { errorCode: "none" }, grown: { errorCode: "" } };
+  assert.equal(deep.followOnAllowed(ok), true);
+  assert.equal(deep.followOnAllowed({ ...ok, cancelled: true }), false);
+  assert.equal(deep.followOnAllowed({ ...ok, overwriteDeclined: true }), false);
+  assert.equal(deep.followOnAllowed({ ...ok, diagnostics: { errorCode: "auth" } }), false);
+  assert.equal(deep.followOnAllowed({ ...ok, grown: { errorCode: "auth" } }), false, "a catch-up request that failed at the provider");
+  assert.equal(deep.followOnAllowed({ ...ok, grown: { errorCode: "http_503" } }), false);
+  assert.equal(deep.followOnAllowed({ ...ok, grown: { errorCode: "no_context" } }), true);
+  assert.equal(deep.followOnAllowed(null), false);
+});

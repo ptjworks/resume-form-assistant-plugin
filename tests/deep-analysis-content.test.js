@@ -984,3 +984,29 @@ test("#674 with the consent not chosen and the side panel closed, the page says 
   await oneClick(agreed);
   assert.equal(hints.at(-1).deepText, "接下来用深度分析再找一次。");
 });
+
+test("#674 the address the click started on must still be current: a page that changes during the normal fill is not analysed", async () => {
+  // 没扫到字段：常规填写等新控件时单页应用换了路由，这次填写不算取消，offerLevel 照样是 prominent。
+  const probe = { ...customControlsProbe, probePage: (...args) => { page.location.href = "https://jobs.example.test/apply/step-2"; return customControlsProbe.probePage(...args); } };
+  const page = deepPage({ existing: [], fillProbe: probe, analyze: threeFields, fill: firstOnly });
+  await oneClick(page);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(page.outlineCalls.length, 0, "no outline of the new page is built");
+  assert.equal((await page.status()).deep.phase, "idle");
+
+  // 还没选过同意：也不在新页面上开询问（C14）。
+  const asked = deepPage({ consent: false, existing: [], fillProbe: { ...customControlsProbe, probePage: (...args) => {
+    asked.location.href = "https://jobs.example.test/apply/step-2"; return customControlsProbe.probePage(...args); } }, analyze: threeFields, fill: firstOnly });
+  await oneClick(asked);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal((await asked.status()).deepAsk, false);
+});
+
+test("#674 the follow-on session keeps the normal fill's fields for the submit-time sync", async () => {
+  const page = deepPage({ existing: ["", "", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  assert.equal((await page.settle(ended)).phase, "completed");
+  const controls = page.helpers.fillSessionControls();
+  assert.ok(controls.includes(page.inputs[0]), "filled by the normal fill");
+  assert.ok(controls.includes(page.inputs[1]), "filled by the follow-on");
+});

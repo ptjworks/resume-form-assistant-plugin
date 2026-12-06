@@ -977,7 +977,8 @@
         : recipeMode ? `按本站填法填写，没有做页面分析；匹配简历调用模型 ${view.budget?.used || 0} 次。`
           : view.budget?.used ? (view.auto ? `深度分析调用模型 ${view.budget.used} 次。` : `本次共调用模型 ${view.budget.used} 次。`) : "";
       elements.deepStop.hidden = !view.canStop;
-      elements.deepRetry.hidden = !["needs_action", "failed", "stopped"].includes(view.phase);
+      // #674 没有单独的深度分析按钮：做完了也可以重新分析（这次没自动新增的条目靠它补）。
+      elements.deepRetry.hidden = !["completed", "needs_action", "failed", "stopped"].includes(view.phase);
       elements.deepDismiss.hidden = !finished;
     }
     if (!shown) renderDeepPlan(null);

@@ -268,6 +268,17 @@
   const SERVICE_ERRORS = new Set(["auth", "network", "not_configured", "credential_unavailable", "unavailable", "not_installed",
     "not_paired", "never_paired", "incompatible", "rate_limited", "timeout", "http", "secret_in_prompt", "no_resume_fields", "cancelled"]);
 
+  // #674 一键填写没填全时能不能接着做：用户停了、拒绝覆盖，或首次请求、补填新出现字段的请求遇到服务商错误，都不接着做。
+  // 放在 offerLevel 之外单独查：配方过期时的突出提示也不能越过它。
+  function serviceError(code) {
+    const text = String(code || "");
+    return SERVICE_ERRORS.has(text) || /^http_\d{3}$/.test(text);
+  }
+  function followOnAllowed(summary) {
+    if (!summary || summary.cancelled || summary.overwriteDeclined) return false;
+    return !serviceError(summary.diagnostics?.errorCode) && !serviceError(summary.grown?.errorCode);
+  }
+
   // #219 §3.1：常规填写结束后，入口要不要突出显示。
   // 返回 "prominent"（结果区突出提示）、"secondary"（只留次要入口）或 "none"（这次的问题深度分析解决不了）。
   function offerLevel(summary) {
@@ -897,7 +908,7 @@
           again = null;
         }
         const adds = (again?.items || []).filter(item => item.kind === "add").map(item => item.label);
-        if (adds.length) state.notes.push(`网页上的经历条目比简历少（${adds.join("、")}），这一次不再自动新增；填写完成后可以再点一次「一键 AI 填写」来新增。`);
+        if (adds.length) state.notes.push(`网页上的经历条目比简历少（${adds.join("、")}），这一次不再自动新增；填写完成后可以在侧栏点「重新分析」来新增。`);
       }
       // 没补条目的那条放回最后，后面几条提示再多也不会把它挤掉（和原来一样）。
       if (followNote) {
@@ -1161,7 +1172,7 @@
 
   const api = {
     MAX_CALLS, MAX_LABEL, CONSENT_VERSION, consentState, consentValue, CONTROLS, PHASES, ACTIVE, ALLOW, DENY, ANALYZE_SYSTEM_PROMPT, DOMAIN_LABELS, RECIPE_NOTES,
-    analyzeUserPrompt, parseSpecText, validateSpec, effectiveControl, cleanHints, createBudget, offerLevel,
+    analyzeUserPrompt, parseSpecText, validateSpec, effectiveControl, cleanHints, createBudget, offerLevel, followOnAllowed,
     toFillInput, createController, buttonAllowed
   };
   scope.ResumeProDeepAnalysis = api;

@@ -509,3 +509,12 @@ test("#674 an agreement the page saved but could not start keeps the card's sour
   assert.equal(retry.get("task-title").textContent, "重新分析？");
   assert.deepEqual(retry.deepCalls().map(({ action, source }) => [action, source]), [["retry", undefined], ["consent", "retry"]]);
 });
+
+test("#674 a completed run also offers 重新分析 (deferred adds are reached through it)", async () => {
+  const ui = await sidePanel();
+  ui.state.status = { ...ui.state.status, deep: view("completed", { message: "深度填写：AI 找到 2 个字段，已填写 2 项。", notes: ["网页上的经历条目比简历少（教育经历），这一次不再自动新增；填写完成后可以在侧栏点「重新分析」来新增。"] }) };
+  await ui.poll();
+  assert.equal(ui.get("deep-retry").hidden, false);
+  await ui.click("deep-retry");
+  assert.deepEqual(ui.deepCalls().map(({ action }) => action), ["retry"]);
+});
