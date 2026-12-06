@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import {
   describeCommandError,
   describeModelsResult,
+  describeProtocolBadge,
   describeProviderKey,
   describeTransportRisk,
   describeUrlSecrets,
+  isMessagesUrl,
   matchModels,
+  OPENCODE_GO_PRESET_ID,
   PRESETS,
 } from "./ai-settings.ts";
 
@@ -19,6 +22,7 @@ test("预设都是 https 的 Base URL，名字不重复", () => {
     assert.match(preset.keyPage, /^https:\/\//);
   }
   assert.ok(PRESETS.some((p) => p.id === "custom" && p.apiUrl === ""));
+  assert.equal(PRESETS.some((p) => p.id === "anthropic"), false);
 });
 
 test("每个服务商的 Key 状态", () => {
@@ -37,7 +41,22 @@ test("模型候选：完全一致 > 前缀（含 vendor/ 之后） > 子串", ()
 
 test("获取模型的结果提示", () => {
   assert.match(describeModelsResult({ models: ["a"], hiddenCount: 2, host: "h" }).text, /拿到 1 个模型.*另有 2 个非对话模型已隐藏/);
+  assert.match(
+    describeModelsResult({ models: ["a"], hiddenCount: 1, unsupportedCount: 3, host: "h" }).text,
+    /另有 1 个非对话模型已隐藏。另有 3 个模型暂不支持，已隐藏。/,
+  );
   assert.equal(describeModelsResult({ models: [], hiddenCount: 0, host: "h" }).tone, "warn");
+});
+
+test("协议只读提示按路径后缀和 OpenCode Go 预设判定", () => {
+  assert.equal(isMessagesUrl("https://api.anthropic.com/v1/messages"), true);
+  assert.equal(isMessagesUrl("https://relay.example/anthropic/v1/messages/?beta=1"), true);
+  assert.equal(isMessagesUrl("https://api.deepseek.com/v1/chat/completions"), false);
+  assert.equal(describeProtocolBadge("https://api.anthropic.com/v1/messages"), "Anthropic Messages");
+  assert.equal(describeProtocolBadge("https://opencode.ai/zen/go/v1", OPENCODE_GO_PRESET_ID), "按模型自动选");
+  assert.equal(describeProtocolBadge("https://opencode.ai/zen/go/v1/chat/completions"), "按模型自动选");
+  assert.equal(describeProtocolBadge("https://opencode.ai/zen/go/anthropic/v1/messages", OPENCODE_GO_PRESET_ID), "Anthropic Messages");
+  assert.equal(describeProtocolBadge("https://api.deepseek.com/v1"), "Chat Completions");
 });
 
 test("明文 http：本机温和提示，公网明确警告，https 不提示", () => {

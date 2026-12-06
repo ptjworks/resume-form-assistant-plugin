@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_API_URL: &str = "https://api.openai.com/v1/chat/completions";
+/// 按模型目录自动选协议的预设标识（#246、#650）。
+pub const OPENCODE_GO_PRESET_ID: &str = "opencode-go";
 const FILE_NAME: &str = "ai-settings.json";
 /// 从旧的单配置文件迁移来的那一条服务商的 id。旧 Key 也搬到这个 id 名下（见 `ai_credentials`）。
 pub const LEGACY_PROVIDER_ID: &str = "default";
@@ -22,6 +24,16 @@ pub const MAX_PROVIDER_NAME_CHARS: usize = 40;
 /// 一致（评审）。
 pub const LEGACY_DEFAULT_MODEL: &str = "gpt-4o-mini";
 
+/// 桌面端发请求用的接口协议。不让用户手选：
+/// - 填完整地址时看路径结尾（`/messages` → Messages，其余 → Chat Completions）；
+/// - 用 OpenCode Go 预设时按 `/models` 模型目录里的 `api` / `recommended_api` 定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Protocol {
+    #[default]
+    ChatCompletions,
+    Messages,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProvider {
@@ -29,6 +41,10 @@ pub struct AiProvider {
     pub name: String,
     pub api_url: String,
     pub model: String,
+    /// 记录来自需要按模型目录选协议的预设（如 `opencode-go`）。
+    /// 不写进文件时旧版桌面读得懂；换来源保存时自动清除。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +88,8 @@ pub struct ProviderInput {
     pub name: String,
     pub api_url: String,
     pub model: String,
+    /// 可选预设标识（如 `opencode-go`）；非预设或换来源后为 `None`。
+    pub preset: Option<String>,
 }
 
 #[derive(Debug)]
@@ -122,6 +140,7 @@ pub fn load(data_root: &Path) -> AiSettings {
                     name: "默认".into(),
                     api_url,
                     model,
+                    preset: None,
                 }],
                 active_provider_id: Some(LEGACY_PROVIDER_ID.into()),
                 strong_provider_id: None,
@@ -160,6 +179,7 @@ pub fn ensure_legacy_default(data_root: &Path) -> Result<(), String> {
         name: "默认".into(),
         api_url: DEFAULT_API_URL.into(),
         model: LEGACY_DEFAULT_MODEL.into(),
+        preset: None,
     });
     settings.active_provider_id = Some(LEGACY_PROVIDER_ID.into());
     write(data_root, &settings)
@@ -219,6 +239,7 @@ pub fn check_import_config(api_url: &str, model: &str) -> Result<(), String> {
         name: "插件导入".into(),
         api_url: api_url.into(),
         model: model.into(),
+        preset: None,
     })
 }
 
@@ -249,17 +270,35 @@ fn validate_fields(input: &ProviderInput) -> Result<(), String> {
     Ok(())
 }
 
+fn clean_preset(preset: Option<String>) -> Option<String> {
+    preset
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && is_valid_provider_id(value))
+}
+
+/// 只在地址是 `opencode.ai` 及其子域时保留 `opencode-go` 预设，其余一律置为 `None`。
+fn resolve_preset(preset: Option<String>, api_url: &str) -> Option<String> {
+    let preset = clean_preset(preset)?;
+    (preset == OPENCODE_GO_PRESET_ID && is_opencode_host(api_url)).then_some(preset)
+}
+
 pub fn save_provider(data_root: &Path, input: ProviderInput) -> Result<SaveOutcome, String> {
     validate(data_root, &input)?;
     let name = input.name.trim().to_string();
     let model = input.model.trim().to_string();
+    let incoming_preset = clean_preset(input.preset);
     let mut settings = load(data_root);
     let (provider_id, host_changed) = match input.id {
         Some(id) => {
             let existing = settings.providers.iter_mut().find(|p| p.id == id).ok_or_else(|| GONE.to_string())?;
             let api_url = normalize_api_url(&input.api_url, &existing.api_url);
             let host_changed = !same_origin(&api_url, &existing.api_url);
-            *existing = AiProvider { id: id.clone(), name, api_url, model };
+            let preset = if host_changed {
+                None
+            } else {
+                resolve_preset(incoming_preset.or_else(|| existing.preset.clone()), &api_url)
+            };
+            *existing = AiProvider { id: id.clone(), name, api_url, model, preset };
             (id, host_changed)
         }
         None => {
@@ -268,7 +307,8 @@ pub fn save_provider(data_root: &Path, input: ProviderInput) -> Result<SaveOutco
             }
             let id = uuid::Uuid::new_v4().to_string();
             let api_url = normalize_api_url(&input.api_url, DEFAULT_API_URL);
-            settings.providers.push(AiProvider { id: id.clone(), name, api_url, model });
+            let preset = resolve_preset(incoming_preset, &api_url);
+            settings.providers.push(AiProvider { id: id.clone(), name, api_url, model, preset });
             if active(&settings).is_none() {
                 settings.active_provider_id = Some(id.clone());
             }
@@ -288,6 +328,7 @@ pub fn validate_import_provider(data_root: &Path, import_id: &str, api_url: &str
         name: format!("插件导入 {}", import_id.chars().take(8).collect::<String>()),
         api_url: api_url.into(),
         model: model.into(),
+        preset: None,
     };
     validate(data_root, &input)?;
     let settings = load(data_root);
@@ -310,6 +351,7 @@ pub fn import_provider(data_root: &Path, import_id: &str, api_url: &str, model: 
         name: format!("插件导入 {}", import_id.chars().take(8).collect::<String>()),
         api_url: api_url.into(),
         model: model.into(),
+        preset: None,
     };
     let mut settings = load(data_root);
     let normalized = normalize_api_url(api_url, DEFAULT_API_URL);
@@ -323,7 +365,7 @@ pub fn import_provider(data_root: &Path, import_id: &str, api_url: &str, model: 
         return Err(format!("服务商最多 {MAX_PROVIDERS} 个，先删掉用不上的。"));
     }
     settings.providers.push(AiProvider {
-        id: id.clone(), name: input.name, api_url: normalized, model: model.trim().into(),
+        id: id.clone(), name: input.name, api_url: normalized, model: model.trim().into(), preset: None,
     });
     if active(&settings).is_none() { settings.active_provider_id = Some(id.clone()); }
     write(data_root, &settings)?;
@@ -472,6 +514,38 @@ pub fn same_origin(a: &str, b: &str) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
+/// 从接口地址的路径结尾判断协议（#650）：
+/// 以 `/messages` 结尾走 Anthropic Messages，其余走 OpenAI Chat Completions。
+pub fn protocol_from_url(api_url: &str) -> Protocol {
+    let value = api_url.trim();
+    let path = url::Url::parse(value)
+        .ok()
+        .map(|url| url.path().to_string())
+        .unwrap_or_else(|| {
+            let rest = value.split("://").nth(1).unwrap_or(value);
+            let before_query = rest.split(['?', '#']).next().unwrap_or(rest);
+            before_query.find('/').map(|at| before_query[at..].to_string()).unwrap_or_default()
+        });
+    let lower = path.trim_end_matches('/').to_ascii_lowercase();
+    if lower.ends_with("/messages") {
+        Protocol::Messages
+    } else {
+        Protocol::ChatCompletions
+    }
+}
+
+/// 主机是不是 `opencode.ai` 或其子域名（#212、#650）。
+pub fn is_opencode_host(api_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(api_url.trim()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "opencode.ai" || host.ends_with(".opencode.ai")
+}
+
 /// 预览和日志里只出现主机名，不出现完整地址（data-privacy §9）。
 pub fn host_of(api_url: &str) -> String {
     let rest = api_url.split("://").nth(1).unwrap_or(api_url);
@@ -502,7 +576,7 @@ mod tests {
     }
 
     fn input(id: Option<&str>, name: &str, url: &str, model: &str) -> ProviderInput {
-        ProviderInput { id: id.map(str::to_string), name: name.into(), api_url: url.into(), model: model.into() }
+        ProviderInput { id: id.map(str::to_string), name: name.into(), api_url: url.into(), model: model.into(), preset: None }
     }
 
     #[test]
@@ -776,6 +850,14 @@ mod tests {
                 "https://relay.example/v1/chat/completions?api-version=2024-10-21",
                 "https://relay.example/v1/chat/completions?api-version=2024-10-21",
             ),
+            (
+                "https://api.anthropic.com/v1/messages",
+                "https://api.anthropic.com/v1/messages",
+            ),
+            (
+                "https://relay.example/anthropic/v1/messages?beta=1",
+                "https://relay.example/anthropic/v1/messages?beta=1",
+            ),
             ("http://127.0.0.1:8000", "http://127.0.0.1:8000/v1/chat/completions"),
         ];
         for (typed, expected) in cases {
@@ -867,5 +949,109 @@ mod tests {
         for forbidden in ["key", "Key", "token", "secret"] {
             assert!(!text.contains(forbidden), "设置文件里出现了 {forbidden}：{text}");
         }
+    }
+
+    #[test]
+    fn protocol_is_inferred_from_the_endpoint_path_suffix() {
+        for messages in [
+            "https://api.anthropic.com/v1/messages",
+            "https://api.anthropic.com/v1/messages/",
+            "https://api.anthropic.com/v1/MESSAGES?beta=1#frag",
+            "https://relay.example/anthropic/v1/messages",
+            "http://127.0.0.1:8080/messages",
+        ] {
+            assert_eq!(protocol_from_url(messages), Protocol::Messages, "{messages}");
+        }
+        for chat in [
+            "https://api.openai.com/v1/chat/completions",
+            "https://api.deepseek.com/v1",
+            "https://opencode.ai/zen/go/v1/chat/completions",
+            "https://relay.example/v1/my-messages",
+            "https://relay.example/v1/messages/extra",
+            "not a url",
+        ] {
+            assert_eq!(protocol_from_url(chat), Protocol::ChatCompletions, "{chat}");
+        }
+    }
+
+    #[test]
+    fn opencode_host_matches_only_opencode_and_its_subdomains() {
+        for good in [
+            "https://opencode.ai/zen/go/v1/chat/completions",
+            "https://OPENCODE.AI./inference/go/v1/models",
+            "https://api.opencode.ai/v1/messages",
+        ] {
+            assert!(is_opencode_host(good), "{good}");
+        }
+        for bad in [
+            "https://opencode.ai.relay.example/v1/chat/completions",
+            "https://relay.example/opencode.ai/v1/chat/completions",
+            "https://api.anthropic.com/v1/messages",
+            "not a url",
+        ] {
+            assert!(!is_opencode_host(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn preset_survives_same_origin_edits_and_clears_when_origin_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = save_provider(dir.path(), ProviderInput {
+            id: None,
+            name: "OpenCode Go".into(),
+            api_url: "https://opencode.ai/zen/go/v1".into(),
+            model: "claude-haiku-5-5".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        }).unwrap();
+        let loaded = load(dir.path());
+        assert_eq!(loaded.providers[0].preset.as_deref(), Some(OPENCODE_GO_PRESET_ID));
+
+        // 同源只改模型：保留 preset。
+        save_provider(dir.path(), ProviderInput {
+            id: Some(saved.provider_id.clone()),
+            name: "OpenCode Go".into(),
+            api_url: "https://opencode.ai/zen/go/v1/chat/completions".into(),
+            model: "qwen3.8-flash".into(),
+            preset: None,
+        }).unwrap();
+        assert_eq!(load(dir.path()).providers[0].preset.as_deref(), Some(OPENCODE_GO_PRESET_ID));
+
+        // 换了来源：清掉 preset，免得别家按 OpenCode 目录去查。
+        let moved = save_provider(dir.path(), ProviderInput {
+            id: Some(saved.provider_id),
+            name: "DeepSeek".into(),
+            api_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        }).unwrap();
+        assert!(moved.host_changed);
+        assert_eq!(load(dir.path()).providers[0].preset, None);
+    }
+
+    #[test]
+    fn new_provider_with_non_opencode_url_clears_opencode_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = save_provider(dir.path(), ProviderInput {
+            id: None,
+            name: "第三方".into(),
+            api_url: "https://relay.example/v1".into(),
+            model: "m1".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        }).unwrap();
+        let saved = load(dir.path());
+        let found = saved.providers.iter().find(|p| p.id == other.provider_id).unwrap();
+        assert_eq!(found.preset, None, "非 OpenCode 地址新建时不应保留 opencode-go 预设");
+
+        // opencode.ai 子域新建时保留 opencode-go 预设。
+        let sub = save_provider(dir.path(), ProviderInput {
+            id: None,
+            name: "OpenCode 子域".into(),
+            api_url: "https://go.opencode.ai/v1".into(),
+            model: "m1".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        }).unwrap();
+        let saved = load(dir.path());
+        let found = saved.providers.iter().find(|p| p.id == sub.provider_id).unwrap();
+        assert_eq!(found.preset.as_deref(), Some(OPENCODE_GO_PRESET_ID));
     }
 }

@@ -1,26 +1,43 @@
-//! 模型列表拉取：往用户配的 OpenAI 兼容接口的 `/models` 发一次只带 Key 的 GET。
+//! 模型列表拉取与模型目录路由：往所填接口地址对应的 `/models` 发一次只带 Key 的 GET。
 //!
-//! 规则（沿用 0.4.0 插件 `ai-models.js` 的口径，0.4.1 起只在桌面实现）：
-//! - 已经指向 `/chat/completions` 的地址，把后缀换成 `/models`；
+//! 规则（沿用 0.4.0 插件 `ai-models.js` 的口径，#650 起同时支持 Anthropic `/messages`）：
+//! - 已经指向 `/chat/completions` 或 `/messages` 的地址，把后缀换成 `/models`；
 //! - 看着像 base（空路径、`/v1` 这类版本段、`/openai`）的，补上 `/models`；
 //! - 别的路径原样不动，也推断不出模型列表地址——直接手填模型名，不瞎猜。
-//! - 只显示看着像对话模型的，别的（embedding、语音、画图）藏起来计数。
+//! - `/messages` 端点用 `x-api-key` + `anthropic-version`，其余用 `Authorization: Bearer`。
+//! - 只显示看着像对话模型且协议受支持的，别的（embedding、语音、画图，或仅支持 responses 的）藏起来计数。
+//! - OpenCode Go 预设发请求前按 `/models` 目录里每个模型的 `api` / `recommended_api` 选协议并做同源校验。
 //!
 //! 日志和报错里只出现主机名，不出现 Key 和完整地址（data-privacy §9）。
 
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
+use crate::ai_client::{read_bounded_bytes, BoundedReadError};
+use crate::ai_settings::{self, Protocol};
 use crate::commands::CommandError;
 
 /// 插件那边也是 15 秒：`/models` 只是读配置，不值得等一分钟。
 pub const MODELS_TIMEOUT_SECONDS: u64 = 15;
+/// 运行时查模型目录的超时上限（5 秒），并计入调用方总时限内（#650）。
+pub const CATALOG_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 正常模型列表才几 KB：超过这个数的一律当指错了地址，不读进内存。
 const MAX_MODELS_BODY_BYTES: u64 = 1024 * 1024;
+/// 同源跳转最多跟几次，防止来回跳（跨源跳转一律停下，避免 `x-api-key` 或 `Bearer` 泄漏）。
+const MAX_REDIRECTS: usize = 5;
+/// 进程内模型目录缓存有效期：避免每次补填/分段解析都重复拉 `/models`。
+const CATALOG_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+/// 目录拉取失败时的负缓存时长（60 秒），避免短时间内每次请求都白等一次超时。
+const CATALOG_FAILURE_TTL: Duration = Duration::from_secs(60);
+/// 查不到某个模型时，至少隔这么久才重拉一次目录。
+const CATALOG_MISS_REFRESH_AFTER: Duration = Duration::from_secs(60);
+const MAX_CACHED_CATALOGS: usize = 16;
 
 pub struct ResolvedEndpoints {
     // 保存时补全地址另有一套老的 `normalize_api_url`（含无 scheme 的脏输入），
@@ -28,6 +45,7 @@ pub struct ResolvedEndpoints {
     #[allow(dead_code)]
     pub chat_url: String,
     pub models_url: Option<String>,
+    pub protocol: Protocol,
 }
 
 /// 地址能不能用来拉模型列表。`None` 表示连解析都过不了。
@@ -40,14 +58,21 @@ pub fn resolve_endpoints(input: &str) -> Option<ResolvedEndpoints> {
     let path = url.path().trim_end_matches('/').to_string();
     let path_lower = path.to_ascii_lowercase();
 
-    if path_lower
-        .strip_suffix("/chat/completions")
-        .is_some()
-    {
+    if path_lower.strip_suffix("/chat/completions").is_some() {
         let base = &path[..path.len() - "/chat/completions".len()];
         return Some(ResolvedEndpoints {
             chat_url: text.to_string(),
             models_url: Some(with_path(&url, &format!("{base}/models"))),
+            protocol: Protocol::ChatCompletions,
+        });
+    }
+
+    if path_lower.strip_suffix("/messages").is_some() {
+        let base = &path[..path.len() - "/messages".len()];
+        return Some(ResolvedEndpoints {
+            chat_url: text.to_string(),
+            models_url: Some(with_path(&url, &format!("{base}/models"))),
+            protocol: Protocol::Messages,
         });
     }
 
@@ -56,12 +81,14 @@ pub fn resolve_endpoints(input: &str) -> Option<ResolvedEndpoints> {
         return Some(ResolvedEndpoints {
             chat_url: with_path(&url, &format!("{base}/chat/completions")),
             models_url: Some(with_path(&url, &format!("{base}/models"))),
+            protocol: Protocol::ChatCompletions,
         });
     }
 
     Some(ResolvedEndpoints {
         chat_url: text.to_string(),
         models_url: None,
+        protocol: Protocol::ChatCompletions,
     })
 }
 
@@ -178,28 +205,527 @@ pub fn filter_chat_models(ids: &[String]) -> (Vec<String>, Vec<String>) {
 pub struct ModelList {
     pub models: Vec<String>,
     pub hidden_count: usize,
+    /// 模型目录明确只支持暂未接入的协议（如 `responses`）而被隐藏的数量。
+    pub unsupported_count: usize,
+}
+
+/// 模型目录里单个模型的协议与能力元数据（如 OpenCode Go 的 `/models`，#650）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub id: String,
+    pub recommended_api: Option<String>,
+    pub apis: BTreeMap<String, Option<String>>,
+    pub max_output_tokens: Option<u32>,
+    pub supports_temperature: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRoute {
+    pub protocol: Protocol,
+    pub api_url: String,
+    pub max_output_tokens: Option<u32>,
+    /// Messages 请求是否带 `temperature: 0`。走模型目录时只在 `capabilities.temperature === true` 为真；直填 `/messages` 为真。
+    pub send_temperature: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogResolution {
+    Route(ResolvedRoute),
+    UnsupportedProtocol(String),
+    UntrustedEndpoint,
+    NotFound,
+}
+
+/// 从 `/models` 响应体里解析模型目录元数据（`api`、`recommended_api`、`limit.output`、`capabilities.temperature`）。
+pub fn parse_model_catalog(body: &Value) -> Option<HashMap<String, CatalogModel>> {
+    let entries = if let Some(items) = body.as_array() {
+        items
+    } else if let Some(items) = body.get("data").and_then(Value::as_array) {
+        items
+    } else {
+        return None;
+    };
+    let mut map = HashMap::new();
+    for entry in entries {
+        let Some(id) = entry.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let recommended_api = entry
+            .get("recommended_api")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut apis = BTreeMap::new();
+        if let Some(obj) = entry.get("api").and_then(Value::as_object) {
+            for (name, value) in obj {
+                if value.is_null() || value.as_bool() == Some(false) {
+                    continue;
+                }
+                let base_url = value
+                    .get("base_url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                apis.insert(name.clone(), base_url);
+            }
+        }
+        let max_output_tokens = entry
+            .pointer("/limit/output")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0);
+        let supports_temperature = entry
+            .pointer("/capabilities/temperature")
+            .and_then(Value::as_bool);
+        map.insert(
+            id.to_string(),
+            CatalogModel {
+                id: id.to_string(),
+                recommended_api,
+                apis,
+                max_output_tokens,
+                supports_temperature,
+            },
+        );
+    }
+    Some(map)
+}
+
+fn supported_protocol_name(name: &str) -> Option<Protocol> {
+    match name {
+        "chat-completions" => Some(Protocol::ChatCompletions),
+        "messages" => Some(Protocol::Messages),
+        _ => None,
+    }
+}
+
+fn derive_messages_url(provider_api_url: &str) -> Option<String> {
+    let url = url::Url::parse(provider_api_url.trim()).ok()?;
+    let path = url.path().trim_end_matches('/');
+    let lower = path.to_ascii_lowercase();
+    let target_path = if let Some(prefix) = lower.strip_suffix("/chat/completions") {
+        format!("{}/messages", &path[..prefix.len()])
+    } else if lower.ends_with("/messages") {
+        path.to_string()
+    } else if path.is_empty() {
+        "/v1/messages".to_string()
+    } else {
+        format!("{path}/messages")
+    };
+    Some(with_path(&url, &target_path))
+}
+
+fn build_trusted_messages_url(base_url: &str, provider_api_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() || ai_settings::credential_in_url(trimmed).is_some() {
+        return None;
+    }
+    let url = url::Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if !ai_settings::same_origin(trimmed, provider_api_url) {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/');
+    let target_path = if path.to_ascii_lowercase().ends_with("/messages") {
+        path.to_string()
+    } else {
+        format!("{path}/messages")
+    };
+    Some(with_path(&url, &target_path))
+}
+
+/// 按模型目录里的 `api` / `recommended_api` 选协议和请求地址（顺序与 `scripts/lib/model-client.mjs` 的 `resolve()` 一致）：
+/// 1. `api` 里有 `chat-completions` 就用它（保证老用户原有模型不换协议，也与跑分口径一致）；
+/// 2. 否则 `recommended_api` 是桌面支持的协议（`chat-completions` / `messages`）且在 `api` 里存在，用它；
+/// 3. 再不然按 `chat-completions`、`messages` 顺序在 `api` 里找；
+/// 4. `api` 为空时看 `recommended_api`；两者都没有（普通 OpenAI 目录）就按原地址协议发；
+/// 5. 走 `messages` 且目录给了 `base_url` 时，必须和配置地址同源且不含凭据，跨源一律拒发。
+pub fn resolve_model_from_catalog(
+    catalog: &HashMap<String, CatalogModel>,
+    provider_api_url: &str,
+    model_id: &str,
+) -> CatalogResolution {
+    let Some(entry) = catalog.get(model_id.trim()) else {
+        return CatalogResolution::NotFound;
+    };
+    let send_temperature = entry.supports_temperature == Some(true);
+    let protocol = if !entry.apis.is_empty() {
+        if entry.apis.contains_key("chat-completions") {
+            Protocol::ChatCompletions
+        } else if let Some(proto) = entry
+            .recommended_api
+            .as_deref()
+            .filter(|name| entry.apis.contains_key(*name))
+            .and_then(supported_protocol_name)
+        {
+            proto
+        } else if entry.apis.contains_key("messages") {
+            Protocol::Messages
+        } else {
+            let unsupported = entry
+                .recommended_api
+                .clone()
+                .or_else(|| entry.apis.keys().next().cloned())
+                .unwrap_or_else(|| "unknown".into());
+            return CatalogResolution::UnsupportedProtocol(unsupported);
+        }
+    } else if let Some(rec) = entry.recommended_api.as_deref() {
+        match supported_protocol_name(rec) {
+            Some(proto) => proto,
+            None => return CatalogResolution::UnsupportedProtocol(rec.to_string()),
+        }
+    } else {
+        return CatalogResolution::Route(ResolvedRoute {
+            protocol: ai_settings::protocol_from_url(provider_api_url),
+            api_url: provider_api_url.to_string(),
+            max_output_tokens: entry.max_output_tokens,
+            send_temperature,
+        });
+    };
+
+    let api_url = match protocol {
+        Protocol::ChatCompletions => provider_api_url.to_string(),
+        Protocol::Messages => match entry.apis.get("messages").and_then(|value| value.as_deref()) {
+            Some(base_url) => match build_trusted_messages_url(base_url, provider_api_url) {
+                Some(url) => url,
+                None => return CatalogResolution::UntrustedEndpoint,
+            },
+            None => match derive_messages_url(provider_api_url) {
+                Some(url) => url,
+                None => return CatalogResolution::UntrustedEndpoint,
+            },
+        },
+    };
+
+    CatalogResolution::Route(ResolvedRoute {
+        protocol,
+        api_url,
+        max_output_tokens: entry.max_output_tokens,
+        send_temperature,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CatalogCacheKey {
+    models_url: String,
+    key_hash: [u8; 32],
+}
+
+fn catalog_cache_key(models_url: &str, api_key: &str) -> CatalogCacheKey {
+    let digest = Sha256::digest(api_key.trim().as_bytes());
+    let mut key_hash = [0u8; 32];
+    key_hash.copy_from_slice(&digest);
+    CatalogCacheKey {
+        models_url: models_url.to_string(),
+        key_hash,
+    }
+}
+
+#[derive(Clone)]
+enum CachedCatalog {
+    Ready {
+        models: HashMap<String, CatalogModel>,
+        fetched_at: Instant,
+        last_refresh_failed_at: Option<Instant>,
+    },
+    Failed {
+        failed_at: Instant,
+    },
+}
+
+impl CachedCatalog {
+    fn timestamp(&self) -> Instant {
+        match self {
+            Self::Ready { fetched_at, .. } => *fetched_at,
+            Self::Failed { failed_at } => *failed_at,
+        }
+    }
+}
+
+enum CatalogLookup {
+    Ready {
+        models: HashMap<String, CatalogModel>,
+        age: Duration,
+        refresh_cooling_down: bool,
+    },
+    Failed,
+}
+
+fn catalog_cache() -> &'static Mutex<HashMap<CatalogCacheKey, CachedCatalog>> {
+    static CACHE: OnceLock<Mutex<HashMap<CatalogCacheKey, CachedCatalog>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn insert_cache_entry(key: CatalogCacheKey, entry: CachedCatalog) {
+    if let Ok(mut cache) = catalog_cache().lock() {
+        if cache.len() >= MAX_CACHED_CATALOGS && !cache.contains_key(&key) {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, item)| item.timestamp())
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(key, entry);
+    }
+}
+
+/// 成功拉到目录后整份替换旧缓存（即使是空目录也覆盖，不残留旧条目）。
+fn store_cached_catalog(models_url: &str, api_key: &str, models: HashMap<String, CatalogModel>) {
+    insert_cache_entry(
+        catalog_cache_key(models_url, api_key),
+        CachedCatalog::Ready {
+            models,
+            fetched_at: Instant::now(),
+            last_refresh_failed_at: None,
+        },
+    );
+}
+
+/// 仅在当前不存在未过期的 `Ready` 目录缓存时才写负缓存；
+/// 刷新已有目录失败时保留仍有效的 `Ready` 目录（仅记录刷新冷却时间），避免冲掉已知模型的路由。
+fn store_failed_catalog(models_url: &str, api_key: &str) {
+    let key = catalog_cache_key(models_url, api_key);
+    if let Ok(mut cache) = catalog_cache().lock() {
+        if let Some(CachedCatalog::Ready { fetched_at, last_refresh_failed_at, .. }) = cache.get_mut(&key) {
+            if fetched_at.elapsed() < CATALOG_CACHE_TTL {
+                *last_refresh_failed_at = Some(Instant::now());
+                return;
+            }
+        }
+        if cache.len() >= MAX_CACHED_CATALOGS && !cache.contains_key(&key) {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, item)| item.timestamp())
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(key, CachedCatalog::Failed { failed_at: Instant::now() });
+    }
+}
+
+fn lookup_cached_catalog(models_url: &str, api_key: &str) -> Option<CatalogLookup> {
+    let cache = catalog_cache().lock().ok()?;
+    let entry = cache.get(&catalog_cache_key(models_url, api_key))?;
+    match entry {
+        CachedCatalog::Ready { models, fetched_at, last_refresh_failed_at } => {
+            let age = fetched_at.elapsed();
+            (age < CATALOG_CACHE_TTL).then(|| CatalogLookup::Ready {
+                models: models.clone(),
+                age,
+                refresh_cooling_down: last_refresh_failed_at
+                    .is_some_and(|failed_at| failed_at.elapsed() < CATALOG_FAILURE_TTL),
+            })
+        }
+        CachedCatalog::Failed { failed_at } => {
+            (failed_at.elapsed() < CATALOG_FAILURE_TTL).then_some(CatalogLookup::Failed)
+        }
+    }
+}
+
+/// 模型目录/列表的跳转校验：
+/// - 同源（同协议、同主机、同端口）允许跟随；
+/// - 同主机且双方都是各自默认端口（80 -> 443）的 `http -> https` 升级也允许跟随；
+/// - 其余跨主机、跨端口或 `https -> http` 降级一律停下，避免 Key 泄漏。
+fn allow_models_redirect(origin: &url::Url, target: &url::Url) -> bool {
+    let same_host = match (origin.host_str(), target.host_str()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    if !same_host {
+        return false;
+    }
+    let same_origin = origin.scheme() == target.scheme()
+        && origin.port_or_known_default() == target.port_or_known_default();
+    let http_to_https_upgrade = origin.scheme() == "http"
+        && target.scheme() == "https"
+        && origin.port_or_known_default() == Some(80)
+        && target.port_or_known_default() == Some(443);
+    same_origin || http_to_https_upgrade
+}
+
+fn build_models_client(timeout: Duration) -> Result<reqwest::Client, CommandError> {
+    // 只跟随同源或同主机默认端口 http->https 升级跳转，其余一律停下，确保 Key 不泄漏给别的主机。
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        let allowed = !attempt.previous().is_empty()
+            && attempt.previous().iter().all(|prev| allow_models_redirect(prev, attempt.url()));
+        if allowed && attempt.previous().len() <= MAX_REDIRECTS {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    });
+    reqwest::Client::builder()
+        .user_agent(crate::ai_client::USER_AGENT)
+        .redirect(redirects)
+        .retry(reqwest::retry::never())
+        .timeout(timeout)
+        .build()
+        .map_err(|e| {
+            eprintln!("ai-models: client-init-failed · {e}");
+            CommandError {
+                code: "AI_CLIENT_INIT_FAILED".into(),
+                message: "HTTP 客户端没建起来，这次没有发出去。".into(),
+            }
+        })
+}
+
+fn models_request(
+    client: &reqwest::Client,
+    models_url: &str,
+    api_key: &str,
+    protocol: Protocol,
+) -> reqwest::RequestBuilder {
+    let request = client.get(models_url);
+    let key = api_key.trim();
+    match protocol {
+        Protocol::ChatCompletions => request.bearer_auth(key),
+        Protocol::Messages if ai_settings::is_opencode_host(models_url) => request
+            .bearer_auth(key)
+            .header("anthropic-version", crate::ai_client::ANTHROPIC_VERSION),
+        Protocol::Messages => request
+            .header("x-api-key", key)
+            .header("anthropic-version", crate::ai_client::ANTHROPIC_VERSION),
+    }
+}
+
+/// 运行时为预设服务商（OpenCode Go）查模型目录并解析该模型的协议与目标地址（带按 Key 散列隔离的进程内缓存）。
+/// 目录拉取的任何失败（超时、断网、任意非 2xx、返回过大、格式不对等）都记录短时负缓存并返回 `None`，
+/// 由调用方退回按配置地址定协议继续发送。
+pub async fn resolve_catalog_route(
+    provider_api_url: &str,
+    api_key: &str,
+    host: &str,
+    model_id: &str,
+    timeout: Duration,
+) -> Option<CatalogResolution> {
+    let models_url = resolve_endpoints(provider_api_url).and_then(|e| e.models_url)?;
+    match lookup_cached_catalog(&models_url, api_key) {
+        Some(CatalogLookup::Failed) => return None,
+        Some(CatalogLookup::Ready { models: cached, age, refresh_cooling_down }) => {
+            let resolved = resolve_model_from_catalog(&cached, provider_api_url, model_id);
+            if resolved != CatalogResolution::NotFound
+                || age < CATALOG_MISS_REFRESH_AFTER
+                || refresh_cooling_down
+            {
+                return Some(resolved);
+            }
+        }
+        None => {}
+    }
+    if timeout.is_zero() {
+        return None;
+    }
+
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(client) = build_models_client(timeout) else {
+        store_failed_catalog(&models_url, api_key);
+        return None;
+    };
+    let response = match tokio::time::timeout_at(
+        deadline,
+        models_request(&client, &models_url, api_key, Protocol::ChatCompletions).send(),
+    )
+    .await
+    {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) if !err.is_timeout() => {
+            eprintln!("ai-models: {host} · catalog-network-error · {} ms", started.elapsed().as_millis());
+            store_failed_catalog(&models_url, api_key);
+            return None;
+        }
+        Ok(Err(_)) | Err(_) => {
+            eprintln!("ai-models: {host} · catalog-timeout · {} ms", started.elapsed().as_millis());
+            store_failed_catalog(&models_url, api_key);
+            return None;
+        }
+    };
+
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        eprintln!("ai-models: {host} · catalog-HTTP {status} · {} ms", started.elapsed().as_millis());
+        store_failed_catalog(&models_url, api_key);
+        return None;
+    }
+    if response.content_length().is_some_and(|len| len > MAX_MODELS_BODY_BYTES) {
+        eprintln!("ai-models: {host} · catalog-body-too-large · {} ms", started.elapsed().as_millis());
+        store_failed_catalog(&models_url, api_key);
+        return None;
+    }
+    let bytes = match read_bounded_bytes(response, MAX_MODELS_BODY_BYTES as usize, Some(deadline)).await {
+        Ok(bytes) => bytes,
+        Err(reason) => {
+            let tag = match reason {
+                BoundedReadError::TooLarge => "catalog-body-too-large",
+                BoundedReadError::Timeout => "catalog-body-timeout",
+                BoundedReadError::Network => "catalog-body-error",
+            };
+            eprintln!("ai-models: {host} · {tag} · {} ms", started.elapsed().as_millis());
+            store_failed_catalog(&models_url, api_key);
+            return None;
+        }
+    };
+    let Some(body) = serde_json::from_slice::<Value>(&bytes).ok() else {
+        store_failed_catalog(&models_url, api_key);
+        return None;
+    };
+    let Some(catalog) = parse_model_catalog(&body) else {
+        store_failed_catalog(&models_url, api_key);
+        return None;
+    };
+    let resolved = resolve_model_from_catalog(&catalog, provider_api_url, model_id);
+    store_cached_catalog(&models_url, api_key, catalog);
+    Some(resolved)
 }
 
 /// 拉一次模型列表。调用前地址里的凭据、`models_url` 推不出来、Key 为空这三件事
 /// 应该已经在命令层拦过——这里再各守一道，方便单测。
-pub async fn fetch_model_list(
+pub async fn fetch_model_list_for_protocol(
     models_url: &str,
     api_key: &str,
     host: &str,
+    protocol: Protocol,
 ) -> Result<ModelList, CommandError> {
-    fetch_model_list_with_timeout(
+    fetch_model_list_with_protocol_and_timeout(
         models_url,
         api_key,
         host,
+        protocol,
         Duration::from_secs(MODELS_TIMEOUT_SECONDS),
     )
     .await
 }
 
+#[cfg(test)]
 pub async fn fetch_model_list_with_timeout(
     models_url: &str,
     api_key: &str,
     host: &str,
+    timeout: Duration,
+) -> Result<ModelList, CommandError> {
+    fetch_model_list_with_protocol_and_timeout(
+        models_url,
+        api_key,
+        host,
+        Protocol::ChatCompletions,
+        timeout,
+    )
+    .await
+}
+
+pub async fn fetch_model_list_with_protocol_and_timeout(
+    models_url: &str,
+    api_key: &str,
+    host: &str,
+    protocol: Protocol,
     timeout: Duration,
 ) -> Result<ModelList, CommandError> {
     if models_url.trim().is_empty()
@@ -220,21 +746,9 @@ pub async fn fetch_model_list_with_timeout(
     }
 
     let started = Instant::now();
-    let client = reqwest::Client::builder()
-        .user_agent(crate::ai_client::USER_AGENT)
-        .timeout(timeout)
-        .build()
-        .map_err(|e| {
-        eprintln!("ai-models: client-init-failed · {e}");
-        CommandError {
-            code: "AI_CLIENT_INIT_FAILED".into(),
-            message: "HTTP 客户端没建起来，这次没有发出去。".into(),
-        }
-    })?;
-    // 重定向沿用 reqwest 默认：跨主机跳转不带 Authorization。换 client 配置时别顺手改了这条。
-    let response = client
-        .get(models_url)
-        .bearer_auth(api_key.trim())
+    let deadline = tokio::time::Instant::now() + timeout;
+    let client = build_models_client(timeout)?;
+    let response = models_request(&client, models_url, api_key, protocol)
         .send()
         .await
         .map_err(|err| {
@@ -272,23 +786,26 @@ pub async fn fetch_model_list_with_timeout(
                 message: format!("{host} 拒绝了这个 Key（HTTP {status}）：请检查密钥是否正确、是否有效。"),
             });
         }
-        if status == 404 || status == 405 {
+        if matches!(status, 404 | 405 | 501) {
             return Err(CommandError {
                 code: "AI_MODELS_NOT_FOUND".into(),
                 message: format!(
-                    "{host} 没有返回模型列表（HTTP {status}）。可能是地址不对（常见：漏了 /v1），也可能是服务商不提供模型列表——可直接手填模型名称。"
+                    "{host} 没有返回模型列表（HTTP {status}）。可能是地址不对（常见：漏了 /v1），也可能是该接口不提供模型列表，可直接手填模型名称。"
                 ),
+            });
+        }
+        if status == 429 {
+            return Err(CommandError {
+                code: "AI_MODELS_HTTP_429".into(),
+                message: format!("{host} 限流了（HTTP 429），请稍后再试，也可直接手填模型名称。"),
             });
         }
         return Err(CommandError {
             code: format!("AI_MODELS_HTTP_{status}"),
-            message: format!("从 {host} 获取模型失败（HTTP {status}）。"),
+            message: format!("从 {host} 获取模型失败（HTTP {status}），可直接手填模型名称。"),
         });
     }
-    // 模型列表才几 KB：Content-Length 老实标超的，看完头就拒掉，不读进内存；
-    // 没标或谎报的，读完按字节数再拒一次（见下）。chunked 无头细水长流的靠总超时兜底，
-    // 和 chat 路径一个待遇：reqwest 构建时没开 `stream` 特性，
-    // 为这一次设置页请求另起流式限流不值得。
+    // 边读边限大小（`Content-Length` 提前拦一次，chunked 也边读边算上限），不把超大响应先读进内存。
     if response.content_length().is_some_and(|len| len > MAX_MODELS_BODY_BYTES) {
         eprintln!(
             "ai-models: {host} · HTTP {status} · body-too-large · {} ms",
@@ -299,40 +816,47 @@ pub async fn fetch_model_list_with_timeout(
             message: format!("{host} 返回的内容过大（超过 1MB），请检查 API URL 是否指错了地方。"),
         });
     }
-    let bytes = response.bytes().await.map_err(|err| {
-        if err.is_timeout() {
-            let seconds = timeout.as_secs().max(1);
-            eprintln!(
-                "ai-models: {host} · body-timeout · {} ms",
-                started.elapsed().as_millis()
-            );
-            CommandError {
-                code: "AI_MODELS_TIMEOUT".into(),
-                message: format!(
-                    "请求超时（{seconds} 秒无响应）：连不上该地址或服务过慢，请检查网络或代理。"
-                ),
+    let bytes = read_bounded_bytes(response, MAX_MODELS_BODY_BYTES as usize, Some(deadline))
+        .await
+        .map_err(|err| match err {
+            BoundedReadError::TooLarge => {
+                eprintln!(
+                    "ai-models: {host} · HTTP {status} · body-too-large · {} ms",
+                    started.elapsed().as_millis()
+                );
+                CommandError {
+                    code: "AI_MODELS_BAD_RESPONSE".into(),
+                    message: format!("{host} 返回的内容过大（超过 1MB），请检查 API URL 是否指错了地方。"),
+                }
             }
-        } else {
-            eprintln!(
-                "ai-models: {host} · body-error · {} ms",
-                started.elapsed().as_millis()
-            );
-            CommandError {
-                code: "AI_MODELS_NETWORK".into(),
-                message: format!("连不上 {host}：请检查网络、代理，以及 API URL 的域名拼写。"),
+            BoundedReadError::Timeout => {
+                let seconds = timeout.as_secs().max(1);
+                eprintln!(
+                    "ai-models: {host} · body-timeout · {} ms",
+                    started.elapsed().as_millis()
+                );
+                CommandError {
+                    code: "AI_MODELS_TIMEOUT".into(),
+                    message: format!(
+                        "请求超时（{seconds} 秒无响应）：连不上该地址或服务过慢，请检查网络或代理。"
+                    ),
+                }
             }
-        }
-    })?;
+            BoundedReadError::Network => {
+                eprintln!(
+                    "ai-models: {host} · body-error · {} ms",
+                    started.elapsed().as_millis()
+                );
+                CommandError {
+                    code: "AI_MODELS_NETWORK".into(),
+                    message: format!("连不上 {host}：请检查网络、代理，以及 API URL 的域名拼写。"),
+                }
+            }
+        })?;
     eprintln!(
         "ai-models: {host} · HTTP {status} · {} ms",
         started.elapsed().as_millis()
     );
-    if bytes.len() as u64 > MAX_MODELS_BODY_BYTES {
-        return Err(CommandError {
-            code: "AI_MODELS_BAD_RESPONSE".into(),
-            message: format!("{host} 返回的内容过大（超过 1MB），请检查 API URL 是否指错了地方。"),
-        });
-    }
     // `from_slice` 失败（含非 UTF-8 / 二进制）一律是“形状不对”，不再误报断连。
     let body: Option<Value> = serde_json::from_slice(&bytes).ok();
 
@@ -341,13 +865,30 @@ pub async fn fetch_model_list_with_timeout(
         .and_then(parse_model_list)
         .ok_or_else(|| CommandError {
             code: "AI_MODELS_BAD_RESPONSE".into(),
-            message: format!("{host} 返回的不是模型列表，请检查 API URL 是否指向 OpenAI 兼容接口。"),
+            message: format!("{host} 返回的不是模型列表，请检查接口地址，或直接手填模型名称。"),
         })?;
-    let (models, hidden) = filter_chat_models(&all_models);
+    let catalog = body.as_ref().and_then(parse_model_catalog);
+    let (chat_models, hidden) = filter_chat_models(&all_models);
+    let mut models = Vec::with_capacity(chat_models.len());
+    let mut unsupported_count = 0usize;
+    if let Some(catalog) = catalog {
+        for id in chat_models {
+            match resolve_model_from_catalog(&catalog, models_url, &id) {
+                CatalogResolution::UnsupportedProtocol(_) | CatalogResolution::UntrustedEndpoint => {
+                    unsupported_count += 1;
+                }
+                CatalogResolution::Route(_) | CatalogResolution::NotFound => models.push(id),
+            }
+        }
+        store_cached_catalog(models_url, api_key, catalog);
+    } else {
+        models = chat_models;
+    }
     // 全量列表只在内部算隐藏数，不出这道门：前端只要能填的 + 藏了几个。
     Ok(ModelList {
         models,
         hidden_count: hidden.len(),
+        unsupported_count,
     })
 }
 
@@ -388,6 +929,8 @@ mod tests {
             "https://gateway.example/openai",
             "https://generativelanguage.googleapis.com/v1beta/openai",
             "https://relay.example/v1/chat/completions?api-version=2024-10-21",
+            "https://api.anthropic.com/v1/messages",
+            "https://relay.example/anthropic/v1/messages?beta=1",
             "https://relay.example/custom/path",
         ];
         let mut mismatches = Vec::new();
@@ -853,5 +1396,477 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, "AI_MODELS_BAD_URL");
+    }
+
+    #[test]
+    fn messages_endpoint_swaps_its_suffix_for_models_with_messages_protocol() {
+        let resolved = resolve_endpoints("https://api.anthropic.com/v1/messages").unwrap();
+        assert_eq!(resolved.chat_url, "https://api.anthropic.com/v1/messages");
+        assert_eq!(resolved.models_url.as_deref(), Some("https://api.anthropic.com/v1/models"));
+        assert_eq!(resolved.protocol, Protocol::Messages);
+
+        let with_query = resolve_endpoints("https://relay.example/anthropic/v1/messages?beta=1#frag").unwrap();
+        assert_eq!(with_query.models_url.as_deref(), Some("https://relay.example/anthropic/v1/models?beta=1"));
+        assert_eq!(with_query.protocol, Protocol::Messages);
+    }
+
+    #[tokio::test]
+    async fn messages_models_fetch_uses_x_api_key_and_handles_missing_endpoint() {
+        let (url, handle) = serve_once(200, r#"{"data":[{"id":"claude-haiku-5-5"}]}"#);
+        let list = fetch_model_list_with_protocol_and_timeout(
+            &url,
+            "sk-ant-test",
+            "api.anthropic.com",
+            Protocol::Messages,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(list.models, vec!["claude-haiku-5-5".to_string()]);
+        let request = handle.join().unwrap().to_ascii_lowercase();
+        assert!(request.contains("x-api-key: sk-ant-test"), "{request}");
+        assert!(
+            request.contains(&format!("anthropic-version: {}", crate::ai_client::ANTHROPIC_VERSION)),
+            "{request}"
+        );
+        assert!(!request.contains("authorization:"), "Messages /models 不应发 Bearer：{request}");
+
+        // 有的 Anthropic 兼容端点没有 /models（404 / 501）：明确提示可手填。
+        let (not_impl_url, not_impl) = serve_once(501, "{}");
+        let err = fetch_model_list_with_protocol_and_timeout(
+            &not_impl_url,
+            "sk-ant-test",
+            "relay.example",
+            Protocol::Messages,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "AI_MODELS_NOT_FOUND");
+        assert!(err.message.contains("手填"), "{}", err.message);
+        not_impl.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_model_list_hides_unsupported_protocol_models_and_counts_them() {
+        let catalog_body = json!({
+            "data": [
+                {
+                    "id": "deepseek-v4.1-flash",
+                    "api": { "chat-completions": { "base_url": "http://127.0.0.1/openai/v1" } },
+                    "recommended_api": "chat-completions"
+                },
+                {
+                    "id": "claude-haiku-5-5",
+                    "api": { "messages": { "base_url": "http://127.0.0.1/anthropic/v1" } },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "gpt-6-luna",
+                    "api": { "responses": { "base_url": "http://127.0.0.1/openai/v1" } },
+                    "recommended_api": "responses"
+                },
+                { "id": "text-embedding-3-small" }
+            ]
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 让 messages 的 base_url 与本地监听地址同源（包含同一个端口）。
+        let body = catalog_body
+            .to_string()
+            .replace("http://127.0.0.1", &format!("http://{addr}"));
+        let payload = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(payload.as_bytes());
+        });
+        let list = fetch_model_list_with_timeout(
+            &format!("http://{addr}/v1/models"),
+            "sk-test",
+            "127.0.0.1",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(list.models, vec!["claude-haiku-5-5".to_string(), "deepseek-v4.1-flash".to_string()]);
+        assert_eq!(list.hidden_count, 1);
+        assert_eq!(list.unsupported_count, 1);
+    }
+
+    #[test]
+    fn models_request_auth_headers_distinguish_opencode_and_other_hosts() {
+        let client = build_models_client(Duration::from_secs(5)).unwrap();
+
+        for url in [
+            "https://opencode.ai/inference/go/anthropic/v1/models",
+            "https://go.opencode.ai/v1/models",
+        ] {
+            let req = models_request(&client, url, "sk-oc-test", Protocol::Messages).build().unwrap();
+            assert_eq!(req.headers().get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer sk-oc-test"), "{url}");
+            assert_eq!(
+                req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()),
+                Some(crate::ai_client::ANTHROPIC_VERSION),
+                "{url}"
+            );
+            assert!(req.headers().get("x-api-key").is_none(), "OpenCode 拉目录不应发 x-api-key：{url}");
+        }
+
+        for url in [
+            "https://relay.example/v1/models",
+            "https://opencode.ai.relay.example/v1/models",
+        ] {
+            let req = models_request(&client, url, "sk-ant-test", Protocol::Messages).build().unwrap();
+            assert_eq!(req.headers().get("x-api-key").and_then(|v| v.to_str().ok()), Some("sk-ant-test"), "{url}");
+            assert_eq!(
+                req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()),
+                Some(crate::ai_client::ANTHROPIC_VERSION),
+                "{url}"
+            );
+            assert!(req.headers().get("authorization").is_none(), "非 OpenCode Messages 拉目录不应发 Bearer：{url}");
+        }
+    }
+
+    #[test]
+    fn model_catalog_selects_protocol_endpoint_and_rejects_cross_origin_or_unsupported() {
+        let base = "https://opencode.ai/zen/go/v1/chat/completions";
+        let body = json!({
+            "data": [
+                {
+                    "id": "chat-model",
+                    "api": { "chat-completions": { "base_url": "https://opencode.ai/zen/go/openai/v1" } },
+                    "recommended_api": "chat-completions",
+                    "capabilities": { "temperature": true }
+                },
+                {
+                    "id": "msg-model-no-temp",
+                    "api": { "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" } },
+                    "recommended_api": "messages",
+                    "capabilities": { "temperature": false },
+                    "limit": { "output": 8000 }
+                },
+                {
+                    "id": "msg-model-missing-temp",
+                    "api": { "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" } },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "msg-model-with-temp",
+                    "api": { "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" } },
+                    "recommended_api": "messages",
+                    "capabilities": { "temperature": true }
+                },
+                {
+                    "id": "both-prefers-chat",
+                    "api": {
+                        "chat-completions": { "base_url": "https://opencode.ai/zen/go/openai/v1" },
+                        "messages": { "base_url": "https://opencode.ai/zen/go/anthropic/v1" }
+                    },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "resp-model",
+                    "api": { "responses": { "base_url": "https://opencode.ai/zen/go/openai/v1" } },
+                    "recommended_api": "responses"
+                },
+                {
+                    "id": "evil-model",
+                    "api": { "messages": { "base_url": "https://evil.example/v1" } },
+                    "recommended_api": "messages"
+                }
+            ]
+        });
+        let catalog = parse_model_catalog(&body).unwrap();
+
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "chat-model"),
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::ChatCompletions,
+                api_url: base.into(),
+                max_output_tokens: None,
+                send_temperature: true,
+            })
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "msg-model-no-temp"),
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::Messages,
+                api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
+                max_output_tokens: Some(8000),
+                send_temperature: false,
+            })
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "msg-model-missing-temp"),
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::Messages,
+                api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
+                max_output_tokens: None,
+                send_temperature: false,
+            })
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "msg-model-with-temp"),
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::Messages,
+                api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
+                max_output_tokens: None,
+                send_temperature: true,
+            })
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "both-prefers-chat"),
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::ChatCompletions,
+                api_url: base.into(),
+                max_output_tokens: None,
+                send_temperature: false,
+            })
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "resp-model"),
+            CatalogResolution::UnsupportedProtocol("responses".into())
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "evil-model"),
+            CatalogResolution::UntrustedEndpoint
+        );
+        assert_eq!(
+            resolve_model_from_catalog(&catalog, base, "missing"),
+            CatalogResolution::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn models_fetch_stops_cross_origin_redirect_so_x_api_key_never_leaks() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let elsewhere_addr = elsewhere.local_addr().unwrap();
+        let elsewhere_handle = std::thread::spawn(move || {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_millis(500) {
+                if let Ok((mut stream, _)) = elsewhere.accept() {
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    return String::from_utf8_lossy(&buf[..n]).into_owned();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            String::new()
+        });
+
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let redirect = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{elsewhere_addr}/v1/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let origin_handle = std::thread::spawn(move || {
+            let (mut stream, _) = origin.accept().unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(redirect.as_bytes());
+        });
+
+        let err = fetch_model_list_with_protocol_and_timeout(
+            &format!("http://{origin_addr}/v1/models"),
+            "sk-ant-secret",
+            "127.0.0.1",
+            Protocol::Messages,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "AI_MODELS_HTTP_307");
+        origin_handle.join().unwrap();
+        assert_eq!(elsewhere_handle.join().unwrap(), "", "x-api-key 不该被重发到另一个来源");
+    }
+
+    #[test]
+    fn catalog_cache_isolates_by_key_hash_and_empty_catalog_replaces_old_entries() {
+        let url = "https://cache-unit-test.example/v1/models";
+        let mut first = HashMap::new();
+        first.insert(
+            "m1".into(),
+            CatalogModel {
+                id: "m1".into(),
+                recommended_api: Some("messages".into()),
+                apis: BTreeMap::from([("messages".into(), Some("https://cache-unit-test.example/anthropic/v1".into()))]),
+                max_output_tokens: None,
+                supports_temperature: Some(true),
+            },
+        );
+        store_cached_catalog(url, "sk-key-a", first);
+
+        // 换了 Key 拿不到旧 Key 的目录。
+        assert!(lookup_cached_catalog(url, "sk-key-b").is_none());
+        assert!(matches!(lookup_cached_catalog(url, "sk-key-a"), Some(CatalogLookup::Ready { models, .. }) if models.contains_key("m1")));
+
+        // 空目录整份替换旧缓存，不残留旧条目。
+        store_cached_catalog(url, "sk-key-a", HashMap::new());
+        match lookup_cached_catalog(url, "sk-key-a") {
+            Some(CatalogLookup::Ready { models, .. }) => assert!(models.is_empty(), "旧条目不应残留：{models:?}"),
+            _ => panic!("空目录应写入并替换旧缓存"),
+        }
+    }
+
+    #[test]
+    fn redirect_policy_allows_same_origin_and_default_port_http_to_https_upgrade_only() {
+        let parse = |s: &str| url::Url::parse(s).unwrap();
+        // 同源、同主机默认端口 http->https 升级允许跟随。
+        assert!(allow_models_redirect(
+            &parse("http://api.example.com/v1/models"),
+            &parse("https://api.example.com/v1/models"),
+        ));
+        assert!(allow_models_redirect(
+            &parse("http://API.EXAMPLE.COM:80/v1/models"),
+            &parse("https://api.example.com:443/v2/models"),
+        ));
+        assert!(allow_models_redirect(
+            &parse("https://api.example.com/v1/models"),
+            &parse("https://api.example.com/v2/models"),
+        ));
+
+        // 跨主机、跨非默认端口、https->http 降级一律停下。
+        assert!(!allow_models_redirect(
+            &parse("http://api.example.com/v1/models"),
+            &parse("https://other.example.com/v1/models"),
+        ));
+        assert!(!allow_models_redirect(
+            &parse("https://api.example.com/v1/models"),
+            &parse("http://api.example.com/v1/models"),
+        ));
+        assert!(!allow_models_redirect(
+            &parse("http://api.example.com:8080/v1/models"),
+            &parse("https://api.example.com/v1/models"),
+        ));
+        assert!(!allow_models_redirect(
+            &parse("http://api.example.com/v1/models"),
+            &parse("https://api.example.com:8443/v1/models"),
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_preserves_still_valid_ready_catalog_cache() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let provider_url = format!("http://{addr}/v1/chat/completions");
+        let models_url = format!("http://{addr}/v1/models");
+        let api_key = "sk-preserve-ready";
+
+        // 预置一条 70 秒前拉到的有效 Ready 目录（超过 60 秒刷新门槛、未满 10 分钟 TTL）。
+        let mut initial = HashMap::new();
+        initial.insert(
+            "msg-model".into(),
+            CatalogModel {
+                id: "msg-model".into(),
+                recommended_api: Some("messages".into()),
+                apis: BTreeMap::from([("messages".into(), Some(format!("http://{addr}/anthropic/v1")))]),
+                max_output_tokens: Some(8000),
+                supports_temperature: Some(false),
+            },
+        );
+        insert_cache_entry(
+            catalog_cache_key(&models_url, api_key),
+            CachedCatalog::Ready {
+                models: initial,
+                fetched_at: Instant::now() - Duration::from_secs(70),
+                last_refresh_failed_at: None,
+            },
+        );
+
+        // 服务器只预期收到 1 次 /models 刷新请求并返回 500。
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        });
+
+        // 1. 查目录里没有的新模型触发刷新，刷新失败返回 None（由调用方按地址回退）。
+        assert_eq!(
+            resolve_catalog_route(&provider_url, api_key, "127.0.0.1", "unknown-model", Duration::from_secs(2)).await,
+            None
+        );
+        server.join().unwrap();
+
+        // 2. 未过期的 Ready 目录必须保留：已知的 messages 模型仍能命中缓存走 Messages，且不触发网络请求。
+        let known = resolve_catalog_route(&provider_url, api_key, "127.0.0.1", "msg-model", Duration::from_secs(2)).await;
+        assert!(
+            matches!(known, Some(CatalogResolution::Route(ref r)) if r.protocol == Protocol::Messages),
+            "刷新失败不应冲掉未过期的 Ready 目录：{known:?}"
+        );
+
+        // 3. 冷却期内再查未知模型也不重复打失败的 /models，直接返回 NotFound 回退按地址发。
+        assert_eq!(
+            resolve_catalog_route(&provider_url, api_key, "127.0.0.1", "unknown-model", Duration::from_secs(2)).await,
+            Some(CatalogResolution::NotFound)
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_lookup_uses_same_key_scoped_cache_as_models_fetch_and_negative_caches_unreachable() {
+        // 1. 同一 URL 下换 Key 会分别查目录，且不共用旧 Key 缓存。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let provider_url = format!("http://{addr}/v1/chat/completions");
+        let models_url = format!("http://{addr}/v1/models");
+        let reply_a = json!({
+            "data": [{
+                "id": "m1",
+                "api": { "messages": { "base_url": format!("http://{addr}/anthropic/v1") } },
+                "recommended_api": "messages"
+            }]
+        })
+        .to_string();
+        let reply_b = json!({
+            "data": [{
+                "id": "m1",
+                "api": { "chat-completions": { "base_url": format!("http://{addr}/openai/v1") } },
+                "recommended_api": "chat-completions"
+            }]
+        })
+        .to_string();
+        let server = std::thread::spawn(move || {
+            for body in [reply_a, reply_b] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let payload = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(payload.as_bytes());
+            }
+        });
+
+        // 设置页用 key-a 拉模型列表，应写入 (models_url, hash(key-a)) 缓存。
+        let list = fetch_model_list_with_timeout(&models_url, "sk-key-a", "127.0.0.1", Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(list.models, vec!["m1".to_string()]);
+        // 发请求用 key-a 命中上面写入的缓存（不发新请求），得到 Messages。
+        let route_a = resolve_catalog_route(&provider_url, "sk-key-a", "127.0.0.1", "m1", Duration::from_secs(5)).await;
+        assert!(matches!(route_a, Some(CatalogResolution::Route(r)) if r.protocol == Protocol::Messages));
+        // 换成 key-b 不复用 key-a 的缓存，重新查目录得到 ChatCompletions。
+        let route_b = resolve_catalog_route(&provider_url, "sk-key-b", "127.0.0.1", "m1", Duration::from_secs(5)).await;
+        assert!(matches!(route_b, Some(CatalogResolution::Route(r)) if r.protocol == Protocol::ChatCompletions));
+        server.join().unwrap();
+
+        // 2. 目录端口连不上时返回 None 并负缓存（后续 60 秒内直接返回 None）。
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let dead_url = format!("http://{closed_addr}/v1/chat/completions");
+        let dead_models = format!("http://{closed_addr}/v1/models");
+        assert_eq!(
+            resolve_catalog_route(&dead_url, "sk-dead", "127.0.0.1", "m1", Duration::from_secs(2)).await,
+            None
+        );
+        assert!(matches!(lookup_cached_catalog(&dead_models, "sk-dead"), Some(CatalogLookup::Failed)));
     }
 }

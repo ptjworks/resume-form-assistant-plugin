@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildRequest, charLength, mergeRawParsedSegments, mergeSegmentsToGroups, splitResumeText } from "./parse-resume.ts";
+import { buildRequest, charLength, mergeRawParsedSegments, mergeSegmentsToGroups, shouldStopRemainingSegments, splitResumeText } from "./parse-resume.ts";
 import { CHUNK_THRESHOLD_CHARS, MAX_USER_CHARS } from "./parse-limits.ts";
 
 test("未超过分段阈值时保持单段原样返回", () => {
@@ -535,4 +535,11 @@ test("续段开头连续两个同类无锚点块都并进上一段最后一条�
     { group: "工作经历", key: "工作2公司", value: "乙公司" },
     { group: "工作经历", key: "工作2工作内容", value: "乙原有职责\n乙续接职责一\n乙续接职责二" },
   ]);
+});
+
+test("遇到不支持的协议、额度不足或 529 时立即停止后续分段", () => {
+  for (const code of ["AI_UNSUPPORTED_PROTOCOL", "AI_HTTP_402", "AI_HTTP_429", "AI_HTTP_529"]) {
+    assert.equal(shouldStopRemainingSegments(code), true, code);
+  }
+  assert.equal(shouldStopRemainingSegments("AI_TIMEOUT"), false);
 });

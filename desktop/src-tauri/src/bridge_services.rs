@@ -112,8 +112,11 @@ fn from_ai_error(err: CommandError, host: Option<String>) -> AiReply {
         return AiReply::Failed { reason, http_status: Some(status), host };
     }
     let reason = match code {
-        // A provider URL carrying credentials is unusable as configured: the user has to fix it.
-        "AI_NOT_CONFIGURED" | "NO_DATA_DIR" | "AI_URL_HAS_CREDENTIAL" => "not_configured",
+        // A provider URL carrying credentials or a model on an unsupported protocol is unusable as configured: the user has to fix it.
+        "AI_NOT_CONFIGURED"
+        | "NO_DATA_DIR"
+        | "AI_URL_HAS_CREDENTIAL"
+        | "AI_UNSUPPORTED_PROTOCOL" => "not_configured",
         "CREDENTIAL_STORE_UNAVAILABLE" | "AI_SETTINGS_WRITE_FAILED" => "credential_unavailable",
         "AI_INPUT_TOO_LARGE" => "input_too_large",
         "AI_OUTPUT_TOO_LARGE" => "response_too_large",
@@ -604,6 +607,7 @@ mod tests {
         }, safe_host("https://api.example.com:8443/v1"));
         let cases = [
             ("AI_NOT_CONFIGURED", "not_configured", None),
+            ("AI_UNSUPPORTED_PROTOCOL", "not_configured", None),
             ("CREDENTIAL_STORE_UNAVAILABLE", "credential_unavailable", None),
             ("AI_SETTINGS_WRITE_FAILED", "credential_unavailable", None),
             ("AI_URL_HAS_CREDENTIAL", "not_configured", None),

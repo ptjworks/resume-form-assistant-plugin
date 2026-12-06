@@ -274,23 +274,27 @@ export function describeFailure(error: unknown): Failure {
   const http = /^AI_HTTP_(\d{3})$/.exec(code);
   if (http) {
     const status = Number(http[1]);
-    // 401/403/404 再点一次必然还是这个结果：不给重试，给去设置页的指引。
-    const authOrAddress = status === 401 || status === 403 || status === 404;
+    // 401/402/403/404 再点一次必然还是这个结果：不给重试，给去设置页或服务商查看的指引。
+    const nonRetryable = status === 401 || status === 402 || status === 403 || status === 404;
     const next =
       status === 401 || status === 403
         ? "去设置页换一条 Key。"
-        : status === 404
-          ? "去设置页核对接口地址和模型名。"
-          : status === 400
-            ? "多半是模型名或接口地址不对，去设置页核对一下。"
-            : status === 429
-              ? "服务商限流了，过一会儿再试。"
-              : "这是服务商那边的错，过一会儿再试。";
-    return failure(message, `${next}${MANUAL}`, !authOrAddress);
+        : status === 402
+          ? "额度或余额不足，请到服务商那边查看。"
+          : status === 404
+            ? "去设置页核对接口地址和模型名。"
+            : status === 400
+              ? "多半是模型名或接口地址不对，去设置页核对一下。"
+              : status === 429
+                ? "服务商限流了，过一会儿再试。"
+                : "这是服务商那边的错，过一会儿再试。";
+    return failure(message, `${next}${MANUAL}`, !nonRetryable);
   }
   switch (code) {
     case "AI_NOT_CONFIGURED":
       return failure("还没有配置 AI Key。", `去设置页填接口地址、模型和 Key。${MANUAL}`, false);
+    case "AI_UNSUPPORTED_PROTOCOL":
+      return failure(message, `去设置页换一个模型。${MANUAL}`, false);
     case "AI_NEEDS_CANDIDATES":
       return failure(message, `在下面选几条候选再试，或者先把这条证据关联到某条申请。${MANUAL}`, false);
     case "AI_UNSUPPORTED_KIND":

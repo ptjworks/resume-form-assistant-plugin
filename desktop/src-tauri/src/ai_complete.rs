@@ -1,14 +1,22 @@
-//! 用给定服务商问一次 Chat Completions，返回正文。简历解析（PR 2b）与插件经桌面转发的
-//! `ai.complete`（PR 3）共用这一个函数，规矩与 `ai_client` 相同：不重试、有硬超时、
-//! 日志只记主机名与耗时。提示词由调用方给，这里不理解业务。
+//! 用给定服务商问一次 AI（OpenAI Chat Completions 或 Anthropic Messages），返回正文。
+//! 简历解析（PR 2b）与插件经桌面转发的 `ai.complete`（PR 3）共用这一个函数，规矩与
+//! `ai_client` 相同：不重试、有硬超时、日志只记主机名与耗时。提示词由调用方给，这里不理解业务。
 
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
-use crate::ai_client::{ChatClient, StreamLimits, Timing};
-use crate::ai_settings::{host_of, AiProvider};
+use crate::ai_client::{ChatClient, StreamLimits, TimeoutStage, Timing};
+use crate::ai_models::{self, CatalogResolution, ResolvedRoute};
+use crate::ai_settings::{
+    host_of, is_opencode_host, protocol_from_url, AiProvider, Protocol, OPENCODE_GO_PRESET_ID,
+};
 use crate::commands::CommandError;
+
+/// Anthropic Messages 必填的 `max_tokens` 默认值（无模型目录上限时使用，兼容 8K 输出上限的模型）。
+pub const DEFAULT_MESSAGES_MAX_TOKENS: u32 = 8_192;
+/// 模型目录标了更大输出上限时的封顶（与 `scripts/lib/model-client.mjs` 一致）。
+pub const MAX_MESSAGES_MAX_TOKENS: u32 = 32_000;
 
 /// 单次请求的系统提示词与用户内容上限（字符数）。长简历由前端按经历分段发送，
 /// 单次请求仍不得超过这个数。
@@ -99,6 +107,151 @@ pub fn check_provider_unchanged(
     }
 }
 
+fn uses_model_catalog(provider: &AiProvider) -> bool {
+    if protocol_from_url(&provider.api_url) == Protocol::Messages {
+        return false;
+    }
+    provider.preset.as_deref() == Some(OPENCODE_GO_PRESET_ID) || is_opencode_host(&provider.api_url)
+}
+
+async fn resolve_route(
+    provider: &AiProvider,
+    key: &str,
+    host: &str,
+    catalog_timeout: Duration,
+) -> Result<ResolvedRoute, CommandError> {
+    let url_protocol = protocol_from_url(&provider.api_url);
+    if !uses_model_catalog(provider) {
+        return Ok(ResolvedRoute {
+            protocol: url_protocol,
+            api_url: provider.api_url.clone(),
+            max_output_tokens: None,
+            send_temperature: true,
+        });
+    }
+    match ai_models::resolve_catalog_route(
+        &provider.api_url,
+        key,
+        host,
+        &provider.model,
+        catalog_timeout,
+    )
+    .await
+    {
+        Some(CatalogResolution::Route(route)) => Ok(route),
+        Some(CatalogResolution::UnsupportedProtocol(proto)) => Err(CommandError {
+            code: "AI_UNSUPPORTED_PROTOCOL".into(),
+            message: format!("模型 {} 使用的接口协议（{proto}）暂不支持，请换一个模型。", provider.model),
+        }),
+        Some(CatalogResolution::UntrustedEndpoint) => Err(CommandError {
+            code: "AI_BAD_RESPONSE".into(),
+            message: format!("{host} 的模型目录指向了其他主机，已拒绝发送。"),
+        }),
+        Some(CatalogResolution::NotFound) | None => Ok(ResolvedRoute {
+            protocol: url_protocol,
+            api_url: provider.api_url.clone(),
+            max_output_tokens: None,
+            send_temperature: true,
+        }),
+    }
+}
+
+fn build_request_body(route: &ResolvedRoute, model: &str, system: &str, user: &str) -> Value {
+    match route.protocol {
+        Protocol::ChatCompletions => json!({
+            "model": model,
+            "temperature": 0,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user }
+            ]
+        }),
+        Protocol::Messages => {
+            let max_tokens = route
+                .max_output_tokens
+                .filter(|&n| n > 0)
+                .map(|n| n.min(MAX_MESSAGES_MAX_TOKENS))
+                .unwrap_or(DEFAULT_MESSAGES_MAX_TOKENS);
+            let mut body = serde_json::Map::new();
+            body.insert("model".into(), json!(model));
+            body.insert("max_tokens".into(), json!(max_tokens));
+            if !system.is_empty() {
+                body.insert("system".into(), json!(system));
+            }
+            body.insert("messages".into(), json!([{ "role": "user", "content": user }]));
+            if route.send_temperature {
+                body.insert("temperature".into(), json!(0));
+            }
+            Value::Object(body)
+        }
+    }
+}
+
+/// 收件箱「AI 整理」发请求用：保持 60 秒非流式硬超时（查模型目录的时间算在这 60 秒内），
+/// 同时按地址后缀或 OpenCode Go 模型目录选协议。
+pub async fn complete_evidence(
+    provider: &AiProvider,
+    key: &str,
+    chat_body: &Value,
+) -> Result<String, CommandError> {
+    complete_evidence_with_budget(
+        provider,
+        key,
+        chat_body,
+        Duration::from_secs(crate::ai_client::TIMEOUT_SECONDS),
+        ai_models::CATALOG_LOOKUP_TIMEOUT,
+    )
+    .await
+}
+
+async fn complete_evidence_with_budget(
+    provider: &AiProvider,
+    key: &str,
+    chat_body: &Value,
+    total_budget: Duration,
+    catalog_cap: Duration,
+) -> Result<String, CommandError> {
+    let started = std::time::Instant::now();
+    let host = host_of(&provider.api_url);
+    let catalog_timeout = catalog_cap.min(total_budget);
+    let route = resolve_route(provider, key, &host, catalog_timeout).await?;
+    let remaining = total_budget.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        let seconds = total_budget.as_secs().max(1);
+        crate::ai_client::log_line(&host, &provider.model, "timeout", started);
+        return Err(CommandError {
+            code: "AI_TIMEOUT".into(),
+            message: format!("等了 {seconds} 秒还没有返回，这次没有产生建议（{host} · {}）。", provider.model),
+        });
+    }
+    let body = match route.protocol {
+        Protocol::ChatCompletions => chat_body.clone(),
+        Protocol::Messages => {
+            let messages = chat_body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut system_parts = Vec::new();
+            let mut user_parts = Vec::new();
+            for message in messages {
+                let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+                let content = message.get("content").and_then(Value::as_str).unwrap_or("");
+                if role == "system" && !content.is_empty() {
+                    system_parts.push(content);
+                } else if role == "user" {
+                    user_parts.push(content);
+                }
+            }
+            build_request_body(&route, &provider.model, &system_parts.join("\n"), &user_parts.join("\n"))
+        }
+    };
+    let client = ChatClient::with_timeout(remaining)?;
+    client
+        .send(route.protocol, &route.api_url, key, &host, &provider.model, &body)
+        .await
+}
+
 pub async fn complete(
     provider: &AiProvider,
     key: &str,
@@ -117,23 +270,62 @@ pub async fn complete_timed(
     user: &str,
     limits: StreamLimits,
 ) -> (Result<String, CommandError>, Timing) {
+    complete_timed_with_catalog_cap(
+        provider,
+        key,
+        system,
+        user,
+        limits,
+        ai_models::CATALOG_LOOKUP_TIMEOUT,
+    )
+    .await
+}
+
+async fn complete_timed_with_catalog_cap(
+    provider: &AiProvider,
+    key: &str,
+    system: &str,
+    user: &str,
+    limits: StreamLimits,
+    catalog_cap: Duration,
+) -> (Result<String, CommandError>, Timing) {
     if let Err(err) = check_sizes(system, user) {
         return (Err(err), Timing::default());
     }
-    let body = json!({
-        "model": provider.model,
-        "temperature": 0,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user }
-        ]
-    });
+    let started = std::time::Instant::now();
     let host = host_of(&provider.api_url);
-    let client = match ChatClient::streaming(limits) {
+    let catalog_timeout = catalog_cap.min(limits.first_reply).min(limits.total);
+    let route = match resolve_route(provider, key, &host, catalog_timeout).await {
+        Ok(route) => route,
+        Err(err) => return (Err(err), Timing::default()),
+    };
+    let elapsed = started.elapsed();
+    let remaining_first_reply = limits.first_reply.saturating_sub(elapsed);
+    let remaining_total = limits.total.saturating_sub(elapsed);
+    if remaining_first_reply.is_zero() || remaining_total.is_zero() {
+        let seconds = limits.first_reply.min(limits.total).as_secs().max(1);
+        crate::ai_client::log_line(&host, &provider.model, "timeout", started);
+        return (
+            Err(CommandError {
+                code: "AI_TIMEOUT".into(),
+                message: format!("等了 {seconds} 秒还没有返回，这次没有产生建议（{host} · {}）。", provider.model),
+            }),
+            Timing { first_byte: None, timeout_stage: Some(TimeoutStage::FirstByte) },
+        );
+    }
+    let adjusted_limits = StreamLimits {
+        first_reply: remaining_first_reply,
+        idle: limits.idle.min(remaining_total),
+        total: remaining_total,
+    };
+    let body = build_request_body(&route, &provider.model, system, user);
+    let client = match ChatClient::streaming(adjusted_limits) {
         Ok(client) => client,
         Err(err) => return (Err(err), Timing::default()),
     };
-    let (text, timing) = client.chat_timed(&provider.api_url, key, &host, &provider.model, &body).await;
+    let (text, timing) = client
+        .send_timed(route.protocol, &route.api_url, key, &host, &provider.model, &body)
+        .await;
     let text = text.and_then(|text| {
         if text.chars().count() > MAX_OUTPUT_CHARS {
             return Err(CommandError {
@@ -204,7 +396,7 @@ mod tests {
     }
 
     fn provider(url: &str) -> AiProvider {
-        AiProvider { id: "p".into(), name: "P".into(), api_url: url.into(), model: "m1".into() }
+        AiProvider { id: "p".into(), name: "P".into(), api_url: url.into(), model: "m1".into(), preset: None }
     }
 
     #[tokio::test]
@@ -406,5 +598,490 @@ mod tests {
             .unwrap_err();
         server.join().unwrap();
         assert_eq!(err.code, "AI_OUTPUT_TOO_LARGE");
+    }
+
+    // ---- #650 /messages 路径与预设按模型目录选协议 ----
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        loop {
+            let n = stream.read(&mut tmp).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if buf.len() >= end + content_length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[tokio::test]
+    async fn messages_url_sends_anthropic_format_and_streams_deltas() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            let sse = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"...\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"[\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"]\"}}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}"
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            request
+        });
+
+        let text = complete(&provider(&url), "sk-ant-test", "系统规则", "简历内容", wait_for("fill", false))
+            .await
+            .unwrap();
+        assert_eq!(text, "[]");
+        let request = server.join().unwrap();
+        let (head, body_str) = request.split_once("\r\n\r\n").unwrap();
+        let head_lower = head.to_ascii_lowercase();
+        assert!(head_lower.contains("post /v1/messages "), "{head}");
+        assert!(head_lower.contains("x-api-key: sk-ant-test"), "{head}");
+        assert!(head_lower.contains("anthropic-version: 2023-06-01"), "{head}");
+        assert!(!head_lower.contains("authorization:"), "不应再发 Bearer：{head}");
+        let body: Value = serde_json::from_str(body_str).unwrap();
+        assert_eq!(body["model"], "m1");
+        assert_eq!(body["max_tokens"], DEFAULT_MESSAGES_MAX_TOKENS);
+        assert_eq!(body["system"], "系统规则");
+        assert_eq!(body["messages"], json!([{ "role": "user", "content": "简历内容" }]));
+        assert_eq!(body["temperature"], 0);
+        assert_eq!(body["stream"], true);
+    }
+
+    #[tokio::test]
+    async fn messages_url_accepts_whole_json_when_provider_ignores_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            let body = r#"{"type":"message","content":[{"type":"text","text":"[]"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            request
+        });
+
+        let text = complete(&provider(&url), "sk-ant-test", "SYS", "USER", RESUME_STREAM_LIMITS)
+            .await
+            .unwrap();
+        assert_eq!(text, "[]");
+        let request = server.join().unwrap();
+        assert!(request.contains(r#""stream":true"#), "{request}");
+        assert!(request.to_ascii_lowercase().contains("x-api-key: sk-ant-test"), "{request}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_messages_request_is_dropped_and_closes_connection_when_caller_cancels() {
+        use std::cell::Cell;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let (streaming, started_streaming) = tokio::sync::oneshot::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").unwrap();
+            let line = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"...\"}}\n\n";
+            stream.write_all(line).unwrap();
+            let started = std::time::Instant::now();
+            let _ = streaming.send(());
+            while started.elapsed() < Duration::from_secs(10) {
+                if stream.write_all(line).and_then(|_| stream.flush()).is_err() {
+                    return Some(started.elapsed());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            None
+        });
+        let gone = Cell::new(false);
+        let peer_gone = || gone.get();
+        let provider = provider(&url);
+        let (reply, ()) = tokio::join!(
+            complete_unless_gone(&provider, "sk-ant-test", "SYS", "USER", wait_for("fill", false), &peer_gone),
+            async {
+                started_streaming.await.unwrap();
+                gone.set(true);
+            },
+        );
+        let closed_after = tokio::task::spawn_blocking(move || server.join().unwrap()).await.unwrap();
+        assert!(reply.is_none(), "{reply:?}");
+        assert!(closed_after.is_some_and(|after| after < Duration::from_secs(4)), "Messages 连接应随取消关闭：{closed_after:?}");
+    }
+
+    #[tokio::test]
+    async fn opencode_preset_routes_by_model_catalog_for_messages_chat_and_unsupported() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}/zen/go");
+        let catalog_json = json!({
+            "object": "list",
+            "data": [
+                {
+                    "id": "chat-model",
+                    "api": { "chat-completions": { "base_url": format!("{base}/openai/v1") } },
+                    "recommended_api": "chat-completions",
+                    "capabilities": { "temperature": true }
+                },
+                {
+                    "id": "msg-model",
+                    "api": { "messages": { "base_url": format!("{base}/anthropic/v1") } },
+                    "recommended_api": "messages",
+                    "capabilities": { "temperature": false },
+                    "limit": { "output": 8000 }
+                },
+                {
+                    "id": "msg-model-missing-temp",
+                    "api": { "messages": { "base_url": format!("{base}/anthropic/v1") } },
+                    "recommended_api": "messages",
+                    "limit": { "output": 64000 }
+                },
+                {
+                    "id": "msg-model-with-temp",
+                    "api": { "messages": { "base_url": format!("{base}/anthropic/v1") } },
+                    "recommended_api": "messages",
+                    "capabilities": { "temperature": true }
+                },
+                {
+                    "id": "both-model",
+                    "api": {
+                        "chat-completions": { "base_url": format!("{base}/openai/v1") },
+                        "messages": { "base_url": format!("{base}/anthropic/v1") }
+                    },
+                    "recommended_api": "messages"
+                },
+                {
+                    "id": "resp-model",
+                    "api": { "responses": { "base_url": format!("{base}/openai/v1") } },
+                    "recommended_api": "responses"
+                },
+                {
+                    "id": "evil-model",
+                    "api": { "messages": { "base_url": "https://evil.example/v1" } },
+                    "recommended_api": "messages"
+                }
+            ]
+        })
+        .to_string();
+
+        // 预期只收到 6 次连接：1 次 GET /models（后续复用缓存）、3 次 POST /anthropic/v1/messages、2 次 POST /v1/chat/completions。
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                let reply = if first_line.starts_with("GET /zen/go/v1/models ") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{catalog_json}",
+                        catalog_json.len()
+                    )
+                } else if first_line.starts_with("POST /zen/go/anthropic/v1/messages ") {
+                    let sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"from-messages\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}")
+                } else if first_line.starts_with("POST /zen/go/v1/chat/completions ") {
+                    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"from-chat\"}}]}\n\ndata: [DONE]\n\n";
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}")
+                } else {
+                    "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+                };
+                stream.write_all(reply.as_bytes()).unwrap();
+                requests.push(req);
+            }
+            requests
+        });
+
+        let preset_provider = |model: &str| AiProvider {
+            id: "oc".into(),
+            name: "OpenCode Go".into(),
+            api_url: format!("{base}/v1/chat/completions"),
+            model: model.into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        };
+
+        // 1. messages 模型（capabilities.temperature=false）：发到 /anthropic/v1/messages，带 max_tokens=8000、不带 temperature。
+        assert_eq!(complete(&preset_provider("msg-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-messages");
+
+        // 2. messages 模型（capabilities.temperature 缺失）：同样不带 temperature，max_tokens 封顶 32000。
+        assert_eq!(complete(&preset_provider("msg-model-missing-temp"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-messages");
+
+        // 3. messages 模型（capabilities.temperature=true）：带 temperature=0，无 limit.output 时默认 max_tokens=8192。
+        assert_eq!(complete(&preset_provider("msg-model-with-temp"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-messages");
+
+        // 4. chat-completions 模型：命中目录缓存（不再发第二次 GET /models），发到 /v1/chat/completions，带 Bearer。
+        assert_eq!(complete(&preset_provider("chat-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-chat");
+
+        // 5. 同时支持 chat-completions 和 messages（即使 recommended_api=messages）：优先走 chat-completions。
+        assert_eq!(complete(&preset_provider("both-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-chat");
+
+        // 6. responses 模型：直接报 AI_UNSUPPORTED_PROTOCOL，不发 POST。
+        let resp_err = complete(&preset_provider("resp-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
+            .await
+            .unwrap_err();
+        assert_eq!(resp_err.code, "AI_UNSUPPORTED_PROTOCOL");
+        assert!(resp_err.message.contains("responses"), "{}", resp_err.message);
+
+        // 7. 目录指向跨源主机：直接拒绝，绝不把 Key 发给别家。
+        let evil_err = complete(&preset_provider("evil-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
+            .await
+            .unwrap_err();
+        assert_eq!(evil_err.code, "AI_BAD_RESPONSE");
+        assert!(evil_err.message.contains("其他主机"), "{}", evil_err.message);
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert!(requests[0].starts_with("GET /zen/go/v1/models "));
+
+        let (msg_head, msg_body) = requests[1].split_once("\r\n\r\n").unwrap();
+        assert!(msg_head.to_ascii_lowercase().contains("x-api-key: sk-oc-test"), "{msg_head}");
+        assert!(msg_head.to_ascii_lowercase().contains("anthropic-version: 2023-06-01"), "{msg_head}");
+        assert!(!msg_head.to_ascii_lowercase().contains("authorization:"), "{msg_head}");
+        let parsed_msg: Value = serde_json::from_str(msg_body).unwrap();
+        assert_eq!(parsed_msg["max_tokens"], 8000);
+        assert!(parsed_msg.get("temperature").is_none(), "capabilities.temperature=false 不应带 temperature：{parsed_msg}");
+        assert_eq!(parsed_msg["system"], "SYS");
+
+        let (_, msg_missing_body) = requests[2].split_once("\r\n\r\n").unwrap();
+        let parsed_missing: Value = serde_json::from_str(msg_missing_body).unwrap();
+        assert_eq!(parsed_missing["max_tokens"], MAX_MESSAGES_MAX_TOKENS);
+        assert!(parsed_missing.get("temperature").is_none(), "capabilities.temperature 缺失不应带 temperature：{parsed_missing}");
+
+        let (_, msg_with_temp_body) = requests[3].split_once("\r\n\r\n").unwrap();
+        let parsed_with_temp: Value = serde_json::from_str(msg_with_temp_body).unwrap();
+        assert_eq!(parsed_with_temp["max_tokens"], DEFAULT_MESSAGES_MAX_TOKENS);
+        assert_eq!(parsed_with_temp["temperature"], 0);
+
+        let (chat_head, _) = requests[4].split_once("\r\n\r\n").unwrap();
+        assert!(chat_head.to_ascii_lowercase().contains("authorization: bearer sk-oc-test"), "{chat_head}");
+        assert!(requests[5].starts_with("POST /zen/go/v1/chat/completions "));
+    }
+
+    #[tokio::test]
+    async fn complete_evidence_adapts_chat_body_to_messages_for_messages_url() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            let body = r#"{"type":"message","content":[{"type":"text","text":"{\"replyClass\":\"offer\"}"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            request
+        });
+        let chat_body = json!({
+            "model": "m1",
+            "temperature": 0,
+            "messages": [
+                { "role": "system", "content": "整理规则" },
+                { "role": "user", "content": "恭喜录用" }
+            ]
+        });
+        let text = complete_evidence(&provider(&url), "sk-ant-ev", &chat_body).await.unwrap();
+        assert_eq!(text, r#"{"replyClass":"offer"}"#);
+        let request = server.join().unwrap();
+        let (head, body_str) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.to_ascii_lowercase().contains("x-api-key: sk-ant-ev"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("authorization:"), "{head}");
+        let body: Value = serde_json::from_str(body_str).unwrap();
+        assert_eq!(body["system"], "整理规则");
+        assert_eq!(body["max_tokens"], DEFAULT_MESSAGES_MAX_TOKENS);
+        assert_eq!(body["messages"], json!([{ "role": "user", "content": "恭喜录用" }]));
+        assert!(body.get("stream").is_none(), "证据整理保持非流式：{body}");
+    }
+
+    #[tokio::test]
+    async fn catalog_failures_fall_back_to_chat_completions_and_negative_cache_skips_retrying_models() {
+        #[derive(Clone, Copy)]
+        enum CatalogMode {
+            Timeout,
+            Disconnect,
+            Status429,
+            Status500,
+        }
+
+        for (tag, mode) in [
+            ("timeout", CatalogMode::Timeout),
+            ("disconnect", CatalogMode::Disconnect),
+            ("429", CatalogMode::Status429),
+            ("500", CatalogMode::Status500),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let url = format!("http://{addr}/zen/go/v1/chat/completions");
+
+            // 每次场景跑两轮 complete：预期服务器只收到 3 次连接（1 次 /models 失败 + 2 次 /chat/completions；
+            // 第二轮命中 60 秒负缓存，不再访问 /models）。
+            let server = std::thread::spawn(move || {
+                let mut paths = Vec::new();
+                for _ in 0..3 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let req = read_http_request(&mut stream);
+                    let first = req.lines().next().unwrap_or("").to_string();
+                    paths.push(first.clone());
+                    if first.starts_with("GET /zen/go/v1/models ") {
+                        match mode {
+                            CatalogMode::Timeout => {
+                                // 占住连接超过目录超时（200ms），客户端超时后应退回 chat/completions。
+                                std::thread::sleep(Duration::from_millis(500));
+                            }
+                            CatalogMode::Disconnect => {
+                                // 直接断开不回字节，模拟目录接口断网/重置。
+                                drop(stream);
+                            }
+                            CatalogMode::Status429 => {
+                                let reply = "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                                let _ = stream.write_all(reply.as_bytes());
+                            }
+                            CatalogMode::Status500 => {
+                                let reply = "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                                let _ = stream.write_all(reply.as_bytes());
+                            }
+                        }
+                    } else if first.starts_with("POST /zen/go/v1/chat/completions ") {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"fallback-ok\"}}]}\n\ndata: [DONE]\n\n";
+                        let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}");
+                        stream.write_all(reply.as_bytes()).unwrap();
+                    } else {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                    }
+                }
+                paths
+            });
+
+            let preset_provider = AiProvider {
+                id: format!("oc-{tag}"),
+                name: "OpenCode Go".into(),
+                api_url: url,
+                model: "deepseek-v4.1-flash".into(),
+                preset: Some(OPENCODE_GO_PRESET_ID.into()),
+            };
+            let limits = StreamLimits {
+                first_reply: Duration::from_secs(5),
+                idle: Duration::from_secs(2),
+                total: Duration::from_secs(5),
+            };
+            let (first, _) = complete_timed_with_catalog_cap(
+                &preset_provider,
+                &format!("sk-{tag}"),
+                "SYS",
+                "USER",
+                limits,
+                Duration::from_millis(200),
+            )
+            .await;
+            assert_eq!(first.unwrap(), "fallback-ok", "场景 {tag} 首轮应退回 chat/completions");
+
+            let second_started = std::time::Instant::now();
+            let (second, _) = complete_timed_with_catalog_cap(
+                &preset_provider,
+                &format!("sk-{tag}"),
+                "SYS",
+                "USER",
+                limits,
+                Duration::from_millis(200),
+            )
+            .await;
+            assert_eq!(second.unwrap(), "fallback-ok", "场景 {tag} 二轮应命中负缓存直接发 chat/completions");
+            if matches!(mode, CatalogMode::Timeout) {
+                assert!(
+                    second_started.elapsed() < Duration::from_millis(180),
+                    "负缓存期间不应再次白等目录超时：{:?}",
+                    second_started.elapsed()
+                );
+            }
+
+            let paths = server.join().unwrap();
+            assert_eq!(
+                paths.iter().filter(|p| p.starts_with("GET /zen/go/v1/models ")).count(),
+                1,
+                "场景 {tag} 负缓存期间不应第二次请求 /models：{paths:?}"
+            );
+            assert_eq!(
+                paths.iter().filter(|p| p.starts_with("POST /zen/go/v1/chat/completions ")).count(),
+                2,
+                "场景 {tag} 两轮都应发到 /chat/completions：{paths:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn evidence_completion_counts_catalog_time_inside_total_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/zen/go/v1/chat/completions");
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                let first = req.lines().next().unwrap_or("");
+                if first.starts_with("GET /zen/go/v1/models ") {
+                    std::thread::sleep(Duration::from_millis(350));
+                    let body = r#"{"data":[]}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes());
+                } else {
+                    // 生成等 700ms；如果目录耗时 350ms 算在 600ms 总时限里，这里应在约 250ms 后超时，而不是再等满 600ms。
+                    std::thread::sleep(Duration::from_millis(700));
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+                }
+            }
+        });
+        let preset_provider = AiProvider {
+            id: "oc-budget".into(),
+            name: "OpenCode Go".into(),
+            api_url: url,
+            model: "m1".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        };
+        let started = std::time::Instant::now();
+        let err = complete_evidence_with_budget(
+            &preset_provider,
+            "sk-budget",
+            &json!({ "model": "m1", "messages": [{ "role": "user", "content": "hi" }] }),
+            Duration::from_millis(600),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.code, "AI_TIMEOUT");
+        assert!(elapsed < Duration::from_millis(850), "目录耗时应计入总时限，实际耗时 {elapsed:?}");
+        let _ = server.join();
     }
 }
