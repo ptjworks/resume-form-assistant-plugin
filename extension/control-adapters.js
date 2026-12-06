@@ -1097,8 +1097,17 @@
       const unwatch = watchFallback(ctx);
       try {
         const opened = await fb.openForStep2(ctx, host, options);
+        if (opened?.ok && ctx.userEdited) {
+          opened.dispose?.();
+          stop(ctx, true);
+          return result(false, 'value_changed', ctx);
+        }
         if (!opened?.ok) return result(false, opened?.reason || 'operation_failed', ctx);
-        return { ...result(true, '', ctx), beforeSnapshot: opened.beforeSnapshot, freshLayer: opened.freshLayer, savedValues: opened.savedValues, dispose: opened.dispose, dismiss: opened.dismiss };
+        return {
+          ...result(true, '', ctx),
+          beforeSnapshot: opened.beforeSnapshot, freshLayer: opened.freshLayer,
+          savedValues: opened.savedValues, dispose: opened.dispose, dismiss: opened.dismiss, restore: opened.restore
+        };
       } catch {
         return result(false, 'operation_failed', ctx);
       } finally {

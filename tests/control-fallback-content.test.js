@@ -1524,3 +1524,286 @@ test("#677 B8：两个联想框同页多控件兜底，探测打字后受控输�
   assert.equal(page2.doc.getElementById("school-chip").textContent, "");
   assert.equal(page2.doc.getElementById("major-chip").textContent, "", "检测到改动后后续控件也停下");
 });
+
+test("#677 C9：多控件兜底探测 dismiss 没还干净且第二问失败时，finally 再次还原或如实记 probe_restore_failed，且不覆写用户改动", async (t) => {
+  const AUTO_HTML = `<form>
+    <h2>教育经历</h2>
+    <div class="row">
+      <label for="school-in">毕业院校</label>
+      <div id="school-box" class="c_ac_a"><span id="school-chip" class="c_chip"></span><input id="school-in" name="school" aria-autocomplete="list" placeholder="请输入学校"></div>
+    </div>
+    <div class="row">
+      <label for="major-in">所学专业</label>
+      <div id="major-box" class="c_ac_b"><span id="major-chip" class="c_chip"></span><input id="major-in" name="major" aria-autocomplete="list" placeholder="请输入专业"></div>
+    </div>
+  </form>`;
+
+  const deepFields = [
+    { fieldId: "deep-school", controlKind: "custom-select", label: "毕业院校", group: "教育经历" },
+    { fieldId: "deep-major", controlKind: "custom-select", label: "所学专业", group: "教育经历" }
+  ];
+
+  function setupAutocompletes(doc, { stickyClearsToBlock = 1 } = {}) {
+    const cfgs = [
+      { id: "school", items: ["清华大学", "北京大学"], blockCount: stickyClearsToBlock },
+      { id: "major", items: ["计算机科学", "软件工程"], blockCount: 0 }
+    ];
+    let activePop = null;
+    for (const cfg of cfgs) {
+      const inp = doc.getElementById(`${cfg.id}-in`);
+      let lastQuery = "";
+      let blocked = 0;
+      inp.addEventListener("input", () => {
+        const q = inp.value.trim();
+        if (!q && lastQuery && blocked < cfg.blockCount) {
+          blocked += 1;
+          inp.value = lastQuery;
+          return;
+        }
+        if (q) lastQuery = q;
+        if (activePop) { activePop.remove(); activePop = null; }
+        if (!q) return;
+        const hits = cfg.items.filter((x) => x.includes(q));
+        if (!hits.length) return;
+        const pop = doc.createElement("ul");
+        pop.className = `c_sug_${cfg.id}`;
+        pop.innerHTML = hits.map((x) => `<li class="c_sug_item">${x}</li>`).join("");
+        doc.body.appendChild(pop);
+        activePop = pop;
+      });
+    }
+    doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && activePop) { activePop.remove(); activePop = null; } }, true);
+  }
+
+  const step1OnlyFailStep2 = (onStep2) => (msg) => {
+    if (msg.step === 2) {
+      onStep2?.();
+      return { success: false, errorCode: "network" };
+    }
+    const answers = {};
+    for (const item of msg.items) {
+      const inpRef = findRef(item.outline, /input\[text\]/);
+      answers[item.id] = { valid: true, ...fullAnswer({ kind: "autocomplete", trigger: inpRef, input: inpRef }) };
+    }
+    return { success: true, answers, tierUsed: "strong" };
+  };
+
+  // 子场景 A：探测后首次 dismiss 拦截清空（restored: false），第二问失败后 finally 再次尝试还原并成功清空。
+  {
+    const page = buildRuntimePage({
+      html: AUTO_HTML,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "毕业院校" ? "清华大学" : "计算机科学" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: step1OnlyFailStep2()
+    });
+    t.after(() => page.cleanup());
+    // 只挡住探测后第一次 dismiss，finally 再试还原时放行。
+    setupAutocompletes(page.doc, { stickyClearsToBlock: 1 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const schoolEl = page.doc.getElementById("school-in");
+    const majorEl = page.doc.getElementById("major-in");
+    const fieldMap = new Map([
+      ["deep-school", { kind: "element", element: schoolEl, root: page.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+      ["deep-major", { kind: "element", element: majorEl, root: page.doc.getElementById("major-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+    ]);
+    await page.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: page.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(schoolEl.value, "", "第二问失败时 finally 必须再次还原探测输入的简历字");
+    assert.equal(majorEl.value, "");
+    const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+    assert.doesNotMatch(status.diagnosticsReport, /probe_restore_failed/, "还原成功后不应误报 probe_restore_failed");
+  }
+
+  // 子场景 B：探测后首次 dismiss 和 finally 重试都无法还原（一直受控锁死）-> 状态和诊断如实报 probe_restore_failed。
+  {
+    const page = buildRuntimePage({
+      html: AUTO_HTML,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "毕业院校" ? "清华大学" : "计算机科学" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: step1OnlyFailStep2()
+    });
+    t.after(() => page.cleanup());
+    setupAutocompletes(page.doc, { stickyClearsToBlock: Infinity });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const schoolEl = page.doc.getElementById("school-in");
+    const majorEl = page.doc.getElementById("major-in");
+    const fieldMap = new Map([
+      ["deep-school", { kind: "element", element: schoolEl, root: page.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+      ["deep-major", { kind: "element", element: majorEl, root: page.doc.getElementById("major-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+    ]);
+    await page.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: page.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(schoolEl.value, "清华大学");
+    const status = await page.panel({ type: "RESUME_PANEL_STATUS" });
+    assert.match(status.status, /没能还原探测时输入的内容/, "状态提示应如实说明没能还原探测输入");
+    assert.match(status.diagnostics, /没能还原探测时输入的内容/, "可读诊断应如实说明没能还原探测输入");
+    assert.match(status.diagnosticsReport, /probe_restore_failed/, "结构化诊断应记入 probe_restore_failed");
+  }
+
+  // 子场景 C：等待第二问期间用户手动改成了「北京大学」，第二问失败进入 finally 时绝不覆盖用户改动，也不误报 probe_restore_failed。
+  {
+    let pageC;
+    pageC = buildRuntimePage({
+      html: AUTO_HTML,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "毕业院校" ? "清华大学" : "计算机科学" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: step1OnlyFailStep2(() => {
+        const inp = pageC.doc.getElementById("school-in");
+        inp.value = "北京大学";
+        inp.dispatchEvent(new pageC.w.Event("input", { bubbles: true }));
+      })
+    });
+    t.after(() => pageC.cleanup());
+    setupAutocompletes(pageC.doc, { stickyClearsToBlock: 1 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const schoolEl = pageC.doc.getElementById("school-in");
+    const majorEl = pageC.doc.getElementById("major-in");
+    const fieldMap = new Map([
+      ["deep-school", { kind: "element", element: schoolEl, root: pageC.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+      ["deep-major", { kind: "element", element: majorEl, root: pageC.doc.getElementById("major-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+    ]);
+    await pageC.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: pageC.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(schoolEl.value, "北京大学", "finally 重试还原绝不能覆盖等待期间用户的手动改动");
+    const status = await pageC.panel({ type: "RESUME_PANEL_STATUS" });
+    assert.doesNotMatch(status.diagnosticsReport, /probe_restore_failed/, "保留用户改动时不应误报 probe_restore_failed");
+  }
+});
+
+test("#677 A4：探测或收起期间字段被用户手动改动，approvedAfterOpen 不吞掉改动，立刻按用户改动拦截并保留用户输入", async (t) => {
+  const AUTO_HTML = `<form>
+    <h2>教育经历</h2>
+    <div class="row">
+      <label for="school-in">毕业院校</label>
+      <div id="school-box" class="c_ac_a"><span id="school-chip" class="c_chip"></span><input id="school-in" name="school" aria-autocomplete="list" placeholder="请输入学校"></div>
+    </div>
+    <div class="row">
+      <label for="major-in">所学专业</label>
+      <div id="major-box" class="c_ac_b"><span id="major-chip" class="c_chip"></span><input id="major-in" name="major" aria-autocomplete="list" placeholder="请输入专业"></div>
+    </div>
+  </form>`;
+
+  const deepFields = [
+    { fieldId: "deep-school", controlKind: "custom-select", label: "毕业院校", group: "教育经历" },
+    { fieldId: "deep-major", controlKind: "custom-select", label: "所学专业", group: "教育经历" }
+  ];
+
+  // 场景 1：探测等待弹层期间（openForStep2 异步等待中）用户把 school-in 改成「北京大学」-> 立即按用户改动拦住，不发第二问。
+  {
+    const page = buildRuntimePage({
+      html: AUTO_HTML,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "毕业院校" ? "清华大学" : "计算机科学" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: (msg) => {
+        const answers = {};
+        for (const item of msg.items) {
+          const inpRef = findRef(item.outline, /input\[text\]/);
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "autocomplete", trigger: inpRef, input: inpRef }) };
+        }
+        return { success: true, answers, tierUsed: "strong" };
+      }
+    });
+    t.after(() => page.cleanup());
+    const schoolEl = page.doc.getElementById("school-in");
+    const majorEl = page.doc.getElementById("major-in");
+    schoolEl.addEventListener("input", () => {
+      if (schoolEl.value !== "清华大学") return;
+      // 模拟探测打字后、等待弹层出现期间用户手动输入了「北京大学」。
+      setTimeout(() => {
+        schoolEl.value = "北京大学";
+        schoolEl.dispatchEvent(new page.w.Event("input", { bubbles: true }));
+        const pop = page.doc.createElement("ul");
+        pop.className = "c_sug_school";
+        pop.innerHTML = `<li class="c_sug_item">北京大学</li>`;
+        page.doc.body.appendChild(pop);
+      }, 20);
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const fieldMap = new Map([
+      ["deep-school", { kind: "element", element: schoolEl, root: page.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+      ["deep-major", { kind: "element", element: majorEl, root: page.doc.getElementById("major-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+    ]);
+    const res = await page.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: page.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(res.overwriteDeclined, true, "探测期间用户改动不能被 approvedAfterOpen 吞掉");
+    assert.equal(schoolEl.value, "北京大学", "必须保留用户输入的值");
+    assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, 1, "拦住后不再发第二问");
+  }
+
+  // 场景 2：多控件探测收起（dismiss）期间用户把 school-in 改成「北京大学」-> 立即按用户改动拦住，不发第二问，也不覆盖。
+  {
+    const page = buildRuntimePage({
+      html: AUTO_HTML,
+      fill: (msg) => ({
+        success: true,
+        matches: msg.formFields.map((f) => ({ fieldId: f.fieldId, value: f.label === "毕业院校" ? "清华大学" : "计算机科学" })),
+        diagnostics: { ruleMatches: 0, aiMatches: 2, calls: 1, errorCode: "none", tierRequested: "strong", tierUsed: "strong" }
+      }),
+      fallbackReply: (msg) => {
+        const answers = {};
+        for (const item of msg.items) {
+          const inpRef = findRef(item.outline, /input\[text\]/);
+          answers[item.id] = { valid: true, ...fullAnswer({ kind: "autocomplete", trigger: inpRef, input: inpRef }) };
+        }
+        return { success: true, answers, tierUsed: "strong" };
+      }
+    });
+    t.after(() => page.cleanup());
+    const schoolEl = page.doc.getElementById("school-in");
+    const majorEl = page.doc.getElementById("major-in");
+    let pop = null;
+    schoolEl.addEventListener("input", () => {
+      if (schoolEl.value !== "清华大学") return;
+      pop = page.doc.createElement("ul");
+      pop.className = "c_sug_school";
+      pop.innerHTML = `<li class="c_sug_item">清华大学</li>`;
+      page.doc.body.appendChild(pop);
+    });
+    // 模拟多控件 dismiss 发 Escape 收起弹层的瞬间，用户在输入框里改成了「北京大学」。
+    page.doc.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && pop) {
+        pop.remove();
+        pop = null;
+        schoolEl.value = "北京大学";
+        schoolEl.dispatchEvent(new page.w.Event("input", { bubbles: true }));
+      }
+    }, true);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const fieldMap = new Map([
+      ["deep-school", { kind: "element", element: schoolEl, root: page.doc.getElementById("school-box"), controlKind: "unsupported-custom", deepRef: "e1" }],
+      ["deep-major", { kind: "element", element: majorEl, root: page.doc.getElementById("major-box"), controlKind: "unsupported-custom", deepRef: "e2" }]
+    ]);
+    const res = await page.w.ResumeProHighlightTest.handleAiFillClick(
+      { currentTarget: page.doc.createElement("button") }, null,
+      { tier: "strong", maxCalls: 5, fields: deepFields, fieldMap, stopped: () => false, report: { analysisCalls: 1 } }
+    );
+    assert.equal(res.overwriteDeclined, true, "收起期间用户改动必须触发用户改动拦截，不能被吞掉");
+    assert.equal(schoolEl.value, "北京大学", "必须保留用户改动后的值，不能被 dismiss 还原");
+    assert.equal(page.aiCalls("AI_CONTROL_FALLBACK").length, 1, "拦住后不再发第二问");
+  }
+});

@@ -110,6 +110,7 @@
     format_mismatch: "只能填数字",
     readonly_picker: "网页自己的选择框",
     operation_failed: "控件操作失败",
+    probe_restore_failed: "没能还原探测时输入的内容",
     cancelled: "填写已停止",
     // #429 本地规则特意不填的（ai-helpers.js 的 blocked）。
     id_type_mismatch: "和证件号码对不上"
@@ -5283,7 +5284,24 @@
                 survivors.push({ ...p, step1 });
               }
               const openedList = [];
+              const cleanupList = [];
               const multi = survivors.length > 1;
+              const markProbeRestoreFailed = (item) => {
+                const code = "probe_restore_failed";
+                const label = TEXT_FILL_FAILURE_LABELS[code] || "没能还原探测时输入的内容";
+                if (item.controlEntry) {
+                  item.controlEntry.reasonCode = code;
+                  item.controlEntry.reason = label;
+                }
+                if (item.privateEntry) item.privateEntry.reasonCode = code;
+                if (item.labelEntry !== null) {
+                  const idx = unfilledLabels.lastIndexOf(item.labelEntry);
+                  const fieldLabel = item.fieldMeta?.label || item.fieldMeta?.placeholder || item.fieldMeta?.name || "未命名字段";
+                  const nextLabel = `${fieldLabel}（${label}）`;
+                  if (idx >= 0) unfilledLabels[idx] = nextLabel;
+                  item.labelEntry = nextLabel;
+                }
+              };
               try {
                 for (const p of survivors) {
                   if (!isCurrent() || overwriteDeclined) break;
@@ -5302,7 +5320,12 @@
                     isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element) && !p.recordFailure?.()
                   });
                   if (overwriteDeclined || !isCurrent()) {
-                    if (opened?.ok) await opened.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
+                    if (opened?.ok) {
+                      const dismissRes = await opened.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
+                      if (multi && !overwriteDeclined && dismissRes?.restored === false && !opened.savedValues?.hasUserEdit?.()) {
+                        markProbeRestoreFailed(p);
+                      }
+                    }
                     break;
                   }
                   if (!opened?.ok) continue;
@@ -5321,18 +5344,31 @@
                   }
                   let dismissedClean = true;
                   if (multi) {
-                    const dismissRes = await opened.dismiss?.();
+                    const dismissRes = await opened.dismiss?.("", { keepWatch: true });
                     dismissedClean = dismissRes?.restored !== false;
                   }
-                  // 单控件保持弹层打开、多控件探测后收起：两者都在探测结束后记下本控件当前快照作为写入前基线，
-                  // 避免联想框探测打字后受控输入未完全还原时，beforeWrite 误判为用户改动而中断整次填写。
-                  p.approvedAfterOpen = fillValueSnapshot(p.element);
+                  // #677 A4：只把「确认为探测自己写进去且未被用户改动」的值更新为写入前基线；
+                  // 若探测或收起期间字段被用户改成别的值，立刻按用户改动拦截，绝不吞掉。
+                  const prevApproved = approvedValues.get(p.element);
+                  const snapAfter = fillValueSnapshot(p.element);
+                  const probeOwnedChange = snapAfter !== null && snapAfter !== prevApproved
+                    && Boolean(opened.savedValues?.matchesOwned?.(p.element.element));
+                  if (opened.savedValues?.hasUserEdit?.() || (snapAfter !== null && snapAfter !== prevApproved && !probeOwnedChange)) {
+                    makeBeforeWrite(p.element, prevApproved)(true);
+                    opened.dispose?.();
+                    break;
+                  }
+                  p.approvedAfterOpen = probeOwnedChange ? snapAfter : prevApproved;
+                  p.dismissedClean = dismissedClean;
                   p.keepSavedValues = !multi || !dismissedClean;
+                  p.fallbackSucceeded = false;
+                  const tracked = { ...p, opened, outline2, meta2 };
+                  cleanupList.push(tracked);
                   if (!outline2?.text) {
                     if (!multi) await opened.dismiss?.();
                     continue;
                   }
-                  openedList.push({ ...p, opened, outline2, meta2 });
+                  openedList.push(tracked);
                 }
                 const openedById = new Map(openedList.map(p => [p.id, p]));
                 const packed2 = openedList.length && isCurrent() && !overwriteDeclined
@@ -5384,11 +5420,13 @@
                       beforeWrite: makeBeforeWrite(p.element, expectedSnap),
                       isCurrent: () => isCurrent() && isFieldBindingCurrent(p.element) && !p.recordFailure?.()
                     });
+                    if (res?.reason === "value_changed") p.userEdited = true;
                     if (overwriteDeclined || !isCurrent()) {
                       if (!multi && !res?.ok) await p.opened?.dismiss?.(overwriteDeclined ? "value_changed" : "cancelled");
                       break;
                     }
                     if (res?.ok) {
+                      p.fallbackSucceeded = true;
                       textFillFailures.delete(p.element.element);
                       if (p.labelEntry !== null) {
                         const idx = unfilledLabels.lastIndexOf(p.labelEntry);
@@ -5441,7 +5479,20 @@
                   for (const p of openedList) if (!multi) await p.opened?.dismiss?.();
                 }
               } finally {
-                for (const p of openedList) p.opened?.dispose?.();
+                for (const p of cleanupList) {
+                  // #677 C9：多控件模式探测后首次 dismiss 没能还原的控件，若后续第二问失败/放弃/中断且未填成，
+                  // 在销毁监听前再按 savedValues 尝试还原一次（仍保护用户改动）；还原仍失败则如实记录原因。
+                  if (multi && !p.dismissedClean && !p.fallbackSucceeded) {
+                    const snapNow = fillValueSnapshot(p.element);
+                    const userChangedThis = Boolean(p.userEdited || p.opened?.savedValues?.hasUserEdit?.())
+                      || (snapNow !== null && p.approvedAfterOpen !== undefined && snapNow !== p.approvedAfterOpen);
+                    if (!userChangedThis) {
+                      const retried = p.opened?.restore?.();
+                      if (retried && !retried.restored) markProbeRestoreFailed(p);
+                    }
+                  }
+                  p.opened?.dispose?.();
+                }
               }
             }
           }

@@ -42,6 +42,13 @@
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "BR", "HR", "WBR"]);
   // 运行时与配方共用的禁用标签（不允许出现在 op 或确认按钮中）。
   const FORBIDDEN_SPEC_TAGS = new Set(["script", "style", "template", "noscript", "iframe", "frame", "object", "embed", "a", "area", "form", "meta", "link"]);
+  // 运行时与配方共用的 ARIA role 白名单（只收控件兜底实际会用到的角色，宁少勿多，防止网页把姓名/公司名写进 role 漏进配方）。
+  const ALLOWED_OP_ROLES = new Set([
+    "combobox", "listbox", "option", "button", "dialog",
+    "grid", "gridcell", "row", "cell",
+    "tree", "treeitem", "menu", "menuitem", "menuitemradio", "menuitemcheckbox",
+    "textbox", "searchbox", "checkbox", "tab"
+  ]);
   const PLACEHOLDERISH = /^(?:请选择|请输入|请填写|请搜索|选择|未选择|未设置|未填写|暂未选择|暂无|select|please select|choose|search)/i;
   const WIRES = ["aria-controls", "aria-owns", "aria-labelledby", "aria-activedescendant"];
   const SHOWN_ATTRS = ["role", "aria-expanded", "aria-haspopup", "aria-autocomplete", "aria-selected", "aria-checked", "aria-disabled",
@@ -745,6 +752,11 @@
     return /^[a-z-]{1,24}$/.test(role) ? role : "";
   }
 
+  function safeOpRole(el) {
+    const role = safeRole(el);
+    return ALLOWED_OP_ROLES.has(role) ? role : "";
+  }
+
   function childPath(root, target) {
     if (!root || !target || !root.contains(target)) return null;
     const steps = [];
@@ -764,7 +776,7 @@
     if (!el || el.nodeType !== 1) return null;
     const tag = String(el.tagName || "").toLowerCase();
     if (!/^[a-z][a-z0-9-]{0,19}$/.test(tag) || FORBIDDEN_SPEC_TAGS.has(tag)) return null;
-    const role = safeRole(el);
+    const role = safeOpRole(el);
     const cls = safeClasses(el, redact);
     // 优先记相对 anchor 的向上层级（最稳定，不受同级增删行影响）。
     let up = -1;
@@ -806,7 +818,7 @@
       const hits = peers.filter((node) => node.classList?.contains(token)).length;
       return hits >= Math.ceil(peers.length * 0.5);
     }).slice(0, 4);
-    const role = safeRole(row);
+    const role = safeOpRole(row);
     return { tag, ...(role ? { role } : {}), ...(common.length ? { cls: common } : {}), ...(depth ? { depth } : {}) };
   }
 
@@ -824,7 +836,7 @@
     if (!popupEl || popupEl.nodeType !== 1) return null;
     const tag = String(popupEl.tagName || "").toLowerCase();
     if (!/^[a-z][a-z0-9-]{0,19}$/.test(tag) || FORBIDDEN_SPEC_TAGS.has(tag)) return null;
-    const role = safeRole(popupEl);
+    const role = safeOpRole(popupEl);
     const cls = safeClasses(popupEl, redact);
     const inZone = Boolean(zone && zone.contains(popupEl));
     return { tag, ...(role ? { role } : {}), ...(cls.length ? { cls } : {}), ...(inZone ? { inZone: true } : {}) };
@@ -855,7 +867,7 @@
     const outline = outlineApi();
     if (outline && (text.includes(outline.REDACTED) || outline.sensitiveShape(text))) return null;
     if (redact && redact(text, 12) !== text) return null;
-    const role = safeRole(confirmEl);
+    const role = safeOpRole(confirmEl);
     const cls = safeClasses(confirmEl, redact);
     return { tag, ...(role ? { role } : {}), ...(cls.length ? { cls } : {}), text };
   }
@@ -872,7 +884,7 @@
       const popupSpec = describePopup(el, { zone, redact });
       const confirmSpec = isLayer ? describeConfirm(el, { url, redact }) : null;
       const tag = String(el.tagName || "").toLowerCase();
-      const role = safeRole(el);
+      const role = safeOpRole(el);
       const cls = safeClasses(el, redact, 8);
       let parentRef = null;
       for (let p = el.parentElement; p; p = p.parentElement) {
@@ -1028,7 +1040,7 @@
     if (!spec || !anchor) return null;
     const ok = (node) => Boolean(node && node.nodeType === 1 && node.isConnected !== false)
       && String(node.tagName || "").toLowerCase() === spec.tag
-      && (!spec.role || safeRole(node) === spec.role)
+      && (!spec.role || safeOpRole(node) === spec.role)
       && (!isVisible || isVisible(node))
       && (allowForbidden || !forbiddenReason(node, url));
 
@@ -1066,7 +1078,7 @@
     const atDepth = itemSpec.depth ? all.filter((el) => depthFrom(popupEl, el) === itemSpec.depth) : all;
     let pool = atDepth.length ? atDepth : all;
     if (itemSpec.role) {
-      const roled = pool.filter((el) => safeRole(el) === itemSpec.role);
+      const roled = pool.filter((el) => safeOpRole(el) === itemSpec.role);
       if (roled.length) pool = roled;
     }
     if (itemSpec.cls?.length) {
@@ -1112,7 +1124,7 @@
         seen.add(el);
         if (!shown(el) || forbiddenReason(el, url)) continue;
         if (anchor && (el === anchor || el.contains(anchor))) continue;
-        if (popupSpec.role && safeRole(el) !== popupSpec.role) continue;
+        if (popupSpec.role && safeOpRole(el) !== popupSpec.role) continue;
         // 必须是新出现的元素、位于新出现的层内，或里面刚出现了新选项。
         const inFresh = fresh(el) || (el.parentElement && fresh(el.parentElement))
           || Array.from(el.querySelectorAll(optionSpec?.tag || "*")).some((child) => shown(child) && fresh(child));
@@ -1420,9 +1432,12 @@
     const entries = new Map();
     if (initial?.entries instanceof Map) {
       initial.dispose?.();
-      for (const [el, info] of initial.entries) entries.set(el, { ...info });
+      for (const [el, info] of initial.entries) entries.set(el, { ...info, baseline: info.baseline ?? info.prev });
     } else if (initial instanceof Map) {
-      for (const [el, prev] of initial) entries.set(el, { prev: String(prev ?? ""), owned: null, userTouched: false });
+      for (const [el, prev] of initial) {
+        const s = String(prev ?? "");
+        entries.set(el, { prev: s, baseline: s, owned: null, userTouched: false });
+      }
     }
     const cleanups = [];
     const dispose = () => {
@@ -1431,17 +1446,45 @@
         try { fn(); } catch {}
       }
     };
-    return {
+    const guard = {
       entries,
       dispose,
       remember(el) {
         if (!el || el.nodeType !== 1 || !["INPUT", "TEXTAREA"].includes(el.tagName)) return;
-        if (!entries.has(el)) entries.set(el, { prev: String(el.value ?? ""), owned: null, userTouched: false });
+        if (!entries.has(el)) {
+          const s = String(el.value ?? "");
+          entries.set(el, { prev: s, baseline: s, owned: null, userTouched: false });
+        }
       },
       noteWritten(el) {
         if (!el || el.nodeType !== 1 || !["INPUT", "TEXTAREA"].includes(el.tagName)) return;
-        if (!entries.has(el)) entries.set(el, { prev: "", owned: String(el.value ?? ""), userTouched: false });
-        else entries.get(el).owned = String(el.value ?? "");
+        const s = String(el.value ?? "");
+        if (!entries.has(el)) entries.set(el, { prev: "", baseline: s, owned: s, userTouched: false });
+        else {
+          const info = entries.get(el);
+          info.owned = s;
+          info.baseline = s;
+        }
+      },
+      markBaseline() {
+        for (const [el, info] of entries) {
+          if (!el || el.isConnected === false || info.userTouched) continue;
+          info.baseline = String(el.value ?? "");
+        }
+      },
+      hasUserEdit() {
+        for (const [el, info] of entries) {
+          if (info.userTouched) return true;
+          if (!el || el.isConnected === false) continue;
+          const cur = String(el.value ?? "");
+          if (cur !== info.prev && cur !== info.baseline && (info.owned === null || cur !== info.owned)) return true;
+        }
+        return false;
+      },
+      matchesOwned(el) {
+        const info = entries.get(el);
+        if (!info || info.userTouched || info.owned === null) return false;
+        return String(el?.value ?? "") === info.owned;
       },
       watch(ctx) {
         dispose();
@@ -1449,8 +1492,9 @@
           if (!el || el.isConnected === false) continue;
           const onEdit = (event) => {
             if (ctx?.activating) return;
+            const cur = String(el.value ?? "");
             if (event.isTrusted) info.userTouched = true;
-            else if (info.owned !== null && String(el.value ?? "") !== info.owned) info.userTouched = true;
+            else if (cur !== info.prev && cur !== info.baseline && (info.owned === null || cur !== info.owned)) info.userTouched = true;
           };
           for (const type of ["input", "change", "keydown"]) {
             el.addEventListener?.(type, onEdit, true);
@@ -1458,7 +1502,7 @@
           }
         }
       },
-      restore({ userEdited = false, reason = "" } = {}) {
+      restore({ userEdited = false, reason = "", keepWatchCtx = null } = {}) {
         dispose();
         if (userEdited || reason === "value_changed") return { restored: false, unrecovered: true };
         let restored = true;
@@ -1486,9 +1530,11 @@
             unrecovered = true;
           }
         }
+        if (!restored && keepWatchCtx) guard.watch(keepWatchCtx);
         return { restored, unrecovered };
       }
     };
+    return guard;
   }
 
   function restoreSavedValues(savedValues, h, { userEdited = false, reason = "" } = {}) {
@@ -1565,6 +1611,9 @@
         return { ok: false, reason: "unsupported_control" };
       }
 
+      guard.markBaseline();
+      guard.watch(ctx);
+
       // 等待页面出现归属当前控件的新层（校验 ARIA 关联 / 包含关系 / 位置，排除无关页面提示）。
       const hasFresh = () => {
         const rootNode = ctx.el.getRootNode?.();
@@ -1585,9 +1634,10 @@
       const firstWait = Math.min(160, h.timeoutMs ?? 160);
       let appeared = await h.waitUntil(ctx, doc.documentElement, hasFresh, Boolean, firstWait);
       if (appeared.reason === "verification_timeout" && triggerEl && triggerEl !== ctx.el && triggerEl.contains(ctx.el)
-        && !forbiddenReason(ctx.el, url) && !h.stop(ctx, true)) {
+        && !forbiddenReason(ctx.el, url) && !guard.hasUserEdit() && !h.stop(ctx, true)) {
         const innerWhy = h.click(ctx.el, ctx);
         if (innerWhy) { guard.restore({ userEdited: ctx.userEdited, reason: innerWhy }); return { ok: false, reason: innerWhy }; }
+        guard.markBaseline();
         appeared = await h.waitUntil(ctx, doc.documentElement, hasFresh, Boolean, Math.min(300, h.timeoutMs ?? 300));
       }
       if (appeared.reason && appeared.reason !== "verification_timeout") {
@@ -1595,16 +1645,23 @@
         return { ok: false, reason: appeared.reason };
       }
       const freshLayer = appeared.value || null;
-      guard.watch(ctx);
-      const dismiss = async (reason = "") => {
-        if (freshLayer && !ctx.userEdited) await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
-        const res = guard.restore({ userEdited: ctx.userEdited, reason });
-        if (freshLayer && freshLayer.isConnected && h.visible(freshLayer) && !ctx.userEdited) {
+      if (ctx.userEdited || guard.hasUserEdit()) {
+        ctx.userEdited = true;
+        h.stop(ctx, true);
+        guard.dispose();
+        return { ok: false, reason: "value_changed" };
+      }
+      const dismiss = async (reason = "", { keepWatch = false } = {}) => {
+        const edited = () => Boolean(ctx.userEdited || guard.hasUserEdit());
+        if (freshLayer && reason !== "value_changed" && !edited()) await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
+        const res = guard.restore({ userEdited: edited(), reason, keepWatchCtx: keepWatch ? ctx : null });
+        if (freshLayer && freshLayer.isConnected && h.visible(freshLayer) && reason !== "value_changed" && !edited()) {
           await dismissPopup(ctx, freshLayer, inputEl || ctx.el, zone, h, { force: true });
         }
         return res;
       };
-      return { ok: true, beforeSnapshot, freshLayer, savedValues: guard, dispose: () => guard.dispose(), dismiss };
+      const restore = (reason = "") => guard.restore({ userEdited: Boolean(ctx.userEdited || guard.hasUserEdit()), reason });
+      return { ok: true, beforeSnapshot, freshLayer, savedValues: guard, dispose: () => guard.dispose(), dismiss, restore };
     } catch {
       guard.restore({ userEdited: ctx.userEdited, reason: "operation_failed" });
       return { ok: false, reason: "operation_failed" };
@@ -2342,7 +2399,7 @@
 
   const api = {
     DEFAULT_URL, KINDS, FAMILIES, FIELDS, REF_FIELDS, ACTION_FIELDS, OP_KINDS, FALLBACK_REASONS,
-    USER_BUDGET_BYTES, MAX_BATCH_ITEMS, FORBIDDEN_SPEC_TAGS, CONFIRM_ALLOW, CONFIRM_DENY,
+    USER_BUDGET_BYTES, MAX_BATCH_ITEMS, FORBIDDEN_SPEC_TAGS, ALLOWED_OP_ROLES, CONFIRM_ALLOW, CONFIRM_DENY,
     SYSTEM_PROMPT, BATCH_SYSTEM_PROMPT,
     shouldFallback, forbiddenReason, localOutline, captureBeforeSnapshot,
     isAllowedConfirmText, isAllowedConfirmEl,

@@ -30,6 +30,12 @@
   const OP_KINDS = new Set(["select", "cascader", "date", "autocomplete", "multi-select"]);
   // 运行时（control-fallback.js）缺席时的兜底副本；加载了 control-fallback.js 时直接共用它那一份。
   const FALLBACK_OP_FORBIDDEN_TAGS = new Set(["script", "style", "template", "noscript", "iframe", "frame", "object", "embed", "a", "area", "form", "meta", "link"]);
+  const FALLBACK_OP_ROLES = new Set([
+    "combobox", "listbox", "option", "button", "dialog",
+    "grid", "gridcell", "row", "cell",
+    "tree", "treeitem", "menu", "menuitem", "menuitemradio", "menuitemcheckbox",
+    "textbox", "searchbox", "checkbox", "tab"
+  ]);
   const FALLBACK_CONFIRM_ALLOW = /^(?:确定|确认|完成|选好了|ok|confirm|done)$/i;
   const FALLBACK_CONFIRM_DENY = /提交|投递|保存|发送|申请|报名|下一步|下一题|上一步|继续|登录|注册|注销|删除|移除|清空|重置|退出|返回|关闭|取消|支付|submit|apply|save|send|next|prev|continue|register|signup|delete|remove|reset|clear|logout|signout|login|signin|cancel|back|close|pay/i;
   const OP_KEYS = new Set(["kind", "dateMethod", "trigger", "input", "popup", "option", "confirm", "display"]);
@@ -477,7 +483,8 @@
     return !FALLBACK_CONFIRM_DENY.test(compact) && FALLBACK_CONFIRM_ALLOW.test(compact);
   }
   function cleanOpRole(raw) {
-    return typeof raw === "string" && /^[a-z]{2,24}$/.test(raw) ? raw : "";
+    const allowed = fallbackApi()?.ALLOWED_OP_ROLES || FALLBACK_OP_ROLES;
+    return typeof raw === "string" && allowed.has(raw) ? raw : "";
   }
   function cleanOpClasses(raw) {
     if (raw === undefined) return [];
@@ -514,9 +521,9 @@
       spec.path = [...raw.path];
     }
     if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
       const role = cleanOpRole(raw.role);
-      if (!role) return null;
-      spec.role = role;
+      if (role) spec.role = role;
     }
     const cls = cleanOpClasses(raw.cls);
     if (cls === null) return null;
@@ -530,9 +537,9 @@
     if (!tag) return null;
     const spec = { tag };
     if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
       const role = cleanOpRole(raw.role);
-      if (!role) return null;
-      spec.role = role;
+      if (role) spec.role = role;
     }
     const cls = cleanOpClasses(raw.cls);
     if (cls === null) return null;
@@ -550,9 +557,9 @@
     if (!tag) return null;
     const spec = { tag };
     if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
       const role = cleanOpRole(raw.role);
-      if (!role) return null;
-      spec.role = role;
+      if (role) spec.role = role;
     }
     const cls = cleanOpClasses(raw.cls);
     if (cls === null) return null;
@@ -573,9 +580,9 @@
     if (!isAllowedConfirmText(text) || !safeText(text)) return null;
     const spec = { tag, text };
     if (raw.role !== undefined) {
+      if (typeof raw.role !== "string") return null;
       const role = cleanOpRole(raw.role);
-      if (!role) return null;
-      spec.role = role;
+      if (role) spec.role = role;
     }
     const cls = cleanOpClasses(raw.cls);
     if (cls === null) return null;

@@ -1475,3 +1475,85 @@ test("#677 C7：JS 提交按钮/链接/role=button 均标〔不可选〕，弹�
   assert.equal(badOkClicked, false, "弹层确定按钮文字变成「确认提交」后配方回放绝不点击");
   assert.equal(pickIn.value, "");
 });
+
+test("#677 C10：配方 op 的 role 只收 WAI-ARIA 白名单，非白名单小写 role（如 johnsmith）不进配方", () => {
+  // 1. 运行时 buildRecipeOp：DOM 上挂了非白名单小写 role="johnsmith" 时丢掉 role 字段但不作废整条 op；合法 ARIA role 照常保留。
+  {
+    const { doc, isShown } = domPage(`<form>
+      <div class="row">
+        <label for="f-bad">学历</label>
+        <div id="box-bad" class="c_pick"><input id="f-bad" role="johnsmith" readonly><span id="t-bad" role="johnsmith" class="c_trig">▼</span></div>
+      </div>
+    </form>`);
+    const inp = doc.getElementById("f-bad");
+    const trig = doc.getElementById("t-bad");
+    const refOf = (out, el) => [...out.elements.entries()].find(([, n]) => n === el)?.[0];
+    const o1 = fallback.localOutline({ doc, anchor: inp, url: URL, isVisible: isShown });
+    const beforeSnap = fallback.captureBeforeSnapshot(inp, { isVisible: isShown });
+    const pop = doc.createElement("div");
+    pop.className = "c_pop";
+    pop.setAttribute("role", "johnsmith");
+    pop.innerHTML = `<div class="c_opt" role="johnsmith">本科</div><div class="c_opt" role="johnsmith">硕士</div>`
+      + `<button type="button" class="c_ok" role="johnsmith">确定</button>`;
+    doc.body.appendChild(pop);
+    const o2 = fallback.localOutline({ doc, anchor: inp, beforeSnapshot: beforeSnap, url: URL, isVisible: isShown });
+    const meta2 = fallback.captureOutlineMeta(o2, { anchor: inp, zone: o2.zone, url: URL, isVisible: isShown });
+    const s1 = fallback.parseAnswer(fullAnswer({ kind: "select", trigger: refOf(o1, trig) }), o1.refs);
+    const s2 = fallback.parseAnswer(fullAnswer({
+      kind: "select", popup: refOf(o2, pop), option: refOf(o2, pop.querySelector(".c_opt")),
+      confirm: refOf(o2, pop.querySelector(".c_ok")), display: refOf(o2, inp)
+    }), o2.refs);
+    const op = fallback.buildRecipeOp({ step1: s1, step2: s2, outline1: o1, outline2: o2, meta: meta2, anchor: inp, url: URL, isVisible: isShown });
+    assert.ok(op, "非白名单 role 仅丢弃 role 字段，不作废整条 op");
+    assert.doesNotMatch(JSON.stringify(op), /johnsmith/, "buildRecipeOp 产出的 op 绝不能带 johnsmith");
+    assert.equal(op.trigger.role, undefined);
+    assert.equal(op.popup.role, undefined);
+    assert.equal(op.option.role, undefined);
+    assert.equal(op.confirm.role, undefined);
+    assert.equal(op.display.role, undefined);
+  }
+
+  // 2. page-recipe.js 的 cleanOp / attachOperations / sanitizeRecipe：直接塞入 role="johnsmith" 会被剥离不进配方；白名单 ARIA role 保留；非字符串 role 拒绝。
+  {
+    const dirtyOp = {
+      kind: "select",
+      trigger: { tag: "span", up: 1, role: "johnsmith", cls: ["c_trig"] },
+      popup: { tag: "div", role: "johnsmith", cls: ["c_pop"] },
+      option: { tag: "div", role: "johnsmith", cls: ["c_opt"], depth: 1 },
+      confirm: { tag: "button", role: "johnsmith", text: "确定" },
+      display: { tag: "input", up: 0, role: "johnsmith" }
+    };
+    const cleaned = recipes.cleanOp(dirtyOp);
+    assert.ok(cleaned, "非白名单字符串 role 剥离后 op 仍有效");
+    assert.doesNotMatch(JSON.stringify(cleaned), /johnsmith/, "cleanOp 绝不保留非白名单 role");
+    assert.equal(cleaned.trigger.role, undefined);
+    assert.equal(cleaned.popup.role, undefined);
+    assert.equal(cleaned.option.role, undefined);
+    assert.equal(cleaned.confirm.role, undefined);
+    assert.equal(cleaned.display.role, undefined);
+
+    const validOp = recipes.cleanOp({
+      kind: "select",
+      trigger: { tag: "span", up: 1, role: "combobox" },
+      popup: { tag: "ul", role: "listbox" },
+      option: { tag: "li", role: "option", depth: 1 },
+      confirm: { tag: "button", role: "button", text: "确定" }
+    });
+    assert.ok(validOp);
+    assert.equal(validOp.trigger.role, "combobox");
+    assert.equal(validOp.popup.role, "listbox");
+    assert.equal(validOp.option.role, "option");
+    assert.equal(validOp.confirm.role, "button");
+
+    assert.equal(recipes.cleanOp({ ...dirtyOp, popup: { tag: "div", role: 123 } }), null, "非字符串 role 仍判非法");
+
+    const now = Date.now();
+    const baseRecipe = {
+      v: 1, created: now, updated: now, used: now, tier: "strong", fp: "0123456789abcdef",
+      fields: [{ loc: { s: "", k: "custom-select", t: "学历" }, control: "custom-select", label: "学历" }]
+    };
+    const attached = recipes.attachOperations(baseRecipe, ["e1"], [{ deepRef: "e1", op: dirtyOp }]);
+    assert.ok(attached.fields[0].op, "attachOperations 保留去掉非法 role 后的 op");
+    assert.doesNotMatch(JSON.stringify(attached), /johnsmith/, "最终写进配方的 JSON 绝不含 johnsmith");
+  }
+});
