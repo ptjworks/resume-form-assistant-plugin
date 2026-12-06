@@ -154,7 +154,7 @@ mod ai_provider_wiring_tests {
         let creds = ai_credentials::MemoryStore::default();
         let add = |name: &str, url: &str| {
             ai_settings::save_provider(dir.path(), ai_settings::ProviderInput {
-                id: None, name: name.into(), api_url: url.into(), model: "m".into(),
+                id: None, name: name.into(), api_url: url.into(), model: "m".into(), preset: None,
             }).unwrap().provider_id
         };
         let _first = add("A", "https://a.example/v1");
@@ -1381,6 +1381,7 @@ fn clear_ai_key_cmd(state: State<AppState>, provider_id: String) -> Result<ai_pr
 struct ModelListView {
     models: Vec<String>,
     hidden_count: usize,
+    unsupported_count: usize,
     host: String,
 }
 
@@ -1393,16 +1394,14 @@ async fn list_ai_models_cmd(
     key: Option<String>,
 ) -> Result<ModelListView, CommandError> {
     checked_url(&api_url)?;
-    let models_url = ai_models::resolve_endpoints(&api_url)
-        .ok_or_else(|| CommandError {
-            code: "AI_MODELS_BAD_URL".into(),
-            message: "API URL 格式不对，请填写以 http:// 或 https:// 开头的地址。".into(),
-        })?
-        .models_url
-        .ok_or_else(|| CommandError {
-            code: "AI_MODELS_UNKNOWN_SHAPE".into(),
-            message: "无法从这个 API URL 推断模型列表地址（通常以 /v1 或 /chat/completions 结尾）。可直接手填模型名称。".into(),
-        })?;
+    let endpoints = ai_models::resolve_endpoints(&api_url).ok_or_else(|| CommandError {
+        code: "AI_MODELS_BAD_URL".into(),
+        message: "API URL 格式不对，请填写以 http:// 或 https:// 开头的地址。".into(),
+    })?;
+    let models_url = endpoints.models_url.ok_or_else(|| CommandError {
+        code: "AI_MODELS_UNKNOWN_SHAPE".into(),
+        message: "无法从这个 API URL 推断模型列表地址（通常以 /v1、/chat/completions 或 /messages 结尾）。可直接手填模型名称。".into(),
+    })?;
     let effective = ai_provider_commands::key_for_models(
         &ai_data_root(&state)?,
         state.credentials.as_ref(),
@@ -1411,8 +1410,13 @@ async fn list_ai_models_cmd(
         key,
     )?;
     let host = ai_settings::host_of(&api_url);
-    let list = ai_models::fetch_model_list(&models_url, &effective, &host).await?;
-    Ok(ModelListView { models: list.models, hidden_count: list.hidden_count, host })
+    let list = ai_models::fetch_model_list_for_protocol(&models_url, &effective, &host, endpoints.protocol).await?;
+    Ok(ModelListView {
+        models: list.models,
+        hidden_count: list.hidden_count,
+        unsupported_count: list.unsupported_count,
+        host,
+    })
 }
 
 /// 发送前预览：这次要把什么发出去。**只读，不发请求。**
@@ -1467,12 +1471,10 @@ async fn analyze_evidence_cmd(
 
     let cancelled = state.ai_inflight.begin(&evidence_id, &request_id)?;
 
-    let host = ai_settings::host_of(&provider.api_url);
-    let client = ai_client::ChatClient::new()?;
     // 第二段：锁已经放了。取消就是不再等这个 future，上游是否继续计费我们管不着，
     // 界面文案也是这么说的。
     let outcome = tokio::select! {
-        result = client.chat(&provider.api_url, &key, &host, &provider.model, &built.body) => result,
+        result = ai_complete::complete_evidence(&provider, &key, &built.body) => result,
         _ = cancelled => Err(CommandError {
             code: "AI_CANCELLED".into(),
             message: "已取消。取消不保证对方停止计算或停止计费。".into(),

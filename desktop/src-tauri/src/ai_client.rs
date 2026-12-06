@@ -1,4 +1,4 @@
-//! 往用户自己配的 OpenAI 兼容接口发一次请求。
+//! 往用户自己配的 AI 接口（OpenAI 兼容 Chat Completions 或 Anthropic Messages）发一次请求。
 //!
 //! 规矩写死在这里：**不自动重试**（重试等于重复计费，data-privacy §8）、
 //! **有硬超时**（挂死的中转服务不能让按钮永远转圈；流式请求按多久没有新内容
@@ -14,8 +14,10 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use regex::Regex;
 use serde_json::Value;
 
+use crate::ai_settings::{is_opencode_host, Protocol};
 use crate::commands::CommandError;
 
 /// 15 秒后界面出「还在等」，60 秒硬超时。超时按失败处理，不入库。
@@ -26,6 +28,12 @@ pub const TIMEOUT_SECONDS: u64 = 60;
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// 同源跳转最多跟几次，防止来回跳。
 const MAX_REDIRECTS: usize = 5;
+/// 非 2xx 响应体最多读这么多字节（仅用于在内存里区分限流和额度用完，绝不进文案或日志）。
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+/// 读错误正文最多等这么久，免得对方回完 401/429 后拖着不关连接。
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Anthropic Messages 接口版本头（#650）。
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// AI 请求都自报产品名（#212）。不设的话 reqwest 不发任何 User-Agent：OpenCode Go 要求
 /// 客户端自报名字，Cloudflare 前置的接口也常拦没有 UA 的请求。
@@ -35,9 +43,7 @@ pub const USER_AGENT: &str = concat!("wangshen-kuaitian-desktop/", env!("CARGO_P
 /// 缺了会回 400 MissingSessionID（#212）。网申快填没有「对话」，用每次启动随机生成的一个
 /// 编号：不含任何用户信息，只发给 OpenCode，别的服务商不带。
 fn opencode_session(api_url: &str) -> Option<&'static str> {
-    let url = reqwest::Url::parse(api_url).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    if host != "opencode.ai" && !host.ends_with(".opencode.ai") {
+    if !is_opencode_host(api_url) {
         return None;
     }
     static SESSION: OnceLock<String> = OnceLock::new();
@@ -175,6 +181,7 @@ impl ChatClient {
     /// 发一次 Chat Completions，返回模型输出的正文。
     ///
     /// 出错信息里带主机名和模型名，**不带 Key、不带完整地址、不带请求正文**。
+    #[cfg(test)]
     pub async fn chat(
         &self,
         api_url: &str,
@@ -183,12 +190,41 @@ impl ChatClient {
         model: &str,
         body: &Value,
     ) -> Result<String, CommandError> {
-        self.chat_timed(api_url, api_key, host, model, body).await.0
+        self.send(Protocol::ChatCompletions, api_url, api_key, host, model, body).await
     }
 
     /// 和 `chat` 一样，另外交回这次多久收到响应头、超时停在哪一步（#299）。
+    #[cfg(test)]
     pub async fn chat_timed(
         &self,
+        api_url: &str,
+        api_key: &str,
+        host: &str,
+        model: &str,
+        body: &Value,
+    ) -> (Result<String, CommandError>, Timing) {
+        self.send_timed(Protocol::ChatCompletions, api_url, api_key, host, model, body).await
+    }
+
+    /// 按指定协议发一次请求，返回模型输出的正文（#650）。
+    ///
+    /// 出错信息里带主机名和模型名，**不带 Key、不带完整地址、不带请求正文**。
+    pub async fn send(
+        &self,
+        protocol: Protocol,
+        api_url: &str,
+        api_key: &str,
+        host: &str,
+        model: &str,
+        body: &Value,
+    ) -> Result<String, CommandError> {
+        self.send_timed(protocol, api_url, api_key, host, model, body).await.0
+    }
+
+    /// 和 `send` 一样，另外交回这次多久收到响应头、超时停在哪一步（#299、#650）。
+    pub async fn send_timed(
+        &self,
+        protocol: Protocol,
         api_url: &str,
         api_key: &str,
         host: &str,
@@ -198,8 +234,8 @@ impl ChatClient {
         let pending_before = self.connects.pending();
         let mut first_byte = None;
         let result = match self.stream {
-            Some(limits) => self.chat_streamed(limits, api_url, api_key, host, model, body, &mut first_byte).await,
-            None => self.chat_whole(api_url, api_key, host, model, body, &mut first_byte).await,
+            Some(limits) => self.send_streamed(protocol, limits, api_url, api_key, host, model, body, &mut first_byte).await,
+            None => self.send_whole(protocol, api_url, api_key, host, model, body, &mut first_byte).await,
         };
         let timeout_stage = match &result {
             Err(err) if err.code == "AI_TIMEOUT" => Some(if first_byte.is_some() {
@@ -214,8 +250,9 @@ impl ChatClient {
         (result, Timing { first_byte, timeout_stage })
     }
 
-    async fn chat_whole(
+    async fn send_whole(
         &self,
+        protocol: Protocol,
         api_url: &str,
         api_key: &str,
         host: &str,
@@ -225,18 +262,20 @@ impl ChatClient {
     ) -> Result<String, CommandError> {
         let started = Instant::now();
         let response = self
-            .request(api_url, api_key, body)
+            .request(protocol, api_url, api_key, body)
             .send()
             .await
             .map_err(|err| self.send_failed(&err, host, model, started))?;
         *first_byte = Some(started.elapsed());
-        let response = checked_status(response, host, model, started)?;
+        let response = checked_status(response, None, host, model, started).await?;
         let bytes = read_body(response, None, self.timeout, host, model, started).await?;
-        content_of(&bytes, host)
+        content_of(protocol, &bytes, host)
     }
 
-    async fn chat_streamed(
+    #[allow(clippy::too_many_arguments)]
+    async fn send_streamed(
         &self,
+        protocol: Protocol,
         limits: StreamLimits,
         api_url: &str,
         api_key: &str,
@@ -251,7 +290,7 @@ impl ChatClient {
         let finish_by = start + limits.total;
         let mut body = body.clone();
         body["stream"] = Value::Bool(true);
-        let response = match tokio::time::timeout_at(first_reply_by, self.request(api_url, api_key, &body).send()).await {
+        let response = match tokio::time::timeout_at(first_reply_by, self.request(protocol, api_url, api_key, &body).send()).await {
             Err(_) => {
                 log_line(host, model, "timeout", started);
                 return Err(timeout_error(limits.first_reply.as_secs(), host, model));
@@ -259,7 +298,7 @@ impl ChatClient {
             Ok(sent) => sent.map_err(|err| self.send_failed(&err, host, model, started))?,
         };
         *first_byte = Some(started.elapsed());
-        let response = checked_status(response, host, model, started)?;
+        let response = checked_status(response, Some(first_reply_by), host, model, started).await?;
         let event_stream = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -268,11 +307,11 @@ impl ChatClient {
         if !event_stream {
             // 不支持流式的服务商多半直接忽略 `stream`，照旧回一整段 JSON：按非流式的规矩读。
             let bytes = read_body(response, Some(first_reply_by), limits.first_reply, host, model, started).await?;
-            return content_of(&bytes, host);
+            return content_of(protocol, &bytes, host);
         }
 
         let mut response = response;
-        let mut text = StreamText::default();
+        let mut text = StreamText::new(protocol);
         while !text.done {
             let by = (tokio::time::Instant::now() + limits.idle).min(finish_by);
             match tokio::time::timeout_at(by, response.chunk()).await {
@@ -308,8 +347,14 @@ impl ChatClient {
         Ok(content)
     }
 
-    fn request(&self, api_url: &str, api_key: &str, body: &Value) -> reqwest::RequestBuilder {
-        let mut request = self.inner.post(api_url).bearer_auth(api_key).json(body);
+    fn request(&self, protocol: Protocol, api_url: &str, api_key: &str, body: &Value) -> reqwest::RequestBuilder {
+        let mut request = self.inner.post(api_url).json(body);
+        request = match protocol {
+            Protocol::ChatCompletions => request.bearer_auth(api_key),
+            Protocol::Messages => request
+                .header("x-api-key", api_key)
+                .header("anthropic-version", ANTHROPIC_VERSION),
+        };
         if let Some(session) = opencode_session(api_url) {
             request = request.header("x-opencode-session", session);
         }
@@ -376,28 +421,134 @@ fn too_large(host: &str) -> CommandError {
     }
 }
 
-fn checked_status(
+/// 额度/余额用完的判定（口径与 `scripts/lib/model-client.mjs` 一致）。
+/// 服务商正文只在这里做分类，**绝不放进报错文案或日志里**。
+struct ErrorPatterns {
+    go_usage_limit: Regex,
+    quota_words: Regex,
+    credit_400_words: Regex,
+    limit_hit: Regex,
+    rate_words: Regex,
+    named_limit: Regex,
+}
+
+fn error_patterns() -> &'static ErrorPatterns {
+    static PATTERNS: OnceLock<ErrorPatterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| ErrorPatterns {
+        go_usage_limit: Regex::new("GoUsageLimitError").expect("go usage limit pattern"),
+        quota_words: Regex::new(
+            r"(?i)GoUsageLimitError|limitName|quota|usage[ _-]?limit|allowance|subscription limit|insufficient[ _-]?(?:balance|credit|funds|quota)|out of credits|credit balance|额度|限额|配额|余额不足|用完|用尽",
+        )
+        .expect("quota words pattern"),
+        credit_400_words: Regex::new(
+            r"(?i)GoUsageLimitError|credit balance|out of credits|insufficient[ _-]?(?:balance|credit|funds|quota)|余额不足|额度(?:不足|已用完|用完|用尽)",
+        )
+        .expect("credit 400 pattern"),
+        limit_hit: Regex::new(
+            r"(?i)limit[^.\n]{0,40}(?:reached|exceeded|hit|used up)|(?:reached|exceeded|hit)[^.\n]{0,40}limit",
+        )
+        .expect("limit hit pattern"),
+        rate_words: Regex::new(
+            r"(?i)rate[ _-]?limit|too many requests|(?:requests|tokens)\s+per\s+(?:minute|second|hour|min|sec)\b|\b[RT]PM\b",
+        )
+        .expect("rate words pattern"),
+        named_limit: Regex::new(
+            r#"(?i)"limitName"\s*:\s*"(?:rolling|weekly|monthly)"|\b(?:rolling|weekly|monthly)\s+(?:usage\s+)?(?:limit|quota|allowance)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:reached|exceeded|hit|used up|exhausted)"#,
+        )
+        .expect("named limit pattern"),
+    })
+}
+
+pub(crate) fn looks_like_quota(body: &str) -> bool {
+    let patterns = error_patterns();
+    if patterns.go_usage_limit.is_match(body) {
+        return true;
+    }
+    if patterns.rate_words.is_match(body) {
+        return patterns.named_limit.is_match(body);
+    }
+    patterns.quota_words.is_match(body) || patterns.limit_hit.is_match(body)
+}
+
+/// HTTP 400 多半是参数或单次 token 超限，不能按泛泛的 `limit exceeded` 判成额度用完；
+/// 只认 OpenCode 的 `GoUsageLimitError` 以及 Anthropic / 中转站明说余额、额度用完的提示。
+fn looks_like_400_quota(body: &str) -> bool {
+    error_patterns().credit_400_words.is_match(body)
+}
+
+async fn read_error_body(mut response: reqwest::Response, by: Option<tokio::time::Instant>) -> String {
+    let deadline = {
+        let cap = tokio::time::Instant::now() + ERROR_BODY_TIMEOUT;
+        match by {
+            Some(limit) => cap.min(limit),
+            None => cap,
+        }
+    };
+    let mut bytes = Vec::new();
+    while bytes.len() < MAX_ERROR_BODY_BYTES {
+        match tokio::time::timeout_at(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                let remaining = MAX_ERROR_BODY_BYTES - bytes.len();
+                bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            }
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub(crate) fn http_status_error(status: u16, body: &str, host: &str) -> CommandError {
+    let quota = match status {
+        400 => looks_like_400_quota(body),
+        401 | 403 | 429 => looks_like_quota(body),
+        _ => false,
+    };
+    if quota {
+        return CommandError {
+            code: "AI_HTTP_402".into(),
+            message: format!("{host} 提示额度或余额不足（HTTP {status}），请到服务商那边查看。"),
+        };
+    }
+    let hint = match status {
+        300..=399 => "，对方要求跳转到另一个地址，为避免把内容发给没确认过的主机，没有跟随",
+        401 | 403 => "，多半是 Key 不对或没有权限",
+        402 => "，额度或余额不足，请到服务商那边查看",
+        404 => "，多半是接口地址或模型名不对",
+        429 => "，服务商限流了",
+        500..=599 => "，服务商那边出错了",
+        _ => "",
+    };
+    CommandError {
+        code: format!("AI_HTTP_{status}"),
+        message: format!("{host} 返回 HTTP {status}{hint}。"),
+    }
+}
+
+async fn checked_status(
     response: reqwest::Response,
+    by: Option<tokio::time::Instant>,
     host: &str,
     model: &str,
     started: Instant,
 ) -> Result<reqwest::Response, CommandError> {
     let status = response.status();
-    log_line(host, model, &format!("HTTP {}", status.as_u16()), started);
+    let code = status.as_u16();
     if !status.is_success() {
-        let hint = match status.as_u16() {
-            300..=399 => "，对方要求跳转到另一个地址，为避免把内容发给没确认过的主机，没有跟随",
-            401 | 403 => "，多半是 Key 不对或没有权限",
-            404 => "，多半是接口地址或模型名不对",
-            429 => "，服务商限流了",
-            500..=599 => "，服务商那边出错了",
-            _ => "",
+        let body = if matches!(code, 400 | 401 | 403 | 429) {
+            read_error_body(response, by).await
+        } else {
+            String::new()
         };
-        return Err(CommandError {
-            code: format!("AI_HTTP_{}", status.as_u16()),
-            message: format!("{host} 返回 HTTP {}{hint}。", status.as_u16()),
-        });
+        let err = http_status_error(code, &body, host);
+        let outcome = if err.code == "AI_HTTP_402" && code != 402 {
+            format!("HTTP {code} (quota)")
+        } else {
+            format!("HTTP {code}")
+        };
+        log_line(host, model, &outcome, started);
+        return Err(err);
     }
+    log_line(host, model, &format!("HTTP {code}"), started);
     if response.content_length().is_some_and(|len| len > MAX_RESPONSE_BYTES as u64) {
         log_line(host, model, "body-too-large", started);
         return Err(too_large(host));
@@ -442,21 +593,89 @@ async fn read_body(
     }
 }
 
-fn content_of(bytes: &[u8], host: &str) -> Result<String, CommandError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpstreamKind {
+    Auth,
+    Forbidden,
+    Quota,
+    RateLimited,
+    Overloaded,
+    Other,
+}
+
+fn classify_upstream_error(event: &Value) -> UpstreamKind {
+    let raw = event.to_string();
+    if looks_like_quota(&raw) {
+        return UpstreamKind::Quota;
+    }
+    let error_type = event
+        .pointer("/error/type")
+        .or_else(|| event.pointer("/error/code"))
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    match error_type.as_deref() {
+        Some("authentication_error") => UpstreamKind::Auth,
+        Some("permission_error") => UpstreamKind::Forbidden,
+        Some("rate_limit_error") | Some("rate_limit_exceeded") => UpstreamKind::RateLimited,
+        Some("overloaded_error") => UpstreamKind::Overloaded,
+        _ if error_patterns().rate_words.is_match(&raw) => UpstreamKind::RateLimited,
+        _ => UpstreamKind::Other,
+    }
+}
+
+fn upstream_error(kind: UpstreamKind, host: &str) -> CommandError {
+    match kind {
+        UpstreamKind::Auth => http_status_error(401, "", host),
+        UpstreamKind::Forbidden => http_status_error(403, "", host),
+        UpstreamKind::Quota => http_status_error(402, "", host),
+        UpstreamKind::RateLimited => http_status_error(429, "", host),
+        UpstreamKind::Overloaded => http_status_error(529, "", host),
+        UpstreamKind::Other => CommandError {
+            code: "AI_BAD_RESPONSE".into(),
+            message: format!("{host} 在生成途中报错，这次没有产生建议。"),
+        },
+    }
+}
+
+fn content_of(protocol: Protocol, bytes: &[u8], host: &str) -> Result<String, CommandError> {
     let parsed: Value = serde_json::from_slice(bytes).map_err(|_| CommandError {
         code: "AI_BAD_RESPONSE".into(),
         message: format!("{host} 返回的不是 JSON，这次没有产生建议。"),
     })?;
 
-    parsed
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(|item| item.get("message"))
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_str)
-        .filter(|content| !content.trim().is_empty())
-        .map(str::to_string)
+    let has_payload = parsed.get("choices").is_some() || parsed.get("content").is_some();
+    if !has_payload && parsed.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(upstream_error(classify_upstream_error(&parsed), host));
+    }
+
+    let text = match protocol {
+        Protocol::ChatCompletions => match parsed.pointer("/choices/0/message/content") {
+            Some(Value::String(content)) => Some(content.clone()),
+            Some(Value::Array(parts)) => {
+                let mut joined = String::new();
+                for part in parts {
+                    if let Some(piece) = part.as_str().or_else(|| part.get("text").and_then(Value::as_str)) {
+                        joined.push_str(piece);
+                    }
+                }
+                Some(joined)
+            }
+            _ => None,
+        },
+        Protocol::Messages => parsed.get("content").and_then(Value::as_array).map(|blocks| {
+            let mut joined = String::new();
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("text") {
+                    if let Some(piece) = block.get("text").and_then(Value::as_str) {
+                        joined.push_str(piece);
+                    }
+                }
+            }
+            joined
+        }),
+    };
+
+    text.filter(|content| !content.trim().is_empty())
         .ok_or_else(|| empty_reply(host))
 }
 
@@ -473,7 +692,7 @@ enum StreamFault {
     /// 一行 `data:` 不是 JSON。
     Malformed,
     /// 服务商在流里发来了 `error`（生成到一半出错）。
-    Upstream,
+    Upstream(UpstreamKind),
     Empty,
 }
 
@@ -490,12 +709,9 @@ fn stream_failed(fault: StreamFault, host: &str, model: &str, started: Instant) 
                 message: format!("{host} 返回的流式内容无法解析，这次没有产生建议。"),
             }
         }
-        StreamFault::Upstream => {
+        StreamFault::Upstream(kind) => {
             log_line(host, model, "stream-error", started);
-            CommandError {
-                code: "AI_BAD_RESPONSE".into(),
-                message: format!("{host} 在生成途中报错，这次没有产生建议。"),
-            }
+            upstream_error(kind, host)
         }
         StreamFault::Empty => {
             log_line(host, model, "stream-empty", started);
@@ -504,18 +720,27 @@ fn stream_failed(fault: StreamFault, host: &str, model: &str, started: Instant) 
     }
 }
 
-/// 把 OpenAI 兼容的 SSE 流（一行一个 `data: {...}`，以 `data: [DONE]` 结束）拼回完整正文。
-/// 只收 `choices[0].delta.content`：推理内容（`reasoning_content`）和 `:` 开头的心跳只说明
-/// 服务商还在干活，不进结果，也不计入正文的大小上限。另有一条内存保护：不论内容是什么，
-/// 单独一行超过 `MAX_RESPONSE_BYTES` 都按过大处理，追加之前就检查。
+/// 把 SSE 流拼回完整正文：
+/// - Chat Completions：一行一个 `data: {...}`，以 `data: [DONE]` 结束，只收 `choices[0].delta.content`；
+/// - Anthropic Messages：`message_start` / `content_block_delta` / `message_delta` / `message_stop`，
+///   只收 `text_delta`（以及 `content_block_start` 里自带的初始 `text`）。
+/// 推理内容（`reasoning_content` / `thinking_delta`）和心跳（`:` / `ping`）只说明服务商还在干活，
+/// 不进结果，也不计入正文的大小上限。另有一条内存保护：不论内容是什么，单独一行超过
+/// `MAX_RESPONSE_BYTES` 都按过大处理，追加之前就检查。
 #[derive(Default)]
 struct StreamText {
+    protocol: Protocol,
     line: Vec<u8>,
+    last_event: Option<String>,
     content: String,
     done: bool,
 }
 
 impl StreamText {
+    fn new(protocol: Protocol) -> Self {
+        Self { protocol, ..Self::default() }
+    }
+
     fn feed(&mut self, mut bytes: &[u8]) -> Result<(), StreamFault> {
         while !self.done {
             let end = bytes.iter().position(|byte| *byte == b'\n');
@@ -532,28 +757,80 @@ impl StreamText {
         Ok(())
     }
 
+    fn append_text(&mut self, piece: &str) -> Result<(), StreamFault> {
+        if self.content.len() + piece.len() > MAX_RESPONSE_BYTES {
+            return Err(StreamFault::TooLarge);
+        }
+        self.content.push_str(piece);
+        Ok(())
+    }
+
     fn take_line(&mut self, line: &[u8]) -> Result<(), StreamFault> {
-        // 空行、`:` 心跳、`event:` / `id:` 这些行都不带正文。
+        if line.trim_ascii().is_empty() {
+            self.last_event = None;
+            return Ok(());
+        }
+        if let Some(name) = line.strip_prefix(b"event:") {
+            if let Ok(name) = std::str::from_utf8(name.trim_ascii()) {
+                self.last_event = Some(name.to_string());
+            }
+            return Ok(());
+        }
+        // `:` 心跳、`id:` / `retry:` 这些行都不带正文。
         let Some(data) = line.strip_prefix(b"data:") else { return Ok(()) };
         let data = data.trim_ascii();
+        if data.is_empty() {
+            return Ok(());
+        }
         if data == b"[DONE]" {
             self.done = true;
             return Ok(());
         }
         let event: Value = serde_json::from_slice(data).map_err(|_| StreamFault::Malformed)?;
-        if event.get("error").is_some_and(|error| !error.is_null()) {
-            return Err(StreamFault::Upstream);
-        }
-        if let Some(piece) = event.pointer("/choices/0/delta/content").and_then(Value::as_str) {
-            if self.content.len() + piece.len() > MAX_RESPONSE_BYTES {
-                return Err(StreamFault::TooLarge);
+        match self.protocol {
+            Protocol::ChatCompletions => {
+                if event.get("error").is_some_and(|error| !error.is_null()) {
+                    return Err(StreamFault::Upstream(classify_upstream_error(&event)));
+                }
+                if let Some(piece) = event.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                    self.append_text(piece)?;
+                }
             }
-            self.content.push_str(piece);
+            Protocol::Messages => {
+                let kind = event
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .or(self.last_event.as_deref())
+                    .unwrap_or("");
+                if kind == "error" || event.get("error").is_some_and(|error| !error.is_null()) {
+                    return Err(StreamFault::Upstream(classify_upstream_error(&event)));
+                }
+                match kind {
+                    "message_stop" => self.done = true,
+                    "content_block_start" => {
+                        if event.pointer("/content_block/type").and_then(Value::as_str) == Some("text") {
+                            if let Some(piece) = event.pointer("/content_block/text").and_then(Value::as_str) {
+                                if !piece.is_empty() {
+                                    self.append_text(piece)?;
+                                }
+                            }
+                        }
+                    }
+                    "content_block_delta" => {
+                        if event.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
+                            if let Some(piece) = event.pointer("/delta/text").and_then(Value::as_str) {
+                                self.append_text(piece)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(())
     }
 
-    /// 流结束（`[DONE]` 或对方正常关闭连接）后取正文。
+    /// 流结束（`[DONE]`、`message_stop` 或对方正常关闭连接）后取正文。
     fn finish(mut self) -> Result<String, StreamFault> {
         if !self.done && !self.line.is_empty() {
             let line = std::mem::take(&mut self.line);
@@ -1023,5 +1300,293 @@ mod tests {
         text.feed(&half).unwrap();
         assert_eq!(text.feed(&half).unwrap_err(), StreamFault::TooLarge);
         assert!(text.line.len() <= MAX_RESPONSE_BYTES, "{}", text.line.len());
+    }
+
+    // ---- #650 Anthropic Messages 与错误分类 ----
+
+    fn messages_ok_reply(blocks: Value) -> Vec<u8> {
+        let body = serde_json::json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "content": blocks,
+            "stop_reason": "end_turn"
+        })
+        .to_string();
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn messages_event(event: &str, data: Value) -> String {
+        format!("event: {event}\ndata: {data}\n\n")
+    }
+
+    fn status_json_reply(status_line: &str, body: Value) -> Vec<u8> {
+        let text = body.to_string();
+        format!(
+            "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+            text.len()
+        )
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn messages_uses_x_api_key_and_anthropic_version_and_joins_text_blocks() {
+        let reply = messages_ok_reply(serde_json::json!([
+            { "type": "thinking", "thinking": "内部思考不应进入结果" },
+            { "type": "text", "text": "[{\"fieldId\":\"f1\"," },
+            { "type": "text", "text": "\"value\":\"张三\"}]" }
+        ]));
+        let (base, handle) = serve_raw(reply);
+        let client = ChatClient::with_timeout(Duration::from_secs(5)).unwrap();
+        let body = serde_json::json!({
+            "model": "claude-haiku-5-5",
+            "max_tokens": 8192,
+            "system": "SYS",
+            "messages": [{ "role": "user", "content": "USER" }]
+        });
+        let text = client
+            .send(Protocol::Messages, &format!("{base}/v1/messages"), "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &body)
+            .await
+            .unwrap();
+        assert_eq!(text, "[{\"fieldId\":\"f1\",\"value\":\"张三\"}]");
+        let request = handle.join().unwrap().to_ascii_lowercase();
+        assert!(request.contains("x-api-key: sk-ant-test"), "{request}");
+        assert!(request.contains(&format!("anthropic-version: {ANTHROPIC_VERSION}")), "{request}");
+        assert!(request.contains(&format!("user-agent: {}", USER_AGENT)), "{request}");
+        assert!(!request.contains("authorization:"), "Messages 不该发 Bearer 头：{request}");
+        assert!(!request.contains("x-opencode-session"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn messages_cross_origin_redirect_never_leaks_x_api_key_or_body() {
+        let (elsewhere, elsewhere_handle) = serve_raw(messages_ok_reply(serde_json::json!([{ "type": "text", "text": "leaked" }])));
+        let redirect = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: {elsewhere}/v1/messages\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        );
+        let (origin, origin_handle) = serve_raw(redirect.into_bytes());
+        let client = ChatClient::with_timeout(Duration::from_secs(5)).unwrap();
+        let body = serde_json::json!({ "model": "m1", "max_tokens": 100, "messages": [{ "role": "user", "content": "简历正文" }] });
+        let err = client
+            .send(Protocol::Messages, &format!("{origin}/v1/messages"), "sk-ant-secret", "origin", "m1", &body)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "AI_HTTP_307");
+        origin_handle.join().unwrap();
+        assert_eq!(elsewhere_handle.join().unwrap(), "", "x-api-key 和简历正文都不该被重发到别的来源");
+    }
+
+    #[tokio::test]
+    async fn messages_stream_assembles_text_deltas_and_skips_thinking_and_ping() {
+        let steps = vec![
+            (0, messages_event("message_start", serde_json::json!({ "type": "message_start", "message": { "id": "msg_1", "usage": { "input_tokens": 12 } } }))),
+            (0, messages_event("ping", serde_json::json!({ "type": "ping" }))),
+            (0, messages_event("content_block_start", serde_json::json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }))),
+            (0, messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "先推理一下" } }))),
+            (0, messages_event("content_block_stop", serde_json::json!({ "type": "content_block_stop", "index": 0 }))),
+            (0, messages_event("content_block_start", serde_json::json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } }))),
+            (0, messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "[{\"fieldId\":" } }))),
+            (0, messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "\"f1\",\"value\":\"李四\"}]" } }))),
+            (0, messages_event("content_block_stop", serde_json::json!({ "type": "content_block_stop", "index": 1 }))),
+            (0, messages_event("message_delta", serde_json::json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 18 } }))),
+            (0, messages_event("message_stop", serde_json::json!({ "type": "message_stop" }))),
+        ];
+        let (url, server) = serve_paced(SSE_HEAD, steps);
+        let client = ChatClient::streaming(limits(5_000, 2_000, 5_000)).unwrap();
+        let body = serde_json::json!({ "model": "claude-haiku-5-5", "max_tokens": 8192, "system": "SYS", "messages": [{ "role": "user", "content": "USER" }] });
+        let (result, timing) = client
+            .send_timed(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &body)
+            .await;
+        assert_eq!(result.unwrap(), "[{\"fieldId\":\"f1\",\"value\":\"李四\"}]");
+        assert!(timing.first_byte.is_some());
+        assert_eq!(timing.timeout_stage, None);
+        let request = server.join().unwrap();
+        assert!(request.contains(r#""stream":true"#), "{request}");
+        assert!(request.to_ascii_lowercase().contains("x-api-key: sk-ant-test"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn messages_provider_ignoring_stream_still_parses_whole_json_under_first_reply_limit() {
+        let reply = String::from_utf8(messages_ok_reply(serde_json::json!([
+            { "type": "text", "text": "[]" }
+        ])))
+        .unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let (url, server) = serve_paced(&format!("{head}\r\n\r\n"), vec![(600, body.into())]);
+        let client = ChatClient::streaming(limits(2_000, 250, 5_000)).unwrap();
+        let (result, timing) = client
+            .send_timed(Protocol::Messages, &url, "sk-ant-test", "h", "m1", &serde_json::json!({ "model": "m1", "max_tokens": 100 }))
+            .await;
+        let request = server.join().unwrap();
+        assert_eq!(result.unwrap(), "[]");
+        assert!(request.contains(r#""stream":true"#), "{request}");
+        assert!(timing.first_byte.is_some());
+        assert_eq!(timing.timeout_stage, None);
+    }
+
+    #[tokio::test]
+    async fn messages_stream_that_goes_quiet_stops_at_idle_limit() {
+        let steps = vec![
+            (0, messages_event("message_start", serde_json::json!({ "type": "message_start", "message": {} }))),
+            (0, messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "半截" } }))),
+            (1_200, messages_event("message_stop", serde_json::json!({ "type": "message_stop" }))),
+        ];
+        let (url, server) = serve_paced(SSE_HEAD, steps);
+        let client = ChatClient::streaming(limits(5_000, 500, 10_000)).unwrap();
+        let (result, timing) = client
+            .send_timed(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &serde_json::json!({ "model": "claude-haiku-5-5", "max_tokens": 100 }))
+            .await;
+        server.join().unwrap();
+        let err = result.unwrap_err();
+        assert_eq!(err.code, "AI_TIMEOUT");
+        assert!(err.message.contains("秒没有收到新内容"), "{}", err.message);
+        assert!(timing.first_byte.is_some());
+        assert_eq!(timing.timeout_stage, Some(TimeoutStage::Body));
+    }
+
+    #[test]
+    fn messages_stream_lines_split_anywhere_join_up_and_ignore_thinking_size() {
+        let whole = format!(
+            "{}{}{}{}{}",
+            messages_event("message_start", serde_json::json!({ "type": "message_start", "message": {} })),
+            messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "网申" } })),
+            messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "快填" } })),
+            messages_event("message_stop", serde_json::json!({ "type": "message_stop" })),
+            messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "之后不应拼接" } })),
+        );
+        let bytes = whole.as_bytes();
+        for cut in 0..=bytes.len() {
+            let mut text = StreamText::new(Protocol::Messages);
+            text.feed(&bytes[..cut]).unwrap();
+            text.feed(&bytes[cut..]).unwrap();
+            assert_eq!(text.finish().unwrap(), "网申快填", "cut at {cut}");
+        }
+
+        // thinking_delta 不计入正文上限。
+        let mut text = StreamText::new(Protocol::Messages);
+        let thinking = "想".repeat(MAX_RESPONSE_BYTES / 6);
+        let thinking_ev = messages_event(
+            "content_block_delta",
+            serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": thinking } }),
+        );
+        for _ in 0..3 {
+            text.feed(thinking_ev.as_bytes()).unwrap();
+        }
+        let content_ev = messages_event(
+            "content_block_delta",
+            serde_json::json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "[]" } }),
+        );
+        text.feed(content_ev.as_bytes()).unwrap();
+        assert_eq!(text.finish().unwrap(), "[]");
+    }
+
+    #[tokio::test]
+    async fn http_error_classification_separates_auth_rate_limit_quota_and_request_errors() {
+        let cases = [
+            (
+                "401 Unauthorized",
+                serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "invalid x-api-key sk-secret" } }),
+                "AI_HTTP_401",
+                "Key 不对或没有权限",
+            ),
+            (
+                "403 Forbidden",
+                serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "not allowed" } }),
+                "AI_HTTP_403",
+                "Key 不对或没有权限",
+            ),
+            (
+                "403 Forbidden",
+                serde_json::json!({ "error": { "message": "本月额度已用完" } }),
+                "AI_HTTP_402",
+                "额度或余额不足",
+            ),
+            (
+                "429 Too Many Requests",
+                serde_json::json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "Rate limit reached for requests per minute (RPM). Please check your quota." } }),
+                "AI_HTTP_429",
+                "限流",
+            ),
+            (
+                "429 Too Many Requests",
+                serde_json::json!({ "type": "error", "error": { "type": "GoUsageLimitError", "message": "Weekly usage limit reached", "limitName": "weekly" } }),
+                "AI_HTTP_402",
+                "额度或余额不足",
+            ),
+            (
+                "400 Bad Request",
+                serde_json::json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API." } }),
+                "AI_HTTP_402",
+                "额度或余额不足",
+            ),
+            (
+                "400 Bad Request",
+                serde_json::json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "This model supports at most 8192 tokens per request" } }),
+                "AI_HTTP_400",
+                "HTTP 400",
+            ),
+            (
+                "529 Overloaded",
+                serde_json::json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } }),
+                "AI_HTTP_529",
+                "服务商那边出错了",
+            ),
+        ];
+
+        let client = ChatClient::streaming(limits(5_000, 1_000, 5_000)).unwrap();
+        for (status_line, payload, expected_code, expected_hint) in cases {
+            let (base, handle) = serve_raw(status_json_reply(status_line, payload));
+            let err = client
+                .send(Protocol::Messages, &format!("{base}/v1/messages"), "sk-ant-test", "api.anthropic.com", "claude-haiku-5-5", &serde_json::json!({}))
+                .await
+                .unwrap_err();
+            handle.join().unwrap();
+            assert_eq!(err.code, expected_code, "{status_line}: {}", err.message);
+            assert!(err.message.contains(expected_hint), "{status_line}: {}", err.message);
+            assert!(!err.message.contains("sk-secret"), "上游错误原文不进界面：{}", err.message);
+            assert!(!err.message.contains("GoUsageLimitError"), "上游错误原文不进界面：{}", err.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_stream_error_events_map_to_matching_codes_without_leaking_body() {
+        let cases = [
+            (serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "bad key secret" } }), "AI_HTTP_401"),
+            (serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "forbidden secret" } }), "AI_HTTP_403"),
+            (serde_json::json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down secret" } }), "AI_HTTP_429"),
+            (serde_json::json!({ "type": "error", "error": { "type": "GoUsageLimitError", "message": "weekly limit secret", "limitName": "weekly" } }), "AI_HTTP_402"),
+            (serde_json::json!({ "type": "error", "error": { "type": "overloaded_error", "message": "overloaded secret" } }), "AI_HTTP_529"),
+            (serde_json::json!({ "type": "error", "error": { "type": "api_error", "message": "internal secret" } }), "AI_BAD_RESPONSE"),
+        ];
+        let client = ChatClient::streaming(limits(5_000, 1_000, 5_000)).unwrap();
+        for (error_event, expected_code) in cases {
+            let steps = vec![
+                (0, messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "半截" } }))),
+                (0, messages_event("error", error_event)),
+            ];
+            let (url, server) = serve_paced(SSE_HEAD, steps);
+            let err = client
+                .send(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "m1", &serde_json::json!({}))
+                .await
+                .unwrap_err();
+            server.join().unwrap();
+            assert_eq!(err.code, expected_code, "{}", err.message);
+            assert!(!err.message.contains("secret"), "上游报错原文不进界面：{}", err.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_401_error_body_still_reports_401_not_timeout() {
+        let head = b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n".to_vec();
+        let (url, _server) = serve_after(0, head);
+        let client = ChatClient::streaming(limits(500, 500, 2_000)).unwrap();
+        let err = client
+            .send(Protocol::Messages, &url, "sk-bad", "api.anthropic.com", "m1", &serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "AI_HTTP_401");
     }
 }

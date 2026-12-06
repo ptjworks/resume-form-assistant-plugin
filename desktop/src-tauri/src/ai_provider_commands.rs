@@ -16,6 +16,8 @@ pub struct ProviderArgs {
     pub name: String,
     pub api_url: String,
     pub model: String,
+    #[serde(default)]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,6 +30,8 @@ pub struct ProviderView {
     /// 预览和提示里只出现主机名。
     pub host: String,
     pub key_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +117,7 @@ pub fn settings_view(data_root: &Path, creds: &dyn CredentialStore) -> AiSetting
                 model: p.model.clone(),
                 host: ai_settings::host_of(&p.api_url),
                 key_configured,
+                preset: p.preset.clone(),
             }
         })
         .collect();
@@ -141,6 +146,7 @@ pub fn save_provider(
         name: args.name.clone(),
         api_url: args.api_url.clone(),
         model: args.model.clone(),
+        preset: args.preset.clone(),
     };
     // 先校验，再算「来源是不是变了」、再清旧 Key：校验没过就不能有任何副作用，
     // 不然一次因为模型名填空而被拒的保存会先把 Key 清掉，设置却完全没变（#158 评审）。
@@ -313,7 +319,7 @@ mod tests {
     }
 
     fn args(id: Option<&str>, url: &str) -> ProviderArgs {
-        ProviderArgs { id: id.map(str::to_string), name: "P".into(), api_url: url.into(), model: "m".into() }
+        ProviderArgs { id: id.map(str::to_string), name: "P".into(), api_url: url.into(), model: "m".into(), preset: None }
     }
 
     #[test]
@@ -483,7 +489,7 @@ mod tests {
         let creds = MemoryStore::default();
         let id = save_provider(dir.path(), &creds, args(None, "https://a.example/v1"), Some("sk-a".into())).unwrap().provider_id;
         // 主机换了，但模型名填空——这次保存整体应该被拒绝，而不是先清 Key 再报错。
-        let bad = ProviderArgs { id: Some(id.clone()), name: "P".into(), api_url: "https://b.example/v1".into(), model: "  ".into() };
+        let bad = ProviderArgs { id: Some(id.clone()), name: "P".into(), api_url: "https://b.example/v1".into(), model: "  ".into(), preset: None };
         let err = save_provider(dir.path(), &creds, bad, None).unwrap_err();
         assert_eq!(err.code, "AI_SETTINGS_INVALID");
         assert!(creds.has_key(&id), "校验没过，Key 不该被清掉");
@@ -655,5 +661,42 @@ mod tests {
         let id = save_provider(dir.path(), &creds, args(None, "https://a.example/v1"), Some("sk-a".into())).unwrap().provider_id;
         let err = key_for_models(dir.path(), &creds, Some(&id), "http://a.example/v1", None).unwrap_err();
         assert_eq!(err.code, "AI_MODELS_MISSING_KEY");
+    }
+
+    #[test]
+    fn preset_round_trips_through_settings_view_and_clears_on_origin_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = MemoryStore::default();
+        let saved = save_provider(
+            dir.path(),
+            &creds,
+            ProviderArgs {
+                id: None,
+                name: "OpenCode Go".into(),
+                api_url: "https://opencode.ai/zen/go/v1".into(),
+                model: "claude-haiku-5-5".into(),
+                preset: Some(ai_settings::OPENCODE_GO_PRESET_ID.into()),
+            },
+            Some("sk-oc".into()),
+        )
+        .unwrap();
+        assert_eq!(saved.view.providers[0].preset.as_deref(), Some(ai_settings::OPENCODE_GO_PRESET_ID));
+
+        let moved = save_provider(
+            dir.path(),
+            &creds,
+            ProviderArgs {
+                id: Some(saved.provider_id),
+                name: "Anthropic".into(),
+                api_url: "https://api.anthropic.com/v1/messages".into(),
+                model: "claude-haiku-5-5".into(),
+                preset: Some(ai_settings::OPENCODE_GO_PRESET_ID.into()),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(moved.key_cleared);
+        assert_eq!(moved.view.providers[0].preset, None);
+        assert_eq!(moved.view.providers[0].api_url, "https://api.anthropic.com/v1/messages");
     }
 }
