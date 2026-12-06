@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 简历文件评测（跑分任务 resume-parse-files）：从真的 PDF / Word 文件出发，走桌面端「上传简历，AI 解析」的整条路：
-//   文件 → 产品的文字提取（desktop/src/resume/extract-text.ts）→ 产品的请求（buildRequest；用户内容超过 6 万字整份拦下）→ 模型 → 打分。
+//   文件 → 产品的文字提取（desktop/src/resume/extract-text.ts）→ 产品的分段与请求（splitResumeText / buildRequest；整份超过 20 万字拦下，超过 2 万字按经历分段，每段不超过 6 万字）→ 模型 → 产品的跨段合并去重（mergeRawParsedSegments）→ 打分。
 // 语料默认读仓库里的 tests/fixtures/resume-files/（<id>.pdf|.docx 和 <id>.expected.json，18 份，全部虚构），--corpus <语料目录> 可换。
 // 提取在跑分时用这一份代码里的桌面端提取（desktop/src/resume/extract-text.ts）现做，不读预先存好的文字；按「产品代码版本 + 文件散列」
 // 缓存到 --cache-dir（默认系统临时目录下 resume-pro-bench/cache）。需要 desktop/node_modules（在 desktop 下 npm ci）。
@@ -33,10 +33,15 @@ import { resolveCorpus } from "./lib/hard-corpus.mjs";
 import { checkRescoreCorpus, currentVersions, describeVersions } from "./lib/bench-version.mjs";
 import { DEFAULT_CACHE_DIR, extractCorpus } from "./lib/resume-files/extraction.mjs";
 import {
-  FAILURES, assertOutsideRepo, buildScore, contextFor, failed, loadCorpus as loadParseCorpus,
-  mockReply as parseMockReply, rawFields, requestFor, scoreReply, supportedBySource,
+  ENTRY_TYPES, FAILURES, MAX_OUTPUT_CHARS, appearsWithOneGap, assertOutsideRepo, buildScore, contextFor, dateTokens, failed, isDateLike,
+  loadCorpus as loadParseCorpus, mockReply as parseMockReply, productParsesDate, rawFields, requestFor, scoreReply, supportedBySource, valueMatches,
 } from "./eval-resume-parse.mjs";
 import { countRadicals, foldRadicals } from "./lib/resume-files/radicals.mjs";
+
+// 产品分段与合并代码（desktop/src/resume/）：评测直接调用产品实现，不再另写一套。
+const { MAX_RESUME_CHARS, MAX_TEMPLATE_BYTES } = await import("../desktop/src/resume/parse-limits.ts");
+const { fieldsToGroups, mergeRawParsedSegments, parseRawModelReply, shouldStopRemainingSegments, splitResumeText } = await import("../desktop/src/resume/parse-resume.ts");
+const { fieldCountOf, templateBytes } = await import("../desktop/src/resume/parse-trim.ts");
 
 export const TASK = "resume-parse-files";
 export const ITEMS_ENV = "RESUME_FILES_ITEMS";
@@ -129,15 +134,98 @@ export function radicalFacts(expected, text, reach = reachability(expected, text
   return reach.facts.filter((fact) => !plain.has(fact.id)).length;
 }
 
+// ---- 分段可达事实（给 --mock expected 模拟真实模型逐段提取） ----
+
+function anchorAppearsInChunk(fact, chunkCtx) {
+  const candidates = [fact.value, ...(fact.alt || [])];
+  return candidates.some((candidate) => {
+    const v = loose(candidate);
+    return v && appearsWithOneGap(v, chunkCtx.srcLoose);
+  });
+}
+
+/**
+ * 为每个分段找出真正落在该段内的可达事实：
+ * - 有 entry 且带 anchor 的经历，先按连贯出现（appearsWithOneGap）判断锚点是否在某段内，避免英文长论文标题按词拆开后
+ *   因公共词汇在其他分段误匹配；只有所有分段都没连贯命中时才退回 supportedBySource；
+ * - 只有锚点命中的分段才包含该经历的其余字段（如年份、期刊、角色），避免跨段产生无标题的孤立字段。
+ */
+export function assignChunkReachableFacts(expected, chunks) {
+  const ctxs = chunks.map((chunk) => contextFor(foldRadicals(chunk.text)));
+  const reaches = chunks.map((chunk) => reachability(expected, chunk.text));
+  const reachMaps = reaches.map((r) => new Map(r.facts.map((fact) => [fact.id, fact])));
+
+  const anchorsByEntry = new Map();
+  for (const fact of expected.facts) {
+    if (fact.entry && fact.anchor) {
+      const list = anchorsByEntry.get(fact.entry) || [];
+      list.push(fact);
+      anchorsByEntry.set(fact.entry, list);
+    }
+  }
+
+  // 对每条带锚点的经历，确定它实际出现在哪几个分段里。
+  const entryChunks = new Map();
+  for (const [entry, anchors] of anchorsByEntry) {
+    const strictHits = new Set();
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (anchors.some((anchor) => reachMaps[i].has(anchor.id) && anchorAppearsInChunk(anchor, ctxs[i]))) {
+        strictHits.add(i);
+      }
+    }
+    if (strictHits.size > 0) {
+      entryChunks.set(entry, strictHits);
+      continue;
+    }
+    const looseHits = new Set();
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (anchors.some((anchor) => reachMaps[i].has(anchor.id))) looseHits.add(i);
+    }
+    entryChunks.set(entry, looseHits);
+  }
+
+  return chunks.map((chunk, i) => {
+    const facts = [];
+    for (const fact of reaches[i].facts) {
+      if (fact.entry && entryChunks.has(fact.entry)) {
+        if (!entryChunks.get(fact.entry).has(i)) continue;
+      }
+      facts.push(fact);
+    }
+    return { ...chunk, reachableFacts: facts };
+  });
+}
+
 function makeItem({ id, info, expected, text, hypothetical, meta }) {
   const reach = reachability(expected, text);
-  const request = requestFor(text);
-  const blocked = !text ? BLOCKED.EXTRACT_ERROR : request.blocked;
+  let blocked = null;
+  let chunks = [];
+  if (!text) {
+    blocked = BLOCKED.EXTRACT_ERROR;
+  } else if (chars(text) > MAX_RESUME_CHARS) {
+    blocked = BLOCKED.TOO_LONG;
+  } else {
+    const rawChunks = splitResumeText(text);
+    for (const chunk of rawChunks) {
+      const req = requestFor(chunk.text);
+      if (req.blocked) {
+        blocked = req.blocked;
+        break;
+      }
+    }
+    if (!blocked) {
+      chunks = rawChunks.length === 1
+        ? [{ ...rawChunks[0], reachableFacts: reach.facts }]
+        : assignChunkReachableFacts(expected, rawChunks);
+    }
+  }
   const strip = ({ reachableValue, ...fact }) => fact; // eslint-disable-line no-unused-vars
   return {
     id, ...meta, hypothetical, blocked,
     rawText: text, // 发给模型的：产品提取出来的原样文字（部首码位也照发）
     text: foldRadicals(text), // 打分时的原文：部首换回常用汉字
+    chunks,
+    segmented: chunks.length > 1,
     expected,
     reachable: { ...expected, facts: reach.facts.map(strip) },
     reachableFacts: reach.facts,
@@ -234,17 +322,20 @@ export function buildFilesScore(corpus, results) {
   const items = {};
   for (const item of corpus) {
     const rows = results.filter((r) => r.item === item.id).map((r) => r.rows);
+    const skippedSegments = [...new Set(rows.flatMap((r) => r.segments?.skippedSegments || []))];
     items[item.id] = {
       format: item.format, layout: item.layout, hypothetical: item.hypothetical, blocked: item.blocked,
-      chars: item.extraction.chars, userChars: item.extraction.userChars, extractMs: item.extraction.ms, ocr: item.extraction.ocr,
+      chars: item.extraction.chars, userChars: item.extraction.userChars, segments: item.chunks.length, extractMs: item.extraction.ms, ocr: item.extraction.ocr,
       facts: item.expected.facts.length, ceiling: round(item.ceiling), strictCeiling: round(item.strictCeiling),
       readingOrder: item.readingOrder && { checked: item.readingOrder.checked, intact: item.readingOrder.intact, undetermined: item.readingOrder.undetermined.length },
       sourceRadicals: item.sourceRadicals, radicalFacts: item.radicalFacts, answers: rows.length,
       f1: rows.length ? round(mean(rows.map((r) => rowF1(r.ceiling)))) : null,
       endToEndRecall: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowRecall(r.full)))) : null,
       endToEndF1: item.blocked ? 0 : rows.length ? round(mean(rows.map((r) => rowF1(r.full)))) : null,
+      overTemplateBytes: rows.some((r) => r.ceiling.overBytes),
       radicalFields: rows.reduce((total, r) => total + r.radicalFields, 0),
       missing: [...new Set(rows.flatMap((r) => r.ceiling.missing))],
+      ...(skippedSegments.length ? { skippedSegments } : {}),
     };
   }
   // 端到端：每份文件一样重；拦下的算 0，没跑到的（中途停了）不算。
@@ -283,6 +374,9 @@ export function buildFilesScore(corpus, results) {
 }
 
 // ---- 模拟模型 ----
+const CHUNK_ENTITY_KEY = /^([\u4e00-\u9fa5A-Za-z]+?)(\d+)([\u4e00-\u9fa5A-Za-z].*)$/;
+const CHUNK_SIMPLE_KEY = /^([\u4e00-\u9fa5A-Za-z]+?)(\d+)$/;
+
 export function mockReply(kind, item) {
   if (kind === "expected") return JSON.stringify(item.reachableFacts.map(({ group, key, reachableValue }) => ({ group, key, value: reachableValue })));
   if (kind === "empty") return "[]";
@@ -290,10 +384,251 @@ export function mockReply(kind, item) {
 }
 
 /**
+ * 模拟模型对单个分段的回答：每个分段内同前缀的编号经历从 1 重新编号（与真实模型一致），
+ * 让 --mock expected 真正经过产品的 mergeRawParsedSegments（基本信息取第一段、跨段去重、顺延编号）。
+ */
+export function mockChunkReply(kind, chunk) {
+  if (kind === "expected") {
+    const entityLocalIdx = new Map();
+    const entityCount = new Map();
+    const simpleCount = new Map();
+    const fields = chunk.reachableFacts.map(({ group, key, reachableValue }) => {
+      let localKey = key;
+      const em = CHUNK_ENTITY_KEY.exec(key);
+      if (em) {
+        const [, prefix, origIdx, detail] = em;
+        const bucket = `${group}::${prefix}::${origIdx}`;
+        if (!entityLocalIdx.has(bucket)) {
+          const counterKey = `${group}::${prefix}`;
+          const next = (entityCount.get(counterKey) || 0) + 1;
+          entityCount.set(counterKey, next);
+          entityLocalIdx.set(bucket, next);
+        }
+        localKey = `${prefix}${entityLocalIdx.get(bucket)}${detail}`;
+      } else {
+        const sm = CHUNK_SIMPLE_KEY.exec(key);
+        if (sm) {
+          const [, prefix] = sm;
+          const counterKey = `${group}::${prefix}`;
+          const next = (simpleCount.get(counterKey) || 0) + 1;
+          simpleCount.set(counterKey, next);
+          localKey = `${prefix}${next}`;
+        }
+      }
+      return { group, key: localKey, value: reachableValue };
+    });
+    return JSON.stringify(fields);
+  }
+  if (kind === "empty") return "[]";
+  throw new Error(`--mock 只认 expected 或 empty，收到 ${kind}`);
+}
+
+const MERGED_GROUP_TYPES = [[/教育/, "education"], [/实习|工作/, "work"], [/科研/, "research"], [/校园/, "campus"], [/项目/, "project"], [/论文/, "paper"]];
+const mergedTypeOfGroup = (group) => MERGED_GROUP_TYPES.find(([re]) => re.test(group))?.[1] ?? null;
+
+function scoreMergedEntries(expected, fields) {
+  const entries = new Map();
+  for (const f of fields) {
+    const type = mergedTypeOfGroup(f.group);
+    if (!type) continue;
+    const idx = CHUNK_ENTITY_KEY.exec(f.key)?.[2] ?? "-";
+    const id = `${type}|${f.group}|${idx}`;
+    if (!entries.has(id)) entries.set(id, { type, values: [] });
+    entries.get(id).values.push(loose(f.value));
+  }
+  const model = [...entries.values()];
+  const result = {};
+  for (const type of ENTRY_TYPES) {
+    const want = expected.facts.filter((f) => f.anchor && f.entry?.startsWith(`${type}:`));
+    const mine = model.filter((e) => e.type === type);
+    const used = new Set();
+    let aligned = 0;
+    for (const fact of want) {
+      const candidates = [fact.value, ...(fact.alt || [])].map(loose).filter(Boolean);
+      const hit = mine.findIndex((e, i) => !used.has(i) && e.values.some((v) => candidates.some((c) => v.includes(c))));
+      if (hit !== -1) { used.add(hit); aligned++; }
+    }
+    const evaluated = want.length > 0 || (mine.length > 0 && type !== "paper");
+    result[type] = { expected: want.length, model: mine.length, aligned, spurious: mine.length - aligned, evaluated, ok: evaluated ? aligned === want.length && mine.length === want.length : null };
+  }
+  return result;
+}
+
+function scoreFieldsAgainst(expected, sourceText, foldedFields, normalized) {
+  // 存档时会剔掉像密码、验证码的字段（parse-trim.ts storable）；这些字段用户拿不到，不参与打分。
+  const fields = foldedFields.filter((f) => fieldCountOf([{ name: f.group, fields: [{ key: f.key, value: f.value }] }]) > 0);
+  const ctx = contextFor(sourceText);
+  const withValue = fields.filter((f) => f.value.trim());
+
+  const recalled = new Set();
+  let fabricated = 0, wrong = 0, leaked = 0;
+  const distractors = (expected.distractors || []).map(loose);
+  const aliasOwner = new Map();
+  for (const fact of expected.facts) for (const alias of fact.exactKeys || []) aliasOwner.set(loose(alias), fact);
+
+  for (const f of withValue) {
+    for (const fact of expected.facts) if (!recalled.has(fact.id) && valueMatches(f.value, fact)) recalled.add(fact.id);
+    const owner = aliasOwner.get(loose(f.key));
+    if (owner && !valueMatches(f.value, owner)) { wrong++; continue; }
+    if (!supportedBySource(f.value, ctx)) { fabricated++; continue; }
+    const v = loose(f.value);
+    if (distractors.some((d) => d && v.includes(d))) leaked++;
+  }
+
+  const dateFields = withValue.filter((f) => isDateLike(f.value) && dateTokens(f.value).some((t) => t.length === 7 || t === "present"));
+  const tp = recalled.size;
+  return {
+    ok: true, failure: null, tp, fn: expected.facts.length - tp, fabricated, wrong, leaked, fields: withValue.length, facts: expected.facts.length,
+    missing: expected.facts.filter((f) => !recalled.has(f.id)).map((f) => f.id),
+    entries: scoreMergedEntries(expected, fields),
+    dates: { fields: dateFields.length, unified: dateFields.filter((f) => productParsesDate(f.value)).length },
+    overBytes: templateBytes(fieldsToGroups(normalized)) > MAX_TEMPLATE_BYTES,
+  };
+}
+
+/**
+ * 对多段合并后的字段列表打分：单段回复仍受 MAX_OUTPUT_CHARS（20 万字）约束，
+ * 合并后的结果与桌面端一致，不套用单次回复的 20 万字上限，只按 24 KB 模板上限记 overBytes。
+ */
+function scoreMergedItem(item, mergedRawFields) {
+  const foldedFields = mergedRawFields
+    .map((f) => ({ group: foldRadicals(String(f.group ?? "").trim()), key: foldRadicals(String(f.key ?? "").trim()), value: foldRadicals(String(f.value ?? "")) }))
+    .filter((f) => f.group && f.key);
+  const normalized = globalThis.ResumeProAIHelpers.normalizeParsedFields(foldedFields);
+  if (!normalized.length) return failedRows(item, FAILURES.EMPTY);
+  const radicalFields = mergedRawFields.filter((f) => countRadicals(f.value) > 0).length;
+  return {
+    ceiling: scoreFieldsAgainst(item.reachable, item.text, foldedFields, normalized),
+    full: scoreFieldsAgainst(item.expected, item.text, foldedFields, normalized),
+    radicalFields,
+  };
+}
+
+function desktopErrorCode(res, reply) {
+  const status = Number.isInteger(reply?.httpStatus)
+    ? reply.httpStatus
+    : Number.isInteger(res?.httpStatus) ? res.httpStatus : null;
+  if (status && status >= 400) return `AI_HTTP_${status}`;
+  const reason = String(reply?.reason || res?.errorCode || "");
+  if (reason === "network") return "AI_NETWORK";
+  if (reason === "not_configured") return "AI_NOT_CONFIGURED";
+  if (reason === "auth") return "AI_HTTP_401";
+  if (reason === "rate_limited") return "AI_HTTP_429";
+  if (reason === "timeout") return "AI_TIMEOUT";
+  if (reason === "cancelled" || reason === "aborted") return "AI_CANCELLED";
+  if (reason === "response_too_large") return "AI_OUTPUT_TOO_LARGE";
+  return "AI_BAD_RESPONSE";
+}
+
+/** 用产品的 parseRawModelReply + mergeRawParsedSegments 合并多段回复并打分。 */
+export function scoreSegmentedReplies(item, segmentReplies, { totalSegments = segmentReplies.length, skippedSegments = [] } = {}) {
+  const bySlot = [];
+  let okCount = 0;
+  let firstFailure = FAILURES.REQUEST;
+  let failedCount = 0;
+  for (const seg of segmentReplies) {
+    if (!seg || !seg.ok || typeof seg.text !== "string") {
+      failedCount += 1;
+      if (firstFailure === FAILURES.REQUEST && seg?.failure) firstFailure = seg.failure;
+      bySlot.push([]);
+      continue;
+    }
+    if (chars(seg.text) > MAX_OUTPUT_CHARS) {
+      failedCount += 1;
+      if (failedCount === 1) firstFailure = FAILURES.TOO_LARGE;
+      bySlot.push([]);
+      continue;
+    }
+    try {
+      bySlot.push(parseRawModelReply(seg.text));
+      okCount += 1;
+    } catch (error) {
+      failedCount += 1;
+      const code = /格式异常/.test(error?.message || "") ? FAILURES.BAD_JSON : FAILURES.EMPTY;
+      if (failedCount === 1) firstFailure = code;
+      bySlot.push([]);
+    }
+  }
+  const segSummary = {
+    total: totalSegments,
+    ok: okCount,
+    failed: failedCount,
+    skipped: skippedSegments.length,
+    ...(skippedSegments.length ? { skippedSegments: [...skippedSegments] } : {}),
+  };
+  if (!okCount) {
+    return { ...failedRows(item, firstFailure), segments: segSummary };
+  }
+  const merged = mergeRawParsedSegments(bySlot);
+  return {
+    ...scoreMergedItem(item, merged),
+    segments: segSummary,
+  };
+}
+
+/**
+ * 走产品的分段与合并流程评测单份简历文件：
+ * - 未超过分段阈值（chunks.length <= 1）走原来的单次请求；
+ * - 超过分段阈值（如 09、10 号长简历）按产品 splitResumeText 的结果依次发请求，遇致命错误复用产品 shouldStopRemainingSegments 停下后续段并记下未发段，再用产品 mergeRawParsedSegments 合并去重后打分。
+ */
+export async function evaluateItemSegmented(item, { run = 1, mock = null, model = null, client = null, signal = null, onRaw = null, log = () => {} } = {}) {
+  if (!item.segmented) {
+    if (mock) return { rows: scoreItem(item, mockReply(mock, item)), requests: [requestRow(item.id, run, { ok: true })], protocol: "mock" };
+    const req = requestFor(item.chunks[0]?.text ?? item.rawText);
+    const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
+    onRaw?.({ item: item.id, run, ...rawStatus(res, reply), errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
+      ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
+    const rows = reply.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
+    log(`${item.id} run${run}: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}（${res.errorCode ?? ""}）`}`);
+    return {
+      rows,
+      requests: [requestRow(item.id, run, reply.ok ? res : { ...res, ok: false, errorCode: res.errorCode || reply.reason })],
+      protocol: res.protocol || null,
+    };
+  }
+
+  const segmentReplies = [];
+  const requests = [];
+  const skippedSegments = [];
+  let protocol = mock ? "mock" : null;
+  for (let i = 0; i < item.chunks.length; i += 1) {
+    if (signal?.aborted) {
+      for (let j = i; j < item.chunks.length; j += 1) skippedSegments.push(`${item.id}#${j + 1}`);
+      break;
+    }
+    const chunk = item.chunks[i];
+    const segItem = `${item.id}#${i + 1}`;
+    if (mock) {
+      segmentReplies.push({ ok: true, text: mockChunkReply(mock, chunk) });
+      requests.push(requestRow(segItem, run, { ok: true }));
+      continue;
+    }
+    const req = requestFor(chunk.text);
+    const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
+    protocol ||= res.protocol || null;
+    onRaw?.({ item: segItem, run, segment: i + 1, segments: item.chunks.length, ...rawStatus(res, reply), errorDetail: res.errorDetail || "",
+      finishReason: res.finishReason ?? null, ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}),
+      usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
+    segmentReplies.push({ ok: reply.ok, text: typeof res.text === "string" ? res.text : "", failure: FAILURES.REQUEST });
+    requests.push(requestRow(segItem, run, reply.ok ? res : { ...res, ok: false, errorCode: res.errorCode || reply.reason }));
+    if (!reply.ok && shouldStopRemainingSegments(desktopErrorCode(res, reply))) {
+      for (let j = i + 1; j < item.chunks.length; j += 1) skippedSegments.push(`${item.id}#${j + 1}`);
+      break;
+    }
+  }
+  const rows = scoreSegmentedReplies(item, segmentReplies, { totalSegments: item.chunks.length, skippedSegments });
+  if (!mock) {
+    const skippedNote = skippedSegments.length ? `，未发 ${skippedSegments.length} 段` : "";
+    log(`${item.id} run${run}（${item.chunks.length} 段，成功 ${rows.segments.ok}${skippedNote}）: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}`}`);
+  }
+  return { rows, requests, protocol };
+}
+
+/**
  * 跑一遍或几遍，交回统一格式（scripts/lib/bench-common.mjs）。和 eval-resume-parse 一样：产品的请求，照桌面流式发
  * （lib/desktop-standin.mjs：等响应头 180 秒、空闲 60 秒、总共 600 秒），正文超过 20 万字算失败。
- * 被产品拦下的文件不发请求，不进 requests。模型原文逐条追加到 rawDir/<模型>__resume-parse-files.jsonl，
- * 发出去的提取文字写到 rawDir/<模型>__resume-parse-files.inputs.jsonl（重新打分用）。
+ * 超过分段阈值的长简历走产品分段与合并流程（evaluateItemSegmented）；被产品拦下的文件不发请求，不进 requests。
+ * 模型原文逐条追加到 rawDir/<模型>__resume-parse-files.jsonl，发出去的提取文字写到 rawDir/<模型>__resume-parse-files.inputs.jsonl（重新打分用）。
  */
 export async function runEval({ corpus, mock = null, model = null, runs = 1, rawDir = null, signal, log = () => {}, client: injected = null, concurrency = 1 } = {}) {
   if (!corpus) throw new Error("runEval 要语料（loadCorpus / loadCorpusFrom）。");
@@ -312,20 +647,14 @@ export async function runEval({ corpus, mock = null, model = null, runs = 1, raw
     client?.newSession?.();
     const done = await pool(corpus, concurrency, async (item) => {
       if (signal?.aborted || item.blocked) return null;
-      if (mock) return { rows: scoreItem(item, mockReply(mock, item)), request: requestRow(item.id, run, { ok: true }) };
-      const req = requestFor(item.rawText);
-      const { result: res, reply } = await desktopComplete(client, { model, system: req.system, user: req.user, purpose: "resume", signal });
-      protocol ||= res.protocol || null;
-      onRaw?.({ item: item.id, run, ...rawStatus(res, reply), errorDetail: res.errorDetail || "", finishReason: res.finishReason ?? null,
-        ...(res.timeoutStage ? { timeoutStage: res.timeoutStage } : {}), usage: res.usage ?? null, text: typeof res.text === "string" ? res.text : "" });
-      const rows = reply.ok ? scoreItem(item, res.text) : failedRows(item, FAILURES.REQUEST);
-      log(`${item.id} run${run}: ${rows.ceiling.ok ? `召回 ${rows.ceiling.tp}/${rows.ceiling.facts}，编造 ${rows.ceiling.fabricated}，错填 ${rows.ceiling.wrong}` : `失败 ${rows.ceiling.failure}（${res.errorCode ?? ""}）`}`);
-      return { rows, request: requestRow(item.id, run, reply.ok ? res : { ...res, ok: false, errorCode: res.errorCode || reply.reason }) };
+      const outcome = await evaluateItemSegmented(item, { run, mock, model, client, signal, onRaw, log });
+      protocol ||= outcome.protocol;
+      return outcome;
     });
     done.forEach((entry, index) => {
       if (!entry) return;
       results.push({ item: corpus[index].id, run, rows: entry.rows });
-      requests.push(entry.request);
+      requests.push(...entry.requests);
     });
   }
   const main = corpus.filter((item) => !item.hypothetical);
@@ -362,15 +691,17 @@ function byUniqueKey(records, keyOf, describe) {
 }
 
 // 用存下的原文重新打分：不发请求、不重新提取（提取文字用 .inputs.jsonl 里跑分时的那份）。
-// 原文每行 { item, run, ok, errorCode, text }；同一份同一遍有几行（或者同一份有几行提取文字）就拒绝。
+// 原文每行 { item, run, ok, errorCode, text }；同一份同一遍有几行（或者同一份有几行提取文字）就拒绝；
+// 分段请求按 <id>#1、<id>#2 归组并用产品合并函数重算。
 export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = new Date().toISOString(), version = null }) {
   checkRescoreCorpus(result, version);
   const inputs = new Map();
   const inputRecords = byUniqueKey(parseJsonl(inputsText, { source: "inputs.jsonl" }).records, (entry) => entry.item,
     (entry) => `inputs.jsonl 里 ${entry.item} 的提取文字`);
   for (const [item, entry] of inputRecords) inputs.set(item, { info: entry.info, text: entry.text, ocrText: entry.ocrText });
+  const stripSuffix = (id) => String(id).replace(/#\d+$/, "").replace(/\.ocr$/, "");
   // 跑分时的每一份（含被拦下、没发请求的）都要有提取文字，缺了就停：少一份分母就变小，分数会虚高。
-  const wanted = new Set([...Object.keys(result.score?.details?.items || {}), ...(result.requests || []).map((r) => r.item)].map((id) => String(id).replace(/\.ocr$/, "")));
+  const wanted = new Set([...Object.keys(result.score?.details?.items || {}), ...(result.requests || []).map((r) => r.item)].map(stripSuffix));
   const lacking = [...wanted].filter((id) => !inputs.has(id));
   if (lacking.length) throw new Error(`inputs.jsonl 缺这几份的提取文字：${lacking.join("、")}。旁注不完整，不能重新打分。`);
   for (const id of [...inputs.keys()]) if (wanted.size && !wanted.has(id)) inputs.delete(id);
@@ -385,13 +716,48 @@ export async function rescoreFromRaw({ result, rawText, inputsText, dir, now = n
   const results = [];
   let missing = 0;
   const rawRun = rawRunOf(result.requests);
+
+  // 将同一份简历在同一轮次下的请求归成一组（单段 1 条；分段多条按 #1、#2 顺序）。
+  const groupedRequests = new Map();
   for (const request of result.requests) {
-    const item = byId.get(request.item);
-    if (!item) throw new Error(`语料里没有 ${request.item}：用跑分时的那份语料（--corpus）`);
-    const reply = replies.get(`${rawRun(request.run)}|${request.item}`);
-    if (!reply && request.ok) missing += 1;
-    const rows = request.ok && reply ? scoreItem(item, reply.text || "") : failedRows(item, FAILURES.REQUEST);
-    results.push({ item: request.item, run: request.run, rows });
+    const baseItem = String(request.item).replace(/#\d+$/, "");
+    const key = `${request.run}|${baseItem}`;
+    let group = groupedRequests.get(key);
+    if (!group) {
+      group = { itemId: baseItem, run: request.run, list: [] };
+      groupedRequests.set(key, group);
+    }
+    group.list.push(request);
+  }
+
+  for (const { itemId, run, list } of groupedRequests.values()) {
+    const item = byId.get(itemId);
+    if (!item) throw new Error(`语料里没有 ${itemId}：用跑分时的那份语料（--corpus）`);
+    const isSegmentedRun = list.length > 1 || /#\d+$/.test(String(list[0].item));
+    if (!isSegmentedRun) {
+      const request = list[0];
+      const reply = replies.get(`${rawRun(run)}|${request.item}`);
+      if (!reply && request.ok) missing += 1;
+      const rows = request.ok && reply ? scoreItem(item, reply.text || "") : failedRows(item, FAILURES.REQUEST);
+      results.push({ item: itemId, run, rows });
+      continue;
+    }
+    const sorted = [...list].sort((a, b) => {
+      const na = Number(/#(\d+)$/.exec(String(a.item))?.[1] || 0);
+      const nb = Number(/#(\d+)$/.exec(String(b.item))?.[1] || 0);
+      return na - nb;
+    });
+    const segReplies = sorted.map((request) => {
+      const reply = replies.get(`${rawRun(run)}|${request.item}`);
+      if (!reply && request.ok) missing += 1;
+      return { ok: Boolean(request.ok && reply), text: reply?.text || "", failure: FAILURES.REQUEST };
+    });
+    const sentNos = new Set(sorted.map((r) => Number(/#(\d+)$/.exec(String(r.item))?.[1] || 0)));
+    const skippedSegments = [];
+    for (let segNo = 1; segNo <= item.chunks.length; segNo += 1) {
+      if (!sentNos.has(segNo)) skippedSegments.push(`${itemId}#${segNo}`);
+    }
+    results.push({ item: itemId, run, rows: scoreSegmentedReplies(item, segReplies, { totalSegments: item.chunks.length, skippedSegments }) });
   }
   const score = buildFilesScore(corpus, results);
   score.details.missingReplies = missing;
@@ -413,7 +779,10 @@ export function tokenEstimate(corpus, { baseline = TOKEN_BASELINE } = {}) {
   const parseCorpus = loadParseCorpus();
   const baseIn = mean(parseCorpus.map((item) => requestChars(item.text)));
   const baseOut = mean(parseCorpus.map((item) => chars(parseMockReply("expected", item.expected))));
-  const sent = corpus.filter((item) => !item.blocked).map((item) => ({ id: item.id, in: requestChars(item.rawText), out: chars(mockReply("expected", item)) }));
+  const sent = corpus.filter((item) => !item.blocked).flatMap((item) =>
+    item.segmented
+      ? item.chunks.map((chunk, i) => ({ id: `${item.id}#${i + 1}`, in: requestChars(chunk.text), out: chars(mockChunkReply("expected", chunk)) }))
+      : [{ id: item.id, in: requestChars(item.chunks[0]?.text ?? item.rawText), out: chars(mockReply("expected", item)) }]);
   if (!sent.length) return null;
   const largest = sent.reduce((a, b) => (b.out > a.out ? b : a));
   const totalIn = sent.reduce((t, s) => t + s.in, 0), totalOut = sent.reduce((t, s) => t + s.out, 0);
@@ -465,8 +834,13 @@ function printSummary(report) {
   console.log(`\n  ${"文件".padEnd(26)}${"字数".padStart(7)}${"提取 ms".padStart(9)}  OCR  ${"上限".padStart(6)}${"连着".padStart(7)}  顺序   部首  ${"F1".padStart(6)}${"端到端召回".padStart(8)}`);
   for (const [id, s] of Object.entries(d.items)) {
     const order = s.readingOrder ? `${s.readingOrder.intact}/${s.readingOrder.checked}`.padEnd(6) : "—".padEnd(6);
+    const notes = [
+      s.blocked || "",
+      !s.blocked && s.segments > 1 ? `${s.segments}段` : "",
+      !s.blocked && s.overTemplateBytes ? "超24KB" : "",
+    ].filter(Boolean).join(" ");
     console.log(`  ${id.padEnd(26)}${String(s.chars).padStart(7)}${String(s.extractMs ?? "—").padStart(9)}  ${s.ocr ? "是" : "否"}   ${pct(s.ceiling).padStart(6)}${pct(s.strictCeiling).padStart(7)}  ${order} ${String(s.sourceRadicals).padStart(4)}  `
-      + `${(s.blocked ? "拦下" : pct(s.f1)).padStart(6)}${(s.hypothetical ? "（不计）" : pct(s.endToEndRecall)).padStart(8)}${s.blocked ? `  ${s.blocked}` : ""}`);
+      + `${(s.blocked ? "拦下" : pct(s.f1)).padStart(6)}${(s.hypothetical ? "（不计）" : pct(s.endToEndRecall)).padStart(8)}${notes ? `  ${notes}` : ""}`);
   }
 }
 

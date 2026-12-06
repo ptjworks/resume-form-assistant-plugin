@@ -45,6 +45,7 @@
   /**
    * 合并同行分散对齐的单个汉字（如「陈  晓  明」「姓  名」）：
    * - 先在调用前把紧邻碎片拼成词，避免把「示范大学」「人工智能」边界的单字误合并；
+   * - 第 2 个字可以跨过栏间制表符，但一旦跨过一次制表符就不再往后接字（这一串最多 2 个字）；
    * - 连续 3 字及以上且字距均匀（约 <= 2 倍字高）直接合并；混有更宽词间空隙时按空隙分段再判；
    * - 刚好 2 个单字时要求左右为行边、标点、不同字号或更宽间隔，避免合并紧邻单字字段。
    */
@@ -77,11 +78,11 @@
       });
     };
 
-    const tryCommitRun = (start, end) => {
+    const tryCommitRun = (start, end, deferSecondOnReject = false) => {
       const length = end - start + 1;
       if (length < 2) {
         merged.push(tokens[start]);
-        return;
+        return false;
       }
 
       const gaps = [];
@@ -95,7 +96,7 @@
         const avgGap = gaps.reduce((sum, value) => sum + value, 0) / gaps.length;
         if (maxGap - minGap <= Math.max(2, avgGap * 0.35)) {
           mergeRun(start, end);
-          return;
+          return true;
         }
         let subStart = start;
         let split = false;
@@ -109,12 +110,12 @@
         }
         if (split) {
           tryCommitRun(subStart, end);
-          return;
+          return true;
         }
         for (let idx = start; idx <= end; idx += 1) {
           merged.push(tokens[idx]);
         }
-        return;
+        return false;
       }
 
       const innerGap = gaps[0];
@@ -133,9 +134,14 @@
 
       if (leftBounded && rightBounded) {
         mergeRun(start, end);
+        return true;
+      }
+      if (deferSecondOnReject) {
+        merged.push(tokens[start]);
       } else {
         merged.push(tokens[start], tokens[end]);
       }
+      return false;
     };
 
     let index = 0;
@@ -146,23 +152,31 @@
         continue;
       }
       let end = index;
+      let crossedTab = false;
       while (end + 1 < tokens.length) {
+        if (crossedTab) {
+          break;
+        }
         const prev = tokens[end];
         const next = tokens[end + 1];
         const refHeight = Math.max(prev.fontHeight, next.fontHeight);
         if (
           !isSingleHanToken(next)
           || !isSameFontHeight(prev.fontHeight, next.fontHeight)
+          || (next.sepBefore === "\t" && end > index)
           || !Number.isFinite(next.gapBefore)
           || next.gapBefore < 0
           || next.gapBefore > Math.max(2, refHeight * 2.05)
         ) {
           break;
         }
+        if (next.sepBefore === "\t") {
+          crossedTab = true;
+        }
         end += 1;
       }
-      tryCommitRun(index, end);
-      index = end + 1;
+      const committed = tryCommitRun(index, end, crossedTab);
+      index = crossedTab && !committed ? index + 1 : end + 1;
     }
 
     return merged;

@@ -281,3 +281,24 @@ test("PDF page text keeps distributed-aligned Chinese words together without mer
     ].join("\n")
   );
 });
+
+test("PDF page text does not merge three equally spaced single-character column fields", () => {
+  const text = utils.extractPageText([
+    { str: "男", transform: [10, 0, 0, 10, 40, 720], width: 10, height: 10 },
+    { str: "汉", transform: [10, 0, 0, 10, 70, 720], width: 10, height: 10 },
+    { str: "团", transform: [10, 0, 0, 10, 100, 720], width: 10, height: 10 }
+  ]);
+  assert.equal(text, "男\t汉\t团");
+});
+
+test("PDF page text stops extending a single-Han run after crossing a tab gap", () => {
+  // x=40、70、99、129、149：第 2 个字跨过制表符后不再往后接第 3 个字，不把「男 汉 族」合成「男汉族」
+  const text = utils.extractPageText([
+    { str: "男", transform: [10, 0, 0, 10, 40, 720], width: 10, height: 10 },
+    { str: "汉", transform: [10, 0, 0, 10, 70, 720], width: 10, height: 10 },
+    { str: "族", transform: [10, 0, 0, 10, 99, 720], width: 10, height: 10 },
+    { str: "本", transform: [10, 0, 0, 10, 129, 720], width: 10, height: 10 },
+    { str: "科", transform: [10, 0, 0, 10, 149, 720], width: 10, height: 10 }
+  ]);
+  assert.equal(text, "男\t汉 族\t本科");
+});

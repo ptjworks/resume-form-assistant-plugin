@@ -3,9 +3,15 @@
 // 在 Rust 那边，这里必须和它们相等。`parse-limits.test.ts` 读源码校验这一点，
 // 不指望改了一边、记得同时改另一边。
 
-// 与 desktop/src-tauri/src/ai_complete.rs 的 MAX_USER_CHARS 一致：前端提前拦，
-// 免得用户等了一两分钟才被后端拒绝。
+// 与 desktop/src-tauri/src/ai_complete.rs 的 MAX_USER_CHARS 一致：单次发给 AI 的
+// 用户内容上限（含前缀）。长简历会先分段，每段都不超过这个上限。
 export const MAX_USER_CHARS = 60_000;
+
+// 长简历分段阈值（正文字符数）：不超过这个数走原来的单次请求，超过则按经历分段发送。
+export const CHUNK_THRESHOLD_CHARS = 20_000;
+
+// 整份简历的文字上限（字符数）：只用来防止选错文件（如整本电子书或日志）。
+export const MAX_RESUME_CHARS = 200_000;
 
 // 与 desktop/crates/archive-store/src/resume.rs 的 MAX_TEMPLATES 一致：到了上限
 // 存不进去，就不该先花一次 AI 调用去解析一份注定存不下的模板。

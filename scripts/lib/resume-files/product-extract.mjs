@@ -69,7 +69,21 @@ export async function loadProduct() {
   const limits = await load("parse-limits.ts");
   const parse = await load("parse-resume.ts");
   const versions = Object.fromEntries(["pdfjs-dist", "mammoth", "tesseract.js"].map((name) => [name, desktopRequire(`${name}/package.json`).version]));
-  product = { extractText: extract.extractText, MAX_RESUME_BYTES: extract.MAX_RESUME_BYTES, MAX_USER_CHARS: limits.MAX_USER_CHARS, buildRequest: parse.buildRequest, versions };
+  product = {
+    extractText: extract.extractText,
+    MAX_RESUME_BYTES: extract.MAX_RESUME_BYTES,
+    MAX_USER_CHARS: limits.MAX_USER_CHARS,
+    CHUNK_THRESHOLD_CHARS: limits.CHUNK_THRESHOLD_CHARS,
+    MAX_RESUME_CHARS: limits.MAX_RESUME_CHARS,
+    MAX_TEMPLATE_BYTES: limits.MAX_TEMPLATE_BYTES,
+    buildRequest: parse.buildRequest,
+    splitResumeText: parse.splitResumeText,
+    parseRawModelReply: parse.parseRawModelReply,
+    mergeRawParsedSegments: parse.mergeRawParsedSegments,
+    mergeSegmentsToGroups: parse.mergeSegmentsToGroups,
+    shouldStopRemainingSegments: parse.shouldStopRemainingSegments,
+    versions,
+  };
   return product;
 }
 

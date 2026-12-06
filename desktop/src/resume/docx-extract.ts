@@ -183,7 +183,8 @@ function stripPlaceholderSdts(doc: XmlDocument, root: XmlElement): number {
 }
 
 /** 从一段 WordprocessingML 节点（页眉或文本框内容）提取按段落分行的文字。 */
-function extractBlockLines(root: XmlElement): string[] {
+function extractBlockLines(root: XmlElement, options?: { alternateBranch?: "choice" | "fallback" }): string[] {
+  const preferFallback = options?.alternateBranch === "fallback";
   const lines: string[] = [];
 
   const collectInline = (node: XmlNode, parts: string[]) => {
@@ -202,6 +203,12 @@ function extractBlockLines(root: XmlElement): string[] {
     if (name === "AlternateContent") {
       const choice = firstChildElement(el, "Choice");
       const fallback = firstChildElement(el, "Fallback");
+      if (preferFallback) {
+        if (fallback) {
+          for (const child of elementChildren(fallback)) collectInline(child, parts);
+        }
+        return;
+      }
       const choiceParts: string[] = [];
       if (choice) {
         for (const child of elementChildren(choice)) collectInline(child, choiceParts);
@@ -249,13 +256,30 @@ function extractBlockLines(root: XmlElement): string[] {
     if (name === "AlternateContent") {
       const choice = firstChildElement(el, "Choice");
       const fallback = firstChildElement(el, "Fallback");
+      if (preferFallback) {
+        if (fallback) {
+          for (const nested of collectReadableVmlTextboxBlocks(fallback)) {
+            lines.push(...nested);
+          }
+        }
+        return;
+      }
       const before = lines.length;
       if (choice) collectNestedTextboxes(choice);
       if (lines.length === before && fallback) collectNestedTextboxes(fallback);
       return;
     }
+    if (preferFallback) {
+      if (name === "drawing") return;
+      if (name === "pict") {
+        for (const nested of collectReadableVmlTextboxBlocks(el)) {
+          lines.push(...nested);
+        }
+        return;
+      }
+    }
     if (name === "txbxContent") {
-      lines.push(...extractBlockLines(el));
+      lines.push(...extractBlockLines(el, options));
       return;
     }
     for (const child of elementChildren(el)) {
@@ -279,9 +303,21 @@ function extractBlockLines(root: XmlElement): string[] {
     if (name === "AlternateContent") {
       const choice = firstChildElement(el, "Choice");
       const fallback = firstChildElement(el, "Fallback");
+      if (preferFallback) {
+        if (fallback) {
+          for (const child of elementChildren(fallback)) walkBlocks(child);
+        }
+        return;
+      }
       const before = lines.length;
       if (choice) walkBlocks(choice);
       if (lines.length === before && fallback) walkBlocks(fallback);
+      return;
+    }
+    if (preferFallback && name === "pict") {
+      for (const nested of collectReadableVmlTextboxBlocks(el)) {
+        lines.push(...nested);
+      }
       return;
     }
     if (name === "p") {
@@ -311,65 +347,100 @@ function extractBlockLines(root: XmlElement): string[] {
   return lines;
 }
 
+function normalizeTextboxCompareText(lines: readonly string[]): string {
+  return lines.join(" ").replace(/\s+/g, " ").trim();
+}
+
 /**
- * 仅当 mc:Fallback 里的 v:textbox 位于 mammoth 会读的形状（v:shape / v:rect / v:roundrect / v:group）
- * 内且确实包含非空文字时，才认为 mammoth 已经读到了该文本框；空文本框或 v:oval 等不认的形状仍走 DrawingML 补提。
+ * 收集 mc:Fallback 里 mammoth 会读的形状（v:shape / v:rect / v:roundrect / v:group）内
+ * 所有非空 v:textbox 文本块，用于和 mc:Choice 里的 DrawingML 文本框核对覆盖情况。
+ * 遇到嵌套 mc:AlternateContent 时与 mammoth 一致，只读 mc:Fallback 一支。
  */
-function fallbackHasReadableVmlTextbox(fallback: XmlElement): boolean {
-  const walk = (el: XmlElement, inReadableShape: boolean): boolean => {
+function collectReadableVmlTextboxBlocks(fallback: XmlElement): string[][] {
+  const blocks: string[][] = [];
+  const walk = (el: XmlElement, inReadableShape: boolean) => {
     const name = localNameOf(el);
-    if (name === "del" || name === "moveFrom") return false;
+    if (name === "del" || name === "moveFrom") return;
+    if (name === "AlternateContent") {
+      const nestedFallback = firstChildElement(el, "Fallback");
+      if (nestedFallback) walk(nestedFallback, inReadableShape);
+      return;
+    }
     if (name === "sdt") {
-      if (isPlaceholderSdt(el)) return false;
+      if (isPlaceholderSdt(el)) return;
       const content = firstChildElement(el, "sdtContent");
-      return content ? walk(content, inReadableShape) : false;
+      if (content) walk(content, inReadableShape);
+      return;
     }
     if (name === "textbox") {
-      return inReadableShape && extractBlockLines(el).length > 0;
+      if (inReadableShape) {
+        const blockLines = extractBlockLines(el, { alternateBranch: "fallback" });
+        if (blockLines.length > 0) blocks.push(blockLines);
+      }
+      return;
     }
     const isShape = MAMMOTH_VML_SHAPES.has(name);
     if (!isShape && !MAMMOTH_VML_WRAPPERS.has(name)) {
-      return false;
+      return;
     }
     const nextInShape = inReadableShape || isShape;
     for (const child of elementChildren(el)) {
-      if (walk(child, nextInShape)) return true;
+      walk(child, nextInShape);
     }
-    return false;
   };
-  return walk(fallback, false);
+  walk(fallback, false);
+  return blocks;
+}
+
+/**
+ * 找出 choiceBlocks 中未被 fallbackBlocks（mammoth 可读的 VML 文本框）覆盖的文本块：
+ * 将 Fallback 全文与单个文本框分别做空白归一，若文本框文字是 Fallback 全文的子串即视为已覆盖
+ * （多个文本框在 VML 备用里合在同一个段落中也不会重复补提）。
+ */
+function filterUncoveredDrawingMlBlocks(choiceBlocks: string[][], fallbackBlocks: string[][]): string[][] {
+  if (!fallbackBlocks.length) return choiceBlocks;
+  const fallbackText = normalizeTextboxCompareText(fallbackBlocks.flat());
+  if (!fallbackText) return choiceBlocks;
+  return choiceBlocks.filter((block) => {
+    const text = normalizeTextboxCompareText(block);
+    return Boolean(text) && !fallbackText.includes(text);
+  });
 }
 
 /**
  * 补提 mammoth 漏掉的 DrawingML 文本框（wps:txbx / w:txbxContent）：
- * - 当 mc:AlternateContent 的 mc:Fallback 在 mammoth 可读形状内已有非空 v:textbox 时跳过（14 号不重复）；
+ * - 按文本框逐块核对 mc:Fallback 里 mammoth 可读的 v:textbox，已覆盖的跳过（14 号不重复）；
+ * - 同一个 mc:AlternateContent 里有多个文本框、mc:Fallback 只覆盖其中一部分时，把没覆盖到的补出来；
  * - 没有 Fallback、Fallback 文本框为空、或 Fallback 用了 v:oval 等 mammoth 不读的形状时，补提 DrawingML（18 号）。
  */
-function extractMissingDrawingMlTextboxes(root: XmlElement): string[] {
-  const lines: string[] = [];
+function collectMissingDrawingMlBlocks(root: XmlElement, initialInsideDrawing = false): string[][] {
+  const blocks: string[][] = [];
 
   const walk = (el: XmlElement, insideDrawing: boolean) => {
     const name = localNameOf(el);
     if (name === "del" || name === "moveFrom" || name === "pict") return;
     if (name === "sdt" && isPlaceholderSdt(el)) return;
     if (name === "AlternateContent") {
-      const fallback = firstChildElement(el, "Fallback");
-      if (fallback && fallbackHasReadableVmlTextbox(fallback)) {
-        return;
-      }
       const choice = firstChildElement(el, "Choice");
-      if (choice) walk(choice, insideDrawing);
+      if (!choice) return;
+      const choiceBlocks = collectMissingDrawingMlBlocks(choice, insideDrawing);
+      if (!choiceBlocks.length) return;
+      const fallback = firstChildElement(el, "Fallback");
+      const fallbackBlocks = fallback ? collectReadableVmlTextboxBlocks(fallback) : [];
+      blocks.push(...filterUncoveredDrawingMlBlocks(choiceBlocks, fallbackBlocks));
       return;
     }
     if (name === "txbx") {
       const content = firstChildElement(el, "txbxContent");
       if (content) {
-        lines.push(...extractBlockLines(content));
+        const blockLines = extractBlockLines(content);
+        if (blockLines.length > 0) blocks.push(blockLines);
         return;
       }
     }
     if (insideDrawing && name === "txbxContent") {
-      lines.push(...extractBlockLines(el));
+      const blockLines = extractBlockLines(el);
+      if (blockLines.length > 0) blocks.push(blockLines);
       return;
     }
     const nextInsideDrawing = insideDrawing || name === "drawing";
@@ -378,8 +449,12 @@ function extractMissingDrawingMlTextboxes(root: XmlElement): string[] {
     }
   };
 
-  walk(root, false);
-  return lines;
+  walk(root, initialInsideDrawing);
+  return blocks;
+}
+
+function extractMissingDrawingMlTextboxes(root: XmlElement): string[] {
+  return collectMissingDrawingMlBlocks(root).flat();
 }
 
 /** 将关系里的 Target（如 header1.xml 或 /word/header1.xml）规范成 zip 内相对路径，拒绝路径穿越。 */

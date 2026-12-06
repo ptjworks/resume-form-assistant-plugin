@@ -10,8 +10,8 @@ use crate::ai_client::{ChatClient, StreamLimits, Timing};
 use crate::ai_settings::{host_of, AiProvider};
 use crate::commands::CommandError;
 
-/// 系统提示词与用户内容的上限（字符数）。简历全文一般几千字；超过这个数多半选错了文件，
-/// 也不该一次把这么多内容发给服务商。
+/// 单次请求的系统提示词与用户内容上限（字符数）。长简历由前端按经历分段发送，
+/// 单次请求仍不得超过这个数。
 pub const MAX_SYSTEM_CHARS: usize = 8_000;
 pub const MAX_USER_CHARS: usize = 60_000;
 const FIRST_REPLY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -57,7 +57,7 @@ pub fn check_sizes(system: &str, user: &str) -> Result<(), CommandError> {
     if user.chars().count() > MAX_USER_CHARS {
         return Err(CommandError {
             code: "AI_INPUT_TOO_LARGE".into(),
-            message: format!("要发给 AI 的内容超过 {MAX_USER_CHARS} 字，没有发送。确认选对了文件。"),
+            message: format!("单次发给 AI 的内容超过 {MAX_USER_CHARS} 字，没有发送。"),
         });
     }
     Ok(())

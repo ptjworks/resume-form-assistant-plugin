@@ -558,3 +558,92 @@ test("跟踪移动修订（w:moveFrom）在页眉和文本框补提的所有入�
   assert.equal(combined.includes("旧正文移出文本框"), false);
   assert.equal(combined.includes("旧备用VML移出内容"), false);
 });
+
+test("同一个 mc:AlternateContent 含多个文本框且 mc:Fallback 只覆盖部分时，补提未覆盖的文本框", async () => {
+  const multiChoice =
+    "<w:drawing><wp:anchor><a:graphic><a:graphicData>"
+    + "<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+    + "<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>专业证书</w:t></w:r></w:p><w:p><w:r><w:t>系统架构设计师</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+    + "</a:graphicData></a:graphic></wp:anchor></w:drawing>";
+
+  // 1. VML Fallback 只有第一个文本框，第二个完全缺失
+  const partialMissing =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group><v:shape><v:textbox><w:txbxContent>"
+    + "<w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p>"
+    + "</w:txbxContent></v:textbox></v:shape></v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+  // 2. VML Fallback 第一个放在可读 v:shape，第二个放在 mammoth 不读的 v:oval
+  const partialOval =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group>"
+    + "<v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"
+    + "<v:oval><v:textbox><w:txbxContent><w:p><w:r><w:t>专业证书</w:t></w:r></w:p><w:p><w:r><w:t>系统架构设计师</w:t></w:r></w:p></w:txbxContent></v:textbox></v:oval>"
+    + "</v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+  // 3. VML Fallback 覆盖了全部两个文本框，不重复补提
+  const fullyCovered =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group>"
+    + "<v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>工作经历</w:t></w:r></w:p><w:p><w:r><w:t>示例科技有限公司</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"
+    + "<v:rect><v:textbox><w:txbxContent><w:p><w:r><w:t>专业证书</w:t></w:r></w:p><w:p><w:r><w:t>系统架构设计师</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect>"
+    + "</v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+
+  const res1 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${partialMissing}</w:p>` }));
+  assert.deepEqual(res1.missingTextboxLines, ["专业证书", "系统架构设计师"]);
+
+  const res2 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${partialOval}</w:p>` }));
+  assert.deepEqual(res2.missingTextboxLines, ["专业证书", "系统架构设计师"]);
+
+  const res3 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${fullyCovered}</w:p>` }));
+  assert.deepEqual(res3.missingTextboxLines, []);
+
+  // 4. 一个 VML 段落里合并了两个 Choice 文本框的文字：按子串覆盖判定，不重复补提
+  const mergedInSingleParagraph =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>"
+    + "<w:p><w:r><w:t>工作经历 示例科技有限公司 专业证书 系统架构设计师</w:t></w:r></w:p>"
+    + "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+  const res4 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${mergedInSingleParagraph}</w:p>` }));
+  assert.deepEqual(res4.missingTextboxLines, []);
+
+  // 5. Fallback 里嵌套 AlternateContent：与 mammoth 一样按嵌套 Fallback 一支判覆盖（不重复补提）；
+  // 若嵌套 Fallback 落在 mammoth 不读的 v:oval，则照常补出。
+  const nestedCovered =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group>"
+    + "<v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>工作经历 示例科技有限公司</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"
+    + "<mc:AlternateContent>"
+    + "<mc:Choice Requires=\"wps\"><w:drawing><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>只放Choice不给mammoth读的假文字</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></w:drawing></mc:Choice>"
+    + "<mc:Fallback><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>专业证书 系统架构设计师</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></mc:Fallback>"
+    + "</mc:AlternateContent>"
+    + "</v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+  const res5 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${nestedCovered}</w:p>` }));
+  assert.deepEqual(res5.missingTextboxLines, []);
+
+  const nestedOvalFallback =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:group>"
+    + "<v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>工作经历 示例科技有限公司</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"
+    + "<mc:AlternateContent>"
+    + "<mc:Choice Requires=\"wps\"><w:drawing><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>专业证书 系统架构设计师</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></w:drawing></mc:Choice>"
+    + "<mc:Fallback><v:oval><v:textbox><w:txbxContent><w:p><w:r><w:t>专业证书 系统架构设计师</w:t></w:r></w:p></w:txbxContent></v:textbox></v:oval></mc:Fallback>"
+    + "</mc:AlternateContent>"
+    + "</v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+  const res6 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${nestedOvalFallback}</w:p>` }));
+  assert.deepEqual(res6.missingTextboxLines, ["专业证书", "系统架构设计师"]);
+
+  // 6. v:textbox 内部嵌套的 AlternateContent 也按 Fallback 分支比对：
+  // 嵌套 Choice 写的是别的文字、嵌套 Fallback 才是 mammoth 读到的文字时，仍判为已覆盖不重复补提。
+  const nestedInsideTextbox =
+    `<w:r><mc:AlternateContent><mc:Choice Requires="wps">${multiChoice}</mc:Choice>`
+    + "<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>"
+    + "<w:p><w:r><w:t>工作经历 示例科技有限公司</w:t></w:r></w:p>"
+    + "<w:p><mc:AlternateContent>"
+    + "<mc:Choice Requires=\"wps\"><w:r><w:t>嵌套Choice替代文字</w:t></w:r></mc:Choice>"
+    + "<mc:Fallback><w:r><w:t>专业证书 系统架构设计师</w:t></w:r></mc:Fallback>"
+    + "</mc:AlternateContent></w:p>"
+    + "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>";
+  const res7 = await inspectDocxArchive(await makeDocx({ bodyXml: `<w:p>${nestedInsideTextbox}</w:p>` }));
+  assert.deepEqual(res7.missingTextboxLines, []);
+});

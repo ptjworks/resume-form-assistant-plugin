@@ -46,12 +46,12 @@ function writeCache(file, value) {
 }
 
 /**
- * 提取一份：产品的文字（或产品界面上那句报错）、产品会不会拦（超过 6 万字）、几项确定的指标。
+ * 提取一份：产品的文字（或产品界面上那句报错）、产品会不会拦（超过整份上限 20 万字）、分段数和几项确定的指标。
  * cacheDir 为空就不缓存。返回 { info, text, ocrText }，info 和以前 extraction.json 里的一项同样的字段。
  */
 export async function extractSpec(dir, spec, { cacheDir = DEFAULT_CACHE_DIR, ocr = true } = {}) {
   if (cacheDir && insideRepo(cacheDir)) throw new Error("--cache-dir 要放在仓库外面。");
-  const { buildRequest, MAX_USER_CHARS, versions } = await loadProduct();
+  const { buildRequest, MAX_RESUME_CHARS, splitResumeText, versions } = await loadProduct();
   // 清单里的文件只能在语料目录里：写成 ../ 或绝对路径的不读（提取出来的文字会进缓存、旁注，还会发给模型）。
   const path = resolve(dir, spec.file);
   const rel = relative(resolve(dir), path);
@@ -69,12 +69,14 @@ export async function extractSpec(dir, spec, { cacheDir = DEFAULT_CACHE_DIR, ocr
     writeCache(cacheFile, cached);
   }
   const text = cached.text;
+  const charCount = [...text].length;
   const userChars = cached.ok ? [...buildRequest(text).user].length : 0;
+  const segments = cached.ok && charCount <= MAX_RESUME_CHARS ? splitResumeText(text).length : 0;
   const info = {
     id: spec.id, file: spec.file, format: spec.format, layout: spec.layout, bytes: bytes.length, sha256: fileSha,
     pages: spec.format === "pdf" ? pdfPages(bytes) : null,
-    outcome: !cached.ok ? "extract_error" : userChars > MAX_USER_CHARS ? "too_long" : "ok", error: cached.error,
-    chars: [...text].length, userChars, lines: text ? text.split("\n").length : 0, radicals: countRadicals(text),
+    outcome: !cached.ok ? "extract_error" : charCount > MAX_RESUME_CHARS ? "too_long" : "ok", error: cached.error,
+    chars: charCount, userChars, segments, lines: text ? text.split("\n").length : 0, radicals: countRadicals(text),
     ocr: { productPath: false }, extractMs: cached.ms, cachedExtraction: fromCache
   };
   let ocrText = null;

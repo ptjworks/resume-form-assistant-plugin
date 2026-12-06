@@ -10,7 +10,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
-const { env, fakeOpenCode, chatReply } = require("./helpers/fake-opencode.js");
+const { env, fakeOpenCode, chatReply, json } = require("./helpers/fake-opencode.js");
 const { writeMiniCorpus, miniFileInputs, FILE_EXPECTED } = require("./helpers/bench-mini.js");
 
 const ROOT = path.join(__dirname, "..");
@@ -25,14 +25,14 @@ function tempDir(t, prefix = "resume-files-test-") {
   return dir;
 }
 
-// 小语料：01-mini 是正常的一份；02-long 超过 6 万字（产品拦下）；03-scan 提取不出字（产品报错）。
+// 小语料：01-mini 是正常的一份；02-long 超过整份 20 万字上限（产品拦下）；03-scan 提取不出字（产品报错）。
 async function miniFiles(t) {
   const m = await load();
   const root = writeMiniCorpus(t);
   const dir = path.join(root, "resume-files");
   const inputs = miniFileInputs();
   const base = inputs.get("01-mini");
-  for (const [id, text, outcome] of [["02-long", `${base.text}\n${"示例项目经历描述。".repeat(8000)}`, "too_long"], ["03-scan", "", "extract_error"]]) {
+  for (const [id, text, outcome] of [["02-long", `${base.text}\n${"示例项目经历描述。".repeat(25000)}`, "too_long"], ["03-scan", "", "extract_error"]]) {
     fs.writeFileSync(path.join(dir, `${id}.expected.json`), JSON.stringify({ ...FILE_EXPECTED, id, file: `${id}.pdf` }));
     inputs.set(id, { info: { ...base.info, id, file: `${id}.pdf`, outcome, chars: [...text].length, userChars: [...text].length + 200,
       error: outcome === "extract_error" ? "这是扫描版 PDF，提取不出文字" : null }, text, ocrText: null });
@@ -52,7 +52,7 @@ test("语料默认读仓库里的 tests/fixtures/resume-files；--corpus 给的�
   assert.throws(() => resolveCorpus(path.join(empty, "nothing"), "files"), /不存在/);
 });
 
-test("模拟：照能拿到的事实答满分，空回答 0；产品拦下的（超过 6 万字、提取不出字）不发，端到端算 0", async (t) => {
+test("模拟：照能拿到的事实答满分，空回答 0；产品拦下的（超过 20 万字、提取不出字）不发，端到端算 0", async (t) => {
   const { m, corpus, byId } = await miniFiles(t);
   assert.equal(byId("01-mini").blocked, null);
   assert.equal(byId("01-mini").ceiling, 1);
@@ -307,15 +307,229 @@ async function needExtraction() {
 
 // 产品提取现在丢了什么（10 超长拦下、11 扫描件、15 页眉、18 没有 VML 备用的文本框……）是产品的数，写在语料 README 里，
 // 不在单元测试里定死：bench-gate.mjs 和基准比（提取召回、F1 不降，被拒份数、含部首的事实不升；#649 第 0 步第 8 条）。
-test("难版语料：用这一份代码现提取，18 份文件都有结果；照能拿到的事实答满分（打分器的不变量）", async (t) => {
+test("长简历分段流程：走产品分段与跨段合并去重，模拟模型、流式跑分与原文重算结果一致", async (t) => {
+  const m = await load();
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const root = writeMiniCorpus(t);
+  const dir = path.join(root, "resume-files");
+  // 构造一份约 4.5 万字的简历：超过 2 万字分段阈值、小于 20 万字整份上限，含跨段重复页眉与多段工作经历。
+  const longExpected = {
+    id: "04-segmented",
+    file: "04-segmented.pdf",
+    format: "pdf",
+    layout: "长简历",
+    description: "分段测试简历",
+    facts: [
+      { id: "basic.姓名", group: "基本信息", key: "姓名", value: "林晓舟", exactKeys: ["姓名"] },
+      { id: "basic.手机", group: "基本信息", key: "手机", value: "138 0000 0001", exactKeys: ["手机"] },
+      { id: "edu0.学校", group: "教育背景", key: "教育1学校", value: "江城理工大学", entry: "education:0", anchor: true },
+      { id: "edu0.学历", group: "教育背景", key: "教育1学历", value: "本科", entry: "education:0" },
+      { id: "work0.公司", group: "工作经历", key: "工作1公司", value: "示例数据科技有限公司", entry: "work:0", anchor: true },
+      { id: "work0.职位", group: "工作经历", key: "工作1职位", value: "后端工程师", entry: "work:0" },
+      { id: "work1.公司", group: "工作经历", key: "工作2公司", value: "虚构云网络有限公司", entry: "work:1", anchor: true },
+      { id: "work1.职位", group: "工作经历", key: "工作2职位", value: "高级工程师", entry: "work:1" },
+    ],
+  };
+  const longText = [
+    "林晓舟",
+    "手机：138 0000 0001",
+    "教育背景",
+    `江城理工大学 本科 2018.09-2022.06 ${"参与课程设计与分布式实验。".repeat(1200)}`,
+    "工作经历",
+    `示例数据科技有限公司 后端工程师 2022.07-2024.06 ${"负责核心交易网关与清结算链路研发。".repeat(900)}`,
+    "林晓舟 138 0000 0001",
+    `虚构云网络有限公司 高级工程师 2024.07-至今 ${"主导多活容灾与存储引擎重构优化。".repeat(900)}`,
+  ].join("\n");
+
+  fs.writeFileSync(path.join(dir, "04-segmented.expected.json"), JSON.stringify(longExpected));
+  const base = miniFileInputs().get("01-mini");
+  const inputs = new Map([
+    ["04-segmented", { info: { ...base.info, id: "04-segmented", file: "04-segmented.pdf", chars: [...longText].length, userChars: [...longText].length + 20 }, text: longText, ocrText: null }],
+  ]);
+  const version = { name: "bench-mini-seg", version: "test", key: "abcdef012345" };
+  const corpus = await m.loadCorpus(dir, { inputs, version });
+  const item = corpus[0];
+  assert.equal(item.blocked, null);
+  assert.equal(item.segmented, true);
+  assert.ok(item.chunks.length >= 2, `期望分成多段，实际 ${item.chunks.length}`);
+
+  // --mock expected 走产品分段和合并去重拿到满分
+  const expectedRun = await m.runEval({ corpus, mock: "expected" });
+  assert.equal(expectedRun.score.primary, 1);
+  assert.equal(expectedRun.score.details.entryAccuracy, 1);
+  assert.equal(expectedRun.requests.length, item.chunks.length);
+  assert.deepEqual(expectedRun.requests.map((r) => r.item), item.chunks.map((_, i) => `04-segmented#${i + 1}`));
+
+  // --mock empty 全部返回空数组得 0 分
+  const emptyRun = await m.runEval({ corpus, mock: "empty" });
+  assert.equal(emptyRun.score.primary, 0);
+  assert.equal(emptyRun.score.details.emptyResults, 1);
+
+  // 单段失败保留已成功分段：第 2 段失败时仍有部分召回
+  const partial = m.scoreSegmentedReplies(item, [
+    { ok: true, text: m.mockChunkReply("expected", item.chunks[0]) },
+    { ok: false, text: "" },
+    ...item.chunks.slice(2).map((chunk) => ({ ok: true, text: m.mockChunkReply("expected", chunk) })),
+  ]);
+  assert.equal(partial.ceiling.ok, true);
+  assert.ok(partial.ceiling.tp > 0 && partial.ceiling.tp < partial.ceiling.facts);
+  assert.equal(partial.segments.failed, 1);
+
+  // 接入假 OpenCode 跑分并验证 rescoreFromRaw 能按分段原文还原同一分数
+  let callIndex = 0;
+  const fake = fakeOpenCode({
+    reply: () => {
+      const chunk = item.chunks[callIndex++];
+      return chatReply(m.mockChunkReply("expected", chunk), { prompt_tokens: 1500, completion_tokens: 400 });
+    },
+  });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const raw = tempDir(t, "resume-files-seg-raw-");
+  const bench = await m.runBenchTask({ model: "chat-model", client, rawDir: raw, corpus });
+  assert.equal(bench.score.primary, 1);
+  assert.equal(fake.posts().length, item.chunks.length);
+  const rawText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.jsonl"), "utf8");
+  const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
+  const rescored = await m.rescoreFromRaw({ result: bench, rawText, inputsText, dir, version, now: "t" });
+  assert.deepEqual(rescored.score, { ...bench.score, details: { ...bench.score.details, missingReplies: 0 } });
+
+  // 致命错误（401 / 502）：复用产品 shouldStopRemainingSegments 停下后续段，请求数等于实际发出段数并记下未发段
+  let fatalCall = 0;
+  const fatalFake = fakeOpenCode({
+    reply: () => {
+      fatalCall += 1;
+      if (fatalCall === 1) return chatReply(m.mockChunkReply("expected", item.chunks[0]), { prompt_tokens: 1500, completion_tokens: 400 });
+      return json(401, { error: { message: "invalid api key" } });
+    },
+  });
+  const fatalClient = createModelClient({ env: env(), fetchImpl: fatalFake.fetch });
+  const fatalRaw = tempDir(t, "resume-files-seg-fatal-");
+  const fatalBench = await m.runBenchTask({ model: "chat-model", client: fatalClient, rawDir: fatalRaw, corpus });
+  assert.equal(fatalFake.posts().length, 2, "第 2 段 401 后立即停下，不发后续段");
+  assert.equal(fatalBench.requests.length, 2);
+  const expectedSkipped = item.chunks.slice(2).map((_, idx) => `04-segmented#${idx + 3}`);
+  assert.deepEqual(fatalBench.score.details.items["04-segmented"].skippedSegments, expectedSkipped);
+  const fatalRawText = fs.readFileSync(path.join(fatalRaw, "chat-model__resume-parse-files.jsonl"), "utf8");
+  const fatalInputsText = fs.readFileSync(path.join(fatalRaw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
+  const fatalRescored = await m.rescoreFromRaw({ result: fatalBench, rawText: fatalRawText, inputsText: fatalInputsText, dir, version, now: "t" });
+  assert.deepEqual(fatalRescored.score, { ...fatalBench.score, details: { ...fatalBench.score.details, missingReplies: 0 } });
+
+  // 合并结果超过单次回复的 20 万字上限（但每段本身都没超）：不判成 AI_OUTPUT_TOO_LARGE 失败，照桌面端记为超过模板大小
+  const bigSegReplies = item.chunks.map((chunk, idx) => {
+    const baseFields = JSON.parse(m.mockChunkReply("expected", chunk));
+    // 每段约 9 万字（低于单次 20 万字上限），3 段合并后超过 27 万字
+    const filler = Array.from({ length: 45 }, (_, j) => ({
+      group: `补充说明${idx + 1}`,
+      key: `条目${j + 1}`,
+      value: "参与课程设计与分布式实验。".repeat(160),
+    }));
+    const text = JSON.stringify([...baseFields, ...filler]);
+    assert.ok([...text].length < 200_000, "单段回复本身低于 20 万字上限");
+    return { ok: true, text };
+  });
+  const totalMergedChars = bigSegReplies.reduce((sum, r) => sum + [...r.text].length, 0);
+  assert.ok(totalMergedChars > 200_000, "合并后超过 20 万字");
+  const bigScored = m.scoreSegmentedReplies(item, bigSegReplies);
+  assert.equal(bigScored.ceiling.ok, true);
+  assert.equal(bigScored.ceiling.failure, null);
+  assert.equal(bigScored.ceiling.overBytes, true);
+  assert.equal(bigScored.full.overBytes, true);
+
+  // 第 1、3 段成功且第 2 段失败时按原段号留空数组占位：第 3 段无锚点描述不并进第 1 段工作经历，独立成第 2 条工作经历。
+  const gapScored = m.scoreSegmentedReplies(item, [
+    {
+      ok: true,
+      text: JSON.stringify([
+        { group: "工作经历", key: "工作1公司", value: "示例数据科技有限公司" },
+        { group: "工作经历", key: "工作1职位", value: "后端工程师" },
+      ]),
+    },
+    { ok: false, text: "" },
+    {
+      ok: true,
+      text: JSON.stringify([
+        { group: "工作经历", key: "工作1工作内容", value: "主导多活容灾与存储引擎重构优化" },
+      ]),
+    },
+  ]);
+  assert.equal(gapScored.ceiling.ok, true);
+  assert.equal(gapScored.ceiling.entries.work.model, 2, "第 3 段无锚点内容不并进第 1 段，按原槽位保留为独立条目");
+});
+
+test("评测单段分支：原文含 CRLF 超 2 万字但归一后只有 1 段时，发给模型的是产品 chunks[0].text 且重算一致", async (t) => {
+  const m = await load();
+  const { createModelClient } = await import("../scripts/lib/model-client.mjs");
+  const root = writeMiniCorpus(t);
+  const dir = path.join(root, "resume-files");
+  const crlfSingleExpected = {
+    id: "05-crlf-single",
+    file: "05-crlf-single.txt",
+    format: "txt",
+    layout: "单栏",
+    description: "CRLF 归一单段测试",
+    facts: [
+      { id: "basic.姓名", group: "基本信息", key: "姓名", value: "林晓舟", exactKeys: ["姓名"] },
+    ],
+  };
+  const crlfSingleText = [
+    "林晓舟",
+    ...Array.from({ length: 24 }, (_, i) => `项目${String(i + 1).padStart(2, "0")}：${"甲".repeat(827)}`),
+  ].join("\r\n");
+  assert.ok([...crlfSingleText].length > 20_000);
+  assert.ok([...crlfSingleText.replace(/\r\n/g, "\n")].length <= 20_000);
+
+  fs.writeFileSync(path.join(dir, "05-crlf-single.expected.json"), JSON.stringify(crlfSingleExpected));
+  const base = miniFileInputs().get("01-mini");
+  const inputs = new Map([
+    ["05-crlf-single", { info: { ...base.info, id: "05-crlf-single", file: "05-crlf-single.txt", chars: [...crlfSingleText].length, userChars: [...crlfSingleText].length + 20 }, text: crlfSingleText, ocrText: null }],
+  ]);
+  const version = { name: "bench-mini-crlf", version: "test", key: "fedcba987654" };
+  const corpus = await m.loadCorpus(dir, { inputs, version });
+  const item = corpus[0];
+  assert.equal(item.segmented, false);
+  assert.equal(item.chunks.length, 1);
+  assert.equal(item.chunks[0].text.includes("\r"), false);
+
+  const fake = fakeOpenCode({
+    reply: () => chatReply(JSON.stringify([{ group: "基本信息", key: "姓名", value: "林晓舟" }])),
+  });
+  const client = createModelClient({ env: env(), fetchImpl: fake.fetch });
+  const raw = tempDir(t, "resume-files-crlf-single-");
+  const bench = await m.runBenchTask({ model: "chat-model", client, rawDir: raw, corpus });
+  assert.equal(bench.score.primary, 1);
+  const sentUser = fake.posts()[0].body.messages.find((msg) => msg.role === "user").content;
+  assert.equal(sentUser.includes("\r"), false, "单段发送时用产品归一后的 chunks[0].text");
+  assert.ok(sentUser.endsWith(item.chunks[0].text));
+
+  const rawText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.jsonl"), "utf8");
+  const inputsText = fs.readFileSync(path.join(raw, "chat-model__resume-parse-files.inputs.jsonl"), "utf8");
+  const rescored = await m.rescoreFromRaw({ result: bench, rawText, inputsText, dir, version, now: "t" });
+  assert.deepEqual(rescored.score, { ...bench.score, details: { ...bench.score.details, missingReplies: 0 } });
+});
+
+test("难版语料：用这一份代码现提取，18 份文件都有结果，09 与 10 号走产品分段合并且照能拿到的事实答满分", async (t) => {
   const why = await needExtraction();
   if (why) { t.skip(why); return; }
   const m = await load();
   const corpus = await m.loadCorpusFrom(HARD, { ocr: false });
   if (!HARD) assert.equal(corpus.filter((item) => !item.hypothetical).length, 18);
   for (const item of corpus) assert.ok(item.extraction.chars > 0 || item.blocked, `${item.id} 没提取出字却没被拦下`);
+  if (!HARD) {
+    for (const id of ["09-academic-near-limit", "10-academic-over-limit"]) {
+      const longItem = corpus.find((item) => item.id === id);
+      assert.ok(longItem, `缺少 ${id}`);
+      assert.equal(longItem.blocked, null, `${id} 不应被单次请求上限拦下`);
+      assert.equal(longItem.segmented, true, `${id} 应走产品分段流程`);
+      assert.ok(longItem.chunks.length >= 2, `${id} 应分成多段`);
+    }
+  }
   const full = await m.runEval({ corpus, mock: "expected" });
   assert.equal(full.score.primary, 1);
+  if (!HARD) {
+    assert.equal(full.score.details.items["09-academic-near-limit"].f1, 1);
+    assert.equal(full.score.details.items["10-academic-over-limit"].f1, 1);
+    assert.equal(full.score.details.items["10-academic-over-limit"].overTemplateBytes, true);
+  }
 });
 
 test("难版语料：提取结果和存下的一份一样（RESUME_FILES_REFERENCE；产品提取改了就会变：看 extract-resume-files.mjs --compare 指出的第一处不同）", async (t) => {
