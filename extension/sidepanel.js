@@ -26,6 +26,9 @@
     repeatDismiss: document.getElementById("repeat-dismiss"),
     deepConsent: document.getElementById("deep-consent"),
     deepConsentConfirm: document.getElementById("deep-consent-confirm"),
+    deepConsentLead: document.getElementById("deep-consent-lead"),
+    deepConsentFill: document.getElementById("deep-consent-fill"),
+    deepConsentChoice: document.getElementById("deep-consent-choice"),
     deepConsentCancel: document.getElementById("deep-consent-cancel"),
     deepCard: document.getElementById("deep-card"),
     deepMessage: document.getElementById("deep-message"),
@@ -917,9 +920,25 @@
   // 说明卡片：页面问的（一键填写没填全，deepAsk），或「重新识别」时侧栏自己打开的。
   const consentShown = () => deepConsentOpen || deepAskShown;
 
+  // 两种卡片的说法不同：一键填写那次问的只填空题、「不用了」会记住；「重新识别」是整页分析，「不用了」只关卡片。
+  const CONSENT_TEXT = {
+    ask: ["常规填写没填全时，插件会接着做深度分析",
+      "只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
+      "选择会记住，可以在插件弹窗里改。不同意就只做常规填写。"],
+    page: ["重新识别会对本页做一次深度分析",
+      "要改已经有内容的题时会先问你。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。",
+      "同意会记住，以后一键填写没填全时也会接着分析，可以在插件弹窗里改。「不用了」只关掉这张卡片。"]
+  };
+
   function renderDeep() {
     const view = deepView;
     elements.deepConsent.hidden = !consentShown();
+    if (consentShown()) {
+      const [lead, fill, choice] = CONSENT_TEXT[deepAskShown ? "ask" : "page"];
+      elements.deepConsentLead.textContent = lead;
+      elements.deepConsentFill.textContent = fill;
+      elements.deepConsentChoice.textContent = choice;
+    }
     const shown = !consentShown() && Boolean(view && view.phase !== "idle");
     elements.deepCard.hidden = !shown;
     if (shown) {
@@ -1011,13 +1030,15 @@
     await deepAction("consent", asked ? { source: "ask" } : {});
   }
 
-  // 「不用了」：页面记住不同意，以后一键填写没填全也不再问（插件弹窗里可以再打开）。
+  // 「不用了」：一键填写那次问的，页面记住不同意，以后没填全也不再问（插件弹窗里可以再打开）。
+  // 「重新识别」的卡片只关掉，什么都不记。
   async function declineDeepConsent() {
     if (deepPending) return;
+    const asked = deepAskShown;
     deepConsentOpen = false;
     deepAskShown = false;
     renderDeep();
-    await deepAction("decline");
+    if (asked) await deepAction("decline", { source: "ask" });
   }
 
   async function deepAction(action, extra = {}) {

@@ -2057,7 +2057,11 @@
     const controller = deepAnalysis();
     if (!controller) return;
     const before = { filled: Number(summary.filledCount) || 0 };
+    // 读同意要等一下：这期间又开始了一次填写、或者同一文档换了路由，就不拿这一页的判断去分析下一页。
+    const session = fillSession;
+    const href = location.href;
     const consent = await readDeepConsent();
+    if (fillSession !== session || location.href !== href) return;
     if (consent === "off") return;
     if (consent === "ask") {
       deepAsk = { href: location.href, before };
@@ -2307,7 +2311,9 @@
     if (!controller) return { ok: false, error: "当前网页无法使用深度分析。" };
     // #674「不用了」：记住不同意，这次只做了常规填写，以后不再问（插件弹窗里可以再打开）。
     // 记不住就不清掉这次的询问：侧栏按状态把卡片放回来，用户可以再答一次。
+    // 只有一键填写那次询问的「不用了」（source: "ask"）才记住不自动；别的来源什么都不记。
     if (action === "decline") {
+      if (message?.source !== "ask") return { ok: true };
       try {
         await writeDeepConsent(false);
       } catch {

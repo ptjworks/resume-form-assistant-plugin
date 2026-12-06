@@ -125,8 +125,27 @@ test("#674 不用了 tells the page to remember the no; the card closes", async 
   await ui.poll();
   ui.state.deepReply = () => { ui.state.status = { ...ui.state.status, deepAsk: false }; return { ok: true }; };
   await ui.click("deep-consent-cancel");
-  assert.deepEqual(ui.deepCalls().map(({ action }) => action), ["decline"]);
+  assert.deepEqual(ui.deepCalls().map(({ action, source }) => [action, source]), [["decline", "ask"]]);
   assert.equal(ui.get("deep-consent").hidden, true);
+});
+
+test("#674 the 重新识别 card says what it is; its 不用了 only closes the card and remembers nothing", async () => {
+  const ui = await sidePanel();
+  ui.state.status = { ...ui.state.status, recipe: { saved: true, stale: true } };
+  await ui.poll();
+  await ui.click("recipe-reanalyze");
+  assert.equal(ui.get("deep-consent").hidden, false);
+  assert.match(ui.get("deep-consent-lead").textContent, /^重新识别/);
+  assert.match(ui.get("deep-consent-choice").textContent, /「不用了」只关掉这张卡片/);
+  assert.doesNotMatch(ui.get("deep-consent-fill").textContent, /只填还空着的题/, "a whole-page analysis asks before overwriting");
+  await ui.click("deep-consent-cancel");
+  assert.equal(ui.deepCalls().length, 0, "nothing is sent, so the follow-on setting is untouched");
+  assert.equal(ui.get("deep-consent").hidden, true);
+  ui.state.status = { ...ui.state.status, deepAsk: true };
+  await ui.poll();
+  assert.match(ui.get("deep-consent-lead").textContent, /^常规填写没填全时/);
+  assert.match(ui.get("deep-consent-choice").textContent, /不同意就只做常规填写/);
+  assert.match(ui.get("deep-consent-fill").textContent, /只填还空着的题/);
 });
 
 test("#674 a follow-on run shows under its own title, with the normal fill as the step already done", async () => {

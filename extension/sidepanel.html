@@ -225,12 +225,12 @@
 
               <div class="task-flow" id="task-flow-deep" data-task="deep">
                 <div id="deep-consent" class="repeat-card deep-card" hidden>
-                  <p class="repeat-card__message">常规填写没填全时，插件会接着做深度分析：把本页的<strong>结构和字段名</strong>发给桌面设置的强模型（没有设置强模型时用当前服务商），找出漏掉的题，通常要多等 10～60 秒。</p>
+                  <p class="repeat-card__message"><span id="deep-consent-lead">常规填写没填全时，插件会接着做深度分析</span>：把本页的<strong>结构和字段名</strong>发给桌面设置的强模型（没有设置强模型时用当前服务商），找出漏掉的题，通常要多等 10～60 秒。</p>
                   <ul class="deep-card__list">
                     <li>不发送输入框里已有的内容，密码框整体跳过；页面上像手机号、邮箱、证件号或和你简历相同的文字，发送前换成「〔内容〕」。题目里的本科、英语、同意这类常见词照常发送，见隐私政策。</li>
-                    <li>只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。</li>
+                    <li id="deep-consent-fill">只填还空着的题，已经填上的不改。填写时和「一键 AI 填写」一样，会把相关的简历字段发给 AI。</li>
                     <li>需要先点「编辑」「展开」或「添加」时，会先列出要点的按钮，你确认后才点；不会提交、保存、删除或投递。每次最多调用 6 次模型，次数不够就停下并提示。</li>
-                    <li>选择会记住，可以在插件弹窗里改。不同意就只做常规填写。</li>
+                    <li id="deep-consent-choice">选择会记住，可以在插件弹窗里改。不同意就只做常规填写。</li>
                   </ul>
                   <div class="repeat-card__actions task-foot">
                     <button type="button" id="deep-consent-confirm" class="repeat-card__primary">同意</button>
