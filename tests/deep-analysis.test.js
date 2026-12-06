@@ -1405,6 +1405,35 @@ test("#674 the recipe of an automatic run is judged on both fills together again
   assert.deepEqual(judged, { filled: 4, baseline: 3 }, "3 from the normal fill plus 1 more is better than 3");
 });
 
+test("#674 重新分析 of an automatic run judges the recipe against the same normal fill, not a baseline read again", async () => {
+  const judged = [];
+  let reads = 0;
+  let fails = 1;
+  const h = harness({ baseline: () => ({ filled: ++reads === 1 ? 3 : 7 }), draftRecipe: () => ({ ok: true, recipe: {} }),
+    fill: async (options) => { h.calls.fill.push(options); return fails-- > 0
+      ? { outcome: "failed", filledCount: 0, unfilledCount: 1, unconfirmedCount: 0, calls: 1, error: "AI 请求超时。" }
+      : { outcome: "success", filledCount: 1, unfilledCount: 0, unconfirmedCount: 0, calls: 1 }; },
+    saveRecipe: async ({ result, baseline }) => { judged.push({ filled: result.filledCount, baseline: baseline?.filled }); return { status: "saved", fields: 4 }; } });
+  await h.controller.start({ auto: true, before: { filled: 3 } });
+  assert.equal((await h.settle(finished)).phase, "failed");
+  assert.equal((await h.controller.retry()).ok, true);
+  assert.equal((await h.settle(finished)).phase, "completed");
+  assert.deepEqual(judged, [{ filled: 4, baseline: 3 }], "the retry keeps the normal fill's baseline");
+});
+
+test("#674 an automatic run passes what had a value when it started to the fill", async () => {
+  const marks = [];
+  const h = harness({ filledSnapshot: () => { const mark = { n: marks.length }; marks.push(mark); return mark; } });
+  await h.controller.start({ auto: true, before: { filled: 1 } });
+  await h.settle(finished);
+  assert.equal(marks.length, 1);
+  assert.equal(h.calls.fill[0].filledAtStart, marks[0]);
+  const manual = harness({ filledSnapshot: () => { throw new Error("manual runs do not snapshot"); } });
+  await manual.controller.start();
+  await manual.settle(finished);
+  assert.equal(manual.calls.fill[0].filledAtStart, null);
+});
+
 test("#674 an automatic run that clicked 编辑 first names the normal fill's count once", async () => {
   const h = actionHarness();
   const { requestId } = await h.controller.start({ auto: true, before: { filled: 2 } });

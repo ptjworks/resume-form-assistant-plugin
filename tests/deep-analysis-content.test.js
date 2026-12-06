@@ -735,6 +735,31 @@ test("#674 a field that had a value when the follow-on started is never written,
   assert.equal(page.confirms(), 0);
 });
 
+test("#674 a field that had a value when the follow-on started stays unwritten if the user clears it while the page is analysed", async () => {
+  const page = deepPage({ existing: ["", "", "用户自己填的"], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: () => { page.inputs[2].value = ""; return threeFields(); } });
+  await oneClick(page);
+  const done = await page.settle(ended);
+  assert.equal(done.phase, "completed", done.message);
+  assert.deepEqual(page.aiCalls("AI_FILL").at(-1).filledIds, ["deep-e1", "deep-e3"], "the model is not asked about it");
+  assert.equal(page.inputs[2].value, "", "what the user cleared stays empty");
+  assert.equal(page.inputs[1].value, "AI-deep-e2");
+});
+
+test("#674 a follow-on that fails before filling twice keeps one block of its own lines", async () => {
+  const page = deepPage({ existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: () => ({ success: true, spec: { pageState: "editing", fields: [{ ref: "e9", control: "text" }] } }) });
+  await oneClick(page);
+  assert.equal((await page.settle(ended)).phase, "failed");
+  assert.equal((await page.ask({ action: "retry" })).ok, true);
+  const again = await page.settle(ended);
+  assert.equal(again.phase, "failed");
+  assert.equal(again.auto, true);
+  const text = page.diagnosticsText.value;
+  assert.equal(text.split("接着的深度分析没有进入填写").length - 1, 1, text);
+  assert.equal(text.split("网申快填 v").length - 1, 1, "the normal fill's lines appear once");
+});
+
 test("#674 a consent save that fails says so, so the side panel keeps the card", async () => {
   const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
   await oneClick(page);

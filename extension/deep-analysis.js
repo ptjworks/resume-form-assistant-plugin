@@ -466,6 +466,7 @@
         run.sectionLocators = null;
         run.recipeDraft = null;
         run.firstRound = null;
+        run.filledAtStart = null;
         deps.highlight?.(null);
         deps.release?.();
         deps.onFinish?.(state.report);
@@ -501,13 +502,26 @@
       if (lateBusy) return { ok: false, error: lateBusy };
       if (typeof options?.still === "function" && !options.still()) return { ok: false, error: "expired" };
       // #226：比较效果用的基线（同一页面上一次普通填写的结果）在任何填写开始之前取下来。
+      // #674 自动接着的那次重新分析：沿用原来常规填写的基线（options.baseline），不重新取。
       let baseline = null;
-      try {
-        baseline = deps.baseline?.() || null;
-      } catch {
-        baseline = null;
+      if (auto && options.baseline !== undefined) baseline = options.baseline;
+      else {
+        try {
+          baseline = deps.baseline?.() || null;
+        } catch {
+          baseline = null;
+        }
       }
-      const run = begin("analyze", { baseline, auto, before, still: auto && typeof options?.still === "function" ? options.still : null });
+      // #674 自动接着做：开始这一刻有内容的题记下来，一直带到填写；等模型期间被清空也不填。
+      let filledAtStart = null;
+      if (auto) {
+        try {
+          filledAtStart = deps.filledSnapshot?.() || null;
+        } catch {
+          filledAtStart = null;
+        }
+      }
+      const run = begin("analyze", { baseline, auto, before, filledAtStart, still: auto && typeof options?.still === "function" ? options.still : null });
       set(run, "outlining", auto ? "常规填写没填全，接着深度分析：正在生成脱敏的页面大纲…" : "正在生成脱敏的页面大纲…");
       execute(run).catch(() => {
         if (!run.done) set(run, "failed", "深度分析没有完成，网页没有改动。");
@@ -971,6 +985,7 @@
         maxCalls: run.budget.remaining(),
         // #674 自动接着做：只填还空着的题，常规填写刚填上的、用户自己填的都不改，也就不问要不要覆盖。
         onlyEmpty: run.auto === true,
+        filledAtStart: run.auto === true ? run.filledAtStart || null : null,
         stopped: () => stopped(run),
         onRequest: id => { run.fillRequestId = id; },
         report
@@ -1115,7 +1130,9 @@
       if (starting || ACTIVE.includes(state.phase)) return Promise.resolve({ ok: false, error: "深度分析正在进行，请先等待或停止。" });
       // 自动接着的那次：发起它的那次填写和网址都还对得上，才照样只填空题、带着常规填写的项数；
       // 等的期间又填了一次或换了网址，就按手动重新分析（不带旧的项数，也不只填空题）。
-      return followOnStill() ? start({ auto: true, before: state.before, still: state.still || undefined }) : start();
+      return followOnStill()
+        ? start({ auto: true, before: state.before, still: state.still || undefined, baseline: state.run?.baseline ?? null })
+        : start();
     }
 
     // 自动接着的那次，发起它的那次填写和网址还对得上（#674）：侧栏的说明和「重新分析」实际做的都按它。

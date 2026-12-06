@@ -2229,6 +2229,7 @@
       planActions: self.ResumeProPageActions && self.ResumeProFormAgent ? planDeepActions : null,
       // #226 站点配方：保存（深度分析效果更好时）、配方模式下找按钮和字段。
       baseline: deepBaseline,
+      filledSnapshot: filledControlsSnapshot,
       recipeActionLocators: recipeApi() ? ({ items, outline }) => recipeApi().actionLocators(items, outline) : null,
       recipeSectionLocators: recipeApi() ? ({ sections, outline }) => recipeApi().sectionLocators(sections, outline) : null,
       draftRecipe: recipeApi() ? draftDeepRecipe : null,
@@ -2257,10 +2258,16 @@
         if (!fillButton) return { outcome: "failed", filledCount: 0, unconfirmedCount: 0, unfilledCount: 0, error: "填写控件不可用。" };
         // #674 自动接着做：只填现在还空着的题（常规填写刚填上的、用户自己填的、网站解析简历填上的都不动）。一题都不剩就不发请求。
         // 有内容的题照样交给 worker（filledIds）：本地规则要看整张表才不会把「姓名」填进「导师姓名」，AI 只收到空着的题。
+        // 开始接着做时有内容的题（options.filledAtStart）也算有内容：等模型期间被清空也不填。
         if (options.onlyEmpty && options.fields) {
+          const started = options.filledAtStart;
+          options.startedFilledIds = new Set(started ? options.fields.filter(field => {
+            const entry = options.fieldMap.get(field.fieldId);
+            return [entry?.element, ...(entry?.elements || [])].some(element => element && started.has(element));
+          }).map(field => field.fieldId) : []);
           const empty = options.fields.filter(field => {
             const entry = options.fieldMap.get(field.fieldId);
-            return entry && !hasExistingValue(entry);
+            return entry && !options.startedFilledIds.has(field.fieldId) && !hasExistingValue(entry);
           });
           options.report.keptFilled = options.fields.length - empty.length;
           if (!empty.length) return { outcome: "success", filledCount: 0, unconfirmedCount: 0, unfilledCount: 0, error: "", calls: 0, noEmpty: true,
@@ -3703,6 +3710,22 @@
 
   // 深度分析的效果基线：同一页面（同一网址、这次打开）上一次普通一键填写确认填上的数量；
   // 普通扫描一个字段都没有时就是 0。都没有就不比较、不保存。
+  // #674 自动接着的深度分析开始时有内容的输入框（只在内存里）：填写时这些题不交给 AI、也不写。
+  function filledControlsSnapshot() {
+    const filled = new WeakSet();
+    for (const { doc } of fillDocuments()) {
+      for (const element of doc.querySelectorAll("input, select, textarea")) {
+        try {
+          const has = element.type === "checkbox" || element.type === "radio" ? element.checked
+            : element.multiple && element.options ? Array.from(element.options).some(option => option.selected && option.value !== "")
+              : Boolean(String(element.value ?? "").trim());
+          if (has) filled.add(element);
+        } catch {}
+      }
+    }
+    return filled;
+  }
+
   function deepBaseline() {
     if (lastPlainFill && lastPlainFill.href === location.href) return { filled: lastPlainFill.filled };
     try {
@@ -4605,7 +4628,7 @@
       const filledIds = plain ? fields.filter(field => {
         try { return filledBeforeAi(fieldMap.get(field.fieldId)); } catch { return false; }
       }).map(field => field.fieldId) : deep?.onlyEmpty ? fields.filter(field => {
-        try { const entry = fieldMap.get(field.fieldId); return !entry || hasExistingValue(entry); } catch { return true; }
+        try { const entry = fieldMap.get(field.fieldId); return !entry || deep.startedFilledIds?.has(field.fieldId) || hasExistingValue(entry); } catch { return true; }
       }).map(field => field.fieldId) : [];
       const filledAtStart = new Set(deep?.onlyEmpty ? filledIds : []);
       if (plain) rememberAskedAi(fields, fieldMap);
@@ -5646,7 +5669,11 @@
     if (!report) return;
     const panel = shadowRoot?.querySelector("#resume-pro-diagnostics");
     const text = shadowRoot?.querySelector("#resume-pro-diagnostics-text");
-    const keep = report.auto === true && Boolean(text?.value);
+    // 重新分析又没进入填写：从记下的常规诊断整段重写，不在上一次的后面接着拼。
+    const session = fillSession;
+    const base = report.auto !== true ? "" : session?.diagnosticsBefore
+      || (session ? (session.deepDiagnosticsBase ??= text?.value || "") : text?.value || "");
+    const keep = Boolean(base);
     if (!keep) {
       lastFillReport = "";
       lastPrivate = null;
@@ -5658,7 +5685,7 @@
       ...formatDeepDiagnostics(report),
       ...(report.recipe ? [formatRecipeDiagnostics(report.recipe)] : [])
     ];
-    text.value = keep ? [text.value, "", ...lines].join("\n") : [`网申快填 v${chrome.runtime.getManifest().version}`, ...lines].join("\n");
+    text.value = keep ? [base, "", ...lines].join("\n") : [`网申快填 v${chrome.runtime.getManifest().version}`, ...lines].join("\n");
     panel.hidden = false;
     panel.open = true;
   }
