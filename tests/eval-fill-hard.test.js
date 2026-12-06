@@ -481,6 +481,48 @@ test("#674 接着深度分析照产品的条件：写不进去的题（日期控
   assert.equal(stats.wide.fillRequests, quiet.requests.length + loud.requests.length);
 });
 
+// 产品（content.js）把 worker 拦下的题（match.blocked）照样交给写入，一律 noteControlFailure：原因不是那几种未确认的，就记成没填上。
+// 这里走真实的 worker：一道单选给 9 项（too_many_items）、一道日期控件给一项不是日期的资料（invalid_date）。
+test("#674 接着深度分析照产品的条件：worker 拦下的题（too_many_items、invalid_date）算没填上，原因记进结果；未确认的那几种原因算未确认", async () => {
+  const hard = await loadHard();
+  const deep = require("../extension/deep-analysis.js");
+  const { runPage } = await import("../scripts/eval-fill.mjs");
+  const corpus = hard.loadHardCorpusFrom(HARD);
+  const page = corpus.pages.find((p) => p.name === "beisen-full");
+  const [many, date] = ["bs006", "bs028"];
+  assert.equal(page.fields.find((spec) => spec.id === many).kind, "custom-select");
+  assert.equal(page.fields.find((spec) => spec.id === date).kind, "date");
+  const complete = async (system, user) => {
+    const { fields, entries } = hard.parsePrompt(user);
+    const ids = new Set(fields.map((field) => field.fieldId));
+    const answers = [];
+    if (ids.has(many)) answers.push({ fieldId: many, refs: entries.slice(0, 9).map((entry) => entry.ref) });
+    if (ids.has(date)) answers.push({ fieldId: date, ref: entries.find((entry) => !entry.shape).ref });
+    return { ok: true, text: JSON.stringify(answers) };
+  };
+  for (const mode of ["keys", "values"]) {
+    const quiet = await runPage(page, corpus.resumeFields, { mode, complete: hard.emptyModel });
+    assert.equal(hard.autoDeepSummary(page, quiet).unfilledCount, 0, `${mode} 只有本地规则：没有拦下的题`);
+    const row = await runPage(page, corpus.resumeFields, { mode, complete });
+    const blocked = Object.fromEntries(row.fields.filter((field) => field.blocked).map((field) => [field.id, field.blocked]));
+    assert.deepEqual(blocked, { [many]: "too_many_items", [date]: "invalid_date" }, `${mode} 拦下的原因记在结果里`);
+    assert.deepEqual([row.fields.find((field) => field.id === many).value, row.fields.find((field) => field.id === date).value], ["", ""]);
+    const summary = hard.autoDeepSummary(page, row);
+    assert.deepEqual([summary.unfilledCount, summary.unconfirmedCount], [2, 0], `${mode} 两题都算没填上`);
+    assert.equal(deep.offerLevel(summary), "prominent");
+    const pass = await hard.autoDeepPass(page, corpus, row, { mode, model: { complete: hard.emptyModel } });
+    assert.deepEqual([pass.triggered, pass.unfilled], [true, 2]);
+    assert.ok(pass.empty.includes(many) && pass.empty.includes(date), "拦下的题接着那一遍再问");
+  }
+  // 未确认的那几种原因（content.js 的 noteControlFailure）算 unconfirmedCount，不算没填上；照样 prominent。
+  const one = { page: page.name, run: 0, errorCode: "none", fields: page.fields.map((spec) => ({ id: spec.id, value: "" })) };
+  one.fields[0] = { ...one.fields[0], blocked: "verification_timeout" };
+  const unsure = hard.autoDeepSummary(page, one);
+  assert.deepEqual([unsure.unfilledCount, unsure.unconfirmedCount], [0, 1]);
+  assert.equal(deep.offerLevel(unsure), "prominent");
+  assert.deepEqual([...hard.UNCONFIRMED_REASONS].sort(), ["cancelled", "element_disconnected", "framework_state_unsynced", "value_changed", "verification_timeout"]);
+});
+
 test("#674 接着深度分析：日期控件里的「至今」照打分算没填，产品写不进去的不算多填", async () => {
   const hard = await loadHard();
   const date = { id: "d", kind: "date", expect: "2020-09" };

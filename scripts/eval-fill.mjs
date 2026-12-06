@@ -190,9 +190,12 @@ export async function runPage(page, resumeFields, { mode, complete, run = 0, onC
   const matches = Array.isArray(result.matches) ? result.matches : [];
   const diagnostics = result.diagnostics || {};
   const values = new Map(matches.filter((match) => !match.blocked).map((match) => [match.fieldId, match.value]));
+  // blocked：worker 特意不填的题和原因（too_many_items、invalid_date……）。插件照样把它交给写入，记成没填上（content.js 的 noteControlFailure），
+  // 「接着深度分析」照产品判断时要算（eval-fill-hard.mjs 的 autoDeepSummary）；打分照旧当没填。
+  const blocked = new Map(matches.filter((match) => match.blocked).map((match) => [match.fieldId, String(match.blocked)]));
   // value 只给 --verbose 在控制台看（资料是虚构的），不写进结果文件。
   const fields = page.fields.map((spec) => ({ id: spec.id, label: spec.label, type: fieldType(spec), outcome: scoreField(spec, values.get(spec.id)),
-    value: values.get(spec.id) ?? "" }));
+    value: values.get(spec.id) ?? "", ...(blocked.has(spec.id) ? { blocked: blocked.get(spec.id) } : {}) }));
   // wallMs：这一页从交给 worker 到拿回结果用了多久（几批请求一个接一个发，和插件一样），含排队；queuedMs：其中排队等并发位、等暂停的时间。
   // diagnostics 给难版评测看分批、跳过的原因。
   return { page: page.name, mode, fields, requests, ruleMatches: diagnostics.ruleMatches ?? 0, aiFields: diagnostics.aiFields ?? 0,

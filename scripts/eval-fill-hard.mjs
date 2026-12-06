@@ -19,7 +19,7 @@
 // 真实模型（计入 OpenCode 额度，不进 CI；跑分由 bench-models 统一调度）：
 //   op-dev run --env-file <只写 op:// 引用的文件> -- node scripts/eval-fill-hard.mjs [--corpus <语料目录>] --model <id> --confirm-paid [--modes keys] [--continuous]
 //     [--out result.json] [--raw-dir <仓库外的目录>]
-// 原文目录里另写 <模型>__<任务>.pages.jsonl：每页每遍填进去的值和请求情况，加一行本地基线和上限（item 是 __references__）。
+// 原文目录里另写 <模型>__<任务>.pages.jsonl：每页每遍填进去的值（worker 拦下的题带原因 blocked）和请求情况，加一行本地基线和上限（item 是 __references__）。
 // 改了打分规则以后用它重新打分（不发请求、不跑产品）：--rescore <结果.json> --raw-pages <.pages.jsonl> --out <新文件>，或 bench-rescore。
 // --continuous：连续使用：同一个模型把所有难版页面一张接一张填完（并发 1，和一个用户连着点「一键填写」一样），
 //   记每页耗时、p95 / p99、超时和 429。
@@ -453,17 +453,24 @@ export function blankFor(spec, value) {
   return value === "" || (spec?.kind === "date" && spec.expect !== "至今" && helpers.isPresentDate(value));
 }
 
+// content.js 的 noteControlFailure：这几种原因记成未确认（unconfirmedCount），别的都记成没填上（unfilledLabels）。
+export const UNCONFIRMED_REASONS = new Set(["verification_timeout", "framework_state_unsynced", "value_changed", "cancelled", "element_disconnected"]);
+
 // 常规那一遍结束时交给 offerLevel 的样子，照 content.js 交的 summary：
-// - unfilledCount：产品只算匹配上了、写进去失败的题（noteControlFailure 记进 unfilledLabels）；AI 没回的、被核对拦下的、本该空着的都不算。
-//   这一层没有网页，模拟得了的写入失败只有一种：日期控件收到「至今」（值不空，blankFor 却是没填；产品的日历没有「至今」就交还，记成没填上）。
-// - unconfirmedCount：写完核对不了的题，这一层没有写入这一步，按 0。
+// - unfilledCount：产品算的是交给写入、没写进去的题（noteControlFailure 记进 unfilledLabels）；AI 没回的、本该空着的不算。这一层能模拟的有两种：
+//   - worker 拦下的题（match.blocked：too_many_items、invalid_date、地区截不出、ai_conflict，本地规则的 id_type_mismatch、经历对不上……）：
+//     插件照样交给写入，一律 noteControlFailure，原因不在 UNCONFIRMED_REASONS 里就算没填上；
+//   - 日期控件收到「至今」（值不空，blankFor 却是没填；日历里没有「至今」就交还，记成没填上）。
+// - unconfirmedCount：拦下的原因在 UNCONFIRMED_REASONS 里的（现在 worker 不会给这几种）；这一层没有写完核对这一步。
 // - probe（自定义控件、Shadow、同源框架、「编辑」按钮）：语料里只有常规扫描扫到的题，没有网页，按探测失败时的默认值 null。
 // - diagnostics.errorCode：worker 给的出错原因，和产品同一个（连不上、超时这类不接着做）。
 export function autoDeepSummary(page, row) {
   const specs = new Map(page.fields.map((spec) => [spec.id, spec]));
-  const writeFailed = row.fields.filter((field) => field.value !== "" && blankFor(specs.get(field.id), field.value)).length;
-  return { fieldCount: page.fields.length, unfilledCount: writeFailed, unconfirmedCount: 0, probe: null, cancelled: false, overwriteDeclined: false,
-    diagnostics: { errorCode: row.errorCode || "" } };
+  const blockedAs = (field, unconfirmed) => Boolean(field.blocked) && UNCONFIRMED_REASONS.has(field.blocked) === unconfirmed;
+  const writeFailed = row.fields.filter((field) => blockedAs(field, false)
+    || (field.value !== "" && blankFor(specs.get(field.id), field.value))).length;
+  return { fieldCount: page.fields.length, unfilledCount: writeFailed, unconfirmedCount: row.fields.filter((field) => blockedAs(field, true)).length,
+    probe: null, cancelled: false, overwriteDeclined: false, diagnostics: { errorCode: row.errorCode || "" } };
 }
 
 // row：常规那一遍的结果（runHardPage）。model：{ complete, onContext? }，接着那一遍用（不带中间一批失败）。
@@ -585,7 +592,7 @@ export function pagesWriter(rawDir, model, task) {
     page(row) {
       write({ item: row.page, run: row.run + 1, mode: row.mode, errorCode: row.errorCode || null, wallMs: row.wallMs,
         ...(row.queuedMs ? { queuedMs: row.queuedMs } : {}),
-        fields: row.fields.map((field) => ({ id: field.id, value: field.value })),
+        fields: row.fields.map((field) => ({ id: field.id, value: field.value, ...(field.blocked ? { blocked: field.blocked } : {}) })),
         requests: row.requests.map((request) => ({ ok: request.ok, reason: request.reason || "", httpStatus: request.httpStatus ?? null, ms: request.ms ?? null,
           ...(request.retried ? { retried: true } : {}) })) });
     }
