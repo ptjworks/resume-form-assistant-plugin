@@ -70,7 +70,11 @@ test("确认前说清楚发给谁、发多少字，确认后才发送", async ()
   expect(screen.getByText("已存为模板「张三简历（AI 解析）」并设为当前，共 1 个字段。")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
   const sent = calls.find((c) => c.command === "ai_complete_cmd")!;
-  expect(sent.args?.providerId).toBe("p1");
+  expect(sent.args).toMatchObject({
+    providerId: "p1",
+    apiUrl: "https://api.deepseek.com/v1/chat/completions",
+    model: "deepseek-chat",
+  });
   const created = calls.find((c) => c.command === "create_resume_template_cmd")!;
   expect(created.args).toEqual({ name: "张三简历（AI 解析）", groups: [{ name: "基本信息", fields: [{ key: "姓名", value: "张三" }] }] });
 });
@@ -860,7 +864,11 @@ test("长简历超过分段阈值：确认框说明共发几次请求，确认�
   const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
   expect(aiCalls).toHaveLength(3);
   for (const call of aiCalls) {
-    expect(call.args?.providerId).toBe("p1");
+    expect(call.args).toMatchObject({
+      providerId: "p1",
+      apiUrl: "https://api.deepseek.com/v1/chat/completions",
+      model: "deepseek-chat",
+    });
     expect([...String(call.args?.user ?? "")].length).toBeLessThanOrEqual(60_000);
   }
   const saved = calls.find((c) => c.command === "create_resume_template_cmd")!.args?.groups as Groups;
@@ -1738,6 +1746,13 @@ test("第 1、2 段非致命失败后第 3 段发送前地址变了：确认后�
 
   const aiCalls = calls.filter((c) => c.command === "ai_complete_cmd");
   expect(aiCalls).toHaveLength(4);
+  for (const call of aiCalls.slice(2)) {
+    expect(call.args).toMatchObject({
+      providerId: "p1",
+      apiUrl: "https://proxy.example.com/v1/chat/completions",
+      model: "deepseek-v3",
+    });
+  }
   expect(String(aiCalls[2].args?.user ?? "")).toContain(chunks[2].text);
   expect(String(aiCalls[3].args?.user ?? "")).toContain(chunks[3].text);
 });

@@ -1341,6 +1341,7 @@ function answersOnTopic(field, tokens, catalog) {
   const question = [field.label, field.placeholder].filter(Boolean).join(" ");
   const asked = topic([question, field.group].filter(Boolean).join(" "));
   const same = ResumeProAIHelpers.looseText(question);
+  const sameAria = ResumeProAIHelpers.looseText(field.ariaLabel);
   // 只认得出是单行叙述题、认不出问的是哪件事的（不是多行文本框，也没有问动机、看法的词）：只认字段名和题目一模一样的。
   const narrativeOnly = !isOpenQuestion(field) && !asksOpinion(field);
   // #649 B 经历里的描述题（「项目简介」「主要职责与业绩」「Role Description」）：同一类经历的描述直接算对题。
@@ -1350,9 +1351,9 @@ function answersOnTopic(field, tokens, catalog) {
     const item = catalog.items.get(ref);
     if (!item) return false;
     if (experience && descriptionItemType(catalog, ref) === experience) return true;
-    // 题目和字段名一模一样（存过的原题「你的优势和不足」去掉通用词就什么都不剩）直接算。
+    // 题目和字段名一模一样（存过的原题「你的优势和不足」去掉通用词就什么都不剩）直接算；原题只写在 aria-label 里的也算（#670）。
     const names = [item.key, ...(aliasesOf(item.key) || [])];
-    if (names.some(name => ResumeProAIHelpers.looseText(name) === same)) return true;
+    if (names.some(name => ResumeProAIHelpers.looseText(name) === same || (sameAria && ResumeProAIHelpers.looseText(name) === sameAria))) return true;
     if (narrativeOnly) return false;
     const hits = new Set(topic(names.join(" ")).filter(word => asked.includes(word)));
     return hits.size >= 2 || (hits.size === 1 && coveredBy(question, hits));
