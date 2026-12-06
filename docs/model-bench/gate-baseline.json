@@ -1,6 +1,6 @@
 {
   "note": "#649 第 0 步合并门槛的基准（scripts/bench-gate.mjs --update 生成，别手改）。产品门槛只许持平或变好（只展示的除外）；逐题清单是现在做不到的题。",
-  "product": "3b9b30d13659-dirty-485e1fbb",
+  "product": "31c0c09b8c61",
   "scorer": "49ab4ffebc13",
   "tasks": {
     "control-recognition": {
