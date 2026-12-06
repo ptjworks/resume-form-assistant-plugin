@@ -1130,8 +1130,8 @@
   // 扫描结果里每个年月下拉认出的那一组（页面节点）：按交出去的控件对象存在这里，不放在控件对象上，
   // 字段描述、消息、报告怎么拼都碰不到它。只给填写前核对（isBindingCurrent）用，控件对象没人引用了就跟着回收。
   const DATE_GROUPS = new WeakMap();
-  // 同一组的几个下拉之间只能有单位、连接字（「[年]年[月]月」）：夹着别的字，是挨在一起的几道题。
-  const UNIT_TEXT = /^(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.)$/;
+  // 同一组的几个下拉之间只能有单位、连接字（「[年]年[月]月」，一段字里也可能是「年 /」）：夹着别的字，是挨在一起的几道题。
+  const UNIT_TEXT = /^(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.)(?:\s*(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.))*$/;
 
   // 年、月分开的下拉。扫描时记下这一层、几个下拉和各自是年还是月（dateGroup）：有的下拉选好值以后占位文字就没了，
   // 填写前核对时按记下的认，只要这一层里还是这几个下拉；题目文字照样重读。
@@ -1146,6 +1146,9 @@
       toggles = inside.map(presentToggle).filter(Boolean);
       const now = [...new Set(inside.filter((el) => !presentToggle(el)).map((el) => unitRoot(el, ctx)))];
       if (now.length !== recorded.roots.length || now.some((root, index) => root !== recorded.roots[index])) return null;
+      // 选好值以后占位可能没了（读不出单位）照样认；读得出、却和记下的不是同一个单位，就不是原来那一组了。
+      const unitNow = (root) => inside.filter((el) => root === el || root.contains(el)).map(dateUnitOf).find((unit) => unit >= 0);
+      if (now.some((root, index) => { const unit = unitNow(root); return unit !== undefined && unit !== recorded.units[index]; })) return null;
       ({ scope, roots, units } = recorded);
     } else {
       if (!control.elements.some((el) => dateUnitOf(el) >= 0)) return null;

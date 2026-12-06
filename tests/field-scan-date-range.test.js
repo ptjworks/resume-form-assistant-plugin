@@ -195,6 +195,29 @@ test("#301 PR #685 review round 3: another question between two year/month group
   assert.ok(!found.some((label) => /到岗时间（(?:开始|结束)）/.test(label)), JSON.stringify(found));
 });
 
+test("#301 PR #685 review round 3: a unit and a connector in one piece of text still join the year and month of one date", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>基本信息</h3>
+    <div class="row"><span>出生日期</span><select><option value="">年</option></select><span>年 /</span><select><option value="">月</option></select></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  assert.deepEqual(labels(result), ["出生日期 - 年份", "出生日期 - 月份"]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#301 PR #685 review round 3: a recorded year/month group no longer matches once its dropdowns name other units", (t) => {
+  const doc = page("element-year-month-split");
+  t.after(() => doc.defaultView.close());
+  const dates = scan(doc).controls.filter((control) => control.group === "教育经历" && /年份|月份/.test(control.label));
+  assert.ok(dates.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+  // 同一批下拉，年、月的占位对调了：记下的「哪个是年、哪个是月」已经不对，不能照旧放行。
+  const [year, month] = dates.slice(0, 2).map((control) => control.elements[0]);
+  year.setAttribute("placeholder", "月");
+  month.setAttribute("placeholder", "年");
+  assert.equal(scanner.isBindingCurrent(dates[0], doc, { isVisible }), false);
+  assert.equal(scanner.isBindingCurrent(dates[1], doc, { isVisible }), false);
+});
+
 test("#301 PR #685 review round 3: neither scanned controls nor outline entries carry the recorded group as their own property", (t) => {
   const doc = page("element-year-month-split");
   t.after(() => doc.defaultView.close());
