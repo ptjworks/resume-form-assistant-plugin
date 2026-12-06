@@ -130,6 +130,11 @@ test("资料只有 N 条的那一类，网页上第 N+1 段空着；没编号的
   assert.equal(check({ label: "公司名称", group: "工作经历 3", repeatIndex: 3 }, work, "B", { counts, pageSections: new Set(["employment", "internship"]) }), "past_count");
   assert.equal(check({ label: "实习公司", group: "实习经历 4", repeatIndex: 4 }, intern, "A", { counts, pageSections: new Set(["internship"]) }), "past_count");
   assert.equal(check({ label: "公司名称", group: "实习及工作经历（从最近一段填起） 5", repeatIndex: 5 }, intern, "A", { counts }), "");
+  // 第几张卡片看 recordIndex，和提示词、诊断一样：repeatIndex 是同一区块里同名题的序号，一张卡片里同名题不止一个时比卡片数大。
+  const onlyJob = [item("工作经历", "B工作经历-公司", "B", { label: "工作经历", index: 1 })];
+  const one = { counts: new Map([["工作经历", 1]]), pageSections: new Set(["employment", "internship"]) };
+  assert.equal(check({ label: "公司名称", group: "工作经历", recordIndex: 1, repeatIndex: 3 }, onlyJob, "B", one), "");
+  assert.equal(check({ label: "公司名称", group: "工作经历", repeatIndex: 3 }, onlyJob, "B", one), "past_count");
 });
 
 test("只问一头的日期框不收整段起止；在职那段的结束：原生日期框和写明日期格式的文本框留空，日期控件和说了填「至今」的文本框填「至今」", () => {
@@ -483,4 +488,22 @@ test("#670 同一张卡片里取自别的一段、但这一段也有同一个值
   assert.equal(valueOf(result, "级别2"), "国家级");
   assert.equal(valueOf(result, "名称3"), "丙奖");
   assert.equal(result.diagnostics.missReasons?.["级别3"], "wrong_record");
+});
+
+test("#670 同一张卡片按 recordIndex 认：卡片里同名题的 repeatIndex 和卡片行号不一样时，照样比出取自别的一段的那一项", async () => {
+  // 第 1 张卡片的「离职时间」是这个区块里第 2 个同名题（repeatIndex 2），按 repeatIndex 会被当成第 2 张卡片。
+  const formFields = [
+    { fieldId: "c1", label: "公司名称", group: "工作经历", recordIndex: 1, repeatIndex: 1, inputType: "text" },
+    { fieldId: "t1", label: "职位", group: "工作经历", recordIndex: 1, repeatIndex: 1, inputType: "text" },
+    { fieldId: "e1", label: "离职时间", group: "工作经历", recordIndex: 1, repeatIndex: 2, inputType: "text" },
+    { fieldId: "c2", label: "公司名称", group: "工作经历", recordIndex: 2, repeatIndex: 2, inputType: "text" }
+  ];
+  const result = await worker((catalog) => [
+    { fieldId: "c1", ref: refOf(catalog, "工作经历1-公司") },
+    { fieldId: "t1", ref: refOf(catalog, "工作经历1-职位") },
+    { fieldId: "e1", ref: refOf(catalog, "工作经历2-时间") },
+    { fieldId: "c2", ref: refOf(catalog, "工作经历2-公司") }
+  ])({ formFields, resumeFields: twoJobs });
+  assert.deepEqual(["c1", "t1", "c2"].map((id) => valueOf(result, id)), ["衡远科技", "后端工程师", "启明软件"]);
+  assert.equal(result.diagnostics.missReasons?.e1, "wrong_record");
 });

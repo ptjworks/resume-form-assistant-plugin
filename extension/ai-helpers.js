@@ -1390,9 +1390,10 @@
     return "";
   }
 
-  // 网页上第几段（重复区块的序号、表格行、分组名末尾带空格的序号），不是重复区块给 0。
+  // 网页上第几段：整张卡片的行号（recordIndex）优先，其次同名题的重复序号（repeatIndex）、分组名末尾带空格的序号；不是重复区块给 0。
+  // 和提示词、诊断的口径一样。repeatIndex 是同一区块里同名题按页面顺序数的第几个，一张卡片里同名题不止一个时会比卡片数大。
   function recordRow(field) {
-    return field?.repeatIndex || field?.recordIndex || Number((/\s(\d+)\s*$/.exec(String(field?.group ?? "")) || [])[1]) || 0;
+    return field?.recordIndex || field?.repeatIndex || Number((/\s(\d+)\s*$/.exec(String(field?.group ?? "")) || [])[1]) || 0;
   }
 
   // 这一段收哪几类记录：网页上没有单独的实习栏时，实习也能填进工作经历（#301），两类一起算。实习栏只收实习。
