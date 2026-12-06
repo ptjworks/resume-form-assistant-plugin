@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AiProviderView, Invoke, SaveProviderResult } from "../api.ts";
 import { InvokeProvider } from "../react/invoke.tsx";
@@ -88,15 +88,13 @@ test("自定义填 /messages 地址自动识别为 Anthropic Messages，拉不�
     }
     return saved();
   });
-  const nameInput = screen.getByLabelText("服务商名称");
-  await user.clear(nameInput);
-  await user.type(nameInput, "自建中转");
-  await user.type(screen.getByLabelText("接口地址"), "https://relay.example/v1/messages");
+  fireEvent.change(screen.getByLabelText("服务商名称"), { target: { value: "自建中转" } });
+  fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://relay.example/v1/messages" } });
   expect(screen.getByText("Anthropic Messages")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "获取模型" }));
   expect(await screen.findByText(/可直接手填模型名称/)).toBeTruthy();
-  await user.type(screen.getByLabelText("模型名称"), "claude-haiku-5-5");
-  await user.type(screen.getByLabelText("API Key"), "sk-ant-test");
+  fireEvent.change(screen.getByLabelText("模型名称"), { target: { value: "claude-haiku-5-5" } });
+  fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-ant-test" } });
   await user.click(screen.getByRole("button", { name: "保存配置" }));
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
   expect(calls.find((c) => c.command === "save_ai_provider_cmd")).toEqual({
@@ -135,9 +133,7 @@ test("OpenCode Go 换了来源保存时不带原预设标识，手填 /messages 
     () => saved({ providerId: "p-oc", keyCleared: true }),
   );
   expect(screen.getByText("按模型自动选")).toBeTruthy();
-  const url = screen.getByLabelText("接口地址");
-  await user.clear(url);
-  await user.type(url, "https://relay.example/v1/messages");
+  fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://relay.example/v1/messages" } });
   expect(screen.getByText("Anthropic Messages")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "保存配置" }));
   await waitFor(() => expect(calls.length).toBe(1));

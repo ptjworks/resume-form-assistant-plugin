@@ -16,12 +16,16 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
+use crate::ai_client::{read_bounded_bytes, BoundedReadError};
 use crate::ai_settings::{self, Protocol};
 use crate::commands::CommandError;
 
 /// 插件那边也是 15 秒：`/models` 只是读配置，不值得等一分钟。
 pub const MODELS_TIMEOUT_SECONDS: u64 = 15;
+/// 运行时查模型目录的超时上限（5 秒），并计入调用方总时限内（#650）。
+pub const CATALOG_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 正常模型列表才几 KB：超过这个数的一律当指错了地址，不读进内存。
 const MAX_MODELS_BODY_BYTES: u64 = 1024 * 1024;
@@ -29,6 +33,8 @@ const MAX_MODELS_BODY_BYTES: u64 = 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 /// 进程内模型目录缓存有效期：避免每次补填/分段解析都重复拉 `/models`。
 const CATALOG_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+/// 目录拉取失败时的负缓存时长（60 秒），避免短时间内每次请求都白等一次超时。
+const CATALOG_FAILURE_TTL: Duration = Duration::from_secs(60);
 /// 查不到某个模型时，至少隔这么久才重拉一次目录。
 const CATALOG_MISS_REFRESH_AFTER: Duration = Duration::from_secs(60);
 const MAX_CACHED_CATALOGS: usize = 16;
@@ -403,40 +409,94 @@ pub fn resolve_model_from_catalog(
     })
 }
 
-#[derive(Clone)]
-struct CachedCatalog {
-    models: HashMap<String, CatalogModel>,
-    fetched_at: Instant,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CatalogCacheKey {
+    models_url: String,
+    key_hash: [u8; 32],
 }
 
-fn catalog_cache() -> &'static Mutex<HashMap<String, CachedCatalog>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, CachedCatalog>>> = OnceLock::new();
+fn catalog_cache_key(models_url: &str, api_key: &str) -> CatalogCacheKey {
+    let digest = Sha256::digest(api_key.trim().as_bytes());
+    let mut key_hash = [0u8; 32];
+    key_hash.copy_from_slice(&digest);
+    CatalogCacheKey {
+        models_url: models_url.to_string(),
+        key_hash,
+    }
+}
+
+#[derive(Clone)]
+enum CachedCatalog {
+    Ready {
+        models: HashMap<String, CatalogModel>,
+        fetched_at: Instant,
+    },
+    Failed {
+        failed_at: Instant,
+    },
+}
+
+impl CachedCatalog {
+    fn timestamp(&self) -> Instant {
+        match self {
+            Self::Ready { fetched_at, .. } => *fetched_at,
+            Self::Failed { failed_at } => *failed_at,
+        }
+    }
+}
+
+enum CatalogLookup {
+    Ready(HashMap<String, CatalogModel>, Duration),
+    Failed,
+}
+
+fn catalog_cache() -> &'static Mutex<HashMap<CatalogCacheKey, CachedCatalog>> {
+    static CACHE: OnceLock<Mutex<HashMap<CatalogCacheKey, CachedCatalog>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn store_cached_catalog(models_url: &str, models: HashMap<String, CatalogModel>) {
-    if models.is_empty() {
-        return;
-    }
+fn insert_cache_entry(key: CatalogCacheKey, entry: CachedCatalog) {
     if let Ok(mut cache) = catalog_cache().lock() {
-        if cache.len() >= MAX_CACHED_CATALOGS && !cache.contains_key(models_url) {
+        if cache.len() >= MAX_CACHED_CATALOGS && !cache.contains_key(&key) {
             if let Some(oldest_key) = cache
                 .iter()
-                .min_by_key(|(_, entry)| entry.fetched_at)
+                .min_by_key(|(_, item)| item.timestamp())
                 .map(|(k, _)| k.clone())
             {
                 cache.remove(&oldest_key);
             }
         }
-        cache.insert(models_url.to_string(), CachedCatalog { models, fetched_at: Instant::now() });
+        cache.insert(key, entry);
     }
 }
 
-fn lookup_cached_catalog(models_url: &str) -> Option<(HashMap<String, CatalogModel>, Duration)> {
+/// 成功拉到目录后整份替换旧缓存（即使是空目录也覆盖，不残留旧条目）。
+fn store_cached_catalog(models_url: &str, api_key: &str, models: HashMap<String, CatalogModel>) {
+    insert_cache_entry(
+        catalog_cache_key(models_url, api_key),
+        CachedCatalog::Ready { models, fetched_at: Instant::now() },
+    );
+}
+
+fn store_failed_catalog(models_url: &str, api_key: &str) {
+    insert_cache_entry(
+        catalog_cache_key(models_url, api_key),
+        CachedCatalog::Failed { failed_at: Instant::now() },
+    );
+}
+
+fn lookup_cached_catalog(models_url: &str, api_key: &str) -> Option<CatalogLookup> {
     let cache = catalog_cache().lock().ok()?;
-    let entry = cache.get(models_url)?;
-    let age = entry.fetched_at.elapsed();
-    (age < CATALOG_CACHE_TTL).then(|| (entry.models.clone(), age))
+    let entry = cache.get(&catalog_cache_key(models_url, api_key))?;
+    match entry {
+        CachedCatalog::Ready { models, fetched_at } => {
+            let age = fetched_at.elapsed();
+            (age < CATALOG_CACHE_TTL).then(|| CatalogLookup::Ready(models.clone(), age))
+        }
+        CachedCatalog::Failed { failed_at } => {
+            (failed_at.elapsed() < CATALOG_FAILURE_TTL).then_some(CatalogLookup::Failed)
+        }
+    }
 }
 
 fn build_models_client(timeout: Duration) -> Result<reqwest::Client, CommandError> {
@@ -489,84 +549,91 @@ fn models_request(
     }
 }
 
-/// 运行时为预设服务商（OpenCode Go）查模型目录并解析该模型的协议与目标地址（带进程内缓存）。
-/// 目录不可用（404/405/5xx/格式不符）时返回 `Ok(None)`，由调用方退回原地址协议；
-/// 鉴权失败（401/403）、额度用完、限流、网络/超时直接报错，避免再发一次注定失败的请求。
+/// 运行时为预设服务商（OpenCode Go）查模型目录并解析该模型的协议与目标地址（带按 Key 散列隔离的进程内缓存）。
+/// 目录拉取的任何失败（超时、断网、任意非 2xx、返回过大、格式不对等）都记录短时负缓存并返回 `None`，
+/// 由调用方退回按配置地址定协议继续发送。
 pub async fn resolve_catalog_route(
     provider_api_url: &str,
     api_key: &str,
     host: &str,
     model_id: &str,
     timeout: Duration,
-) -> Result<Option<CatalogResolution>, CommandError> {
-    let Some(models_url) = resolve_endpoints(provider_api_url).and_then(|e| e.models_url) else {
-        return Ok(None);
-    };
-    if let Some((cached, age)) = lookup_cached_catalog(&models_url) {
-        let resolved = resolve_model_from_catalog(&cached, provider_api_url, model_id);
-        if resolved != CatalogResolution::NotFound || age < CATALOG_MISS_REFRESH_AFTER {
-            return Ok(Some(resolved));
+) -> Option<CatalogResolution> {
+    let models_url = resolve_endpoints(provider_api_url).and_then(|e| e.models_url)?;
+    match lookup_cached_catalog(&models_url, api_key) {
+        Some(CatalogLookup::Failed) => return None,
+        Some(CatalogLookup::Ready(cached, age)) => {
+            let resolved = resolve_model_from_catalog(&cached, provider_api_url, model_id);
+            if resolved != CatalogResolution::NotFound || age < CATALOG_MISS_REFRESH_AFTER {
+                return Some(resolved);
+            }
         }
+        None => {}
+    }
+    if timeout.is_zero() {
+        return None;
     }
 
     let started = Instant::now();
-    let client = build_models_client(timeout)?;
-    let response = models_request(&client, &models_url, api_key, Protocol::ChatCompletions)
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                let seconds = timeout.as_secs().max(1);
-                eprintln!("ai-models: {host} · catalog-timeout · {} ms", started.elapsed().as_millis());
-                CommandError {
-                    code: "AI_TIMEOUT".into(),
-                    message: format!("等了 {seconds} 秒还没有返回，这次没有产生建议（{host} · {model_id}）。"),
-                }
-            } else {
-                eprintln!("ai-models: {host} · catalog-network-error · {} ms", started.elapsed().as_millis());
-                CommandError {
-                    code: "AI_NETWORK".into(),
-                    message: format!("连不上 {host}，这次没有产生建议。"),
-                }
-            }
-        })?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(client) = build_models_client(timeout) else {
+        store_failed_catalog(&models_url, api_key);
+        return None;
+    };
+    let response = match tokio::time::timeout_at(
+        deadline,
+        models_request(&client, &models_url, api_key, Protocol::ChatCompletions).send(),
+    )
+    .await
+    {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) if !err.is_timeout() => {
+            eprintln!("ai-models: {host} · catalog-network-error · {} ms", started.elapsed().as_millis());
+            store_failed_catalog(&models_url, api_key);
+            return None;
+        }
+        Ok(Err(_)) | Err(_) => {
+            eprintln!("ai-models: {host} · catalog-timeout · {} ms", started.elapsed().as_millis());
+            store_failed_catalog(&models_url, api_key);
+            return None;
+        }
+    };
 
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         eprintln!("ai-models: {host} · catalog-HTTP {status} · {} ms", started.elapsed().as_millis());
-        if matches!(status, 401 | 402 | 403 | 429) {
-            let body = if matches!(status, 401 | 403 | 429) {
-                response
-                    .bytes()
-                    .await
-                    .ok()
-                    .map(|b| String::from_utf8_lossy(&b[..b.len().min(64 * 1024)]).into_owned())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            return Err(crate::ai_client::http_status_error(status, &body, host));
-        }
-        return Ok(None);
+        store_failed_catalog(&models_url, api_key);
+        return None;
     }
     if response.content_length().is_some_and(|len| len > MAX_MODELS_BODY_BYTES) {
-        return Ok(None);
+        eprintln!("ai-models: {host} · catalog-body-too-large · {} ms", started.elapsed().as_millis());
+        store_failed_catalog(&models_url, api_key);
+        return None;
     }
-    let Ok(bytes) = response.bytes().await else {
-        return Ok(None);
+    let bytes = match read_bounded_bytes(response, MAX_MODELS_BODY_BYTES as usize, Some(deadline)).await {
+        Ok(bytes) => bytes,
+        Err(reason) => {
+            let tag = match reason {
+                BoundedReadError::TooLarge => "catalog-body-too-large",
+                BoundedReadError::Timeout => "catalog-body-timeout",
+                BoundedReadError::Network => "catalog-body-error",
+            };
+            eprintln!("ai-models: {host} · {tag} · {} ms", started.elapsed().as_millis());
+            store_failed_catalog(&models_url, api_key);
+            return None;
+        }
     };
-    if bytes.len() as u64 > MAX_MODELS_BODY_BYTES {
-        return Ok(None);
-    }
     let Some(body) = serde_json::from_slice::<Value>(&bytes).ok() else {
-        return Ok(None);
+        store_failed_catalog(&models_url, api_key);
+        return None;
     };
     let Some(catalog) = parse_model_catalog(&body) else {
-        return Ok(None);
+        store_failed_catalog(&models_url, api_key);
+        return None;
     };
     let resolved = resolve_model_from_catalog(&catalog, provider_api_url, model_id);
-    store_cached_catalog(&models_url, catalog);
-    Ok(Some(resolved))
+    store_cached_catalog(&models_url, api_key, catalog);
+    Some(resolved)
 }
 
 /// 拉一次模型列表。调用前地址里的凭据、`models_url` 推不出来、Key 为空这三件事
@@ -629,6 +696,7 @@ pub async fn fetch_model_list_with_protocol_and_timeout(
     }
 
     let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + timeout;
     let client = build_models_client(timeout)?;
     let response = models_request(&client, models_url, api_key, protocol)
         .send()
@@ -687,10 +755,7 @@ pub async fn fetch_model_list_with_protocol_and_timeout(
             message: format!("从 {host} 获取模型失败（HTTP {status}），可直接手填模型名称。"),
         });
     }
-    // 模型列表才几 KB：Content-Length 老实标超的，看完头就拒掉，不读进内存；
-    // 没标或谎报的，读完按字节数再拒一次（见下）。chunked 无头细水长流的靠总超时兜底，
-    // 和 chat 路径一个待遇：reqwest 构建时没开 `stream` 特性，
-    // 为这一次设置页请求另起流式限流不值得。
+    // 边读边限大小（`Content-Length` 提前拦一次，chunked 也边读边算上限），不把超大响应先读进内存。
     if response.content_length().is_some_and(|len| len > MAX_MODELS_BODY_BYTES) {
         eprintln!(
             "ai-models: {host} · HTTP {status} · body-too-large · {} ms",
@@ -701,40 +766,47 @@ pub async fn fetch_model_list_with_protocol_and_timeout(
             message: format!("{host} 返回的内容过大（超过 1MB），请检查 API URL 是否指错了地方。"),
         });
     }
-    let bytes = response.bytes().await.map_err(|err| {
-        if err.is_timeout() {
-            let seconds = timeout.as_secs().max(1);
-            eprintln!(
-                "ai-models: {host} · body-timeout · {} ms",
-                started.elapsed().as_millis()
-            );
-            CommandError {
-                code: "AI_MODELS_TIMEOUT".into(),
-                message: format!(
-                    "请求超时（{seconds} 秒无响应）：连不上该地址或服务过慢，请检查网络或代理。"
-                ),
+    let bytes = read_bounded_bytes(response, MAX_MODELS_BODY_BYTES as usize, Some(deadline))
+        .await
+        .map_err(|err| match err {
+            BoundedReadError::TooLarge => {
+                eprintln!(
+                    "ai-models: {host} · HTTP {status} · body-too-large · {} ms",
+                    started.elapsed().as_millis()
+                );
+                CommandError {
+                    code: "AI_MODELS_BAD_RESPONSE".into(),
+                    message: format!("{host} 返回的内容过大（超过 1MB），请检查 API URL 是否指错了地方。"),
+                }
             }
-        } else {
-            eprintln!(
-                "ai-models: {host} · body-error · {} ms",
-                started.elapsed().as_millis()
-            );
-            CommandError {
-                code: "AI_MODELS_NETWORK".into(),
-                message: format!("连不上 {host}：请检查网络、代理，以及 API URL 的域名拼写。"),
+            BoundedReadError::Timeout => {
+                let seconds = timeout.as_secs().max(1);
+                eprintln!(
+                    "ai-models: {host} · body-timeout · {} ms",
+                    started.elapsed().as_millis()
+                );
+                CommandError {
+                    code: "AI_MODELS_TIMEOUT".into(),
+                    message: format!(
+                        "请求超时（{seconds} 秒无响应）：连不上该地址或服务过慢，请检查网络或代理。"
+                    ),
+                }
             }
-        }
-    })?;
+            BoundedReadError::Network => {
+                eprintln!(
+                    "ai-models: {host} · body-error · {} ms",
+                    started.elapsed().as_millis()
+                );
+                CommandError {
+                    code: "AI_MODELS_NETWORK".into(),
+                    message: format!("连不上 {host}：请检查网络、代理，以及 API URL 的域名拼写。"),
+                }
+            }
+        })?;
     eprintln!(
         "ai-models: {host} · HTTP {status} · {} ms",
         started.elapsed().as_millis()
     );
-    if bytes.len() as u64 > MAX_MODELS_BODY_BYTES {
-        return Err(CommandError {
-            code: "AI_MODELS_BAD_RESPONSE".into(),
-            message: format!("{host} 返回的内容过大（超过 1MB），请检查 API URL 是否指错了地方。"),
-        });
-    }
     // `from_slice` 失败（含非 UTF-8 / 二进制）一律是“形状不对”，不再误报断连。
     let body: Option<Value> = serde_json::from_slice(&bytes).ok();
 
@@ -758,7 +830,7 @@ pub async fn fetch_model_list_with_protocol_and_timeout(
                 CatalogResolution::Route(_) | CatalogResolution::NotFound => models.push(id),
             }
         }
-        store_cached_catalog(models_url, catalog);
+        store_cached_catalog(models_url, api_key, catalog);
     } else {
         models = chat_models;
     }
@@ -1562,5 +1634,95 @@ mod tests {
         assert_eq!(err.code, "AI_MODELS_HTTP_307");
         origin_handle.join().unwrap();
         assert_eq!(elsewhere_handle.join().unwrap(), "", "x-api-key 不该被重发到另一个来源");
+    }
+
+    #[test]
+    fn catalog_cache_isolates_by_key_hash_and_empty_catalog_replaces_old_entries() {
+        let url = "https://cache-unit-test.example/v1/models";
+        let mut first = HashMap::new();
+        first.insert(
+            "m1".into(),
+            CatalogModel {
+                id: "m1".into(),
+                recommended_api: Some("messages".into()),
+                apis: BTreeMap::from([("messages".into(), Some("https://cache-unit-test.example/anthropic/v1".into()))]),
+                max_output_tokens: None,
+                supports_temperature: Some(true),
+            },
+        );
+        store_cached_catalog(url, "sk-key-a", first);
+
+        // 换了 Key 拿不到旧 Key 的目录。
+        assert!(lookup_cached_catalog(url, "sk-key-b").is_none());
+        assert!(matches!(lookup_cached_catalog(url, "sk-key-a"), Some(CatalogLookup::Ready(m, _)) if m.contains_key("m1")));
+
+        // 空目录整份替换旧缓存，不残留旧条目。
+        store_cached_catalog(url, "sk-key-a", HashMap::new());
+        match lookup_cached_catalog(url, "sk-key-a") {
+            Some(CatalogLookup::Ready(m, _)) => assert!(m.is_empty(), "旧条目不应残留：{m:?}"),
+            _ => panic!("空目录应写入并替换旧缓存"),
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_lookup_uses_same_key_scoped_cache_as_models_fetch_and_negative_caches_unreachable() {
+        // 1. 同一 URL 下换 Key 会分别查目录，且不共用旧 Key 缓存。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let provider_url = format!("http://{addr}/v1/chat/completions");
+        let models_url = format!("http://{addr}/v1/models");
+        let reply_a = json!({
+            "data": [{
+                "id": "m1",
+                "api": { "messages": { "base_url": format!("http://{addr}/anthropic/v1") } },
+                "recommended_api": "messages"
+            }]
+        })
+        .to_string();
+        let reply_b = json!({
+            "data": [{
+                "id": "m1",
+                "api": { "chat-completions": { "base_url": format!("http://{addr}/openai/v1") } },
+                "recommended_api": "chat-completions"
+            }]
+        })
+        .to_string();
+        let server = std::thread::spawn(move || {
+            for body in [reply_a, reply_b] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let payload = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(payload.as_bytes());
+            }
+        });
+
+        // 设置页用 key-a 拉模型列表，应写入 (models_url, hash(key-a)) 缓存。
+        let list = fetch_model_list_with_timeout(&models_url, "sk-key-a", "127.0.0.1", Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(list.models, vec!["m1".to_string()]);
+        // 发请求用 key-a 命中上面写入的缓存（不发新请求），得到 Messages。
+        let route_a = resolve_catalog_route(&provider_url, "sk-key-a", "127.0.0.1", "m1", Duration::from_secs(5)).await;
+        assert!(matches!(route_a, Some(CatalogResolution::Route(r)) if r.protocol == Protocol::Messages));
+        // 换成 key-b 不复用 key-a 的缓存，重新查目录得到 ChatCompletions。
+        let route_b = resolve_catalog_route(&provider_url, "sk-key-b", "127.0.0.1", "m1", Duration::from_secs(5)).await;
+        assert!(matches!(route_b, Some(CatalogResolution::Route(r)) if r.protocol == Protocol::ChatCompletions));
+        server.join().unwrap();
+
+        // 2. 目录端口连不上时返回 None 并负缓存（后续 60 秒内直接返回 None）。
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let dead_url = format!("http://{closed_addr}/v1/chat/completions");
+        let dead_models = format!("http://{closed_addr}/v1/models");
+        assert_eq!(
+            resolve_catalog_route(&dead_url, "sk-dead", "127.0.0.1", "m1", Duration::from_secs(2)).await,
+            None
+        );
+        assert!(matches!(lookup_cached_catalog(&dead_models, "sk-dead"), Some(CatalogLookup::Failed)));
     }
 }

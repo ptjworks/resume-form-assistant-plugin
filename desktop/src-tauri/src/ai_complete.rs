@@ -136,7 +136,7 @@ async fn resolve_route(
         &provider.model,
         catalog_timeout,
     )
-    .await?
+    .await
     {
         Some(CatalogResolution::Route(route)) => Ok(route),
         Some(CatalogResolution::UnsupportedProtocol(proto)) => Err(CommandError {
@@ -187,20 +187,43 @@ fn build_request_body(route: &ResolvedRoute, model: &str, system: &str, user: &s
     }
 }
 
-/// 收件箱「AI 整理」发请求用：保持 60 秒非流式硬超时，同时按地址后缀或 OpenCode Go 模型目录选协议。
+/// 收件箱「AI 整理」发请求用：保持 60 秒非流式硬超时（查模型目录的时间算在这 60 秒内），
+/// 同时按地址后缀或 OpenCode Go 模型目录选协议。
 pub async fn complete_evidence(
     provider: &AiProvider,
     key: &str,
     chat_body: &Value,
 ) -> Result<String, CommandError> {
-    let host = host_of(&provider.api_url);
-    let route = resolve_route(
+    complete_evidence_with_budget(
         provider,
         key,
-        &host,
-        Duration::from_secs(ai_models::MODELS_TIMEOUT_SECONDS),
+        chat_body,
+        Duration::from_secs(crate::ai_client::TIMEOUT_SECONDS),
+        ai_models::CATALOG_LOOKUP_TIMEOUT,
     )
-    .await?;
+    .await
+}
+
+async fn complete_evidence_with_budget(
+    provider: &AiProvider,
+    key: &str,
+    chat_body: &Value,
+    total_budget: Duration,
+    catalog_cap: Duration,
+) -> Result<String, CommandError> {
+    let started = std::time::Instant::now();
+    let host = host_of(&provider.api_url);
+    let catalog_timeout = catalog_cap.min(total_budget);
+    let route = resolve_route(provider, key, &host, catalog_timeout).await?;
+    let remaining = total_budget.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        let seconds = total_budget.as_secs().max(1);
+        crate::ai_client::log_line(&host, &provider.model, "timeout", started);
+        return Err(CommandError {
+            code: "AI_TIMEOUT".into(),
+            message: format!("等了 {seconds} 秒还没有返回，这次没有产生建议（{host} · {}）。", provider.model),
+        });
+    }
     let body = match route.protocol {
         Protocol::ChatCompletions => chat_body.clone(),
         Protocol::Messages => {
@@ -223,7 +246,7 @@ pub async fn complete_evidence(
             build_request_body(&route, &provider.model, &system_parts.join("\n"), &user_parts.join("\n"))
         }
     };
-    let client = ChatClient::new()?;
+    let client = ChatClient::with_timeout(remaining)?;
     client
         .send(route.protocol, &route.api_url, key, &host, &provider.model, &body)
         .await
@@ -247,24 +270,56 @@ pub async fn complete_timed(
     user: &str,
     limits: StreamLimits,
 ) -> (Result<String, CommandError>, Timing) {
+    complete_timed_with_catalog_cap(
+        provider,
+        key,
+        system,
+        user,
+        limits,
+        ai_models::CATALOG_LOOKUP_TIMEOUT,
+    )
+    .await
+}
+
+async fn complete_timed_with_catalog_cap(
+    provider: &AiProvider,
+    key: &str,
+    system: &str,
+    user: &str,
+    limits: StreamLimits,
+    catalog_cap: Duration,
+) -> (Result<String, CommandError>, Timing) {
     if let Err(err) = check_sizes(system, user) {
         return (Err(err), Timing::default());
     }
+    let started = std::time::Instant::now();
     let host = host_of(&provider.api_url);
-    let catalog_timeout = Duration::from_secs(ai_models::MODELS_TIMEOUT_SECONDS).min(limits.first_reply);
+    let catalog_timeout = catalog_cap.min(limits.first_reply).min(limits.total);
     let route = match resolve_route(provider, key, &host, catalog_timeout).await {
         Ok(route) => route,
-        Err(err) => {
-            let timing = if err.code == "AI_TIMEOUT" {
-                Timing { first_byte: None, timeout_stage: Some(TimeoutStage::FirstByte) }
-            } else {
-                Timing::default()
-            };
-            return (Err(err), timing);
-        }
+        Err(err) => return (Err(err), Timing::default()),
+    };
+    let elapsed = started.elapsed();
+    let remaining_first_reply = limits.first_reply.saturating_sub(elapsed);
+    let remaining_total = limits.total.saturating_sub(elapsed);
+    if remaining_first_reply.is_zero() || remaining_total.is_zero() {
+        let seconds = limits.first_reply.min(limits.total).as_secs().max(1);
+        crate::ai_client::log_line(&host, &provider.model, "timeout", started);
+        return (
+            Err(CommandError {
+                code: "AI_TIMEOUT".into(),
+                message: format!("等了 {seconds} 秒还没有返回，这次没有产生建议（{host} · {}）。", provider.model),
+            }),
+            Timing { first_byte: None, timeout_stage: Some(TimeoutStage::FirstByte) },
+        );
+    }
+    let adjusted_limits = StreamLimits {
+        first_reply: remaining_first_reply,
+        idle: limits.idle.min(remaining_total),
+        total: remaining_total,
     };
     let body = build_request_body(&route, &provider.model, system, user);
-    let client = match ChatClient::streaming(limits) {
+    let client = match ChatClient::streaming(adjusted_limits) {
         Ok(client) => client,
         Err(err) => return (Err(err), Timing::default()),
     };
@@ -865,5 +920,168 @@ mod tests {
         assert_eq!(body["max_tokens"], DEFAULT_MESSAGES_MAX_TOKENS);
         assert_eq!(body["messages"], json!([{ "role": "user", "content": "恭喜录用" }]));
         assert!(body.get("stream").is_none(), "证据整理保持非流式：{body}");
+    }
+
+    #[tokio::test]
+    async fn catalog_failures_fall_back_to_chat_completions_and_negative_cache_skips_retrying_models() {
+        #[derive(Clone, Copy)]
+        enum CatalogMode {
+            Timeout,
+            Disconnect,
+            Status429,
+            Status500,
+        }
+
+        for (tag, mode) in [
+            ("timeout", CatalogMode::Timeout),
+            ("disconnect", CatalogMode::Disconnect),
+            ("429", CatalogMode::Status429),
+            ("500", CatalogMode::Status500),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let url = format!("http://{addr}/zen/go/v1/chat/completions");
+
+            // 每次场景跑两轮 complete：预期服务器只收到 3 次连接（1 次 /models 失败 + 2 次 /chat/completions；
+            // 第二轮命中 60 秒负缓存，不再访问 /models）。
+            let server = std::thread::spawn(move || {
+                let mut paths = Vec::new();
+                for _ in 0..3 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let req = read_http_request(&mut stream);
+                    let first = req.lines().next().unwrap_or("").to_string();
+                    paths.push(first.clone());
+                    if first.starts_with("GET /zen/go/v1/models ") {
+                        match mode {
+                            CatalogMode::Timeout => {
+                                // 占住连接超过目录超时（200ms），客户端超时后应退回 chat/completions。
+                                std::thread::sleep(Duration::from_millis(500));
+                            }
+                            CatalogMode::Disconnect => {
+                                // 直接断开不回字节，模拟目录接口断网/重置。
+                                drop(stream);
+                            }
+                            CatalogMode::Status429 => {
+                                let reply = "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                                let _ = stream.write_all(reply.as_bytes());
+                            }
+                            CatalogMode::Status500 => {
+                                let reply = "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                                let _ = stream.write_all(reply.as_bytes());
+                            }
+                        }
+                    } else if first.starts_with("POST /zen/go/v1/chat/completions ") {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"fallback-ok\"}}]}\n\ndata: [DONE]\n\n";
+                        let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}");
+                        stream.write_all(reply.as_bytes()).unwrap();
+                    } else {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                    }
+                }
+                paths
+            });
+
+            let preset_provider = AiProvider {
+                id: format!("oc-{tag}"),
+                name: "OpenCode Go".into(),
+                api_url: url,
+                model: "deepseek-v4.1-flash".into(),
+                preset: Some(OPENCODE_GO_PRESET_ID.into()),
+            };
+            let limits = StreamLimits {
+                first_reply: Duration::from_secs(5),
+                idle: Duration::from_secs(2),
+                total: Duration::from_secs(5),
+            };
+            let (first, _) = complete_timed_with_catalog_cap(
+                &preset_provider,
+                &format!("sk-{tag}"),
+                "SYS",
+                "USER",
+                limits,
+                Duration::from_millis(200),
+            )
+            .await;
+            assert_eq!(first.unwrap(), "fallback-ok", "场景 {tag} 首轮应退回 chat/completions");
+
+            let second_started = std::time::Instant::now();
+            let (second, _) = complete_timed_with_catalog_cap(
+                &preset_provider,
+                &format!("sk-{tag}"),
+                "SYS",
+                "USER",
+                limits,
+                Duration::from_millis(200),
+            )
+            .await;
+            assert_eq!(second.unwrap(), "fallback-ok", "场景 {tag} 二轮应命中负缓存直接发 chat/completions");
+            if matches!(mode, CatalogMode::Timeout) {
+                assert!(
+                    second_started.elapsed() < Duration::from_millis(180),
+                    "负缓存期间不应再次白等目录超时：{:?}",
+                    second_started.elapsed()
+                );
+            }
+
+            let paths = server.join().unwrap();
+            assert_eq!(
+                paths.iter().filter(|p| p.starts_with("GET /zen/go/v1/models ")).count(),
+                1,
+                "场景 {tag} 负缓存期间不应第二次请求 /models：{paths:?}"
+            );
+            assert_eq!(
+                paths.iter().filter(|p| p.starts_with("POST /zen/go/v1/chat/completions ")).count(),
+                2,
+                "场景 {tag} 两轮都应发到 /chat/completions：{paths:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn evidence_completion_counts_catalog_time_inside_total_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/zen/go/v1/chat/completions");
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                let first = req.lines().next().unwrap_or("");
+                if first.starts_with("GET /zen/go/v1/models ") {
+                    std::thread::sleep(Duration::from_millis(350));
+                    let body = r#"{"data":[]}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes());
+                } else {
+                    // 生成等 700ms；如果目录耗时 350ms 算在 600ms 总时限里，这里应在约 250ms 后超时，而不是再等满 600ms。
+                    std::thread::sleep(Duration::from_millis(700));
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+                }
+            }
+        });
+        let preset_provider = AiProvider {
+            id: "oc-budget".into(),
+            name: "OpenCode Go".into(),
+            api_url: url,
+            model: "m1".into(),
+            preset: Some(OPENCODE_GO_PRESET_ID.into()),
+        };
+        let started = std::time::Instant::now();
+        let err = complete_evidence_with_budget(
+            &preset_provider,
+            "sk-budget",
+            &json!({ "model": "m1", "messages": [{ "role": "user", "content": "hi" }] }),
+            Duration::from_millis(600),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.code, "AI_TIMEOUT");
+        assert!(elapsed < Duration::from_millis(850), "目录耗时应计入总时限，实际耗时 {elapsed:?}");
+        let _ = server.join();
     }
 }

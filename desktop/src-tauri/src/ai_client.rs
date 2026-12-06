@@ -162,11 +162,7 @@ pub struct ChatClient {
 }
 
 impl ChatClient {
-    pub fn new() -> Result<Self, CommandError> {
-        Self::with_timeout(Duration::from_secs(TIMEOUT_SECONDS))
-    }
-
-    /// 超时可注入：测试里等 60 秒没有意义。
+    /// 超时可注入：证据整理按总时限剩余时间建客户端，测试里也不用等 60 秒。
     pub fn with_timeout(timeout: Duration) -> Result<Self, CommandError> {
         let connects = Connects::default();
         Ok(Self { inner: build_client(Some(timeout), &connects)?, timeout, stream: None, connects })
@@ -424,59 +420,62 @@ fn too_large(host: &str) -> CommandError {
     }
 }
 
-/// 额度/余额用完的判定（口径与 `scripts/lib/model-client.mjs` 一致）。
+/// 额度/余额用完的判定：只有明确证据才归 `AI_HTTP_402`，避免把每分钟限流或并发上限误判成额度用完。
 /// 服务商正文只在这里做分类，**绝不放进报错文案或日志里**。
 struct ErrorPatterns {
-    go_usage_limit: Regex,
-    quota_words: Regex,
-    credit_400_words: Regex,
-    limit_hit: Regex,
+    explicit_quota: Regex,
     rate_words: Regex,
-    named_limit: Regex,
 }
 
 fn error_patterns() -> &'static ErrorPatterns {
     static PATTERNS: OnceLock<ErrorPatterns> = OnceLock::new();
     PATTERNS.get_or_init(|| ErrorPatterns {
-        go_usage_limit: Regex::new("GoUsageLimitError").expect("go usage limit pattern"),
-        quota_words: Regex::new(
-            r"(?i)GoUsageLimitError|limitName|quota|usage[ _-]?limit|allowance|subscription limit|insufficient[ _-]?(?:balance|credit|funds|quota)|out of credits|credit balance|额度|限额|配额|余额不足|用完|用尽",
+        explicit_quota: Regex::new(
+            r"(?i)GoUsageLimitError|credit\s+balance|insufficient[ _-]?(?:balance|credits?|funds|quota)|out\s+of\s+credits|\b(?:rolling|weekly|monthly)\s+usage\s+limit\b|余额不足|额度(?:已)?(?:用完|用尽|不足)|配额(?:已)?(?:用完|用尽|不足)",
         )
-        .expect("quota words pattern"),
-        credit_400_words: Regex::new(
-            r"(?i)GoUsageLimitError|credit balance|out of credits|insufficient[ _-]?(?:balance|credit|funds|quota)|余额不足|额度(?:不足|已用完|用完|用尽)",
-        )
-        .expect("credit 400 pattern"),
-        limit_hit: Regex::new(
-            r"(?i)limit[^.\n]{0,40}(?:reached|exceeded|hit|used up)|(?:reached|exceeded|hit)[^.\n]{0,40}limit",
-        )
-        .expect("limit hit pattern"),
+        .expect("explicit quota pattern"),
         rate_words: Regex::new(
             r"(?i)rate[ _-]?limit|too many requests|(?:requests|tokens)\s+per\s+(?:minute|second|hour|min|sec)\b|\b[RT]PM\b",
         )
         .expect("rate words pattern"),
-        named_limit: Regex::new(
-            r#"(?i)"limitName"\s*:\s*"(?:rolling|weekly|monthly)"|\b(?:rolling|weekly|monthly)\s+(?:usage\s+)?(?:limit|quota|allowance)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:reached|exceeded|hit|used up|exhausted)"#,
-        )
-        .expect("named limit pattern"),
     })
 }
 
-pub(crate) fn looks_like_quota(body: &str) -> bool {
-    let patterns = error_patterns();
-    if patterns.go_usage_limit.is_match(body) {
-        return true;
-    }
-    if patterns.rate_words.is_match(body) {
-        return patterns.named_limit.is_match(body);
-    }
-    patterns.quota_words.is_match(body) || patterns.limit_hit.is_match(body)
+fn is_quota_error_code(code: &str) -> bool {
+    matches!(
+        code,
+        "gousagelimiterror"
+            | "insufficient_quota"
+            | "quota_exceeded"
+            | "insufficient_balance"
+            | "insufficient_credits"
+            | "credit_balance_too_low"
+            | "billing_hard_limit_reached"
+            | "usage_limit_exceeded"
+    )
 }
 
-/// HTTP 400 多半是参数或单次 token 超限，不能按泛泛的 `limit exceeded` 判成额度用完；
-/// 只认 OpenCode 的 `GoUsageLimitError` 以及 Anthropic / 中转站明说余额、额度用完的提示。
-fn looks_like_400_quota(body: &str) -> bool {
-    error_patterns().credit_400_words.is_match(body)
+fn has_structured_quota_code(parsed: &Value) -> bool {
+    [
+        parsed.pointer("/error/code"),
+        parsed.pointer("/error/type"),
+        parsed.pointer("/code"),
+        parsed.pointer("/type"),
+        parsed.pointer("/name"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .any(|value| is_quota_error_code(&value.trim().to_ascii_lowercase()))
+}
+
+fn looks_like_quota(body: &str) -> bool {
+    if let Ok(parsed) = serde_json::from_str::<Value>(body) {
+        if has_structured_quota_code(&parsed) {
+            return true;
+        }
+    }
+    error_patterns().explicit_quota.is_match(body)
 }
 
 async fn read_error_body(mut response: reqwest::Response, by: Option<tokio::time::Instant>) -> String {
@@ -500,12 +499,9 @@ async fn read_error_body(mut response: reqwest::Response, by: Option<tokio::time
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-pub(crate) fn http_status_error(status: u16, body: &str, host: &str) -> CommandError {
-    let quota = match status {
-        400 => looks_like_400_quota(body),
-        401 | 403 | 429 => looks_like_quota(body),
-        _ => false,
-    };
+fn http_status_error(status: u16, body: &str, host: &str) -> CommandError {
+    // 401/403 一律保持鉴权/权限错误，不做额度判断；400/429 只在明确额度证据出现时才归 402。
+    let quota = matches!(status, 400 | 429) && looks_like_quota(body);
     if quota {
         return CommandError {
             code: "AI_HTTP_402".into(),
@@ -537,7 +533,7 @@ async fn checked_status(
     let status = response.status();
     let code = status.as_u16();
     if !status.is_success() {
-        let body = if matches!(code, 400 | 401 | 403 | 429) {
+        let body = if matches!(code, 400 | 429) {
             read_error_body(response, by).await
         } else {
             String::new()
@@ -559,15 +555,19 @@ async fn checked_status(
     Ok(response)
 }
 
-/// 边读边限大小地读完整段正文。`by` 为空时靠客户端自己的总超时；`seconds` 只用于报错文案。
-async fn read_body(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundedReadError {
+    TooLarge,
+    Timeout,
+    Network,
+}
+
+/// 边读边限大小地读完响应体，避免 chunked 响应先把整块读进内存再截（供 `ai_client` 和 `ai_models` 共用）。
+pub(crate) async fn read_bounded_bytes(
     mut response: reqwest::Response,
+    max_bytes: usize,
     by: Option<tokio::time::Instant>,
-    seconds: Duration,
-    host: &str,
-    model: &str,
-    started: Instant,
-) -> Result<Vec<u8>, CommandError> {
+) -> Result<Vec<u8>, BoundedReadError> {
     let mut bytes = Vec::new();
     loop {
         let next = match by {
@@ -576,22 +576,40 @@ async fn read_body(
         };
         match next {
             Some(Ok(Some(chunk))) => {
-                if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    log_line(host, model, "body-too-large", started);
-                    return Err(too_large(host));
+                if bytes.len() + chunk.len() > max_bytes {
+                    return Err(BoundedReadError::TooLarge);
                 }
                 bytes.extend_from_slice(&chunk);
             }
             Some(Ok(None)) => return Ok(bytes),
-            Some(Err(err)) if !err.is_timeout() => {
-                log_line(host, model, "body-error", started);
-                return Err(network_error(host));
-            }
-            // 客户端总超时，或者 `by` 到了。
-            Some(Err(_)) | None => {
-                log_line(host, model, "body-timeout", started);
-                return Err(timeout_error(seconds.as_secs(), host, model));
-            }
+            Some(Err(err)) if !err.is_timeout() => return Err(BoundedReadError::Network),
+            Some(Err(_)) | None => return Err(BoundedReadError::Timeout),
+        }
+    }
+}
+
+/// 边读边限大小地读完整段正文。`by` 为空时靠客户端自己的总超时；`seconds` 只用于报错文案。
+async fn read_body(
+    response: reqwest::Response,
+    by: Option<tokio::time::Instant>,
+    seconds: Duration,
+    host: &str,
+    model: &str,
+    started: Instant,
+) -> Result<Vec<u8>, CommandError> {
+    match read_bounded_bytes(response, MAX_RESPONSE_BYTES, by).await {
+        Ok(bytes) => Ok(bytes),
+        Err(BoundedReadError::TooLarge) => {
+            log_line(host, model, "body-too-large", started);
+            Err(too_large(host))
+        }
+        Err(BoundedReadError::Network) => {
+            log_line(host, model, "body-error", started);
+            Err(network_error(host))
+        }
+        Err(BoundedReadError::Timeout) => {
+            log_line(host, model, "body-timeout", started);
+            Err(timeout_error(seconds.as_secs(), host, model))
         }
     }
 }
@@ -607,23 +625,44 @@ enum UpstreamKind {
 }
 
 fn classify_upstream_error(event: &Value) -> UpstreamKind {
+    // 先看结构化的 error.type / error.code，额度文案只作兜底。
+    let error_type = event
+        .pointer("/error/type")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let error_code = event
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    match error_type.as_deref() {
+        Some("authentication_error") => return UpstreamKind::Auth,
+        Some("permission_error") => return UpstreamKind::Forbidden,
+        Some("overloaded_error") => return UpstreamKind::Overloaded,
+        Some(t) if is_quota_error_code(t) => return UpstreamKind::Quota,
+        Some("rate_limit_error") | Some("rate_limit_exceeded") => {
+            if error_code.as_deref().is_some_and(is_quota_error_code) {
+                return UpstreamKind::Quota;
+            }
+            return UpstreamKind::RateLimited;
+        }
+        _ => {}
+    }
+    if let Some(code) = error_code.as_deref() {
+        if is_quota_error_code(code) {
+            return UpstreamKind::Quota;
+        }
+        if matches!(code, "rate_limit_error" | "rate_limit_exceeded") {
+            return UpstreamKind::RateLimited;
+        }
+    }
     let raw = event.to_string();
     if looks_like_quota(&raw) {
         return UpstreamKind::Quota;
     }
-    let error_type = event
-        .pointer("/error/type")
-        .or_else(|| event.pointer("/error/code"))
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
-    match error_type.as_deref() {
-        Some("authentication_error") => UpstreamKind::Auth,
-        Some("permission_error") => UpstreamKind::Forbidden,
-        Some("rate_limit_error") | Some("rate_limit_exceeded") => UpstreamKind::RateLimited,
-        Some("overloaded_error") => UpstreamKind::Overloaded,
-        _ if error_patterns().rate_words.is_match(&raw) => UpstreamKind::RateLimited,
-        _ => UpstreamKind::Other,
+    if error_patterns().rate_words.is_match(&raw) {
+        return UpstreamKind::RateLimited;
     }
+    UpstreamKind::Other
 }
 
 fn upstream_error(kind: UpstreamKind, host: &str) -> CommandError {
@@ -696,6 +735,8 @@ enum StreamFault {
     Malformed,
     /// 服务商在流里发来了 `error`（生成到一半出错）。
     Upstream(UpstreamKind),
+    /// Messages 流没收到 `message_stop` 就断开连接。
+    Truncated,
     Empty,
 }
 
@@ -715,6 +756,13 @@ fn stream_failed(fault: StreamFault, host: &str, model: &str, started: Instant) 
         StreamFault::Upstream(kind) => {
             log_line(host, model, "stream-error", started);
             upstream_error(kind, host)
+        }
+        StreamFault::Truncated => {
+            log_line(host, model, "stream-truncated", started);
+            CommandError {
+                code: "AI_NETWORK".into(),
+                message: format!("{host} 在生成途中断开连接，这次没有产生建议。"),
+            }
         }
         StreamFault::Empty => {
             log_line(host, model, "stream-empty", started);
@@ -834,10 +882,14 @@ impl StreamText {
     }
 
     /// 流结束（`[DONE]`、`message_stop` 或对方正常关闭连接）后取正文。
+    /// Messages 协议必须收到 `message_stop` 才算完整；中途 EOF 算断开失败，不交回半截正文。
     fn finish(mut self) -> Result<String, StreamFault> {
         if !self.done && !self.line.is_empty() {
             let line = std::mem::take(&mut self.line);
             self.take_line(&line)?;
+        }
+        if self.protocol == Protocol::Messages && !self.done {
+            return Err(StreamFault::Truncated);
         }
         if self.content.trim().is_empty() {
             return Err(StreamFault::Empty);
@@ -1511,7 +1563,38 @@ mod tests {
             serde_json::json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "[]" } }),
         );
         text.feed(content_ev.as_bytes()).unwrap();
+        let stop_ev = messages_event("message_stop", serde_json::json!({ "type": "message_stop" }));
+        text.feed(stop_ev.as_bytes()).unwrap();
         assert_eq!(text.finish().unwrap(), "[]");
+    }
+
+    #[tokio::test]
+    async fn messages_stream_ending_without_message_stop_fails_instead_of_returning_partial_text() {
+        let mut text = StreamText::new(Protocol::Messages);
+        text.feed(
+            messages_event(
+                "content_block_delta",
+                serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "半截正文" } }),
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(text.finish().unwrap_err(), StreamFault::Truncated);
+
+        // 真实 HTTP 路径：服务端发完半截 text_delta 直接关连接，不发 message_stop。
+        let steps = vec![
+            (0, messages_event("message_start", serde_json::json!({ "type": "message_start", "message": {} }))),
+            (0, messages_event("content_block_delta", serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "半截正文" } }))),
+        ];
+        let (url, server) = serve_paced(SSE_HEAD, steps);
+        let client = ChatClient::streaming(limits(5_000, 1_000, 5_000)).unwrap();
+        let err = client
+            .send(Protocol::Messages, &url, "sk-ant-test", "api.anthropic.com", "m1", &serde_json::json!({}))
+            .await
+            .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(err.code, "AI_NETWORK");
+        assert!(err.message.contains("断开"), "{}", err.message);
     }
 
     #[tokio::test]
@@ -1519,21 +1602,33 @@ mod tests {
         let cases = [
             (
                 "401 Unauthorized",
-                serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "invalid x-api-key sk-secret" } }),
+                serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "invalid x-api-key sk-secret, check your quota" } }),
                 "AI_HTTP_401",
                 "Key 不对或没有权限",
             ),
             (
                 "403 Forbidden",
-                serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "not allowed" } }),
+                serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "本月额度已用完，insufficient balance" } }),
                 "AI_HTTP_403",
                 "Key 不对或没有权限",
             ),
             (
-                "403 Forbidden",
-                serde_json::json!({ "error": { "message": "本月额度已用完" } }),
+                "402 Payment Required",
+                serde_json::json!({ "error": { "message": "payment required" } }),
                 "AI_HTTP_402",
                 "额度或余额不足",
+            ),
+            (
+                "429 Too Many Requests",
+                serde_json::json!({ "error": { "message": "Token limit exceeded for this minute" } }),
+                "AI_HTTP_429",
+                "限流",
+            ),
+            (
+                "429 Too Many Requests",
+                serde_json::json!({ "error": { "message": "Concurrent request limit exceeded" } }),
+                "AI_HTTP_429",
+                "限流",
             ),
             (
                 "429 Too Many Requests",
@@ -1543,7 +1638,19 @@ mod tests {
             ),
             (
                 "429 Too Many Requests",
+                serde_json::json!({ "error": { "code": "insufficient_quota", "message": "You exceeded your current quota" } }),
+                "AI_HTTP_402",
+                "额度或余额不足",
+            ),
+            (
+                "429 Too Many Requests",
                 serde_json::json!({ "type": "error", "error": { "type": "GoUsageLimitError", "message": "Weekly usage limit reached", "limitName": "weekly" } }),
+                "AI_HTTP_402",
+                "额度或余额不足",
+            ),
+            (
+                "429 Too Many Requests",
+                serde_json::json!({ "error": { "message": "账户余额不足，请充值" } }),
                 "AI_HTTP_402",
                 "额度或余额不足",
             ),
@@ -1585,10 +1692,12 @@ mod tests {
     #[tokio::test]
     async fn messages_stream_error_events_map_to_matching_codes_without_leaking_body() {
         let cases = [
-            (serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "bad key secret" } }), "AI_HTTP_401"),
-            (serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "forbidden secret" } }), "AI_HTTP_403"),
-            (serde_json::json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down secret" } }), "AI_HTTP_429"),
+            // 先看 error.type：即使 message 里出现余额/额度词，仍先按 authentication_error / rate_limit_error 分类。
+            (serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": "bad key secret, credit balance" } }), "AI_HTTP_401"),
+            (serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": "forbidden secret, insufficient balance" } }), "AI_HTTP_403"),
+            (serde_json::json!({ "type": "error", "error": { "type": "rate_limit_error", "message": "slow down secret, weekly usage limit" } }), "AI_HTTP_429"),
             (serde_json::json!({ "type": "error", "error": { "type": "GoUsageLimitError", "message": "weekly limit secret", "limitName": "weekly" } }), "AI_HTTP_402"),
+            (serde_json::json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "Your credit balance is too low secret" } }), "AI_HTTP_402"),
             (serde_json::json!({ "type": "error", "error": { "type": "overloaded_error", "message": "overloaded secret" } }), "AI_HTTP_529"),
             (serde_json::json!({ "type": "error", "error": { "type": "api_error", "message": "internal secret" } }), "AI_BAD_RESPONSE"),
         ];
@@ -1610,14 +1719,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stalled_401_error_body_still_reports_401_not_timeout() {
-        let head = b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n".to_vec();
-        let (url, _server) = serve_after(0, head);
-        let client = ChatClient::streaming(limits(500, 500, 2_000)).unwrap();
-        let err = client
-            .send(Protocol::Messages, &url, "sk-bad", "api.anthropic.com", "m1", &serde_json::json!({}))
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "AI_HTTP_401");
+    async fn a_stalled_401_or_429_error_body_still_reports_original_status_not_timeout() {
+        for (head, expected) in [
+            ("HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n", "AI_HTTP_401"),
+            ("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n", "AI_HTTP_429"),
+        ] {
+            let (url, _server) = serve_after(0, head.as_bytes().to_vec());
+            let client = ChatClient::streaming(limits(500, 500, 2_000)).unwrap();
+            let err = client
+                .send(Protocol::Messages, &url, "sk-bad", "api.anthropic.com", "m1", &serde_json::json!({}))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, expected);
+        }
     }
 }
