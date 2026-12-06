@@ -913,3 +913,52 @@ test("#674 the follow-on finds the consent unreadable at the second read: it ask
   assert.equal(page.aiCalls("AI_ANALYZE_PAGE").length, 0);
   assert.equal((await page.status()).deepAsk, true);
 });
+
+test("#674 a sync check that rewrites the diagnostics keeps one copy of the normal fill's lines", async () => {
+  let normal = "";
+  const page = deepPage({ existing: ["", "", ""], fillProbe: customControlsProbe, analyze: threeFields,
+    fill: (message) => { if (message.tier) normal = page.diagnosticsText.value; return firstOnly(message); } });
+  await oneClick(page);
+  assert.equal((await page.settle(ended)).phase, "completed");
+  const session = page.helpers.getFillSession();
+  for (let i = 0; i < 2; i++) {
+    session.unsyncedControls.add({ isConnected: false });
+    page.helpers.checkUnsyncedControls(session, null);
+  }
+  const text = page.diagnosticsText.value;
+  assert.equal(text.split(normal).length - 1, 1, "the normal fill's block appears once");
+  assert.ok(text.startsWith(normal));
+});
+
+test("#674 an expired answer also closes the question it found, so the card does not come back", async () => {
+  const page = deepPage({ consent: false, existing: ["", ""], fillProbe: customControlsProbe, fill: firstOnly, analyze: threeFields });
+  await oneClick(page);
+  await tick();
+  const reply = await page.ask({ action: "consent", source: "ask", askId: "an-older-question" });
+  assert.equal(reply.expired, true);
+  assert.equal((await page.status()).deepAsk, false, "no card comes back to undo the saved agreement");
+  assert.equal(JSON.stringify(page.storageData.deepAnalysisConsent), JSON.stringify({ version: 2, auto: true }));
+});
+
+test("#674 重新分析 after a new fill or a new address is a manual re-analysis; after the follow-on's own fill it stays the follow-on", async () => {
+  // 接着的深度分析在填写那一步失败：重新分析仍只填空题（它自己的填写开了新会话，也算同一次）。
+  let strong = 0;
+  const page = deepPage({ existing: ["", "", ""], fillProbe: customControlsProbe, analyze: threeFields,
+    fill: (message) => (message.tier && ++strong === 1 ? { success: false, error: "AI 请求超时。", diagnostics: { calls: 1, errorCode: "timeout" } } : firstOnly(message)) });
+  await oneClick(page);
+  assert.equal((await page.settle(ended)).phase, "failed");
+  assert.equal((await page.ask({ action: "retry" })).ok, true);
+  const again = await page.settle(ended);
+  assert.equal(again.auto, true, again.message);
+
+  // 等的期间换了网址：按手动重新分析，不带旧的项数，也不只填空题。
+  const moved = deepPage({ existing: ["", "", ""], fillProbe: customControlsProbe, fill: firstOnly,
+    analyze: (() => { let n = 0; return () => (++n === 1 ? { success: false, errorCode: "timeout", error: "超时" } : threeFields()); })() });
+  await oneClick(moved);
+  assert.equal((await moved.settle(ended)).phase, "failed");
+  moved.location.href = "https://jobs.example.test/apply/step-2";
+  assert.equal((await moved.ask({ action: "retry" })).ok, true);
+  const manual = await moved.settle(ended);
+  assert.equal(manual.auto, false);
+  assert.equal("filledIds" in moved.aiCalls("AI_FILL").at(-1), false, "a manual run is not limited to empty fields");
+});

@@ -55,7 +55,7 @@ test("#674 the popup switch: off until read, shows ask as off with a note, saves
   assert.match(markup, /<input type="checkbox" id="deep-auto-toggle" disabled>/, "off and locked until the setting is read");
   assert.match(markup, /结构和字段名/);
   assert.match(markup, /强模型/);
-  const open = async (state) => {
+  const open = async (state, failSave = false) => {
     const dom = new JSDOM(html.replace(/<script src="[^"]+"><\/script>/g, ""), { runScripts: "outside-only" });
     const sent = [];
     const changed = [];
@@ -65,7 +65,10 @@ test("#674 the popup switch: off until read, shows ask as off with a note, saves
         sendMessage: async (message) => {
           sent.push(message);
           if (message.type === "DEEP_AUTO_STATUS") return state === "unreadable" ? null : { ok: true, state };
-          if (message.type === "DEEP_AUTO_SET") { state = message.enabled === true ? "on" : "off"; return { ok: true, state }; }
+          if (message.type === "DEEP_AUTO_SET") {
+            if (failSave) return { ok: false };
+            state = message.enabled === true ? "on" : "off"; return { ok: true, state };
+          }
           if (message.type === "AI_SEND_VALUES_STATUS") return { ok: true, enabled: false };
           return null;
         }
@@ -114,4 +117,12 @@ test("#674 the popup switch: off until read, shows ask as off with a note, saves
   const asked = await open("ask");
   await asked.reread("off");
   assert.equal(asked.result.textContent, "");
+
+  // 还没选过时保存失败：「没保存上」不被重新读取盖成「还没选过」。
+  const failing = await open("ask", true);
+  failing.toggle.checked = true;
+  failing.toggle.dispatchEvent(new failing.dom.window.Event("change"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(failing.toggle.checked, false, "the switch shows what is stored");
+  assert.match(failing.result.textContent, /没保存上/);
 });

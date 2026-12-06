@@ -1420,3 +1420,18 @@ test("#674 an automatic run that clicked 编辑 first names the normal fill's co
   const quiet = await empty.settle(finished);
   assert.equal(quiet.message, "已完成：编辑 1 处。常规填写已填 3 项。深度分析找到的题都已经有内容，没有再填。");
 });
+
+test("#674 retry keeps the follow-on only while the fill that started it is still current; otherwise it is a manual run", async () => {
+  let current = true;
+  const h = harness({ analyze: async (request) => { h.calls.analyze.push(request); return { success: false, errorCode: "timeout", error: "超时" }; } });
+  await h.controller.start({ auto: true, before: { filled: 5 }, still: () => current });
+  await h.settle(finished);
+  assert.equal((await h.controller.retry()).ok, true);
+  assert.equal(h.controller.describe().auto, true, "same fill, same address: still the follow-on");
+  await h.settle(finished);
+  current = false;
+  assert.equal((await h.controller.retry()).ok, true);
+  const manual = h.controller.describe();
+  assert.equal(manual.auto, false, "another fill or another address: a manual re-analysis");
+  assert.equal(manual.before, null, "the old normal-fill count is not carried over");
+});

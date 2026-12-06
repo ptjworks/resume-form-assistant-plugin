@@ -2036,6 +2036,10 @@
     if (deepAsk && (deepAsk.href !== location.href || deepAsk.session !== fillSession)) deepAsk = null;
     return Boolean(deepAsk);
   }
+  // 发起接着的深度分析的那次填写是否还是当前的：同一网址，当前会话是它本身或它接着做的填写。
+  function sameFill(session, href) {
+    return Boolean(session) && location.href === href && (fillSession === session || fillSession?.followsFill === session);
+  }
   // 侧栏答的还是不是现在这一次询问。
   function deepAskMatches(ask, askId) {
     return Boolean(ask) && typeof askId === "string" && askId === ask.id && deepAskOpen() && deepAsk === ask;
@@ -2078,7 +2082,7 @@
     }
     if (state.aiBusy || deepActive() || repeatActive()) return;
     // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，也不开始。
-    const started = await controller.start({ auto: true, before, still: () => fillSession === session && location.href === href });
+    const started = await controller.start({ auto: true, before, still: () => sameFill(session, href) });
     // 第二次没读到同意（读失败当没选过）：和没选过一样在侧栏问，不悄悄放弃。
     if (started?.error === "consent_required" && fillSession === session && location.href === href) {
       deepAsk = { id: newRequestId(), href, session, before };
@@ -2356,6 +2360,8 @@
         } catch {
           return { ok: false, error: "没能记住你的选择，请重试。", saveFailed: true };
         }
+        // 挂着的询问一起收起：同意已经记下了，卡片不再弹回来让用户点「不用了」反过来。
+        if (asked && deepAsk === asked) deepAsk = null;
         return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
       }
       if (action === "consent") {
@@ -2366,11 +2372,13 @@
         }
       }
       if (fromAsk) {
-        if (!deepAskMatches(asked, message?.askId)) return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
+        if (!deepAskMatches(asked, message?.askId)) {
+          if (deepAsk === asked) deepAsk = null;
+          return { ok: true, expired: true, message: DEEP_ASK_EXPIRED };
+        }
         // 开始前 controller 还要读一次同意：那期间又开始了一次填写或换了网址，同样按失效处理。
         // 询问只在真的开始了、或者已经失效时收起；别的没开始（正忙、没读到同意）留着，侧栏再答还是接着这一次。
-        const started = await controller.start({ auto: true, before: asked.before,
-          still: () => fillSession === asked.session && location.href === asked.href });
+        const started = await controller.start({ auto: true, before: asked.before, still: () => sameFill(asked.session, asked.href) });
         const expired = started?.error === "expired";
         if ((started?.ok === true || expired) && deepAsk === asked) deepAsk = null;
         return expired ? { ok: true, expired: true, message: DEEP_ASK_EXPIRED } : started;
@@ -3964,8 +3972,11 @@
     // 辅助新增条目是同一次一键填写的延续，接着用当前会话；其余每次都开新会话，上一次的记录清掉。
     // #674 自动接着的深度分析：先记下常规填写的诊断，这次的诊断接在它后面，不覆盖。
     const diagnosticsBefore = deep?.onlyEmpty ? shadowRoot?.querySelector("#resume-pro-diagnostics-text")?.value || "" : "";
+    const prior = fillSession;
     const session = assisted && fillSession ? fillSession : beginFillSession();
     if (diagnosticsBefore) session.diagnosticsBefore = diagnosticsBefore;
+    // 接着的深度分析自己的填写开了新会话，仍算发起它的那次常规填写（「重新分析」靠它判断还是不是同一次）。
+    if (deep?.onlyEmpty && session !== prior) session.followsFill = prior?.followsFill || prior;
 
     try {
       let scanned;
@@ -10397,6 +10408,7 @@
       endFillSession,
       recordFilledTextControl,
       finalSyncFillSession,
+      checkUnsyncedControls,
       getFillSession() {
         return fillSession;
       },

@@ -418,7 +418,7 @@
   // 再重新生成大纲、重新分析一次（这一轮提出的动作一律不执行），最后照常填写。分析、匹配共用一份 6 次的预算。
   // #649：重新分析只发有变化的份，没变的沿用第一轮；点之前估计次数不够时先告诉用户，点完就停。
   function createController(deps) {
-    const state = { phase: "idle", mode: "analyze", auto: false, before: null, requestId: "", message: "", since: 0, notes: [], progress: null, result: null,
+    const state = { phase: "idle", mode: "analyze", auto: false, before: null, still: null, requestId: "", message: "", since: 0, notes: [], progress: null, result: null,
       run: null, report: null };
     const now = deps.now || (() => Date.now());
 
@@ -496,7 +496,7 @@
       } catch {
         baseline = null;
       }
-      const run = begin("analyze", { baseline, auto, before });
+      const run = begin("analyze", { baseline, auto, before, still: auto && typeof options?.still === "function" ? options.still : null });
       set(run, "outlining", auto ? "常规填写没填全，接着深度分析：正在生成脱敏的页面大纲…" : "正在生成脱敏的页面大纲…");
       execute(run).catch(() => {
         if (!run.done) set(run, "failed", "深度分析没有完成，网页没有改动。");
@@ -511,6 +511,7 @@
       state.mode = mode;
       state.auto = run.auto === true;
       state.before = run.before ? { ...run.before } : null;
+      state.still = state.auto && typeof run.still === "function" ? run.still : null;
       state.requestId = run.requestId;
       state.notes = [];
       state.progress = null;
@@ -1094,14 +1095,22 @@
 
     function dismiss() {
       if (ACTIVE.includes(state.phase)) return { ok: false, error: "深度分析还在进行。" };
-      Object.assign(state, { phase: "idle", mode: "analyze", auto: false, before: null, requestId: "", message: "", notes: [], progress: null, result: null, run: null });
+      Object.assign(state, { phase: "idle", mode: "analyze", auto: false, before: null, still: null, requestId: "", message: "", notes: [], progress: null, result: null, run: null });
       return { ok: true };
     }
 
     // 结束后「重新分析」：和上一次同一种（自动接着做的仍只填空着的题，结果里照样带常规填写的项数）。
     function retry() {
       if (starting || ACTIVE.includes(state.phase)) return Promise.resolve({ ok: false, error: "深度分析正在进行，请先等待或停止。" });
-      return start({ auto: state.auto, before: state.before });
+      // 自动接着的那次：发起它的那次填写和网址都还对得上，才照样只填空题、带着常规填写的项数；
+      // 等的期间又填了一次或换了网址，就按手动重新分析（不带旧的项数，也不只填空题）。
+      let same = state.auto;
+      try {
+        if (same && state.still) same = Boolean(state.still());
+      } catch {
+        same = false;
+      }
+      return same ? start({ auto: true, before: state.before, still: state.still || undefined }) : start();
     }
 
     // 侧栏能看到的全部内容：固定的阶段、我们自己写的文案和计数、预览项（固定格式「区块：按钮」，

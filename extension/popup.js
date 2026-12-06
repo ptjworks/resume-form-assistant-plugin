@@ -294,11 +294,13 @@
   // #674「没填全时接着深度分析」：存的是深度分析的同意，由后台读写，这一页不自己写存储。没选过（ask）显示为关，另说一句。
   const ASK_DEEP_AUTO = "还没选过：第一次用到时会在侧栏问你。";
   const UNKNOWN_DEEP_AUTO = "没读到这项设置，请稍后再打开这一页。";
-  async function renderDeepAuto() {
+  // keepNote：刚才保存失败，「没保存上」留着，不被重新读取的说明盖掉。
+  async function renderDeepAuto(keepNote = false) {
     const status = await send({ type: "DEEP_AUTO_STATUS" });
     const known = status?.ok === true;
     $("deep-auto-toggle").checked = known && status.state === "on";
     $("deep-auto-toggle").disabled = !known;
+    if (keepNote) return;
     if (!known) report("deep-auto-result", UNKNOWN_DEEP_AUTO, "warn");
     else if (status.state === "ask") report("deep-auto-result", ASK_DEEP_AUTO);
     // 读到开或关：之前「没读到」「还没选过」的说明都清掉；刚保存时的「已打开 / 已关闭」留着。
@@ -310,7 +312,7 @@
     const result = await send({ type: "DEEP_AUTO_SET", enabled });
     report("deep-auto-result", result?.ok !== true ? "没保存上，请再试一次。"
       : enabled ? "已打开：一键填写没填全时会接着深度分析。" : "已关闭：只做常规填写。", result?.ok === true ? "ok" : "warn");
-    await renderDeepAuto();
+    await renderDeepAuto(result?.ok !== true);
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
