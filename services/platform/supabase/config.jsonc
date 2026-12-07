@@ -28,6 +28,7 @@
   "functions": {
     "platform-account": { "verify_jwt": false },
     "platform-publish": { "verify_jwt": false },
+    "platform-interactions": { "verify_jwt": false },
     "platform-media": { "verify_jwt": false },
     "platform-moderation": { "verify_jwt": false },
     "platform-delete-account": { "verify_jwt": false }

@@ -2,7 +2,7 @@ import "./community.css";
 import type { Invoke } from "../api.ts";
 import { safeBody } from "../notes/content.ts";
 import { openSettingsDialog } from "../settings-dialog.ts";
-import type { CommunityComment, CommunityNotification, CommunityCursor, CommunityPost, CommunityPreview, CommunitySort } from "../platform/community.ts";
+import type { CommunityComment, CommunityNotification, CommunityCursor, CommunityPoll, CommunityPost, CommunityPreview, CommunitySort } from "../platform/community.ts";
 import type { PlatformServices } from "../platform/registry.ts";
 import type { AuthSession } from "../platform/types.ts";
 import { paintComposer, type ComposerState } from "./composer.ts";
@@ -30,6 +30,15 @@ interface Feed extends Screen {
 interface Detail extends Screen {
   kind: "post"; id: string; post?: CommunityPost | null;
   comments?: CommunityComment[]; commentsError?: string; highlight?: string; highlighted?: boolean;
+  anchorOnly: boolean; commentsLoading?: boolean;
+  pollState: PollState;
+}
+interface PollState {
+  poll?: CommunityPoll | null;
+  error?: string;
+  notice?: string;
+  voting?: boolean;
+  request: number;
 }
 interface History extends Screen {
   kind: "history"; items: CommunityNotification[];
@@ -91,6 +100,7 @@ export function mountCommunity(root: HTMLElement, options: {
   const images = new Map<string, Promise<string | null>>();
   const favorites = new Set<string>();
   const counts = new Map<string, { likes: number | null; comments: number }>();
+  let pollRefresh: number | undefined;
   const favoriteWrites = new Set<string>();
   let favoriteRevision = 0;
   const liked = new Map<string, boolean>();
@@ -248,6 +258,16 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
+  function updateFavoriteButtons(id?: string) {
+    for (const control of root.querySelectorAll<HTMLButtonElement>("[data-post-favorite]")) {
+      const target = control.dataset.postFavorite!;
+      if (id && target !== id) continue;
+      const active = favorites.has(target);
+      control.lastElementChild!.textContent = active ? "已收藏" : "收藏";
+      control.setAttribute("aria-pressed", String(active));
+    }
+  }
+
   async function syncFavorites(frame: Frame, ids: string[]) {
     const owner = user?.id;
     const revision = favoriteRevision;
@@ -255,18 +275,17 @@ export function mountCommunity(root: HTMLElement, options: {
     try {
       const result = await service.postActions(ids);
       if (owner !== user?.id || revision !== favoriteRevision) return;
-      for (const { id, favorited, likes, comments } of result) {
+      for (const { id, favorited, likes, liked: mine, comments } of result) {
+        if (!likeWrites.has(id)) {
+          counts.set(id, { likes, comments });
+          if (mine !== undefined) liked.set(id, mine);
+        }
         if (favoriteWrites.has(id)) continue;
-        counts.set(id, { likes, comments });
         if (favorited) favorites.add(id);
         else favorites.delete(id);
       }
       if (isCurrent(frame)) {
-        for (const control of root.querySelectorAll<HTMLButtonElement>("[data-post-favorite]")) {
-          const active = favorites.has(control.dataset.postFavorite!);
-          control.lastElementChild!.textContent = active ? "已收藏" : "收藏";
-          control.setAttribute("aria-pressed", String(active));
-        }
+        updateFavoriteButtons();
         for (const control of root.querySelectorAll<HTMLElement>("[data-post-counts]")) {
           const metrics = counts.get(control.dataset.postCounts!);
           if (metrics) {
@@ -274,6 +293,8 @@ export function mountCommunity(root: HTMLElement, options: {
             const comments = control.querySelector("[data-comments]");
             if (likes) likes.textContent = metrics.likes === null ? "赞" : `赞 ${metrics.likes}`;
             if (comments) comments.textContent = `${metrics.comments} 条讨论`;
+            control.querySelector("[data-post-like]")?.setAttribute("aria-pressed",
+              String(liked.get(control.dataset.postCounts!) ?? false));
           }
         }
       }
@@ -289,11 +310,16 @@ export function mountCommunity(root: HTMLElement, options: {
     try {
       const active = (await service.favorite(owner.id, id, !favorites.has(id))).active;
       if (user?.id !== owner.id) return;
+      favoriteRevision++;
       if (active) favorites.add(id);
       else favorites.delete(id);
       frame.error = undefined;
-      if (frame.kind === "bookmarks") void loadFeed(frame);
-      else rerender(frame);
+      if (isCurrent(frame)) {
+        if (frame.kind === "bookmarks") void loadFeed(frame);
+        else rerender(frame);
+      } else {
+        updateFavoriteButtons(id);
+      }
     } catch (error) {
       frame.error = errorText(error);
       rerender(frame);
@@ -347,6 +373,7 @@ export function mountCommunity(root: HTMLElement, options: {
     unread = undefined;
     unreadRevision++;
     unreadError = undefined;
+    window.clearTimeout(pollRefresh);
     observer?.disconnect();
     parkNotes();
     lastMountedNotes = undefined;
@@ -440,18 +467,13 @@ export function mountCommunity(root: HTMLElement, options: {
     frame.loading = true;
     frame.error = undefined;
     rerender(frame);
+    if (frame.anchorOnly) void loadCommentAnchor(frame);
     try {
       frame.post = prefetched ?? await withSession(frame, () => service.detail(frame.id));
       if (frame.post) {
         void syncFavorites(frame, [frame.id]);
-        void loadComments(frame);
-        void service.memberState(frame.id).then(state => {
-          if (state && isCurrent(frame) && !likeWrites.has(frame.id)) {
-            liked.set(frame.id, state.liked);
-            const control = root.querySelector<HTMLButtonElement>("[data-post-like]");
-            control?.setAttribute("aria-pressed", String(state.liked));
-          }
-        }).catch(() => {});
+        if (!frame.anchorOnly) void loadComments(frame);
+        if (!frame.pollState.voting) void loadPoll(frame);
       }
     } catch (error) {
       frame.error = errorText(error);
@@ -461,10 +483,18 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
-  function openDetail(id: string, { highlight, post }: { highlight?: string; post?: CommunityPost } = {}) {
-    const frame: Detail = { kind: "post", id, scroll: 0, highlight, post };
+  function detailFrame(id: string, { highlight, post }: { highlight?: string; post?: CommunityPost } = {}): Detail {
+    const existing = stack.find((frame): frame is Detail => frame.kind === "post" && frame.id === id);
+    return {
+      kind: "post", id, scroll: 0, highlight, post, anchorOnly: Boolean(highlight),
+      pollState: existing?.pollState ?? { request: 0 },
+    };
+  }
+
+  function openDetail(id: string, options?: { highlight?: string; post?: CommunityPost }) {
+    const frame = detailFrame(id, options);
     push(frame);
-    void loadDetail(frame, post);
+    void loadDetail(frame, options?.post);
   }
 
   function openPost(from: Frame, id: string, image?: string) {
@@ -554,24 +584,54 @@ export function mountCommunity(root: HTMLElement, options: {
     return control;
   }
 
-  async function loadComments(frame: Detail, redraw = true) {
+  async function loadCommentAnchor(frame: Detail) {
+    const target = frame.highlight;
+    if (!target || frame.commentsLoading) return;
     const owner = user?.id;
+    frame.commentsLoading = true;
+    try {
+      const anchor = await withSession(frame, () => service.commentAnchor(target));
+      if (!stack.includes(frame) || owner !== user?.id) return;
+      if (!anchor || anchor.post_id !== frame.id || anchor.comment.id !== target) {
+        frame.comments = [];
+        frame.commentsError = "关联评论已不可见。";
+        return;
+      }
+      frame.comments = anchor.root.id === target ? [anchor.comment] : [anchor.root, anchor.comment];
+      frame.commentsError = undefined;
+    } catch (error) {
+      if (stack.includes(frame) && owner === user?.id) frame.commentsError = interactionError(error);
+    } finally {
+      frame.commentsLoading = false;
+      rerender(frame);
+    }
+  }
+
+  async function loadComments(frame: Detail) {
+    if (frame.commentsLoading) return;
+    const owner = user?.id;
+    frame.commentsLoading = true;
+    if (frame.anchorOnly) rerender(frame);
     try {
       const items: CommunityComment[] = [];
       for (let offset = 0; ; offset += 100) {
         const page = await service.comments(frame.id, offset);
-        if (!isCurrent(frame) || owner !== user?.id) return;
+        if (!stack.includes(frame) || owner !== user?.id) return;
         items.push(...page);
         if (page.length < 100) break;
       }
       frame.comments = items;
+      if (frame.anchorOnly) frame.highlighted = false;
+      frame.anchorOnly = false;
       const metrics = counts.get(frame.id);
       if (metrics) metrics.comments = items.filter(item => item.body !== null).length;
       frame.commentsError = undefined;
     } catch (error) {
-      frame.commentsError = interactionError(error);
+      if (stack.includes(frame) && owner === user?.id) frame.commentsError = interactionError(error);
+    } finally {
+      frame.commentsLoading = false;
+      rerender(frame);
     }
-    if (redraw) rerender(frame);
   }
 
   function interactionError(error: unknown) {
@@ -582,16 +642,125 @@ export function mountCommunity(root: HTMLElement, options: {
     const owner = await requireUser(frame);
     if (!owner || !isCurrent(frame)) return false;
     try {
-      await service.interact(owner.id, {
+      await withSession(frame, () => service.interact(owner.id, {
         operation: "comment_create", post_id: frame.id, request_id: request ?? crypto.randomUUID(),
         content, reply_to: reply ?? null,
-      });
+      }));
       await loadComments(frame);
       return true;
     } catch (error) {
       const notice = root.querySelector<HTMLElement>("[data-interaction-status]");
       if (notice && isCurrent(frame)) notice.textContent = interactionError(error);
       return false;
+    }
+  }
+
+  async function removeComment(frame: Detail, id: string) {
+    const confirmed = await openSettingsDialog({
+      title: "删除这条评论？", confirmLabel: "删除", tone: "danger",
+    });
+    if (!confirmed || !isCurrent(frame)) return;
+    const owner = await requireUser(frame);
+    if (!owner || !isCurrent(frame)) return;
+    try {
+      await withSession(frame, () => service.interact(owner.id, {
+        operation: "comment_delete", post_id: frame.id, comment_id: id,
+      }));
+      await loadComments(frame);
+    } catch (error) {
+      const notice = root.querySelector<HTMLElement>("[data-interaction-status]");
+      if (notice && isCurrent(frame)) notice.textContent = interactionError(error);
+    }
+  }
+
+  function refreshPollPanel(frame: Detail) {
+    const visible = current();
+    if (visible?.kind !== "post" || visible.pollState !== frame.pollState || !isCurrent(visible)) return;
+    const panel = root.querySelector<HTMLElement>("[data-community-poll]");
+    if (panel) paintPoll(visible, panel);
+  }
+
+  async function loadPoll(frame: Detail) {
+    const owner = user?.id;
+    const state = frame.pollState;
+    const request = ++state.request;
+    try {
+      const poll = await service.poll(frame.id);
+      if (state.request !== request || owner !== user?.id) return;
+      state.poll = poll;
+      state.error = undefined;
+    } catch (error) {
+      if (state.request !== request || owner !== user?.id) return;
+      state.error = interactionError(error);
+    }
+    refreshPollPanel(frame);
+  }
+
+  async function vote(frame: Detail, optionId: string) {
+    const state = frame.pollState;
+    if (!state.poll || state.voting || state.poll.closed || state.poll.voted_option_id) return;
+    state.voting = true;
+    state.request++;
+    state.notice = undefined;
+    refreshPollPanel(frame);
+    try {
+      const owner = await requireUser(frame);
+      if (!owner || !isCurrent(frame)) return;
+      await withSession(frame, () => service.interact(owner.id, {
+        operation: "vote", post_id: frame.id, option_id: optionId,
+      }));
+      if (owner.id !== user?.id) return;
+      state.poll.voted_option_id = optionId;
+      await loadPoll(frame);
+    } catch (error) {
+      state.notice = interactionError(error);
+      if (["already_voted", "poll_closed"].includes(codeOf(error))) await loadPoll(frame);
+    } finally {
+      state.voting = false;
+      refreshPollPanel(frame);
+    }
+  }
+
+  function paintPoll(frame: Detail, panel: HTMLElement) {
+    window.clearTimeout(pollRefresh);
+    panel.replaceChildren();
+    const { poll, error, notice, voting } = frame.pollState;
+    panel.hidden = !poll && !error;
+    if (error) {
+      const retry = button("重试读取投票", () => void loadPoll(frame));
+      retry.disabled = Boolean(voting);
+      panel.append(element("p", error, "community-status"), retry);
+    }
+    if (!poll) return;
+    const deadline = new Date(poll.closes_at);
+    const localDeadline = deadline.toLocaleString();
+    panel.append(element("h2", poll.question),
+      element("p", poll.closed ? "投票已截止" : `截止时间 ${localDeadline}`, "community-status"));
+    for (const option of poll.options) {
+      const selected = poll.voted_option_id === option.id;
+      if (poll.closed || poll.voted_option_id) {
+        const total = poll.vote_totals?.[option.id];
+        const count = typeof total === "number" ? ` · ${total} 票` : "";
+        panel.append(element("p", `${option.label}${selected ? "（你已选择）" : ""}${count}`));
+      } else {
+        const control = button(option.label, () => void vote(frame, option.id));
+        control.disabled = Boolean(voting);
+        panel.append(row(control));
+      }
+    }
+    if (!poll.closed && !poll.voted_option_id) {
+      panel.append(element("p", "投票后或截止后可查看结果。", "community-status"));
+    }
+    if (notice) {
+      const status = element("p", notice, "community-status");
+      status.setAttribute("role", "status");
+      panel.append(status);
+    }
+    if (!poll.closed && !error && !voting && Number.isFinite(deadline.getTime())) {
+      const remaining = Math.max(1000, deadline.getTime() - Date.now() + 100);
+      pollRefresh = window.setTimeout(() => {
+        if (isCurrent(frame)) void loadPoll(frame);
+      }, Math.min(remaining, 2_147_483_647));
     }
   }
 
@@ -659,11 +828,13 @@ export function mountCommunity(root: HTMLElement, options: {
       try { await service.interact(owner.id, { operation: "notification_read", notification_id: item.id }); }
       catch (error) {
         if (owner.id !== user?.id) return;
-        unread = before;
-        if (bellOpen) unreadError = interactionError(error);
-        else frame.error = interactionError(error);
-        rerender(frame);
-        return;
+        if (codeOf(error) !== "notification_not_found" || !item.comment_id) {
+          unread = before;
+          if (bellOpen) unreadError = interactionError(error);
+          else frame.error = interactionError(error);
+          rerender(frame);
+          return;
+        }
       }
       item.read_at = new Date().toISOString();
     }
@@ -815,13 +986,17 @@ export function mountCommunity(root: HTMLElement, options: {
           await service.interact(account.id, { operation: "like", post_id: id, active: !previous });
           if (user?.id !== account.id) return;
           liked.set(id, !previous);
+          favoriteRevision++;
           const current = counts.get(id);
           if (current?.likes != null) current.likes = Math.max(0, current.likes + (previous ? -1 : 1));
           rerender(frame);
         } catch (error) {
           const notice = root.querySelector<HTMLElement>("[data-interaction-status]");
           if (isCurrent(frame) && notice) notice.textContent = interactionError(error);
-        } finally { likeWrites.delete(id); }
+        } finally {
+          likeWrites.delete(id);
+          if (user?.id === account.id) void syncFavorites(frame, [id]);
+        }
       })();
     }), "post-action");
     like.dataset.postLike = "";
@@ -1066,6 +1241,10 @@ export function mountCommunity(root: HTMLElement, options: {
     article.append(element("p", post.body, "community-copy"));
     if (post.images.length) article.append(thumbnails(frame, post));
     if (post.company_tags.length) article.append(tagsOf(post.company_tags));
+    const pollPanel = element("section", "", "community-poll");
+    pollPanel.dataset.communityPoll = "";
+    paintPoll(frame, pollPanel);
+    article.append(pollPanel);
     if (post.can_edit) {
       const actions = row(button("编辑帖子", () => void edit(frame, post)),
         button("删除", () => confirmRemove(frame, post.id)));
@@ -1074,9 +1253,12 @@ export function mountCommunity(root: HTMLElement, options: {
     article.append(postActions(frame, post.id, button("返回列表", () => void back(), "community-read-more")));
     const comments = paintDiscussion({
       items: frame.comments, error: frame.commentsError, highlight: frame.highlight,
-      authorId: post.author_id,
+      showAll: frame.anchorOnly ? () => void loadComments(frame) : undefined,
+      loading: frame.commentsLoading,
+      authorId: post.author_id, viewerId: user?.id,
       respond: (body, reply, request) => respond(frame, body, reply, request),
-      retry: () => void loadComments(frame),
+      remove: id => removeComment(frame, id),
+      retry: () => void (frame.anchorOnly ? loadCommentAnchor(frame) : loadComments(frame)),
     });
     const interactionStatus = element("p", "", "community-status");
     interactionStatus.dataset.interactionStatus = "";
@@ -1412,7 +1594,7 @@ export function mountCommunity(root: HTMLElement, options: {
       void loadDetail(previous);
       return;
     }
-    const detail: Detail = { kind: "post", id, scroll: 0 };
+    const detail = detailFrame(id);
     stack.push(detail);
     render();
     void loadDetail(detail);
@@ -1427,6 +1609,7 @@ export function mountCommunity(root: HTMLElement, options: {
   function render() {
     const frame = current();
     if (!frame || !active) return;
+    window.clearTimeout(pollRefresh);
     observer?.disconnect();
     pendingPictures.length = 0;
     const embedded = frame.kind === "mine" && frame.manage && localNotes;
@@ -1486,7 +1669,8 @@ export function mountCommunity(root: HTMLElement, options: {
     }
     if (enteringNotes) void setLocalStates(frame);
     root.scrollTop = frame.scroll;
-    if (frame.kind === "post" && frame.highlight && !frame.highlighted && frame.comments) {
+    if (frame.kind === "post" && frame.post && frame.highlight && !frame.highlighted &&
+        frame.comments && (!frame.anchorOnly || frame.comments.length)) {
       const target = document.getElementById(`comment-${frame.highlight}`);
       frame.highlighted = true;
       if (target) {

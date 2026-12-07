@@ -99,6 +99,12 @@ begin
     if has_function_privilege(current_user, 'public.platform_community_delete(uuid,uuid)', 'execute') then
         raise exception 'Authenticated client can bypass the filtered write endpoint';
     end if;
+    if has_function_privilege(current_user, 'public.platform_community_comment_create(uuid,uuid,uuid,text,uuid)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_community_vote(uuid,uuid,uuid)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_community_set_like(uuid,uuid,boolean)', 'execute')
+        or has_function_privilege(current_user, 'public.platform_community_notification_read(uuid,uuid)', 'execute') then
+        raise exception 'Authenticated client can bypass interaction identity checks';
+    end if;
 end
 $$;
 
@@ -136,8 +142,20 @@ begin
     if public.platform_community_delete(reader, post) ->> 'error' <> 'post_not_found' then
         raise exception 'Other account could delete publication';
     end if;
+    result := public.platform_community_comment_create(reader, post, attempt, '这一条含合成禁用词', null);
+    if result ->> 'error' is distinct from 'blocked_word'
+        or exists (select 1 from public.platform_comments where post_id = post)
+        or exists (select 1 from public.platform_notifications where post_id = post) then
+        raise exception 'A blocked comment was accepted or emitted a notification: %', result;
+    end if;
 
     perform public.platform_community_prepare(author, second_attempt, 'hash2', '{}', 10);
+    result := public.platform_community_commit_poll(author, second_attempt, 'hash2', null, null, '', '附带投票',
+        '{}', '[]', 'fixture', null, 2, 60, 60, '选哪个？', array['甲', '合成禁用词'], now() + interval '1 day');
+    if result ->> 'error' is distinct from 'blocked_word'
+        or exists (select 1 from public.platform_posts where body = '附带投票') then
+        raise exception 'Filtered poll published part of its draft: %', result;
+    end if;
     result := public.platform_community_commit(author, second_attempt, 'hash2', null, null, '', '合成发布',
         '{}', '[]', 'fixture', null, 2, 60, 60);
     if result ->> 'error' <> 'duplicate_post' then raise exception 'Duplicate guard failed: %', result; end if;

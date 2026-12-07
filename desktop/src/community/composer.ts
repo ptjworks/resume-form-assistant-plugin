@@ -1,6 +1,6 @@
 import type { Invoke } from "../api.ts";
 import { openSettingsDialog } from "../settings-dialog.ts";
-import type { CommunityService, CommunitySubmission, PublicImage } from "../platform/community.ts";
+import type { CommunityPollSubmission, CommunityService, CommunitySubmission, PublicImage } from "../platform/community.ts";
 import { loadFile, imageTypes } from "../notes/content.ts";
 import type { Draft, CommunityDrafts } from "./drafts.ts";
 import { button, codeOf, element, errorText, imageSource, row, showPicture, tagsOf } from "./elements.ts";
@@ -107,7 +107,7 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
     } catch (failure) {
       if (!retryable.has(codeOf(failure))) {
         delete draft.pending;
-        if (codeOf(failure) === "consent_required") state.review = undefined;
+        if (["consent_required", "invalid_poll"].includes(codeOf(failure))) state.review = undefined;
         if (state.review) state.review.submission = { ...state.review.submission, request_id: crypto.randomUUID() };
         try {
           await write();
@@ -131,6 +131,25 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       const rawBody = draft.body.trim();
       const title = maskCommunityText(rawTitle);
       const body = maskCommunityText(rawBody);
+      let poll: CommunityPollSubmission | undefined;
+      let pollChanged = false;
+      if (!draft.postId && draft.poll) {
+        const question = draft.poll.question.trim();
+        const choices = draft.poll.options.map(option => option.trim());
+        const close = new Date(draft.poll.deadline);
+        if (!question || choices.some(option => !option) || !(close.getTime() > Date.now())) {
+          throw { code: "invalid_poll" };
+        }
+        poll = {
+          question: maskCommunityText(question),
+          options: choices.map(maskCommunityText),
+          closes_at: close.toISOString(),
+        };
+        if (Array.from(poll.question).length > 120 || poll.options.some(option => Array.from(option).length > 80)) {
+          throw { code: "invalid_poll" };
+        }
+        pollChanged = poll.question !== question || poll.options.some((option, index) => option !== choices[index]);
+      }
       state.companies = await (state.companyLookup ?? Promise.resolve(state.companies ?? []));
       if (!options.active()) return;
       const companyTags = candidates();
@@ -157,10 +176,11 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       const submission = {
         request_id: crypto.randomUUID(), post_id: draft.postId ?? null, previous_edit: draft.previousEdit,
         title, body, tags, images, agreed_version: null,
+        ...(poll ? { poll } : {}),
       };
-      const changed = title !== rawTitle || body !== rawBody || companyTags.length !== tags.length ||
+      const changed = title !== rawTitle || body !== rawBody || companyTags.length !== tags.length || pollChanged ||
         [...localImages.values()].some(image => image.masks.length > 0);
-      if (draft.noteId || draft.postId || draft.images.length || changed || !rules.agreed) {
+      if (draft.noteId || draft.postId || draft.images.length || poll || changed || !rules.agreed) {
         state.review = { submission, localImages, changed, needsRules: !rules.agreed, version: rules.version };
       } else {
         await submit(submission);
@@ -190,9 +210,20 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
     content.append(row(button("返回", back), element("h1", title)));
   }
 
+  function appendPollPreview(poll?: CommunityPollSubmission) {
+    if (!poll) return;
+    const section = element("section", "", "community-poll");
+    const choices = element("ol");
+    choices.append(...poll.options.map(option => element("li", option)));
+    section.append(element("h2", poll.question), choices,
+      element("p", `截止时间 ${new Date(poll.closes_at).toLocaleString()}`, "community-status"));
+    content.append(section);
+  }
+
   if (draft.pending) {
     appendTitle(state.busy ? "正在提交" : "重试提交", options.onBack);
     content.append(element("h2", draft.pending.title || "帖子"), element("p", draft.pending.body, "community-copy"));
+    appendPollPreview(draft.pending.poll);
     if (!state.busy) content.append(element("p", "本机保留了确认过的公开版本，可以继续提交。"),
       button("重试提交", () => void during(() => submit(draft.pending!)), "primary"));
     content.append(error);
@@ -208,6 +239,7 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
     if (review.changed) content.append(element("p", "已处理公开副本中的敏感信息，请核对。", "community-status"));
     if (review.submission.title) content.append(element("h2", review.submission.title));
     content.append(element("p", review.submission.body, "community-copy"), tagsOf(review.submission.tags));
+    appendPollPreview(review.submission.poll);
     const pictures = element("div", "", "community-editor-pictures");
     draft.images.forEach((image, index) => {
       const panel = element("div", "", "community-picture-item");
@@ -377,6 +409,56 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       source.append(choose);
     }
     if (source.children.length > 1) content.append(source);
+  }
+  if (!draft.postId) {
+    const poll = draft.poll;
+    if (!poll) {
+      content.append(button("添加帮选 Offer 投票", () => {
+        draft.poll = { question: "", options: ["", ""], deadline: "" };
+        persist();
+        options.render();
+      }));
+    } else {
+      const fields = element("fieldset", "", "community-poll");
+      fields.append(element("legend", "帮选 Offer 投票"));
+      function pollField(label: string, value: string, change: (value: string) => void, max?: number) {
+        const wrapper = element("label", label);
+        const input = element("input");
+        input.type = max ? "text" : "datetime-local";
+        if (max) input.maxLength = max;
+        input.value = value;
+        input.addEventListener("input", () => {
+          change(input.value);
+          persist();
+        });
+        wrapper.append(input);
+        return wrapper;
+      }
+      fields.append(pollField("投票问题", poll.question, value => { poll.question = value; }, 120));
+      for (const [index, label] of poll.options.entries()) {
+        const choice = pollField(`选项 ${index + 1}`, label, value => { poll.options[index] = value; }, 80);
+        const remove = button(`移除选项 ${index + 1}`, () => {
+          poll.options.splice(index, 1);
+          persist();
+          options.render();
+        });
+        if (poll.options.length > 2) fields.append(row(choice, remove));
+        else fields.append(choice);
+      }
+      fields.append(pollField("截止时间", poll.deadline, value => { poll.deadline = value; }));
+      const addOption = button("添加选项", () => {
+        poll.options.push("");
+        persist();
+        options.render();
+      });
+      addOption.disabled = poll.options.length === 4;
+      fields.append(row(addOption, button("移除投票", () => {
+        delete draft.poll;
+        persist();
+        options.render();
+      })));
+      content.append(fields);
+    }
   }
   content.append(row(button(draft.postId ? "预览修改" : "发布", () => void prepare(), "primary"),
     button("删除草稿", () => {
