@@ -4417,6 +4417,18 @@
       let fallbackBudgetSkipped = false;
 
       const fieldMetaMap = new Map(fields.map((f) => [f.fieldId, f]));
+      // 结果提示里的题目名。页面上有同名的题（教育经历、学生工作各有一个开始时间）时带上分组，
+      // 不然「4 项没填上」后面去重只剩 2 个名字，也看不出是哪一组；同一分组的多条记录再带序号。
+      const fieldShownLabel = (meta) => {
+        const label = meta?.label || meta?.placeholder || meta?.name || "未命名字段";
+        const group = String(meta?.group || "").trim();
+        if (!meta?.label || !group) return label;
+        const twins = [...fieldMetaMap.values()].filter(other => other?.fieldId !== meta.fieldId && other?.label === meta.label);
+        if (!twins.length) return label;
+        const index = twins.some(other => String(other?.group || "").trim() === group)
+          ? meta.recordIndex || meta.repeatIndex || 0 : 0;
+        return `${group}${index ? ` ${index}` : ""}·${label}`;
+      };
       const domOrderMap = new Map(fields.map((field, index) => [field.fieldId, index]));
       const recordOrder = new Map();
       const recordKey = field => field?.bossEducation ? `education:${field.bossEducation.row}`
@@ -4475,7 +4487,8 @@
         const changed = reason === 'selection_not_committed' && leftover?.session === session && leftover.after === 'other';
         const why = changed ? '选成了别的日期' : reason === 'too_long' && textLimits.has(control) ? limitText(textLimits.get(control))
           : TEXT_FILL_FAILURE_LABELS[reason] || '';
-        const shown = why ? `${label}（${why}）` : label;
+        const shownName = fieldShownLabel(fieldMeta);
+        const shown = why ? `${shownName}（${why}）` : shownName;
         if (uncertain ?? ['verification_timeout', 'framework_state_unsynced', 'value_changed', 'cancelled', 'element_disconnected'].includes(reason)) {
           unconfirmedCount += 1;
         } else unfilledLabels.push(shown);
@@ -5061,7 +5074,7 @@
         const occupied = new Set();
         const keep = (match) => {
           const meta = fieldMetaMap.get(match.fieldId);
-          kept.push(meta?.label || meta?.placeholder || meta?.name || "未命名字段");
+          kept.push(fieldShownLabel(meta));
         };
         for (const match of sortedMatches) {
           // #674 自动接着的深度分析：开始时就有内容的题一律不写，等模型时被清空了也不写（worker 给它们的是本地规则的匹配）。
@@ -5229,7 +5242,7 @@
             unconfirmedCount += 1;
           } else {
             const staleMeta = fieldMetaMap.get(match.fieldId);
-            unfilledLabels.push(`${staleMeta?.label || staleMeta?.placeholder || staleMeta?.name || "未命名字段"}（页面已变化）`);
+            unfilledLabels.push(`${fieldShownLabel(staleMeta)}（页面已变化）`);
             unfilledControls.push({ label: "（字段名已隐藏）", reason: "页面已变化", reasonCode: "element_disconnected",
               control: withFillProbe(api => api.describeControl(element), null) });
           }
@@ -5625,8 +5638,7 @@
                   if (item.privateEntry) item.privateEntry.reasonCode = code;
                   if (item.labelEntry !== null) {
                     const idx = unfilledLabels.lastIndexOf(item.labelEntry);
-                    const fieldLabel = item.fieldMeta?.label || item.fieldMeta?.placeholder || item.fieldMeta?.name || "未命名字段";
-                    const nextLabel = `${fieldLabel}（${label}）`;
+                    const nextLabel = `${fieldShownLabel(item.fieldMeta)}（${label}）`;
                     if (idx >= 0) unfilledLabels[idx] = nextLabel;
                     item.labelEntry = nextLabel;
                   }
@@ -5917,7 +5929,7 @@
       const unfilledNote = (unfilledLabels.length
         ? `${unfilledLabels.length} 项没填上：${summarizeLabels(unfilledLabels)}，请手动补上。` : '')
         + (unconfirmedCount ? `${unconfirmedCount} 项未确认，请核对网页。` : '')
-        + (grownLeft.length ? `新出现的 ${grownLeft.length} 项没有补填：${summarizeLabels(grownLeft.map(field => field.label))}，请手动补上。`
+        + (grownLeft.length ? `新出现的 ${grownLeft.length} 项没有补填：${summarizeLabels(grownLeft.map(field => field.label ? fieldShownLabel(field) : ""))}，请手动补上。`
           + (grownWarning !== response.warning ? grownWarning : '') : '')
         + (kept.length ? `等 AI 时有改动的 ${kept.length} 项没有覆盖：${summarizeLabels(kept)}，请核对。` : '')
         + (missingWorkRows ? `工作/实习经历还差 ${missingWorkRows} 条，可点「辅助新增经历」预览并添加。` : "")
