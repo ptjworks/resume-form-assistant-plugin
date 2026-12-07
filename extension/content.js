@@ -4418,16 +4418,22 @@
 
       const fieldMetaMap = new Map(fields.map((f) => [f.fieldId, f]));
       // 结果提示里的题目名。页面上有同名的题（教育经历、学生工作各有一个开始时间）时带上分组，
-      // 不然「4 项没填上」后面去重只剩 2 个名字，也看不出是哪一组；同一分组的多条记录再带序号。
+      // 不然「4 项没填上」后面去重只剩 2 个名字，也看不出是哪一组。同一分组里也同名的，再带记录序号；
+      // 扫描没给序号或序号重了，就按页面上的先后编号。题目名照旧取 label，没有时用 placeholder、name。
+      const fieldNameOf = (meta) => meta?.label || meta?.placeholder || meta?.name || "";
+      const fieldGroupOf = (meta) => String(meta?.group || "").trim();
       const fieldShownLabel = (meta) => {
-        const label = meta?.label || meta?.placeholder || meta?.name || "未命名字段";
-        const group = String(meta?.group || "").trim();
-        if (!meta?.label || !group) return label;
-        const twins = [...fieldMetaMap.values()].filter(other => other?.fieldId !== meta.fieldId && other?.label === meta.label);
-        if (!twins.length) return label;
-        const index = twins.some(other => String(other?.group || "").trim() === group)
-          ? meta.recordIndex || meta.repeatIndex || 0 : 0;
-        return `${group}${index ? ` ${index}` : ""}·${label}`;
+        const name = fieldNameOf(meta);
+        const group = fieldGroupOf(meta);
+        if (!name) return "未命名字段";
+        if (!group || ![...fieldMetaMap.values()].some(other => other?.fieldId !== meta.fieldId && fieldNameOf(other) === name)) return name;
+        const peers = [...fieldMetaMap.values()].filter(other => fieldNameOf(other) === name && fieldGroupOf(other) === group);
+        if (!peers.some(other => other?.fieldId !== meta.fieldId)) return `${group}·${name}`;
+        const indexes = peers.map(other => other?.recordIndex || other?.repeatIndex || 0);
+        const index = indexes.every(Boolean) && new Set(indexes).size === indexes.length
+          ? meta.recordIndex || meta.repeatIndex
+          : peers.findIndex(other => other?.fieldId === meta.fieldId) + 1;
+        return `${group}${index ? ` ${index}` : ""}·${name}`;
       };
       const domOrderMap = new Map(fields.map((field, index) => [field.fieldId, index]));
       const recordOrder = new Map();

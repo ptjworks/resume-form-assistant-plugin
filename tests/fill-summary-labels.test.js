@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadHighlightHelpers, fakeFieldScan } = require("./helpers/content-harness");
 
-// questions：[分组, 题目, 记录序号]。每道题 AI 都给了值，控件层都报「值没有写上」。
+// questions：[分组, 题目, 记录序号, 输入框提示]。题目为空时只有输入框提示。每道题 AI 都给了值，控件层都报「值没有写上」。
 async function fillAllFailing(questions) {
   const formElements = [];
   const controls = { create: () => ({
@@ -25,9 +25,10 @@ async function fillAllFailing(questions) {
   const env = loadHighlightHelpers({ formElements, fieldScan, controls,
     sendMessage: async (message) => message.type !== "AI_FILL" ? {} : { success: true,
       matches: message.formFields.map((field) => ({ fieldId: field.fieldId, value: "示例" })) } });
-  for (const [group, label, record] of questions) {
+  for (const [group, label, record, placeholder] of questions) {
     const input = new env.HTMLInputElement();
-    input.setAttribute("data-label", label);
+    if (label) input.setAttribute("data-label", label);
+    if (placeholder) input.setAttribute("placeholder", placeholder);
     input.setAttribute("data-group", group);
     if (record) input.setAttribute("data-record", String(record));
     formElements.push(input);
@@ -35,7 +36,7 @@ async function fillAllFailing(questions) {
   const status = { textContent: "", className: "" };
   env.helpers.setShadowRoot({ querySelector: (selector) => selector === "#resume-pro-status" ? status : null, querySelectorAll: () => [] });
   const groups = [...new Set(questions.map(([group]) => group))].map((name) => ({ name,
-    fields: questions.filter(([group]) => group === name).map(([, key]) => ({ key, value: "示例" })) }));
+    fields: questions.filter(([group]) => group === name).map(([, key, , placeholder]) => ({ key: key || placeholder, value: "示例" })) }));
   env.helpers.setCurrentStore({ templates: [{ id: "one", groups }], activeTemplateId: "one" });
   const result = await env.helpers.handleAiFillClick({ currentTarget: { disabled: false } });
   return { result, status: status.textContent };
@@ -59,4 +60,20 @@ test("same-named questions in records of one group are told apart by the record 
   ]);
   assert.equal(result.unfilledCount, 2, status);
   assert.equal(status, "已填写 0 个字段。2 项没填上：教育经历 1·学校名称（值没有写上）、教育经历 2·学校名称（值没有写上），请手动补上。");
+});
+
+test("same-named questions in one group without record numbers are numbered in page order", async () => {
+  const { result, status } = await fillAllFailing([
+    ["基本信息", "联系电话"], ["基本信息", "联系电话"]
+  ]);
+  assert.equal(result.unfilledCount, 2, status);
+  assert.equal(status, "已填写 0 个字段。2 项没填上：基本信息 1·联系电话（值没有写上）、基本信息 2·联系电话（值没有写上），请手动补上。");
+});
+
+test("questions named only by their placeholder are told apart by group too", async () => {
+  const { result, status } = await fillAllFailing([
+    ["教育经历", "", 0, "请选择开始时间"], ["学生工作", "", 0, "请选择开始时间"]
+  ]);
+  assert.equal(result.unfilledCount, 2, status);
+  assert.equal(status, "已填写 0 个字段。2 项没填上：教育经历·请选择开始时间（值没有写上）、学生工作·请选择开始时间（值没有写上），请手动补上。");
 });
