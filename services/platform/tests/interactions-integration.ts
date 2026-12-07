@@ -187,7 +187,9 @@ async function verifyComments(author: Member, reader: Member) {
   ensure(
     located.post_id === post && located.root.id === created.id &&
       located.comment.id === reply.id &&
-      located.comment.parent_id === created.id,
+      located.comment.parent_id === created.id &&
+      typeof located.root.author?.nickname === "string" &&
+      typeof located.comment.author?.nickname === "string",
     "A notification could not locate the exact reply and root",
   );
   const nested = await expect(
@@ -195,6 +197,11 @@ async function verifyComments(author: Member, reader: Member) {
       reader.session,
       comment(post, "读者回复楼内发言。", reply.id),
     ),
+  );
+  const nestedAnchor = await expect(await anchor(author, nested.id));
+  ensure(
+    nestedAnchor.comment.reply_to?.nickname === located.comment.author.nickname,
+    "The focused reply did not include the referenced account nickname",
   );
   const newerRoot = await expect(
     await interact(author.session, comment(post, "作者的另一个一级评论。")),
@@ -556,6 +563,66 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
   );
 }
 
+async function verifyCommentLimits() {
+  const owner = await createUser("限流测试作者");
+  const reader = await createUser("限流测试读者");
+  const firstPost = await publishPost(
+    owner,
+    draft("检查评论频率的第一条帖子。"),
+  );
+  const secondPost = await publishPost(
+    owner,
+    draft("检查评论频率的第二条帖子。"),
+  );
+  const original = comment(firstPost, "这里有一条 合成评论。");
+  const created = await expect(await interact(reader.session, original));
+  const replayed = await expect(await interact(reader.session, original));
+  ensure(replayed.id === created.id, "A retry consumed a second comment slot");
+  await expect(
+    await interact(
+      reader.session,
+      comment(firstPost, "这里有一条  合成评论。"),
+    ),
+    409,
+    "duplicate_comment",
+  );
+  await expect(
+    await interact(reader.session, comment(secondPost, original.content)),
+  );
+
+  const competing = await Promise.all(
+    Array.from({ length: 9 }, (_, index) =>
+      interact(
+        reader.session,
+        comment(index % 2 ? firstPost : secondPost, `合成并发评论 ${index}。`),
+      )),
+  );
+  ensure(
+    competing.filter((result) => result.ok).length === 8,
+    "Concurrent writes did not enforce the account window",
+  );
+  for (const result of competing) {
+    if (result.ok) await expect(result);
+    else await expect(result, 429, "rate_limited");
+  }
+  ensure(
+    (await expect(await inbox(owner))).length === 10,
+    "A blocked comment or retry produced an extra notification",
+  );
+  await expect(await interact(reader.session, remove(firstPost, created.id)));
+  await expect(
+    await interact(reader.session, comment(secondPost, "删除不会返还额度。")),
+    429,
+    "rate_limited",
+  );
+  ensure(
+    (await expect(await interact(reader.session, original))).id ===
+        created.id &&
+      await expect(await anchor(owner, created.id)) === null,
+    "A retry at the rate limit did not preserve the deleted comment receipt",
+  );
+}
+
 try {
   const author = await createUser("互动测试作者");
   const reader = await createUser("互动测试读者");
@@ -565,6 +632,10 @@ try {
   );
   await verifyVotesAndReactions(author, reader);
   console.log("Two-account polls, likes, and private favorites passed.");
+  await verifyCommentLimits();
+  console.log(
+    "Comment quotas, duplicate content, and idempotent receipts passed.",
+  );
 } finally {
   await cleanCommunityFixtures();
 }

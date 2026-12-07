@@ -44,6 +44,7 @@ function localCommunity(): CommunityService {
     preview: () => unavailable("社区预览"),
     feed: () => unavailable("社区列表"),
     comments: () => unavailable("评论"),
+    commentAnchor: () => unavailable("评论定位"),
     notifications: () => unavailable("消息"),
     memberState: () => unavailable("互动"),
     poll: () => unavailable("投票"),

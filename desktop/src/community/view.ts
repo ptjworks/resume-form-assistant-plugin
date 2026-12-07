@@ -30,6 +30,7 @@ interface Feed extends Screen {
 interface Detail extends Screen {
   kind: "post"; id: string; post?: CommunityPost | null;
   comments?: CommunityComment[]; commentsError?: string; highlight?: string; highlighted?: boolean;
+  anchorOnly: boolean; commentsLoading?: boolean;
   pollState: PollState;
 }
 interface PollState {
@@ -466,11 +467,12 @@ export function mountCommunity(root: HTMLElement, options: {
     frame.loading = true;
     frame.error = undefined;
     rerender(frame);
+    if (frame.anchorOnly) void loadCommentAnchor(frame);
     try {
       frame.post = prefetched ?? await withSession(frame, () => service.detail(frame.id));
       if (frame.post) {
         void syncFavorites(frame, [frame.id]);
-        void loadComments(frame);
+        if (!frame.anchorOnly) void loadComments(frame);
         if (!frame.pollState.voting) void loadPoll(frame);
       }
     } catch (error) {
@@ -483,7 +485,10 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function detailFrame(id: string, { highlight, post }: { highlight?: string; post?: CommunityPost } = {}): Detail {
     const existing = stack.find((frame): frame is Detail => frame.kind === "post" && frame.id === id);
-    return { kind: "post", id, scroll: 0, highlight, post, pollState: existing?.pollState ?? { request: 0 } };
+    return {
+      kind: "post", id, scroll: 0, highlight, post, anchorOnly: Boolean(highlight),
+      pollState: existing?.pollState ?? { request: 0 },
+    };
   }
 
   function openDetail(id: string, options?: { highlight?: string; post?: CommunityPost }) {
@@ -579,24 +584,54 @@ export function mountCommunity(root: HTMLElement, options: {
     return control;
   }
 
-  async function loadComments(frame: Detail, redraw = true) {
+  async function loadCommentAnchor(frame: Detail) {
+    const target = frame.highlight;
+    if (!target || frame.commentsLoading) return;
     const owner = user?.id;
+    frame.commentsLoading = true;
+    try {
+      const anchor = await withSession(frame, () => service.commentAnchor(target));
+      if (!stack.includes(frame) || owner !== user?.id) return;
+      if (!anchor || anchor.post_id !== frame.id || anchor.comment.id !== target) {
+        frame.comments = [];
+        frame.commentsError = "关联评论已不可见。";
+        return;
+      }
+      frame.comments = anchor.root.id === target ? [anchor.comment] : [anchor.root, anchor.comment];
+      frame.commentsError = undefined;
+    } catch (error) {
+      if (stack.includes(frame) && owner === user?.id) frame.commentsError = interactionError(error);
+    } finally {
+      frame.commentsLoading = false;
+      rerender(frame);
+    }
+  }
+
+  async function loadComments(frame: Detail) {
+    if (frame.commentsLoading) return;
+    const owner = user?.id;
+    frame.commentsLoading = true;
+    if (frame.anchorOnly) rerender(frame);
     try {
       const items: CommunityComment[] = [];
       for (let offset = 0; ; offset += 100) {
         const page = await service.comments(frame.id, offset);
-        if (!isCurrent(frame) || owner !== user?.id) return;
+        if (!stack.includes(frame) || owner !== user?.id) return;
         items.push(...page);
         if (page.length < 100) break;
       }
       frame.comments = items;
+      if (frame.anchorOnly) frame.highlighted = false;
+      frame.anchorOnly = false;
       const metrics = counts.get(frame.id);
       if (metrics) metrics.comments = items.filter(item => item.body !== null).length;
       frame.commentsError = undefined;
     } catch (error) {
-      frame.commentsError = interactionError(error);
+      if (stack.includes(frame) && owner === user?.id) frame.commentsError = interactionError(error);
+    } finally {
+      frame.commentsLoading = false;
+      rerender(frame);
     }
-    if (redraw) rerender(frame);
   }
 
   function interactionError(error: unknown) {
@@ -793,11 +828,13 @@ export function mountCommunity(root: HTMLElement, options: {
       try { await service.interact(owner.id, { operation: "notification_read", notification_id: item.id }); }
       catch (error) {
         if (owner.id !== user?.id) return;
-        unread = before;
-        if (bellOpen) unreadError = interactionError(error);
-        else frame.error = interactionError(error);
-        rerender(frame);
-        return;
+        if (codeOf(error) !== "notification_not_found" || !item.comment_id) {
+          unread = before;
+          if (bellOpen) unreadError = interactionError(error);
+          else frame.error = interactionError(error);
+          rerender(frame);
+          return;
+        }
       }
       item.read_at = new Date().toISOString();
     }
@@ -1216,10 +1253,12 @@ export function mountCommunity(root: HTMLElement, options: {
     article.append(postActions(frame, post.id, button("返回列表", () => void back(), "community-read-more")));
     const comments = paintDiscussion({
       items: frame.comments, error: frame.commentsError, highlight: frame.highlight,
+      showAll: frame.anchorOnly ? () => void loadComments(frame) : undefined,
+      loading: frame.commentsLoading,
       authorId: post.author_id, viewerId: user?.id,
       respond: (body, reply, request) => respond(frame, body, reply, request),
       remove: id => removeComment(frame, id),
-      retry: () => void loadComments(frame),
+      retry: () => void (frame.anchorOnly ? loadCommentAnchor(frame) : loadComments(frame)),
     });
     const interactionStatus = element("p", "", "community-status");
     interactionStatus.dataset.interactionStatus = "";
@@ -1630,7 +1669,8 @@ export function mountCommunity(root: HTMLElement, options: {
     }
     if (enteringNotes) void setLocalStates(frame);
     root.scrollTop = frame.scroll;
-    if (frame.kind === "post" && frame.highlight && !frame.highlighted && frame.comments) {
+    if (frame.kind === "post" && frame.post && frame.highlight && !frame.highlighted &&
+        frame.comments && (!frame.anchorOnly || frame.comments.length)) {
       const target = document.getElementById(`comment-${frame.highlight}`);
       frame.highlighted = true;
       if (target) {

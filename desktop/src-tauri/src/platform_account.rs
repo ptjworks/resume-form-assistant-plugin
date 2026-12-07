@@ -264,6 +264,7 @@ impl Remote {
                 Some("invalid_comment") => "invalid_comment",
                 Some("comment_not_found") => "comment_not_found",
                 Some("comment_changed") => "comment_changed",
+                Some("duplicate_comment") => "duplicate_comment",
                 Some("notification_not_found") => "notification_not_found",
                 Some("invalid_poll") => "invalid_poll",
                 Some("invalid_option") => "invalid_option",
@@ -283,7 +284,8 @@ impl Remote {
                     "interactions_unavailable"
                 }
                 _ if status.as_u16() == 404
-                    && path.ends_with("/platform_community_member_state") =>
+                    && (path.ends_with("/platform_community_member_state")
+                        || path.ends_with("/platform_community_comment_anchor")) =>
                 {
                     "interactions_unavailable"
                 }
@@ -805,6 +807,9 @@ pub enum CommunityAction {
         id: uuid::Uuid,
         offset: u32,
     },
+    CommentAnchor {
+        id: uuid::Uuid,
+    },
     Notifications {
         offset: u32,
         unread: bool,
@@ -908,6 +913,12 @@ pub async fn platform_community_action(
             lookup = format!("/rest/v1/platform_comments?select=id,parent_id,reply_to_comment_id,author_id,body,created_at,author:platform_profiles!platform_comments_author_id_fkey(nickname),reply_to:platform_profiles!platform_comments_reply_to_user_id_fkey(nickname)&post_id=eq.{id}&order=created_at.asc,id.asc&limit=100&offset={offset}");
             (lookup.as_str(), Value::Null, true, None)
         }
+        CommunityAction::CommentAnchor { id } => (
+            "/rest/v1/rpc/platform_community_comment_anchor",
+            json!({"target":id}),
+            true,
+            None,
+        ),
         CommunityAction::Notifications { offset, unread } => {
             lookup = format!("/rest/v1/platform_notifications?select=id,event,post_id,comment_id,read_at,created_at,actor:platform_profiles!platform_notifications_actor_id_fkey(nickname)&order=created_at.desc,id.desc&limit=100&offset={offset}{}", if unread { "&read_at=is.null" } else { "" });
             (lookup.as_str(), Value::Null, true, None)

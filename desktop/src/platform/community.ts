@@ -74,6 +74,11 @@ export interface CommunityComment {
   body: string | null;
   created_at: string;
 }
+export interface CommunityCommentAnchor {
+  post_id: string;
+  root: CommunityComment;
+  comment: CommunityComment;
+}
 export interface CommunityNotification {
   id: string;
   event: "post_comment" | "comment_reply" | "follow" | "post_like";
@@ -94,6 +99,7 @@ export interface CommunityService {
   preview(): Promise<{ items: CommunityPreview[]; has_more: boolean }>;
   feed(query: { keyword?: string; sort?: CommunitySort; own?: boolean; cursor?: CommunityCursor }): Promise<CommunityPage>;
   comments(id: string, offset: number): Promise<CommunityComment[]>;
+  commentAnchor(id: string): Promise<CommunityCommentAnchor | null>;
   notifications(offset: number, unread: boolean): Promise<CommunityNotification[]>;
   memberState(id: string): Promise<{ liked: boolean } | null>;
   poll(id: string): Promise<CommunityPoll | null>;
@@ -116,6 +122,7 @@ export function createRemoteCommunity(invoke: Invoke): CommunityService {
     feed: ({ keyword = "", sort = "latest", own = false, cursor = null }) =>
       operate("feed", { keyword, related: sort === "related", own, cursor }),
     comments: (id, offset) => operate("comments", { id, offset }),
+    commentAnchor: id => operate("comment_anchor", { id }),
     notifications: (offset, unread) => operate("notifications", { offset, unread }),
     memberState: id => operate("member_state", { id }),
     poll: id => operate("poll", { id }),

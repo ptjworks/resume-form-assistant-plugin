@@ -3,7 +3,7 @@ use archive_store::{Occurred, Stage};
 use serde_json::json;
 
 #[test]
-fn community_poll_and_vote_accept_the_desktop_action_json() {
+fn community_poll_vote_and_anchor_accept_the_desktop_action_json() {
     use crate::platform_account::CommunityAction;
 
     let post = uuid::Uuid::new_v4();
@@ -12,6 +12,10 @@ fn community_poll_and_vote_accept_the_desktop_action_json() {
     let poll = serde_json::from_value::<CommunityAction>(json!({"kind":"poll","id":post}))
         .expect("desktop poll action must decode");
     assert!(matches!(poll, CommunityAction::Poll { id } if id == post));
+    let target = uuid::Uuid::new_v4();
+    let anchor = serde_json::from_value::<CommunityAction>(json!({"kind":"comment_anchor","id":target}))
+        .expect("desktop comment anchor action must decode");
+    assert!(matches!(anchor, CommunityAction::CommentAnchor { id } if id == target));
 
     let vote = json!({"operation":"vote","post_id":post,"option_id":option});
     let cast = serde_json::from_value::<CommunityAction>(

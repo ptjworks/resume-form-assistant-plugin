@@ -395,23 +395,36 @@ test("unread notifications disappear from the bell and highlight the exact neste
   const notifications = vi.fn(async (_offset: number, unread: boolean) =>
     unread && recipient.read_at ? [] : [{ ...recipient }]);
   const interact = vi.fn(async () => { recipient.read_at = post.created_at; });
+  const commentAnchor = vi.fn<CommunityService["commentAnchor"]>(async () => ({
+    post_id: post.id, root: thread[0], comment: thread[1],
+  }));
+  const firstPage = Array.from({ length: 100 }, (_, i) => ({
+    ...thread[0], id: `earlier-${i}`, body: `早期讨论 ${i}`,
+  }));
+  const comments = vi.fn<CommunityService["comments"]>(async (_id, offset) => offset ? thread : firstPage);
   const restoreScrolling = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
   const scroll = vi.fn();
   Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
   try {
-    const { app } = fixture({ notifications, interact, comments: async () => thread }, member);
+    const { app } = fixture({ notifications, interact, comments, commentAnchor }, member);
     await app.activate();
     fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
     const popup = await screen.findByRole("region", { name: "未读提醒" });
     fireEvent.click(await within(popup).findByRole("button", { name: /回复了你的评论/ }));
-    expect(await screen.findByRole("heading", { name: "全部评论（2）" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "提醒关联评论" })).toBeDefined();
+    await screen.findByText(thread[1].body);
     const comment = document.getElementById("comment-reply-1")!;
     expect(comment.closest(".reply-thread")).not.toBeNull();
     expect(comment.classList.contains("community-comment-highlight")).toBe(true);
-    expect(scroll).toHaveBeenCalled();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(commentAnchor).toHaveBeenCalledExactlyOnceWith("reply-1");
+    expect(comments).not.toHaveBeenCalled();
     expect(interact).toHaveBeenCalledWith(member.user?.id, {
       operation: "notification_read", notification_id: "alert-1",
     });
+    fireEvent.click(screen.getByRole("button", { name: "查看全部评论" }));
+    expect(await screen.findByRole("heading", { name: "全部评论（102）" })).toBeDefined();
+    expect(comments.mock.calls).toEqual([[post.id, 0], [post.id, 100]]);
     fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
     const empty = await screen.findByRole("region", { name: "未读提醒" });
     await within(empty).findByText("已全部读完，暂无新的未读提醒");
@@ -422,6 +435,26 @@ test("unread notifications disappear from the bell and highlight the exact neste
     if (restoreScrolling) Object.defineProperty(Element.prototype, "scrollIntoView", restoreScrolling);
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   }
+});
+
+test("a notification removed with its comment can still explain why the target is unavailable", async () => {
+  const commentAnchor = vi.fn(async () => null);
+  const comments = vi.fn(async () => []);
+  const { app } = fixture({
+    comments, commentAnchor,
+    notifications: async () => [{
+      id: "stale-notice", read_at: null, post_id: post.id, comment_id: "missing-comment",
+      event: "post_comment", created_at: post.created_at, actor: { nickname: "读者" },
+    }],
+    interact: async () => { throw { code: "notification_not_found" }; },
+  }, member);
+  await app.activate();
+  fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+  fireEvent.click(await screen.findByRole("button", { name: /评论了你的帖子/ }));
+  expect(await screen.findByText("关联评论已不可见。")).toBeDefined();
+  expect(commentAnchor).toHaveBeenCalledExactlyOnceWith("missing-comment");
+  expect(comments).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "查看全部评论" })).toBeDefined();
 });
 
 test("Offer polls require confirmation and publish the sanitized draft with the selected deadline", async () => {

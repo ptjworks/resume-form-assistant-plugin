@@ -29,6 +29,7 @@ const errors: Record<string, string> = {
   invalid_post: "请检查标题、正文和公司标签的长度。",
   invalid_comment: "请输入 1 到 2000 字的评论。",
   comment_changed: "这次提交的评论内容已变化，请重新发送。",
+  duplicate_comment: "刚发过相同内容，请稍后再试。",
   comment_not_found: "这条评论已删除或不可见，请刷新讨论。",
   notification_not_found: "这条提醒已不可见。",
   invalid_poll: "请填写投票问题和 2 到 4 个选项，并选择未来的截止时间。",

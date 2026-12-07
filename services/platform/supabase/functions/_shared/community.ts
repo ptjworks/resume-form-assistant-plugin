@@ -109,6 +109,7 @@ export function communityReply(result: Record<string, unknown>) {
     case "post_changed":
     case "duplicate_post":
     case "comment_changed":
+    case "duplicate_comment":
     case "poll_closed":
     case "already_voted":
       return response(409, result);

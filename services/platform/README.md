@@ -82,13 +82,15 @@ npx --yes supabase@3.4.0 stop
 | `vote` | `post_id`、`option_id` | `{option_id}` |
 | `like` | `post_id`、`active`（布尔值） | `{active}` |
 
+评论默认每账号 60 秒最多 10 条。同一账号在同一帖子、同一实际回复目标下重复提交相同内容，30 秒内返回 `409 duplicate_comment`。频率超限返回 `429 rate_limited`。用原请求 ID 和原内容重试会返回原评论 ID。删除评论后，该条评论仍计入当期额度。数据库维护者可以在 `platform_private.comment_limits` 配置 `max_comments`、`window_seconds` 和 `duplicate_seconds`。
+
 读取使用登录会话访问下列 Data API。评论和提醒列表按指定顺序分页。
 
 | 用途 | 路径和字段 |
 | --- | --- |
 | 读一级评论 | `GET /rest/v1/platform_comments`。按 `post_id` 和 `parent_id=is.null` 筛选，使用 `order=created_at.desc,id.desc` |
 | 读楼内回复 | 同一张表，以 `parent_id=eq.<楼主 ID>` 筛选，使用 `order=created_at.asc,id.asc`。回复楼内回复时，用 `reply_to_user_id` 关联公开昵称显示 @，用 `reply_to_comment_id` 标识实际被回复的评论 |
-| 收件箱与定位 | `GET /rest/v1/platform_notifications?order=created_at.desc,id.desc`。用 `comment_id` 调用 `POST /rest/v1/rpc/platform_community_comment_anchor`，请求 `{target}`，返回 `{post_id, root, comment}`。目标不可见或已移除时返回 `null`。评论 `status=deleted` 时显示占位 |
+| 收件箱与定位 | `GET /rest/v1/platform_notifications?order=created_at.desc,id.desc`。用 `comment_id` 调用 `POST /rest/v1/rpc/platform_community_comment_anchor`，请求 `{target}`，返回 `{post_id, root, comment}` 及可见的作者和回复对象昵称。桌面端先展示关联评论，点击「查看全部评论」后才按页读取其余讨论。目标不可见或已移除时返回 `null`。评论 `status=deleted` 时显示占位 |
 | 投票详情 | `POST /rest/v1/rpc/platform_community_poll`，请求 `{target}`，返回问题、按顺序排列的选项、截止状态、本人选项和当前可见票数 |
 | 票数和点赞总数 | `POST /rest/v1/rpc/platform_post_stats`，请求 `{target}`（帖子 ID）。有效账号都能查看可见帖子的点赞总数。`vote_totals` 在投过票或截止后返回以选项 ID 为键的票数 |
 | 本人状态 | `POST /rest/v1/rpc/platform_community_member_state`，请求 `{target}`（帖子 ID），返回 `{liked, favorited, voted_option_id}` |
