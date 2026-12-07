@@ -201,7 +201,10 @@ begin
     else
         select * into replied from public.platform_comments where id = reply_to and post_id = target
             and status = 'published' and platform_private.profile_visible(author_id);
-        if not found then return platform_private.community_error('comment_not_found'); end if;
+        if not found or platform_private.community_blocked_between(actor, replied.reply_to_user_id)
+            or not platform_private.profile_visible(replied.reply_to_user_id) then
+            return platform_private.community_error('comment_not_found');
+        end if;
         if platform_private.community_blocked_between(actor, replied.author_id) then
             return platform_private.community_error('interaction_blocked');
         end if;
@@ -290,6 +293,11 @@ begin
         and banned_at is null and deleting_at is null for update;
     if not found then return platform_private.community_error('account_unavailable'); end if;
 
+    if not active then
+        delete from platform_private.likes where post_id = target and user_id = actor;
+        if found then return jsonb_build_object('active', false); end if;
+    end if;
+
     perform 1 from public.platform_posts where id = target and status = 'published'
         and platform_private.profile_visible(author_id)
         and not platform_private.community_blocked_between(actor, author_id) for share;
@@ -298,8 +306,6 @@ begin
     if active then
         insert into platform_private.likes (post_id, user_id) values (target, actor)
             on conflict (post_id, user_id) do nothing;
-    else
-        delete from platform_private.likes where post_id = target and user_id = actor;
     end if;
     return jsonb_build_object('active', active);
 end
@@ -347,6 +353,17 @@ begin
         and not exists (
             select 1 from public.platform_posts post
             where post.id = post_id and platform_private.community_blocked_between(actor, post.author_id)
+        )
+        and not exists (
+            select 1 from public.platform_comments comment
+            left join public.platform_comments root on root.id = comment.parent_id
+                and root.post_id = comment.post_id
+            where comment.id = platform_notifications.comment_id and (
+                platform_private.community_blocked_between(actor, comment.reply_to_user_id)
+                or platform_private.community_blocked_between(actor, root.author_id)
+                or not platform_private.profile_visible(comment.reply_to_user_id)
+                or not platform_private.profile_visible(root.author_id)
+            )
         )
     returning read_at into marked_at;
     if not found then return platform_private.community_error('notification_not_found'); end if;

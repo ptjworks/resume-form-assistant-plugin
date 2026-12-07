@@ -19,6 +19,7 @@ interface Feed extends Screen {
   kind: "home" | "search" | "posts" | "bookmarks" | "following" | "profile";
   author?: string;
   profile?: CommunityProfile | null;
+  profileRequest?: number;
   socialNotice?: string;
   typed: string;
   query: string;
@@ -66,7 +67,7 @@ interface NoteScreen extends Screen {
 interface Compose extends Screen { kind: "compose"; state: ComposerState }
 type ConnectionList = "following" | "followers" | "blocked";
 interface Connections extends Screen {
-  kind: "connections"; list: ConnectionList; entries: CommunityIdentity[]; more?: boolean;
+  kind: "connections"; list: ConnectionList; entries: CommunityIdentity[]; more?: boolean; request: number;
   socialNotice?: string;
 }
 type Frame = Feed | Detail | MyNotes | NoteScreen | Compose | History | Connections;
@@ -134,7 +135,16 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function setUser(next: User | null) {
     const changed = user?.id !== next?.id;
+    const signingIn = !user && next;
     user = next;
+    const home = stack[0];
+    if (active && signingIn && home?.kind === "home" && home.serial > 0) {
+      home.rows = [];
+      home.guestMore = false;
+      home.loaded = false;
+      void loadFeed(home);
+      void loadUnread(home);
+    }
     const frame = current();
     if (active && changed && showingNotes() && frame?.kind === "mine" && frame.manage) {
       localNotes?.setCommunityNoteStates?.(new Map());
@@ -194,6 +204,7 @@ export function mountCommunity(root: HTMLElement, options: {
     if (previous.kind === "mine" && !previous.manage) void loadMine(previous);
     if (previous.kind === "bookmarks" || previous.kind === "following") void loadFeed(previous);
     if (previous.kind === "profile") void loadProfile(previous);
+    if (previous.kind === "connections") void loadConnections(previous);
     if (previous.kind === "mine" || previous.kind === "posts" || previous.kind === "bookmarks") {
       void loadOwnProfile(previous);
     }
@@ -243,10 +254,7 @@ export function mountCommunity(root: HTMLElement, options: {
         frame.guestMore = preview.has_more;
         frame.cursor = null;
       } else {
-        const last = frame.rows.at(-1);
-        const cursor = append ? frame.cursor ?? (last && frame.guestMore
-          ? { rank: 0, time: last.created_at, id: last.id }
-          : undefined) : undefined;
+        const cursor = append ? frame.cursor ?? undefined : undefined;
         const query = {
           keyword: frame.query, sort: frame.sort, own: frame.kind === "posts", cursor,
           ...(frame.author ? { author: frame.author } : {}),
@@ -406,7 +414,6 @@ export function mountCommunity(root: HTMLElement, options: {
   services.auth.subscribe(session => {
     if (session.user?.id === user?.id) return;
     const previous = user;
-    setUser(session.user);
     images.clear();
     favorites.clear();
     counts.clear();
@@ -414,13 +421,8 @@ export function mountCommunity(root: HTMLElement, options: {
     unread = undefined;
     unreadRevision++;
     unreadError = undefined;
-    if (!active || gating || showingNotes()) return;
-    const frame = current();
-    if (!previous && user && frame?.kind === "home") {
-      if (frame.loaded) rerender(frame);
-      void loadUnread(frame);
-      return;
-    }
+    setUser(session.user);
+    if (!active || gating || showingNotes() || (!previous && user)) return;
     external = false;
     visit++;
     resetHome();
@@ -1046,14 +1048,16 @@ export function mountCommunity(root: HTMLElement, options: {
     const id = frame.author;
     if (!id) return;
     const owner = user?.id;
+    const request = (frame.profileRequest ?? 0) + 1;
+    frame.profileRequest = request;
     try {
       const profile = await withSession(frame, () => service.profile(id));
-      if (owner !== user?.id || !isCurrent(frame)) return;
+      if (owner !== user?.id || request !== frame.profileRequest || !isCurrent(frame)) return;
       frame.profile = profile;
       if (profile && posts) void loadFeed(frame);
       else rerender(frame);
     } catch (error) {
-      if (owner !== user?.id || !isCurrent(frame)) return;
+      if (owner !== user?.id || request !== frame.profileRequest || !isCurrent(frame)) return;
       if (frame.profile) frame.socialNotice = errorText(error);
       else frame.error = errorText(error);
       rerender(frame);
@@ -1105,6 +1109,7 @@ export function mountCommunity(root: HTMLElement, options: {
     const key = owner + ":" + id;
     if (relationshipWrites.has(key)) return;
     relationshipWrites.add(key);
+    if (frame.kind === "profile") frame.profileRequest = (frame.profileRequest ?? 0) + 1;
     frame.socialNotice = undefined;
     rerender(frame);
     try {
@@ -1119,7 +1124,7 @@ export function mountCommunity(root: HTMLElement, options: {
         return;
       }
       const profile = frame.kind === "profile" ? frame.profile : undefined;
-      if (profile) {
+      if (profile && profile.following !== active) {
         profile.following = active;
         profile.follower_count = Math.max(0, profile.follower_count + (active ? 1 : -1));
       }
@@ -1128,6 +1133,8 @@ export function mountCommunity(root: HTMLElement, options: {
         await loadProfile(visible, false);
       } else if (visible?.kind === "following") {
         await loadFeed(visible);
+      } else if (visible?.kind === "connections") {
+        await loadConnections(visible);
       }
     } catch (error) {
       frame.socialNotice = interactionError(error);
@@ -1143,7 +1150,7 @@ export function mountCommunity(root: HTMLElement, options: {
     gated(from, () => {
       void leaveWorkspace().then(ok => {
         if (!ok || !isCurrent(from)) return;
-        const frame: Connections = { kind: "connections", list, entries: [], scroll: 0 };
+        const frame: Connections = { kind: "connections", list, entries: [], scroll: 0, request: 0 };
         push(frame);
         void loadConnections(frame);
       });
@@ -1152,7 +1159,8 @@ export function mountCommunity(root: HTMLElement, options: {
 
   async function loadConnections(frame: Connections, append = false) {
     const owner = user?.id;
-    if (!owner || frame.loading) return;
+    if (!owner || (append && frame.loading)) return;
+    const request = ++frame.request;
     frame.loading = true;
     frame.error = undefined;
     rerender(frame);
@@ -1161,14 +1169,16 @@ export function mountCommunity(root: HTMLElement, options: {
       const entries = await withSession(frame, () => frame.list === "blocked"
         ? service.connections(false, after, true)
         : service.connections(frame.list === "followers", after));
-      if (owner !== user?.id || !isCurrent(frame)) return;
+      if (owner !== user?.id || request !== frame.request || !isCurrent(frame)) return;
       frame.entries = [...(append ? frame.entries : []), ...entries.slice(0, 20)];
       frame.more = entries.length > 20;
     } catch (error) {
-      if (owner === user?.id) frame.error = errorText(error);
+      if (owner === user?.id && request === frame.request) frame.error = errorText(error);
     } finally {
-      frame.loading = false;
-      if (owner === user?.id) rerender(frame);
+      if (request === frame.request) {
+        frame.loading = false;
+        if (owner === user?.id) rerender(frame);
+      }
     }
   }
 
@@ -1455,7 +1465,11 @@ export function mountCommunity(root: HTMLElement, options: {
           }
           gated(frame, () => {
             void withSession(frame, () => service.detail(item.id)).then(post => {
-              if (!isCurrent(frame) || !expandedText.isConnected || !post) return;
+              if (!isCurrent(frame) || !post) return;
+              if (!expandedText.isConnected) {
+                openDetail(item.id, { post });
+                return;
+              }
               preview.hidden = true;
               expandedText.textContent = post.body;
               expandedText.hidden = false;
@@ -1502,7 +1516,7 @@ export function mountCommunity(root: HTMLElement, options: {
       } else if (user) {
         bottom.append(button("加载更多", () => void loadFeed(frame, true), "community-load-more"));
       } else {
-        bottom.append(button("登录后继续浏览", () => gated(frame, () => void loadFeed(frame, true)),
+        bottom.append(button("登录后继续浏览", () => void requireUser(frame),
           "primary community-load-more"));
       }
     }

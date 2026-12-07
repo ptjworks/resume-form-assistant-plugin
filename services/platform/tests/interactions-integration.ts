@@ -770,6 +770,8 @@ async function verifySocial(author: Member, reader: Member) {
   await expect(await interact(author.session, reverseFollow));
   const favorite = { operation: "favorite", post_id: historic, active: true };
   await expect(await publish(reader.session, favorite));
+  const like = { operation: "like", post_id: historic, active: true };
+  await expect(await interact(reader.session, like));
   const privateRows = async (member: Member, table: string) =>
     await expect(
       await call(`/rest/v1/platform_${table}`, { session: member.session }),
@@ -924,6 +926,12 @@ async function verifySocial(author: Member, reader: Member) {
     "post_not_found",
   );
 
+  await expect(await interact(reader.session, { ...like, active: false }));
+  ensure(
+    (await stats(third, historic)).likes === 0,
+    "A member could not remove their own prior reaction",
+  );
+
   // Each account owns its side of a mutual block. Removing one side keeps the other in force.
   await expect(await interact(reader.session, reverseBlock));
   await expect(await interact(author.session, block(false)));
@@ -966,10 +974,16 @@ async function verifySocial(author: Member, reader: Member) {
     "Unexpected concurrent follow result",
   );
   await expect(race[1]);
+  const ids = author.id + "," + reader.id;
+  const storedFollows = await expect(
+    await call(
+      `/rest/v1/platform_follows?user_id=in.(${ids})&following_id=in.(${ids})`,
+      { admin: true },
+    ),
+  );
   ensure(
-    !(await connections(reader, false)).length &&
-      !(await connections(author, true)).length,
-    "A follow racing a block left an active relationship",
+    !storedFollows.length,
+    "A follow racing a block left a stored relationship",
   );
 }
 

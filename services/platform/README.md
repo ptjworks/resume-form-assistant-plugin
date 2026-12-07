@@ -125,7 +125,7 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 
 ## 关注、个人主页和拉黑（#603）
 
-在 #602 合并后，维护者验收版使用独立测试项目。应用社交迁移并更新 `platform-interactions` 和 `platform-media`。可见性迁移更新了媒体签名接口，部署时一起更新。开发版仍使用本页的社区开关。
+在 #602 合并后，维护者验收版使用独立测试项目。暂停验收流量，先应用社交迁移，再部署 `platform-interactions` 和 `platform-media`。确认新版媒体签名可用后恢复验收。旧版媒体函数调用的签名接口会在迁移后移除，回滚时需将迁移与媒体函数一并恢复至同一版本。开发版仍使用本页的社区开关。
 
 - `platform_community_feed` 增加可选的 `author` 和 `following_only`。关注页按帖子发布时间向后翻页，包含关注前已公开的帖子。游客预览继续使用独立入口。
 - `platform_community_profile` 接收 `{target}`，返回公开资料和关注、粉丝计数，以及当前账号对该用户的关注状态。关注、粉丝与黑名单使用 `platform_community_connections`，以会话账号为名单拥有者，通过 `followers` 或 `blocked_only` 选择，支持 `after_id` 分页。收藏继续使用本人收藏接口。

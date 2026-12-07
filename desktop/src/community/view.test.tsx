@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { fireEvent, screen, within, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, within, waitFor } from "@testing-library/react";
 import type { Invoke } from "../api.ts";
 import { createLocalOnlyPlatform } from "../platform/local-only.ts";
 import type { CommunityPreview, CommunityService, CommunitySubmission } from "../platform/community.ts";
@@ -810,5 +810,84 @@ test("blocking clears prior community screens and only the private blacklist can
   expect(interact).toHaveBeenLastCalledWith(member.user?.id, { operation: "block", profile_id: target.id, active: false });
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(await screen.findByRole("button", { name: "黑名单" })).toBeDefined();
+  app.leave();
+});
+
+test("sign-in replaces guest preview rows with the member feed while resuming the requested action", async () => {
+  let finishFeed!: (page: Awaited<ReturnType<CommunityService["feed"]>>) => void;
+  const feed = vi.fn<CommunityService["feed"]>(() => new Promise(resolve => { finishFeed = resolve; }));
+  const { app, resolve, requestLogin } = fixture({ feed, detail: async () => null });
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  expect(requestLogin).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: rows[0].title! })).toBeDefined();
+  resolve(member);
+  expect(await screen.findByText("这篇帖子已删除或不可见。")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(screen.queryByRole("button", { name: rows[0].title! })).toBeNull();
+  finishFeed({ items: [rows[1]], next_cursor: null });
+  expect(await screen.findByRole("button", { name: rows[1].title! })).toBeDefined();
+  app.leave();
+});
+
+test("an older profile request cannot undo an unfollow or leave a stale following-list entry", async () => {
+  const target = { id: "followed", nickname: "合成作者", following: true, blocked: false,
+    following_count: 0, follower_count: 1 };
+  const id = member.user!.id;
+  let returnOlderProfile!: (value: typeof target) => void;
+  const profile = vi.fn(async (requested: string) => {
+    if (requested === id) return { ...target, id, nickname: "合成读者", following_count: Number(target.following) };
+    return { ...target };
+  });
+  const connections = vi.fn(async () => target.following ? [target] : []);
+  const interact: CommunityService["interact"] = async (_owner, change) => {
+    if (change.operation === "follow") {
+      target.following = change.active;
+      target.follower_count = Number(change.active);
+    }
+  };
+  const { app, root } = fixture({
+    profile, connections, interact, detail: vi.fn(async () => ({ ...post, author_id: target.id })),
+  }, member);
+  await app.activate();
+  fireEvent.click(screen.getByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "关注 1" }));
+  fireEvent.click(await screen.findByRole("button", { name: target.nickname }));
+  expect(await screen.findByRole("button", { name: "取消关注" })).toBeDefined();
+
+  fireEvent.click(within(root.querySelector(".post-card")!).getByRole("button", { name: post.title! }));
+  await screen.findByText(post.body);
+  profile.mockImplementationOnce(() => new Promise(resolve => { returnOlderProfile = resolve; }));
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  fireEvent.click(await screen.findByRole("button", { name: "取消关注" }));
+  await waitFor(() => expect(screen.getByText("粉丝 0")).toBeDefined());
+  await act(async () => { returnOlderProfile({ ...target, following: true, follower_count: 1 }); });
+  expect(screen.queryByRole("button", { name: "取消关注" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(await screen.findByText("名单为空。")).toBeDefined();
+  expect(connections).toHaveBeenCalledTimes(2);
+  app.leave();
+});
+
+test("two unblocks cannot restore an entry from the older blacklist read", async () => {
+  const first = { id: "blocked-a", nickname: "第一位用户" };
+  const second = { id: "blocked-b", nickname: "第二位用户" };
+  let finishOldList!: (items: typeof first[]) => void;
+  const connections = vi.fn<CommunityService["connections"]>()
+    .mockResolvedValueOnce([first, second])
+    .mockImplementationOnce(() => new Promise(resolve => { finishOldList = resolve; }))
+    .mockResolvedValue([]);
+  const { app } = fixture({ connections, interact: async () => {} }, member);
+  await app.activate();
+  fireEvent.click(screen.getByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "黑名单" }));
+  fireEvent.click(await screen.findByRole("button", { name: "解除拉黑 第一位用户" }));
+  await waitFor(() => expect(connections).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole("button", { name: "解除拉黑 第二位用户" }));
+  expect(await screen.findByText("名单为空。")).toBeDefined();
+  await act(async () => { finishOldList([second]); });
+  expect(screen.queryByRole("button", { name: "解除拉黑 第二位用户" })).toBeNull();
+  expect(connections).toHaveBeenCalledTimes(3);
   app.leave();
 });
