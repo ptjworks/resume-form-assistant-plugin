@@ -1140,7 +1140,7 @@
   // 字段描述、消息、报告怎么拼都碰不到它。只给填写前核对（isBindingCurrent）用，控件对象没人引用了就跟着回收。
   const DATE_GROUPS = new WeakMap();
   // 起止日期的题目没写进字段名时（两头都说了的「入学至毕业时间」改叫「开始时间」「结束时间」，或改用占位），
-  // 原来的题目记在这里，同样只给填写前核对用：题目换了，字段名一样也不认。
+  // 原来的题目记在这里，同样只给填写前核对和重画后找回用：题目换了，字段名一样也不认。
   const DATE_QUESTIONS = new WeakMap();
   // 同一组的几个下拉之间只能有单位、连接字（「[年]年[月]月」，一段字里也可能是「年 /」）：夹着别的字，是挨在一起的几道题。
   const UNIT_TEXT = /^(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.)(?:\s*(?:[年月日号]|至|到|~|～|-|—|–|\/|／|\.))*$/;
@@ -1790,6 +1790,11 @@
     return published;
   }
 
+  // 取扫描时记下的日期原题目；只给本地核对与重画后找回用，不放进字段描述、消息、诊断或报告。
+  function bindingQuestion(control) {
+    return (control && DATE_QUESTIONS.get(control)) || "";
+  }
+
   // 用之前再确认一次：控件还在、还在原来的表单项里、表单项没混进别的控件、题目没变。
   function isBindingCurrent(control, doc, options = {}) {
     if (!control?.root || !control.item || !Array.isArray(control.elements)) return false;
@@ -2017,6 +2022,7 @@
 
   const api = {
     MAX_OFFER_CHARS,
+    bindingQuestion,
     cleanLabel,
     displayedStateForGuard,
     frameDocuments,

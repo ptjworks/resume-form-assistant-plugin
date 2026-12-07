@@ -263,6 +263,29 @@ test("#301 PR #685 review round 4: a changed shared question no longer matches e
   assert.ok(dates.every((control) => !scanner.isBindingCurrent(control, doc, { isVisible })), JSON.stringify(dates.map((control) => control.label)));
 });
 
+test("#301 bindingQuestion exposes the recorded date question only for local checks", (t) => {
+  const select = (unit) => `<div class="el-select"><div class="el-input"><input readonly placeholder="${unit}" class="el-input__inner"></div></div>`;
+  const picker = (part) => `<div class="ant-picker"><div class="ant-picker-input"><input readonly placeholder="${part}"></div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="range"><div class="text">合同开始和结束时间</div>${select("年")}${select("月")}<span>至</span>${select("年")}${select("月")}</div>
+    <div class="el-form-item"><label class="el-form-item__label">项目名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="pair"><div class="text">合同开始和结束时间</div>${picker("开始时间")}<span>-</span>${picker("结束时间")}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const controls = scan(doc).controls;
+  const dates = controls.filter((control) => control.controlKind === "custom-select" || control.controlKind === "date-picker");
+  const normals = controls.filter((control) => control.controlKind === "text");
+  assert.equal(dates.length, 6);
+  assert.equal(normals.length, 2);
+  assert.ok(dates.every((control) => scanner.bindingQuestion(control) === "合同开始和结束时间"));
+  assert.ok(dates.every((control) => !("questionText" in control) && !("bindingQuestion" in control)));
+  assert.ok(normals.every((control) => scanner.bindingQuestion(control) === ""));
+  assert.equal(scanner.bindingQuestion(null), "");
+  assert.equal(scanner.bindingQuestion(undefined), "");
+  assert.equal(scanner.bindingQuestion({}), "");
+});
+
 test("#301 PR #685 review round 5: one year/month group followed by a present toggle is the start", (t) => {
   const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
     <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>

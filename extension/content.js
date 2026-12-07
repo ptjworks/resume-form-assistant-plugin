@@ -2916,7 +2916,7 @@
   }
 
   // 记下的框现在在哪：还是原来那个（还在原来的题目下），或者页面重画后同一分组里题目、序号都对得上的唯一一个。认不出是 null。
-  // 页面只扫一遍，按 rebindFieldEntry 同样的条件（控件类型、区块、题目、同名题目的序号和总数）对。
+  // 页面只扫一遍，按 rebindFieldEntry 同样的条件（控件类型、区块、题目、原题目、同名题目的序号和总数）对。
   function locateRecords(records) {
     let fresh = null;
     const byKey = () => {
@@ -6859,8 +6859,14 @@
   // 选完会让页面长出新字段的控件：下拉、级联、单选、勾选、原生下拉。
   const CHOICE_CONTROL_KINDS = new Set(["custom-select", "cascader", "native-select", "select", "radio", "checkbox"]);
 
+  function fieldBindingQuestion(binding) {
+    return binding ? self.ResumeProFieldScan?.bindingQuestion?.(binding) || "" : "";
+  }
+
   function fieldBindingKey(binding) {
-    return binding?.label ? [binding.controlKind, binding.section, binding.label, binding.repeatIndex, binding.repeatCount].join("\u0000") : "";
+    return binding?.label
+      ? [binding.controlKind, binding.section, binding.label, binding.repeatIndex, binding.repeatCount, fieldBindingQuestion(binding)].join("\u0000")
+      : "";
   }
 
   // #429 区间日期的另一头：同一个日期组件（root 相同）里另一个框的字段 id。
@@ -7044,7 +7050,7 @@
     return Boolean(doc) && doc !== document && !doc.defaultView;
   }
 
-  // #269 页面重画后找回同一个字段：同一控件类型、同一区块、同一题目、同名题目的序号和总数都一样，并且只找到一个。
+  // #269 页面重画后找回同一个字段：同一控件类型、同一区块、同一题目、原题目、同名题目的序号和总数都一样，并且只找到一个。
   // 深度分析的字段按大纲定位，不在这里找。
   function rebindFieldEntry(entry) {
     const old = entry?.binding;
@@ -7060,8 +7066,9 @@
     } catch {
       return null;
     }
+    const oldQuestion = fieldBindingQuestion(old);
     const candidates = scan.controls.filter((control) => control.controlKind === old.controlKind && control.label === old.label
-      && control.section === old.section);
+      && control.section === old.section && fieldBindingQuestion(control) === oldQuestion);
     // A stable unique id can identify the original field even if another repeat was added.
     // Duplicate ids, changed questions/names and changed values must never be guessed through.
     const same = anchored.length
