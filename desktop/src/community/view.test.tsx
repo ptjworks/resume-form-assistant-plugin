@@ -684,14 +684,24 @@ test("comment identity opens a profile with follow and block actions and the fol
       author.follower_count = Number(interaction.active);
     } else if (interaction.operation === "block") author.blocked = interaction.active;
   });
+  const followingPosts = [
+    { ...rows[1], id: "latest-followed-post", title: null, excerpt: "关注作者发的无标题帖子" },
+    rows[0],
+  ];
   const { app, service, root } = fixture({
     interact, profile: vi.fn(async () => ({ ...author })), comments: vi.fn(async () => [item]),
+    feed: vi.fn(async (query: Parameters<CommunityService["feed"]>[0]) => ({
+      items: query.following ? followingPosts : rows, next_cursor: null,
+    })),
   }, member);
+  const followButton = () => within(root.querySelector(".community-mine-header")!)
+    .getByRole("button", { name: "关注" });
   await app.activate();
   fireEvent.click(await screen.findByRole("button", { name: post.title! }));
   const comment = await screen.findByText("合成评论");
   fireEvent.click(within(comment.closest("article")!).getByRole("button", { name: "查看 楼中作者 的主页" }));
-  fireEvent.click(await screen.findByRole("button", { name: "关注此人" }));
+  expect(await screen.findByRole("heading", { name: author.nickname })).toBeDefined();
+  fireEvent.click(followButton());
   expect(await screen.findByRole("button", { name: "取消关注" })).toBeDefined();
   expect(screen.getByText("粉丝 1")).toBeDefined();
   expect(interact).toHaveBeenCalledWith(member.user?.id, { operation: "follow", profile_id: author.id, active: true });
@@ -702,11 +712,14 @@ test("comment identity opens a profile with follow and block actions and the fol
   expect(interact).toHaveBeenLastCalledWith(member.user?.id, { operation: "block", profile_id: author.id, active: false });
 
   fireEvent.click(screen.getByRole("button", { name: "取消关注" }));
-  expect(await screen.findByRole("button", { name: "关注此人" })).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "关注" }));
+  await waitFor(() => expect(followButton()).toBeDefined());
+  fireEvent.click(within(screen.getByLabelText("社区栏目")).getByRole("button", { name: "关注" }));
   await waitFor(() => expect(service.feed).toHaveBeenCalledWith(expect.objectContaining({ following: true, sort: "latest" })));
-  expect(root.querySelector('[data-screen="following"] .community-post')).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "关注此人" })).toBeNull();
+  const visiblePosts = root.querySelectorAll('[data-screen="following"] .community-post');
+  expect(visiblePosts).toHaveLength(2);
+  expect(visiblePosts[0].textContent).toContain(followingPosts[0].excerpt);
+  expect(visiblePosts[1].textContent).toContain(post.title);
+  expect(screen.getAllByRole("button", { name: "关注" })).toHaveLength(1);
   app.leave();
 });
 
@@ -737,7 +750,7 @@ test("one's own profile exposes connections and bookmarks, and clears them on si
   fireEvent.click(await screen.findByRole("button", { name: "收藏帖子" }));
   expect(await screen.findByText("没有收藏帖子。")).toBeDefined();
   expect(bookmarks).toHaveBeenCalledWith("", undefined);
-  expect(screen.queryByRole("button", { name: "关注此人" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: "关注" })).toHaveLength(1);
   resolve(guest);
   await waitFor(() => expect(root.querySelector('[data-screen="home"]')).not.toBeNull());
   expect(screen.queryByRole("button", { name: "粉丝 2" })).toBeNull();

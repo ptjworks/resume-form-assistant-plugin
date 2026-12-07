@@ -1183,7 +1183,7 @@ export function mountCommunity(root: HTMLElement, options: {
     const actions = row();
     if (profile.id !== user?.id) {
       const busy = relationshipWrites.has(user?.id + ":" + profile.id);
-      const follow = button(profile.following ? "取消关注" : "关注此人", () => void updateRelationship(frame, "follow"), "primary");
+      const follow = button(profile.following ? "取消关注" : "关注", () => void updateRelationship(frame, "follow"), "primary");
       const block = button(profile.blocked ? "解除拉黑" : "拉黑", () => void updateRelationship(frame, "block"));
       follow.disabled = block.disabled = busy;
       actions.append(follow, block);
