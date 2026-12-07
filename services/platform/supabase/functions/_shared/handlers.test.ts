@@ -12,6 +12,7 @@ function jsonEqual(actual: unknown, expected: unknown) {
 
 const project = "https://platform-test.example";
 const id = "20000000-0000-4000-8000-000000000001";
+const viewer = "00000000-0000-4000-8000-000000000001";
 const path = "/object/sign/platform-post-images/" + id;
 const fixture = { bucket: "platform-post-images", object_key: id };
 const environment: Record<string, string> = {
@@ -31,7 +32,7 @@ const get = (authorized = true) =>
   new Request(project + "/?id=" + id, {
     headers: authorized ? { authorization: "Bearer user-token" } : {},
   });
-const verified = () => Promise.resolve(Response.json({ id }));
+const verified = () => Promise.resolve(Response.json({ id: viewer }));
 
 Deno.test("each write endpoint requires a real authenticated user", async () => {
   for (
@@ -116,7 +117,7 @@ Deno.test("authenticated media checks visibility before issuing a short-lived pr
         Response.json({ signedURL: path + "?token=fixture-signature" }),
       );
     }
-    jsonEqual(JSON.parse(options?.body as string), { target: id, viewer: id });
+    jsonEqual(JSON.parse(options?.body as string), { target: id, viewer });
     return Promise.resolve(Response.json([fixture]));
   });
   const delivered = await media(get());
