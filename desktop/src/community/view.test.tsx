@@ -673,7 +673,7 @@ test("a guest can cancel opening a post author or continue to their profile afte
   app.leave();
 });
 
-test("comment identity opens a profile with follow and block actions and the following tab uses the feed", async () => {
+test("comment identity opens a profile and the following tab uses the feed", async () => {
   const author = { id: "commenter-id", nickname: "楼中作者", following_count: 0, follower_count: 0,
     following: false, blocked: false };
   const item = { id: "comment-1", parent_id: null, reply_to_comment_id: null, author_id: author.id,
@@ -682,7 +682,7 @@ test("comment identity opens a profile with follow and block actions and the fol
     if (interaction.operation === "follow") {
       author.following = interaction.active;
       author.follower_count = Number(interaction.active);
-    } else if (interaction.operation === "block") author.blocked = interaction.active;
+    }
   });
   const followingPosts = [
     { ...rows[1], id: "latest-followed-post", title: null, excerpt: "关注作者发的无标题帖子" },
@@ -705,11 +705,6 @@ test("comment identity opens a profile with follow and block actions and the fol
   expect(await screen.findByRole("button", { name: "取消关注" })).toBeDefined();
   expect(screen.getByText("粉丝 1")).toBeDefined();
   expect(interact).toHaveBeenCalledWith(member.user?.id, { operation: "follow", profile_id: author.id, active: true });
-
-  fireEvent.click(screen.getByRole("button", { name: "拉黑" }));
-  fireEvent.click(await screen.findByRole("button", { name: "解除拉黑" }));
-  expect(await screen.findByRole("button", { name: "拉黑" })).toBeDefined();
-  expect(interact).toHaveBeenLastCalledWith(member.user?.id, { operation: "block", profile_id: author.id, active: false });
 
   fireEvent.click(screen.getByRole("button", { name: "取消关注" }));
   await waitFor(() => expect(followButton()).toBeDefined());
@@ -775,5 +770,45 @@ test("a follow notification opens the follower's profile and marks the notice re
     operation: "notification_read", notification_id: item.id,
   });
   expect(service.detail).not.toHaveBeenCalled();
+  app.leave();
+});
+
+
+test("blocking clears prior community screens and only the private blacklist can unblock", async () => {
+  const target = { id: "blocked-author", nickname: "合成作者", blocked: false, following: true,
+    following_count: 0, follower_count: 1 };
+  const targetPost = { ...rows[0], author_id: target.id };
+  let blocked = false;
+  const interact = vi.fn<CommunityService["interact"]>(async (_owner, change) => {
+    if (change.operation === "block") blocked = change.active;
+  });
+  const profile = vi.fn(async (id: string) => id === target.id ? (blocked ? null : target) : {
+    id, nickname: "合成读者", blocked: false, following: false, following_count: 0, follower_count: 0,
+  });
+  const connections = vi.fn(async (_followers, _after, blockedOnly) => blocked && blockedOnly ? [target] : []);
+  const { app, root } = fixture({
+    profile, connections, interact,
+    feed: vi.fn(async () => ({ items: blocked ? [] : [targetPost], next_cursor: null })),
+  }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: target.nickname }));
+  expect(await screen.findByRole("button", { name: "取消关注" })).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "拉黑" }));
+  await waitFor(() => expect(root.querySelector('[data-screen="home"]')).not.toBeNull());
+  expect(await screen.findByText("暂无公开帖子。")).toBeDefined();
+  expect(screen.queryByRole("button", { name: target.nickname })).toBeNull();
+  expect(interact).toHaveBeenLastCalledWith(member.user?.id, { operation: "block", profile_id: target.id, active: true });
+
+  fireEvent.click(screen.getByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "黑名单" }));
+  expect(await screen.findByRole("heading", { name: "黑名单" })).toBeDefined();
+  const unblock = await screen.findByRole("button", { name: "解除拉黑 合成作者" });
+  expect(screen.queryByRole("button", { name: target.nickname })).toBeNull();
+  expect(connections).toHaveBeenCalledWith(false, undefined, true);
+  fireEvent.click(unblock);
+  expect(await screen.findByText("名单为空。")).toBeDefined();
+  expect(interact).toHaveBeenLastCalledWith(member.user?.id, { operation: "block", profile_id: target.id, active: false });
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(await screen.findByRole("button", { name: "黑名单" })).toBeDefined();
   app.leave();
 });

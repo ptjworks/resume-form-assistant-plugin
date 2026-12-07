@@ -64,8 +64,10 @@ interface NoteScreen extends Screen {
   original?: string;
 }
 interface Compose extends Screen { kind: "compose"; state: ComposerState }
+type ConnectionList = "following" | "followers" | "blocked";
 interface Connections extends Screen {
-  kind: "connections"; followers: boolean; entries: CommunityIdentity[]; more?: boolean;
+  kind: "connections"; list: ConnectionList; entries: CommunityIdentity[]; more?: boolean;
+  socialNotice?: string;
 }
 type Frame = Feed | Detail | MyNotes | NoteScreen | Compose | History | Connections;
 
@@ -1071,30 +1073,58 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
-  async function updateRelationship(frame: Feed, operation: "follow" | "block") {
-    const profile = frame.profile;
+  function refreshBlockVisibility() {
+    images.clear();
+    favorites.clear();
+    counts.clear();
+    liked.clear();
+    favoriteRevision++;
+    unread = undefined;
+    unreadError = undefined;
+    unreadRevision++;
+    bellOpen = false;
+
+    const visible = current();
+    const mine = visible?.kind === "connections" ? stack.at(-2) : undefined;
+    const home = feed("home");
+    stack.splice(0, stack.length, home);
+    if (mine?.kind === "mine" || mine?.kind === "posts") stack.push(mine);
+    if (visible?.kind === "connections" || visible?.kind === "compose" ||
+      visible?.kind === "note" || visible?.kind === "mine") stack.push(visible);
+    render();
+    void loadFeed(home);
+    if (visible?.kind === "connections") void loadConnections(visible);
+    const next = current();
+    if (next) void loadUnread(next);
+  }
+
+  async function updateRelationship(frame: Feed | Connections, operation: "follow" | "block",
+    id: string, active: boolean) {
     const owner = user?.id;
-    if (!profile || !owner || owner === profile.id) return;
-    const key = owner + ":" + profile.id;
+    if (!owner || owner === id) return;
+    const key = owner + ":" + id;
     if (relationshipWrites.has(key)) return;
-    const active = !(operation === "follow" ? profile.following : profile.blocked);
     relationshipWrites.add(key);
     frame.socialNotice = undefined;
     rerender(frame);
     try {
       await withSession(frame, () => service.interact(owner, {
-        operation, profile_id: profile.id, active,
+        operation, profile_id: id, active,
       }));
       if (user?.id !== owner) return;
-      if (operation === "follow") {
+      ownProfile = null;
+      if (operation === "block") {
+        if (frame.kind === "connections") frame.entries = frame.entries.filter(entry => entry.id !== id);
+        if (current()) refreshBlockVisibility();
+        return;
+      }
+      const profile = frame.kind === "profile" ? frame.profile : undefined;
+      if (profile) {
         profile.following = active;
         profile.follower_count = Math.max(0, profile.follower_count + (active ? 1 : -1));
-      } else {
-        profile.blocked = active;
       }
-      ownProfile = null;
       const visible = current();
-      if (visible?.kind === "profile" && visible.author === profile.id) {
+      if (visible?.kind === "profile" && visible.author === id) {
         await loadProfile(visible, false);
       } else if (visible?.kind === "following") {
         await loadFeed(visible);
@@ -1103,16 +1133,17 @@ export function mountCommunity(root: HTMLElement, options: {
       frame.socialNotice = interactionError(error);
     } finally {
       relationshipWrites.delete(key);
+      rerender(frame);
       const visible = current();
-      if (visible?.kind === "profile" && visible.author === profile.id) rerender(visible);
+      if (visible !== frame && visible?.kind === "profile" && visible.author === id) rerender(visible);
     }
   }
 
-  function openConnections(from: Frame, followers: boolean) {
+  function openConnections(from: Frame, list: ConnectionList) {
     gated(from, () => {
       void leaveWorkspace().then(ok => {
         if (!ok || !isCurrent(from)) return;
-        const frame: Connections = { kind: "connections", followers, entries: [], scroll: 0 };
+        const frame: Connections = { kind: "connections", list, entries: [], scroll: 0 };
         push(frame);
         void loadConnections(frame);
       });
@@ -1127,7 +1158,9 @@ export function mountCommunity(root: HTMLElement, options: {
     rerender(frame);
     try {
       const after = append ? frame.entries.at(-1)?.id : undefined;
-      const entries = await withSession(frame, () => service.connections(frame.followers, after));
+      const entries = await withSession(frame, () => frame.list === "blocked"
+        ? service.connections(false, after, true)
+        : service.connections(frame.list === "followers", after));
       if (owner !== user?.id || !isCurrent(frame)) return;
       frame.entries = [...(append ? frame.entries : []), ...entries.slice(0, 20)];
       frame.more = entries.length > 20;
@@ -1141,18 +1174,32 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function paintConnections(frame: Connections, box: HTMLElement) {
     const header = element("header", "", "community-results-header");
+    const blocked = frame.list === "blocked";
+    const titles = { followers: "我的粉丝", following: "我的关注", blocked: "黑名单" };
     header.append(button("返回", () => void back(), "community-back"),
-      element("h1", frame.followers ? "我的粉丝" : "我的关注"));
+      element("h1", titles[frame.list]));
     box.append(header);
     const list = element("div", "", "community-list");
     for (const entry of frame.entries) {
-      const open = () => openProfile(frame, entry.id);
-      const line = row(avatar(entry.nickname, entry, "community-avatar", open),
-        button(entry.nickname, open, "community-author community-person-link"));
+      const open = blocked ? undefined : () => openProfile(frame, entry.id);
+      const name = open ? button(entry.nickname, open, "community-author community-person-link")
+        : element("strong", entry.nickname, "community-author");
+      const line = row(avatar(entry.nickname, entry, "community-avatar", open), name);
+      if (blocked) {
+        const unblock = button("解除拉黑", () => void updateRelationship(frame, "block", entry.id, false));
+        unblock.setAttribute("aria-label", `解除拉黑 ${entry.nickname}`);
+        unblock.disabled = relationshipWrites.has(user?.id + ":" + entry.id);
+        line.append(unblock);
+      }
       line.classList.add("community-connection");
       list.append(line);
     }
     box.append(list);
+    if (frame.socialNotice) {
+      const status = element("p", frame.socialNotice, "community-status");
+      status.setAttribute("role", "status");
+      box.append(status);
+    }
     announce(frame, () => void loadConnections(frame, frame.entries.length > 0), box);
     if (!frame.loading && !frame.error) {
       if (!frame.entries.length) box.append(element("p", "名单为空。", "community-end"));
@@ -1163,7 +1210,7 @@ export function mountCommunity(root: HTMLElement, options: {
   function profileCounts(frame: Frame, profile: CommunityProfile, own: boolean) {
     const labels = [`关注 ${profile.following_count}`, `粉丝 ${profile.follower_count}`];
     const counts = row(...labels.map((label, index) => own
-      ? button(label, () => openConnections(frame, index === 1), "community-read-more")
+      ? button(label, () => openConnections(frame, index === 1 ? "followers" : "following"), "community-read-more")
       : element("span", label)));
     counts.classList.add("community-profile-counts");
     return counts;
@@ -1183,8 +1230,9 @@ export function mountCommunity(root: HTMLElement, options: {
     const actions = row();
     if (profile.id !== user?.id) {
       const busy = relationshipWrites.has(user?.id + ":" + profile.id);
-      const follow = button(profile.following ? "取消关注" : "关注", () => void updateRelationship(frame, "follow"), "primary");
-      const block = button(profile.blocked ? "解除拉黑" : "拉黑", () => void updateRelationship(frame, "block"));
+      const follow = button(profile.following ? "取消关注" : "关注",
+        () => void updateRelationship(frame, "follow", profile.id, !profile.following), "primary");
+      const block = button("拉黑", () => void updateRelationship(frame, "block", profile.id, true));
       follow.disabled = block.disabled = busy;
       actions.append(follow, block);
     }
@@ -1708,10 +1756,12 @@ export function mountCommunity(root: HTMLElement, options: {
     count.dataset.unreadIndicator = "";
     count.hidden = !unread?.length;
     historyButton.append(count);
-    const head = row(identity, historyButton);
+    const actions = row(historyButton);
+    const frame = current();
+    if (user && frame) actions.append(button("黑名单", () => openConnections(frame, "blocked")));
+    const head = row(identity, actions);
     head.classList.add("community-profile-top");
     header.append(head);
-    const frame = current();
     if (profile && frame) header.append(profileCounts(frame, profile, true));
     header.append(mineTabs(tab));
     box.append(header);

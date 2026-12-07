@@ -634,6 +634,17 @@ async function verifySocial(author: Member, reader: Member) {
   const root = await expect(
     await interact(author.session, comment(historic, "楼内回复权限测试。")),
   );
+  const third = await createUser("社交测试旁观者");
+  const thirdPost = await publishPost(
+    third,
+    draft("第三方仍然可见的测试帖子。"),
+  );
+  const readerComment = await expect(
+    await interact(
+      reader.session,
+      comment(thirdPost, "第三方帖子下的读者评论。"),
+    ),
+  );
   const follow = (active: boolean) => ({
     operation: "follow",
     profile_id: author.id,
@@ -644,6 +655,8 @@ async function verifySocial(author: Member, reader: Member) {
     profile_id: reader.id,
     active,
   });
+  const reverseFollow = { ...follow(true), profile_id: reader.id };
+  const reverseBlock = { ...block(true), profile_id: author.id };
   const profile = async (viewer: Member, target: Member) =>
     await expect(
       await rpc("platform_community_profile", { target: target.id }, viewer),
@@ -754,40 +767,109 @@ async function verifySocial(author: Member, reader: Member) {
     "Unfollowing left the feed/count intact or sent a notification",
   );
   await expect(await interact(reader.session, follow(true)));
-  await expect(await interact(author.session, block(true)));
-  ensure(
-    (await profile(author, reader)).blocked &&
-      !(await profile(reader, author)).blocked &&
-      !(await profile(reader, author)).following &&
-      !(await connections(author, true)).length,
-    "Blocking failed to sever the incoming follow or exposed the block to its target",
-  );
+  await expect(await interact(author.session, reverseFollow));
+  const favorite = { operation: "favorite", post_id: historic, active: true };
+  await expect(await publish(reader.session, favorite));
   const privateRows = async (member: Member, table: string) =>
     await expect(
       await call(`/rest/v1/platform_${table}`, { session: member.session }),
     );
-  ensure(
-    (await privateRows(author, "blocks")).length === 1 &&
-      !(await privateRows(reader, "blocks")).length,
-    "Another account read the block list",
-  );
-  await expect(
-    await publish(reader.session, {
-      operation: "favorite",
-      post_id: historic,
-      active: true,
-    }),
-  );
+  const bookmarks = async (member: Member) =>
+    await expect(await rpc("platform_community_bookmarks", {}, member));
   ensure(
     (await privateRows(reader, "favorites")).length === 1 &&
       !(await privateRows(author, "favorites")).length,
     "Another account read a bookmark",
   );
-  await expect(
-    await interact(reader.session, follow(true)),
-    403,
-    "interaction_blocked",
+
+  await expect(await interact(author.session, block(true)));
+  for (
+    const [viewer, target, targetPost] of [[reader, author, historic], [
+      author,
+      reader,
+      unrelated,
+    ]] as const
+  ) {
+    ensure(
+      await profile(viewer, target) === null &&
+        !(await feed(viewer, { author: target.id })).items.length &&
+        !(await feed(viewer, {})).items.some((post: { author_id: string }) =>
+          post.author_id === target.id
+        ) &&
+        !(await feed(viewer, { keyword: "帖子" })).items.some((
+          post: { author_id: string },
+        ) => post.author_id === target.id) &&
+        !(await connections(viewer, true)).length &&
+        !(await connections(viewer, false)).length &&
+        await expect(
+            await rpc(
+              "platform_community_detail",
+              { target: targetPost },
+              viewer,
+            ),
+          ) === null &&
+        !(await expect(
+          await call(`/rest/v1/platform_posts?id=eq.${targetPost}`, {
+            session: viewer.session,
+          }),
+        )).length,
+      "A blocked pair could see a profile, post, or follow from one direction",
+    );
+  }
+  ensure(
+    (await profile(third, author))?.id === author.id &&
+      (await profile(third, reader))?.id === reader.id &&
+      (await feed(third, { author: author.id })).items.length === 2,
+    "A block changed what an unrelated signed-in member could read",
   );
+  ensure(
+    !(await bookmarks(reader)).items.length &&
+      !(await privateRows(reader, "favorites")).length,
+    "A stale bookmark exposed a hidden post",
+  );
+  ensure(
+    !(await activity()).length && !(await expect(await inbox(reader))).length,
+    "An old follow notification exposed a blocked account",
+  );
+  await expect(
+    await interact(author.session, {
+      operation: "notification_read",
+      notification_id: notice.id,
+    }),
+    404,
+    "notification_not_found",
+  );
+
+  const blocklist = async (member?: Member) =>
+    rpc("platform_community_connections", {
+      followers: false,
+      blocked_only: true,
+    }, member);
+  const [entry, ...others] = await expect(await blocklist(author));
+  ensure(
+    entry.id === reader.id && typeof entry.nickname === "string" &&
+      entry.avatar_id === null &&
+      !("email" in entry) && !others.length &&
+      !(await expect(await blocklist(reader))).length &&
+      !(await expect(await blocklist(third))).length &&
+      !(await blocklist()).ok &&
+      (await privateRows(author, "blocks")).length === 1 &&
+      !(await privateRows(reader, "blocks")).length,
+    "The blacklist was unavailable to its owner or exposed to another account",
+  );
+
+  for (
+    const [member, operation] of [[reader, follow(true)], [
+      author,
+      reverseFollow,
+    ]] as const
+  ) {
+    await expect(
+      await interact(member.session, operation),
+      403,
+      "interaction_blocked",
+    );
+  }
   await expect(
     await interact(reader.session, comment(historic, "被拦截的一级评论。")),
     403,
@@ -801,15 +883,66 @@ async function verifySocial(author: Member, reader: Member) {
     403,
     "interaction_blocked",
   );
+  await expect(
+    await interact(
+      author.session,
+      comment(unrelated, "发起拉黑的一方也不能评论。"),
+    ),
+    403,
+    "interaction_blocked",
+  );
+  await expect(
+    await interact(
+      author.session,
+      comment(thirdPost, "不能借第三方帖子回复。", readerComment.id),
+    ),
+    403,
+    "interaction_blocked",
+  );
   ensure(
-    (await activity()).length === 2,
-    "A blocked follow generated a notification",
+    !(await expect(await replies(author, thirdPost))).length &&
+      (await expect(await replies(third, thirdPost))).length === 1,
+    "A blocked user's comment was visible to its counterpart or hidden from a third party",
+  );
+  await expect(await publish(reader.session, favorite), 404, "post_not_found");
+  await expect(
+    await interact(reader.session, {
+      operation: "like",
+      post_id: historic,
+      active: true,
+    }),
+    404,
+    "post_not_found",
+  );
+  await expect(
+    await interact(reader.session, {
+      operation: "vote",
+      post_id: historic,
+      option_id: crypto.randomUUID(),
+    }),
+    404,
+    "post_not_found",
   );
 
+  // Each account owns its side of a mutual block. Removing one side keeps the other in force.
+  await expect(await interact(reader.session, reverseBlock));
   await expect(await interact(author.session, block(false)));
   ensure(
-    !(await profile(reader, author)).following,
-    "Unblocking restored an old follow",
+    await profile(reader, author) === null &&
+      !(await expect(await blocklist(author))).length &&
+      (await expect(await blocklist(reader)))[0]?.id === author.id,
+    "Unblocking also removed the other account's block",
+  );
+
+  await expect(
+    await interact(reader.session, { ...reverseBlock, active: false }),
+  );
+  ensure(
+    !(await profile(reader, author)).following &&
+      !(await profile(author, reader)).following &&
+      (await bookmarks(reader)).items[0]?.id === historic &&
+      (await activity()).length === 2,
+    "Unblocking restored a follow, lost a bookmark, or changed the old notifications",
   );
   await expect(await interact(reader.session, follow(true)));
   await expect(
@@ -834,7 +967,8 @@ async function verifySocial(author: Member, reader: Member) {
   );
   await expect(race[1]);
   ensure(
-    !(await profile(reader, author)).following,
+    !(await connections(reader, false)).length &&
+      !(await connections(author, true)).length,
     "A follow racing a block left an active relationship",
   );
 }

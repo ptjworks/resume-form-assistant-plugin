@@ -50,7 +50,13 @@ fn community_social_actions_accept_the_desktop_json() {
         serde_json::from_value::<CommunityAction>(
             json!({"kind":"connections","followers":true,"after":profile})
         ).unwrap(),
-        CommunityAction::Connections { followers: true, after: Some(id) } if id == profile
+        CommunityAction::Connections { followers: true, after: Some(id), blocked_only: false } if id == profile
+    ));
+    assert!(matches!(
+        serde_json::from_value::<CommunityAction>(
+            json!({"kind":"connections","followers":false,"after":null,"blocked_only":true})
+        ).unwrap(),
+        CommunityAction::Connections { followers: false, after: None, blocked_only: true }
     ));
     for operation in ["follow", "block"] {
         let change = json!({"operation":operation,"profile_id":profile,"active":true});

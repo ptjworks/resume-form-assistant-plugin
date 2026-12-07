@@ -120,7 +120,7 @@ export interface CommunityService {
     author?: string; following?: boolean;
   }): Promise<CommunityPage>;
   profile(id: string): Promise<CommunityProfile | null>;
-  connections(followers: boolean, after?: string): Promise<CommunityIdentity[]>;
+  connections(followers: boolean, after?: string, blockedOnly?: boolean): Promise<CommunityIdentity[]>;
   comments(id: string, offset: number): Promise<CommunityComment[]>;
   commentAnchor(id: string): Promise<CommunityCommentAnchor | null>;
   notifications(offset: number, unread: boolean): Promise<CommunityNotification[]>;
@@ -145,7 +145,8 @@ export function createRemoteCommunity(invoke: Invoke): CommunityService {
     feed: ({ keyword = "", sort = "latest", own = false, cursor = null, author, following }) =>
       operate("feed", { keyword, related: sort === "related", own, cursor, author, following }),
     profile: id => operate("profile", { id }),
-    connections: (followers, after) => operate("connections", { followers, after: after ?? null }),
+    connections: (followers, after, blocked_only = false) =>
+      operate("connections", { followers, after: after ?? null, blocked_only }),
     comments: (id, offset) => operate("comments", { id, offset }),
     commentAnchor: id => operate("comment_anchor", { id }),
     notifications: (offset, unread) => operate("notifications", { offset, unread }),

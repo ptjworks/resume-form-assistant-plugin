@@ -116,7 +116,7 @@ Deno.test("authenticated media checks visibility before issuing a short-lived pr
         Response.json({ signedURL: path + "?token=fixture-signature" }),
       );
     }
-    jsonEqual(JSON.parse(options?.body as string), { target: id });
+    jsonEqual(JSON.parse(options?.body as string), { target: id, viewer: id });
     return Promise.resolve(Response.json([fixture]));
   });
   const delivered = await media(get());

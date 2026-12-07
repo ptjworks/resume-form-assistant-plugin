@@ -9,6 +9,7 @@ import {
 } from "./community-fixture.ts";
 
 const publish = localHandler("publish");
+const interact = localHandler("interactions");
 const signer = localHandler("media");
 const sign = (id: string, session?: string) =>
   signer(session, undefined, "/?id=" + id);
@@ -115,6 +116,62 @@ try {
           ),
         ) === jpeg,
     "Storage did not return the confirmed JPEG",
+  );
+
+  const block = { operation: "block", profile_id: reader.id };
+  ensure(
+    (await interact(author.session, { ...block, active: true })).ok,
+    "Test block failed",
+  );
+  ensure(
+    (await sign(image, reader.session)).status === 404,
+    "A blocked viewer obtained a full image link",
+  );
+  for (
+    const entry of [
+      "platform_community_image",
+      "platform_community_preview_image",
+    ]
+  ) {
+    const imageResult = await call("/rest/v1/rpc/" + entry, {
+      session: reader.session,
+      write: { target: image },
+    });
+    ensure(
+      imageResult.ok && await imageResult.json() === null,
+      "A blocked viewer received thumbnail bytes",
+    );
+  }
+  const hiddenPreview = await call("/rest/v1/rpc/platform_community_preview", {
+    session: reader.session,
+    write: {},
+  });
+  ensure(
+    hiddenPreview.ok &&
+      !(await hiddenPreview.json()).items.some((post: { id: string }) =>
+        post.id === id
+      ),
+    "A signed-in viewer bypassed blocking through the guest preview RPC",
+  );
+  const guestAfterBlock = await call(
+    "/rest/v1/rpc/platform_community_preview",
+    { write: {} },
+  );
+  ensure(
+    guestAfterBlock.ok &&
+      (await guestAfterBlock.json()).items.some((post: { id: string }) =>
+        post.id === id
+      ),
+    "Blocking changed public guest previews",
+  );
+  ensure(
+    (await sign(image, author.session)).ok,
+    "Blocking hid the author's own media",
+  );
+  ensure(
+    (await interact(author.session, { ...block, active: false })).ok &&
+      (await sign(image, reader.session)).ok,
+    "Unblocking did not restore permitted media access",
   );
 
   const otherEdit = await publish(reader.session, {

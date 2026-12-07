@@ -18,6 +18,7 @@ type MediaTarget = {
 async function resolveMedia(
   deps: Dependencies,
   id: string,
+  viewer: string,
   apiKey: string,
   auth?: string,
 ): Promise<MediaTarget | null> {
@@ -26,7 +27,7 @@ async function resolveMedia(
     "/rest/v1/rpc/platform_media_target",
     apiKey,
     auth,
-    { target: id },
+    { target: id, viewer },
   );
   if (!lookup.ok) throw new Error("Media lookup failed");
   const rows = await lookup.json();
@@ -45,6 +46,7 @@ async function resolveMedia(
 async function signMedia(
   deps: Dependencies,
   request: Request,
+  viewer: string,
 ): Promise<Response> {
   const id = new URL(request.url).searchParams.get("id")?.toLowerCase();
   if (!id || !uuid.test(id)) {
@@ -57,7 +59,7 @@ async function signMedia(
     "SUPABASE_SERVICE_ROLE_KEY",
   );
   const auth = apiKey.startsWith("eyJ") ? `Bearer ${apiKey}` : undefined;
-  const target = await resolveMedia(deps, id, apiKey, auth);
+  const target = await resolveMedia(deps, id, viewer, apiKey, auth);
   if (!target) return response(404, { error: "media_not_found" });
 
   const path = `/object/sign/${target.bucket}/${id}`;
@@ -73,7 +75,7 @@ async function signMedia(
     !/^[A-Za-z\d._-]+$/.test(signedURL.slice(prefix.length))
   ) throw new Error("Invalid signed URL");
   // Recheck after signing so a hide or deletion during signing cannot release a link.
-  const current = await resolveMedia(deps, id, apiKey, auth);
+  const current = await resolveMedia(deps, id, viewer, apiKey, auth);
   if (!current || current.bucket !== target.bucket) {
     return response(404, { error: "media_not_found" });
   }
@@ -116,7 +118,7 @@ export function createHandler(
         return response(401, { error: "login_required" });
       }
 
-      if (isMediaRead) return await signMedia(deps, request);
+      if (isMediaRead) return await signMedia(deps, request, user.id);
       if (handler === "publish") {
         return await publishCommunity(deps, request, user.id);
       }

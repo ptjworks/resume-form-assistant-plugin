@@ -113,7 +113,7 @@ begin
         raise exception 'Anonymous write to platform bucket succeeded';
     exception when insufficient_privilege then null;
     end;
-    if has_function_privilege(current_user, 'public.platform_media_target(uuid)', 'execute')
+    if has_function_privilege(current_user, 'public.platform_media_target(uuid,uuid)', 'execute')
         or has_function_privilege(current_user, 'public.platform_deletion_avatars(uuid,text)', 'execute')
         or has_function_privilege(current_user, 'public.platform_prepare_account_deletion(uuid,text,text,boolean)', 'execute')
         or has_function_privilege(current_user, 'public.platform_activate_challenge(uuid,text)', 'execute')
@@ -191,18 +191,18 @@ set local role service_role;
 do $$
 begin
     if not exists (
-        select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000001')
+        select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001')
         where bucket = 'platform-post-images'
             and object_key = '20000000-0000-4000-8000-000000000001'
     ) or exists (
-        select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000002')
+        select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001')
     ) or exists (
-        select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000003')
+        select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001')
     ) then raise exception 'Signing lookup can expose hidden or banned media'; end if;
 
     update public.platform_posts set status = 'hidden'
     where id = '10000000-0000-4000-8000-000000000001';
-    if exists (select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000001')) then
+    if exists (select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001')) then
         raise exception 'Hidden content still eligible for new media links';
     end if;
     update public.platform_posts set status = 'published'
@@ -210,7 +210,7 @@ begin
 
     delete from public.platform_posts where id = '10000000-0000-4000-8000-000000000002';
     if exists (select 1 from public.platform_media where id = '20000000-0000-4000-8000-000000000002')
-        or exists (select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000002')) then
+        or exists (select 1 from public.platform_media_target('20000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001')) then
         raise exception 'Deleted content still eligible for new media links';
     end if;
 end

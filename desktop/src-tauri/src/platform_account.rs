@@ -816,6 +816,8 @@ pub enum CommunityAction {
     Connections {
         followers: bool,
         after: Option<uuid::Uuid>,
+        #[serde(default)]
+        blocked_only: bool,
     },
     Comments {
         id: uuid::Uuid,
@@ -935,9 +937,13 @@ pub async fn platform_community_action(
             true,
             None,
         ),
-        CommunityAction::Connections { followers, after } => (
+        CommunityAction::Connections {
+            followers,
+            after,
+            blocked_only,
+        } => (
             "/rest/v1/rpc/platform_community_connections",
-            json!({"followers":followers,"after_id":after}),
+            json!({"followers": followers, "after_id": after, "blocked_only": blocked_only}),
             true,
             None,
         ),
