@@ -497,7 +497,7 @@ test("a poll read finished while a second detail is open is retained when return
     poll: getPoll,
     interact: async () => {},
     notifications: async () => [{
-      id: "alert-new", read_at: null, post_id: post.id, comment_id: null, event: "post_comment",
+      id: "alert-new", read_at: null, post_id: rows[1].id, comment_id: null, event: "post_comment",
       created_at: post.created_at, actor: { nickname: "新读者" },
     }],
   }, member);
@@ -516,6 +516,43 @@ test("a poll read finished while a second detail is open is retained when return
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   expect(await screen.findByText("返回后仍有投票")).toBeDefined();
   app.leave();
+});
+
+test("a confirmed vote is shared across two details of the same post", async () => {
+  const open = {
+    question: "同一篇帖子", options: [{ id: "a", label: "甲" }, { id: "b", label: "乙" }],
+    closes_at: "2099-01-01T00:00:00Z", closed: false, voted_option_id: null, vote_totals: null,
+  };
+  const getPoll = vi.fn<CommunityService["poll"]>();
+  let resolveFirst!: (value: Awaited<ReturnType<CommunityService["poll"]>>) => void;
+  getPoll.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+    .mockResolvedValueOnce({ ...open })
+    .mockResolvedValue({ ...open, voted_option_id: "a", vote_totals: { a: 1, b: 0 } });
+  const { app } = fixture({
+    poll: getPoll,
+    interact: async () => {},
+    notifications: async () => [{
+      id: "alert-same-post", read_at: null, post_id: post.id, comment_id: null, event: "post_comment",
+      created_at: post.created_at, actor: { nickname: "新读者" },
+    }],
+  }, member);
+  await app.activate();
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+    await waitFor(() => expect(getPoll).toHaveBeenCalledExactlyOnceWith(post.id));
+    fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+    fireEvent.click(await screen.findByRole("button", { name: /评论了你的帖子/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "甲" }));
+    await screen.findByText("甲（你已选择） · 1 票");
+
+    resolveFirst(open);
+    await Promise.resolve();
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    expect(screen.getByText("甲（你已选择） · 1 票")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "甲" })).toBeNull();
+  } finally {
+    app.leave();
+  }
 });
 
 test("a pending deadline read cannot overwrite a successful vote", async () => {

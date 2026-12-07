@@ -30,8 +30,14 @@ interface Feed extends Screen {
 interface Detail extends Screen {
   kind: "post"; id: string; post?: CommunityPost | null;
   comments?: CommunityComment[]; commentsError?: string; highlight?: string; highlighted?: boolean;
-  poll?: CommunityPoll | null; pollError?: string; pollNotice?: string; voting?: boolean;
-  pollRequest?: number;
+  pollState: PollState;
+}
+interface PollState {
+  poll?: CommunityPoll | null;
+  error?: string;
+  notice?: string;
+  voting?: boolean;
+  request: number;
 }
 interface History extends Screen {
   kind: "history"; items: CommunityNotification[];
@@ -465,7 +471,7 @@ export function mountCommunity(root: HTMLElement, options: {
       if (frame.post) {
         void syncFavorites(frame, [frame.id]);
         void loadComments(frame);
-        void loadPoll(frame);
+        if (!frame.pollState.voting) void loadPoll(frame);
       }
     } catch (error) {
       frame.error = errorText(error);
@@ -475,10 +481,15 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
-  function openDetail(id: string, { highlight, post }: { highlight?: string; post?: CommunityPost } = {}) {
-    const frame: Detail = { kind: "post", id, scroll: 0, highlight, post };
+  function detailFrame(id: string, { highlight, post }: { highlight?: string; post?: CommunityPost } = {}): Detail {
+    const existing = stack.find((frame): frame is Detail => frame.kind === "post" && frame.id === id);
+    return { kind: "post", id, scroll: 0, highlight, post, pollState: existing?.pollState ?? { request: 0 } };
+  }
+
+  function openDetail(id: string, options?: { highlight?: string; post?: CommunityPost }) {
+    const frame = detailFrame(id, options);
     push(frame);
-    void loadDetail(frame, post);
+    void loadDetail(frame, options?.post);
   }
 
   function openPost(from: Frame, id: string, image?: string) {
@@ -628,31 +639,34 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   function refreshPollPanel(frame: Detail) {
+    const visible = current();
+    if (visible?.kind !== "post" || visible.pollState !== frame.pollState || !isCurrent(visible)) return;
     const panel = root.querySelector<HTMLElement>("[data-community-poll]");
-    if (panel && isCurrent(frame)) paintPoll(frame, panel);
+    if (panel) paintPoll(visible, panel);
   }
 
   async function loadPoll(frame: Detail) {
     const owner = user?.id;
-    const request = (frame.pollRequest ?? 0) + 1;
-    frame.pollRequest = request;
+    const state = frame.pollState;
+    const request = ++state.request;
     try {
       const poll = await service.poll(frame.id);
-      if (frame.pollRequest !== request || owner !== user?.id) return;
-      frame.poll = poll;
-      frame.pollError = undefined;
+      if (state.request !== request || owner !== user?.id) return;
+      state.poll = poll;
+      state.error = undefined;
     } catch (error) {
-      if (frame.pollRequest !== request || owner !== user?.id) return;
-      frame.pollError = interactionError(error);
+      if (state.request !== request || owner !== user?.id) return;
+      state.error = interactionError(error);
     }
     refreshPollPanel(frame);
   }
 
   async function vote(frame: Detail, optionId: string) {
-    if (!frame.poll || frame.voting || frame.poll.closed || frame.poll.voted_option_id) return;
-    frame.voting = true;
-    frame.pollRequest = (frame.pollRequest ?? 0) + 1;
-    frame.pollNotice = undefined;
+    const state = frame.pollState;
+    if (!state.poll || state.voting || state.poll.closed || state.poll.voted_option_id) return;
+    state.voting = true;
+    state.request++;
+    state.notice = undefined;
     refreshPollPanel(frame);
     try {
       const owner = await requireUser(frame);
@@ -661,13 +675,13 @@ export function mountCommunity(root: HTMLElement, options: {
         operation: "vote", post_id: frame.id, option_id: optionId,
       }));
       if (owner.id !== user?.id) return;
-      if (frame.poll) frame.poll.voted_option_id = optionId;
+      state.poll.voted_option_id = optionId;
       await loadPoll(frame);
     } catch (error) {
-      frame.pollNotice = interactionError(error);
+      state.notice = interactionError(error);
       if (["already_voted", "poll_closed"].includes(codeOf(error))) await loadPoll(frame);
     } finally {
-      frame.voting = false;
+      state.voting = false;
       refreshPollPanel(frame);
     }
   }
@@ -675,13 +689,14 @@ export function mountCommunity(root: HTMLElement, options: {
   function paintPoll(frame: Detail, panel: HTMLElement) {
     window.clearTimeout(pollRefresh);
     panel.replaceChildren();
-    panel.hidden = !frame.poll && !frame.pollError;
-    if (frame.pollError) {
-      panel.append(element("p", frame.pollError, "community-status"),
-        button("重试读取投票", () => void loadPoll(frame)));
+    const { poll, error, notice, voting } = frame.pollState;
+    panel.hidden = !poll && !error;
+    if (error) {
+      const retry = button("重试读取投票", () => void loadPoll(frame));
+      retry.disabled = Boolean(voting);
+      panel.append(element("p", error, "community-status"), retry);
     }
-    if (!frame.poll) return;
-    const poll = frame.poll;
+    if (!poll) return;
     const deadline = new Date(poll.closes_at);
     const localDeadline = deadline.toLocaleString();
     panel.append(element("h2", poll.question),
@@ -694,19 +709,19 @@ export function mountCommunity(root: HTMLElement, options: {
         panel.append(element("p", `${option.label}${selected ? "（你已选择）" : ""}${count}`));
       } else {
         const control = button(option.label, () => void vote(frame, option.id));
-        control.disabled = Boolean(frame.voting);
+        control.disabled = Boolean(voting);
         panel.append(row(control));
       }
     }
     if (!poll.closed && !poll.voted_option_id) {
       panel.append(element("p", "投票后或截止后可查看结果。", "community-status"));
     }
-    if (frame.pollNotice) {
-      const notice = element("p", frame.pollNotice, "community-status");
-      notice.setAttribute("role", "status");
-      panel.append(notice);
+    if (notice) {
+      const status = element("p", notice, "community-status");
+      status.setAttribute("role", "status");
+      panel.append(status);
     }
-    if (!poll.closed && !frame.pollError && !frame.voting && Number.isFinite(deadline.getTime())) {
+    if (!poll.closed && !error && !voting && Number.isFinite(deadline.getTime())) {
       const remaining = Math.max(1000, deadline.getTime() - Date.now() + 100);
       pollRefresh = window.setTimeout(() => {
         if (isCurrent(frame)) void loadPoll(frame);
@@ -1540,7 +1555,7 @@ export function mountCommunity(root: HTMLElement, options: {
       void loadDetail(previous);
       return;
     }
-    const detail: Detail = { kind: "post", id, scroll: 0 };
+    const detail = detailFrame(id);
     stack.push(detail);
     render();
     void loadDetail(detail);

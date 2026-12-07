@@ -90,10 +90,33 @@ npx --yes supabase@3.4.0 stop
 | 读楼内回复 | 同一张表，以 `parent_id=eq.<楼主 ID>` 筛选，使用 `order=created_at.asc,id.asc`。回复楼内回复时，用 `reply_to_user_id` 关联公开昵称显示 @，用 `reply_to_comment_id` 标识实际被回复的评论 |
 | 收件箱与定位 | `GET /rest/v1/platform_notifications?order=created_at.desc,id.desc`。用 `comment_id` 调用 `POST /rest/v1/rpc/platform_community_comment_anchor`，请求 `{target}`，返回 `{post_id, root, comment}`。目标不可见或已移除时返回 `null`。评论 `status=deleted` 时显示占位 |
 | 投票详情 | `POST /rest/v1/rpc/platform_community_poll`，请求 `{target}`，返回问题、按顺序排列的选项、截止状态、本人选项和当前可见票数 |
-| 票数和点赞总数 | `POST /rest/v1/rpc/platform_post_stats`，请求 `{target}`（帖子 ID）。`vote_totals` 在投过票或截止后返回以选项 ID 为键的票数 |
+| 票数和点赞总数 | `POST /rest/v1/rpc/platform_post_stats`，请求 `{target}`（帖子 ID）。有效账号都能查看可见帖子的点赞总数。`vote_totals` 在投过票或截止后返回以选项 ID 为键的票数 |
 | 本人状态 | `POST /rest/v1/rpc/platform_community_member_state`，请求 `{target}`（帖子 ID），返回 `{liked, favorited, voted_option_id}` |
 | 私有收藏 | 沿用 `platform-publish` 的 `favorite` 操作，以及 `platform_community_bookmarks` 读取 |
 
 新建带投票的帖子时，`platform-publish` 使用 `save_poll` 操作，`submission.poll` 包含 `question`、2–4 个字符串 `options` 和带时区的 ISO 时间 `closes_at`。问题最多 120 字符，每个选项最多 80 字符，截止时间须在未来。普通发布和编辑使用 `save`，编辑保留原投票。重复投票和投票截止分别返回 `409 already_voted` 和 `409 poll_closed`。评论和投票文案走发布过滤，过滤失败使用现有 `422 personal_information` 或 `422 blocked_word`。
 
-`tests/interactions-integration.ts` 用两个本机账号验证跨账号评论和提醒、定位、删除与并发、投票可见时机、公开点赞总数和私有收藏。为本机 Edge Runtime 设置本页的三个 `PLATFORM_COMMUNITY_*WINDOW*` 发布参数后，可用 `--edge-http` 参数经网关运行同一套用例。
+`tests/interactions-integration.ts` 用两个本机账号验证跨账号评论和提醒、定位、删除与并发、投票可见时机、登录后可见的点赞总数和私有收藏。
+
+本机 Supabase 启动后，在本目录用以下测试配置运行 Edge Runtime。
+
+```sh
+env_file=$(mktemp)
+cat > "$env_file" <<'EOF'
+PLATFORM_COMMUNITY_POSTS_PER_WINDOW=3
+PLATFORM_COMMUNITY_POST_WINDOW_SECONDS=60
+PLATFORM_COMMUNITY_DUPLICATE_WINDOW_SECONDS=60
+EOF
+npx --yes supabase@3.4.0 functions serve --env-file "$env_file"
+```
+
+在另一个终端的同一目录运行集成测试，经本机网关发送请求。
+
+```sh
+status_file=$(mktemp)
+npx --yes supabase@3.4.0 status -o json > "$status_file"
+npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost \
+  tests/interactions-integration.ts "$status_file" --edge-http
+```
+
+使用原生 Supabase stack 时，用 `supabase stack status --output-format json` 生成同一个状态文件。

@@ -239,10 +239,13 @@ async function verifyComments(author: Member, reader: Member) {
       await expect(await anchor(author, nested.id)) === null,
     "Deleting the final reply did not remove empty placeholders",
   );
+  const rootsBeforeRetry = await expect(await replies(author, post));
   const lateRetry = await expect(await interact(reader.session, original));
   ensure(
     lateRetry.id === created.id &&
-      await expect(await anchor(author, lateRetry.id)) === null,
+      await expect(await anchor(author, lateRetry.id)) === null &&
+      JSON.stringify(await expect(await replies(author, post))) ===
+        JSON.stringify(rootsBeforeRetry),
     "A late retry restored a deleted comment",
   );
 
@@ -397,10 +400,6 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
       beforeVote.closed === false && beforeVote.options.length === 2,
     "Poll options were not saved in order or a non-voter could see vote totals",
   );
-  ensure(
-    !(await rpc("platform_post_stats", { target: post })).ok,
-    "Guest could fetch poll stats",
-  );
   ensure(!(await pollView()).ok, "Guest could fetch desktop poll details");
   const direct = await call("/rest/v1/votes", {
     session: reader.session,
@@ -520,10 +519,15 @@ async function verifyVotesAndReactions(author: Member, reader: Member) {
     await rpc("platform_community_post_actions", { targets: [post] }, author),
   );
   ensure(
+    !(await rpc("platform_post_stats", { target: post })).ok,
+    "Guest could fetch vote or like totals",
+  );
+  ensure(
     (await stats(author, post)).likes === 1 && readerState.liked &&
       readerState.favorited &&
       !authorState.liked && !authorState.favorited &&
       readerActions.liked && readerActions.favorited &&
+      readerActions.likes === 1 &&
       !authorActions.liked && !authorActions.favorited &&
       authorActions.likes === 1 &&
       (await expect(await favorites(reader))).length === 1 &&
