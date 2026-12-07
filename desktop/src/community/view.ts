@@ -110,6 +110,7 @@ export function mountCommunity(root: HTMLElement, options: {
   const favorites = new Set<string>();
   const relationshipWrites = new Set<string>();
   let ownProfile: CommunityProfile | null = null;
+  let ownProfileRequest = 0;
   const counts = new Map<string, { likes: number | null; comments: number }>();
   let pollRefresh: number | undefined;
   const favoriteWrites = new Set<string>();
@@ -137,6 +138,10 @@ export function mountCommunity(root: HTMLElement, options: {
     const changed = user?.id !== next?.id;
     const signingIn = !user && next;
     user = next;
+    if (changed) {
+      ownProfile = null;
+      ownProfileRequest++;
+    }
     const home = stack[0];
     if (active && signingIn && home?.kind === "home" && home.serial > 0) {
       home.rows = [];
@@ -206,7 +211,7 @@ export function mountCommunity(root: HTMLElement, options: {
     if (previous.kind === "profile") void loadProfile(previous);
     if (previous.kind === "connections") void loadConnections(previous);
     if (previous.kind === "mine" || previous.kind === "posts" || previous.kind === "bookmarks") {
-      void loadOwnProfile(previous);
+      void loadOwnProfile();
     }
     if (previous.kind === "note") void refreshNote(previous);
   }
@@ -407,6 +412,7 @@ export function mountCommunity(root: HTMLElement, options: {
     observer?.disconnect();
     parkNotes();
     lastMountedNotes = undefined;
+    ownProfileRequest++;
     root.replaceChildren();
     root.scrollTop = 0;
   }
@@ -1044,7 +1050,7 @@ export function mountCommunity(root: HTMLElement, options: {
     });
   }
 
-  async function loadProfile(frame: Feed, posts = !frame.loaded) {
+  async function loadProfile(frame: Feed) {
     const id = frame.author;
     if (!id) return;
     const owner = user?.id;
@@ -1054,7 +1060,7 @@ export function mountCommunity(root: HTMLElement, options: {
       const profile = await withSession(frame, () => service.profile(id));
       if (owner !== user?.id || request !== frame.profileRequest || !isCurrent(frame)) return;
       frame.profile = profile;
-      if (profile && posts) void loadFeed(frame);
+      if (profile && !frame.loaded && !frame.loading) void loadFeed(frame);
       else rerender(frame);
     } catch (error) {
       if (owner !== user?.id || request !== frame.profileRequest || !isCurrent(frame)) return;
@@ -1064,14 +1070,18 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
-  async function loadOwnProfile(frame: Frame) {
+  async function loadOwnProfile() {
     const owner = user?.id;
     if (!owner) return;
+    const request = ++ownProfileRequest;
     try {
       const profile = await service.profile(owner);
-      if (user?.id !== owner || !isCurrent(frame)) return;
+      if (user?.id !== owner || request !== ownProfileRequest || !active) return;
       ownProfile = profile;
-      rerender(frame);
+      const visible = current();
+      if (visible?.kind === "mine" || visible?.kind === "posts" || visible?.kind === "bookmarks") {
+        rerender(visible);
+      }
     } catch {
       // Local notes and the rest of the owner's workspace remain available.
     }
@@ -1117,10 +1127,21 @@ export function mountCommunity(root: HTMLElement, options: {
         operation, profile_id: id, active,
       }));
       if (user?.id !== owner) return;
-      ownProfile = null;
+      void loadOwnProfile();
       if (operation === "block") {
-        if (frame.kind === "connections") frame.entries = frame.entries.filter(entry => entry.id !== id);
-        if (current()) refreshBlockVisibility();
+        if (active) {
+          if (current()) refreshBlockVisibility();
+        } else {
+          if (frame.kind === "connections") frame.entries = frame.entries.filter(entry => entry.id !== id);
+          const visible = current();
+          if (visible?.kind === "connections") void loadConnections(visible);
+          const home = stack[0];
+          if (home?.kind === "home") void loadFeed(home);
+          if (visible) {
+            unreadRevision++;
+            void loadUnread(visible);
+          }
+        }
         return;
       }
       const profile = frame.kind === "profile" ? frame.profile : undefined;
@@ -1130,7 +1151,7 @@ export function mountCommunity(root: HTMLElement, options: {
       }
       const visible = current();
       if (visible?.kind === "profile" && visible.author === id) {
-        await loadProfile(visible, false);
+        await loadProfile(visible);
       } else if (visible?.kind === "following") {
         await loadFeed(visible);
       } else if (visible?.kind === "connections") {
@@ -1653,7 +1674,7 @@ export function mountCommunity(root: HTMLElement, options: {
     } else push(frame);
     if (frame.kind === "posts" || frame.kind === "bookmarks") void loadFeed(frame);
     if (frame.kind === "mine" && !frame.manage) void loadMine(frame);
-    void loadOwnProfile(frame);
+    void loadOwnProfile();
   }
 
   function showLocalNotes(open?: () => void) {
