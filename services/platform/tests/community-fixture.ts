@@ -1,3 +1,4 @@
+import { createAccountHandler } from "../supabase/functions/_shared/account.ts";
 import {
   createHandler,
   type Handler,
@@ -89,12 +90,15 @@ const users: string[] = [];
 export const posts: string[] = [];
 export type Member = Awaited<ReturnType<typeof createUser>>;
 
-export function localHandler(name: Handler) {
+export function localHandler(name: Handler | "account") {
   if (Deno.args.includes("--edge-http")) {
     return (session?: string, body?: object, path = "") =>
       call(`/functions/v1/platform-${name}${path}`, { session, write: body });
   }
-  const handler = createHandler(name, { fetch, env: (key) => env[key] });
+  const dependencies = { fetch, env: (key: string) => env[key] };
+  const handler = name === "account"
+    ? createAccountHandler("account", dependencies)
+    : createHandler(name, dependencies);
   return (session?: string, body?: object, path = "/") =>
     handler(
       new Request(base + path, {

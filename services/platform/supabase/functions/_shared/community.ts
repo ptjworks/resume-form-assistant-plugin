@@ -1,3 +1,4 @@
+import { cleanupRetiredAvatars } from "./account.ts";
 import {
   call,
   type Dependencies,
@@ -326,7 +327,10 @@ export async function publishCommunity(
       "platform_community_delete",
       { actor, target: body.post_id },
     );
-    await cleanupCommunityObjects(deps, server, body.post_id);
+    await Promise.all([
+      cleanupCommunityObjects(deps, server, body.post_id),
+      cleanupRetiredAvatars(deps),
+    ]);
     return communityReply(result);
   }
   const createPoll = body.operation === "save_poll";

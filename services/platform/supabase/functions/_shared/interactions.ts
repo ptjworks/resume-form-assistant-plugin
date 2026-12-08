@@ -1,3 +1,4 @@
+import { cleanupRetiredAvatars } from "./account.ts";
 import {
   boundedInteger,
   communityInput,
@@ -126,7 +127,12 @@ export async function interact(
   }
 
   const { rpc } = communityServer(deps);
-  return communityReply(
-    await rpc<Record<string, unknown>>(action.rpc, { actor, ...action.args }),
-  );
+  const result = await rpc<Record<string, unknown>>(action.rpc, {
+    actor,
+    ...action.args,
+  });
+  if (operation === "comment_delete" && !result.error) {
+    await cleanupRetiredAvatars(deps);
+  }
+  return communityReply(result);
 }

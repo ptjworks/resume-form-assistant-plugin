@@ -192,6 +192,19 @@ function imageFor(path, label, className) {
   return img;
 }
 
+function authorLine(item, status) {
+  const name = item.nickname ?? "已删除用户";
+  const author = node("div", "", "author");
+  const avatar = imageFor(item.avatar, `${name}的头像`, "avatar");
+  if (avatar) author.append(avatar);
+  else if (item.avatar_preset) {
+    const glyph = { mountain: "▲", leaf: "◆", moon: "☾" }[item.avatar_preset];
+    if (glyph) author.append(node("span", glyph, "avatar preset-avatar"));
+  }
+  author.append(node("span", status ? `${name} · ${status}` : name));
+  return author;
+}
+
 function appendContent(panel, item) {
   panel.append(node("p", item.body ?? "该评论已删除。", "copy"));
   if (item.post_body) panel.append(node("h3", "所属帖子"), node("p", item.post_body, "copy"));
@@ -218,6 +231,7 @@ function evidencePanel() {
     const time = node("time", new Date(version.captured_at).toLocaleString());
     time.dateTime = version.captured_at;
     content.replaceChildren(node("h3", version.title || "举报时内容"), time);
+    if (version.nickname) content.append(authorLine(version));
     appendContent(content, version);
     first.textContent = "查看最早举报版本";
     next.hidden = !version.has_more;
@@ -238,11 +252,7 @@ function paintDetail(item) {
     return;
   }
   panel.append(node("h2", item.title || `被举报的${kindNames[item.kind]}`));
-  const author = node("div", "", "author");
-  const avatar = imageFor(item.avatar, "被举报作者的头像", "avatar");
-  if (avatar) author.append(avatar);
-  author.append(node("span", `${item.nickname ?? "已删除用户"} · ${item.author_banned ? "账号已封禁" : statusNames[item.status]}`));
-  panel.append(author);
+  panel.append(authorLine(item, item.author_banned ? "账号已封禁" : statusNames[item.status]));
   if (item.has_evidence) panel.append(node("h3", "当前内容"));
   appendContent(panel, item);
   if (item.has_evidence) panel.append(evidencePanel());
@@ -250,7 +260,7 @@ function paintDetail(item) {
   const actions = node("div", "", "detail-actions");
   const choices = [];
   if (item.status === "published" && !item.author_banned) choices.push(["hide", "隐藏"]);
-  if (item.status !== "deleted" && !item.author_banned) {
+  if (item.can_restore && item.status !== "deleted" && !item.author_banned) {
     choices.push(["restore", item.status === "hidden" ? "恢复" : "驳回举报"]);
   }
   choices.push(["delete", "删除"]);

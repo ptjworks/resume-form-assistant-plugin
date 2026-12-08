@@ -1,3 +1,4 @@
+import { cleanupRetiredAvatars } from "./account.ts";
 import {
   cleanupCommunityObjects,
   communityInput,
@@ -88,7 +89,10 @@ export async function moderate(
     { actor, report_id, operation },
   );
   if (isUuid(result.cleanup_priority)) {
-    await cleanupCommunityObjects(deps, server, result.cleanup_priority);
+    await Promise.all([
+      cleanupCommunityObjects(deps, server, result.cleanup_priority),
+      cleanupRetiredAvatars(deps),
+    ]);
   }
   return result.error ? communityReply(result) : response(200, {});
 }

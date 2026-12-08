@@ -1,3 +1,4 @@
+import { png } from "./avatar-fixture.ts";
 import {
   call,
   cleanCommunityFixtures,
@@ -9,6 +10,7 @@ import {
 } from "./community-fixture.ts";
 
 const interact = localHandler("interactions");
+const account = localHandler("account");
 const moderate = localHandler("moderation");
 const media = localHandler("media");
 const jpeg =
@@ -410,6 +412,37 @@ try {
       commentDetail.body.startsWith("合成审核评论原文 "),
     "Admin could not inspect hidden comment",
   );
+  const ownRemoval = await expect(
+    await interact(author.session, {
+      operation: "comment_delete",
+      post_id: post,
+      comment_id: root,
+    }),
+  );
+  ensure(
+    ownRemoval.kept_placeholder &&
+      !(await expect(await comments(reader, post))).some((
+        row: { id: string },
+      ) => [root, reply].includes(row.id)),
+    "Removing a hidden thread must not reveal its replies",
+  );
+  const removedDetail = await expect(await review(admin, "detail", rootCase));
+  ensure(
+    removedDetail.status === "hidden" && !removedDetail.can_restore,
+    "A removed hidden comment must stay hidden until moderation",
+  );
+  const removedEvidence = await expect(
+    await review(admin, "evidence", rootCase),
+  );
+  ensure(
+    removedEvidence.body === commentDetail.body,
+    "An open report lost the removed comment's original text",
+  );
+  await expect(
+    await review(admin, "restore", rootCase),
+    404,
+    "report_unavailable",
+  );
   await expect(await review(admin, "delete", rootCase));
   const remaining = await expect(await comments(reader, post));
   ensure(
@@ -424,27 +457,46 @@ try {
   const authoredComment =
     (await expect(await addComment(author, visiblePost))).id;
   const banPost = await publish(author);
-  const avatar = unique();
-  await expect(
-    await call("/rest/v1/platform_media", {
-      admin: true,
-      write: { id: avatar, profile_id: author.id },
-    }),
-    201,
+  const originalProfile = await expect(
+    await account(author.session, { action: "avatar", png }),
   );
-  await expect(await report("post", banPost, reader));
+  const avatar = originalProfile.avatar_id;
+  await expect(await media(reader.session, undefined, `/?id=${avatar}`));
+  await expect(await report("post", banPost, reader, "profile"));
+  await expect(
+    await account(author.session, {
+      action: "nickname",
+      nickname: `changed-${author.id.slice(0, 8)}`,
+    }),
+  );
+  const replacement = await expect(
+    await account(author.session, { action: "avatar", preset: "leaf" }),
+  );
   const banCase = (await expect(await review(admin, "queue"))).items[0].id;
+  const newIdentity = await expect(await review(admin, "detail", banCase));
+  ensure(
+    newIdentity.nickname === replacement.nickname &&
+      newIdentity.avatar_preset === "leaf",
+    "The moderator could not distinguish the current identity",
+  );
+  const reportedIdentity = await expect(
+    await review(admin, "evidence", banCase),
+  );
+  ensure(
+    reportedIdentity.nickname === originalProfile.nickname &&
+      (await call(reportedIdentity.avatar)).ok,
+    "The original avatar and nickname did not survive replacement",
+  );
+  await expect(
+    await media(reader.session, undefined, `/?id=${avatar}`),
+    404,
+    "media_not_found",
+  );
   await expect(await review(admin, "hide", banCase));
   ensure(
     (await expect(await review(admin, "detail", banCase))).status === "hidden",
     "Manual hide closed the case",
   );
-  const preset = await call(`/rest/v1/platform_profiles?id=eq.${author.id}`, {
-    admin: true,
-    method: "PATCH",
-    write: { avatar_preset: "leaf" },
-  });
-  ensure(preset.ok, "Could not set a synthetic avatar preset");
   await expect(await block(reader, author, true));
   const [beforeBan] = await expect(await blocklist(reader));
   ensure(
@@ -453,6 +505,14 @@ try {
     "Expected active avatar in the block list",
   );
   await expect(await review(admin, "ban", banCase));
+  const reviewedAvatar = await call(
+    `/storage/v1/object/info/platform-avatars/${avatar}`,
+    { admin: true },
+  );
+  ensure(
+    [400, 404].includes(reviewedAvatar.status),
+    "Resolving the profile report did not release the old avatar",
+  );
   const [afterBan] = await expect(await blocklist(reader));
   ensure(
     afterBan.id === author.id && afterBan.avatar_preset === null &&
@@ -510,6 +570,22 @@ try {
   const deletedImage = (await expect(await details(reader, deleted))).images[0];
   await expect(await report("post", deleted, other));
   const deleteCase = (await expect(await review(admin, "queue"))).items[0].id;
+  const otherPost = await publish(other);
+  const [avatarOther, avatarAdmin] = await Promise.all([
+    expect(await account(other.session, { action: "avatar", png })),
+    expect(await account(admin.session, { action: "avatar", png })),
+  ]);
+  const commentOther = (await expect(await addComment(other, deleted))).id;
+  const commentAdmin = (await expect(await addComment(admin, deleted))).id;
+  await expect(await report("comment", commentOther, reader, "profile"));
+  await expect(await report("comment", commentAdmin, reader, "profile"));
+  await expect(await report("post", otherPost, reader, "profile"));
+  await expect(
+    await account(other.session, { action: "avatar", preset: "moon" }),
+  );
+  await expect(
+    await account(admin.session, { action: "avatar", preset: "mountain" }),
+  );
   await expect(await review(admin, "delete", deleteCase));
   ensure(
     await expect(await details(other, deleted)) === null,
@@ -522,6 +598,24 @@ try {
   ensure(
     [400, 404].includes(removed.status),
     "Admin delete did not clean up post media",
+  );
+  const avatarInfo = (id: string) =>
+    call(`/storage/v1/object/info/platform-avatars/${id}`, { admin: true });
+  ensure(
+    (await avatarInfo(avatarOther.avatar_id)).ok &&
+      [400, 404].includes((await avatarInfo(avatarAdmin.avatar_id)).status),
+    "Removing a whole thread must release only avatars without another case",
+  );
+  const [lastCase, ...cascaded] =
+    (await expect(await review(admin, "queue"))).items;
+  ensure(
+    lastCase?.kind === "post" && !cascaded.length,
+    "Thread removal left a child case in the queue",
+  );
+  await expect(await review(admin, "restore", lastCase.id));
+  ensure(
+    [400, 404].includes((await avatarInfo(avatarOther.avatar_id)).status),
+    "Resolving the last case did not release the remaining avatar",
   );
   console.log(
     "Moderation verified with isolated Auth, REST, Storage and four synthetic accounts.",

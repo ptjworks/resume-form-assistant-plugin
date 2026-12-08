@@ -46,6 +46,7 @@ nav button[aria-pressed="true"], .case[aria-current="true"] { color: #104d45; bo
 .reported-version > * + * { margin-top: 8px; }
 .author { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .avatar { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; }
+.preset-avatar { display: grid; place-items: center; background: #edf5f4; color: var(--accent); }
 .copy { padding: 12px; background: #f5f7f9; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .photos { display: flex; flex-wrap: wrap; gap: 8px; }
 .photos img { display: block; max-width: min(184px, 100%); max-height: 220px; border-radius: 6px; }

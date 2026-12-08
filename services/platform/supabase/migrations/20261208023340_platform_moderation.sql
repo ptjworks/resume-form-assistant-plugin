@@ -15,6 +15,10 @@ create table platform_private.moderation_evidence (
     captured_at timestamptz not null default clock_timestamp(),
     content jsonb not null,
     images uuid[] not null,
+    profile_id uuid references public.platform_profiles (id) on delete set null,
+    nickname text,
+    avatar_preset text,
+    avatar_id uuid,
     check (num_nonnulls(post_id, comment_id) = 1),
     unique nulls not distinct (post_id, comment_id, digest)
 );
@@ -24,6 +28,10 @@ grant select, insert, delete on platform_private.moderation_evidence to service_
 create index platform_moderation_evidence_images on platform_private.moderation_evidence using gin (images);
 create index platform_moderation_evidence_comment on platform_private.moderation_evidence (comment_id)
     where comment_id is not null;
+create index platform_moderation_evidence_profile on platform_private.moderation_evidence (profile_id)
+    where profile_id is not null;
+create index platform_moderation_evidence_avatar on platform_private.moderation_evidence (avatar_id)
+    where avatar_id is not null;
 
 alter table public.platform_reports
     add column evidence_id uuid references platform_private.moderation_evidence (id) on delete set null,
@@ -55,11 +63,25 @@ declare
     photos uuid[];
     revision_digest bytea;
     pending_edit timestamptz;
+    reported_profile uuid;
+    profile_name text;
+    profile_avatar_preset text;
+    profile_avatar_id uuid;
 begin
     if kind is null or kind not in ('post', 'comment') or target is null
         or reason is null or reason not in ('rules', 'advertising', 'personal_information', 'abuse', 'profile')
         or threshold is null or threshold < 2 then
         return platform_private.community_error('invalid_interaction');
+    end if;
+    -- Profile changes and account deletion lock the account before content.
+    if reason = 'profile' then
+        if kind = 'post' then
+            select author_id into reported_profile from public.platform_posts where id = target;
+        else
+            select author_id into reported_profile from public.platform_comments where id = target;
+        end if;
+        perform 1 from public.platform_account_details
+        where user_id in (actor, reported_profile) order by user_id for share;
     end if;
     perform 1 from public.platform_account_details where user_id = actor
         and banned_at is null and deleting_at is null for share;
@@ -131,15 +153,27 @@ begin
     if kind = 'post' and post.edited_at is distinct from expected_edit then
         return platform_private.community_error('post_changed');
     end if;
+    if reason = 'profile' then
+        select profile.nickname, profile.avatar_preset, avatar.id
+        into profile_name, profile_avatar_preset, profile_avatar_id
+        from public.platform_profiles profile
+        join public.platform_account_details account on account.user_id = profile.id
+        left join public.platform_media avatar on avatar.profile_id = profile.id
+        where profile.id = reported_profile and profile.id = target_author
+            and account.banned_at is null and account.deleting_at is null;
+        if not found then return platform_private.community_error('report_unavailable'); end if;
+    end if;
     snapshot := jsonb_build_object('title', post.title,
         'body', case when kind = 'comment' then comment.body else post.body end,
         'post_body', case when kind = 'comment' then post.body end);
     select coalesce(array_agg(id order by position), '{}') into photos
     from public.platform_media where post_id = post.id;
-    revision_digest := sha256(convert_to(jsonb_build_array(snapshot, photos)::text, 'UTF8'));
-    insert into platform_private.moderation_evidence (post_id, comment_id, digest, content, images)
+    revision_digest := sha256(convert_to(jsonb_build_array(snapshot, photos,
+        profile_name, profile_avatar_preset, profile_avatar_id)::text, 'UTF8'));
+    insert into platform_private.moderation_evidence (post_id, comment_id, digest, content, images,
+        profile_id, nickname, avatar_preset, avatar_id)
     values (case when kind = 'post' then target end, case when kind = 'comment' then target end,
-        revision_digest, snapshot, photos)
+        revision_digest, snapshot, photos, reported_profile, profile_name, profile_avatar_preset, profile_avatar_id)
     on conflict (post_id, comment_id, digest) do nothing returning id into evidence;
     if evidence is null then
         select id into strict evidence from platform_private.moderation_evidence
@@ -232,14 +266,16 @@ as $$
                 'status', coalesce(comment.status, post.status), 'title', post.title,
                 'body', case when comment.id is not null then comment.body else post.body end,
                 'post_body', case when comment.id is not null then post.body end,
-                'nickname', profile.nickname,
+                'nickname', case when account.deleting_at is null then profile.nickname end,
+                'avatar_preset', case when account.deleting_at is null then profile.avatar_preset end,
                 'can_ban', account.banned_at is null and account.deleting_at is null
                     and profile.id is not null
                     and not exists (select 1 from platform_private.admins where user_id = profile.id),
                 'author_banned', account.banned_at is not null,
+                'can_restore', comment.id is null or comment.body is not null,
                 'has_evidence', exists (select 1 from platform_private.moderation_evidence saved
                     where saved.post_id = report.post_id or saved.comment_id = report.comment_id),
-                'avatar', (select id from public.platform_media where profile_id = profile.id),
+                'avatar', (select id from public.platform_media where profile_id = profile.id and account.deleting_at is null),
                 'images', coalesce((select jsonb_agg(id order by position)
                     from public.platform_media where post_id = post.id), '[]'::jsonb),
                 'reasons', (select jsonb_object_agg(counts.reason, counts.total) from (
@@ -269,10 +305,14 @@ as $$
         select report.post_id, report.comment_id from public.platform_reports report
         where report.id = report_id and report.resolved_at is null
     ), revisions as (
-        select saved.id, saved.captured_at, saved.content, saved.images
+        select saved.id, saved.captured_at, saved.content, saved.images,
+            case when account.deleting_at is null then saved.nickname end as nickname,
+            case when account.deleting_at is null then saved.avatar_preset end as avatar_preset,
+            case when account.deleting_at is null then saved.avatar_id end as avatar_id
         from open_case
         join platform_private.moderation_evidence saved
             on saved.post_id = open_case.post_id or saved.comment_id = open_case.comment_id
+        left join public.platform_account_details account on account.user_id = saved.profile_id
     ), page as (
         select * from revisions
         where after_version is null or (captured_at, id) >
@@ -283,6 +323,7 @@ as $$
         else coalesce((
             select item.content || jsonb_build_object('id', item.id, 'captured_at', item.captured_at,
                 'images', item.images, 'has_more', (select count(*) > 1 from page),
+                'nickname', item.nickname, 'avatar_preset', item.avatar_preset, 'avatar', item.avatar_id,
                 'reasons', (select jsonb_object_agg(counts.reason, counts.total) from (
                     select pending.reason, count(*) as total from public.platform_reports pending
                     where pending.evidence_id = item.id and pending.resolved_at is null
@@ -308,6 +349,33 @@ as $$
     )
     update platform_private.community_objects as objects set state = 'retired'
     from candidates where objects.id = candidates.id returning objects.id
+$$;
+
+create function platform_private.avatar_can_be_cleaned(target uuid)
+returns boolean language sql stable security invoker set search_path = ''
+as $$
+    select not exists (select 1 from public.platform_media where id = target)
+        and not exists (select 1 from platform_private.moderation_evidence where avatar_id = target)
+$$;
+
+create or replace function public.platform_retired_avatars(target uuid)
+returns setof uuid language sql stable set search_path = ''
+as $$
+    select avatar.object_id from platform_private.account_avatar_objects avatar
+    where avatar.user_id = target
+        and (not avatar.pending or avatar.created_at < now() - interval '1 minute')
+        and platform_private.avatar_can_be_cleaned(avatar.object_id)
+    order by avatar.created_at, avatar.object_id limit 4
+$$;
+
+-- Closing a case or removing a whole thread can release avatars from several accounts.
+create function public.platform_moderation_retired_avatars()
+returns table (object_id uuid, user_id uuid)
+language sql stable security invoker set search_path = ''
+as $$
+    select avatar.object_id, avatar.user_id from platform_private.account_avatar_objects avatar
+    where not avatar.pending and platform_private.avatar_can_be_cleaned(avatar.object_id)
+    order by avatar.created_at, avatar.object_id limit 8
 $$;
 
 -- Both the author and moderators remove the same post and retire its Storage
@@ -336,8 +404,16 @@ begin
 end
 $$;
 
+-- Removing the body of a hidden thread must not make its replies public before review.
+alter table public.platform_comments drop constraint platform_comments_check1;
+alter table public.platform_comments add constraint platform_comments_body_matches_status check (
+    (status = 'deleted' and body is null)
+    or (status = 'hidden' and body is null)
+    or (status in ('published', 'hidden') and body is not null and char_length(btrim(body)) > 0)
+);
+
 -- A removed comment keeps a placeholder only while another comment refers to it.
-create function platform_private.remove_community_comment(target_post uuid, target_comment uuid)
+create function platform_private.remove_community_comment(target_post uuid, target_comment uuid, keep_hidden boolean)
 returns boolean language plpgsql set search_path = ''
 as $$
 declare
@@ -345,7 +421,9 @@ declare
 begin
     if exists (select 1 from public.platform_comments where post_id = target_post
         and (parent_id = target_comment or reply_to_comment_id = target_comment)) then
-        update public.platform_comments set status = 'deleted', body = null where id = target_comment;
+        update public.platform_comments
+        set status = case when keep_hidden and status = 'hidden' then 'hidden' else 'deleted' end, body = null
+        where id = target_comment;
         return true;
     end if;
 
@@ -369,14 +447,13 @@ begin
         and banned_at is null and deleting_at is null for update;
     if not found then return platform_private.community_error('account_unavailable'); end if;
 
-    perform 1 from public.platform_posts where id = target and status = 'published'
-        and platform_private.profile_visible(author_id) for no key update;
+    perform 1 from public.platform_posts where id = target and status in ('published', 'hidden') for no key update;
     if not found then return platform_private.community_error('post_not_found'); end if;
 
     perform 1 from public.platform_comments where id = comment and post_id = target
-        and author_id = actor and status in ('published', 'deleted') for update;
+        and author_id = actor and status in ('published', 'deleted', 'hidden') for update;
     if not found then return platform_private.community_error('comment_not_found'); end if;
-    return jsonb_build_object('kept_placeholder', platform_private.remove_community_comment(target, comment));
+    return jsonb_build_object('kept_placeholder', platform_private.remove_community_comment(target, comment, true));
 end
 $$;
 
@@ -453,10 +530,11 @@ begin
         if kind = 'post' then
             perform platform_private.remove_community_post(target, coalesce(post.author_id, actor));
         else
-            perform platform_private.remove_community_comment(post.id, target);
+            perform platform_private.remove_community_comment(post.id, target, false);
         end if;
     else
-        if target_status not in ('published', 'hidden') then
+        if target_status not in ('published', 'hidden')
+            or (operation = 'restore' and kind = 'comment' and comment.body is null) then
             return platform_private.community_error('report_unavailable');
         end if;
         new_status := case when operation = 'hide' then 'hidden' else 'published' end;
@@ -502,10 +580,14 @@ $$;
 
 -- Once the banned profile disappears, its hidden content must not become
 -- restorable through a previously opened case. Keep its report and action history.
-create function platform_private.resolve_banned_account_reports()
+create function platform_private.clear_deleted_account_moderation()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
 begin
+    update platform_private.moderation_evidence
+    set profile_id = null, nickname = null, avatar_preset = null, avatar_id = null,
+        digest = sha256(convert_to('erased moderation identity:' || id::text, 'UTF8'))
+    where profile_id = old.id;
     if exists (select 1 from public.platform_account_details where user_id = old.id and banned_at is not null) then
         delete from platform_private.moderation_evidence saved where
             saved.post_id in (select id from public.platform_posts where author_id = old.id)
@@ -520,20 +602,22 @@ begin
 end
 $$;
 -- Runs after the existing ban-preservation trigger has locked the account and content.
-create trigger platform_resolve_banned_account_reports
-before delete on auth.users for each row execute function platform_private.resolve_banned_account_reports();
-revoke execute on function platform_private.resolve_banned_account_reports() from public, anon, authenticated;
+create trigger platform_resolve_deleted_account_moderation
+before delete on auth.users for each row execute function platform_private.clear_deleted_account_moderation();
+revoke execute on function platform_private.clear_deleted_account_moderation() from public, anon, authenticated;
 
 revoke execute on function public.platform_community_report(uuid, text, uuid, text, integer, timestamptz),
     platform_private.active_admin(uuid), platform_private.remove_community_post(uuid, uuid),
-    platform_private.remove_community_comment(uuid, uuid),
+    platform_private.remove_community_comment(uuid, uuid, boolean),
+    platform_private.avatar_can_be_cleaned(uuid), public.platform_moderation_retired_avatars(),
     public.platform_moderation_queue(uuid, timestamptz, uuid), public.platform_moderation_detail(uuid, uuid),
     public.platform_moderation_evidence(uuid, uuid, uuid),
     public.platform_moderation_apply(uuid, uuid, text), public.platform_moderation_history(uuid)
     from public, anon, authenticated;
 grant execute on function public.platform_community_report(uuid, text, uuid, text, integer, timestamptz),
     platform_private.active_admin(uuid), platform_private.remove_community_post(uuid, uuid),
-    platform_private.remove_community_comment(uuid, uuid),
+    platform_private.remove_community_comment(uuid, uuid, boolean),
+    platform_private.avatar_can_be_cleaned(uuid), public.platform_moderation_retired_avatars(),
     public.platform_moderation_queue(uuid, timestamptz, uuid), public.platform_moderation_detail(uuid, uuid),
     public.platform_moderation_evidence(uuid, uuid, uuid),
     public.platform_moderation_apply(uuid, uuid, text), public.platform_moderation_history(uuid)
