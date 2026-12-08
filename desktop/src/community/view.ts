@@ -30,6 +30,7 @@ interface Feed extends Screen {
   cursor?: CommunityCursor | null;
   guestMore?: boolean;
   loaded?: boolean;
+  returnOnInitialLoginCancel?: () => void;
   serial: number;
 }
 interface Detail extends Screen {
@@ -92,7 +93,7 @@ function newDraft(owner: string): Draft {
 export function mountCommunity(root: HTMLElement, options: {
   invoke: Invoke;
   services: PlatformServices;
-  requestLogin: () => Promise<User | null>;
+  requestLogin: () => Promise<User | null | undefined>;
   enterFromNotes: () => Promise<boolean>;
   returnToNotes: () => void;
   localNotes?: {
@@ -231,8 +232,8 @@ export function mountCommunity(root: HTMLElement, options: {
       const next = await options.requestLogin();
       if (expected !== visit || (frame && !isCurrent(frame))) return null;
       if (next) setUser(next);
-      else onLoginCanceled?.();
-      return next;
+      else if (next === null) onLoginCanceled?.();
+      return next ?? null;
     } finally {
       gating = false;
     }
@@ -274,10 +275,7 @@ export function mountCommunity(root: HTMLElement, options: {
         };
         const page = await withSession(frame, () => frame.kind === "bookmarks"
           ? service.bookmarks(frame.query, cursor) : service.feed(query), () => {
-          // 只有从投递进入时，搜索才是社区的第一页。
-          if (frame.kind === "search" && stack[0] === frame && serial === 1 && frame.serial === serial) {
-            returnToSource?.();
-          }
+          if (frame.serial === serial) frame.returnOnInitialLoginCancel?.();
         });
         if (frame.serial !== serial || user?.id !== viewingUser) return;
         const known = new Set(append ? frame.rows.map(item => item.id) : []);
@@ -293,6 +291,7 @@ export function mountCommunity(root: HTMLElement, options: {
         frame.guestMore = false;
       }
       frame.loaded = true;
+      frame.returnOnInitialLoginCancel = undefined;
       if (viewingUser) void syncFavorites(frame, frame.rows.slice(-10).map(item => item.id));
     } catch (error) {
       if (frame.serial === serial) frame.error = errorText(error);
@@ -446,8 +445,9 @@ export function mountCommunity(root: HTMLElement, options: {
     resetHome();
   });
 
-  function openSearchResults(term: string) {
+  function openSearchResults(term: string, returnOnInitialLoginCancel?: () => void) {
     const results = feed("search", term);
+    results.returnOnInitialLoginCancel = returnOnInitialLoginCancel;
     push(results);
     void loadFeed(results);
     return results;
@@ -470,7 +470,7 @@ export function mountCommunity(root: HTMLElement, options: {
     active = true;
     visit++;
     returnToSource = source.back;
-    void loadUnread(openSearchResults(term));
+    void loadUnread(openSearchResults(term, source.back));
   }
 
   function search(frame: Feed, term: string) {

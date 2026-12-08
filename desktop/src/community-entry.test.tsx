@@ -131,11 +131,19 @@ test("投递公司搜索接续账号抽屉，逐级返回时保留投递和搜�
   expect(drawer.open).toBe(false);
 });
 
-test("投递公司首次搜索发现会话失效，取消登录直接返回原展开投递", async () => {
+test.each([
+  ["首个请求", false],
+  ["网络错误重试", true],
+] as const)("投递公司搜索在%s发现会话失效，取消登录直接返回原展开投递", async (_scenario, retryAfterNetworkError) => {
   const { host, filter } = await start({ signedIn: true });
   const invoke = host.getMockImplementation()!;
+  let failOffline = retryAfterNetworkError;
   host.mockImplementation(async (name, args) => {
     if (name === "platform_community_action" && args?.action?.kind === "feed") {
+      if (failOffline) {
+        failOffline = false;
+        throw { code: "network_unavailable" };
+      }
       throw { code: "login_required" };
     }
     return invoke(name, args);
@@ -147,6 +155,7 @@ test("投递公司首次搜索发现会话失效，取消登录直接返回原�
   const drawer = view("platform-account-drawer") as HTMLDialogElement;
   const applications = view("view-applications");
   const community = view("view-community");
+  if (retryAfterNetworkError) fireEvent.click(await within(community).findByRole("button", { name: "重试" }));
   await within(drawer).findByRole("textbox", { name: "邮箱" });
   expect(drawer.open).toBe(true);
   expect(community.classList.contains("hidden")).toBe(false);
@@ -158,6 +167,29 @@ test("投递公司首次搜索发现会话失效，取消登录直接返回原�
   expect(filter.value).toBe("工程师");
   expect(companySearch()).toBe(originalSearch);
   expect(row().querySelector('[data-act="snapshots"]')?.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("首次搜索等待期间打开账号抽屉，后到的会话失效响应不会触发返回投递", async () => {
+  const { host } = await start({ signedIn: true });
+  const invoke = host.getMockImplementation()!;
+  let rejectSearch!: (reason: unknown) => void;
+  const pendingSearch = new Promise<never>((_, reject) => { rejectSearch = reject; });
+  host.mockImplementation(async (name, args) => {
+    if (name === "platform_community_action" && args?.action?.kind === "feed") return pendingSearch;
+    return invoke(name, args);
+  });
+  fireEvent.click(companySearch());
+  const community = view("view-community");
+  await within(community).findByRole("heading", { name: `“${company}”的搜索结果` });
+  fireEvent.click(view("platform-account-open"));
+  const drawer = view("platform-account-drawer") as HTMLDialogElement;
+  expect(drawer.open).toBe(true);
+
+  rejectSearch({ code: "login_required" });
+  await within(community).findByRole("button", { name: "重试" });
+  fireEvent.click(view("platform-account-close"));
+  expect(community.classList.contains("hidden")).toBe(false);
+  expect(view("view-applications").classList.contains("hidden")).toBe(true);
 });
 
 test.each([false, true])("社区开关为 %s 时，断网和游客仍可从投递打开本机心得", async enabled => {
