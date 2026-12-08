@@ -152,11 +152,13 @@ test("note publication confirms a sanitized copy, retries the identical request 
   await screen.findByRole("button", { name: "云杉 ×" });
   fireEvent.click(screen.getByRole("button", { name: "发布" }));
   await screen.findByRole("heading", { name: "发布前确认" });
+  expect(root.textContent).toContain("请逐字检查公开副本，并核对选中的图片。");
   expect(root.textContent).toContain("联系 ［已遮盖］");
   expect(root.textContent).not.toContain("正在检查文字和图片…");
   expect(root.textContent).not.toContain("sample@example.test");
   const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "确认发布" });
   expect(confirm.disabled).toBe(true);
+  expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("checkbox", { name: "我同意社区规范" }));
   fireEvent.click(confirm);
   await screen.findByRole("heading", { name: "重试提交" });

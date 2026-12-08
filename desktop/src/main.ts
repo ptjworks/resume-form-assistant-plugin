@@ -584,6 +584,12 @@ const applications = mountApplications(command, {
   companyNoteCount: async company => countCompanyNotes(
     await command<{ folders: CompanyFolder[]; notes: CompanyNote[] }>("note_index_cmd"), company),
   openCompanyNotes: company => void openLocalNotes(() => void notes.showCompany(company)),
+  openCompanyCommunity: (company, id) => void community?.openCompanySearch(company, {
+    isSourceCurrent: () => !views.applications.classList.contains("hidden") && applications.ctl.selectedId === id,
+    enter: () => navigate("community"),
+    // 返回时保留投递页的筛选、滚动和展开状态。
+    back: () => void navigate("applications", false),
+  }),
   // 跨页入口只负责切到目标页。日历页带着待办 id 进去，选中那一天那一条。
   openTodos: (target) => void navigate("todos").then((moved) => { if (moved) void showTodos(target).catch(() => {}); }),
   // 通知页切到「已处理」，只显示这一条投递的邮件。

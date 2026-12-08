@@ -72,6 +72,12 @@ interface Connections extends Screen {
 }
 type Frame = Feed | Detail | MyNotes | NoteScreen | Compose | History | Connections;
 
+const MAX_SEARCH_LENGTH = 120;
+
+function searchTerm(value: string) {
+  return Array.from(value.trim()).slice(0, MAX_SEARCH_LENGTH).join("").trimEnd();
+}
+
 const feed = (kind: Feed["kind"], query = ""): Feed => ({
   kind, scroll: 0, rows: [], typed: query, query, sort: kind === "search" ? "related" : "latest", serial: 0,
 });
@@ -126,7 +132,7 @@ export function mountCommunity(root: HTMLElement, options: {
   let user: User | null = null;
   let active = false;
   let gating = false;
-  let external = false;
+  let returnToSource: (() => void) | undefined;
   let visit = 0;
 
   const current = () => stack.at(-1);
@@ -199,7 +205,7 @@ export function mountCommunity(root: HTMLElement, options: {
   async function back() {
     if (showingNotes() && !(await localNotes?.confirmLeave())) return;
     if (stack.length <= 1) {
-      if (external) options.returnToNotes();
+      returnToSource?.();
       return;
     }
     bellOpen = false;
@@ -369,7 +375,7 @@ export function mountCommunity(root: HTMLElement, options: {
 
   async function activate() {
     active = true;
-    external = false;
+    returnToSource = undefined;
     const expected = ++visit;
     user = null;
     images.clear();
@@ -398,7 +404,7 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function leave() {
     active = false;
-    external = false;
+    returnToSource = undefined;
     visit++;
     stack.length = 0;
     images.clear();
@@ -429,18 +435,43 @@ export function mountCommunity(root: HTMLElement, options: {
     unreadError = undefined;
     setUser(session.user);
     if (!active || gating || showingNotes() || (!previous && user)) return;
-    external = false;
+    returnToSource = undefined;
     visit++;
     resetHome();
   });
+
+  function openSearchResults(term: string) {
+    const results = feed("search", term);
+    push(results);
+    void loadFeed(results);
+    return results;
+  }
+
+  async function openCompanySearch(company: string, source: {
+    isSourceCurrent: () => boolean;
+    enter: () => Promise<boolean>;
+    back: () => void;
+  }) {
+    const term = searchTerm(company);
+    if (!term) return;
+    const expected = visit;
+    const session = await services.auth.getSession().catch(() => ({ user: null }));
+    if (expected !== visit || !source.isSourceCurrent()) return;
+    setUser(session.user);
+    const account = await requireUser();
+    if (!account || expected !== visit || !source.isSourceCurrent()) return;
+    if (!(await source.enter()) || expected !== visit) return;
+    active = true;
+    visit++;
+    returnToSource = source.back;
+    void loadUnread(openSearchResults(term));
+  }
 
   function search(frame: Feed, term: string) {
     if (!term) return;
     gated(frame, () => {
       if (frame.kind !== "search") {
-        const results = feed("search", term);
-        push(results);
-        void loadFeed(results);
+        openSearchResults(term);
       } else {
         frame.query = frame.typed = term;
         frame.rows = [];
@@ -458,7 +489,7 @@ export function mountCommunity(root: HTMLElement, options: {
     const input = element("input");
     input.type = "text";
     input.name = "keyword";
-    input.maxLength = 120;
+    input.maxLength = MAX_SEARCH_LENGTH;
     input.placeholder = "搜公司、面经或求职经验";
     input.setAttribute("aria-label", "搜索帖子");
     input.value = frame.typed;
@@ -479,14 +510,12 @@ export function mountCommunity(root: HTMLElement, options: {
     form.append(field, submit);
     form.addEventListener("submit", event => {
       event.preventDefault();
-      const term = frame.typed.trim();
+      const term = searchTerm(frame.typed);
       if (source === frame) search(frame, term);
       else if (term) gated(source, () => {
         void leaveWorkspace().then(ok => {
           if (!ok || !isCurrent(source)) return;
-          const results = feed("search", term);
-          push(results);
-          void loadFeed(results);
+          openSearchResults(term);
         });
       });
     });
@@ -1887,11 +1916,11 @@ export function mountCommunity(root: HTMLElement, options: {
       if (!from) {
         if (!(await options.enterFromNotes())) return;
         active = true;
-        external = true;
+        returnToSource = options.returnToNotes;
         visit++;
       }
       const local = await readSourceNotes(invoke);
-      if (!active || (from ? !isCurrent(from) : !external)) return;
+      if (!active || (from ? !isCurrent(from) : returnToSource !== options.returnToNotes)) return;
       const note = local.notes.find(item => item.id === id);
       if (!note) {
         if (!from) options.returnToNotes();
@@ -1908,7 +1937,7 @@ export function mountCommunity(root: HTMLElement, options: {
       }
       await openNoteDraft({ note, epoch: local.epoch }, frame);
     } catch {
-      if (active && external) options.returnToNotes();
+      if (active && returnToSource === options.returnToNotes) options.returnToNotes();
     }
   }
 
@@ -2027,5 +2056,5 @@ export function mountCommunity(root: HTMLElement, options: {
     bell?.focus();
   });
 
-  return { activate, leave, openFromNote, showLocalNotes };
+  return { activate, leave, openCompanySearch, openFromNote, showLocalNotes };
 }
