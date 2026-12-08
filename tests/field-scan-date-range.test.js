@@ -501,3 +501,37 @@ test("#698 a date picker and a time picker under one span question are not taken
   const found = labels(scan(doc));
   assert.ok(!found.some((label) => /（(?:开始|结束)）/.test(label)), JSON.stringify(found));
 });
+
+test("#698 PR #701 review: a date editor and a time editor sharing one placeholder are not taken as a start and an end", (t) => {
+  const editor = (mode) => `<div class="el-date-editor el-input el-input--prefix el-date-editor--${mode}"><input type="text" autocomplete="off" placeholder="选择日期" class="el-input__inner"></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>社团经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">社团名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="el-form-item"><label class="el-form-item__label">活动时间</label><div class="el-form-item__content">${editor("date")}<span>-</span>${editor("time")}</div></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const found = labels(scan(doc));
+  assert.ok(!found.some((label) => /（(?:开始|结束)）/.test(label)), JSON.stringify(found));
+});
+
+test("#698 PR #701 review: a pair matched by position no longer matches once another question appears between the two pickers", (t) => {
+  const doc = page("date-pair-unsided");
+  t.after(() => doc.defaultView.close());
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  const internship = pickers.filter((control) => control.group === "实习经历-1");
+  assert.equal(internship.length, 2);
+  const title = doc.createElement("span");
+  title.className = "title";
+  title.textContent = "到岗日期";
+  internship[1].root.before(title);
+  assert.deepEqual(internship.map((control) => scanner.isBindingCurrent(control, doc, { isVisible })), [false, false]);
+  assert.ok(pickers.filter((control) => control.group !== "实习经历-1").every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#698 PR #701 review: a pair matched by position still matches after one picker's placeholder goes away", (t) => {
+  const doc = page("date-pair-unsided");
+  t.after(() => doc.defaultView.close());
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  // 有的日期框选好值以后占位文字就没了：只剩一个框有占位，照样是原来那一对。
+  pickers[0].element.removeAttribute("placeholder");
+  assert.ok(pickers.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});

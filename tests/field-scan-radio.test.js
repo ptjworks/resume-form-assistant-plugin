@@ -84,3 +84,14 @@ test("#698 radios that share a name keep grouping by name", (t) => {
   t.after(() => doc.defaultView.close());
   assert.deepEqual(radios(scan(doc)).map((control) => [control.label, control.elements.length]), [["性别", 2]]);
 });
+
+test("#698 PR #701 review: a form item label pointing at the first option by id does not stop the options joining", (t) => {
+  const withId = elRadio("1", "男").replace('class="el-radio__original"', 'class="el-radio__original" id="sex"');
+  const doc = load(`<form class="el-form"><h3>基本信息</h3>
+    <div class="el-form-item"><label class="el-form-item__label">姓名</label><div class="el-form-item__content"><input></div></div>
+    <div class="el-form-item"><label for="sex" class="el-form-item__label">性别</label><div class="el-form-item__content">${withId}${elRadio("2", "女")}</div></div>
+    </form>`);
+  t.after(() => doc.defaultView.close());
+  const found = scanner.outlineControls(doc, { isVisible }).filter((control) => control.kind === "radio");
+  assert.deepEqual(found.map(optionTexts), [["男", "女"]]);
+});
