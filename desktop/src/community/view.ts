@@ -2,7 +2,8 @@ import "./community.css";
 import type { Invoke } from "../api.ts";
 import { safeBody } from "../notes/content.ts";
 import { openSettingsDialog } from "../settings-dialog.ts";
-import type { CommunityComment, CommunityNotification, CommunityCursor, CommunityPoll, CommunityPost, CommunityPreview, CommunitySort } from "../platform/community.ts";
+import { avatarGlyph } from "../platform/avatar.ts";
+import type { CommunityAvatar, CommunityIdentity, CommunityProfile, CommunityComment, CommunityNotification, CommunityCursor, CommunityPoll, CommunityPost, CommunityPreview, CommunitySort } from "../platform/community.ts";
 import type { PlatformServices } from "../platform/registry.ts";
 import type { AuthSession } from "../platform/types.ts";
 import { paintComposer, type ComposerState } from "./composer.ts";
@@ -15,7 +16,11 @@ type User = NonNullable<AuthSession["user"]>;
 type Mine = "notes" | "posts" | "bookmarks" | "drafts";
 interface Screen { scroll: number; error?: string; loading?: boolean }
 interface Feed extends Screen {
-  kind: "home" | "search" | "posts" | "bookmarks";
+  kind: "home" | "search" | "posts" | "bookmarks" | "following" | "profile";
+  author?: string;
+  profile?: CommunityProfile | null;
+  profileRequest?: number;
+  socialNotice?: string;
   typed: string;
   query: string;
   sort: CommunitySort;
@@ -60,8 +65,12 @@ interface NoteScreen extends Screen {
   original?: string;
 }
 interface Compose extends Screen { kind: "compose"; state: ComposerState }
-interface Later extends Screen { kind: "later"; label: string }
-type Frame = Feed | Detail | MyNotes | NoteScreen | Compose | Later | History;
+type ConnectionList = "following" | "followers" | "blocked";
+interface Connections extends Screen {
+  kind: "connections"; list: ConnectionList; entries: CommunityIdentity[]; more?: boolean; request: number;
+  socialNotice?: string;
+}
+type Frame = Feed | Detail | MyNotes | NoteScreen | Compose | History | Connections;
 
 const feed = (kind: Feed["kind"], query = ""): Feed => ({
   kind, scroll: 0, rows: [], typed: query, query, sort: kind === "search" ? "related" : "latest", serial: 0,
@@ -99,6 +108,9 @@ export function mountCommunity(root: HTMLElement, options: {
   const stack: Frame[] = [];
   const images = new Map<string, Promise<string | null>>();
   const favorites = new Set<string>();
+  const relationshipWrites = new Set<string>();
+  let ownProfile: CommunityProfile | null = null;
+  let ownProfileRequest = 0;
   const counts = new Map<string, { likes: number | null; comments: number }>();
   let pollRefresh: number | undefined;
   const favoriteWrites = new Set<string>();
@@ -124,7 +136,20 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function setUser(next: User | null) {
     const changed = user?.id !== next?.id;
+    const signingIn = !user && next;
     user = next;
+    if (changed) {
+      ownProfile = null;
+      ownProfileRequest++;
+    }
+    const home = stack[0];
+    if (active && signingIn && home?.kind === "home" && home.serial > 0) {
+      home.rows = [];
+      home.guestMore = false;
+      home.loaded = false;
+      void loadFeed(home);
+      void loadUnread(home);
+    }
     const frame = current();
     if (active && changed && showingNotes() && frame?.kind === "mine" && frame.manage) {
       localNotes?.setCommunityNoteStates?.(new Map());
@@ -139,11 +164,14 @@ export function mountCommunity(root: HTMLElement, options: {
     notesParent.insertBefore(localNotes.root, notesNext);
   }
 
-  function loadImage(id: string, mode: "guest" | "thumb") {
+  function loadImage(id: string, mode: "guest" | "thumb" | "avatar") {
     const key = mode + ":" + id;
     const cached = images.get(key);
     if (cached) return cached;
-    const request = service.image(id, mode).catch(() => null).then(bytes => {
+    const read = mode === "avatar"
+      ? invoke<string>("platform_account_action", { action: { kind: "read_avatar", id } })
+      : service.image(id, mode);
+    const request = read.catch(() => null).then(bytes => {
       if (!bytes && images.get(key) === request) images.delete(key);
       return bytes;
     });
@@ -179,7 +207,12 @@ export function mountCommunity(root: HTMLElement, options: {
     const previous = current()!;
     render();
     if (previous.kind === "mine" && !previous.manage) void loadMine(previous);
-    if (previous.kind === "bookmarks") void loadFeed(previous);
+    if (previous.kind === "bookmarks" || previous.kind === "following") void loadFeed(previous);
+    if (previous.kind === "profile") void loadProfile(previous);
+    if (previous.kind === "connections") void loadConnections(previous);
+    if (previous.kind === "mine" || previous.kind === "posts" || previous.kind === "bookmarks") {
+      void loadOwnProfile();
+    }
     if (previous.kind === "note") void refreshNote(previous);
   }
 
@@ -226,11 +259,12 @@ export function mountCommunity(root: HTMLElement, options: {
         frame.guestMore = preview.has_more;
         frame.cursor = null;
       } else {
-        const last = frame.rows.at(-1);
-        const cursor = append ? frame.cursor ?? (last && frame.guestMore
-          ? { rank: 0, time: last.created_at, id: last.id }
-          : undefined) : undefined;
-        const query = { keyword: frame.query, sort: frame.sort, own: frame.kind === "posts", cursor };
+        const cursor = append ? frame.cursor ?? undefined : undefined;
+        const query = {
+          keyword: frame.query, sort: frame.sort, own: frame.kind === "posts", cursor,
+          ...(frame.author ? { author: frame.author } : {}),
+          ...(frame.kind === "following" ? { following: true } : {}),
+        };
         const page = await withSession(frame, () => frame.kind === "bookmarks"
           ? service.bookmarks(frame.query, cursor) : service.feed(query));
         if (frame.serial !== serial || user?.id !== viewingUser) return;
@@ -339,6 +373,7 @@ export function mountCommunity(root: HTMLElement, options: {
     const expected = ++visit;
     user = null;
     images.clear();
+    ownProfile = null;
     favorites.clear();
     counts.clear();
     liked.clear();
@@ -377,6 +412,7 @@ export function mountCommunity(root: HTMLElement, options: {
     observer?.disconnect();
     parkNotes();
     lastMountedNotes = undefined;
+    ownProfileRequest++;
     root.replaceChildren();
     root.scrollTop = 0;
   }
@@ -384,7 +420,6 @@ export function mountCommunity(root: HTMLElement, options: {
   services.auth.subscribe(session => {
     if (session.user?.id === user?.id) return;
     const previous = user;
-    setUser(session.user);
     images.clear();
     favorites.clear();
     counts.clear();
@@ -392,13 +427,8 @@ export function mountCommunity(root: HTMLElement, options: {
     unread = undefined;
     unreadRevision++;
     unreadError = undefined;
-    if (!active || gating || showingNotes()) return;
-    const frame = current();
-    if (!previous && user && frame?.kind === "home") {
-      if (frame.loaded) rerender(frame);
-      void loadUnread(frame);
-      return;
-    }
+    setUser(session.user);
+    if (!active || gating || showingNotes() || (!previous && user)) return;
     external = false;
     visit++;
     resetHome();
@@ -539,11 +569,40 @@ export function mountCommunity(root: HTMLElement, options: {
     return strip;
   }
 
-  function metadata(post: { author_name: string; created_at: string; edited_at: string | null }) {
+  function avatar(name: string, source: CommunityAvatar, className: string, open?: () => void) {
+    const glyph = avatarGlyph(name, source.avatar_preset);
+    const face = open ? button(glyph, open, `${className} community-person-link`) : element("span", glyph, className);
+    face.dataset.tint = avatarTint(name);
+    if (open) face.setAttribute("aria-label", `查看 ${name} 的主页`);
+    else face.setAttribute("aria-hidden", "true");
+    const id = source.avatar_id;
+    if (id && user) {
+      const load = () => {
+        void loadImage(id, "avatar").then(data => {
+          if (!data || !face.isConnected) return;
+          const picture = element("img");
+          picture.alt = "";
+          imageSource(picture, data, "image/png");
+          face.replaceChildren(picture);
+        });
+      };
+      pendingPictures.push({ target: face, load });
+    }
+    return face;
+  }
+
+  function metadata(frame: Frame, post: CommunityAvatar & {
+    id: string; author_name: string; author_id?: string | null; created_at: string; edited_at: string | null;
+  }) {
     const line = element("div", "", "community-post-meta");
-    const avatar = element("span", Array.from(post.author_name.trim())[0] || "访", "community-avatar");
-    avatar.dataset.tint = avatarTint(post.author_name);
-    avatar.setAttribute("aria-hidden", "true");
+    const open = post.author_id === null ? undefined : () => {
+      if (post.author_id) openProfile(frame, post.author_id);
+      else gated(frame, () => {
+        void withSession(frame, () => service.detail(post.id)).then(detail => {
+          if (detail?.author_id && isCurrent(frame)) openProfile(frame, detail.author_id);
+        }).catch(error => { frame.error = errorText(error); rerender(frame); });
+      });
+    };
     const identity = element("div", "", "community-identity");
     const byline = element("div", "", "community-byline");
     const { label, full } = formatMoment(post.created_at);
@@ -552,8 +611,9 @@ export function mountCommunity(root: HTMLElement, options: {
     if (full) timestamp.title = full;
     byline.append(timestamp);
     if (post.edited_at) byline.append(element("span", "已编辑"));
-    identity.append(element("span", post.author_name, "community-author"), byline);
-    line.append(avatar, identity);
+    identity.append(open ? button(post.author_name, open, "community-author community-person-link")
+      : element("span", post.author_name, "community-author"), byline);
+    line.append(avatar(post.author_name, post, "community-avatar", open), identity);
     return line;
   }
 
@@ -566,7 +626,6 @@ export function mountCommunity(root: HTMLElement, options: {
     comment: '<path d="M20 11a7.8 7.8 0 0 1-8 7 8.9 8.9 0 0 1-3.3-.6L4 19l1-4A6.6 6.6 0 0 1 4 11a8.1 8.1 0 0 1 16 0Z"/>',
     bookmark: '<path d="M6.5 4.5h11v15L12 16l-5.5 3.5Z"/>',
     history: '<path d="M3 11a9 9 0 1 1 3 7m-3-7V5m0 6h6m3-4v5l3 2"/>',
-    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>',
   };
 
   function icon(name: keyof typeof iconPaths) {
@@ -839,7 +898,8 @@ export function mountCommunity(root: HTMLElement, options: {
       item.read_at = new Date().toISOString();
     }
     if (!isCurrent(frame)) return;
-    if (item.post_id) openDetail(item.post_id, { highlight: item.comment_id ?? undefined });
+    if (item.event === "follow" && item.actor?.id) openProfile(frame, item.actor.id);
+    else if (item.post_id) openDetail(item.post_id, { highlight: item.comment_id ?? undefined });
     else rerender(frame);
   }
 
@@ -893,7 +953,7 @@ export function mountCommunity(root: HTMLElement, options: {
     const inner = element("div", "", "subbar-inner");
     const navigation = row(
       tab("最新", frame.kind === "home", () => void switchCommunity(frame, "home")),
-      tab("关注", frame.kind === "later" && frame.label === "关注", () => gated(frame, () => void switchCommunity(frame, "following"))),
+      tab("关注", frame.kind === "following", () => gated(frame, () => void switchCommunity(frame, "following"))),
       tab("我的", frame.kind === "mine" || frame.kind === "posts" || frame.kind === "bookmarks", () => void switchCommunity(frame, "mine")),
     );
     navigation.classList.add("community-tabs");
@@ -956,6 +1016,7 @@ export function mountCommunity(root: HTMLElement, options: {
       root.scrollTop = 0;
       return;
     }
+    if (target === "following" && frame.kind === "following") return;
     if (target === "mine" && (frame.kind === "mine" || frame.kind === "posts" || frame.kind === "bookmarks")) return;
     if (!await leaveWorkspace() || !isCurrent(frame)) return;
     bellOpen = false;
@@ -966,7 +1027,256 @@ export function mountCommunity(root: HTMLElement, options: {
         render();
       } else resetHome();
     } else if (target === "mine") openMine("notes");
-    else push({ kind: "later", label: "关注", scroll: 0 });
+    else {
+      const following = feed("following");
+      push(following);
+      void loadFeed(following);
+    }
+  }
+
+  function openProfile(from: Frame, id: string) {
+    gated(from, account => {
+      if (id === account.id) {
+        if (from.kind !== "posts") {
+          void leaveWorkspace().then(ok => { if (ok && isCurrent(from)) openMine("posts"); });
+        }
+        return;
+      }
+      if (from.kind === "profile" && from.author === id) return;
+      const frame = feed("profile");
+      frame.author = id;
+      push(frame);
+      void loadProfile(frame);
+    });
+  }
+
+  async function loadProfile(frame: Feed) {
+    const id = frame.author;
+    if (!id) return;
+    const owner = user?.id;
+    const request = (frame.profileRequest ?? 0) + 1;
+    frame.profileRequest = request;
+    try {
+      const profile = await withSession(frame, () => service.profile(id));
+      if (owner !== user?.id || request !== frame.profileRequest || !isCurrent(frame)) return;
+      frame.profile = profile;
+      if (profile && !frame.loaded && !frame.loading) void loadFeed(frame);
+      else rerender(frame);
+    } catch (error) {
+      if (owner !== user?.id || request !== frame.profileRequest || !isCurrent(frame)) return;
+      if (frame.profile) frame.socialNotice = errorText(error);
+      else frame.error = errorText(error);
+      rerender(frame);
+    }
+  }
+
+  async function loadOwnProfile() {
+    const owner = user?.id;
+    if (!owner) return;
+    const request = ++ownProfileRequest;
+    try {
+      const profile = await service.profile(owner);
+      if (user?.id !== owner || request !== ownProfileRequest || !active) return;
+      ownProfile = profile;
+      const visible = current();
+      if (visible?.kind === "mine" || visible?.kind === "posts" || visible?.kind === "bookmarks") {
+        rerender(visible);
+      }
+    } catch {
+      // Local notes and the rest of the owner's workspace remain available.
+    }
+  }
+
+  function refreshBlockVisibility() {
+    images.clear();
+    favorites.clear();
+    counts.clear();
+    liked.clear();
+    favoriteRevision++;
+    unread = undefined;
+    unreadError = undefined;
+    unreadRevision++;
+    bellOpen = false;
+
+    const visible = current();
+    const mine = visible?.kind === "connections" ? stack.at(-2) : undefined;
+    const home = feed("home");
+    stack.splice(0, stack.length, home);
+    if (mine?.kind === "mine" || mine?.kind === "posts") stack.push(mine);
+    if (visible?.kind === "connections" || visible?.kind === "compose" ||
+      visible?.kind === "note" || visible?.kind === "mine") stack.push(visible);
+    render();
+    void loadFeed(home);
+    if (visible?.kind === "connections") void loadConnections(visible);
+    const next = current();
+    if (next) void loadUnread(next);
+  }
+
+  async function updateRelationship(frame: Feed | Connections, operation: "follow" | "block",
+    id: string, active: boolean) {
+    const owner = user?.id;
+    if (!owner || owner === id) return;
+    const key = owner + ":" + id;
+    if (relationshipWrites.has(key)) return;
+    relationshipWrites.add(key);
+    if (frame.kind === "profile") frame.profileRequest = (frame.profileRequest ?? 0) + 1;
+    frame.socialNotice = undefined;
+    rerender(frame);
+    try {
+      await withSession(frame, () => service.interact(owner, {
+        operation, profile_id: id, active,
+      }));
+      if (user?.id !== owner) return;
+      void loadOwnProfile();
+      if (operation === "block") {
+        if (active) {
+          if (current()) refreshBlockVisibility();
+        } else {
+          if (frame.kind === "connections") frame.entries = frame.entries.filter(entry => entry.id !== id);
+          const visible = current();
+          if (visible?.kind === "connections") void loadConnections(visible);
+          if (visible?.kind === "bookmarks") void loadFeed(visible);
+          const home = stack[0];
+          if (home?.kind === "home") void loadFeed(home);
+          if (visible) {
+            unreadRevision++;
+            void loadUnread(visible);
+          }
+        }
+        return;
+      }
+      const profile = frame.kind === "profile" ? frame.profile : undefined;
+      if (profile && profile.following !== active) {
+        profile.following = active;
+        profile.follower_count = Math.max(0, profile.follower_count + (active ? 1 : -1));
+      }
+      const visible = current();
+      if (visible?.kind === "profile" && visible.author === id) {
+        await loadProfile(visible);
+      } else if (visible?.kind === "following") {
+        await loadFeed(visible);
+      } else if (visible?.kind === "connections") {
+        await loadConnections(visible);
+      }
+    } catch (error) {
+      frame.socialNotice = interactionError(error);
+    } finally {
+      relationshipWrites.delete(key);
+      rerender(frame);
+      const visible = current();
+      if (visible !== frame && visible?.kind === "profile" && visible.author === id) rerender(visible);
+    }
+  }
+
+  function openConnections(from: Frame, list: ConnectionList) {
+    gated(from, () => {
+      void leaveWorkspace().then(ok => {
+        if (!ok || !isCurrent(from)) return;
+        const frame: Connections = { kind: "connections", list, entries: [], scroll: 0, request: 0 };
+        push(frame);
+        void loadConnections(frame);
+      });
+    });
+  }
+
+  async function loadConnections(frame: Connections, append = false) {
+    const owner = user?.id;
+    if (!owner || (append && frame.loading)) return;
+    const request = ++frame.request;
+    frame.loading = true;
+    frame.error = undefined;
+    rerender(frame);
+    try {
+      const after = append ? frame.entries.at(-1)?.id : undefined;
+      const entries = await withSession(frame, () => frame.list === "blocked"
+        ? service.connections(false, after, true)
+        : service.connections(frame.list === "followers", after));
+      if (owner !== user?.id || request !== frame.request || !isCurrent(frame)) return;
+      frame.entries = [...(append ? frame.entries : []), ...entries.slice(0, 20)];
+      frame.more = entries.length > 20;
+    } catch (error) {
+      if (owner === user?.id && request === frame.request) frame.error = errorText(error);
+    } finally {
+      if (request === frame.request) {
+        frame.loading = false;
+        if (owner === user?.id) rerender(frame);
+      }
+    }
+  }
+
+  function paintConnections(frame: Connections, box: HTMLElement) {
+    const header = element("header", "", "community-results-header");
+    const blocked = frame.list === "blocked";
+    const titles = { followers: "我的粉丝", following: "我的关注", blocked: "黑名单" };
+    header.append(button("返回", () => void back(), "community-back"),
+      element("h1", titles[frame.list]));
+    box.append(header);
+    const list = element("div", "", "community-list");
+    for (const entry of frame.entries) {
+      const open = blocked ? undefined : () => openProfile(frame, entry.id);
+      const name = open ? button(entry.nickname, open, "community-author community-person-link")
+        : element("strong", entry.nickname, "community-author");
+      const line = row(avatar(entry.nickname, entry, "community-avatar", open), name);
+      if (blocked) {
+        const unblock = button("解除拉黑", () => void updateRelationship(frame, "block", entry.id, false));
+        unblock.setAttribute("aria-label", `解除拉黑 ${entry.nickname}`);
+        unblock.disabled = relationshipWrites.has(user?.id + ":" + entry.id);
+        line.append(unblock);
+      }
+      line.classList.add("community-connection");
+      list.append(line);
+    }
+    box.append(list);
+    if (frame.socialNotice) {
+      const status = element("p", frame.socialNotice, "community-status");
+      status.setAttribute("role", "status");
+      box.append(status);
+    }
+    announce(frame, () => void loadConnections(frame, frame.entries.length > 0), box);
+    if (!frame.loading && !frame.error) {
+      if (!frame.entries.length) box.append(element("p", "名单为空。", "community-end"));
+      else if (frame.more) box.append(button("加载更多", () => void loadConnections(frame, true), "community-load-more"));
+    }
+  }
+
+  function profileCounts(frame: Frame, profile: CommunityProfile, own: boolean) {
+    const labels = [`关注 ${profile.following_count}`, `粉丝 ${profile.follower_count}`];
+    const counts = row(...labels.map((label, index) => own
+      ? button(label, () => openConnections(frame, index === 1 ? "followers" : "following"), "community-read-more")
+      : element("span", label)));
+    counts.classList.add("community-profile-counts");
+    return counts;
+  }
+
+  function paintProfile(frame: Feed, box: HTMLElement) {
+    box.append(button("返回", () => void back(), "community-back"));
+    const profile = frame.profile;
+    if (!profile) {
+      if (frame.error) announce(frame, () => { frame.error = undefined; rerender(frame); void loadProfile(frame); }, box);
+      else box.append(element("p", profile === null ? "该用户的主页已不可见。" : "正在读取主页…", "community-status"));
+      return;
+    }
+    const header = element("header", "", "community-mine-header");
+    const identity = row(avatar(profile.nickname, profile, "community-avatar"), element("h1", profile.nickname));
+    identity.classList.add("community-profile-identity");
+    const actions = row();
+    if (profile.id !== user?.id) {
+      const busy = relationshipWrites.has(user?.id + ":" + profile.id);
+      const follow = button(profile.following ? "取消关注" : "关注",
+        () => void updateRelationship(frame, "follow", profile.id, !profile.following), "primary");
+      const block = button("拉黑", () => void updateRelationship(frame, "block", profile.id, true));
+      follow.disabled = block.disabled = busy;
+      actions.append(follow, block);
+    }
+    const head = row(identity, actions);
+    head.classList.add("community-profile-top");
+    header.append(head, profileCounts(frame, profile, false));
+    if (frame.socialNotice) {
+      const notice = element("p", frame.socialNotice, "community-status");
+      notice.setAttribute("role", "status");
+      header.append(notice);
+    }
+    box.append(header);
   }
 
   function postActions(frame: Frame, id: string, left: HTMLElement) {
@@ -1040,7 +1350,10 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   function paintFeed(frame: Feed, box: HTMLElement) {
-    if (frame.kind === "search") {
+    if (frame.kind === "profile") {
+      paintProfile(frame, box);
+      if (!frame.profile) return;
+    } else if (frame.kind === "search") {
       const header = element("header", "", "community-results-header");
       header.setAttribute("aria-label", "搜索结果");
       header.append(button("返回", () => void back(), "community-back"),
@@ -1095,7 +1408,7 @@ export function mountCommunity(root: HTMLElement, options: {
       const saved = frame.kind === "bookmarks";
       const card = element("article", "", own || saved ? "community-post mine-item-card" : "community-post post-card");
       const read = () => openPost(frame, item.id);
-      const head = row(metadata(item));
+      const head = row(metadata(frame, item));
       head.classList.add("post-header");
       if (own) {
         const menu = element("details", "", "community-post-menu");
@@ -1174,7 +1487,11 @@ export function mountCommunity(root: HTMLElement, options: {
           }
           gated(frame, () => {
             void withSession(frame, () => service.detail(item.id)).then(post => {
-              if (!isCurrent(frame) || !expandedText.isConnected || !post) return;
+              if (!isCurrent(frame) || !post) return;
+              if (!expandedText.isConnected) {
+                openDetail(item.id, { post });
+                return;
+              }
               preview.hidden = true;
               expandedText.textContent = post.body;
               expandedText.hidden = false;
@@ -1198,6 +1515,7 @@ export function mountCommunity(root: HTMLElement, options: {
     if (!frame.loading && !frame.error && frame.loaded) {
       if (!frame.rows.length) {
         bottom.append(element("p", frame.kind === "search" ? "没有找到相关帖子，试试其他关键词。"
+          : frame.kind === "following" ? "关注的人还没有可看的公开帖子。"
           : frame.kind === "posts" ? "你还没有发布帖子。" : frame.kind === "bookmarks" ? "没有收藏帖子。" : "暂无公开帖子。", "community-end"));
       } else if (atEnd(frame)) {
         if (frame.kind === "home") {
@@ -1220,7 +1538,7 @@ export function mountCommunity(root: HTMLElement, options: {
       } else if (user) {
         bottom.append(button("加载更多", () => void loadFeed(frame, true), "community-load-more"));
       } else {
-        bottom.append(button("登录后继续浏览", () => gated(frame, () => void loadFeed(frame, true)),
+        bottom.append(button("登录后继续浏览", () => void requireUser(frame),
           "primary community-load-more"));
       }
     }
@@ -1234,7 +1552,7 @@ export function mountCommunity(root: HTMLElement, options: {
     const post = frame.post;
     if (!post) return;
     const article = element("article", "", "community-reading");
-    const header = row(metadata(post));
+    const header = row(metadata(frame, post));
     header.classList.add("post-header");
     article.append(header);
     if (post.title?.trim()) article.append(element("h1", post.title));
@@ -1256,6 +1574,14 @@ export function mountCommunity(root: HTMLElement, options: {
       showAll: frame.anchorOnly ? () => void loadComments(frame) : undefined,
       loading: frame.commentsLoading,
       authorId: post.author_id, viewerId: user?.id,
+      author: item => {
+        const name = item.author?.nickname ?? "已删除用户";
+        const source = { ...item.author, avatar_id: item.author?.avatar?.id ?? item.author?.avatar_id };
+        const id = item.author && item.author_id;
+        const open = id ? () => openProfile(frame, id) : undefined;
+        return row(avatar(name, source, "comment-avatar", open),
+          open ? button(name, open, "community-author community-person-link") : element("strong", name));
+      },
       respond: (body, reply, request) => respond(frame, body, reply, request),
       remove: id => removeComment(frame, id),
       retry: () => void (frame.anchorOnly ? loadCommentAnchor(frame) : loadComments(frame)),
@@ -1349,6 +1675,7 @@ export function mountCommunity(root: HTMLElement, options: {
     } else push(frame);
     if (frame.kind === "posts" || frame.kind === "bookmarks") void loadFeed(frame);
     if (frame.kind === "mine" && !frame.manage) void loadMine(frame);
+    void loadOwnProfile();
   }
 
   function showLocalNotes(open?: () => void) {
@@ -1454,11 +1781,9 @@ export function mountCommunity(root: HTMLElement, options: {
   function paintMineHeader(tab: Mine, box: HTMLElement) {
     const header = element("header", "", "community-mine-header");
     const identity = element("div", "", "community-profile-identity");
-    const name = user?.displayName || "我的空间";
-    const avatar = element("span", Array.from(name)[0], "community-avatar");
-    avatar.dataset.tint = avatarTint(name);
-    avatar.setAttribute("aria-hidden", "true");
-    identity.append(avatar, element("h1", name));
+    const profile = ownProfile?.id === user?.id ? ownProfile : null;
+    const name = profile?.nickname ?? (user?.displayName || "我的空间");
+    identity.append(avatar(name, profile ?? {}, "community-avatar"), element("h1", name));
     const historyButton = iconButton("历史消息", "history", () => {
       const frame = current();
       if (frame) void leaveWorkspace().then(ok => { if (ok && isCurrent(frame)) history(frame); });
@@ -1467,9 +1792,14 @@ export function mountCommunity(root: HTMLElement, options: {
     count.dataset.unreadIndicator = "";
     count.hidden = !unread?.length;
     historyButton.append(count);
-    const head = row(identity, historyButton);
+    const actions = row(historyButton);
+    const frame = current();
+    if (user && frame) actions.append(button("黑名单", () => openConnections(frame, "blocked")));
+    const head = row(identity, actions);
     head.classList.add("community-profile-top");
-    header.append(head, mineTabs(tab));
+    header.append(head);
+    if (profile && frame) header.append(profileCounts(frame, profile, true));
+    header.append(mineTabs(tab));
     box.append(header);
   }
 
@@ -1623,6 +1953,8 @@ export function mountCommunity(root: HTMLElement, options: {
       case "home":
       case "search":
       case "posts":
+      case "following":
+      case "profile":
       case "bookmarks": paintFeed(frame, box); break;
       case "post": paintDetail(frame, box); break;
       case "mine": paintMine(frame, box); break;
@@ -1635,23 +1967,7 @@ export function mountCommunity(root: HTMLElement, options: {
         }));
         break;
       case "history": paintHistory(frame, box); break;
-      case "later":
-        if (frame.label === "关注") {
-          const emptyCard = element("div", "", "community-following-empty");
-          const badge = element("div", "", "community-following-icon");
-          badge.append(icon("users"));
-          emptyCard.append(
-            badge,
-            element("h3", "还没有关注任何同行"),
-            element("p", "关注功能即将上线。去「最新」逛逛，看看大家最近分享的真实面经吧。"),
-            button("去最新广场逛逛", () => void switchCommunity(frame, "home"), "primary community-following-cta"),
-          );
-          box.append(emptyCard);
-        } else {
-          box.append(row(button("返回", back), element("h1", frame.label)),
-            element("p", "历史消息服务待接入。", "community-end"));
-        }
-        break;
+      case "connections": paintConnections(frame, box); break;
     }
     const workspace = box.querySelector(".community-local-workspace");
     if (embedded && workspace) {

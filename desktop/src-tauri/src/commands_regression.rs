@@ -27,6 +27,50 @@ fn community_poll_vote_and_anchor_accept_the_desktop_action_json() {
 }
 
 #[test]
+fn community_social_actions_accept_the_desktop_json() {
+    use crate::platform_account::CommunityAction;
+
+    let profile = uuid::Uuid::new_v4();
+    let owner = uuid::Uuid::new_v4();
+    let base = json!({"kind":"feed","keyword":"","related":false,"own":false,"cursor":null});
+    let old_feed = serde_json::from_value::<CommunityAction>(base.clone()).unwrap();
+    assert!(matches!(old_feed, CommunityAction::Feed { following: false, author: None, .. }));
+    let mut following = base;
+    following["following"] = json!(true);
+    following["author"] = json!(profile);
+    assert!(matches!(
+        serde_json::from_value::<CommunityAction>(following).unwrap(),
+        CommunityAction::Feed { following: true, author: Some(id), .. } if id == profile
+    ));
+    assert!(matches!(
+        serde_json::from_value::<CommunityAction>(json!({"kind":"profile","id":profile})).unwrap(),
+        CommunityAction::Profile { id } if id == profile
+    ));
+    assert!(matches!(
+        serde_json::from_value::<CommunityAction>(
+            json!({"kind":"connections","followers":true,"after":profile})
+        ).unwrap(),
+        CommunityAction::Connections { followers: true, after: Some(id), blocked_only: false } if id == profile
+    ));
+    assert!(matches!(
+        serde_json::from_value::<CommunityAction>(
+            json!({"kind":"connections","followers":false,"after":null,"blocked_only":true})
+        ).unwrap(),
+        CommunityAction::Connections { followers: false, after: None, blocked_only: true }
+    ));
+    for operation in ["follow", "block"] {
+        let change = json!({"operation":operation,"profile_id":profile,"active":true});
+        assert!(matches!(
+            serde_json::from_value::<CommunityAction>(
+                json!({"kind":"interact","owner":owner,"interaction":change})
+            ).unwrap(),
+            CommunityAction::Interact { owner: id, interaction }
+                if id == owner && interaction == change
+        ));
+    }
+}
+
+#[test]
 fn community_poll_submission_uses_the_explicit_publish_operation() {
     use crate::platform_account::community_save_request;
 

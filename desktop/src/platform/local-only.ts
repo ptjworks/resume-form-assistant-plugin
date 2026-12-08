@@ -43,6 +43,8 @@ function localCommunity(): CommunityService {
   return {
     preview: () => unavailable("社区预览"),
     feed: () => unavailable("社区列表"),
+    profile: () => unavailable("社区主页"),
+    connections: () => unavailable("关注名单"),
     comments: () => unavailable("评论"),
     commentAnchor: () => unavailable("评论定位"),
     notifications: () => unavailable("消息"),

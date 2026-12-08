@@ -1,11 +1,11 @@
 import type { Invoke } from "../api.ts";
+import { avatarGlyph } from "./avatar.ts";
 import { createRemoteCommunity } from "./community.ts";
 import { configurePlatformServices, getPlatformServices } from "./registry.ts";
 import type { AuthSession } from "./types.ts";
 
 const CONSENT_VERSION = "overseas-data-v1";
 const guest = (): AuthSession => ({ user: null, mode: "local_guest" });
-const presets: Record<string, string> = { mountain: "▲", leaf: "◆", moon: "☾" };
 const offline = "本机离线模式";
 const userIcon = '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
 
@@ -142,7 +142,7 @@ export async function mountPlatformAccount(
       return;
     }
     if (profile) {
-      target.textContent = presets[profile.avatar_preset ?? ""] ?? (Array.from(profile.nickname)[0] || "人");
+      target.textContent = avatarGlyph(profile.nickname, profile.avatar_preset);
       return;
     }
     target.innerHTML = userIcon;

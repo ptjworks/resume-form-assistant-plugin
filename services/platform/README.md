@@ -122,3 +122,13 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 ```
 
 使用原生 Supabase stack 时，用 `supabase stack status --output-format json` 生成同一个状态文件。
+
+## 关注、个人主页和拉黑（#603）
+
+在 #602 合并后，维护者验收版使用独立测试项目。暂停验收流量，先应用社交迁移，再部署 `platform-interactions` 和 `platform-media`。确认新版媒体签名可用后恢复验收。旧版媒体函数调用的签名接口会在迁移后移除，回滚时需将迁移与媒体函数一并恢复至同一版本。开发版仍使用本页的社区开关。
+
+- `platform_community_feed` 增加可选的 `author` 和 `following_only`。关注页按帖子发布时间向后翻页，包含关注前已公开的帖子。游客预览继续使用独立入口。
+- `platform_community_profile` 接收 `{target}`，返回公开资料和关注、粉丝计数，以及当前账号对该用户的关注状态。关注、粉丝与黑名单使用 `platform_community_connections`，以会话账号为名单拥有者，通过 `followers` 或 `blocked_only` 选择，支持 `after_id` 分页。收藏继续使用本人收藏接口。
+- `platform-interactions` 的 `follow` 和 `block` 接收 `{profile_id, active}`。新增关注时写一条提醒。拉黑移除双方已有的关注关系，登录后双方互相隐藏个人主页、内容和相关提醒，并限制互动。私有媒体签名在签发前后使用已验证的查看者会话。游客继续使用公开预览。收藏记录保留，解除拉黑后恢复可见，关注须重新添加。
+
+双账号验收沿用 `tests/interactions-integration.ts`。桌面端从帖子或评论打开作者主页，关注后在「关注」页查看该作者的新旧公开帖，再检查自己的关注、粉丝名单和收藏。两个账号互相关注，再从一个账号拉黑。检查双方的最新、搜索、收藏、旧链接和互动，以及第三方与游客的公开读取。发起人从「社区 → 我的 → 黑名单」解除。

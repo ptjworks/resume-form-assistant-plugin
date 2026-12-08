@@ -100,9 +100,11 @@ export function communityReply(result: Record<string, unknown>) {
     case "invalid_interaction":
       return response(400, result);
     case "account_unavailable":
+    case "interaction_blocked":
       return response(403, result);
     case "post_not_found":
     case "comment_not_found":
+    case "profile_not_found":
     case "notification_not_found":
     case "poll_not_found":
       return response(404, result);
