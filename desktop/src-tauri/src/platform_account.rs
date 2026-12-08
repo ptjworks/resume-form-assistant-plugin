@@ -262,6 +262,7 @@ impl Remote {
                 Some("mail_unavailable") => "mail_unavailable",
                 Some("invalid_post") => "invalid_post",
                 Some("invalid_comment") => "invalid_comment",
+                Some("report_unavailable") => "report_unavailable",
                 Some("comment_not_found") => "comment_not_found",
                 Some("comment_changed") => "comment_changed",
                 Some("duplicate_comment") => "duplicate_comment",

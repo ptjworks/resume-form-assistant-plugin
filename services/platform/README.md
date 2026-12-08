@@ -8,7 +8,7 @@
 - 游客只能读取最近十条公开帖的列表预览和其中的缩略图。搜索、全文、评论、资料、汇总及放大图片需要有效账号会话。收藏、关注名单、拉黑和提醒按所属账号授权。投票和点赞的原始记录在未暴露给 Data API 的 `platform_private`，投过票或到截止时间才返回票数汇总。
 - 客户端角色没有平台表写权限。需要内容过滤或权限判断的写操作由对应的云函数承接。管理员名单在 `platform_private.admins`，审核权限查询当前名单和封禁状态。
 - 私有图片桶为 `platform-avatars` 和 `platform-post-images`，对象名使用图片 ID。Rust 后台携带会话调用 `GET /functions/v1/platform-media?id=<图片 ID>`，在同一个 Supabase Project URL 取回 60 秒签名路径对应的图片。隐藏或删除内容后停止签发新链接，已发出的链接到期失效。
-- 云函数从环境读取 `SUPABASE_PUBLISHABLE_KEYS` / `SUPABASE_SECRET_KEYS`，兼容本地旧版的 `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY`。管理员密钥只传给云函数。仓库的 Test 工作流会检查桌面端、扩展和管理网页路径中的管理员密钥。如果 #604 增加管理网页目录，构建前把该目录加入检查范围。
+- 云函数从环境读取 `SUPABASE_PUBLISHABLE_KEYS` / `SUPABASE_SECRET_KEYS`，兼容本地旧版的 `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY`。管理员密钥只传给云函数。仓库的 Test 工作流会检查桌面端、扩展和管理网页路径中的管理员密钥。管理网页位于 `services/platform/admin`，已纳入检查范围。
 
 ## 云函数入口
 
@@ -18,10 +18,10 @@
 | `POST platform-interactions` | 校验会话，提交或删除评论、标记提醒已读、投票和设置点赞 |
 | `GET platform-media` | 校验会话和图片可见性，签发临时路径 |
 | `POST platform-media` | 校验用户会话，其他上传能力暂未接入 |
-| `POST platform-moderation` | 校验用户会话和管理员权限，管理操作由 #604 实现 |
-| `POST platform-delete-account` | 校验用户会话，注销与二次验证码核验由 #556 实现 |
+| `POST platform-moderation` | 校验管理员身份，提供举报列表、原文、图片及处置操作 |
+| `POST platform-delete-account` | 核验会话和注销验证码，删除账号与头像 |
 
-需要登录的入口通过 Supabase Auth 实时核验 Bearer token。业务操作尚未接入时统一返回 `501`。资料的外键规定了账号删除后保留帖子、评论、投票和点赞汇总，同时移除原账号关联。#556 的注销流程还需在 Auth 删除前通过 Storage API 清理头像文件。
+需要登录的入口通过 Supabase Auth 实时核验 Bearer token。业务操作尚未接入时统一返回 `501`。账号删除后保留帖子、评论、投票和点赞汇总，同时移除原账号关联。注销流程在 Auth 删除前通过 Storage API 清理头像文件。
 
 ## 本地验证
 
@@ -132,3 +132,20 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 - `platform-interactions` 的 `follow` 和 `block` 接收 `{profile_id, active}`。新增关注时写一条提醒。拉黑移除双方已有的关注关系，登录后双方互相隐藏个人主页、内容和相关提醒，并限制互动。私有媒体签名在签发前后使用已验证的查看者会话。游客继续使用公开预览。收藏记录保留，解除拉黑后恢复可见，关注须重新添加。
 
 双账号验收沿用 `tests/interactions-integration.ts`。桌面端从帖子或评论打开作者主页，关注后在「关注」页查看该作者的新旧公开帖，再检查自己的关注、粉丝名单和收藏。两个账号互相关注，再从一个账号拉黑。检查双方的最新、搜索、收藏、旧链接和互动，以及第三方与游客的公开读取。发起人从「社区 → 我的 → 黑名单」解除。
+
+## 社区举报和管理开发版（#604）
+
+在独立测试项目应用审核迁移并部署 `platform-interactions` 和 `platform-moderation`。在云函数环境配置 `PLATFORM_MODERATION_REPORT_THRESHOLD`（至少两个不同账号）和 `PLATFORM_MODERATION_WEB_ORIGIN`（管理页精确 Origin）。桌面端沿用 #558 的测试环境变量。举报通过 `platform-interactions` 的 `report` 操作提交 `target_type`、`target_id` 和 `reason`，服务器确认提交者和阈值。原因值为 `rules`、`advertising`、`personal_information`、`abuse`、`profile`。双向拉黑隐藏的内容也无法举报。
+
+管理页使用已有账号的六位登录验证码。维护者在测试数据库的 `platform_private.admins` 中登记测试管理员的账号 ID。将管理页静态文件放在受控 HTTPS 站点，或在本机测试时用 loopback Origin。把以下公开配置写入管理页旁的 `config.json`。
+
+```json
+{
+  "url": "https://YOUR_TEST_PROJECT.supabase.co",
+  "publishable_key": "sb_publishable_REPLACE_WITH_TEST_KEY"
+}
+```
+
+本地示例从平台后端目录运行 `python3 -m http.server 4174 --bind 127.0.0.1 --directory admin`，对应的云函数 Origin 为 `http://127.0.0.1:4174`。网页只在内存保存本次会话，云函数核验权限后才加载队列和原文。私有图片使用 60 秒签名路径。手动隐藏保留待处理项，管理员可以恢复或删除。封号立即隐藏相关内容并阻止写入，注销后继续隐藏。普通账号注销不生成封禁摘要。
+
+`tests/moderation-integration.ts` 在隔离本机栈验证举报、权限、并发隐藏、恢复、删除和日志。对本机函数设置阈值和发布参数后，加 `--edge-http` 可经网关执行。 `tests/account-integration.ts` 覆盖实际注销以及同一邮箱重新注册被拒绝。生产社区开关继续遵循 #561 的上线条件。

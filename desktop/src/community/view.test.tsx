@@ -1002,3 +1002,41 @@ test("unblocking after returning to bookmarks restores the saved post", async ()
   expect(screen.getByRole("button", { name: saved.title! })).toBeDefined();
   app.leave();
 });
+
+test("members select a reason and can report another person's post and comment", async () => {
+  const interact = vi.fn<CommunityService["interact"]>().mockResolvedValue();
+  const { app } = fixture({
+    interact,
+    detail: async () => ({ ...post, can_edit: false }),
+    comments: async () => [{
+      id: "comment-target", parent_id: null, reply_to_comment_id: null, author_id: "other",
+      author: { nickname: "合成作者" }, body: "待举报的评论", created_at: post.created_at,
+    }],
+  }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+
+  fireEvent.click(await screen.findByRole("button", { name: "举报帖子" }));
+  const postDialog = await screen.findByRole("dialog");
+  const submit = within(postDialog).getByRole("button", { name: "提交举报" });
+  fireEvent.click(submit);
+  expect((await within(postDialog).findByRole("alert")).textContent).toContain("请选择举报理由");
+  expect(interact).not.toHaveBeenCalled();
+  fireEvent.change(within(postDialog).getByRole("combobox", { name: "举报理由" }),
+    { target: { value: "personal_information" } });
+  fireEvent.click(submit);
+  await screen.findByText("已收到举报。");
+  expect(interact).toHaveBeenCalledWith(member.user?.id, {
+    operation: "report", target_type: "post", target_id: post.id, reason: "personal_information",
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "举报评论" }));
+  const commentDialog = await screen.findByRole("dialog");
+  fireEvent.change(within(commentDialog).getByRole("combobox", { name: "举报理由" }),
+    { target: { value: "profile" } });
+  fireEvent.click(within(commentDialog).getByRole("button", { name: "提交举报" }));
+  await waitFor(() => expect(interact).toHaveBeenCalledWith(member.user?.id, {
+    operation: "report", target_type: "comment", target_id: "comment-target", reason: "profile",
+  }));
+  app.leave();
+});

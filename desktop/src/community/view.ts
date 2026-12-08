@@ -3,7 +3,7 @@ import type { Invoke } from "../api.ts";
 import { safeBody } from "../notes/content.ts";
 import { openSettingsDialog } from "../settings-dialog.ts";
 import { avatarGlyph } from "../platform/avatar.ts";
-import type { CommunityAvatar, CommunityIdentity, CommunityProfile, CommunityComment, CommunityNotification, CommunityCursor, CommunityPoll, CommunityPost, CommunityPreview, CommunitySort } from "../platform/community.ts";
+import type { CommunityAvatar, CommunityIdentity, CommunityProfile, CommunityComment, CommunityNotification, CommunityCursor, CommunityPoll, CommunityPost, CommunityPreview, CommunityReportReason, CommunitySort } from "../platform/community.ts";
 import type { PlatformServices } from "../platform/registry.ts";
 import type { AuthSession } from "../platform/types.ts";
 import { paintComposer, type ComposerState } from "./composer.ts";
@@ -37,6 +37,7 @@ interface Detail extends Screen {
   comments?: CommunityComment[]; commentsError?: string; highlight?: string; highlighted?: boolean;
   anchorOnly: boolean; commentsLoading?: boolean;
   pollState: PollState;
+  reportNotice?: string;
 }
 interface PollState {
   poll?: CommunityPoll | null;
@@ -203,8 +204,13 @@ export function mountCommunity(root: HTMLElement, options: {
       return;
     }
     bellOpen = false;
-    stack.pop();
+    const closed = stack.pop();
     const previous = current()!;
+    if (closed?.kind === "post" && closed.post === null &&
+        (previous.kind === "home" || previous.kind === "search" || previous.kind === "posts" ||
+         previous.kind === "bookmarks" || previous.kind === "following")) {
+      previous.rows = previous.rows.filter(item => item.id !== closed.id);
+    }
     render();
     if (previous.kind === "mine" && !previous.manage) void loadMine(previous);
     if (previous.kind === "bookmarks" || previous.kind === "following") void loadFeed(previous);
@@ -730,6 +736,57 @@ export function mountCommunity(root: HTMLElement, options: {
       const notice = root.querySelector<HTMLElement>("[data-interaction-status]");
       if (notice && isCurrent(frame)) notice.textContent = interactionError(error);
     }
+  }
+
+  async function reportContent(frame: Detail, kind: "post" | "comment", id: string) {
+    const owner = await requireUser(frame);
+    if (!owner || !isCurrent(frame)) return;
+    const field = element("label", "举报理由");
+    const reason = element("select");
+    const reasons: Record<CommunityReportReason, string> = {
+      rules: "违规",
+      advertising: "广告",
+      personal_information: "泄露个人信息",
+      abuse: "侵犯他人",
+      profile: "头像或昵称违规",
+    };
+    const prompt = element("option", "请选择理由");
+    prompt.value = "";
+    prompt.disabled = true;
+    reason.append(prompt);
+    for (const [value, label] of Object.entries(reasons)) {
+      const option = element("option", label);
+      option.value = value;
+      reason.append(option);
+    }
+    reason.value = "";
+    field.append(reason);
+
+    const submitted = await openSettingsDialog({
+      title: kind === "post" ? "举报帖子" : "举报评论",
+      body: field,
+      confirmLabel: "提交举报",
+      busyLabel: "正在提交…",
+      describeError: interactionError,
+      action: async () => {
+        if (!reason.value) throw { code: "report_reason_required" };
+        if (!isCurrent(frame) || user?.id !== owner.id) throw { code: "login_required" };
+        reason.disabled = true;
+        try {
+          await withSession(frame, () => service.interact(owner.id, {
+            operation: "report", target_type: kind, target_id: id,
+            reason: reason.value as CommunityReportReason,
+          }));
+        } finally {
+          reason.disabled = false;
+        }
+      },
+    });
+    if (!submitted || !isCurrent(frame)) return;
+    frame.reportNotice = "已收到举报。";
+    if (kind === "post") await loadDetail(frame);
+    else if (frame.anchorOnly) await loadCommentAnchor(frame);
+    else await loadComments(frame);
   }
 
   function refreshPollPanel(frame: Detail) {
@@ -1548,6 +1605,11 @@ export function mountCommunity(root: HTMLElement, options: {
   function paintDetail(frame: Detail, box: HTMLElement) {
     box.append(button("返回", () => void back(), "community-back"));
     announce(frame, () => void loadDetail(frame), box);
+    if (frame.reportNotice) {
+      const notice = element("p", frame.reportNotice, "community-status");
+      notice.setAttribute("role", "status");
+      box.append(notice);
+    }
     if (frame.post === null) box.append(element("p", "这篇帖子已删除或不可见。", "community-end"));
     const post = frame.post;
     if (!post) return;
@@ -1567,6 +1629,8 @@ export function mountCommunity(root: HTMLElement, options: {
       const actions = row(button("编辑帖子", () => void edit(frame, post)),
         button("删除", () => confirmRemove(frame, post.id)));
       header.append(actions);
+    } else {
+      header.append(button("举报帖子", () => void reportContent(frame, "post", post.id), "community-read-more"));
     }
     article.append(postActions(frame, post.id, button("返回列表", () => void back(), "community-read-more")));
     const comments = paintDiscussion({
@@ -1584,6 +1648,7 @@ export function mountCommunity(root: HTMLElement, options: {
       },
       respond: (body, reply, request) => respond(frame, body, reply, request),
       remove: id => removeComment(frame, id),
+      report: id => void reportContent(frame, "comment", id),
       retry: () => void (frame.anchorOnly ? loadCommentAnchor(frame) : loadComments(frame)),
     });
     const interactionStatus = element("p", "", "community-status");

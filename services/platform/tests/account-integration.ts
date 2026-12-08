@@ -436,3 +436,119 @@ await call(account, {
 console.log(
   "Account integration passed: cancelled signup, final registration, nickname uniqueness, avatar, and deletion.",
 );
+
+const bannedAuth = secondAccount.session.access_token;
+const bannedId = secondAccount.session.user.id;
+const bannedAvatar = await call(
+  account,
+  { action: "avatar", png },
+  200,
+  bannedAuth,
+);
+const serviceHeaders = { apikey: secret, "content-type": "application/json" };
+const bannedPost = crypto.randomUUID();
+const pendingReport = crypto.randomUUID();
+const write = (path: string, method: string, body?: object) =>
+  fetch(base + "/rest/v1/" + path, {
+    method,
+    headers: serviceHeaders,
+    body: body && JSON.stringify(body),
+  });
+
+try {
+  equal(
+    (await write("platform_posts", "POST", {
+      id: bannedPost,
+      author_id: bannedId,
+      body: "注销前被封的合成帖子",
+      status: "published",
+    })).status,
+    201,
+    "Create public content for banned-account fixture",
+  );
+  equal(
+    (await write("platform_reports", "POST", {
+      id: pendingReport,
+      post_id: bannedPost,
+      reason: "rules",
+    })).status,
+    201,
+    "Create an older unresolved report for the same author",
+  );
+  equal(
+    (await write("platform_account_details?user_id=eq." + bannedId, "PATCH", {
+      banned_at: new Date().toISOString(),
+    })).status,
+    204,
+    "Apply moderation account status",
+  );
+  const sent = await call(remove, { action: "send" }, 200, bannedAuth);
+  const verified = await call(
+    remove,
+    {
+      action: "verify",
+      challenge_id: sent.challenge_id,
+      code: messages.get(second),
+    },
+    200,
+    bannedAuth,
+  );
+  await call(
+    remove,
+    {
+      action: "delete",
+      challenge_id: sent.challenge_id,
+      proof: verified.proof,
+    },
+    200,
+    bannedAuth,
+  );
+  equal(await exists(second), false, "Original Auth email was deleted");
+  await checkAvatar(bannedAvatar.avatar_id, false);
+  const [retained] = await (await write(
+    "platform_posts?id=eq." + bannedPost,
+    "GET",
+  )).json();
+  equal(
+    retained.author_id,
+    null,
+    "Banned content has no author association after deletion",
+  );
+  equal(
+    retained.status,
+    "hidden",
+    "Banned content stays hidden after deletion",
+  );
+  const [resolved] = await (await write(
+    "platform_reports?id=eq." + pendingReport,
+    "GET",
+  )).json();
+  equal(
+    Boolean(resolved.resolved_at),
+    true,
+    "An older report cannot restore banned content after deletion",
+  );
+
+  const returning = await stage(second);
+  const rejected = await call(account, {
+    action: "register_finish",
+    ...returning,
+    email: second,
+    nickname: `Returning${suffix}`,
+  }, 403);
+  equal(
+    rejected.error,
+    "registration_blocked",
+    "Verified address cannot register after a banned deletion",
+  );
+  equal(
+    await exists(second),
+    false,
+    "Blocked registration did not recreate the Auth user",
+  );
+} finally {
+  await write("platform_posts?id=eq." + bannedPost, "DELETE");
+}
+console.log(
+  "Banned user deletion and same-email registration rejection verified.",
+);

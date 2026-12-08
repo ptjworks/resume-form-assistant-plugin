@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; img-src https: http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'">
+  <title>社区审核 · 网申快填</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./admin.js"></script>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div><p class="product">网申快填</p><h1>社区审核</h1></div>
+      <button id="logout" type="button" hidden>退出登录</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="notice" role="status" hidden></p>
+    <form id="login" class="card login">
+      <h2>管理员登录</h2>
+      <label>账号邮箱<input name="email" type="email" required autocomplete="email"></label>
+      <div id="verification" hidden>
+        <label>六位验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" disabled></label>
+        <button id="change-email" type="button" class="text-button">更换邮箱</button>
+      </div>
+      <button class="primary" type="submit">发送验证码</button>
+    </form>
+
+    <section id="workspace" hidden aria-label="审核工作区">
+      <nav aria-label="审核页面">
+        <button id="queue-tab" aria-pressed="true" type="button">待处理</button>
+        <button id="history-tab" aria-pressed="false" type="button">操作记录</button>
+        <button id="refresh" type="button">刷新</button>
+      </nav>
+      <div id="queue">
+        <section class="card" aria-label="待处理举报">
+          <ul id="cases"></ul>
+          <p id="empty" hidden>暂无待处理举报。</p>
+          <button id="more" type="button" hidden>载入更多</button>
+        </section>
+        <section id="detail" class="card" aria-label="举报详情">
+          <p class="muted">请选择一项举报查看原文。</p>
+        </section>
+      </div>
+      <section id="history" class="card" aria-label="最近的操作记录" hidden>
+        <h2>最近操作</h2>
+        <p id="history-empty" hidden>暂无操作记录。</p>
+        <ol id="history-items"></ol>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

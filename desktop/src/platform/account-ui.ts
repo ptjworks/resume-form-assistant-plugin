@@ -260,7 +260,7 @@ export async function mountPlatformAccount(
         content!.innerHTML = `<p>注销会删除邮箱、账号资料和上传的头像，并清除关注、拉黑、收藏和提醒。</p>
           <p>已公开的帖子、评论、帖子图片和投票会保留，发布者显示为「已删除用户」。点赞和票数会去掉与你的关联。</p>
           <p>注销后无法再自行删除这些内容。想删除的内容请先处理。</p>
-          ${profile?.banned ? '<p>被封账号注销后仍会保留用于识别该邮箱的记号。</p>' : ""}
+          ${profile?.banned ? '<p>被封账号注销后，相关内容继续隐藏。服务器会保留一份无法还原邮箱的带密钥摘要，用于拒绝同一邮箱重新注册。</p>' : ""}
           <div class="platform-account-actions"><button type="button" data-account-action="back">取消</button>
           <button type="button" data-account-action="delete-send" class="primary">发送注销验证码</button></div>`;
         break;

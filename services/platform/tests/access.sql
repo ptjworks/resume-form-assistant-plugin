@@ -14,6 +14,7 @@ insert into public.platform_profiles (id, nickname) values
 insert into public.platform_account_details (user_id, banned_at) values
     ('00000000-0000-4000-8000-000000000001', null),
     ('00000000-0000-4000-8000-000000000002', null),
+    ('00000000-0000-4000-8000-000000000003', null),
     ('00000000-0000-4000-8000-000000000004', now());
 insert into platform_private.admins values ('00000000-0000-4000-8000-000000000003');
 insert into public.platform_consents (user_id, agreement, version) values

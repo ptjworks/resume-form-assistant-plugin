@@ -105,8 +105,10 @@ export interface CommunityNotification {
   created_at: string;
   actor: { id?: string; nickname: string } | null;
 }
+export type CommunityReportReason = "rules" | "advertising" | "personal_information" | "abuse" | "profile";
 export type CommunityInteraction =
   | { operation: "follow" | "block"; profile_id: string; active: boolean }
+  | { operation: "report"; target_type: "post" | "comment"; target_id: string; reason: CommunityReportReason }
   | { operation: "like"; post_id: string; active: boolean }
   | { operation: "notification_read"; notification_id: string }
   | { operation: "comment_delete"; post_id: string; comment_id: string }

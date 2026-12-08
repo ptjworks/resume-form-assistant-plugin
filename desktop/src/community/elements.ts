@@ -27,6 +27,8 @@ const errors: Record<string, string> = {
   profile_not_found: "该用户的主页已不可见。",
   interaction_blocked: "当前无法与该用户互动。",
   invalid_interaction: "无法执行这项社区操作。",
+  report_reason_required: "请选择举报理由。",
+  report_unavailable: "内容已不可举报，请刷新后查看。",
   post_not_found: "这篇帖子已删除或不可见。",
   post_changed: "帖子版本已变化，请返回帖子重新打开后再编辑。",
   invalid_post: "请检查标题、正文和公司标签的长度。",

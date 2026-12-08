@@ -86,8 +86,14 @@ Deno.test("moderation authorization comes from the trusted database lookup", asy
     });
 
     equal(
-      (await moderate(post("Bearer user-token"))).status,
-      isAdmin ? 501 : 403,
+      (await moderate(
+        new Request(project, {
+          method: "POST",
+          headers: { authorization: "Bearer user-token" },
+          body: JSON.stringify({ operation: "session" }),
+        }),
+      )).status,
+      isAdmin ? 200 : 403,
     );
   }
 });

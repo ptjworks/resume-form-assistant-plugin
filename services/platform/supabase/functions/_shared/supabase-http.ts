@@ -42,3 +42,30 @@ export async function call(
     signal: AbortSignal.timeout(5000),
   });
 }
+
+export async function signStoragePath(
+  deps: Dependencies,
+  bucket: "platform-post-images" | "platform-avatars",
+  id: string,
+  apiKey: string,
+  auth?: string,
+): Promise<string | null> {
+  if (!uuid.test(id)) throw new Error("Invalid media ID");
+  const path = `/object/sign/${bucket}/${id}`;
+  const signed = await call(deps, "/storage/v1" + path, apiKey, auth, {
+    expiresIn: 60,
+  });
+  if (signed.status === 404) return null;
+  if (signed.status === 400) {
+    const error = await signed.json().catch(() => null);
+    if (Number(error?.statusCode) === 404) return null;
+  }
+  if (!signed.ok) throw new Error("Media signing failed");
+  const { signedURL } = await signed.json();
+  const prefix = path + "?token=";
+  if (
+    typeof signedURL !== "string" || !signedURL.startsWith(prefix) ||
+    !/^[A-Za-z\d._-]+$/.test(signedURL.slice(prefix.length))
+  ) throw new Error("Invalid signed URL");
+  return "/storage/v1" + signedURL;
+}

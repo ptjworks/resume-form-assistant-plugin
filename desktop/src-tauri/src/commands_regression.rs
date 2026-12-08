@@ -71,6 +71,23 @@ fn community_social_actions_accept_the_desktop_json() {
 }
 
 #[test]
+fn community_report_accepts_the_desktop_action_json() {
+    use crate::platform_account::CommunityAction;
+
+    let owner = uuid::Uuid::new_v4();
+    let target = uuid::Uuid::new_v4();
+    let report = json!({
+        "operation":"report", "target_type":"comment", "target_id":target, "reason":"profile"
+    });
+    let action = serde_json::from_value::<CommunityAction>(
+        json!({"kind":"interact","owner":owner,"interaction":report}),
+    )
+    .expect("desktop report action must decode");
+    assert!(matches!(action, CommunityAction::Interact { owner: id, interaction }
+        if id == owner && interaction == report));
+}
+
+#[test]
 fn community_poll_submission_uses_the_explicit_publish_operation() {
     use crate::platform_account::community_save_request;
 

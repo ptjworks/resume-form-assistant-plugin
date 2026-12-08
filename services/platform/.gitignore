@@ -2,3 +2,6 @@
 .env.*
 /supabase/.branches/
 /supabase/.temp/
+
+# Public project configuration varies by deployment.
+admin/config.json
