@@ -1,7 +1,9 @@
+import { png } from "./image-fixtures.ts";
 import {
   consentVersion,
   createAccountHandler,
 } from "../supabase/functions/_shared/account.ts";
+import { createHandler } from "../supabase/functions/_shared/handlers.ts";
 
 const status = JSON.parse(await Deno.readTextFile(Deno.args[0]));
 const {
@@ -29,6 +31,7 @@ const env: Record<string, string> = {
   SUPABASE_URL: base,
   SUPABASE_SECRET_KEYS: JSON.stringify({ default: secret }),
   SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: publishable }),
+  PLATFORM_MODERATION_REPORT_THRESHOLD: "2",
   PLATFORM_ACCOUNT_OTP_KEY: "only-a-local-test-key-not-a-real-secret-556",
   PLATFORM_RESEND_API_KEY: "unused-local-fixture",
   PLATFORM_ACCOUNT_FROM: "local@example.test",
@@ -107,8 +110,6 @@ const remove = createAccountHandler("delete", {
   env: (name) => env[name],
   fetch: localFetch,
 });
-const png =
-  "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAACYUlEQVR42u3UMQEAAAQAQTXUUklwCmjghivww0dWD/BTiAAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABiAAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABiAAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABCAEGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAGAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQCXBUC2HOQUDhY2AAAAAElFTkSuQmCC";
 
 async function call(
   handler: typeof account,
@@ -435,4 +436,159 @@ await call(account, {
 
 console.log(
   "Account integration passed: cancelled signup, final registration, nickname uniqueness, avatar, and deletion.",
+);
+
+const bannedAuth = secondAccount.session.access_token;
+const bannedId = secondAccount.session.user.id;
+const bannedAvatar = await call(
+  account,
+  { action: "avatar", png },
+  200,
+  bannedAuth,
+);
+const serviceHeaders = { apikey: secret, "content-type": "application/json" };
+const bannedPost = crypto.randomUUID();
+const witnessAddress = `witness-${crypto.randomUUID()}@example.test`;
+const witness = await call(account, {
+  action: "register_finish",
+  ...await stage(witnessAddress),
+  email: witnessAddress,
+  nickname: `Witness${suffix}`,
+});
+const interactions = createHandler("interactions", {
+  env: (name) => env[name],
+  fetch: localFetch,
+});
+const write = (path: string, method: string, body?: object) =>
+  fetch(base + "/rest/v1/" + path, {
+    method,
+    headers: serviceHeaders,
+    body: body && JSON.stringify(body),
+  });
+
+try {
+  equal(
+    (await write("platform_posts", "POST", {
+      id: bannedPost,
+      author_id: bannedId,
+      body: "注销前被封的合成帖子",
+      status: "published",
+    })).status,
+    201,
+    "Create public content for banned-account fixture",
+  );
+  await call(
+    interactions,
+    {
+      operation: "report",
+      target_type: "post",
+      target_id: bannedPost,
+      reason: "profile",
+      expected_edit: null,
+    },
+    200,
+    witness.session.access_token,
+  );
+  const [pendingReport] =
+    await (await write("platform_reports?post_id=eq." + bannedPost, "GET"))
+      .json();
+  equal(
+    Boolean(pendingReport.evidence_id),
+    true,
+    "Open profile report holds the avatar",
+  );
+  const replacement = await call(
+    account,
+    { action: "avatar", png },
+    200,
+    bannedAuth,
+  );
+  await checkAvatar(bannedAvatar.avatar_id, true);
+  equal(
+    (await write("platform_account_details?user_id=eq." + bannedId, "PATCH", {
+      banned_at: new Date().toISOString(),
+    })).status,
+    204,
+    "Apply moderation account status",
+  );
+  const sent = await call(remove, { action: "send" }, 200, bannedAuth);
+  const verified = await call(
+    remove,
+    {
+      action: "verify",
+      challenge_id: sent.challenge_id,
+      code: messages.get(second),
+    },
+    200,
+    bannedAuth,
+  );
+  await call(
+    remove,
+    {
+      action: "delete",
+      challenge_id: sent.challenge_id,
+      proof: verified.proof,
+    },
+    200,
+    bannedAuth,
+  );
+  equal(await exists(second), false, "Original Auth email was deleted");
+  await checkAvatar(bannedAvatar.avatar_id, false);
+  await checkAvatar(replacement.avatar_id, false);
+  const [retained] = await (await write(
+    "platform_posts?id=eq." + bannedPost,
+    "GET",
+  )).json();
+  equal(
+    retained.author_id,
+    null,
+    "Banned content has no author association after deletion",
+  );
+  equal(
+    retained.status,
+    "hidden",
+    "Banned content stays hidden after deletion",
+  );
+  const [resolved] = await (await write(
+    "platform_reports?id=eq." + pendingReport.id,
+    "GET",
+  )).json();
+  equal(
+    Boolean(resolved.resolved_at),
+    true,
+    "An older report cannot restore banned content after deletion",
+  );
+
+  equal(
+    resolved.evidence_id,
+    null,
+    "Deletion erased the evidence for the banned user's resolved report",
+  );
+
+  const returning = await stage(second);
+  const rejected = await call(account, {
+    action: "register_finish",
+    ...returning,
+    email: second,
+    nickname: `Returning${suffix}`,
+  }, 403);
+  equal(
+    rejected.error,
+    "registration_blocked",
+    "Verified address cannot register after a banned deletion",
+  );
+  equal(
+    await exists(second),
+    false,
+    "Blocked registration did not recreate the Auth user",
+  );
+} finally {
+  await write("platform_posts?id=eq." + bannedPost, "DELETE");
+  await fetch(base + "/auth/v1/admin/users/" + witness.session.user.id, {
+    method: "DELETE",
+    headers: { apikey: secret },
+  });
+}
+console.log(
+  "Banned user deletion and same-email registration rejection verified.",
 );

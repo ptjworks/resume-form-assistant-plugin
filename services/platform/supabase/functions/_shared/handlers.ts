@@ -1,10 +1,12 @@
 import { publishCommunity } from "./community.ts";
+import { moderate } from "./moderation.ts";
 import { interact } from "./interactions.ts";
 import {
   call,
   type Dependencies,
   key,
   response,
+  signStoragePath,
   uuid,
 } from "./supabase-http.ts";
 
@@ -62,24 +64,15 @@ async function signMedia(
   const target = await resolveMedia(deps, id, viewer, apiKey, auth);
   if (!target) return response(404, { error: "media_not_found" });
 
-  const path = `/object/sign/${target.bucket}/${id}`;
-  const signed = await call(deps, "/storage/v1" + path, apiKey, auth, {
-    expiresIn: 60,
-  });
-  if (signed.status === 404) return response(404, { error: "media_not_found" });
-  if (!signed.ok) throw new Error("Media signing failed");
-  const { signedURL } = await signed.json();
-  const prefix = path + "?token=";
-  if (
-    typeof signedURL !== "string" || !signedURL.startsWith(prefix) ||
-    !/^[A-Za-z\d._-]+$/.test(signedURL.slice(prefix.length))
-  ) throw new Error("Invalid signed URL");
+  const path = await signStoragePath(deps, target.bucket, id, apiKey, auth);
+  if (!path) return response(404, { error: "media_not_found" });
+
   // Recheck after signing so a hide or deletion during signing cannot release a link.
   const current = await resolveMedia(deps, id, viewer, apiKey, auth);
   if (!current || current.bucket !== target.bucket) {
     return response(404, { error: "media_not_found" });
   }
-  return response(200, { path: "/storage/v1" + signedURL, expiresIn: 60 });
+  return response(200, { path, expiresIn: 60 });
 }
 
 export function createHandler(
@@ -138,8 +131,8 @@ export function createHandler(
         if (await permission.json() !== true) {
           return response(403, { error: "admin_required" });
         }
+        return await moderate(deps, request, user.id);
       }
-      // These write operations are reserved for later issues.
       return response(501, { error: "not_implemented" });
     } catch {
       return response(503, { error: "platform_unavailable" });

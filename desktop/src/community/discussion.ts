@@ -28,6 +28,7 @@ export function paintDiscussion(options: {
   author: (item: CommunityComment) => HTMLElement;
   respond: (body: string, reply?: string, request?: string) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
+  report: (id: string) => void;
   retry: () => void;
 }) {
   const section = element("section", "", "community-reading community-comments");
@@ -119,6 +120,10 @@ export function paintDiscussion(options: {
         const remove = button("删除评论", () => void options.remove(item.id), "community-read-more");
         remove.disabled = Boolean(options.loading);
         actions.append(remove);
+      } else {
+        const report = button("举报评论", () => options.report(item.id), "community-read-more");
+        report.disabled = Boolean(options.loading);
+        actions.append(report);
       }
       block.append(actions);
     }

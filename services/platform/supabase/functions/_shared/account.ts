@@ -489,14 +489,33 @@ async function setAvatar(
     }
     throw new AccountError(403, "account_unavailable");
   }
-  // Keep failed removals in the database so a later edit or account deletion can retry them.
-  const retired = await api.rpc<string[]>("retired_avatars", {
-    target: user.id,
-  }).catch(() => []);
-  await Promise.allSettled(retired.map(async (objectId) => {
-    await api.removeAvatar(objectId);
-    await api.rpc("forget_avatar", { target: user.id, image: objectId });
-  }));
+  await cleanupRetiredAvatars(api.deps, user.id);
+}
+
+export async function cleanupRetiredAvatars(
+  deps: Dependencies,
+  owner?: string,
+): Promise<boolean> {
+  try {
+    const api = client(deps);
+    const retired = owner
+      ? (await api.rpc<string[]>("retired_avatars", { target: owner }))
+        .map((object_id) => ({ object_id, user_id: owner }))
+      : await api.rpc<{ object_id: string; user_id: string }[]>(
+        "moderation_retired_avatars",
+        {},
+      );
+    const results = await Promise.allSettled(
+      retired.map(async ({ object_id, user_id }) => {
+        await api.removeAvatar(object_id);
+        await api.rpc("forget_avatar", { target: user_id, image: object_id });
+      }),
+    );
+    return results.every((item) => item.status === "fulfilled");
+  } catch {
+    // Retired avatar records remain available to the next cleanup.
+    return false;
+  }
 }
 
 async function prepareAccountDeletion(

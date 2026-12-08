@@ -131,7 +131,7 @@ test("an interrupted deletion can resume and clears the UI even if credential cl
   await mountPlatformAccount(document, invoke as unknown as Invoke);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "账号" })); });
   fireEvent.click(screen.getByRole("button", { name: "注销账号" }));
-  expect(screen.getByText(/仍会保留用于识别该邮箱的记号/)).toBeDefined();
+  expect(screen.getByText(/无法还原邮箱的带密钥摘要/)).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "发送注销验证码" }));
   fireEvent.change(await screen.findByRole("textbox", { name: "六位验证码" }), { target: { value: "012345" } });
   fireEvent.submit(document.querySelector("form")!);

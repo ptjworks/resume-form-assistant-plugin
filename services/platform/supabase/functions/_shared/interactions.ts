@@ -1,11 +1,19 @@
+import { cleanupRetiredAvatars } from "./account.ts";
 import {
+  boundedInteger,
+  cleanupCommunityObjects,
   communityInput,
   communityReply,
   communityServer,
   hasPersonalInformation,
   validText,
 } from "./community.ts";
-import { type Dependencies, response, uuid } from "./supabase-http.ts";
+import {
+  type Dependencies,
+  isTimestamp,
+  response,
+  uuid,
+} from "./supabase-http.ts";
 
 function validId(value: unknown): value is string {
   return typeof value === "string" && uuid.test(value);
@@ -47,6 +55,33 @@ export async function interact(
         args: { target: post_id, comment: comment_id },
       };
       break;
+    case "report": {
+      const { target_type, target_id, reason, expected_edit } = body;
+      if (
+        (target_type !== "post" && target_type !== "comment") ||
+        !validId(target_id) || typeof reason !== "string" ||
+        (target_type === "post" && expected_edit !== null &&
+          !isTimestamp(expected_edit)) ||
+        !["rules", "advertising", "personal_information", "abuse", "profile"]
+          .includes(reason)
+      ) return response(400, { error: "invalid_interaction" });
+      action = {
+        rpc: "platform_community_report",
+        args: {
+          kind: target_type,
+          target: target_id,
+          reason,
+          expected_edit: target_type === "post" ? expected_edit : null,
+          threshold: boundedInteger(
+            deps.env,
+            "PLATFORM_MODERATION_REPORT_THRESHOLD",
+            2_147_483_647,
+            2,
+          ),
+        },
+      };
+      break;
+    }
     case "notification_read":
       if (!validId(notification_id)) {
         return response(400, { error: "invalid_notification" });
@@ -92,8 +127,16 @@ export async function interact(
       return response(400, { error: "invalid_interaction" });
   }
 
-  const { rpc } = communityServer(deps);
-  return communityReply(
-    await rpc<Record<string, unknown>>(action.rpc, { actor, ...action.args }),
-  );
+  const server = communityServer(deps);
+  const result = await server.rpc<Record<string, unknown>>(action.rpc, {
+    actor,
+    ...action.args,
+  });
+  if (operation === "comment_delete" && !result.error && validId(post_id)) {
+    await Promise.all([
+      cleanupCommunityObjects(deps, server, post_id),
+      cleanupRetiredAvatars(deps),
+    ]);
+  }
+  return communityReply(result);
 }

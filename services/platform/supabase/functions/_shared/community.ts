@@ -1,3 +1,4 @@
+import { cleanupRetiredAvatars } from "./account.ts";
 import {
   call,
   type Dependencies,
@@ -17,9 +18,14 @@ const textPatterns = [
   /(?:https?:\/\/)?(?:[\w-]+\.)*(?:meeting\.tencent\.com|zoom\.us|meet\.google\.com|teams\.microsoft\.com|webex\.com|feishu\.cn|larksuite\.com|meet\.[\w.-]+|voovmeeting\.com)(?=\/)[^\s<>"，。；、]+|https?:\/\/[^\s<>"，。；、]*\/(?:meet|meeting|j|join)(?:[/?#][^\s<>"，。；、]*)?/iu,
 ];
 
-function boundedInteger(env: Dependencies["env"], name: string, max: number) {
+export function boundedInteger(
+  env: Dependencies["env"],
+  name: string,
+  max: number,
+  min = 1,
+) {
   const value = Number(env(name));
-  if (!Number.isInteger(value) || value < 1 || value > max) {
+  if (!Number.isInteger(value) || value < min || value > max) {
     throw new Error("Invalid community configuration");
   }
   return value;
@@ -99,15 +105,20 @@ export function communityReply(result: Record<string, unknown>) {
     case "invalid_option":
     case "invalid_interaction":
       return response(400, result);
+    case "admin_required":
     case "account_unavailable":
     case "interaction_blocked":
       return response(403, result);
+    case "report_unavailable":
     case "post_not_found":
     case "comment_not_found":
     case "profile_not_found":
     case "notification_not_found":
     case "poll_not_found":
       return response(404, result);
+    case "already_reported":
+    case "ban_unavailable":
+    case "restore_unavailable":
     case "post_changed":
     case "duplicate_post":
     case "comment_changed":
@@ -239,6 +250,40 @@ const utf8 = new TextEncoder();
 const sha = (value: string) =>
   crypto.subtle.digest("SHA-256", utf8.encode(value));
 
+export async function cleanupCommunityObjects(
+  deps: Dependencies,
+  { apiKey, auth, rpc }: ReturnType<typeof communityServer>,
+  priority: string | null = null,
+): Promise<boolean> {
+  const base = deps.env("SUPABASE_URL")?.replace(/\/$/, "");
+  if (!base) return false;
+  const storage = `${base}/storage/v1/object/${bucket}`;
+  try {
+    const objects = await rpc<{ id: string }[]>(
+      "platform_community_cleanup",
+      { priority },
+    );
+    if (!objects.length) return true;
+    const prefixes = objects.map((item) => item.id);
+    if (!prefixes.every((id) => uuid.test(id))) return false;
+    const headers = storageHeaders(apiKey, auth);
+    headers.set("content-type", "application/json");
+    const removed = await deps.fetch(storage, {
+      method: "DELETE",
+      headers,
+      body: JSON.stringify({ prefixes }),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!removed.ok) return false;
+    await rpc("platform_community_cleaned", { target: prefixes });
+    return true;
+  } catch {
+    // Retain the durable cleanup records for the next request.
+    return false;
+  }
+}
+
 export async function publishCommunity(
   deps: Dependencies,
   request: Request,
@@ -246,35 +291,11 @@ export async function publishCommunity(
 ) {
   const body = await communityInput(request, bytesLimit);
   if (!body) return response(400, { error: "invalid_post" });
-  const { apiKey, auth, rpc } = communityServer(deps);
+  const server = communityServer(deps);
+  const { apiKey, auth, rpc } = server;
   const base = deps.env("SUPABASE_URL")?.replace(/\/$/, "");
   if (!base) throw new Error("Project URL unavailable");
   const storage = `${base}/storage/v1/object/${bucket}`;
-  async function cleanup(priority: string) {
-    try {
-      const objects = await rpc<{ id: string }[]>(
-        "platform_community_cleanup",
-        { priority },
-      );
-      if (!objects.length) return;
-      const prefixes = objects.map((item) => item.id);
-      if (!prefixes.every((id) => uuid.test(id))) return;
-      const headers = storageHeaders(apiKey, auth);
-      headers.set("content-type", "application/json");
-      const removed = await deps.fetch(storage, {
-        method: "DELETE",
-        headers,
-        body: JSON.stringify({ prefixes }),
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
-      });
-      if (removed.ok) {
-        await rpc("platform_community_cleaned", { target: prefixes });
-      }
-    } catch {
-      // Retain the durable cleanup records for the next request.
-    }
-  }
   if (body.operation === "favorite") {
     if (
       typeof body.post_id !== "string" || !uuid.test(body.post_id) ||
@@ -306,7 +327,10 @@ export async function publishCommunity(
       "platform_community_delete",
       { actor, target: body.post_id },
     );
-    await cleanup(body.post_id);
+    await Promise.all([
+      cleanupCommunityObjects(deps, server, body.post_id),
+      cleanupRetiredAvatars(deps),
+    ]);
     return communityReply(result);
   }
   const createPoll = body.operation === "save_poll";
@@ -477,6 +501,6 @@ export async function publishCommunity(
         : {}),
     },
   );
-  await cleanup(request_id);
+  await cleanupCommunityObjects(deps, server, request_id);
   return communityReply(saved);
 }

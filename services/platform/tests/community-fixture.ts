@@ -1,3 +1,4 @@
+import { createAccountHandler } from "../supabase/functions/_shared/account.ts";
 import {
   createHandler,
   type Handler,
@@ -21,6 +22,7 @@ const env: Record<string, string> = {
   SUPABASE_URL: base,
   SUPABASE_SECRET_KEYS: JSON.stringify({ default: secret }),
   SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: publishable }),
+  PLATFORM_MODERATION_REPORT_THRESHOLD: "2",
   PLATFORM_COMMUNITY_POSTS_PER_WINDOW: "3",
   PLATFORM_COMMUNITY_POST_WINDOW_SECONDS: "60",
   PLATFORM_COMMUNITY_DUPLICATE_WINDOW_SECONDS: "60",
@@ -88,12 +90,16 @@ const users: string[] = [];
 export const posts: string[] = [];
 export type Member = Awaited<ReturnType<typeof createUser>>;
 
-export function localHandler(name: Handler) {
+export const localDependencies = { fetch, env: (key: string) => env[key] };
+
+export function localHandler(name: Handler | "account") {
   if (Deno.args.includes("--edge-http")) {
     return (session?: string, body?: object, path = "") =>
       call(`/functions/v1/platform-${name}${path}`, { session, write: body });
   }
-  const handler = createHandler(name, { fetch, env: (key) => env[key] });
+  const handler = name === "account"
+    ? createAccountHandler("account", localDependencies)
+    : createHandler(name, localDependencies);
   return (session?: string, body?: object, path = "/") =>
     handler(
       new Request(base + path, {
