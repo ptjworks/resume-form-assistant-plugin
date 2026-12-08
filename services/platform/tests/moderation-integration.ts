@@ -84,12 +84,19 @@ async function publish(author: Member, pictures = false) {
   return id as string;
 }
 
-const report = (kind: string, id: string, member?: Member, reason = "rules") =>
+const report = (
+  kind: string,
+  id: string,
+  member?: Member,
+  reason = "rules",
+  expected_edit: string | null = null,
+) =>
   interact(member?.session, {
     operation: "report",
     target_type: kind,
     target_id: id,
     reason,
+    expected_edit,
     actor: unique(),
     threshold: 1,
   });
@@ -173,7 +180,7 @@ async function verifyBlockedReports(
     "Refused reports must match read visibility",
   );
   await expect(await block(author, reader, false));
-  await expect(await report("post", post, reader));
+  await expect(await report("post", post, reader), 409, "already_reported");
   ensure(
     (await expect(await details(reader, post)))?.id === post,
     "Unblocking did not restore post access",
@@ -226,6 +233,7 @@ try {
       target: post,
       reason: "rules",
       threshold: 2,
+      expected_edit: null,
     },
   });
   ensure(
@@ -239,9 +247,41 @@ try {
     "A repeated report counted twice",
   );
 
+  await expect(
+    await localHandler("publish")(author.session, {
+      operation: "save",
+      submission: {
+        request_id: unique(),
+        post_id: post,
+        previous_edit: null,
+        title: "更新后的合成帖子",
+        body: "更新后的合成原文",
+        tags: [],
+        images: [{ image: jpeg, thumbnail: jpeg }],
+        agreed_version: "community-rules-v1",
+      },
+    }),
+  );
+  const current = await expect(await details(other, post));
+  ensure(
+    current.edited_at && current.images[0] !== image,
+    "The fixture did not replace the old revision",
+  );
+  await expect(await report("post", post, other), 409, "post_changed");
+  await expect(
+    await report("post", post, reader, "abuse", current.edited_at),
+    409,
+    "report_pending",
+  );
+  await expect(
+    await media(other.session, undefined, `/?id=${image}`),
+    404,
+    "media_not_found",
+  );
+
   await Promise.all([
-    report("post", post, other, "personal_information").then((result) =>
-      expect(result)
+    report("post", post, other, "personal_information", current.edited_at).then(
+      (result) => expect(result),
     ),
     report("post", post, reader, "advertising").then((result) =>
       expect(result)
@@ -273,16 +313,52 @@ try {
   await expect(await block(admin, author, true));
   const item = await expect(await review(admin, "detail", caseId));
   ensure(
-    item.body === live.body && item.reasons.advertising === 1 &&
+    item.body === current.body && item.has_evidence &&
+      item.reasons.advertising === 1 &&
       item.reasons.personal_information === 1 &&
       !("profile" in item.reasons),
-    "Original post or fixed reasons missing from administrator review",
+    "Current post or fixed reasons missing from administrator review",
   );
   ensure(
     (await call(item.images[0])).ok,
     "Administrator could not fetch the hidden post image",
   );
+  const evidence = (member: Member, after_version?: string) =>
+    moderate(member.session, {
+      operation: "evidence",
+      report_id: caseId,
+      after_version,
+    });
+  await expect(await evidence(reader), 403, "admin_required");
+  await expect(await evidence(admin, unique()), 404, "report_unavailable");
+  const original = await expect(await evidence(admin));
+  ensure(
+    original.body === live.body && original.has_more &&
+      original.reasons.advertising === 1 &&
+      !("personal_information" in original.reasons),
+    "Report evidence did not preserve the first revision and its own report reason",
+  );
+  ensure(
+    (await call(original.images[0])).ok,
+    "The original image was removed before its case was reviewed",
+  );
+  const later = await expect(await evidence(admin, original.id));
+  ensure(
+    later.body === current.body && !later.has_more &&
+      later.reasons.personal_information === 1 &&
+      !("advertising" in later.reasons),
+    "The new revision was not independently available",
+  );
   await expect(await review(admin, "restore", caseId));
+  await expect(await evidence(admin), 404, "report_unavailable");
+  const retired = await call(
+    `/storage/v1/object/info/platform-post-images/${image}`,
+    { admin: true },
+  );
+  ensure(
+    [400, 404].includes(retired.status),
+    "Resolving the case did not release the old image",
+  );
   ensure(
     (await expect(await details(other, post)))?.id === post,
     "Restore failed",
@@ -298,6 +374,20 @@ try {
     "Admin restoration removed a personal block",
   );
   await expect(await block(admin, author, false));
+  await expect(await report("post", post, reader, "abuse", current.edited_at));
+  const newCase = (await expect(await review(admin, "queue"))).items[0].id;
+  const [hide, restore] = await Promise.all([
+    review(admin, "hide", newCase),
+    review(admin, "restore", newCase),
+  ]);
+  await expect(restore);
+  if (hide.status === 404) await expect(hide, 404, "report_unavailable");
+  else await expect(hide);
+  ensure(
+    (await expect(await details(reader, post)))?.id === post &&
+      !(await expect(await review(admin, "queue"))).items.length,
+    "Concurrent moderator actions hid a post after its case was resolved",
+  );
   await verifyBlockedReports(author, reader, other, admin, post);
 
   const root = (await expect(await addComment(author, post))).id;
@@ -358,7 +448,8 @@ try {
   await expect(await block(reader, author, true));
   const [beforeBan] = await expect(await blocklist(reader));
   ensure(
-    beforeBan.id === author.id && beforeBan.avatar_preset === "leaf",
+    beforeBan.id === author.id && beforeBan.avatar_id === null &&
+      beforeBan.avatar_preset === "leaf",
     "Expected active avatar in the block list",
   );
   await expect(await review(admin, "ban", banCase));
@@ -403,12 +494,17 @@ try {
       `Missing administrator log for ${action}`,
     );
   }
-  ensure(
-    log.filter((row: { action: string; target_id: string }) =>
-      row.action === "auto_hide" && [post, root].includes(row.target_id)
-    ).length === 2,
-    "Concurrent submissions did not produce exactly one automatic hide per target",
-  );
+  for (const [kind, id] of [["post", post], ["comment", root]]) {
+    ensure(
+      log.filter((
+        row: { action: string; target_type: string; target_id: string },
+      ) =>
+        row.action === "auto_hide" && row.target_type === kind &&
+        row.target_id === id
+      ).length === 1,
+      `Expected exactly one automatic hide for the ${kind}`,
+    );
+  }
 
   const deleted = await publish(reader, true);
   const deletedImage = (await expect(await details(reader, deleted))).images[0];

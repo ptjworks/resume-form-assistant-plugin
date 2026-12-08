@@ -5,6 +5,11 @@ export type Dependencies = {
 
 export const uuid =
   /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+export function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T[0-9:.+Z-]{6,30}$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
 export const response = (status: number, body: Record<string, unknown>) =>
   Response.json(body, { status, headers: { "cache-control": "no-store" } });
 

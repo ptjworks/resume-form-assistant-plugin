@@ -135,7 +135,7 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 
 ## 社区举报和管理开发版（#604）
 
-在独立测试项目应用审核迁移并部署 `platform-interactions` 和 `platform-moderation`。在云函数环境配置 `PLATFORM_MODERATION_REPORT_THRESHOLD`（至少两个不同账号）和 `PLATFORM_MODERATION_WEB_ORIGIN`（管理页精确 Origin）。桌面端沿用 #558 的测试环境变量。举报通过 `platform-interactions` 的 `report` 操作提交 `target_type`、`target_id` 和 `reason`，服务器确认提交者和阈值。原因值为 `rules`、`advertising`、`personal_information`、`abuse`、`profile`。双向拉黑隐藏的内容也无法举报。
+在独立测试项目应用审核迁移并部署 `platform-interactions` 和 `platform-moderation`。在云函数环境配置 `PLATFORM_MODERATION_REPORT_THRESHOLD`（至少两个不同账号）和 `PLATFORM_MODERATION_WEB_ORIGIN`（管理页精确 Origin）。桌面端沿用 #558 的测试环境变量。举报通过 `platform-interactions` 的 `report` 操作提交 `target_type`、`target_id` 和 `reason`，举报帖子另提交当前详情的 `expected_edit`（`edited_at` 或 `null`）。服务器确认版本、提交者和阈值。原因值为 `rules`、`advertising`、`personal_information`、`abuse`、`profile`。双向拉黑隐藏的内容也无法举报。同一账号对同一目标最多计入一条待处理举报。已处理的版本不会重复计数，帖子变更后可以重新举报。
 
 管理页使用已有账号的六位登录验证码。维护者在测试数据库的 `platform_private.admins` 中登记测试管理员的账号 ID。将管理页静态文件放在受控 HTTPS 站点，或在本机测试时用 loopback Origin。把以下公开配置写入管理页旁的 `config.json`。
 
@@ -146,6 +146,6 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 }
 ```
 
-本地示例从平台后端目录运行 `python3 -m http.server 4174 --bind 127.0.0.1 --directory admin`，对应的云函数 Origin 为 `http://127.0.0.1:4174`。网页只在内存保存本次会话，云函数核验权限后才加载队列和原文。私有图片使用 60 秒签名路径。手动隐藏保留待处理项，管理员可以恢复或删除。封号立即隐藏相关内容并阻止写入，注销后继续隐藏。普通账号注销不生成封禁摘要。
+本地示例从平台后端目录运行 `python3 -m http.server 4174 --bind 127.0.0.1 --directory admin`，对应的云函数 Origin 为 `http://127.0.0.1:4174`。网页只在内存保存本次会话，云函数核验权限后才加载队列和原文。私有图片使用 60 秒签名路径。每个待处理举报记录对应的内容版本，管理页按需签发该版本的配图。结案或删除原内容后释放快照，已从帖子移除的图片由现有清理队列删除。手动隐藏保留待处理项，管理员可以恢复或删除。封号立即隐藏相关内容并阻止写入，注销后继续隐藏。普通账号注销不生成封禁摘要。
 
 `tests/moderation-integration.ts` 在隔离本机栈验证举报、权限、并发隐藏、恢复、删除和日志。对本机函数设置阈值和发布参数后，加 `--edge-http` 可经网关执行。 `tests/account-integration.ts` 覆盖实际注销以及同一邮箱重新注册被拒绝。生产社区开关继续遵循 #561 的上线条件。

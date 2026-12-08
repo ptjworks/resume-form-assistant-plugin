@@ -192,6 +192,44 @@ function imageFor(path, label, className) {
   return img;
 }
 
+function appendContent(panel, item) {
+  panel.append(node("p", item.body ?? "该评论已删除。", "copy"));
+  if (item.post_body) panel.append(node("h3", "所属帖子"), node("p", item.post_body, "copy"));
+  const photos = node("div", "", "photos");
+  for (const [index, path] of item.images.entries()) {
+    const img = imageFor(path, `帖子配图 ${index + 1}`);
+    if (img) photos.append(img);
+  }
+  if (photos.children.length) panel.append(photos);
+  const reasons = Object.entries(item.reasons ?? {}).map(([key, total]) => `${reasonNames[key] ?? key} × ${total}`);
+  if (reasons.length) panel.append(node("p", `举报理由 · ${reasons.join("、")}`, "muted"));
+}
+
+function evidencePanel() {
+  const section = node("section", "", "reported-content");
+  const content = node("div", "", "reported-version");
+  const first = node("button", "查看举报时版本");
+  const next = node("button", "查看下一版本");
+  first.type = next.type = "button";
+  next.hidden = true;
+  let version;
+  async function load(after_version) {
+    version = await moderate("evidence", { report_id: selected, after_version });
+    const time = node("time", new Date(version.captured_at).toLocaleString());
+    time.dateTime = version.captured_at;
+    content.replaceChildren(node("h3", version.title || "举报时内容"), time);
+    appendContent(content, version);
+    first.textContent = "查看最早举报版本";
+    next.hidden = !version.has_more;
+  }
+  first.addEventListener("click", () => void work(() => load(null)));
+  next.addEventListener("click", () => void work(() => load(version.id)));
+  const controls = node("div", "", "detail-actions");
+  controls.append(first, next);
+  section.append(controls, content);
+  return section;
+}
+
 function paintDetail(item) {
   const panel = byId("detail");
   panel.replaceChildren();
@@ -204,16 +242,10 @@ function paintDetail(item) {
   const avatar = imageFor(item.avatar, "被举报作者的头像", "avatar");
   if (avatar) author.append(avatar);
   author.append(node("span", `${item.nickname ?? "已删除用户"} · ${item.author_banned ? "账号已封禁" : statusNames[item.status]}`));
-  panel.append(author, node("p", item.body ?? "该评论已删除。", "copy"));
-  if (item.post_body) panel.append(node("h2", "所属帖子"), node("p", item.post_body, "copy"));
-  const photos = node("div", "", "photos");
-  for (const [index, path] of item.images.entries()) {
-    const img = imageFor(path, `帖子配图 ${index + 1}`);
-    if (img) photos.append(img);
-  }
-  if (photos.children.length) panel.append(photos);
-  const reasons = Object.entries(item.reasons ?? {}).map(([key, total]) => `${reasonNames[key] ?? key} × ${total}`);
-  if (reasons.length) panel.append(node("p", `举报理由 · ${reasons.join("、")}`, "muted"));
+  panel.append(author);
+  if (item.has_evidence) panel.append(node("h3", "当前内容"));
+  appendContent(panel, item);
+  if (item.has_evidence) panel.append(evidencePanel());
 
   const actions = node("div", "", "detail-actions");
   const choices = [];

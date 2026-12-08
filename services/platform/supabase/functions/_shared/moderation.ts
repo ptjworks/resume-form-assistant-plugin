@@ -6,6 +6,7 @@ import {
 } from "./community.ts";
 import {
   type Dependencies,
+  isTimestamp,
   response,
   signStoragePath,
   uuid,
@@ -31,9 +32,7 @@ export async function moderate(
     const { after_time = null, after_id = null } = body;
     if (
       (after_time !== null || after_id !== null) &&
-      (!isUuid(after_id) || typeof after_time !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}T[0-9:.+Z-]{6,30}$/.test(after_time) ||
-        !Number.isFinite(Date.parse(after_time)))
+      (!isUuid(after_id) || !isTimestamp(after_time))
     ) return response(400, { error: "invalid_interaction" });
     return communityReply(
       await rpc("platform_moderation_queue", { actor, after_time, after_id }),
@@ -45,11 +44,24 @@ export async function moderate(
   if (!isUuid(report_id)) {
     return response(400, { error: "invalid_interaction" });
   }
-  if (operation === "detail") {
-    const detail = await rpc<Record<string, unknown>>(
-      "platform_moderation_detail",
-      { actor, report_id },
-    );
+  if (operation === "detail" || operation === "evidence") {
+    const { after_version = null } = body;
+    if (
+      operation === "evidence" && after_version !== null &&
+      !isUuid(after_version)
+    ) {
+      return response(400, { error: "invalid_interaction" });
+    }
+    const detail = operation === "detail"
+      ? await rpc<Record<string, unknown>>("platform_moderation_detail", {
+        actor,
+        report_id,
+      })
+      : await rpc<Record<string, unknown>>("platform_moderation_evidence", {
+        actor,
+        report_id,
+        after_version,
+      });
     if (detail.error) return communityReply(detail);
     if (!Array.isArray(detail.images) || !detail.images.every(isUuid)) {
       throw new Error("Invalid moderation images");

@@ -6,7 +6,12 @@ import {
   hasPersonalInformation,
   validText,
 } from "./community.ts";
-import { type Dependencies, response, uuid } from "./supabase-http.ts";
+import {
+  type Dependencies,
+  isTimestamp,
+  response,
+  uuid,
+} from "./supabase-http.ts";
 
 function validId(value: unknown): value is string {
   return typeof value === "string" && uuid.test(value);
@@ -49,10 +54,12 @@ export async function interact(
       };
       break;
     case "report": {
-      const { target_type, target_id, reason } = body;
+      const { target_type, target_id, reason, expected_edit } = body;
       if (
         (target_type !== "post" && target_type !== "comment") ||
         !validId(target_id) || typeof reason !== "string" ||
+        (target_type === "post" && expected_edit !== null &&
+          !isTimestamp(expected_edit)) ||
         !["rules", "advertising", "personal_information", "abuse", "profile"]
           .includes(reason)
       ) return response(400, { error: "invalid_interaction" });
@@ -62,6 +69,7 @@ export async function interact(
           kind: target_type,
           target: target_id,
           reason,
+          expected_edit: target_type === "post" ? expected_edit : null,
           threshold: boundedInteger(
             deps.env,
             "PLATFORM_MODERATION_REPORT_THRESHOLD",

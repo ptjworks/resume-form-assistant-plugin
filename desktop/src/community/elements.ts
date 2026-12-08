@@ -29,6 +29,8 @@ const errors: Record<string, string> = {
   invalid_interaction: "无法执行这项社区操作。",
   report_reason_required: "请选择举报理由。",
   report_unavailable: "内容已不可举报，请刷新后查看。",
+  already_reported: "你对这一版本的举报已处理。",
+  report_pending: "你已经举报过此内容，管理员正在核查。",
   post_not_found: "这篇帖子已删除或不可见。",
   post_changed: "帖子版本已变化，请返回帖子重新打开后再编辑。",
   invalid_post: "请检查标题、正文和公司标签的长度。",

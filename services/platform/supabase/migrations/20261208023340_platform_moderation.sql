@@ -5,10 +5,41 @@ create index platform_reports_post_pending on public.platform_reports (post_id)
 create index platform_reports_comment_pending on public.platform_reports (comment_id)
     where resolved_at is null and comment_id is not null;
 
+-- Store each distinct pending revision once. Post and comment deletion retain
+-- the existing cascade semantics for the case and its evidence.
+create table platform_private.moderation_evidence (
+    id uuid primary key default gen_random_uuid(),
+    post_id uuid references public.platform_posts (id) on delete cascade,
+    comment_id uuid references public.platform_comments (id) on delete cascade,
+    digest bytea not null,
+    captured_at timestamptz not null default clock_timestamp(),
+    content jsonb not null,
+    images uuid[] not null,
+    check (num_nonnulls(post_id, comment_id) = 1),
+    unique nulls not distinct (post_id, comment_id, digest)
+);
+alter table platform_private.moderation_evidence enable row level security;
+revoke all on platform_private.moderation_evidence from public, anon, authenticated;
+grant select, insert, delete on platform_private.moderation_evidence to service_role;
+create index platform_moderation_evidence_images on platform_private.moderation_evidence using gin (images);
+create index platform_moderation_evidence_comment on platform_private.moderation_evidence (comment_id)
+    where comment_id is not null;
+
+alter table public.platform_reports
+    add column evidence_id uuid references platform_private.moderation_evidence (id) on delete set null,
+    add column post_edited_at timestamptz;
+drop index public.platform_reports_per_reporter_target;
+create unique index platform_reports_active_reporter_target
+    on public.platform_reports (reporter_id, post_id, comment_id, profile_id) nulls not distinct
+    where reporter_id is not null and resolved_at is null;
+create index platform_reports_reporter_revision on public.platform_reports (reporter_id, post_id, comment_id)
+    where reporter_id is not null and resolved_at is not null;
+create index platform_reports_evidence_id on public.platform_reports (evidence_id) where evidence_id is not null;
+
 -- Serialize submissions and review on the post first, then the comment. The
 -- reporter index also makes retries idempotent and keeps an account to one vote.
 create function public.platform_community_report(
-    actor uuid, kind text, target uuid, reason text, threshold integer
+    actor uuid, kind text, target uuid, reason text, threshold integer, expected_edit timestamptz
 )
 returns jsonb language plpgsql set search_path = ''
 as $$
@@ -19,6 +50,11 @@ declare
     target_author uuid;
     target_status text;
     report_count bigint;
+    evidence uuid;
+    snapshot jsonb;
+    photos uuid[];
+    revision_digest bytea;
+    pending_edit timestamptz;
 begin
     if kind is null or kind not in ('post', 'comment') or target is null
         or reason is null or reason not in ('rules', 'advertising', 'personal_information', 'abuse', 'profile')
@@ -61,10 +97,22 @@ begin
     end if;
 
     -- A timed-out report may have been the one that hid the target.
-    if exists (select 1 from public.platform_reports as report
-        where reporter_id = actor and (report.post_id, report.comment_id) is not distinct from
-        (case when kind = 'post' then target end, case when kind = 'comment' then target end)) then
+    select report.post_edited_at into pending_edit from public.platform_reports report
+    where reporter_id = actor and resolved_at is null
+        and (report.post_id, report.comment_id) is not distinct from
+            (case when kind = 'post' then target end, case when kind = 'comment' then target end);
+    if found then
+        if kind = 'post' and pending_edit is distinct from expected_edit then
+            return platform_private.community_error('report_pending');
+        end if;
         return '{}'::jsonb;
+    end if;
+    if exists (select 1 from public.platform_reports report
+        where reporter_id = actor and resolved_at is not null
+            and (report.post_id, report.comment_id) is not distinct from
+                (case when kind = 'post' then target end, case when kind = 'comment' then target end)
+            and (kind = 'comment' or report.post_edited_at is not distinct from expected_edit)) then
+        return platform_private.community_error('already_reported');
     end if;
 
     if target_author = actor or target_status <> 'published'
@@ -80,8 +128,29 @@ begin
         return platform_private.community_error('report_unavailable');
     end if;
 
-    insert into public.platform_reports (reporter_id, post_id, comment_id, reason)
-    values (actor, case when kind = 'post' then target end, case when kind = 'comment' then target end, reason);
+    if kind = 'post' and post.edited_at is distinct from expected_edit then
+        return platform_private.community_error('post_changed');
+    end if;
+    snapshot := jsonb_build_object('title', post.title,
+        'body', case when kind = 'comment' then comment.body else post.body end,
+        'post_body', case when kind = 'comment' then post.body end);
+    select coalesce(array_agg(id order by position), '{}') into photos
+    from public.platform_media where post_id = post.id;
+    revision_digest := sha256(convert_to(jsonb_build_array(snapshot, photos)::text, 'UTF8'));
+    insert into platform_private.moderation_evidence (post_id, comment_id, digest, content, images)
+    values (case when kind = 'post' then target end, case when kind = 'comment' then target end,
+        revision_digest, snapshot, photos)
+    on conflict (post_id, comment_id, digest) do nothing returning id into evidence;
+    if evidence is null then
+        select id into strict evidence from platform_private.moderation_evidence
+        where (post_id, comment_id) is not distinct from
+            (case when kind = 'post' then target end, case when kind = 'comment' then target end)
+            and digest = revision_digest;
+    end if;
+
+    insert into public.platform_reports (reporter_id, post_id, comment_id, reason, evidence_id, post_edited_at)
+    values (actor, case when kind = 'post' then target end, case when kind = 'comment' then target end,
+        reason, evidence, case when kind = 'post' then post.edited_at end);
     select count(*) into report_count from public.platform_reports as report
     where resolved_at is null and reporter_id is not null
         and ((kind = 'post' and report.post_id = target) or (kind = 'comment' and report.comment_id = target));
@@ -91,8 +160,8 @@ begin
         else
             update public.platform_comments set status = 'hidden' where id = target;
         end if;
-        insert into public.platform_moderation_log (target_type, target_id, action)
-        values (kind, target, 'auto_hide');
+        insert into public.platform_moderation_log (target_type, target_id, action, created_at)
+        values (kind, target, 'auto_hide', clock_timestamp());
     end if;
     return '{}'::jsonb;
 end
@@ -168,6 +237,8 @@ as $$
                     and profile.id is not null
                     and not exists (select 1 from platform_private.admins where user_id = profile.id),
                 'author_banned', account.banned_at is not null,
+                'has_evidence', exists (select 1 from platform_private.moderation_evidence saved
+                    where saved.post_id = report.post_id or saved.comment_id = report.comment_id),
                 'avatar', (select id from public.platform_media where profile_id = profile.id),
                 'images', coalesce((select jsonb_agg(id order by position)
                     from public.platform_media where post_id = post.id), '[]'::jsonb),
@@ -187,6 +258,56 @@ as $$
             where report.id = report_id and report.resolved_at is null
         ), platform_private.community_error('report_unavailable'))
     end
+$$;
+
+-- Fetch one revision at a time. The case and cursor both belong to the same
+-- pending target, so the signer cannot be used for arbitrary object IDs.
+create function public.platform_moderation_evidence(actor uuid, report_id uuid, after_version uuid)
+returns jsonb language sql stable security invoker set search_path = ''
+as $$
+    with open_case as (
+        select report.post_id, report.comment_id from public.platform_reports report
+        where report.id = report_id and report.resolved_at is null
+    ), revisions as (
+        select saved.id, saved.captured_at, saved.content, saved.images
+        from open_case
+        join platform_private.moderation_evidence saved
+            on saved.post_id = open_case.post_id or saved.comment_id = open_case.comment_id
+    ), page as (
+        select * from revisions
+        where after_version is null or (captured_at, id) >
+            (select captured_at, id from revisions where id = after_version)
+        order by captured_at, id limit 2
+    )
+    select case when not platform_private.active_admin(actor) then platform_private.community_error('admin_required')
+        else coalesce((
+            select item.content || jsonb_build_object('id', item.id, 'captured_at', item.captured_at,
+                'images', item.images, 'has_more', (select count(*) > 1 from page),
+                'reasons', (select jsonb_object_agg(counts.reason, counts.total) from (
+                    select pending.reason, count(*) as total from public.platform_reports pending
+                    where pending.evidence_id = item.id and pending.resolved_at is null
+                    group by pending.reason
+                ) counts))
+            from page item order by item.captured_at, item.id limit 1
+        ), platform_private.community_error('report_unavailable'))
+    end
+$$;
+
+-- An edit retires replaced photos normally but the existing Storage cleanup
+-- waits until all pending revisions referencing a photo have been cleared.
+create or replace function public.platform_community_cleanup(priority uuid default null)
+returns table(id uuid) language sql set search_path = ''
+as $$
+    with candidates as (
+        select objects.id from platform_private.community_objects as objects
+        where (state = 'retired' or (state = 'pending' and created_at < clock_timestamp() - interval '1 hour'))
+            and not exists (select 1 from platform_private.moderation_evidence saved
+                where saved.images @> array[objects.id])
+        order by (objects.request_id is not distinct from priority) desc, created_at
+        limit 12 for update skip locked
+    )
+    update platform_private.community_objects as objects set state = 'retired'
+    from candidates where objects.id = candidates.id returning objects.id
 $$;
 
 -- Both the author and moderators remove the same post and retire its Storage
@@ -331,7 +452,6 @@ begin
     elsif operation = 'delete' then
         if kind = 'post' then
             perform platform_private.remove_community_post(target, coalesce(post.author_id, actor));
-            cleanup_priority := target;
         else
             perform platform_private.remove_community_comment(post.id, target);
         end if;
@@ -354,12 +474,15 @@ begin
     end if;
 
     if operation <> 'hide' then
+        delete from platform_private.moderation_evidence saved
+        where saved.post_id = report.post_id or saved.comment_id = report.comment_id;
+        cleanup_priority := parent_post;
         update public.platform_reports set resolved_at = now()
         where resolved_at is null and (post_id = report.post_id or comment_id = report.comment_id);
     end if;
-    insert into public.platform_moderation_log (moderator_id, target_type, target_id, action)
+    insert into public.platform_moderation_log (moderator_id, target_type, target_id, action, created_at)
     values (actor, case when operation = 'ban' then 'profile' else kind end,
-        case when operation = 'ban' then target_author else target end, logged_action);
+        case when operation = 'ban' then target_author else target end, logged_action, clock_timestamp());
     return jsonb_strip_nulls(jsonb_build_object('cleanup_priority', cleanup_priority));
 end
 $$;
@@ -384,6 +507,9 @@ returns trigger language plpgsql security definer set search_path = ''
 as $$
 begin
     if exists (select 1 from public.platform_account_details where user_id = old.id and banned_at is not null) then
+        delete from platform_private.moderation_evidence saved where
+            saved.post_id in (select id from public.platform_posts where author_id = old.id)
+            or saved.comment_id in (select id from public.platform_comments where author_id = old.id);
         update public.platform_reports report set resolved_at = now()
         where resolved_at is null and (
             report.post_id in (select id from public.platform_posts where author_id = old.id)
@@ -398,16 +524,18 @@ create trigger platform_resolve_banned_account_reports
 before delete on auth.users for each row execute function platform_private.resolve_banned_account_reports();
 revoke execute on function platform_private.resolve_banned_account_reports() from public, anon, authenticated;
 
-revoke execute on function public.platform_community_report(uuid, text, uuid, text, integer),
+revoke execute on function public.platform_community_report(uuid, text, uuid, text, integer, timestamptz),
     platform_private.active_admin(uuid), platform_private.remove_community_post(uuid, uuid),
     platform_private.remove_community_comment(uuid, uuid),
     public.platform_moderation_queue(uuid, timestamptz, uuid), public.platform_moderation_detail(uuid, uuid),
+    public.platform_moderation_evidence(uuid, uuid, uuid),
     public.platform_moderation_apply(uuid, uuid, text), public.platform_moderation_history(uuid)
     from public, anon, authenticated;
-grant execute on function public.platform_community_report(uuid, text, uuid, text, integer),
+grant execute on function public.platform_community_report(uuid, text, uuid, text, integer, timestamptz),
     platform_private.active_admin(uuid), platform_private.remove_community_post(uuid, uuid),
     platform_private.remove_community_comment(uuid, uuid),
     public.platform_moderation_queue(uuid, timestamptz, uuid), public.platform_moderation_detail(uuid, uuid),
+    public.platform_moderation_evidence(uuid, uuid, uuid),
     public.platform_moderation_apply(uuid, uuid, text), public.platform_moderation_history(uuid)
     to service_role;
 

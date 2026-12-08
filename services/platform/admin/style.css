@@ -13,9 +13,10 @@ header { background: #fff; border-bottom: 1px solid var(--line); }
 .header-inner, main { width: min(1120px, calc(100% - 36px)); margin: auto; }
 .header-inner { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
 main { padding: 28px 0 56px; }
-h1, h2, p, ol, ul { margin: 0; }
+h1, h2, h3, p, ol, ul { margin: 0; }
 h1 { font-size: 26px; line-height: 1.2; }
 h2 { font-size: 18px; }
+h3 { font-size: 15px; }
 .product, .muted, time { color: var(--muted); font-size: 13px; }
 .product { margin-bottom: 4px; }
 .card { min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
@@ -41,6 +42,8 @@ nav button[aria-pressed="true"], .case[aria-current="true"] { color: #104d45; bo
 .case small { display: block; color: var(--muted); }
 #more, #history-empty { margin-top: 12px; }
 #detail > * + * { margin-top: 14px; }
+.reported-content { border-top: 1px solid var(--line); padding-top: 14px; }
+.reported-version > * + * { margin-top: 8px; }
 .author { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .avatar { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; }
 .copy { padding: 12px; background: #f5f7f9; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }

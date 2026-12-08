@@ -1027,7 +1027,7 @@ test("members select a reason and can report another person's post and comment",
   fireEvent.click(submit);
   await screen.findByText("已收到举报。");
   expect(interact).toHaveBeenCalledWith(member.user?.id, {
-    operation: "report", target_type: "post", target_id: post.id, reason: "personal_information",
+    operation: "report", target_type: "post", target_id: post.id, reason: "personal_information", expected_edit: null,
   });
 
   fireEvent.click(await screen.findByRole("button", { name: "举报评论" }));

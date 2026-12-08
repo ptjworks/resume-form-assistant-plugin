@@ -115,6 +115,8 @@ export function communityReply(result: Record<string, unknown>) {
     case "notification_not_found":
     case "poll_not_found":
       return response(404, result);
+    case "already_reported":
+    case "report_pending":
     case "ban_unavailable":
     case "restore_unavailable":
     case "post_changed":

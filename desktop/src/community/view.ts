@@ -739,6 +739,7 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   async function reportContent(frame: Detail, kind: "post" | "comment", id: string) {
+    const expectedEdit = frame.post?.edited_at ?? null;
     const owner = await requireUser(frame);
     if (!owner || !isCurrent(frame)) return;
     const field = element("label", "举报理由");
@@ -773,10 +774,10 @@ export function mountCommunity(root: HTMLElement, options: {
         if (!isCurrent(frame) || user?.id !== owner.id) throw { code: "login_required" };
         reason.disabled = true;
         try {
-          await withSession(frame, () => service.interact(owner.id, {
-            operation: "report", target_type: kind, target_id: id,
-            reason: reason.value as CommunityReportReason,
-          }));
+          const report = { operation: "report" as const, target_id: id, reason: reason.value as CommunityReportReason };
+          await withSession(frame, () => service.interact(owner.id, kind === "post"
+            ? { ...report, target_type: "post", expected_edit: expectedEdit }
+            : { ...report, target_type: "comment" }));
         } finally {
           reason.disabled = false;
         }
