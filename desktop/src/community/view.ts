@@ -239,15 +239,22 @@ export function mountCommunity(root: HTMLElement, options: {
     }
   }
 
-  async function withSession<T>(frame: Frame, operation: () => Promise<T>, onLoginCanceled?: () => void): Promise<T> {
+  async function withSession<T>(frame: Frame, operation: () => Promise<T>, request?: {
+    isLatest: () => boolean;
+    onLoginCanceled?: () => void;
+  }): Promise<T> {
     const owner = user?.id;
+    const isActiveRequest = () => isCurrent(frame) && (request?.isLatest() ?? true);
     try {
       return await operation();
     } catch (error) {
-      if (codeOf(error) !== "login_required" || !isCurrent(frame)) throw error;
-      const account = await requireUser(frame, true, onLoginCanceled);
-      if (account && account.id === owner && isCurrent(frame)) return operation();
-      if (account && account.id !== owner && isCurrent(frame)) resetHome();
+      if (codeOf(error) !== "login_required" || !isActiveRequest()) throw error;
+      const account = await requireUser(frame, true, () => {
+        if (isActiveRequest()) request?.onLoginCanceled?.();
+      });
+      if (!account || !isActiveRequest()) throw error;
+      if (account.id === owner) return operation();
+      resetHome();
       throw error;
     }
   }
@@ -274,8 +281,9 @@ export function mountCommunity(root: HTMLElement, options: {
           ...(frame.kind === "following" ? { following: true } : {}),
         };
         const page = await withSession(frame, () => frame.kind === "bookmarks"
-          ? service.bookmarks(frame.query, cursor) : service.feed(query), () => {
-          if (frame.serial === serial) frame.returnOnInitialLoginCancel?.();
+          ? service.bookmarks(frame.query, cursor) : service.feed(query), {
+          isLatest: () => frame.serial === serial,
+          onLoginCanceled: frame.returnOnInitialLoginCancel,
         });
         if (frame.serial !== serial || user?.id !== viewingUser) return;
         const known = new Set(append ? frame.rows.map(item => item.id) : []);

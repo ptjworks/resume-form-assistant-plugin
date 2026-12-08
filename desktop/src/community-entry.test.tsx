@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
+import { act } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Invoke } from "./api.ts";
 
@@ -190,6 +191,35 @@ test("首次搜索等待期间打开账号抽屉，后到的会话失效响应�
   fireEvent.click(view("platform-account-close"));
   expect(community.classList.contains("hidden")).toBe(false);
   expect(view("view-applications").classList.contains("hidden")).toBe(true);
+});
+
+test("被排序切换替代的搜索请求不会打开登录抽屉，取消当前请求的登录会返回投递", async () => {
+  const { host, filter } = await start({ signedIn: true });
+  const invoke = host.getMockImplementation()!;
+  const rejectSearch = new Map<boolean, (reason: unknown) => void>();
+  host.mockImplementation(async (name, args) => {
+    if (name === "platform_community_action" && args?.action?.kind === "feed") {
+      return new Promise<never>((_, reject) => { rejectSearch.set(args.action?.related === true, reject); });
+    }
+    return invoke(name, args);
+  });
+  const originalSearch = companySearch();
+  fireEvent.click(originalSearch);
+  const community = within(view("view-community"));
+  const sorts = within(await community.findByRole("banner", { name: "搜索结果" }));
+  fireEvent.click(sorts.getByRole("button", { name: "最新" }));
+  expect(rejectSearch.size).toBe(2);
+
+  const drawer = view("platform-account-drawer") as HTMLDialogElement;
+  await act(async () => { rejectSearch.get(true)!({ code: "login_required" }); });
+  expect(drawer.open).toBe(false);
+  await act(async () => { rejectSearch.get(false)!({ code: "login_required" }); });
+  await within(drawer).findByRole("textbox", { name: "邮箱" });
+  fireEvent.click(view("platform-account-close"));
+
+  await waitFor(() => expect(view("view-applications").classList.contains("hidden")).toBe(false));
+  expect(filter.value).toBe("工程师");
+  expect(companySearch()).toBe(originalSearch);
 });
 
 test.each([false, true])("社区开关为 %s 时，断网和游客仍可从投递打开本机心得", async enabled => {
