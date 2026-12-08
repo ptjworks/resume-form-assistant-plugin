@@ -535,3 +535,29 @@ test("#698 PR #701 review: a pair matched by position still matches after one pi
   pickers[0].element.removeAttribute("placeholder");
   assert.ok(pickers.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
 });
+
+test("#698 PR #701 review round 2: two pickers whose placeholders name one end are not paired by position", (t) => {
+  const named = (text) => `<div class="el-date-editor el-input el-input--prefix el-date-editor--date"><input type="text" autocomplete="off" placeholder="${text}" class="el-input__inner"></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>教育经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">学校</label><div class="el-form-item__content"><input></div></div>
+    <div class="el-form-item"><label class="el-form-item__label">起止时间</label><div class="el-form-item__content">${named("入学日期")}<span>-</span>${named("入学日期")}</div></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  // 填写时题目和占位一起读（ai-helpers.js 的 questionHint）：「起止时间（结束） 入学日期」两头都有，取不出值。宁可不配。
+  assert.ok(!pickers.some((control) => /（结束）/.test(control.label)), JSON.stringify(pickers.map((control) => control.label)));
+  assert.ok(pickers.every((control) => helpers.rangeDateValue("2019.09-2023.06", [control.label, control.placeholder].join(" ")) !== "2019.09-2023.06"),
+    JSON.stringify(pickers.map((control) => control.label)));
+});
+
+test("#698 PR #701 review round 2: a control inserted between a pair matched by position also ends the pair", (t) => {
+  for (const extra of ["<input>", `<div class="el-date-editor el-input el-date-editor--month"><input type="text" aria-label="到岗日期" class="el-input__inner"></div>`]) {
+    const doc = page("date-pair-unsided");
+    t.after(() => doc.defaultView.close());
+    const internship = scan(doc).controls.filter((control) => control.controlKind === "date-picker" && control.group === "实习经历-1");
+    assert.equal(internship.length, 2);
+    // 中间没有字、只多了一个控件：这一层装进了别的控件（dateScope），不再是原来那一对。
+    internship[1].root.insertAdjacentHTML("beforebegin", extra);
+    assert.deepEqual(internship.map((control) => scanner.isBindingCurrent(control, doc, { isVisible })), [false, false], extra);
+  }
+});

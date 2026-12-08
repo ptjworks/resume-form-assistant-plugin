@@ -1286,10 +1286,14 @@
   // #698 两个框的占位都不说哪一头（Element 默认的「选择日期」）时，下面几条都成立才按位置认第一个是开始、第二个是结束：
   //  · 题目问的是一段时间、又不说哪一头；
   //  · 两个框是同一种：同一种输入、同一种日期框，占位一样（选好值后占位没了的那个不比）。日期框配时间框的「活动时间」不算；
-  //  · 中间只有「至」「-」这类连接字。「出生日期 [框] 入学日期 [框]」是挨在一起的两道题，不这样配。
+  //  · 中间只有「至」「-」这类连接字。「出生日期 [框] 入学日期 [框]」是挨在一起的两道题，不这样配；
+  //  · 框自己的占位、aria-label、name、id 不说另一头：填写时这几样和题目一起读（ai-helpers.js 的 questionHint），
+  //    两个框占位都是「入学日期」时，第二个就成了「起止时间（结束） 入学日期」，两头都有，取不出值。
   function pairedByPosition(found, roots, skip, question, ctx) {
     const [first, second] = found.members;
     if (pickerSide(first) || pickerSide(second)) return false;
+    const hint = (el) => ["placeholder", "aria-label", "name", "id"].map((name) => attr(el, name)).join(" ");
+    if (END_WORDS.test(hint(first)) || START_WORDS.test(hint(second))) return false;
     const [one, two] = [attr(first, "placeholder"), attr(second, "placeholder")];
     if (inputType(first) !== inputType(second) || pickerMode(roots[0]) !== pickerMode(roots[1]) || (one && two && one !== two)) return false;
     if (!question || !SPAN_QUESTION.test(question.text) || namesEnd(question.text)) return false;
