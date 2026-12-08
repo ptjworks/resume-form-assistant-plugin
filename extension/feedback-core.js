@@ -77,11 +77,19 @@
   function foldKind(text) {
     return String(text ?? "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
   }
-  function fieldKind(label) {
+  // 命中的那一行的类别；哪行都没命中时返回空字符串（认不出）。
+  function matchedKind(label) {
     const text = foldKind(String(label ?? "").slice(0, 200));
-    if (!text) return "unknown";
+    if (!text) return "";
     return FIELD_KINDS.find(([, words, exclude]) => words.some(word => text.includes(word))
-      && !exclude.some(word => text.includes(word)))?.[0] || "unknown";
+      && !exclude.some(word => text.includes(word)))?.[0] || "";
+  }
+  function fieldKind(label) {
+    return matchedKind(label) || "unknown";
+  }
+  // 题目命中了认定不归类的说法（如「实习时长」）：结论就是 unknown，调用方不要再拿占位、name 去猜。
+  function fieldKindExcluded(label) {
+    return matchedKind(label) === "unknown";
   }
   const EXPERIENCE_NAMES = "教育经历|教育背景|学习经历|工作经历|工作经验|任职经历|任职经验|实习经历|实习经验|项目经历|校园经历|科研经历";
   const EXPERIENCE_GROUP = new RegExp(`^(?<section>${EXPERIENCE_NAMES})\\s*(?<index>\\d*)$`);
@@ -942,7 +950,7 @@
     });
   }
   const api = { redact, hostname, os, frames, exception, pathTemplate, fillCategory, requestFailed, shownCode, fillDrops, labelSources, aiCalled,
-    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind, resumeSectionKinds,
+    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, fieldKindExcluded, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind, resumeSectionKinds,
     privateReport, privateLayer, utf8Cut, utf8Length, codeMessage, isWriteRejectedReason,
     AI_MISSED_MIN, PRIVATE_HEADER, PRIVATE_BYTES,
     // Names only, for the privacy-policy check; the allowlists themselves stay private.

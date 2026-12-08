@@ -4478,7 +4478,8 @@
         if (self.ResumeProAIHelpers?.isFamilySection?.(meta?.group)) return '家庭成员';
         for (const text of [fallbackLabel, meta?.label, meta?.placeholder, meta?.name]) {
           const kind = fieldKindOf(text);
-          if (kind !== 'unknown') return kind;
+          // #301 「实习时长」这类认定不归类的题目到此为止，不拿「请选择日期」这类占位猜成起止时间。
+          if (kind !== 'unknown' || fieldKindExcludedOf(text)) return kind;
         }
         return 'unknown';
       };
@@ -6217,6 +6218,14 @@
       return self.ResumeProFeedback?.fieldKind?.(label) || "unknown";
     } catch {
       return "unknown";
+    }
+  }
+
+  function fieldKindExcludedOf(label) {
+    try {
+      return self.ResumeProFeedback?.fieldKindExcluded?.(label) === true;
+    } catch {
+      return false;
     }
   }
 

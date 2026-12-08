@@ -1172,3 +1172,40 @@ test("#301 实习时长、可实习时间、每周可出勤天数这类可用性
   assert.equal(result.filledCount, 1);
   assert.equal(p.reports.length, 0, "资料里有实习经历时，问能实习多久、每周几天的题也不得借用实习经历算有数据");
 });
+
+test("#301 可用性问题带「请选择日期」这类占位时，不改拿占位猜成起止时间；认不出的题目照旧看占位", async (t) => {
+  assert.equal(core.fieldKindExcluded("可实习时间"), true);
+  assert.equal(core.fieldKindExcluded("每周可出勤天数"), true);
+  assert.equal(core.fieldKindExcluded("任职期间"), false, "哪行都没命中的题目不算认定不归类");
+  assert.equal(core.fieldKindExcluded("期望薪资"), false);
+  assert.equal(core.fieldKindExcluded(""), false);
+
+  const workGroups = [
+    { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
+    { name: "工作经历 1", fields: [
+      { key: "工作经历1-公司", value: "星辰科技" },
+      { key: "工作经历1-开始时间", value: "2022-07" },
+      { key: "工作经历1-结束时间", value: "2024-06" }
+    ] }
+  ];
+  const form = (labels, placeholders) => `<form><h3>其他信息</h3>
+    ${item("姓名", '<input id="name">')}
+    ${labels.map((label, index) => item(label, `<input id="q-${index}" placeholder="${placeholders[index]}">`)).join("")}
+  </form>`;
+  const placeholders = ["请选择日期", "开始日期", "请选择时间"];
+
+  const availability = ["可实习时间", "最早可实习日期", "实习时长"];
+  const p = page(t, { body: form(availability, placeholders), groups: workGroups, ai: missAll(availability) });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料里只有工作经历的起止时间时，带日期占位的可用性问题不得算有数据");
+
+  // 反例：题目本身认不出时，照旧用占位判断类别。
+  const unnamed = ["任职期间", "在职期间", "服务期间"];
+  const control = page(t, { body: form(unnamed, placeholders), groups: workGroups, ai: missAll(unnamed) });
+  await control.run();
+  const report = control.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(report, "认不出的题目带日期占位时，应照旧按起止时间算有数据");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_in_resume"), "起止时间");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_with_data"), "3");
+});
