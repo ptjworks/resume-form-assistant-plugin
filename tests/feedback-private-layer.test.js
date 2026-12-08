@@ -1069,3 +1069,143 @@ test("#301 受限分组只限制职位/起止时间/公司/描述：资料有获
   assert.match(report.private, /^label: 担任职务\nsection: 竞赛经历\nkind: 职位\nin_resume: no$/m, report.private);
   assert.match(report.private, /^label: 开始时间\nsection: 竞赛经历\nkind: 起止时间\nin_resume: no$/m, report.private);
 });
+
+// =========================================================================
+// #301 #693 #698 #699 学院、期望薪资、实习时长的归类
+// =========================================================================
+
+// 只看 ai_missed 的门槛：AI 没配上的题都在 unansweredIds 里。
+const missAll = (labels) => (message, ids) => ({
+  success: true, matches: [],
+  diagnostics: {
+    ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 0, promptBytes: 500, apiMs: 200, errorCode: "none",
+    unansweredIds: labels.map((label) => ids[label]).filter(Boolean)
+  }
+});
+
+test("#301 「所在学院」「学院名称」这类问院系的说法归院系，「学院」「毕业院校」「院校名称」仍算学校", async (t) => {
+  for (const label of ["所在学院", "所属学院", "学院名称", "二级学院", "二级学院名称", "学院（系）", "所在学院（系）", "院系", "所属院系", "院系名称"]) {
+    assert.equal(core.fieldKind(label), "院系", label);
+  }
+  for (const label of ["学院", "毕业学院", "毕业学院名称", "毕业院校", "学校", "学校名称", "院校名称", "本科院校", "就读大学",
+    "学校/学院名称", "学校所在学院", "College", "School Name"]) {
+    assert.equal(core.fieldKind(label), "学校", label);
+  }
+  // 简历这边用的是同一张表。
+  assert.deepEqual([...core.resumeKinds([{ group: "教育经历", key: "所在学院", value: "信息学院" }])].sort(), ["教育经历", "院系"]);
+
+  const body = `<form><h3>教育经历</h3>
+    ${item("姓名", '<input id="name">')}
+    ${item("所在学院", '<input id="college">')}
+    ${item("学院名称", '<input id="college-name">')}
+    ${item("所属学院", '<input id="college-of">')}
+  </form>`;
+  const p = page(t, { body, resume: { 姓名: "测试用户", 学校: "示例大学" }, ai: missAll(["所在学院", "学院名称", "所属学院"]) });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料里只有学校、没有院系时，3 个问学院的题不得算有数据");
+});
+
+test("#301 期望薪资、期望月薪、期望年薪归薪资，不和期望城市、期望职位算成一类；简历里的期望薪资也归薪资", async (t) => {
+  for (const label of ["期望薪资（税前年薪）", "期望薪资", "期望月薪", "期望年薪", "期望薪酬", "期望工资", "期望待遇", "薪资期望", "薪资要求", "意向薪资", "Expected Salary"]) {
+    assert.equal(core.fieldKind(label), "薪资", label);
+  }
+  for (const label of ["期望城市", "期望职位", "期望工作地点", "求职意向", "意向岗位", "是否服从调剂"]) {
+    assert.equal(core.fieldKind(label), "期望", label);
+  }
+  assert.deepEqual([...core.resumeKinds([{ group: "求职补充", key: "期望薪资", value: "面议" }])], ["薪资"]);
+  assert.deepEqual([...core.resumeKinds([{ group: "求职补充", key: "期望工作地点", value: "北京" }])], ["期望"]);
+
+  const labels = ["期望薪资（税前年薪）", "期望月薪", "期望年薪"];
+  const body = `<form><h3>求职意向</h3>
+    ${item("姓名", '<input id="name">')}
+    ${labels.map((label, index) => item(label, `<input id="pay-${index}">`)).join("")}
+  </form>`;
+  const p = page(t, { body, resume: { 姓名: "测试用户", 期望城市: "北京" }, ai: missAll(labels) });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料里只有期望城市时，3 个薪资题不得算有数据");
+
+  // 反例：资料里有期望薪资时，薪资题没配上照旧算有数据。
+  const withPay = page(t, { body, resume: { 姓名: "测试用户", 期望薪资: "面议" }, ai: missAll(labels) });
+  await withPay.run();
+  const report = withPay.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(report, "资料里有期望薪资时，3 个薪资题没配上应触发 ai_missed");
+  assert.equal(lineOf(report.diagnostics, "error_category"), "ai_missed");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_in_resume"), "薪资");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_with_data"), "3");
+});
+
+test("#301 实习时长、可实习时间、每周可出勤天数这类可用性问题不归实习经历，不算有数据", async (t) => {
+  for (const label of ["实习时长", "实习时长（月）", "可实习时长", "可实习时间", "最早可实习日期", "每周可实习天数", "每周实习天数",
+    "每周可出勤天数", "实习期限", "实习周期", "能实习多久", "Internship Duration"]) {
+    assert.equal(core.fieldKind(label), "unknown", label);
+  }
+  // 实习经历本身、实习记录里的公司和时间不受影响；到岗时间照旧。
+  for (const [label, kind] of [["实习经历", "实习经历"], ["实习公司", "实习经历"], ["实习单位", "实习经历"], ["实习开始时间", "实习经历"],
+    ["实习时间", "实习经历"], ["Internship Experience", "实习经历"], ["可到岗时间", "到岗时间"], ["到岗时间", "到岗时间"],
+    ["期望实习时长", "unknown"], ["到岗时间 年 月 实习时长 年 月", "到岗时间"]]) {
+    assert.equal(core.fieldKind(label), kind, label);
+  }
+  assert.equal(core.resumeKinds([{ group: "补充字段", key: "每周可实习天数", value: "5天" }]).size, 0);
+  assert.equal(core.KIND_NAMES.at(-1), "unknown");
+  assert.equal(core.KIND_NAMES.filter((kind) => kind === "unknown").length, 1, "unknown 只在 KIND_NAMES 末尾出现一次");
+
+  const labels = ["实习时长", "可实习时间", "每周可实习天数", "每周可出勤天数"];
+  const body = `<form><h3>其他信息</h3>
+    ${item("姓名", '<input id="name">')}
+    ${labels.map((label, index) => item(label, `<input id="avail-${index}">`)).join("")}
+  </form>`;
+  const p = page(t, {
+    body,
+    groups: [
+      { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
+      { name: "实习经历 1", fields: [
+        { key: "实习经历1-公司", value: "示例科技" },
+        { key: "实习经历1-开始时间", value: "2024-06" },
+        { key: "实习经历1-结束时间", value: "2024-09" }
+      ] }
+    ],
+    ai: missAll(labels)
+  });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料里有实习经历时，问能实习多久、每周几天的题也不得借用实习经历算有数据");
+});
+
+test("#301 可用性问题带「请选择日期」这类占位时，不改拿占位猜成起止时间；认不出的题目照旧看占位", async (t) => {
+  assert.equal(core.fieldKindExcluded("可实习时间"), true);
+  assert.equal(core.fieldKindExcluded("每周可出勤天数"), true);
+  assert.equal(core.fieldKindExcluded("任职期间"), false, "哪行都没命中的题目不算认定不归类");
+  assert.equal(core.fieldKindExcluded("期望薪资"), false);
+  assert.equal(core.fieldKindExcluded(""), false);
+
+  const workGroups = [
+    { name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] },
+    { name: "工作经历 1", fields: [
+      { key: "工作经历1-公司", value: "星辰科技" },
+      { key: "工作经历1-开始时间", value: "2022-07" },
+      { key: "工作经历1-结束时间", value: "2024-06" }
+    ] }
+  ];
+  const form = (labels, placeholders) => `<form><h3>其他信息</h3>
+    ${item("姓名", '<input id="name">')}
+    ${labels.map((label, index) => item(label, `<input id="q-${index}" placeholder="${placeholders[index]}">`)).join("")}
+  </form>`;
+  const placeholders = ["请选择日期", "开始日期", "请选择时间"];
+
+  const availability = ["可实习时间", "最早可实习日期", "实习时长"];
+  const p = page(t, { body: form(availability, placeholders), groups: workGroups, ai: missAll(availability) });
+  const result = await p.run();
+  assert.equal(result.filledCount, 1);
+  assert.equal(p.reports.length, 0, "资料里只有工作经历的起止时间时，带日期占位的可用性问题不得算有数据");
+
+  // 反例：题目本身认不出时，照旧用占位判断类别。
+  const unnamed = ["任职期间", "在职期间", "服务期间"];
+  const control = page(t, { body: form(unnamed, placeholders), groups: workGroups, ai: missAll(unnamed) });
+  await control.run();
+  const report = control.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(report, "认不出的题目带日期占位时，应照旧按起止时间算有数据");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_in_resume"), "起止时间");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_with_data"), "3");
+});

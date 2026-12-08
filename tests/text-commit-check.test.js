@@ -651,7 +651,7 @@ test("#405 the status names a number box it did not write", async (t) => {
   const result = await p.run();
   assert.equal(result.unfilledCount, 1);
   assert.equal(p.ui.status.textContent, "已填写 0 个字段。1 项没填上：期望薪资（只能填数字），请手动补上。");
-  assert.deepEqual(p.unfilledLine(), ["- 期望: input[text] inputmode=numeric form=number reason=format_mismatch"]);
+  assert.deepEqual(p.unfilledLine(), ["- 薪资: input[text] inputmode=numeric form=number reason=format_mismatch"]);
 });
 
 // ---- 写入被拒时的诊断 ----

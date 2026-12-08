@@ -13,6 +13,9 @@
   // come first (紧急联系人电话 before 电话, 出生地 before 出生, 专业排名 before 专业). Keywords are compared
   // after foldKind(): NFKC, lower case, no spaces or punctuation.
   const HOMEPAGE_EXCLUDE = ["公司", "单位", "企业", "雇主", "company", "employer", "学校", "院校", "大学", "学院", "school", "university", "college", "获奖", "奖项", "荣誉", "award", "证书", "certificate"];
+  const SALARY_WORDS = ["薪资", "薪酬", "薪水", "工资", "年薪", "月薪", "待遇", "salary"];
+  // 「所在学院」「学院名称」这类在教育经历里和「学校」并列，问的是院系；「学院（系）」折叠后含「院系」。
+  const COLLEGE_UNIT_WORDS = ["所在学院", "所属学院", "学院名称", "二级学院", "院系"];
   const FIELD_KINDS = [
     ["紧急联系人", ["紧急联系"]],
     ["家庭成员", ["家庭成员", "家庭主要成员", "父亲", "母亲", "配偶", "亲属", "家属", "监护人"]],
@@ -34,8 +37,11 @@
     ["毕业时间", ["毕业时间", "毕业日期", "毕业年份", "毕业年月", "预计毕业", "届别", "毕业届", "graduation"]],
     ["求职状态", ["求职状态", "在职状态", "工作状态", "目前状态", "当前状态"]],
     ["到岗时间", ["到岗", "入职时间", "可入职", "报到"]],
-    ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"]],
-    ["薪资", ["薪资", "薪酬", "工资", "年薪", "月薪", "salary"]],
+    // 能实习多久、每周几天这类可用性问题，简历里没有对应的一类：不借用实习经历、期望或起止时间。
+    ["unknown", ["实习时长", "实习期限", "实习周期", "实习天数", "实习多久", "可实习", "出勤", "internshipduration"]],
+    // 期望薪资归薪资，不和期望城市、期望职位算成一类。
+    ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"], SALARY_WORDS],
+    ["薪资", SALARY_WORDS],
     ["现居住地", ["现居", "居住地", "居住城市", "当前城市", "所在城市", "所在地", "现住址", "currentcity", "location"]],
     ["个人主页", ["个人主页", "个人网站", "博客", "作品集", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "blog", "portfolio"], HOMEPAGE_EXCLUDE],
     ["个人主页", ["主页", "链接", "网址", "url", "link", "website"], [...HOMEPAGE_EXCLUDE, "项目", "project", "论文", "paper", "专利", "patent"]],
@@ -51,9 +57,11 @@
     ["技能特长", ["技能", "特长", "skill"]],
     ["获奖", ["获奖", "奖项", "奖励", "荣誉", "award"]],
     ["证书", ["证书", "资格", "certificate"]],
-    ["学校", ["学校", "院校", "大学", "学院", "高中", "school", "university", "college"]],
+    ["学校", ["学校", "院校", "大学", "毕业学院", "高中", "school", "university"]],
+    // 单说「学院」「college」仍算学校（本地匹配也这么认），问院系的说法交给下面的院系。
+    ["学校", ["学院", "college"], COLLEGE_UNIT_WORDS],
     ["研究方向", ["研究方向", "专业方向", "researchdirection", "researcharea", "researchinterest"]],
-    ["院系", ["院系", "系别", "department"]],
+    ["院系", [...COLLEGE_UNIT_WORDS, "系别", "department"]],
     ["课程", ["课程", "专业课", "主修课", "course", "coursework"], ["开始", "结束", "起止", "起始", "时间", "日期", "date"]],
     ["专业", ["专业", "major", "specialty"], ["课程", "专业课", "主修课"]],
     ["学历", ["学历", "培养层次", "教育程度", "degree"]],
@@ -65,15 +73,23 @@
     ["描述", ["描述", "介绍", "评价", "说明", "内容", "职责", "业绩", "成果", "收获", "总结", "优势", "特长爱好", "兴趣爱好", "description", "summary", "achievement"]],
     ["姓名", ["姓名", "名字", "曾用名", "realname", "name"]]
   ].map(([name, words, exclude = []]) => [name, words.map(word => foldKind(word)), exclude.map(word => foldKind(word))]);
-  const KIND_NAMES = [...new Set(FIELD_KINDS.map(([name]) => name)), "unknown"];
+  const KIND_NAMES = [...new Set(FIELD_KINDS.map(([name]) => name).filter(name => name !== "unknown")), "unknown"];
   function foldKind(text) {
     return String(text ?? "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
   }
-  function fieldKind(label) {
+  // 命中的那一行的类别；哪行都没命中时返回空字符串（认不出）。
+  function matchedKind(label) {
     const text = foldKind(String(label ?? "").slice(0, 200));
-    if (!text) return "unknown";
+    if (!text) return "";
     return FIELD_KINDS.find(([, words, exclude]) => words.some(word => text.includes(word))
-      && !exclude.some(word => text.includes(word)))?.[0] || "unknown";
+      && !exclude.some(word => text.includes(word)))?.[0] || "";
+  }
+  function fieldKind(label) {
+    return matchedKind(label) || "unknown";
+  }
+  // 题目命中了认定不归类的说法（如「实习时长」）：结论就是 unknown，调用方不要再拿占位、name 去猜。
+  function fieldKindExcluded(label) {
+    return matchedKind(label) === "unknown";
   }
   const EXPERIENCE_NAMES = "教育经历|教育背景|学习经历|工作经历|工作经验|任职经历|任职经验|实习经历|实习经验|项目经历|校园经历|科研经历";
   const EXPERIENCE_GROUP = new RegExp(`^(?<section>${EXPERIENCE_NAMES})\\s*(?<index>\\d*)$`);
@@ -934,7 +950,7 @@
     });
   }
   const api = { redact, hostname, os, frames, exception, pathTemplate, fillCategory, requestFailed, shownCode, fillDrops, labelSources, aiCalled,
-    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind, resumeSectionKinds,
+    fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, fieldKindExcluded, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind, resumeSectionKinds,
     privateReport, privateLayer, utf8Cut, utf8Length, codeMessage, isWriteRejectedReason,
     AI_MISSED_MIN, PRIVATE_HEADER, PRIVATE_BYTES,
     // Names only, for the privacy-policy check; the allowlists themselves stay private.
