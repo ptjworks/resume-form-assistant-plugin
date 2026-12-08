@@ -1,0 +1,32 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>没有组容器的 Element 单选</title></head>
+<body>
+<!-- #698 Element 的 el-radio 单独用（不包 el-radio-group，几个 el-radio 绑同一个 v-model）：选项 input 没有 name，
+     外面也没有 role=radiogroup 的组容器；题目是表单项的 label。最后一题照常包在 el-radio-group 里，用来对照。
+     只有页面结构，没有任何输入值或个人资料。 -->
+<form class="el-form">
+  <h3 class="form-title">基本信息</h3>
+  <div class="el-form-item is-required"><label class="el-form-item__label">姓名</label>
+    <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+  <div class="el-form-item is-required"><label for="gender" class="el-form-item__label">性别</label>
+    <div class="el-form-item__content">
+      <label role="radio" tabindex="0" class="el-radio"><span class="el-radio__input"><span class="el-radio__inner"></span><input type="radio" aria-hidden="true" tabindex="-1" autocomplete="off" class="el-radio__original" value="1"></span><span class="el-radio__label">男<!----></span></label>
+      <label role="radio" tabindex="-1" class="el-radio"><span class="el-radio__input"><span class="el-radio__inner"></span><input type="radio" aria-hidden="true" tabindex="-1" autocomplete="off" class="el-radio__original" value="2"></span><span class="el-radio__label">女<!----></span></label>
+    </div></div>
+  <h3 class="form-title">求职意向</h3>
+  <div class="el-form-item is-required"><label class="el-form-item__label">意向城市</label>
+    <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+  <div class="el-form-item is-required"><label for="otherCity" class="el-form-item__label">除上述选择外，是否还接受其他城市分配</label>
+    <div class="el-form-item__content">
+      <label role="radio" tabindex="0" class="el-radio"><span class="el-radio__input"><span class="el-radio__inner"></span><input type="radio" aria-hidden="true" tabindex="-1" autocomplete="off" class="el-radio__original" value="1"></span><span class="el-radio__label">是<!----></span></label>
+      <label role="radio" tabindex="-1" class="el-radio"><span class="el-radio__input"><span class="el-radio__inner"></span><input type="radio" aria-hidden="true" tabindex="-1" autocomplete="off" class="el-radio__original" value="0"></span><span class="el-radio__label">否<!----></span></label>
+    </div></div>
+  <div class="el-form-item"><label class="el-form-item__label">是否服从调剂</label>
+    <div class="el-form-item__content">
+      <div role="radiogroup" class="el-radio-group">
+        <label role="radio" tabindex="0" class="el-radio"><span class="el-radio__input"><span class="el-radio__inner"></span><input type="radio" aria-hidden="true" tabindex="-1" autocomplete="off" class="el-radio__original" value="1"></span><span class="el-radio__label">是<!----></span></label>
+        <label role="radio" tabindex="-1" class="el-radio"><span class="el-radio__input"><span class="el-radio__inner"></span><input type="radio" aria-hidden="true" tabindex="-1" autocomplete="off" class="el-radio__original" value="0"></span><span class="el-radio__label">否<!----></span></label>
+      </div>
+    </div></div>
+</form>
+</body></html>

@@ -440,6 +440,8 @@
     const customByRoot = new Map();
     const radiosByName = new Map();
     const pickerInputs = new Map();
+    // 上一个没有 name、也没有组容器的单选：{ el, key }。
+    let lone = null;
 
     for (const el of boundaries) {
       const type = inputType(el);
@@ -448,7 +450,12 @@
         const key = el.name ? `name:${el.name}` : null;
         // #301 #418 antd 的 Radio.Group 不传 name 时，input 没有 name，组上也没有 role（ant-design-vue 1.x、antd 3～5 都是）：按组容器分。
         // 换了前缀的 antd（atsx-radio-group）也算。
-        const groupKey = key || el.closest(antdCss(el, "[role='radiogroup'], fieldset, .ant-radio-group")) || el;
+        let groupKey = key || el.closest(antdCss(el, "[role='radiogroup'], fieldset, .ant-radio-group"));
+        if (!groupKey) {
+          // #698 都没有：和紧挨着的上一个这样的单选同组（见 joinsLoneRadio），不然自成一组。
+          groupKey = lone && joinsLoneRadio(lone.el, el, ctx) ? lone.key : el;
+          lone = { el, key: groupKey };
+        }
         if (!radiosByName.has(groupKey)) radiosByName.set(groupKey, []);
         radiosByName.get(groupKey).push({ el, scope });
         continue;
@@ -530,6 +537,32 @@
     if (/开始|起始|start|from/i.test(hint)) return "开始";
     if (/结束|截止|end|to\b/i.test(hint)) return "结束";
     return index === 0 ? "开始" : "结束";
+  }
+
+  // #698 Element 的 el-radio 单独用（不包 el-radio-group，几个 el-radio 绑同一个 v-model）：input 没有 name，外面也没有组容器，
+  // 原来每个选项自成一题，题目也读不到。两个这样的单选在下面几条都成立时算同一题：
+  //  · 选项的外框（包着 input 的 label；没有就是 input 自己。不看 for 指过来的 label：表单项的题目 label 也可能用 for 指着第一个选项）
+  //    是同一个父元素下的兄弟，中间没有字、没有别的控件；
+  //  · 父元素在一个表单项里（类名带 form-item / field-item，el-form-item__content、ant-form-item-control 这类都算）。
+  // 不同表单项、中间夹着别的题目或控件的不合并；没有表单项类名的也不合并。
+  function radioHolder(el) {
+    return el.closest("label") || el;
+  }
+
+  function joinsLoneRadio(prev, el, ctx) {
+    const a = radioHolder(prev);
+    const b = radioHolder(el);
+    if (a === b || !a.parentElement || a.parentElement !== b.parentElement) return false;
+    let item = null;
+    for (let node = a.parentElement, depth = 0; node && node !== ctx.body && depth < 4 && !item; node = node.parentElement, depth += 1) {
+      if (FORM_ITEM_CLASS.test(attr(node, "class"))) item = node;
+    }
+    if (!item) return false;
+    for (let node = a.nextSibling; node && node !== b; node = node.nextSibling) {
+      if (node.nodeType === 3 && !isNoiseText(node.data)) return false;
+      if (node.nodeType === 1 && (containsBoundary(node, ctx) || usefulSegments(textSegments(node, ctx, new Set()), []).length)) return false;
+    }
+    return true;
   }
 
   // 同名单选框散在不同条目里（重复区块常见）：从装着另一个同组选项的最小祖先开始，
@@ -1238,6 +1271,36 @@
     return "";
   }
 
+  // 题目问的是一段时间（「起止时间」「在校时间」「实习时间」「项目时间」），不是某一天（「出生日期」「到岗时间」「可面试日期」）。
+  const SPAN_QUESTION = /起止|起讫|始末|期间|时段|时间段|区间|(?:在校|在读|就读|学习|实习|工作|任职|在职|项目|服役|培训|活动|经历)(?:时间|日期|年月)|\b(?:period|duration)\b/i;
+  // 日期框是哪一种：Element 的 el-date-editor--month、--date、--time 这类修饰类名。
+  const PICKER_MODE = /--(?:dates?|datetime|time|time-select|months?|years?|week|quarter)$/i;
+  function pickerMode(root) {
+    return classTokens(root).filter((token) => PICKER_MODE.test(token)).sort().join(" ");
+  }
+
+  // 按位置认出哪一头的起止两个日期框（#698）：填写前核对时照样按 pairedByPosition 重新认，不拿记下的哪一头兜底。
+  // 和 DATE_QUESTIONS 一样按交出去的控件对象记，不放在控件对象上。
+  const POSITIONAL_PAIRS = new WeakSet();
+
+  // #698 两个框的占位都不说哪一头（Element 默认的「选择日期」）时，下面几条都成立才按位置认第一个是开始、第二个是结束：
+  //  · 题目问的是一段时间、又不说哪一头；
+  //  · 两个框是同一种：同一种输入、同一种日期框，占位一样（选好值后占位没了的那个不比）。日期框配时间框的「活动时间」不算；
+  //  · 中间只有「至」「-」这类连接字。「出生日期 [框] 入学日期 [框]」是挨在一起的两道题，不这样配；
+  //  · 框自己的占位、aria-label、name、id 不说另一头：填写时这几样和题目一起读（ai-helpers.js 的 questionHint），
+  //    两个框占位都是「入学日期」时，第二个就成了「起止时间（结束） 入学日期」，两头都有，取不出值。
+  function pairedByPosition(found, roots, skip, question, ctx) {
+    const [first, second] = found.members;
+    if (pickerSide(first) || pickerSide(second)) return false;
+    const hint = (el) => ["placeholder", "aria-label", "name", "id"].map((name) => attr(el, name)).join(" ");
+    if (END_WORDS.test(hint(first)) || START_WORDS.test(hint(second))) return false;
+    const [one, two] = [attr(first, "placeholder"), attr(second, "placeholder")];
+    if (inputType(first) !== inputType(second) || pickerMode(roots[0]) !== pickerMode(roots[1]) || (one && two && one !== two)) return false;
+    if (!question || !SPAN_QUESTION.test(question.text) || namesEnd(question.text)) return false;
+    return !usefulSegments(textSegments(found.node, ctx, new Set(skip)), []).some((segment) => isBefore(roots[0], segment.node)
+      && isBefore(segment.node, roots[1]) && !RANGE_SEPARATOR.test(segment.text));
+  }
+
   // 开始、结束两个单独的日期框。填写前核对时（控件上已经记着是哪一头）占位文字没了的那一个按位置算。
   function datePairLabel(control, ctx) {
     if (control.kind !== "element" || !["date-picker", "date"].includes(control.controlKind)) return null;
@@ -1247,13 +1310,22 @@
     const roots = found.members.map((el) => singleDateRoot(el, ctx));
     const index = roots.indexOf(control.root);
     if (index < 0 || roots[0] === roots[1]) return null;
+    const skip = [...roots, ...found.toggles];
+    const question = dateQuestion(scopeLead(found.node, skip, roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
     const sides = found.members.map(pickerSide);
-    if (control.rangePart) sides.forEach((side, at) => { if (!side) sides[at] = at === 0 ? "开始" : "结束"; });
+    const byPosition = pairedByPosition(found, roots, skip, question, ctx);
+    if (byPosition) {
+      sides[0] = "开始";
+      sides[1] = "结束";
+    } else if (control.rangePart && !POSITIONAL_PAIRS.has(control)) {
+      // 占位说过是哪一头、选好值后占位没了：按记下的哪一头认。
+      sides.forEach((side, at) => { if (!side) sides[at] = at === 0 ? "开始" : "结束"; });
+    }
     if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
-    const question = dateQuestion(scopeLead(found.node, [...roots, ...found.toggles], roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
     // 只有「项目时间」「起止时间」这类不说哪一头的才两格共用，题目后面加「（开始）」「（结束）」。
     if (question && !namesEnd(question.text)) {
-      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node, rangePart: sides[index] };
+      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node,
+        rangePart: sides[index], byPosition };
     }
     // 题目说了开始或结束：再加「（结束）」，题目里两头都有，填写时（spanSide）取不出哪一头。题目元素照样认领（labelEl），
     // 不让它被当成后面字段的区块标题；原来的题目另外记下（questionText），填写前核对时题目换了就不认。
@@ -1330,6 +1402,8 @@
     else DATE_GROUPS.delete(control);
     if (resolved.questionText) DATE_QUESTIONS.set(control, resolved.questionText);
     else DATE_QUESTIONS.delete(control);
+    if (resolved.byPosition) POSITIONAL_PAIRS.add(control);
+    else POSITIONAL_PAIRS.delete(control);
     return resolved;
   }
 
@@ -1787,6 +1861,7 @@
     const dateGroup = DATE_GROUPS.get(control);
     if (dateGroup) DATE_GROUPS.set(published, dateGroup);
     if (DATE_QUESTIONS.has(control)) DATE_QUESTIONS.set(published, DATE_QUESTIONS.get(control));
+    if (POSITIONAL_PAIRS.has(control)) POSITIONAL_PAIRS.add(published);
     return published;
   }
 
