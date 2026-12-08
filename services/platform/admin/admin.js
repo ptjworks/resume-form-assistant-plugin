@@ -18,6 +18,7 @@ const errors = {
   admin_required: "此账号没有管理员权限。",
   login_required: "登录已失效，请重新登录。",
   report_unavailable: "这项举报已处理或内容已移除，请刷新。",
+  report_changed: "举报内容已更新，请重新打开。",
   restore_unavailable: "此内容所属账号处于封禁或注销状态。",
   ban_unavailable: "该账号已封禁、正在注销或没有可操作的账号。",
   otp_expired: "验证码错误或已失效。",

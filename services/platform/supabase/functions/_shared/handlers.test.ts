@@ -98,6 +98,113 @@ Deno.test("moderation authorization comes from the trusted database lookup", asy
   }
 });
 
+const avatarId = "30000000-0000-4000-8000-000000000001";
+const evidenceId = "40000000-0000-4000-8000-000000000001";
+const nextEvidence = "40000000-0000-4000-8000-000000000002";
+const retainedImage = "20000000-0000-4000-8000-000000000002";
+const replacementImage = "20000000-0000-4000-8000-000000000003";
+const moderationView = {
+  id: evidenceId,
+  nickname: "合成账号",
+  avatar: avatarId,
+  images: [id, retainedImage],
+};
+const avatarPath = "/object/sign/platform-avatars/" + avatarId;
+const retainedPath = "/object/sign/platform-post-images/" + retainedImage;
+const signedPath = (signingPath: string) =>
+  signingPath + "?token=fixture-signature";
+
+async function reviewedMedia(
+  operation: "detail" | "evidence",
+  afterSigning: Record<string, unknown>,
+) {
+  let lookups = 0;
+  const signed: string[] = [];
+  const rpc = project + "/rest/v1/rpc/";
+  const expectedArgs = operation === "detail"
+    ? { actor: viewer, report_id: id }
+    : { actor: viewer, report_id: id, after_version: null };
+  const moderate = handler("moderation", (url, options) => {
+    if (url === project + "/auth/v1/user") return verified();
+    if (url === rpc + "platform_is_admin") {
+      return Promise.resolve(Response.json(true));
+    }
+    if (url === rpc + "platform_moderation_" + operation) {
+      jsonEqual(JSON.parse(options?.body as string), expectedArgs);
+      if (++lookups === 1) {
+        equal(signed.length, 0);
+        return Promise.resolve(Response.json(moderationView));
+      }
+      equal(signed.length, 3);
+      return Promise.resolve(Response.json(afterSigning));
+    }
+    const signingPath = String(url).slice((project + "/storage/v1").length);
+    if (![avatarPath, path, retainedPath].includes(signingPath)) {
+      throw new Error("Unexpected moderation look up");
+    }
+    signed.push(signingPath);
+    return Promise.resolve(
+      Response.json({ signedURL: signedPath(signingPath) }),
+    );
+  });
+  const result = await moderate(
+    new Request(project, {
+      method: "POST",
+      headers: { authorization: "Bearer user-token" },
+      body: JSON.stringify({ operation, report_id: id }),
+    }),
+  );
+  equal(lookups, 2);
+  return result;
+}
+
+Deno.test("moderation returns signed media for an unchanged review", async () => {
+  const result = await reviewedMedia("detail", moderationView);
+  equal(result.status, 200);
+  jsonEqual(await result.json(), {
+    ...moderationView,
+    avatar: "/storage/v1" + signedPath(avatarPath),
+    images: [
+      "/storage/v1" + signedPath(path),
+      "/storage/v1" + signedPath(retainedPath),
+    ],
+  });
+});
+
+Deno.test("moderation drops signed links if the case closes or administrator access changes", async () => {
+  const closed = await reviewedMedia("detail", { error: "report_unavailable" });
+  equal(closed.status, 404);
+  jsonEqual(await closed.json(), { error: "report_unavailable" });
+
+  const revoked = await reviewedMedia("evidence", { error: "admin_required" });
+  equal(revoked.status, 403);
+  jsonEqual(await revoked.json(), { error: "admin_required" });
+});
+
+Deno.test("moderation drops replaced media and erased identity during signing", async () => {
+  const updated = {
+    ...moderationView,
+    nickname: null,
+    avatar: null,
+    images: [replacementImage, retainedImage],
+  };
+  const result = await reviewedMedia("evidence", updated);
+  equal(result.status, 200);
+  jsonEqual(await result.json(), {
+    ...updated,
+    images: [null, "/storage/v1" + signedPath(retainedPath)],
+  });
+});
+
+Deno.test("moderation never returns a different evidence version under the requested cursor", async () => {
+  const result = await reviewedMedia("evidence", {
+    ...moderationView,
+    id: nextEvidence,
+  });
+  equal(result.status, 409);
+  jsonEqual(await result.json(), { error: "report_changed" });
+});
+
 Deno.test("malformed publish and unfinished media writes fail closed", async () => {
   for (const name of ["publish", "media"] as const) {
     const request = handler(name, (url) => {
