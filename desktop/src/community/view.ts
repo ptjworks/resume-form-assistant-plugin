@@ -222,7 +222,7 @@ export function mountCommunity(root: HTMLElement, options: {
     if (previous.kind === "note") void refreshNote(previous);
   }
 
-  async function requireUser(frame?: Frame, force = false) {
+  async function requireUser(frame?: Frame, force = false, onLoginCanceled?: () => void) {
     if (gating || (frame && !isCurrent(frame))) return null;
     if (user && !force) return user;
     const expected = visit;
@@ -231,19 +231,20 @@ export function mountCommunity(root: HTMLElement, options: {
       const next = await options.requestLogin();
       if (expected !== visit || (frame && !isCurrent(frame))) return null;
       if (next) setUser(next);
+      else onLoginCanceled?.();
       return next;
     } finally {
       gating = false;
     }
   }
 
-  async function withSession<T>(frame: Frame, operation: () => Promise<T>): Promise<T> {
+  async function withSession<T>(frame: Frame, operation: () => Promise<T>, onLoginCanceled?: () => void): Promise<T> {
     const owner = user?.id;
     try {
       return await operation();
     } catch (error) {
       if (codeOf(error) !== "login_required" || !isCurrent(frame)) throw error;
-      const account = await requireUser(frame, true);
+      const account = await requireUser(frame, true, onLoginCanceled);
       if (account && account.id === owner && isCurrent(frame)) return operation();
       if (account && account.id !== owner && isCurrent(frame)) resetHome();
       throw error;
@@ -272,7 +273,12 @@ export function mountCommunity(root: HTMLElement, options: {
           ...(frame.kind === "following" ? { following: true } : {}),
         };
         const page = await withSession(frame, () => frame.kind === "bookmarks"
-          ? service.bookmarks(frame.query, cursor) : service.feed(query));
+          ? service.bookmarks(frame.query, cursor) : service.feed(query), () => {
+          // 只有从投递进入时，搜索才是社区的第一页。
+          if (frame.kind === "search" && stack[0] === frame && serial === 1 && frame.serial === serial) {
+            returnToSource?.();
+          }
+        });
         if (frame.serial !== serial || user?.id !== viewingUser) return;
         const known = new Set(append ? frame.rows.map(item => item.id) : []);
         frame.rows = append ? [...frame.rows, ...page.items.filter(item => !known.has(item.id))] : page.items;

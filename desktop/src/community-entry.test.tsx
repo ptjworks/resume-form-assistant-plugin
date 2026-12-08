@@ -131,6 +131,35 @@ test("投递公司搜索接续账号抽屉，逐级返回时保留投递和搜�
   expect(drawer.open).toBe(false);
 });
 
+test("投递公司首次搜索发现会话失效，取消登录直接返回原展开投递", async () => {
+  const { host, filter } = await start({ signedIn: true });
+  const invoke = host.getMockImplementation()!;
+  host.mockImplementation(async (name, args) => {
+    if (name === "platform_community_action" && args?.action?.kind === "feed") {
+      throw { code: "login_required" };
+    }
+    return invoke(name, args);
+  });
+  fireEvent.click(row().querySelector('[data-act="snapshots"]')!);
+  const originalSearch = companySearch();
+  fireEvent.click(originalSearch);
+
+  const drawer = view("platform-account-drawer") as HTMLDialogElement;
+  const applications = view("view-applications");
+  const community = view("view-community");
+  await within(drawer).findByRole("textbox", { name: "邮箱" });
+  expect(drawer.open).toBe(true);
+  expect(community.classList.contains("hidden")).toBe(false);
+  fireEvent.click(view("platform-account-close"));
+
+  await waitFor(() => expect(applications.classList.contains("hidden")).toBe(false));
+  expect(drawer.open).toBe(false);
+  expect(community.classList.contains("hidden")).toBe(true);
+  expect(filter.value).toBe("工程师");
+  expect(companySearch()).toBe(originalSearch);
+  expect(row().querySelector('[data-act="snapshots"]')?.getAttribute("aria-expanded")).toBe("true");
+});
+
 test.each([false, true])("社区开关为 %s 时，断网和游客仍可从投递打开本机心得", async enabled => {
   const { host, local } = await start({ enabled, offline: true });
   expect(nav("notes").hidden).toBe(enabled);
