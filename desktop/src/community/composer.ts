@@ -237,6 +237,7 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       options.render();
     });
     if (review.changed) content.append(element("p", "已处理公开副本中的敏感信息，请核对。", "community-status"));
+    if (draft.noteId) content.append(element("p", "自动处理无法识别所有人名和公司内部信息。请逐字检查公开副本，并核对选中的图片。", "community-status"));
     if (review.submission.title) content.append(element("h2", review.submission.title));
     content.append(element("p", review.submission.body, "community-copy"), tagsOf(review.submission.tags));
     appendPollPreview(review.submission.poll);

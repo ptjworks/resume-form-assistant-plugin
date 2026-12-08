@@ -40,6 +40,8 @@ import {
   type GroupView,
 } from "./applications-model.ts";
 import { highlightHtml } from "./search-highlight.ts";
+import { getPlatformServices } from "./platform/registry.ts";
+import { applyPlatformVisibility } from "./platform/visibility.ts";
 import { STATUS_LABEL, describeDue, localDay, todoDay } from "./todos.ts";
 
 /** 往后改阶段后，提示条停留多久还没人动就写库。 */
@@ -105,6 +107,7 @@ export interface ApplicationsOptions {
   companyNoteCount?: (company: string) => Promise<number>;
   /** 点「该公司心得 N 篇」：切到心得页，只看这家公司。 */
   openCompanyNotes?: (company: string) => void;
+  openCompanyCommunity?: (company: string, applicationId: string) => void;
   /** 点第 3 列的日程：切到日历页，并带上这条待办的 id 与所在日期，日历据此选中那一天那一条。 */
   openTodos?: (target?: { id: string; day: string | null }) => void;
   /** 点「N 封相关邮件」：切到通知页的「已处理」，只看这一条投递的邮件。 */
@@ -640,7 +643,7 @@ export function mountApplications(invoke: Invoke, options: ApplicationsOptions =
           ${evidenceCount
             ? `<button type="button" class="app-link" data-go="inbox">${evidenceCount} 封相关邮件${ICON.arrow}</button>`
             : `<span class="app-side-none">暂无相关邮件</span>`}
-          <button type="button" class="app-link" data-platform="community-remote" data-platform-off data-go="community">该公司面经${ICON.arrow}</button>
+          <button type="button" class="app-link" data-platform="community-remote" data-platform-off data-go="community" data-company="${escapeHtml(app.company)}">该公司面经${ICON.arrow}</button>
           ${companyNotesLink(app)}
         </div>
         <div class="app-side-row app-side-actions">
@@ -671,6 +674,7 @@ export function mountApplications(invoke: Invoke, options: ApplicationsOptions =
       ? { value: noteField.value, focused: document.activeElement === noteField, start: noteField.selectionStart, end: noteField.selectionEnd }
       : null;
     panel.innerHTML = `<div class="app-expand-body">${panelHtml(expandedView)}</div>`;
+    applyPlatformVisibility(panel, getPlatformServices().capabilities);
     bindDetailControls(panel);
     if (noteDraft) {
       const restoredNote = panel.querySelector<HTMLInputElement>(".app-note-input");
@@ -970,6 +974,10 @@ export function mountApplications(invoke: Invoke, options: ApplicationsOptions =
         if (id) options.openInbox?.(id, summary && open?.id === id ? [summary.company, summary.title].filter(Boolean).join(" · ") : "");
       } else if (go.dataset.go === "company-notes") {
         options.openCompanyNotes?.(go.dataset.company ?? "");
+      } else if (go.dataset.go === "community" && getPlatformServices().capabilities.communityRemoteEnabled) {
+        const id = go.closest<HTMLElement>("li[data-id]")?.dataset.id;
+        const company = go.dataset.company?.trim();
+        if (id && company && id === ctl.selectedId) options.openCompanyCommunity?.(company, id);
       }
       return;
     }

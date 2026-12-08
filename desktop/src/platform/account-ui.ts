@@ -419,12 +419,13 @@ export async function mountPlatformAccount(
     });
   }
 
-  function requestLogin(): Promise<AuthSession["user"]> {
-    if (dialog!.open) return Promise.resolve(null);
+  function requestLogin(): Promise<AuthSession["user"] | undefined> {
+    // 已打开的账号抽屉没有发起这次登录。只有关闭为这次登录打开的抽屉才会返回 null。
+    if (dialog!.open) return Promise.resolve(undefined);
     reset();
     show(profile ? "login" : "overview", false);
     dialog!.showModal();
-    return new Promise(resolve => { pendingLogin = resolve; });
+    return new Promise<AuthSession["user"]>(resolve => { pendingLogin = resolve; });
   }
 
   root.getElementById("platform-account-open")?.addEventListener("click", open);
