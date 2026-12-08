@@ -406,3 +406,98 @@ test("#301 a run of fields only becomes records when every run repeats the same 
   t.after(() => single.defaultView.close());
   assert.ok(scan(single).controls.every((control) => !control.recordIndex));
 });
+
+// #698 两个 Element 单日期框，占位都是「选择日期」，不说哪一头：前面是「起止时间」这类问一段时间、又不说哪一头的题目时，
+// 按位置认第一个是开始、第二个是结束，和占位写着开始 / 结束的（结构 3）一样叫「起止时间（开始）」、记 rangePart、跟着所在经历分组。
+test("#698 two pickers that only say pick a date take start and end by position under a range question", (t) => {
+  const doc = page("date-pair-unsided");
+  t.after(() => doc.defaultView.close());
+  const result = scan(doc);
+  assert.equal(result.skipped.noLabel, 0);
+  const pickers = result.controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.rangePart, control.group]), [
+    ["起止时间（开始）", "开始", "教育经历"], ["起止时间（结束）", "结束", "教育经历"],
+    ["起止时间（开始）", "开始", "实习经历-1"], ["起止时间（结束）", "结束", "实习经历-1"],
+    ["起止时间（开始）", "开始", "项目经历-1"], ["起止时间（结束）", "结束", "项目经历-1"]
+  ]);
+  // 别的题分组照旧，「起止时间」不当后面字段的区块。
+  assert.deepEqual(result.controls.filter((control) => control.controlKind !== "date-picker").map(row), [
+    ["学校名称", "教育经历"], ["专业", "教育经历"],
+    ["公司", "实习经历-1"], ["职位", "实习经历-1"], ["描述", "实习经历-1"],
+    ["项目名称", "项目经历-1"], ["描述", "项目经历-1"]
+  ]);
+  assert.deepEqual(pickers.map((control) => helpers.rangeDateValue("2019.09-2023.06", control.label)),
+    ["2019.09", "2023.06", "2019.09", "2023.06", "2019.09", "2023.06"]);
+  assert.ok(result.controls.every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+test("#698 a range question changed into a one-day question no longer matches the pickers paired by position", (t) => {
+  const doc = page("date-pair-unsided");
+  t.after(() => doc.defaultView.close());
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  const title = doc.querySelector(".time-field-title");
+  title.lastChild.textContent = "出生日期";
+  assert.deepEqual(pickers.slice(4).map((control) => scanner.isBindingCurrent(control, doc, { isVisible })), [false, false]);
+  assert.ok(pickers.slice(0, 4).every((control) => scanner.isBindingCurrent(control, doc, { isVisible })));
+});
+
+const pickDate = `<div class="el-date-editor el-input el-input--prefix el-date-editor--date"><input type="text" autocomplete="off" placeholder="选择日期" class="el-input__inner"></div>`;
+
+test("#698 two one-day questions side by side are not paired as a start and an end", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>基本信息</h3>
+    <div class="el-form-item"><label class="el-form-item__label">姓名</label><div class="el-form-item__content"><input></div></div>
+    <div class="row"><span class="title">出生日期</span>${pickDate}<span class="title">入学日期</span>${pickDate}</div>
+    <div class="row"><span class="title">实习时间</span>${pickDate}<span class="title">到岗日期</span>${pickDate}</div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const found = labels(scan(doc));
+  assert.ok(!found.some((label) => /（(?:开始|结束)）/.test(label)), JSON.stringify(found));
+});
+
+test("#698 two pickers under a question that asks for a day, not a span, are not paired by position", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>求职意向</h3>
+    <div class="el-form-item"><label class="el-form-item__label">意向城市</label><div class="el-form-item__content"><input></div></div>
+    <div class="el-form-item"><label class="el-form-item__label">可面试日期</label><div class="el-form-item__content">${pickDate}<span>-</span>${pickDate}</div></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const found = labels(scan(doc));
+  assert.ok(!found.some((label) => /（(?:开始|结束)）/.test(label)), JSON.stringify(found));
+});
+
+test("#698 a question naming one end keeps the existing rule for two pickers that only say pick a date", (t) => {
+  const doc = new JSDOM(`<!doctype html><body><form><h3>工作经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">公司名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="el-form-item"><label class="el-form-item__label">入职时间</label><div class="el-form-item__content">${pickDate}<span>-</span>${pickDate}</div></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const found = labels(scan(doc));
+  assert.ok(!found.some((label) => /入职时间（(?:开始|结束)）/.test(label)), JSON.stringify(found));
+});
+
+test("#698 other span questions pair their two pickers by position too", (t) => {
+  const block = (title) => `<div class="el-form-item"><label class="el-form-item__label">${title}</label><div class="el-form-item__content">${pickDate}<span>至</span>${pickDate}</div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form>
+    <h3>教育经历</h3><div class="el-form-item"><label class="el-form-item__label">学校</label><div class="el-form-item__content"><input></div></div>${block("在校时间")}
+    <h3>实习经历</h3><div class="el-form-item"><label class="el-form-item__label">公司</label><div class="el-form-item__content"><input></div></div>${block("实习时间")}
+    <h3>项目经历</h3><div class="el-form-item"><label class="el-form-item__label">项目</label><div class="el-form-item__content"><input></div></div>${block("项目时间")}
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.group]), [
+    ["在校时间（开始）", "教育经历"], ["在校时间（结束）", "教育经历"],
+    ["实习时间（开始）", "实习经历"], ["实习时间（结束）", "实习经历"],
+    ["项目时间（开始）", "项目经历"], ["项目时间（结束）", "项目经历"]
+  ]);
+});
+
+test("#698 a date picker and a time picker under one span question are not taken as its start and end", (t) => {
+  const pickTime = `<div class="el-date-editor el-input el-input--prefix el-date-editor--time"><input type="text" autocomplete="off" placeholder="选择时间" class="el-input__inner"></div>`;
+  const doc = new JSDOM(`<!doctype html><body><form><h3>社团经历</h3>
+    <div class="el-form-item"><label class="el-form-item__label">社团名称</label><div class="el-form-item__content"><input></div></div>
+    <div class="el-form-item"><label class="el-form-item__label">活动时间</label><div class="el-form-item__content">${pickDate}<span>-</span>${pickTime}</div></div>
+    <div class="row"><span class="title">在校时间</span><input type="date"><span>-</span><input type="time"></div>
+    </form></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  const found = labels(scan(doc));
+  assert.ok(!found.some((label) => /（(?:开始|结束)）/.test(label)), JSON.stringify(found));
+});

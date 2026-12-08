@@ -440,6 +440,8 @@
     const customByRoot = new Map();
     const radiosByName = new Map();
     const pickerInputs = new Map();
+    // 上一个没有 name、也没有组容器的单选：{ el, key }。
+    let lone = null;
 
     for (const el of boundaries) {
       const type = inputType(el);
@@ -448,7 +450,12 @@
         const key = el.name ? `name:${el.name}` : null;
         // #301 #418 antd 的 Radio.Group 不传 name 时，input 没有 name，组上也没有 role（ant-design-vue 1.x、antd 3～5 都是）：按组容器分。
         // 换了前缀的 antd（atsx-radio-group）也算。
-        const groupKey = key || el.closest(antdCss(el, "[role='radiogroup'], fieldset, .ant-radio-group")) || el;
+        let groupKey = key || el.closest(antdCss(el, "[role='radiogroup'], fieldset, .ant-radio-group"));
+        if (!groupKey) {
+          // #698 都没有：和紧挨着的上一个这样的单选同组（见 joinsLoneRadio），不然自成一组。
+          groupKey = lone && joinsLoneRadio(lone.el, el, ctx) ? lone.key : el;
+          lone = { el, key: groupKey };
+        }
         if (!radiosByName.has(groupKey)) radiosByName.set(groupKey, []);
         radiosByName.get(groupKey).push({ el, scope });
         continue;
@@ -530,6 +537,31 @@
     if (/开始|起始|start|from/i.test(hint)) return "开始";
     if (/结束|截止|end|to\b/i.test(hint)) return "结束";
     return index === 0 ? "开始" : "结束";
+  }
+
+  // #698 Element 的 el-radio 单独用（不包 el-radio-group，几个 el-radio 绑同一个 v-model）：input 没有 name，外面也没有组容器，
+  // 原来每个选项自成一题，题目也读不到。两个这样的单选在下面几条都成立时算同一题：
+  //  · 选项的外框（包着 input 的 label；没有就是 input 自己）是同一个父元素下的兄弟，中间没有字、没有别的控件；
+  //  · 父元素在一个表单项里（类名带 form-item / field-item，el-form-item__content、ant-form-item-control 这类都算）。
+  // 不同表单项、中间夹着别的题目或控件的不合并；没有表单项类名的也不合并。
+  function radioHolder(el) {
+    return el.labels?.[0] || el.closest("label") || el;
+  }
+
+  function joinsLoneRadio(prev, el, ctx) {
+    const a = radioHolder(prev);
+    const b = radioHolder(el);
+    if (a === b || !a.parentElement || a.parentElement !== b.parentElement) return false;
+    let item = null;
+    for (let node = a.parentElement, depth = 0; node && node !== ctx.body && depth < 4 && !item; node = node.parentElement, depth += 1) {
+      if (FORM_ITEM_CLASS.test(attr(node, "class"))) item = node;
+    }
+    if (!item) return false;
+    for (let node = a.nextSibling; node && node !== b; node = node.nextSibling) {
+      if (node.nodeType === 3 && !isNoiseText(node.data)) return false;
+      if (node.nodeType === 1 && (containsBoundary(node, ctx) || usefulSegments(textSegments(node, ctx, new Set()), []).length)) return false;
+    }
+    return true;
   }
 
   // 同名单选框散在不同条目里（重复区块常见）：从装着另一个同组选项的最小祖先开始，
@@ -1238,6 +1270,9 @@
     return "";
   }
 
+  // 题目问的是一段时间（「起止时间」「在校时间」「实习时间」「项目时间」），不是某一天（「出生日期」「到岗时间」「可面试日期」）。
+  const SPAN_QUESTION = /起止|起讫|始末|期间|时段|时间段|区间|(?:在校|在读|就读|学习|实习|工作|任职|在职|项目|服役|培训|活动|经历)(?:时间|日期|年月)|\b(?:period|duration)\b/i;
+
   // 开始、结束两个单独的日期框。填写前核对时（控件上已经记着是哪一头）占位文字没了的那一个按位置算。
   function datePairLabel(control, ctx) {
     if (control.kind !== "element" || !["date-picker", "date"].includes(control.controlKind)) return null;
@@ -1247,10 +1282,22 @@
     const roots = found.members.map((el) => singleDateRoot(el, ctx));
     const index = roots.indexOf(control.root);
     if (index < 0 || roots[0] === roots[1]) return null;
+    const skip = [...roots, ...found.toggles];
+    const question = dateQuestion(scopeLead(found.node, skip, roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
     const sides = found.members.map(pickerSide);
+    // #698 两个框的占位都不说哪一头（Element 默认的「选择日期」）：题目问的是一段时间、又不说哪一头，两个框一模一样
+    // （同一种输入、同样的占位：日期框配时间框的「活动时间」不算），中间也只有「至」「-」这类连接字，才按位置认第一个是开始、
+    // 第二个是结束。「出生日期 [框] 入学日期 [框]」是挨在一起的两道题，不这样配。
+    const [first, second] = found.members;
+    if (!sides[0] && !sides[1] && inputType(first) === inputType(second) && attr(first, "placeholder") === attr(second, "placeholder")
+      && question && SPAN_QUESTION.test(question.text) && !namesEnd(question.text)
+      && !usefulSegments(textSegments(found.node, ctx, new Set(skip)), []).some((segment) => isBefore(roots[0], segment.node)
+        && isBefore(segment.node, roots[1]) && !RANGE_SEPARATOR.test(segment.text))) {
+      sides[0] = "开始";
+      sides[1] = "结束";
+    }
     if (control.rangePart) sides.forEach((side, at) => { if (!side) sides[at] = at === 0 ? "开始" : "结束"; });
     if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
-    const question = dateQuestion(scopeLead(found.node, [...roots, ...found.toggles], roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
     // 只有「项目时间」「起止时间」这类不说哪一头的才两格共用，题目后面加「（开始）」「（结束）」。
     if (question && !namesEnd(question.text)) {
       return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node, rangePart: sides[index] };

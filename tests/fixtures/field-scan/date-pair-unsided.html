@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>两个占位都是「选择日期」的起止日期框</title></head>
+<body>
+<!-- #698 起止时间是两个 Element 单日期框（.el-date-editor），占位都是「选择日期」，不说哪一头；两个框自己都没有 label。
+     题目「起止时间」排在两个框前面，有三种包法：
+       教育经历：外层表单项的 label，两个框各在一个没有 label 的内层表单项里（Element 文档「活动时间」的写法）；
+       实习经历-1：外层表单项的 label，两个框直接放在表单项内容里，中间一个「-」；
+       项目经历-1：一行普通的题目文字，下面一行是两个没有 label 的表单项。
+     只有页面结构，没有任何输入值或个人资料。 -->
+<form class="el-form el-form--label-top">
+  <div class="resume-block">
+    <h3 class="block-title">教育经历</h3>
+    <div class="el-form-item is-required"><label class="el-form-item__label">学校名称</label>
+      <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+    <div class="el-form-item is-required"><label class="el-form-item__label">专业</label>
+      <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+    <div class="el-form-item is-required"><label class="el-form-item__label">起止时间</label>
+      <div class="el-form-item__content">
+        <div class="el-col el-col-11">
+          <div class="el-form-item"><div class="el-form-item__content">
+            <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" name="" placeholder="选择日期" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span><span class="el-input__suffix"><span class="el-input__suffix-inner"><i class="el-input__icon"></i></span></span></div>
+          </div></div>
+        </div>
+        <div class="el-col el-col-2 line">-</div>
+        <div class="el-col el-col-11">
+          <div class="el-form-item"><div class="el-form-item__content">
+            <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" name="" placeholder="选择日期" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span><span class="el-input__suffix"><span class="el-input__suffix-inner"><i class="el-input__icon"></i></span></span></div>
+          </div></div>
+        </div>
+      </div></div>
+  </div>
+  <div class="resume-block">
+    <h3 class="block-title">实习经历-1</h3>
+    <div class="el-form-item is-required"><label class="el-form-item__label">公司</label>
+      <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+    <div class="el-form-item is-required"><label class="el-form-item__label">职位</label>
+      <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+    <div class="el-form-item is-required"><label class="el-form-item__label">起止时间</label>
+      <div class="el-form-item__content">
+        <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" placeholder="选择日期" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span></div>
+        <span class="range-line">-</span>
+        <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" placeholder="选择日期" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span></div>
+      </div></div>
+    <div class="el-form-item"><label class="el-form-item__label">描述</label>
+      <div class="el-form-item__content"><div class="el-textarea"><textarea autocomplete="off" class="el-textarea__inner"></textarea></div></div></div>
+  </div>
+  <div class="resume-block">
+    <h3 class="block-title">项目经历-1</h3>
+    <div class="el-form-item is-required"><label class="el-form-item__label">项目名称</label>
+      <div class="el-form-item__content"><div class="el-input"><input type="text" autocomplete="off" class="el-input__inner"></div></div></div>
+    <div class="time-field">
+      <div class="time-field-title"><span class="required-mark">*</span>起止时间</div>
+      <div class="time-field-row">
+        <div class="el-form-item"><div class="el-form-item__content">
+          <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" placeholder="选择日期" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span></div>
+        </div></div>
+        <span class="range-line">至</span>
+        <div class="el-form-item"><div class="el-form-item__content">
+          <div class="el-date-editor el-input el-input--prefix el-input--suffix el-date-editor--month"><input type="text" autocomplete="off" placeholder="选择日期" class="el-input__inner"><span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span></div>
+        </div></div>
+      </div>
+    </div>
+    <div class="el-form-item"><label class="el-form-item__label">描述</label>
+      <div class="el-form-item__content"><div class="el-textarea"><textarea autocomplete="off" class="el-textarea__inner"></textarea></div></div></div>
+  </div>
+</form>
+</body></html>
