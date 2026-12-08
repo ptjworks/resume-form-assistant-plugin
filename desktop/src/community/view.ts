@@ -1135,6 +1135,7 @@ export function mountCommunity(root: HTMLElement, options: {
           if (frame.kind === "connections") frame.entries = frame.entries.filter(entry => entry.id !== id);
           const visible = current();
           if (visible?.kind === "connections") void loadConnections(visible);
+          if (visible?.kind === "bookmarks") void loadFeed(visible);
           const home = stack[0];
           if (home?.kind === "home") void loadFeed(home);
           if (visible) {

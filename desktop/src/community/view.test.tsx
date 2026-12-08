@@ -968,3 +968,37 @@ test("a follow finishing while the author profile reopens still loads its posts"
   expect(screen.getByRole("button", { name: "取消关注" })).toBeDefined();
   app.leave();
 });
+
+test("unblocking after returning to bookmarks restores the saved post", async () => {
+  const author = { id: "blocked-author", nickname: "测试作者" };
+  let blocked = true;
+  let finishUnblock!: () => void;
+  let finishStaleRead!: (page: Awaited<ReturnType<CommunityService["bookmarks"]>>) => void;
+  const saved = { ...rows[0], author_id: author.id };
+  const bookmarks = vi.fn<CommunityService["bookmarks"]>()
+    .mockResolvedValueOnce({ items: [], next_cursor: null })
+    .mockImplementationOnce(() => new Promise(resolve => { finishStaleRead = resolve; }))
+    .mockImplementation(async () => ({ items: blocked ? [] : [saved], next_cursor: null }));
+  const interact = vi.fn<CommunityService["interact"]>(() => new Promise(resolve => {
+    finishUnblock = () => { blocked = false; resolve(); };
+  }));
+  const { app, root } = fixture({
+    bookmarks, interact, connections: async () => blocked ? [author] : [],
+  }, member);
+  await app.activate();
+  fireEvent.click(screen.getByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "收藏帖子" }));
+  await screen.findByText("没有收藏帖子。");
+  fireEvent.click(await screen.findByRole("button", { name: "黑名单" }));
+  fireEvent.click(await screen.findByRole("button", { name: "解除拉黑 测试作者" }));
+  await waitFor(() => expect(interact).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  await waitFor(() => expect(bookmarks).toHaveBeenCalledTimes(2));
+
+  await act(async () => { finishUnblock(); });
+  expect(await screen.findByRole("button", { name: saved.title! })).toBeDefined();
+  await act(async () => { finishStaleRead({ items: [], next_cursor: null }); });
+  expect(root.querySelector('[data-screen="bookmarks"]')).not.toBeNull();
+  expect(screen.getByRole("button", { name: saved.title! })).toBeDefined();
+  app.leave();
+});
