@@ -495,7 +495,7 @@ async function setAvatar(
 export async function cleanupRetiredAvatars(
   deps: Dependencies,
   owner?: string,
-) {
+): Promise<boolean> {
   try {
     const api = client(deps);
     const retired = owner
@@ -505,12 +505,16 @@ export async function cleanupRetiredAvatars(
         "moderation_retired_avatars",
         {},
       );
-    await Promise.allSettled(retired.map(async ({ object_id, user_id }) => {
-      await api.removeAvatar(object_id);
-      await api.rpc("forget_avatar", { target: user_id, image: object_id });
-    }));
+    const results = await Promise.allSettled(
+      retired.map(async ({ object_id, user_id }) => {
+        await api.removeAvatar(object_id);
+        await api.rpc("forget_avatar", { target: user_id, image: object_id });
+      }),
+    );
+    return results.every((item) => item.status === "fulfilled");
   } catch {
     // Retired avatar records remain available to the next cleanup.
+    return false;
   }
 }
 

@@ -264,7 +264,6 @@ impl Remote {
                 Some("invalid_comment") => "invalid_comment",
                 Some("report_unavailable") => "report_unavailable",
                 Some("already_reported") => "already_reported",
-                Some("report_pending") => "report_pending",
                 Some("comment_not_found") => "comment_not_found",
                 Some("comment_changed") => "comment_changed",
                 Some("duplicate_comment") => "duplicate_comment",

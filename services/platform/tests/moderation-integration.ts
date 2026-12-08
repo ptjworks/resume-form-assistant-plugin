@@ -1,4 +1,4 @@
-import { png } from "./avatar-fixture.ts";
+import { jpeg, png } from "./image-fixtures.ts";
 import {
   call,
   cleanCommunityFixtures,
@@ -13,8 +13,6 @@ const interact = localHandler("interactions");
 const account = localHandler("account");
 const moderate = localHandler("moderation");
 const media = localHandler("media");
-const jpeg =
-  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCiAAMIf//Z";
 const unique = () => crypto.randomUUID();
 
 async function expect(result: Response, status = 200, code?: string) {
@@ -271,27 +269,48 @@ try {
   );
   await expect(await report("post", post, other), 409, "post_changed");
   await expect(
-    await report("post", post, reader, "abuse", current.edited_at),
-    409,
-    "report_pending",
-  );
-  await expect(
     await media(other.session, undefined, `/?id=${image}`),
     404,
     "media_not_found",
   );
 
+  await expect(
+    await report(
+      "post",
+      post,
+      other,
+      "personal_information",
+      current.edited_at,
+    ),
+  );
+  await expect(await report("post", post, reader, "advertising"));
+  ensure(
+    (await expect(await details(reader, post)))?.id === post,
+    "The initial revision and its retry must not count toward hiding the edited revision",
+  );
+  const pending = (await expect(await review(admin, "queue"))).items;
+  ensure(
+    pending.length === 1 && pending[0].status === "published",
+    "The initial revision must remain in the moderation queue after editing",
+  );
+  const beforeThreshold = await expect(
+    await review(admin, "detail", pending[0].id),
+  );
+  ensure(
+    beforeThreshold.current_report_count === 1,
+    "The moderator must see one active reporter for the current revision",
+  );
   await Promise.all([
+    report("post", post, reader, "abuse", current.edited_at).then((result) =>
+      expect(result)
+    ),
     report("post", post, other, "personal_information", current.edited_at).then(
       (result) => expect(result),
-    ),
-    report("post", post, reader, "advertising").then((result) =>
-      expect(result)
     ),
   ]);
   ensure(
     await expect(await details(reader, post)) === null,
-    "Post is still readable after the threshold",
+    "Two distinct reporters on the same edited revision must hide the post",
   );
   const preview = await expect(
     await call("/rest/v1/rpc/platform_community_preview", { write: {} }),
@@ -316,6 +335,7 @@ try {
   const item = await expect(await review(admin, "detail", caseId));
   ensure(
     item.body === current.body && item.has_evidence &&
+      item.current_report_count === 2 &&
       item.reasons.advertising === 1 &&
       item.reasons.personal_information === 1 &&
       !("profile" in item.reasons),
@@ -347,7 +367,7 @@ try {
   const later = await expect(await evidence(admin, original.id));
   ensure(
     later.body === current.body && !later.has_more &&
-      later.reasons.personal_information === 1 &&
+      later.reasons.personal_information === 1 && later.reasons.abuse === 1 &&
       !("advertising" in later.reasons),
     "The new revision was not independently available",
   );
@@ -376,7 +396,12 @@ try {
     "Admin restoration removed a personal block",
   );
   await expect(await block(admin, author, false));
-  await expect(await report("post", post, reader, "abuse", current.edited_at));
+  await expect(
+    await report("post", post, reader, "abuse", current.edited_at),
+    409,
+    "already_reported",
+  );
+  await expect(await report("post", post, admin, "rules", current.edited_at));
   const newCase = (await expect(await review(admin, "queue"))).items[0].id;
   const [hide, restore] = await Promise.all([
     review(admin, "hide", newCase),

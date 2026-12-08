@@ -1,4 +1,4 @@
-import { png } from "./avatar-fixture.ts";
+import { png } from "./image-fixtures.ts";
 import {
   consentVersion,
   createAccountHandler,

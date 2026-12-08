@@ -135,7 +135,7 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 
 ## 社区举报和管理开发版（#604）
 
-在独立测试项目应用审核迁移并部署 `platform-interactions` 和 `platform-moderation`。在云函数环境配置 `PLATFORM_MODERATION_REPORT_THRESHOLD`（至少两个不同账号）和 `PLATFORM_MODERATION_WEB_ORIGIN`（管理页精确 Origin）。桌面端沿用 #558 的测试环境变量。举报通过 `platform-interactions` 的 `report` 操作提交 `target_type`、`target_id` 和 `reason`，举报帖子另提交当前详情的 `expected_edit`（`edited_at` 或 `null`）。服务器确认版本、提交者和阈值。原因值为 `rules`、`advertising`、`personal_information`、`abuse`、`profile`。双向拉黑隐藏的内容也无法举报。同一账号对同一目标最多计入一条待处理举报。同一版本结案后不能重复举报。帖子编辑后，且前一条举报已结案，同一账号可以举报新版。
+在独立测试项目应用审核迁移并部署 `platform-interactions`、`platform-moderation` 和 `platform-cleanup`。在云函数环境配置 `PLATFORM_MODERATION_REPORT_THRESHOLD`（至少两个不同账号）和 `PLATFORM_MODERATION_WEB_ORIGIN`（管理页精确 Origin）。桌面端沿用 #558 的测试环境变量。举报通过 `platform-interactions` 的 `report` 操作提交 `target_type`、`target_id` 和 `reason`，举报帖子另提交当前详情的 `expected_edit`（`edited_at` 或 `null`）。服务器确认版本、提交者和阈值。原因值为 `rules`、`advertising`、`personal_information`、`abuse`、`profile`。双向拉黑隐藏的内容也无法举报。自动隐藏按帖子的当前版本或评论本身统计不同账号。同一账号对同一版本或同一条评论计一次。帖子编辑后，同一账号可以举报新版本。旧版本的举报仍留在人工审核队列。
 
 管理页使用已有账号的六位登录验证码。维护者在测试数据库的 `platform_private.admins` 中登记测试管理员的账号 ID。将管理页静态文件放在受控 HTTPS 站点，或在本机测试时用 loopback Origin。把以下公开配置写入管理页旁的 `config.json`。
 
@@ -149,3 +149,13 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 本地示例从平台后端目录运行 `python3 -m http.server 4174 --bind 127.0.0.1 --directory admin`，对应的云函数 Origin 为 `http://127.0.0.1:4174`。网页只在内存保存本次会话，云函数核验权限后才加载队列和原文。私有图片使用 60 秒签名路径。每个待处理举报记录对应的内容版本，管理页按需签发该版本的配图。举报头像或昵称时一并记录当时的资料。结案或目标物理删除后释放快照，已替换的配图和头像由现有清理流程删除。账号注销优先清理头像和昵称。手动隐藏保留待处理项，管理员可以恢复或删除。封号立即隐藏相关内容并阻止写入，注销后继续隐藏。普通账号注销不生成封禁摘要。
 
 `tests/moderation-integration.ts` 在隔离本机栈验证举报、权限、并发隐藏、恢复、删除和日志。对本机函数设置阈值和发布参数后，加 `--edge-http` 可经网关执行。 `tests/account-integration.ts` 覆盖实际注销以及同一邮箱重新注册被拒绝。生产社区开关继续遵循 #561 的上线条件。
+
+### 审核媒体的定时清理
+
+内容删除或结案时会尝试清理释放的旧配图和旧头像。为了让超出单批上限或暂时失败的任务继续执行，在独立测试项目配置每分钟运行的 Supabase Cron。清理函数复用现有队列，当前使用或仍被其他待审举报引用的媒体继续保留。
+
+1. 为函数环境设置 `PLATFORM_CLEANUP_JOB_KEY`，使用 `openssl rand -hex 32` 生成独立凭证。把同一值保存到项目 Vault 的 `platform_cleanup_job_key`，项目 API URL 保存到 `platform_cleanup_project_url`。
+2. 应用迁移并部署 `platform-cleanup` 后，在测试数据库运行 [schedule-cleanup.sql](supabase/schedule-cleanup.sql)。重复运行会更新同名任务。回滚时先在该数据库运行 `select cron.unschedule('platform-media-cleanup');`。
+3. 在 Edge 日志或 `net._http_response` 验证调用成功，再核对待回收对象。Cron 任务执行记录用于确认请求已发出。函数一次处理两条队列各一批，后续调用继续处理剩余对象或重试暂时失败的删除。
+
+本机用本页的阈值、发布参数和测试清理凭证运行真实 Edge Runtime。CI 通过 `tests/cleanup-integration.ts` 验证删除评论、跨批回收、继续保留被引用的对象以及失败后重试。上线仍受 #561 和 #606 的条件约束。

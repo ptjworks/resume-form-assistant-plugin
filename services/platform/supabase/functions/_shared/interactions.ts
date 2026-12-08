@@ -1,6 +1,7 @@
 import { cleanupRetiredAvatars } from "./account.ts";
 import {
   boundedInteger,
+  cleanupCommunityObjects,
   communityInput,
   communityReply,
   communityServer,
@@ -126,13 +127,16 @@ export async function interact(
       return response(400, { error: "invalid_interaction" });
   }
 
-  const { rpc } = communityServer(deps);
-  const result = await rpc<Record<string, unknown>>(action.rpc, {
+  const server = communityServer(deps);
+  const result = await server.rpc<Record<string, unknown>>(action.rpc, {
     actor,
     ...action.args,
   });
-  if (operation === "comment_delete" && !result.error) {
-    await cleanupRetiredAvatars(deps);
+  if (operation === "comment_delete" && !result.error && validId(post_id)) {
+    await Promise.all([
+      cleanupCommunityObjects(deps, server, post_id),
+      cleanupRetiredAvatars(deps),
+    ]);
   }
   return communityReply(result);
 }

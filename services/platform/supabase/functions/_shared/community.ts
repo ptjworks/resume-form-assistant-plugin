@@ -117,7 +117,6 @@ export function communityReply(result: Record<string, unknown>) {
     case "poll_not_found":
       return response(404, result);
     case "already_reported":
-    case "report_pending":
     case "ban_unavailable":
     case "restore_unavailable":
     case "post_changed":
@@ -254,19 +253,19 @@ const sha = (value: string) =>
 export async function cleanupCommunityObjects(
   deps: Dependencies,
   { apiKey, auth, rpc }: ReturnType<typeof communityServer>,
-  priority: string,
-) {
+  priority: string | null = null,
+): Promise<boolean> {
   const base = deps.env("SUPABASE_URL")?.replace(/\/$/, "");
-  if (!base) return;
+  if (!base) return false;
   const storage = `${base}/storage/v1/object/${bucket}`;
   try {
     const objects = await rpc<{ id: string }[]>(
       "platform_community_cleanup",
       { priority },
     );
-    if (!objects.length) return;
+    if (!objects.length) return true;
     const prefixes = objects.map((item) => item.id);
-    if (!prefixes.every((id) => uuid.test(id))) return;
+    if (!prefixes.every((id) => uuid.test(id))) return false;
     const headers = storageHeaders(apiKey, auth);
     headers.set("content-type", "application/json");
     const removed = await deps.fetch(storage, {
@@ -276,11 +275,12 @@ export async function cleanupCommunityObjects(
       redirect: "error",
       signal: AbortSignal.timeout(5000),
     });
-    if (removed.ok) {
-      await rpc("platform_community_cleaned", { target: prefixes });
-    }
+    if (!removed.ok) return false;
+    await rpc("platform_community_cleaned", { target: prefixes });
+    return true;
   } catch {
     // Retain the durable cleanup records for the next request.
+    return false;
   }
 }
 

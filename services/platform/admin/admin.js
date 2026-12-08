@@ -205,7 +205,7 @@ function authorLine(item, status) {
   return author;
 }
 
-function appendContent(panel, item) {
+function appendContent(panel, item, reasonLabel = "举报理由") {
   panel.append(node("p", item.body ?? "该评论已删除。", "copy"));
   if (item.post_body) panel.append(node("h3", "所属帖子"), node("p", item.post_body, "copy"));
   const photos = node("div", "", "photos");
@@ -215,7 +215,7 @@ function appendContent(panel, item) {
   }
   if (photos.children.length) panel.append(photos);
   const reasons = Object.entries(item.reasons ?? {}).map(([key, total]) => `${reasonNames[key] ?? key} × ${total}`);
-  if (reasons.length) panel.append(node("p", `举报理由 · ${reasons.join("、")}`, "muted"));
+  if (reasons.length) panel.append(node("p", `${reasonLabel} · ${reasons.join("、")}`, "muted"));
 }
 
 function evidencePanel() {
@@ -254,7 +254,10 @@ function paintDetail(item) {
   panel.append(node("h2", item.title || `被举报的${kindNames[item.kind]}`));
   panel.append(authorLine(item, item.author_banned ? "账号已封禁" : statusNames[item.status]));
   if (item.has_evidence) panel.append(node("h3", "当前内容"));
-  appendContent(panel, item);
+  if (item.kind === "post" && typeof item.current_report_count === "number") {
+    panel.append(node("p", `当前版本收到 ${item.current_report_count} 个不同账号的待处理举报。`, "muted"));
+  }
+  appendContent(panel, item, item.kind === "post" ? "各版本待审举报理由" : undefined);
   if (item.has_evidence) panel.append(evidencePanel());
 
   const actions = node("div", "", "detail-actions");
