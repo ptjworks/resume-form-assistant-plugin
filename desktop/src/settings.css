@@ -252,12 +252,6 @@ main[data-view="settings"] > #view-settings > .settings-layout { flex: 1 1 0; mi
 .about-publisher img { display: block; border-radius: 3px; }
 .about-head + .settings-callout { margin-top: 16px; }
 .update-checked-at { float: right; margin-left: 16px; }
-.facts-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; }
-.facts-group { min-width: 0; padding: 12px 14px; border: 0; border-radius: 12px; background: var(--ui-canvas); }
-#view-settings .facts-group h3 { margin: 0 0 8px; font-size: 13px; }
-#view-settings .facts-group .facts { grid-template-columns: minmax(84px, 128px) minmax(0, 1fr); gap: 6px 12px; padding: 0; border: 0; border-radius: 0; background: transparent; font-size: 12px; }
-#view-settings .facts-group code { font-size: 11.5px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
-.technical-details .settings-fold-body > div > .settings-callout:first-child { margin: 0 0 12px; }
 
 /* 统一弹窗 */
 dialog.settings-dialog { width: calc(100% - 32px); max-width: 460px; max-height: min(85dvh, calc(100dvh - 32px)); padding: 0; overflow: hidden; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 64px #1c233038; }
@@ -338,9 +332,6 @@ dialog.settings-dialog::backdrop { background: #1c233066; }
 .feedback-preview { max-height: 280px; margin: 0; padding: 12px 14px; overflow: auto; border: 1px solid var(--card-line); border-radius: 8px; background: #f4f7f6; font: 12px/1.6 Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 1180px) {
   .install-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 960px) {
-  .facts-groups { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
   .settings-form-grid { grid-template-columns: minmax(0, 1fr); }

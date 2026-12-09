@@ -23,7 +23,6 @@ vi.mock("./feedback.ts", () => ({ installFrontendErrors: vi.fn() }));
 vi.mock("./react/feedback-mount.tsx", () => ({ mountFeedbackSettings: vi.fn() }));
 vi.mock("./react/usage-mount.tsx", () => ({ mountUsageSettings: vi.fn() }));
 vi.mock("./usage-metrics.ts", () => ({ installUsageSignals: vi.fn() }));
-vi.mock("./react/runtime-status-mount.tsx", () => ({ mountRuntimeStatus: () => ({ update: vi.fn(), fail: vi.fn() }) }));
 vi.mock("./ai/mount.tsx", () => ({ mountAiSettings: vi.fn(), mountAiReview: vi.fn() }));
 vi.mock("./applications-ui.ts", () => ({
   mountApplications: () => ({ refreshList: views.refreshList, refreshView: views.refreshView, reloadArchive: views.reloadArchive, flushPending: async () => {}, openNewBar: vi.fn() }),

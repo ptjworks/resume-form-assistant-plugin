@@ -5,14 +5,11 @@ import type { Invoke, RuntimeStatus } from "./api.ts";
 import { formatCheckedAt, parseCheckedAt } from "./update-check.ts";
 import type { UpdateInfo, UpdatePreference } from "./update-check.ts";
 
-const runtime = vi.hoisted(() => ({ update: vi.fn(), fail: vi.fn() }));
-
 // Exercise main.ts's actual event handlers, polling and DOM writes without mounting unrelated views.
 vi.mock("./feedback.ts", () => ({ installFrontendErrors: vi.fn() }));
 vi.mock("./react/feedback-mount.tsx", () => ({ mountFeedbackSettings: vi.fn() }));
 vi.mock("./react/usage-mount.tsx", () => ({ mountUsageSettings: vi.fn() }));
 vi.mock("./usage-metrics.ts", () => ({ installUsageSignals: vi.fn() }));
-vi.mock("./react/runtime-status-mount.tsx", () => ({ mountRuntimeStatus: () => runtime }));
 vi.mock("./ai/mount.tsx", () => ({ mountAiSettings: vi.fn(), mountAiReview: vi.fn() }));
 vi.mock("./applications-ui.ts", () => ({
   mountApplications: () => ({ refreshList: async () => {}, refreshView: async () => {}, flushPending: async () => {} }),
@@ -67,7 +64,7 @@ function pollHost(requests: ReturnType<typeof deferred<RuntimeStatus>>[]) {
   };
 }
 
-test("a late startup failure cannot replace a newer poll's successful status or topbar", async () => {
+test("a late startup failure cannot replace a newer poll's browser connection status", async () => {
   const old = deferred<RuntimeStatus>();
   const latest = deferred<RuntimeStatus>();
   await start(pollHost([old, latest]));
@@ -76,9 +73,7 @@ test("a late startup failure cannot replace a newer poll's successful status or 
   await settle();
   old.reject(new Error("obsolete read failure"));
   await settle();
-  expect(runtime.update).toHaveBeenCalledExactlyOnceWith(status());
-  expect(runtime.fail).not.toHaveBeenCalled();
-  expect(document.getElementById("runtime-pill")!.textContent).toBe("已注册 Chrome");
+  expect(document.getElementById("link-status")!.textContent).toBe("已注册 Chrome");
   expect(document.getElementById("link-state")!.textContent).not.toContain("obsolete");
 });
 
@@ -91,8 +86,6 @@ test("an older success cannot clear the latest failure", async () => {
   await settle();
   old.resolve(status("0.3.0"));
   await settle();
-  expect(runtime.update).not.toHaveBeenCalled();
-  expect(runtime.fail).toHaveBeenCalledExactlyOnceWith("latest read failure");
   expect(document.getElementById("link-state")!.textContent).toContain("latest read failure");
 });
 
@@ -105,9 +98,8 @@ test("an older success cannot roll back the version and registration shown by a 
   await settle();
   old.resolve({ ...status("0.3.0"), nativeMessaging: [] });
   await settle();
-  expect(runtime.update).toHaveBeenCalledExactlyOnceWith(status());
-  expect(document.getElementById("app-version")!.textContent).toBe("v0.4.2");
-  expect(document.getElementById("runtime-pill")!.textContent).toBe("已注册 Chrome");
+  expect(document.getElementById("settings-version-tag")!.textContent).toBe("v0.4.2");
+  expect(document.getElementById("link-status")!.textContent).toBe("已注册 Chrome");
 });
 
 test("the main toolbar action opens store reviews while the browser settings action opens the listing", async () => {
@@ -126,9 +118,10 @@ test("the main toolbar action opens store reviews while the browser settings act
   ]);
 });
 
-test("the topbar brand support link opens the about panel and focuses its support heading", async () => {
+test("the support link beside the plugin review button opens the about panel and focuses its support heading", async () => {
   await start();
-  const link = document.querySelector<HTMLAnchorElement>(".topbar .brand .support-link")!;
+  const link = document.querySelector<HTMLAnchorElement>(".topbar-actions .support-link")!;
+  expect(link.nextElementSibling?.id).toBe("review-extension");
   const heading = document.querySelector<HTMLElement>(link.hash)!;
   heading.scrollIntoView = vi.fn();
   fireEvent.click(link);

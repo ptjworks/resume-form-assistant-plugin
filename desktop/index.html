@@ -13,11 +13,6 @@
         <div class="brand">
           <img class="brand-mark" src="./src-tauri/icons/64x64.png" alt="" width="32" height="32" />
           <span class="brand-name">网申快填</span>
-          <span id="app-version" class="brand-version" hidden></span>
-          <a id="support-link" class="support-link" href="#support-payment-title">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>
-            支持开发
-          </a>
         </div>
         <nav class="nav" aria-label="主导航">
           <button type="button" data-route="applications" class="active" aria-current="page">投递</button>
@@ -30,8 +25,11 @@
           <button type="button" data-route="community" data-platform="community-remote" data-platform-off>社区</button>
           <span class="nav-indicator" aria-hidden="true"></span>
         </nav>
-        <div class="topbar-status">
-          <button type="button" id="runtime-pill" class="status-pill" data-tone="pending">正在读取浏览器注册…</button>
+        <div class="topbar-actions">
+          <a id="support-link" class="support-link" href="#support-payment-title">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>
+            支持开发
+          </a>
           <button type="button" id="review-extension" class="topbar-review" title="在 Chrome 应用商店评价插件">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg>评价插件
           </button>
@@ -797,10 +795,6 @@
                     <p>款项由开发者收取，用于开发和日常维护。付款前请在支付 App 中确认收款信息和金额。</p>
                   </footer>
                 </section>
-                <details class="settings-card settings-card-fold technical-details">
-                  <summary><span class="settings-fold-title">技术详情</span><span class="settings-fold-hint">运行状态、数据位置与浏览器注册信息</span></summary>
-                  <div class="settings-fold-body"><div id="facts"></div></div>
-                </details>
               </section>
             </div>
           </div>

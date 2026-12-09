@@ -16,6 +16,7 @@ beforeEach(() => {
   document.body.innerHTML = `
     <button id="platform-account-open">账号</button><span id="platform-account-top-avatar"></span>
     <button id="platform-account-settings-open">管理账号</button><p id="platform-account-settings-state"></p>
+    <span id="settings-version-tag" hidden>v0.5.3</span>
     <dialog id="platform-account-drawer" aria-labelledby="platform-account-title">
       <h2 id="platform-account-title">账号</h2><button id="platform-account-close">关闭账号</button>
       <div id="platform-account-content"></div><p id="platform-account-message" role="status"></p>
@@ -165,6 +166,7 @@ test("a deletion retry with no remaining session shows the guest overview", asyn
   fireEvent.click(screen.getByRole("button", { name: "继续注销" }));
 
   await screen.findByRole("button", { name: "登录" });
+  expect(document.querySelector(".platform-account-version")?.textContent).toBe("v0.5.3");
   expect(screen.getByRole("status").textContent).toContain("请重新登录");
   expect(screen.queryByText(profile.email)).toBeNull();
   expect(screen.queryByRole("button", { name: "继续注销" })).toBeNull();

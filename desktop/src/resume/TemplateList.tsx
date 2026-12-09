@@ -139,7 +139,10 @@ export function TemplateList({
 
   // 换一份模板看。
   const chooseTemplate = (id: string) => {
-    if (id === selectedId) return;
+    if (id === selectedId) {
+      setShowDetail(true);
+      return;
+    }
     guardDiscard("放弃并切换", "切换到别的模板会丢掉它们。", () => {
       setSelected(id);
       setShowDetail(true);
@@ -553,24 +556,24 @@ function TemplateDetail(props: {
         <div className="template-detail-title">
           <div>
             <h2>{template.name}</h2>
-            <span className="muted">
-              {template.fieldCount} 个字段{dates ? ` · 最近更新 ${dates.full}` : ""}
-            </span>
+            <div className="template-detail-meta">
+              <span className="muted">
+                {template.fieldCount} 个字段{dates ? ` · 最近更新 ${dates.full}` : ""}
+              </span>
+              {active ? <span className="template-use-badge" title="插件填写时优先使用这份模板">当前使用</span> : null}
+            </div>
           </div>
-          <div className="template-head-actions">
-            {active ? <span className="template-use-badge">填写时优先使用</span> : null}
-            <MoreMenu
-              label="更多操作"
-              align="right"
-              disabled={busy}
-              items={[
-                { label: "重新导入", disabled: !canUseFiles, onSelect: props.onReimport },
-                { label: "导出 Excel", disabled: !canUseFiles, title: "导出的是已保存的内容；之后再改字段，需要重新导出", onSelect: props.onExport },
-                { label: "重命名", onSelect: props.onRename },
-                { label: "删除", danger: true, onSelect: props.onDelete },
-              ]}
-            />
-          </div>
+          <MoreMenu
+            label="更多操作"
+            align="right"
+            disabled={busy}
+            items={[
+              { label: "重新导入", disabled: !canUseFiles, onSelect: props.onReimport },
+              { label: "导出 Excel", disabled: !canUseFiles, title: "导出的是已保存的内容；之后再改字段，需要重新导出", onSelect: props.onExport },
+              { label: "重命名", onSelect: props.onRename },
+              { label: "删除", danger: true, onSelect: props.onDelete },
+            ]}
+          />
         </div>
       </div>
       <div className="template-detail-body">
