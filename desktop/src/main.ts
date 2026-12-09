@@ -18,7 +18,6 @@ import {
   CONFLICT_HINT,
   STORE_PENDING_HINT,
   describeLink,
-  describeRegistration,
   registrationCompleted,
 } from "./browser-link.ts";
 import type { NativeMessagingRegistrationOutcome } from "./browser-link.ts";
@@ -47,7 +46,6 @@ import { mountBackup } from "./backup-ui.ts";
 import { BACKUP_LEAVE } from "./backup.ts";
 import { mountCloudBackup } from "./cloud-backup-ui.ts";
 import { mountSettingsNavigation } from "./settings-navigation.ts";
-import { mountRuntimeStatus } from "./react/runtime-status-mount.tsx";
 import { mountAiReview, mountAiSettings } from "./ai/mount.tsx";
 import { mountResume } from "./resume/mount.tsx";
 import { followRequestedViews } from "./open-view.ts";
@@ -74,7 +72,6 @@ mountUsageSettings(must("desktop-usage"), must("usage-notice"), invoke ?? null, 
 installUsageSignals(invoke ?? null);
 const pairing = createPairingController();
 const chromeInput = input("chrome-id");
-const runtimeStatusView = mountRuntimeStatus(must("facts"), invoke ?? null);
 mountAiSettings(must("ai-settings"), invoke ?? null);
 const edgeInput = input("edge-id");
 const settingsNavigation = mountSettingsNavigation(must("view-settings"), (name) => {
@@ -228,7 +225,6 @@ let statusRequest = 0;
 async function refreshStatus() {
   const request = ++statusRequest;
   if (!invoke) {
-    showPill({ tone: "error", text: "未连接到桌面宿主", title: "请用 Tauri 启动，不要只打开浏览器。" });
     must("settings-version").textContent = "请在桌面应用中查看版本";
     applyLinkState(null, "未连接到桌面宿主（请用 Tauri 启动，不要只打开浏览器）");
     return;
@@ -241,19 +237,14 @@ async function refreshStatus() {
     if (request !== statusRequest) return;
     const reason = describeDialogError(error);
     applyLinkState(null, reason);
-    runtimeStatusView.fail(reason);
     throw error;
   }
   // 定时刷新与手动注册刷新可能重叠，过期的成功和失败都不能覆盖最新状态。
   if (request !== statusRequest) return;
-  showPill(describeRegistration(status));
   must("settings-version").textContent = status.appVersion ? "简历模板、求职档案与浏览器扩展协作的桌面端" : "版本未知";
   const versionTag = must("settings-version-tag");
   versionTag.textContent = status.appVersion ? `v${status.appVersion}` : "";
   versionTag.hidden = !status.appVersion;
-  const version = must("app-version");
-  version.textContent = status.appVersion ? `v${status.appVersion}` : "";
-  version.hidden = !status.appVersion;
   const banner = must("banner");
   if (status.error) {
     banner.classList.remove("hidden");
@@ -261,20 +252,11 @@ async function refreshStatus() {
   } else {
     banner.classList.add("hidden");
   }
-  runtimeStatusView.update(status);
   applyPairingFields(pairing.applyStatus(token, status.pairing));
   applyLinkState(status);
   void maybeAutoCheck(status);
 }
 
-function showPill(state: { tone: string; text: string; title: string }) {
-  const pill = must("runtime-pill");
-  pill.textContent = state.text;
-  pill.title = state.title;
-  pill.dataset.tone = state.tone;
-}
-
-/** 顶栏状态点与安装入口共用：进「设置 → 浏览器连接」。 */
 async function goToBrowserSettings(): Promise<boolean> {
   if (!(await navigate("settings"))) return false;
   settingsNavigation.select("browser");
@@ -340,7 +322,6 @@ function say(id: string, message: { tone: string; text: string } | null) {
   else delete line.dataset.tone;
 }
 
-must("runtime-pill").addEventListener("click", () => void goToBrowserSettings());
 must("btn-empty-install").addEventListener("click", () => void goToExtensionInstall());
 
 must("link-install").addEventListener("click", async () => {
@@ -812,9 +793,7 @@ async function boot() {
       },
     }).catch(() => {});
   }
-  refreshStatus().catch((err: unknown) => {
-    showPill({ tone: "error", text: "读不到运行状态", title: String(err) });
-  });
+  refreshStatus().catch(() => {});
   applications.refreshList().catch((err: unknown) => {
     must("apps-msg").textContent = String(err);
   });

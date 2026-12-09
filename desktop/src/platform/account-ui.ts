@@ -270,7 +270,7 @@ export async function mountPlatformAccount(
         break;
     }
     if (next === "overview") {
-      const version = root.getElementById("app-version")?.textContent;
+      const version = root.getElementById("settings-version-tag")?.textContent;
       if (version) {
         const label = root.createElement("p");
         label.className = "muted platform-account-version";

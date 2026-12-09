@@ -864,16 +864,14 @@ test("the top bar shows the six tabs, the status button and the settings gear", 
   expect(document.getElementById("nav-support")).toBeNull();
   expect(document.getElementById("view-support")).toBeNull();
   expect(document.getElementById("nav-install-extension")).toBeNull();
-  expect(document.getElementById("runtime-pill")!.tagName).toBe("BUTTON");
+  expect(document.getElementById("runtime-pill")).toBeNull();
   expect(document.querySelector(".topbar [data-inbox-dot]")!.hasAttribute("hidden")).toBe(true);
   expect(document.querySelector(".topbar [data-route=settings] [data-update-dot]")).toBeTruthy();
   // 支持开发的支付卡片并入「设置 → 关于」，发布者小字也搬到那里。
   expect(document.querySelector("#settings-about .support-card")).toBeTruthy();
   expect(document.querySelector("#settings-about .about-publisher")?.textContent?.trim()).toBe("PTJ Works");
   expect(document.querySelector(".brand-publisher")).toBeNull();
-  const version = document.getElementById("app-version")!;
-  expect(version.hidden).toBe(true);
-  expect(version.textContent).toBe("");
+  expect(document.getElementById("app-version")).toBeNull();
   expect(document.querySelector(".topbar")!.textContent).not.toMatch(/已连接|v\d/);
 });
 

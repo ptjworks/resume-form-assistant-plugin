@@ -34,18 +34,19 @@ test("AI providers is the default; the account category stays hidden until accou
   expect(onSelect).not.toHaveBeenCalled();
 });
 
-test("general keeps its controls and the merged privacy-and-about panel holds every former privacy and about control once", () => {
+test("general keeps its controls and the privacy-and-about panel keeps its controls without technical details", () => {
   const { query, root, nav } = setup();
   nav.select("general");
   expect(query.getByRole("checkbox", { name: "自动检查更新" })).toBeTruthy();
   const about = root.querySelector<HTMLElement>("#settings-about")!;
   expect(root.querySelector("#settings-privacy")).toBeNull();
   expect(root.querySelector("[data-settings-tab=privacy]")).toBeNull();
-  for (const selector of ["#desktop-usage", "#desktop-feedback", "#update-check", "#btn-diag", ".support-card", "#facts"]) {
+  for (const selector of ["#desktop-usage", "#desktop-feedback", "#update-check", "#btn-diag", ".support-card"]) {
     expect(about.querySelector(selector), selector).toBeTruthy();
   }
   expect(root.querySelector("#settings-tab-about [data-update-dot]")).toBeTruthy();
-  expect(about.querySelector<HTMLDetailsElement>(".technical-details")!.open).toBe(false);
+  expect(about.querySelector(".technical-details, #facts")).toBeNull();
+  expect(about.textContent).not.toContain("技术详情");
   const replay = about.querySelector<HTMLElement>("#btn-replay-onboarding")!;
   expect(replay.dataset.platform).toBe("onboarding");
   expect(replay.hasAttribute("data-platform-off")).toBe(true);

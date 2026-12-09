@@ -80,15 +80,30 @@ test("列出模板，标出当前模板和字段数", async () => {
   expect(within(other).queryByText("当前使用")).toBeNull();
 });
 
+test("窄窗口从列表点击已选中的模板也能打开详情", async () => {
+  const user = userEvent.setup();
+  mount(() => overview, pickers(null, null));
+  const current = await screen.findByRole("listitem", { name: "实习简历" });
+  const workspace = current.closest(".template-workspace")!;
+  expect(workspace.classList.contains("show-detail")).toBe(false);
+  await user.click(within(current).getAllByRole("button")[0]);
+  expect(workspace.classList.contains("show-detail")).toBe(true);
+  await user.click(within(detail()).getByRole("button", { name: "← 返回列表" }));
+  expect(workspace.classList.contains("show-detail")).toBe(false);
+  await user.click(within(current).getAllByRole("button")[0]);
+  expect(workspace.classList.contains("show-detail")).toBe(true);
+});
+
 test("默认预览当前模板；选中另一份只换预览，不改当前模板", async () => {
   const user = userEvent.setup();
   const calls = mount(() => overview, pickers(null, null));
   await waitFor(() => expect(within(detail()).getByRole("heading", { name: "实习简历" })).toBeTruthy());
-  expect(within(detail()).getByText("填写时优先使用")).toBeTruthy();
+  expect(within(detail()).getByText("当前使用").closest(".template-detail-meta")?.textContent).toContain("个字段");
+  expect(within(detail()).getByTitle("插件填写时优先使用这份模板")).toBeTruthy();
 
   const row = await choose(user, "校招简历");
   expect(within(row).getAllByRole("button")[0].getAttribute("aria-pressed")).toBe("true");
-  expect(within(detail()).queryByText("填写时优先使用")).toBeNull();
+  expect(within(detail()).queryByText("当前使用")).toBeNull();
   expect(within(row).getByRole("button", { name: "把「校招简历」设为当前" })).toBeTruthy();
   expect(calls.some((c) => c.command === "set_active_resume_template_cmd")).toBe(false);
   // 当前徽标仍在原来那份上。
@@ -269,7 +284,7 @@ test("设为当前", async () => {
   const row = await choose(user, "校招简历");
   await user.click(screen.getByRole("button", { name: "把「校招简历」设为当前" }));
   await waitFor(() => expect(within(row).getByText("当前使用")).toBeTruthy());
-  expect(within(detail()).getByText("填写时优先使用")).toBeTruthy();
+  expect(within(detail()).getByText("当前使用")).toBeTruthy();
   expect(calls.find((c) => c.command === "set_active_resume_template_cmd")?.args).toEqual({ id: "t1" });
 });
 
