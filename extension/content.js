@@ -8151,14 +8151,35 @@
     return format.precision === "day" && !date.d ? { value, dayDefaulted: true } : { value };
   }
 
+  // #710 只看给人看的题目/占位/标签提示，不看 name、id、autocomplete（避免 partTimeSalary 等误触发日期重试）。
+  function visibleDateHintText(element) {
+    const parts = [
+      getFieldLabel(element),
+      element.getAttribute?.("placeholder"),
+      element.getAttribute?.("aria-label")
+    ];
+    try {
+      for (const label of Array.from(element.labels || [])) parts.push(label?.textContent);
+    } catch (_) {
+      // 忽略非标准 labels getter。
+    }
+    const labelledBy = String(element.getAttribute?.("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+    for (const id of labelledBy) parts.push(docOf(element).getElementById?.(id)?.textContent);
+    return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  }
+
   // #710 写不进的日期文本框重试时的写法：只用数字和横线（不带汉字、字母）；
+  // 资格看三者之一：占位含日期格式、题目/占位/标签命中 DATE_TEXT_HINT、或 4 层单框祖先类名像日期（不看 name/id）。
   // 占位写明了格式的照占位（中文年月换成横线），没写明的写 YYYY-MM-DD（只有年月按 1 日补）。
-  // 长度超过框的 maxLength 时不重试。
+  // 长度超过框的字数上限（textLimit，含原生 maxlength 与 antd 等字数统计上限）时不重试。
   function retryDateText(element, value) {
-    if (!isDateLikeText(element) && !hasDateClassShape(element)) {
+    if (!isInputElement(element) || !isTextControl(element)) {
       return null;
     }
     const raw = datePlaceholderFormat(element);
+    if (!raw && !DATE_TEXT_HINT.test(visibleDateHintText(element)) && !hasDateClassShape(element)) {
+      return null;
+    }
     const format = raw
       ? (raw.sep === "年" ? { ...raw, sep: "-", pad: true } : raw)
       : { sep: "-", precision: "day", pad: true };
@@ -8166,7 +8187,9 @@
     if (!formatted) {
       return null;
     }
-    if (element.maxLength > 0 && formatted.value.length > element.maxLength) {
+    const limit = textLimit(element);
+    const written = normalizeExpectedTextValue(element, formatted.value);
+    if (limit && self.ResumeProSiteKnowledge.measure(written, limit.bytes) > limit.max) {
       return null;
     }
     return formatted;

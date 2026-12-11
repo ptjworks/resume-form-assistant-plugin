@@ -229,7 +229,6 @@
 
     const RETRY_OVERLAY_SELECTOR = [
       '[role="listbox"]', '[role="menu"]', '[role="tree"]', '[role="dialog"]', '[role="alertdialog"]',
-      'ul', 'ol',
       '[class*="dropdown" i]', '[class*="popper" i]', '[class*="popover" i]', '[class*="popup" i]',
       '[class*="suggest" i]', '[class*="autocomplete" i]', '[class*="picker" i]', '[class*="calendar" i]',
       '[class*="laydate" i]', '[class*="modal" i]'
@@ -246,10 +245,12 @@
       return out;
     }
 
-    // 仅用于日期重试成功路径及复核：对只靠类名外观认出的日期框，不改共用 sameTextValue，这里单独补一次按日期比对。
-    function matchesDateValue(el, expected) {
-      if (shows(el, expected)) return true;
-      return Boolean(deps.sameDateText?.(String(el.value ?? ''), expected));
+    // 仅用于日期重试核对及复核：字面等于重写串或按资料原值（rawValue）做日期比对，不改共用 sameTextValue。
+    function matchesRetriedDate(el, dateExpected, rawValue) {
+      const shownNow = String(el.value ?? '');
+      if (shownNow === dateExpected) return true;
+      if (deps.sameDateText) return Boolean(deps.sameDateText(shownNow, rawValue));
+      return shows(el, dateExpected);
     }
 
     async function waitWhileActive(ctx, ms) {
@@ -267,7 +268,8 @@
     function pressEnter(el, ctx) {
       const ViewKeyboardEvent = el.ownerDocument?.defaultView?.KeyboardEvent || (typeof KeyboardEvent === 'function' ? KeyboardEvent : null);
       if (!ViewKeyboardEvent) return '';
-      const init = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      // 不冒泡，避免外层 form 的 Enter 监听触发 requestSubmit；绑在输入框自身的 ng-keyup 仍能收到。
+      const init = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: false, cancelable: true };
       el.dispatchEvent(new ViewKeyboardEvent('keydown', init));
       const stopped = stop(ctx);
       if (stopped) return stopped;
@@ -276,8 +278,8 @@
     }
 
     // #710 自研日期文本框慢提交重试：聚焦、原生 setter 写纯数字日期、派发 input、等过防抖、
-    // 未冒出弹层且未变只读/禁用时回车（keydown+keyup）、失焦并等提交后按日期核对。
-    async function retryDateCommit(ctx, dateText) {
+    // 未冒出弹层且未变只读/禁用时回车（keydown+keyup）、失焦并等提交后按资料日期核对。
+    async function retryDateCommit(ctx, dateText, rawValue) {
       let stopped = stop(ctx, true);
       if (stopped) return { stopped };
       if (ctx.el.readOnly || ctx.el.disabled) return { ok: false };
@@ -316,14 +318,16 @@
       stopped = stop(ctx);
       if (stopped) return { stopped };
       const dateExpected = deps.normalizeText(ctx.el, dateText);
-      const committed = matchesDateValue(ctx.el, dateExpected);
+      const committed = matchesRetriedDate(ctx.el, dateExpected, rawValue);
       await deps.waitTextCommit();
       stopped = stop(ctx);
       if (stopped) return { stopped };
       if (overlayOpened || locked) return { ok: false };
       const shownNow = String(ctx.el.value ?? '');
-      const inspectExpected = !shows(ctx.el, dateExpected) && deps.sameDateText?.(shownNow, dateExpected) ? shownNow : dateExpected;
-      const verdict = deps.inspectText(ctx.el, inspectExpected, committed);
+      if (!matchesRetriedDate(ctx.el, dateExpected, rawValue)) {
+        return { ok: false, verdict: { ok: false, reason: committed ? 'value_reverted' : 'value_not_committed' }, expected: dateExpected, committed };
+      }
+      const verdict = deps.inspectText(ctx.el, shownNow, committed);
       return { ok: verdict.ok, verdict, expected: dateExpected, committed };
     }
 
@@ -384,18 +388,18 @@
         && (current === previous || !current.trim());
       let refusedText = verdict.reason === 'value_not_committed' && current === previous && !sequential;
       // #710 打字后有防抖、失焦或回车才提交的自研日期文本框：只重试一次，先于 suggest；
-      // 首次写入已冒出弹层、超 maxLength 或已变只读/禁用时不试；重试未 ok 时完整恢复原有判定和 suggest 资格。
+      // 首次写入已冒出弹层、超字数上限（由 retryDateText 按 textLimit 判）或已变只读/禁用时不试；
+      // 重试未 ok 时完整恢复原有判定、suggest 资格以及 #528 deferChange 的无弹层前提。
       let dateRetriedOk = false;
+      let noOverlayForDefer = null;
       const dateRejected = !verdict.ok && (verdict.reason === 'value_not_committed'
         || (verdict.reason === 'value_reverted' && (!current.trim() || current === previous)));
       const dateRetry = !shown && plainInput && !sequential && dateRejected
         && !ctx.el.readOnly && !ctx.el.disabled && !ctx.options.sawOverlay?.()
         ? deps.retryDateText?.(ctx.el, value) : null;
-      const dateFits = Boolean(dateRetry?.value)
-        && !(Number.isInteger(ctx.el.maxLength) && ctx.el.maxLength > 0 && dateRetry.value.length > ctx.el.maxLength);
-      if (dateFits) {
-        const saved = { verdict, current, afterRollback, refusedText };
-        const retried = await retryDateCommit(ctx, dateRetry.value);
+      if (dateRetry?.value) {
+        const saved = { verdict, current, afterRollback, refusedText, noOverlay: !ctx.options.sawOverlay?.() };
+        const retried = await retryDateCommit(ctx, dateRetry.value, value);
         if (retried.stopped) return result(false, retried.stopped, ctx);
         if (retried.ok) {
           dateRetriedOk = true;
@@ -406,11 +410,16 @@
           current = String(ctx.el.value ?? '');
           afterRollback = false;
           refusedText = false;
-          const sourceDate = deps.parseDateText ? deps.parseDateText(value) : null;
-          const shownDate = deps.parseDateText ? deps.parseDateText(current) : null;
-          const defaultedDay = deps.parseDateText
-            ? Boolean(sourceDate && !sourceDate.d && shownDate?.d)
-            : Boolean(dateRetry.dayDefaulted && dateParts(current)?.d);
+          let defaultedDay;
+          if (current === retried.expected) {
+            defaultedDay = Boolean(dateRetry.dayDefaulted);
+          } else if (deps.parseDateText) {
+            const sourceDate = deps.parseDateText(value);
+            const shownDate = deps.parseDateText(current);
+            defaultedDay = Boolean(sourceDate && !sourceDate.d && shownDate?.d);
+          } else {
+            defaultedDay = Boolean(dateRetry.dayDefaulted && dateParts(current)?.d);
+          }
           if (defaultedDay) {
             ctx.observed = { ...ctx.observed, dayDefaulted: true };
           } else if (ctx.observed?.dayDefaulted) {
@@ -422,6 +431,7 @@
           current = saved.current;
           afterRollback = saved.afterRollback;
           refusedText = saved.refusedText;
+          noOverlayForDefer = saved.noOverlay;
         }
       }
       if (!shown && plainInput && (afterRollback || refusedText) && scope.ResumeProCustomControls?.suggest) {
@@ -446,7 +456,7 @@
       let left = String(ctx.el.value ?? '');
       // #528 单行纯文本写后被清空，且没有弹层时，给页面一次在 change 前接收 input 的机会。
       const deferChange = ctx.options.prepare && plainInput && verdict.reason === 'value_reverted'
-        && !left && !previous && !ctx.options.sawOverlay?.();
+        && !left && !previous && (noOverlayForDefer !== null ? noOverlayForDefer : !ctx.options.sawOverlay?.());
       if (!verdict.ok && !shown && rejected(verdict.reason) && (sequential || deferChange)) {
         if (!await deps.runTextLifecycle(ctx.el, typed, sequential, guard, didWrite, {
           beforeBlur: ctx.options.beforeDismiss,
@@ -510,11 +520,12 @@
       }
       // 页面还提示无效的也留着复核：提示可能要等后面的字段填完才消（开始 / 结束时间）。
       if (verdict.ok || verdict.reason === 'validation_not_cleared') checks.set(ctx.el, { ctx, previous,
-        accepted: () => dateRetriedOk ? matchesDateValue(ctx.el, expected) : shows(ctx.el, expected),
+        accepted: () => dateRetriedOk ? matchesRetriedDate(ctx.el, expected, value) : shows(ctx.el, expected),
         inspect: () => {
+          if (!dateRetriedOk) return deps.inspectText(ctx.el, expected, true);
           const shownNow = String(ctx.el.value ?? '');
-          const target = dateRetriedOk && !shows(ctx.el, expected) && deps.sameDateText?.(shownNow, expected) ? shownNow : expected;
-          return deps.inspectText(ctx.el, target, true);
+          if (!matchesRetriedDate(ctx.el, expected, value)) return { ok: false, reason: 'value_reverted' };
+          return deps.inspectText(ctx.el, shownNow, true);
         } });
       return result(verdict.ok, verdict.reason, ctx, after ? { after } : {});
     }

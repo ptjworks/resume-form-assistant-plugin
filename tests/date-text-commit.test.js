@@ -132,7 +132,10 @@ function normalizeNumericDate(raw, format = "yyyy-MM-dd") {
   if (yi < 1900 || yi > 2100 || real.getFullYear() !== yi || real.getMonth() !== mi - 1 || real.getDate() !== di) return "";
   const mm = String(mi).padStart(2, "0");
   const dd = String(di).padStart(2, "0");
-  return format === "yyyy-MM" ? `${y}-${mm}` : format === "yyyyMM" ? `${y}${mm}` : `${y}-${mm}-${dd}`;
+  return format === "yyyy-MM" ? `${y}-${mm}`
+    : format === "yyyyMM" ? `${y}${mm}`
+    : format === "yyyyMMdd" ? `${y}${mm}${dd}`
+    : `${y}-${mm}-${dd}`;
 }
 
 // 假组件 A：模拟 hc-datetime-picker（ng-model-options debounce + blur / Enter keyup 调 autoFillDate）。
@@ -426,15 +429,21 @@ test("#710 followUpDate keeps DATE_TEXT_HINT behavior, and compact digits like 2
   assert.equal(await p.set("follow", "2020.09"), true, p.reason("follow"));
   assert.equal(p.input("follow").value, "2020-09");
 
-  // 兼职年薪（name 含 time）：200012 不能按紧凑日期解析并重写成 2000-12-01。
+  // 兼职年薪（name 含 time）：2000.12 和 200012 都不看 name/id，均不触发日期重试。
   const salaryWrites = [];
   let salaryEnters = 0;
   p.input("salary").addEventListener("input", () => {
     salaryWrites.push(p.input("salary").value);
-    const digits = p.input("salary").value.replace(/\D/g, "");
-    p.input("salary").value = digits ? Number(digits).toLocaleString("en-US") : "";
+    const cleaned = p.input("salary").value.replace(/[^\d.]/g, "");
+    const [whole, frac] = cleaned.split(".");
+    p.input("salary").value = whole
+      ? `${Number(whole).toLocaleString("en-US")}${frac !== undefined ? `.${frac}` : ""}`
+      : "";
   });
   p.input("salary").addEventListener("keyup", (event) => { if (event.keyCode === 13) salaryEnters += 1; });
+  assert.equal(await p.set("salary", "2000.12"), false);
+  assert.equal(p.input("salary").value, "2,000.12");
+  p.input("salary").value = "";
   assert.equal(await p.set("salary", "200012"), false);
   assert.equal(salaryEnters, 0);
   assert.equal(salaryWrites.includes("2000-12-01"), false, salaryWrites.join(", "));
@@ -446,6 +455,151 @@ test("#710 followUpDate keeps DATE_TEXT_HINT behavior, and compact digits like 2
   p.input("bad").addEventListener("blur", () => { p.input("bad").value = ""; });
   assert.equal(await p.set("bad", "2021-02-31"), false);
   assert.equal(badEnters, 0);
+
+  // 对比：仅靠占位「请输入入学时间」或仅靠题目「入学时间」（无 name/id）仍正常触发日期重试。
+  const pHint = page(t, `<div class="form-item"><input id="ph-only" placeholder="请输入入学时间"></div>
+    <div class="form-item"><label for="lbl-only">入学时间</label><input id="lbl-only"></div>`, [], { dateDebounceMs: 55 });
+  mountDebouncedDate(t, pHint.input("ph-only"), { debounceMs: 25 });
+  mountStrictDate(pHint.input("lbl-only"));
+  assert.equal(await pHint.set("ph-only", "2019年9月"), true, pHint.reason("ph-only"));
+  assert.equal(pHint.input("ph-only").value, "2019-09-01");
+  assert.equal(await pHint.set("lbl-only", "2019.09"), true, pHint.reason("lbl-only"));
+  assert.equal(pHint.input("lbl-only").value, "2019-09-01");
+});
+
+test("#710 retry Enter does not bubble to form submit listeners while component B still commits", async (t) => {
+  const html = `<div class="form-item"><label for="start">入学时间</label>
+    <input id="start" class="component-input-inner" placeholder="请输入入学时间"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 25 });
+  const form = p.doc.querySelector("form");
+  let formEnters = 0;
+  let submits = 0;
+  form.requestSubmit = () => { submits += 1; };
+  form.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.keyCode === 13) {
+      formEnters += 1;
+      form.requestSubmit();
+    }
+  });
+  form.addEventListener("keyup", (event) => {
+    if (event.key === "Enter" || event.keyCode === 13) formEnters += 1;
+  });
+  const comp = mountStrictDate(p.input("start"));
+  assert.equal(await p.set("start", "2020年9月1日"), true, p.reason("start"));
+  assert.equal(p.input("start").value, "2020-09-01");
+  assert.equal(comp.committed, "2020-09-01");
+  assert.ok(comp.log.some((entry) => entry.startsWith("enter:2020-09-01->2020-09-01")), comp.log.join(", "));
+  assert.equal(formEnters, 0);
+  assert.equal(submits, 0);
+});
+
+test("#710 retry verifies against the original resume date (not the rewritten month-only string) both immediately and on recheck", async (t) => {
+  // 占位「YYYY年MM月」、资料 2024-06-15 -> 重写成 2024-06，但组件擅自补成 2024-06-01：日与资料 15 不符，即时核对必须判失败。
+  const pWrongDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="YYYY年MM月"></div>`,
+    [], { dateDebounceMs: 25 });
+  const wrongComp = mountStrictDate(pWrongDay.input("d"), { format: "yyyy-MM-dd" });
+  assert.equal(await pWrongDay.set("d", "2024-06-15"), false);
+  assert.equal(pWrongDay.reason("d"), "value_not_committed");
+  assert.ok(wrongComp.log.some((entry) => entry.includes("2024-06->2024-06-01")), wrongComp.log.join(", "));
+
+  // 同一场景若组件提交 2024-06，随后在复核前页面改回正确的 2024-06-15：延后复核（checks）判通过。
+  const pFixDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="YYYY年MM月"></div>
+    <div class="form-item"><label for="note">补充说明</label><input id="note"></div>`,
+    [["入学时间", "2024-06-15"], ["补充说明", "无"]], { dateDebounceMs: 25 });
+  mountStrictDate(pFixDay.input("d"), { format: "yyyy-MM" });
+  let sawFixedMonth = false;
+  pFixDay.input("note").addEventListener("focus", () => {
+    if (pFixDay.input("d").value === "2024-06") {
+      sawFixedMonth = true;
+      pFixDay.input("d").value = "2024-06-15";
+    }
+  });
+  const rFix = await pFixDay.run();
+  assert.equal(sawFixedMonth, true);
+  assert.equal(rFix.filledCount, 2);
+  assert.equal(pFixDay.input("d").value, "2024-06-15");
+
+  // 相反，随后页面把 2024-06 改成错误的 2024-06-01：延后复核（checks）必须判失败（value_reverted）。
+  const pBreakDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="YYYY年MM月"></div>
+    <div class="form-item"><label for="note">补充说明</label><input id="note"></div>`,
+    [["入学时间", "2024-06-15"], ["补充说明", "无"]], { dateDebounceMs: 25 });
+  mountStrictDate(pBreakDay.input("d"), { format: "yyyy-MM" });
+  let sawBrokenMonth = false;
+  pBreakDay.input("note").addEventListener("focus", () => {
+    if (pBreakDay.input("d").value === "2024-06") {
+      sawBrokenMonth = true;
+      pBreakDay.input("d").value = "2024-06-01";
+    }
+  });
+  const rBreak = await pBreakDay.run();
+  assert.equal(sawBrokenMonth, true);
+  assert.equal(rBreak.filledCount, 1);
+  assert.equal(pBreakDay.reason("d"), "value_reverted");
+
+  // 资料缺日（2019.09）、页面显示 2019-09-01：按 01 补齐口径判写上。
+  const pDefaultDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`,
+    [], { dateDebounceMs: 25 });
+  mountStrictDate(pDefaultDay.input("d"), { format: "yyyy-MM-dd" });
+  assert.equal(await pDefaultDay.set("d", "2019.09"), true, pDefaultDay.reason("d"));
+  assert.equal(pDefaultDay.input("d").value, "2019-09-01");
+});
+
+test("#710 failed retry after an overlay preserves #528 deferChange eligibility", async (t) => {
+  const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
+  const p = page(t, html, [["入学时间", "2019.09"]], { dateDebounceMs: 40 });
+  const input = p.input("d");
+  let model = "";
+  let accepted = "";
+  let popup = null;
+  const changes = [];
+  const close = () => { popup?.remove(); popup = null; };
+  input.addEventListener("input", () => {
+    const value = input.value;
+    model = "";
+    p.w.setTimeout(() => { model = value; }, 0);
+    // 只在重试写进数字横线写法（2019-09-01）时冒出建议框。
+    if (value === "2019-09-01") {
+      close();
+      popup = p.doc.createElement("div");
+      popup.className = "option-suggest";
+      popup.innerHTML = "<div>2019-10-01</div>";
+      p.doc.body.append(popup);
+    }
+  });
+  input.addEventListener("change", () => {
+    changes.push(model);
+    accepted = model;
+  });
+  input.addEventListener("blur", () => {
+    close();
+    p.w.setTimeout(() => { input.value = accepted; }, 0);
+  });
+
+  const res = await p.run();
+  assert.equal(res.filledCount, 1);
+  assert.equal(input.value, "2019.09");
+  assert.deepEqual(changes, ["", "2019.09"]);
+});
+
+test("#710 redrawing ordinary ul/ol lists elsewhere in the form does not abort date retry", async (t) => {
+  const html = `<div class="form-item"><label for="start">入学时间</label>
+      <div class="hc-datetime-picker"><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div></div>
+    <div id="notes"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 60 });
+  const comp = mountDebouncedDate(t, p.input("start"), { debounceMs: 25 });
+  let inputs = 0;
+  p.input("start").addEventListener("input", () => {
+    inputs += 1;
+    if (inputs === 2) {
+      setTimeout(() => {
+        p.doc.getElementById("notes").innerHTML = "<ul><li>步骤一</li></ul><ol><li>提示</li></ol>";
+      }, 10);
+    }
+  });
+  assert.equal(await p.set("start", "2020-09-01"), true, p.reason("start"));
+  assert.equal(p.input("start").value, "2020-09-01");
+  assert.equal(comp.model, "2020-09-01");
+  assert.ok(comp.log.includes("keyup:Enter:13:13"), comp.log.join(", "));
 });
 
 test("#710 date autocomplete never presses Enter blindly: overlay on first write or during retry lets suggest pick the 2nd exact item", async (t) => {
@@ -572,8 +726,13 @@ test("#710 non-ok retry (validation_not_cleared / framework_state_unsynced) rest
   }
 });
 
-test("#710 maxLength and runtime readOnly/disabled checks prevent overflowing or locked retries", async (t) => {
+test("#710 textLimit (native maxLength and ant-input-show-count) and runtime readOnly/disabled checks prevent overflowing or locked retries", async (t) => {
   const html = `<div class="form-item"><label for="m7">入学时间</label><input id="m7" maxlength="7" placeholder="请输入入学时间"></div>
+    <div class="form-item"><label for="ant-m7">入职时间</label>
+      <span class="ant-input-affix-wrapper ant-input-show-count" data-count="0 / 7">
+        <input id="ant-m7" class="ant-input" placeholder="请输入入职时间">
+        <span class="ant-input-suffix"><span class="ant-input-show-count-suffix">0 / 7</span></span>
+      </span></div>
     <div class="form-item"><label for="ro-blur">毕业时间</label><input id="ro-blur" placeholder="请输入毕业时间"></div>
     <div class="form-item"><label for="ro-focus">开始时间</label><input id="ro-focus" placeholder="请输入开始时间"></div>
     <div class="form-item"><label for="ro-wait">结束时间</label><input id="ro-wait" placeholder="请输入结束时间"></div>`;
@@ -589,6 +748,17 @@ test("#710 maxLength and runtime readOnly/disabled checks prevent overflowing or
   assert.equal(await p.set("m7", "2019.09"), false);
   assert.equal(m7Enters, 0);
   assert.equal(m7Writes.includes("2019-09-01"), false, m7Writes.join(", "));
+
+  // antd ant-input-show-count 上限 7（无原生 maxlength）：也不会写进 10 个字的 2024-06-01。
+  const antM7 = p.input("ant-m7");
+  const antM7Writes = [];
+  let antM7Enters = 0;
+  antM7.addEventListener("input", () => antM7Writes.push(antM7.value));
+  antM7.addEventListener("keyup", (event) => { if (event.keyCode === 13) antM7Enters += 1; });
+  antM7.addEventListener("blur", () => { antM7.value = ""; });
+  assert.equal(await p.set("ant-m7", "2024.06"), false);
+  assert.equal(antM7Enters, 0);
+  assert.equal(antM7Writes.includes("2024-06-01"), false, antM7Writes.join(", "));
 
   // 第一次失焦时被设成 readOnly：不再重试写值、不发回车。
   const roBlur = p.input("ro-blur");
@@ -631,7 +801,7 @@ test("#710 maxLength and runtime readOnly/disabled checks prevent overflowing or
   assert.equal(roWaitEnters, 0);
 });
 
-test("#710 dayDefaulted clears stale first-write flag when component shows 2019-09 or 201909", async (t) => {
+test("#710 dayDefaulted clears stale first-write flag for 2019-09/201909 and keeps it for YYYYMMDD (20240601)", async (t) => {
   // 占位是 YYYY-MM-DD（首次写入会标 dayDefaulted: true），但防抖组件实际按 yyyy-MM 截断成 2019-09：应清掉 dayDefaulted。
   const pMonth = page(t, `<div class="form-item"><label for="a">入学时间</label><input id="a" placeholder="YYYY-MM-DD"></div>`,
     [["入学时间", "2019.09"]], { dateDebounceMs: 55 });
@@ -649,6 +819,15 @@ test("#710 dayDefaulted clears stale first-write flag when component shows 2019-
   assert.equal(rCompact.filledCount, 1);
   assert.equal(pCompact.input("b").value, "201909");
   assert.equal(pCompact.ui.status.textContent, "已填写 1 个字段。");
+
+  // 占位是 YYYYMMDD、资料 2024.06、防抖组件最终提交 20240601（与重写串相同）：保留 dayDefaulted: true。
+  const pYmd = page(t, `<div class="form-item"><label for="c">入职时间</label><input id="c" placeholder="YYYYMMDD"></div>`,
+    [["入职时间", "2024.06"]], { dateDebounceMs: 55 });
+  mountDebouncedDate(t, pYmd.input("c"), { debounceMs: 25, format: "yyyyMMdd" });
+  const rYmd = await pYmd.run();
+  assert.equal(rYmd.filledCount, 1);
+  assert.equal(pYmd.input("c").value, "20240601");
+  assert.equal(pYmd.ui.status.textContent, "已填写 1 个字段（1 项日期资料里只有年月，已按 1 日填写）。");
 });
 
 test("#710 value_reverted triggers date retry only when box is empty or restored to previous value", async (t) => {
