@@ -190,3 +190,295 @@ test("英文日期的教育起止能给到学习时间的开始、结束框", ()
   assert.deepEqual(helpers.localRuleMatches(targets, resume, require("../extension/profile-fields.js")).map(match => [match.fieldId, match.value]),
     [["s", "2019-09"], ["e", "2023-06"]]);
 });
+
+// #708 日期控件认出全角字符、更多起止横线和括号状态备注，仍拦下猜不出月份或分不清段落的写法。
+test("#708 日期控件认全角数字/符号、各种起止横线和波浪线，按开始/结束返回标准年月或年月日", () => {
+  const start = { label: "开始时间", inputType: "date-picker" };
+  const end = { label: "结束时间", inputType: "date-picker" };
+  const spans = [
+    ["2019.09－2023.06", "2019-09", "2023-06"],       // 全角横杠 U+FF0D
+    ["2019.09−2023.06", "2019-09", "2023-06"],       // 减号 U+2212
+    ["2019.09‐2023.06", "2019-09", "2023-06"],       // 连字符 U+2010
+    ["2019.09‑2023.06", "2019-09", "2023-06"],       // 不换行连字符 U+2011
+    ["2019.09‒2023.06", "2019-09", "2023-06"],       // 数字横线 U+2012
+    ["2019.09―2023.06", "2019-09", "2023-06"],       // 水平线 U+2015
+    ["2019.09〜2023.06", "2019-09", "2023-06"],       // 波浪线 U+301C
+    ["2019．09-2023．06", "2019-09", "2023-06"],     // 全角句点 U+FF0E
+    ["２０１９.０９-２０２３.０６", "2019-09", "2023-06"], // 全角数字
+    ["2019/09－2023/06", "2019-09", "2023-06"],      // 斜杠 + 全角横杠
+    ["2019／09－2023／06", "2019-09", "2023-06"],    // 全角斜杠 U+FF0F
+    ["２０１９年０９月－２０２３年０６月", "2019-09", "2023-06"],
+    ["2019.09.01－2023.06.30", "2019-09-01", "2023-06-30"],
+    ["2019．09．01−2023．06．30", "2019-09-01", "2023-06-30"],
+    ["２０１９／０９／０１〜２０２３／０６／３０", "2019-09-01", "2023-06-30"]
+  ];
+  for (const [raw, expectedStart, expectedEnd] of spans) {
+    assert.equal(helpers.pickerDate(start, raw), expectedStart, `start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), expectedEnd, `end: ${raw}`);
+    assert.equal(helpers.valueShape(raw), "起止日期", `shape: ${raw}`);
+  }
+  // 带「至今」的起止同样认这些横线和全角写法。
+  for (const raw of ["2019.09－至今", "2019.09−至今", "2019.09‐至今", "2019.09‑至今", "2019.09‒至今", "2019.09―至今", "2019.09〜至今", "２０１９．０９－至今"]) {
+    assert.equal(helpers.pickerDate(start, raw), "2019-09", `open start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "至今", `open end: ${raw}`);
+    assert.equal(helpers.pickerDate({ label: "结束时间", inputType: "month" }, raw), "", `native month rejects present: ${raw}`);
+  }
+});
+
+test("#708 括号状态备注（预计、在读）：一段起止和单个日期都认，不放宽成任意括号内容", () => {
+  const start = { label: "开始时间", inputType: "date-picker" };
+  const end = { label: "结束时间", inputType: "date-picker" };
+  const spanCases = [
+    ["2019.09-2023.06 (预计)", "2019-09", "2023-06"],
+    ["2019.09-2023.06（预计）", "2019-09", "2023-06"],
+    ["2019.09-2023.06(在读)", "2019-09", "2023-06"],
+    ["2019.09-2023.06（在读）", "2019-09", "2023-06"],
+    ["2019.09－2023.06（预计）", "2019-09", "2023-06"],
+    ["2019.09.01-2023.06.30 (预计)", "2019-09-01", "2023-06-30"],
+    ["2019.09.01-2023.06.30（在读）", "2019-09-01", "2023-06-30"],
+    ["2019.09-2023.06 预计毕业", "2019-09", "2023-06"],
+    ["2019.09-至今（在读）", "2019-09", "至今"],
+    ["2019.09-至今(在读)", "2019-09", "至今"]
+  ];
+  for (const [raw, expectedStart, expectedEnd] of spanCases) {
+    assert.equal(helpers.pickerDate(start, raw), expectedStart, `start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), expectedEnd, `end: ${raw}`);
+    assert.equal(helpers.valueShape(raw), "起止日期", `shape: ${raw}`);
+  }
+
+  const singleCases = [
+    ["2023.06 (预计)", "2023-06"],
+    ["2023.06（预计）", "2023-06"],
+    ["2023.06(在读)", "2023-06"],
+    ["2023.06（在读）", "2023-06"],
+    ["2023.06.30（预计）", "2023-06-30"],
+    ["2023.06.30(在读)", "2023-06-30"],
+    ["2023年06月（预计）", "2023-06"],
+    ["２０２３．０６（预计）", "2023-06"],
+    ["２０２３／０６／３０（在读）", "2023-06-30"],
+    ["２０２３－０６－１５", "2023-06-15"],
+    ["Sep 2023 (预计)", "2023-09"],
+    ["Sep 2023（在读）", "2023-09"]
+  ];
+  for (const [raw, expected] of singleCases) {
+    assert.equal(helpers.pickerDate(end, raw), expected, `single: ${raw}`);
+    assert.equal(helpers.pickerDate(start, raw), expected, `single start: ${raw}`);
+    assert.equal(helpers.valueShape(raw), "日期", `single shape: ${raw}`);
+  }
+
+  // 起止区间和英文单日期不放宽成任意括号内容或无括号的「预计」「在读」。
+  for (const raw of [
+    "2019.09-2023.06（本科）",
+    "2019.09-2023.06（全日制）",
+    "2019.09-2023.06 (其他)",
+    "2019.09-2023.06 预计",
+    "2019.09-2023.06 在读",
+    "Sep 2023 (本科)"
+  ]) {
+    assert.equal(helpers.pickerDate(start, raw), "", `reject start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `reject end: ${raw}`);
+    assert.equal(helpers.normalizeDateValue(raw, "month"), raw, `normalize unchanged: ${raw}`);
+  }
+
+  // 单个数字/中文日期后面带字沿用前缀解析旧行为，不收紧。
+  assert.equal(helpers.pickerDate(end, "2023.06 本科"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023.06（全日制）"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023-06-01 星期四"), "2023-06-01");
+});
+
+test("#708 猜不出月份或分不清哪一段的写法仍然拦下", () => {
+  const start = { label: "开始时间", inputType: "date-picker" };
+  const end = { label: "结束时间", inputType: "date-picker" };
+  const rejected = [
+    "2019-2023",
+    "2019",
+    "2019年-2023年",
+    "２０１９－２０２３",
+    "2019（预计）",
+    "2019.09-2023.06 本科",
+    "2019.09、2023.06",
+    "2019.09，2023.06",
+    "2019.09, 2023.06",
+    "2019.09-2023.06; 2023.09-至今",
+    "2019.09-2023.06；2023.09-2026.06",
+    "201909-202306",
+    "２０１９０９－２０２３０６",
+    "201909"
+  ];
+  for (const raw of rejected) {
+    assert.equal(helpers.pickerDate(start, raw), "", `start blocked: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `end blocked: ${raw}`);
+  }
+  // 题目看不出取哪一头时，新认出的起止写法仍不猜；原生日期框仍不收缺日的写法。
+  assert.equal(helpers.pickerDate({ label: "在校时间", inputType: "date-picker" }, "2019.09－2023.06"), "");
+  assert.equal(helpers.pickerDate({ label: "起止时间", inputType: "date-picker" }, "2019.09-2023.06（预计）"), "");
+  assert.equal(helpers.pickerDate({ label: "出生日期", inputType: "date" }, "２００１．０９"), "");
+  assert.equal(helpers.pickerDate({ label: "出生日期", inputType: "date" }, "２００１．０９．０５"), "2001-09-05");
+  assert.equal(helpers.pickerDate({ label: "面试时间", inputType: "datetime-local" }, "２０２６／０７／１５　１４：３０"), "2026-07-15T14:30");
+  // 双年份起止或带多余文字的区间 normalizeDateValue 原样交回，不截断成单月。
+  for (const raw of ["２０１９.０９-２０２３.０６", "2019.09-2023.06 本科", "2019.09、2023.06", "201909-202306"]) {
+    assert.equal(helpers.normalizeDateValue(raw, "month"), raw, `normalize unchanged: ${raw}`);
+  }
+});
+
+test("#708 拆分年月下拉和本地规则也受益于新日期写法，不破坏年份起止提取", () => {
+  assert.equal(helpers.datePart("２０１９．０９－２０２３．０６（预计）", "year", { label: "开始年份" }), "2019");
+  assert.equal(helpers.datePart("２０１９．０９－２０２３．０６（预计）", "month", { label: "结束月份" }), "06");
+  assert.equal(helpers.datePart("2019.09−2023.06(在读)", "month", { label: "入学月份" }), "09");
+  assert.equal(helpers.datePart("２０１９－２０２３", "year", { label: "毕业年份" }), "2023");
+  assert.equal(helpers.datePart("２００１", "year", { label: "出生年份" }), "2001");
+
+  const profile = require("../extension/profile-fields.js");
+  const eduTargets = [
+    { fieldId: "s", label: "时间段（开始）", educationRange: "start", educationRangePair: "p", educationRangeUnique: true },
+    { fieldId: "e", label: "时间段（结束）", educationRange: "end", educationRangePair: "p", educationRangeUnique: true }
+  ];
+  const eduResume = [{ group: "教育经历", key: "学校名称", value: "虚构大学" }, { group: "教育经历", key: "起止时间", value: "2019.09−2023.06（预计）" }];
+  assert.deepEqual(helpers.localRuleMatches(eduTargets, eduResume, profile).map(match => [match.fieldId, match.value]),
+    [["s", "2019-09"], ["e", "2023-06"]]);
+
+  const birthResume = [
+    { group: "基本信息", key: "出生日期", value: "２０１９０９－２０２３０６" },
+    { group: "基本信息", key: "出生日期", value: "2000-03-17" }
+  ];
+  for (const inputType of ["text", "date-picker"]) {
+    assert.deepEqual(
+      helpers.localRuleMatches([{ fieldId: "b", label: "出生日期", inputType }], birthResume, profile).map(match => [match.fieldId, match.value]),
+      [["b", "2000-03-17"]],
+      `birth_date ${inputType}`
+    );
+  }
+});
+
+test("#708 评审回归：只转全角字符、认不出的起止不退回单日期、月份数字边界、只剥一个尾注", () => {
+  const start = { label: "开始时间", inputType: "date-picker" };
+  const end = { label: "结束时间", inputType: "date-picker" };
+
+  // 1. 不做 NFKC：上标、带圈数字不转成普通数字。
+  assert.equal(helpers.pickerDate(start, "2023.06.1²"), "2023-06-01");
+  assert.equal(helpers.pickerDate(end, "2023.06.1²"), "2023-06-01");
+  assert.equal(helpers.pickerDate(start, "2023.6¹"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023.6¹"), "2023-06");
+  assert.equal(helpers.datePart("2023.6¹", "month", { label: "开始月份" }), "06");
+  assert.equal(helpers.datePart("2023.6¹", "month", { label: "结束月份" }), "06");
+  assert.equal(helpers.pickerDate(start, "2023.06.①"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023.06.①"), "2023-06");
+
+  // 3. 认不出的一段起止或列表（紧跟分隔符/英文至今词，或跨行双年份）不退回成单个日期。
+  for (const raw of [
+    "２０１９．０９−至今（本科）",
+    "2019年09月−至今（本科）",
+    "2019.09 - 今（本科）",
+    "2019.09 - 现在在职",
+    "2019.09 - present (本科)",
+    "2019.09 - now（本科）",
+    "2019.09 - till now (其他)",
+    "2019.09 - to date (其他)",
+    "2019.09 present (本科)",
+    "2019.09 now（本科）",
+    "2019.09 till now (其他)",
+    "2019.09 to date (其他)",
+    "2019.09，\n2023.06",
+    "２０１９．０９，\n２０２３．０６",
+    "２０２３．０６．０１、０６．３０",
+    "2023.06.01、06.30",
+    "2023.06.01，06.30",
+    "2023.06.01; 06.30"
+  ]) {
+    assert.equal(helpers.pickerDate(start, raw), "", `unrecognized span start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `unrecognized span end: ${raw}`);
+    assert.equal(helpers.valueShape(raw) === "日期" || helpers.valueShape(raw) === "起止日期", false, `unrecognized span shape: ${raw}`);
+  }
+  // 单个日期后仅跟普通文字或含「今」「Now」的括号内容仍按前缀解析。
+  for (const [raw, expected] of [
+    ["2023.06 本科", "2023-06"],
+    ["2023.06（全日制）", "2023-06"],
+    ["2023-06-01 星期四", "2023-06-01"],
+    ["2023.06（今年毕业）", "2023-06"],
+    ["2023.06（参与Now项目）", "2023-06"]
+  ]) {
+    assert.equal(helpers.pickerDate(start, raw), expected, `prefix start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), expected, `prefix end: ${raw}`);
+  }
+
+  // 4. 数字月份后须有非数字边界，不把长数字串当成日期。
+  for (const raw of ["２０２３－０６１２３４", "2023-061234", "2023.061234", "2023/0612"]) {
+    assert.equal(helpers.pickerDate(start, raw), "", `month boundary start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `month boundary end: ${raw}`);
+    assert.notEqual(helpers.valueShape(raw), "日期", `month boundary shape: ${raw}`);
+    assert.equal(helpers.datePart(raw, "month", { label: "开始月份" }), "", `month boundary datePart: ${raw}`);
+  }
+
+  // 5. 一次解析只剥一个状态尾注，不连续剥掉多个；不带括号的「预计毕业」只在两日期起止里忽略。
+  for (const raw of ["Sep 2023 (在读) (预计)", "Sep 2023（在读）（预计）", "2019.09-2023.06 (在读) (预计)", "2019.09-至今 (在读) (预计)"]) {
+    assert.equal(helpers.pickerDate(start, raw), "", `double note start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `double note end: ${raw}`);
+    assert.equal(helpers.valueShape(raw), "", `double note shape: ${raw}`);
+  }
+  assert.equal(helpers.datePart("Sep 2023 (在读) (预计)", "month", { label: "毕业月份" }), "");
+  assert.equal(helpers.numericDateText("5 Sep 2000 (预计)"), "5 Sep 2000 (预计)");
+  assert.equal(helpers.numericDateText("Sep 2023 (预计)"), "Sep 2023 (预计)");
+  assert.equal(helpers.numericDateText("Sep 2023 (在读) (预计)"), "Sep 2023 (在读) (预计)");
+  assert.equal(helpers.pickerDate(end, "Sep 2023（预计）"), "2023-09");
+  assert.equal(helpers.pickerDate(start, "Sep 2023 预计毕业"), "");
+  assert.equal(helpers.pickerDate(end, "Sep 2023 预计毕业"), "");
+  assert.equal(helpers.normalizeDateValue("Sep 2023 预计毕业", "month"), "Sep 2023 预计毕业");
+  assert.equal(helpers.numericDateText("Sep 2023 预计毕业"), "Sep 2023 预计毕业");
+  assert.equal(helpers.valueShape("Sep 2023 预计毕业"), "");
+  assert.equal(helpers.datePart("Sep 2023 预计毕业", "month", { label: "毕业月份" }), "");
+  assert.equal(helpers.pickerDate(end, "Sep 2023（预计毕业）"), "2023-09");
+  assert.equal(helpers.valueShape("2023.06 预计毕业"), "");
+});
+
+test("#708 二轮评审回归：educationRecords 日期分支与 datetime-local 多空格", () => {
+  const profile = require("../extension/profile-fields.js");
+  const eduTargets = [
+    { fieldId: "s", label: "时间段（开始）", educationRange: "start", educationRangePair: "p", educationRangeUnique: true },
+    { fieldId: "e", label: "时间段（结束）", educationRange: "end", educationRangePair: "p", educationRangeUnique: true }
+  ];
+  const bossTargets = [
+    { fieldId: "s", label: "开始时间", inputType: "date-picker", pickerInputType: "month", bossEducation: { row: 0, role: "start", school: "虚构大学" } },
+    { fieldId: "e", label: "结束时间", inputType: "date-picker", pickerInputType: "month", bossEducation: { row: 0, role: "end", school: "虚构大学" } }
+  ];
+  for (const targets of [eduTargets, bossTargets]) {
+    for (const bad of ["2019.1²−2023.06", "2019.09-2023.06（在读）（预计）"]) {
+      const resume = [{ group: "教育经历", key: "学校名称", value: "虚构大学" }, { group: "教育经历", key: "起止时间", value: bad }];
+      assert.deepEqual(helpers.localRuleMatches(targets, resume, profile), [], `education blocked: ${bad}`);
+    }
+    for (const ok of ["2019.09-2023.06（全日制）", "2019.09-2023.06（在读）"]) {
+      const resume = [{ group: "教育经历", key: "学校名称", value: "虚构大学" }, { group: "教育经历", key: "起止时间", value: ok }];
+      assert.deepEqual(
+        helpers.localRuleMatches(targets, resume, profile).map(match => [match.fieldId, match.value]),
+        [["s", "2019-09"], ["e", "2023-06"]],
+        `education filled: ${ok}`
+      );
+    }
+    for (const presentEnd of ["至今（在读）", "至今（预计）"]) {
+      const resume = [
+        { group: "教育经历", key: "教育经历1-学校", value: "虚构大学" },
+        { group: "教育经历", key: "教育经历1-入学时间", value: "2019.09" },
+        { group: "教育经历", key: "教育经历1-毕业时间", value: presentEnd }
+      ];
+      assert.deepEqual(
+        helpers.localRuleMatches(targets, resume, profile).map(match => [match.fieldId, match.value]),
+        [["s", "2019-09"], ["e", "至今"]],
+        `separate present end filled: ${presentEnd}`
+      );
+    }
+    assert.deepEqual(
+      helpers.localRuleMatches(targets, [
+        { group: "教育经历", key: "教育经历1-学校", value: "虚构大学" },
+        { group: "教育经历", key: "教育经历1-入学时间", value: "2019.09" },
+        { group: "教育经历", key: "教育经历1-毕业时间", value: "至今（在读）（预计）" }
+      ], profile),
+      [],
+      "separate present end with double note blocked"
+    );
+  }
+
+  const dt = { label: "面试时间", inputType: "datetime-local" };
+  for (const raw of ["2026/07/15  14:30", "２０２６／０７／１５　　１４：３０", "2026年07月15日  14:30", "２０２６年０７月１５日　　１４：３０"]) {
+    assert.equal(helpers.pickerDate(dt, raw), "2026-07-15T14:30", `datetime-local picker: ${raw}`);
+    assert.equal(helpers.normalizeDateValue(raw, "datetime-local"), "2026-07-15T14:30", `datetime-local normalize: ${raw}`);
+  }
+});
