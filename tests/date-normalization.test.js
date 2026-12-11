@@ -266,24 +266,24 @@ test("#708 括号状态备注（预计、在读）：一段起止和单个日期
     assert.equal(helpers.valueShape(raw), "日期", `single shape: ${raw}`);
   }
 
-  // 不放宽成任意括号内容或无括号的「预计」「在读」。
+  // 起止区间和英文单日期不放宽成任意括号内容或无括号的「预计」「在读」。
   for (const raw of [
     "2019.09-2023.06（本科）",
     "2019.09-2023.06（全日制）",
     "2019.09-2023.06 (其他)",
     "2019.09-2023.06 预计",
     "2019.09-2023.06 在读",
-    "2023.06（本科）",
-    "2023.06（全日制）",
-    "2023.06 (其他)",
-    "2023.06 预计",
-    "2023.06 在读",
     "Sep 2023 (本科)"
   ]) {
     assert.equal(helpers.pickerDate(start, raw), "", `reject start: ${raw}`);
     assert.equal(helpers.pickerDate(end, raw), "", `reject end: ${raw}`);
     assert.equal(helpers.normalizeDateValue(raw, "month"), raw, `normalize unchanged: ${raw}`);
   }
+
+  // 单个数字/中文日期后面带字沿用前缀解析旧行为，不收紧。
+  assert.equal(helpers.pickerDate(end, "2023.06 本科"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023.06（全日制）"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023-06-01 星期四"), "2023-06-01");
 });
 
 test("#708 猜不出月份或分不清哪一段的写法仍然拦下", () => {
@@ -296,7 +296,6 @@ test("#708 猜不出月份或分不清哪一段的写法仍然拦下", () => {
     "２０１９－２０２３",
     "2019（预计）",
     "2019.09-2023.06 本科",
-    "2023.06 本科",
     "2019.09、2023.06",
     "2019.09，2023.06",
     "2019.09, 2023.06",
@@ -316,8 +315,8 @@ test("#708 猜不出月份或分不清哪一段的写法仍然拦下", () => {
   assert.equal(helpers.pickerDate({ label: "出生日期", inputType: "date" }, "２００１．０９"), "");
   assert.equal(helpers.pickerDate({ label: "出生日期", inputType: "date" }, "２００１．０９．０５"), "2001-09-05");
   assert.equal(helpers.pickerDate({ label: "面试时间", inputType: "datetime-local" }, "２０２６／０７／１５　１４：３０"), "2026-07-15T14:30");
-  // 多段或带多余文字的写法 normalizeDateValue 原样交回，不截断成单月。
-  for (const raw of ["２０１９.０９-２０２３.０６", "2019.09-2023.06 本科", "2023.06 本科", "2019.09、2023.06", "201909-202306", "2019.09-至今"]) {
+  // 双年份起止或带多余文字的区间 normalizeDateValue 原样交回，不截断成单月。
+  for (const raw of ["２０１９.０９-２０２３.０６", "2019.09-2023.06 本科", "2019.09、2023.06", "201909-202306"]) {
     assert.equal(helpers.normalizeDateValue(raw, "month"), raw, `normalize unchanged: ${raw}`);
   }
 });

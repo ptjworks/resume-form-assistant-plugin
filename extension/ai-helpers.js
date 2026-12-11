@@ -2340,7 +2340,7 @@
     const english = englishDateParts(text);
     if (english) return english;
 
-    const chineseMatch = text.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?(?:(?:T|\s+)(\d{1,2}):(\d{1,2})(?::\d{1,2}(?:\.\d+)?)?)?$/);
+    const chineseMatch = text.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?(?:[T\s](\d{1,2}):(\d{1,2}))?/);
     if (chineseMatch) {
       return {
         year: chineseMatch[1],
@@ -2352,7 +2352,7 @@
     }
 
     // 分隔符两边可以带空格（「2019 - 09」「2019. 09」，#301 北森）。
-    const separatorMatch = text.match(/^(\d{4})\s*[\/\-.]\s*(\d{1,2})(?:\s*[\/\-.]\s*(\d{1,2})(?!\d))?(?:(?:T|\s+)(\d{1,2}):(\d{1,2})(?::\d{1,2}(?:\.\d+)?)?Z?)?$/);
+    const separatorMatch = text.match(/^(\d{4})\s*[\/\-.]\s*(\d{1,2})(?:\s*[\/\-.]\s*(\d{1,2})(?!\d))?(?:[T\s](\d{1,2}):(\d{1,2}))?/);
     if (separatorMatch) {
       return {
         year: separatorMatch[1],
