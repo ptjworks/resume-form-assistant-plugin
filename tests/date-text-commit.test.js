@@ -1,0 +1,563 @@
+// #710 自研日期文本框慢提交（中建招聘 recruit.cscec.com 学历信息「入学时间」「毕业时间」）：
+// - 组件 A（hc-datetime-picker）：input 后带防抖才写入内部 model，失焦或回车 keyup（keyCode 13）时按 model 提交，
+//   防抖还没过就失焦会被清空。
+// - 组件 B（hc-input-datetime）：input 只更新内部变量，失焦或回车时只收纯数字日期（YYYY-MM-DD / YYYY/M/D / YYYYMMDD / YYYY-MM），
+//   汉字、字母或点号分隔会被判格式不对并清空。
+// 在 jsdom 里用事件和计时器模拟两种组件，不注入网页主世界，等待时间通过 deps 注入缩短。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { JSDOM } = require("jsdom");
+
+const ROOT = path.join(__dirname, "..", "extension");
+const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
+
+function layout(w) {
+  const rectOf = (el) => {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      const css = w.getComputedStyle(node);
+      if (node.hidden || css.display === "none" || css.visibility === "hidden") return null;
+    }
+    return { top: 10, left: 10, width: 300, height: 30, right: 310, bottom: 40, x: 10, y: 10, toJSON() { return this; } };
+  };
+  const empty = { top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() { return this; } };
+  w.Element.prototype.getBoundingClientRect = function () { return rectOf(this) || empty; };
+  w.Element.prototype.getClientRects = function () { const rect = rectOf(this); return rect ? [rect] : []; };
+  w.Element.prototype.scrollIntoView = function () {};
+  for (const side of ["Width", "Height"]) {
+    Object.defineProperty(w.HTMLElement.prototype, `offset${side}`, {
+      configurable: true,
+      get() { return rectOf(this) ? (side === "Width" ? 300 : 30) : 0; }
+    });
+  }
+}
+
+function page(t, body, resume = [], { dateDebounceMs = 60, textCommitWaitMs = 10 } = {}) {
+  const dom = new JSDOM(`<!doctype html><html><body><form>${body}</form></body></html>`,
+    { runScripts: "outside-only", pretendToBeVisual: true, url: "https://forms.example.test/apply" });
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  Object.defineProperty(w.document, "readyState", { get: () => "loading", configurable: true });
+  const listen = w.document.addEventListener.bind(w.document);
+  w.document.addEventListener = (type, ...rest) => (type === "DOMContentLoaded" ? undefined : listen(type, ...rest));
+  w.__RESUME_PRO_TEST__ = true;
+  w.confirm = () => true;
+  const answers = Object.fromEntries(resume);
+  const template = { id: "t", name: "虚构模板", groups: [{ name: "教育经历", fields: resume.map(([key, value]) => ({ key, value })) }] };
+  const data = {
+    templates: [{ id: "t", name: "虚构模板", fieldCount: resume.length }],
+    activeTemplate: template,
+    profile: { values: {}, family: [], custom: [] },
+    profileRevision: 0
+  };
+  const reports = [];
+  w.chrome = {
+    runtime: {
+      id: "test-extension",
+      getURL: (file) => `chrome-extension://test-extension/${file}`,
+      getManifest: () => ({ version: "0.5.3" }),
+      onMessage: { addListener() {} },
+      sendMessage: async (message) => {
+        if (message.type === "FEEDBACK_AUTO") { reports.push(message.report.diagnostics); return null; }
+        if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data };
+        if (["ENSURE_AI_HOST", "AI_HOST_READY"].includes(message.type)) return { ready: true };
+        if (message.type === "AI_FILL") {
+          const matches = message.formFields
+            .filter((field) => answers[field.label] !== undefined)
+            .map((field) => ({ fieldId: field.fieldId, value: answers[field.label] }));
+          return {
+            success: true,
+            matches,
+            diagnostics: { ruleMatches: 0, aiFields: message.formFields.length, aiMatches: matches.length, promptBytes: 100, errorCode: "none" }
+          };
+        }
+        return {};
+      }
+    },
+    storage: {
+      local: { get: async () => ({}), set: async () => {} },
+      session: { get: async () => ({}), set: async () => {} },
+      onChanged: { addListener() {} }
+    }
+  };
+  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  const helpers = w.ResumeProHighlightTest;
+  helpers.setTextCommitWaitMs(textCommitWaitMs);
+  helpers.setDateDebounceWaitMs(dateDebounceMs);
+  helpers.setOverlayWindowMs?.(50);
+  const ui = {
+    status: { textContent: "", className: "" },
+    diag: { value: "" },
+    cancel: { hidden: true, disabled: false, onclick: null },
+    fill: { disabled: false, textContent: "" }
+  };
+  const parts = {
+    "#resume-pro-status": ui.status,
+    "#resume-pro-diagnostics": { hidden: true, open: false },
+    "#resume-pro-diagnostics-text": ui.diag,
+    "#resume-pro-cancel-fill": ui.cancel,
+    "#resume-pro-ai-fill": ui.fill
+  };
+  helpers.setShadowRoot({ querySelectorAll: () => [], querySelector: (selector) => parts[selector] || null });
+  const input = (id) => w.document.getElementById(id);
+  return {
+    w, doc: w.document, ui, reports, helpers, input,
+    set: (id, value, options = { fill: true }) => helpers.setElementValue({ kind: "element", element: input(id), controlKind: "text" }, value,
+      undefined, undefined, undefined, options),
+    operate: (id, value, options = {}) => helpers.operateControl({ kind: "element", element: input(id), controlKind: "text" }, value, options),
+    reason: (id) => helpers.textFillFailureReason(input(id)),
+    run: () => helpers.handleAiFillClick({ currentTarget: ui.fill })
+  };
+}
+
+// 规范纯数字日期：只认 YYYY-MM-DD、YYYY/M/D、YYYYMMDD、YYYY-MM；格式配成 yyyy-MM 时截去日。
+function normalizeNumericDate(raw, format = "yyyy-MM-dd") {
+  const s = String(raw ?? "").trim();
+  let hit = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s)
+    || /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(s)
+    || /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  let y, m, d;
+  if (hit) {
+    [, y, m, d] = hit;
+  } else {
+    hit = /^(\d{4})-(\d{1,2})$/.exec(s);
+    if (!hit) return "";
+    [, y, m] = hit;
+    d = "01";
+  }
+  const yi = Number(y), mi = Number(m), di = Number(d);
+  const real = new Date(yi, mi - 1, di);
+  if (yi < 1900 || yi > 2100 || real.getFullYear() !== yi || real.getMonth() !== mi - 1 || real.getDate() !== di) return "";
+  const mm = String(mi).padStart(2, "0");
+  const dd = String(di).padStart(2, "0");
+  return format === "yyyy-MM" ? `${y}-${mm}` : `${y}-${mm}-${dd}`;
+}
+
+// 假组件 A：模拟 hc-datetime-picker（ng-model-options debounce + blur / Enter keyup 调 autoFillDate）。
+function mountDebouncedDate(t, input, { debounceMs = 35, format = "yyyy-MM-dd", asyncBlur = false } = {}) {
+  let model = input.value;
+  let timer = null;
+  const log = [];
+  t.after(() => clearTimeout(timer));
+  const autoFillDate = (trigger) => {
+    log.push(`${trigger}:${model}`);
+    if (!model) {
+      input.value = "";
+      return;
+    }
+    const normalized = normalizeNumericDate(model, format);
+    model = normalized;
+    input.value = normalized;
+  };
+  input.addEventListener("input", () => {
+    const typed = input.value;
+    log.push(`input:${typed}`);
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      model = typed;
+      log.push(`debounce:${model}`);
+    }, debounceMs);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.keyCode === 13) log.push(`keydown:${event.key}:${event.keyCode}:${event.which}`);
+  });
+  input.addEventListener("keyup", (event) => {
+    if (event.keyCode === 13) {
+      log.push(`keyup:${event.key}:${event.keyCode}:${event.which}`);
+      autoFillDate("enter");
+    }
+  });
+  input.addEventListener("blur", () => {
+    if (asyncBlur) setTimeout(() => autoFillDate("blur"), 0);
+    else autoFillDate("blur");
+  });
+  return { get model() { return model; }, log };
+}
+
+// 假组件 B：模拟 hc-input-datetime（input 只记内部变量，blur 或回车时校验纯数字日期并规范写回，否则清空）。
+function mountStrictDate(input, { format = "yyyy-MM-dd", asyncBlur = false } = {}) {
+  let draft = input.value;
+  let committed = input.value;
+  const log = [];
+  const commit = (trigger) => {
+    const normalized = normalizeNumericDate(draft, format);
+    log.push(`${trigger}:${draft}->${normalized}`);
+    committed = normalized;
+    draft = normalized;
+    input.value = normalized;
+  };
+  input.addEventListener("input", () => {
+    draft = input.value;
+    log.push(`input:${draft}`);
+  });
+  input.addEventListener("keyup", (event) => {
+    if (event.keyCode === 13) commit("enter");
+  });
+  input.addEventListener("blur", () => {
+    if (asyncBlur) setTimeout(() => commit("blur"), 0);
+    else commit("blur");
+  });
+  return { get committed() { return committed; }, log };
+}
+
+// 用 control-adapters（不传 retryDateText）模拟改动前的普通文本框写入，确认两种组件改动前都写不进。
+function createBaselineOperator(w, { dateDebounceMs = 60, retryDateText = null, timeoutMs = 120, withSuggest = true } = {}) {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  if (!withSuggest) w.ResumeProCustomControls = null;
+  return w.ResumeProControls.create({
+    helpers: w.ResumeProAIHelpers,
+    timeoutMs,
+    settleMs: 20,
+    dateDebounceMs,
+    isVisible: (el) => !el.closest("[hidden]"),
+    normalizeText: (el, value) => String(value ?? ""),
+    sameTextValue: (el, current, expected) => w.ResumeProHighlightTest.sameTextValue(el, current, expected),
+    runTextLifecycle: async (el, value, sequential, guard, didWrite) => {
+      el.focus();
+      await tick();
+      if (!guard()) return false;
+      const setter = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, "value").set;
+      didWrite();
+      setter.call(el, value);
+      el.dispatchEvent(new w.Event("input", { bubbles: true }));
+      el.dispatchEvent(new w.Event("change", { bubbles: true }));
+      await tick();
+      if (!guard()) return false;
+      el.blur();
+      return true;
+    },
+    waitTextCommit: () => new Promise((resolve) => setTimeout(resolve, 10)),
+    inspectText: (el, expected, committed) => (
+      (el.value === expected || w.ResumeProHighlightTest.sameTextValue(el, el.value, expected))
+        ? { ok: true, reason: "" }
+        : { ok: false, reason: committed ? "value_reverted" : "value_not_committed" }
+    ),
+    replayFocusBlur: async () => {},
+    prefersSequential: () => false,
+    dispatchTextInput: (el, data) => el.dispatchEvent(new w.InputEvent("input", { bubbles: true, inputType: "insertText", data: String(data ?? "") })),
+    ...(retryDateText ? { retryDateText } : {})
+  });
+}
+
+test("#710 component A (debounced hc-datetime-picker): fails before retry, succeeds after waiting debounce + Enter + blur", async (t) => {
+  const html = `<div class="form-item field-begin_date"><label for="start">入学时间</label>
+    <div class="hc-datetime-picker"><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div></div>`;
+
+  // 改动前：没有日期慢提交重试时，写完马上 blur，防抖没过、model 为空，框被清空。
+  const before = page(t, html, [], { dateDebounceMs: 60 });
+  const beforeComp = mountDebouncedDate(t, before.input("start"), { debounceMs: 35 });
+  const baseline = createBaselineOperator(before.w, { withSuggest: false });
+  const oldResult = await baseline.operate({ kind: "element", element: before.input("start"), controlKind: "text" }, "2020-09-01");
+  assert.equal(oldResult.ok, false);
+  assert.equal(oldResult.reason, "value_not_committed");
+  assert.equal(before.input("start").value, "");
+  assert.equal(beforeComp.model, "");
+
+  // 即使保留 suggest，资料为「2019.09」时改动前仍因未换数字写法而写不进。
+  const beforeWithSuggest = page(t, html, [], { dateDebounceMs: 60 });
+  const beforeSuggestComp = mountDebouncedDate(t, beforeWithSuggest.input("start"), { debounceMs: 35 });
+  const baselineSuggest = createBaselineOperator(beforeWithSuggest.w, { timeoutMs: 80 });
+  const oldDotResult = await baselineSuggest.operate({ kind: "element", element: beforeWithSuggest.input("start"), controlKind: "text" }, "2019.09");
+  assert.equal(oldDotResult.ok, false);
+  assert.equal(oldDotResult.reason, "value_not_committed");
+  assert.equal(beforeWithSuggest.input("start").value, "");
+  assert.equal(beforeSuggestComp.model, "");
+
+  // 改动后：聚焦 -> 原生 setter 写值 -> input -> 等过防抖 -> Enter keydown/keyup -> blur，成功提交。
+  const started = Date.now();
+  const after = page(t, html, [], { dateDebounceMs: 65 });
+  const afterComp = mountDebouncedDate(t, after.input("start"), { debounceMs: 35 });
+  assert.equal(await after.set("start", "2020-09-01"), true, after.reason("start"));
+  assert.equal(after.input("start").value, "2020-09-01");
+  assert.equal(afterComp.model, "2020-09-01");
+  assert.equal(after.reason("start"), "");
+  assert.ok(Date.now() - started < 800, "debounce wait was shortened via deps");
+
+  // 验证事件顺序：第二次 input -> 防抖落地 -> Enter keydown -> Enter keyup -> blur。
+  const debounceAt = afterComp.log.lastIndexOf("debounce:2020-09-01");
+  const keydownAt = afterComp.log.indexOf("keydown:Enter:13:13");
+  const keyupAt = afterComp.log.indexOf("keyup:Enter:13:13");
+  const lastBlurAt = afterComp.log.lastIndexOf("blur:2020-09-01");
+  assert.ok(debounceAt >= 0, afterComp.log.join(", "));
+  assert.ok(keydownAt > debounceAt, afterComp.log.join(", "));
+  assert.ok(keyupAt > keydownAt, afterComp.log.join(", "));
+  assert.ok(lastBlurAt > keyupAt, afterComp.log.join(", "));
+});
+
+test("#710 component B (hc-input-datetime): rejects Chinese/English/dotted text before retry, commits numeric rewrite after retry", async (t) => {
+  const html = `<div class="form-item"><label for="d1">入学时间</label><input id="d1" class="component-input-inner" placeholder="请输入入学时间"></div>
+    <div class="form-item"><label for="d2">毕业时间</label><input id="d2" class="component-input-inner" placeholder="请输入毕业时间"></div>
+    <div class="form-item"><label for="d3">开始时间</label><input id="d3" class="component-input-inner" placeholder="请输入开始时间"></div>
+    <div class="form-item"><label for="d4">结束时间</label><input id="d4" class="component-input-inner" placeholder="请输入结束时间"></div>`;
+
+  // 改动前：带汉字、字母或点号的写法被判格式不对并清空。
+  const before = page(t, html, [], { dateDebounceMs: 30 });
+  const b1 = mountStrictDate(before.input("d1"));
+  const b2 = mountStrictDate(before.input("d2"));
+  const baseline = createBaselineOperator(before.w);
+  for (const [id, raw, comp] of [["d1", "2019年9月", b1], ["d2", "Sep 2020", b2]]) {
+    const res = await baseline.operate({ kind: "element", element: before.input(id), controlKind: "text" }, raw);
+    assert.equal(res.ok, false, raw);
+    assert.equal(res.reason, "value_not_committed", raw);
+    assert.equal(before.input(id).value, "", raw);
+    assert.equal(comp.committed, "", raw);
+  }
+
+  // 改动后：四种写法（2019.09、2019年9月、2020年9月1日、Sep 2020）都重写成数字横线写法并成功提交。
+  const after = page(t, html, [], { dateDebounceMs: 25 });
+  const c1 = mountStrictDate(after.input("d1"));
+  const c2 = mountStrictDate(after.input("d2"));
+  const c3 = mountStrictDate(after.input("d3"));
+  const c4 = mountStrictDate(after.input("d4"));
+  const cases = [
+    ["d1", "2019.09", "2019-09-01", c1],
+    ["d2", "2019年9月", "2019-09-01", c2],
+    ["d3", "2020年9月1日", "2020-09-01", c3],
+    ["d4", "Sep 2020", "2020-09-01", c4]
+  ];
+  for (const [id, raw, expected, comp] of cases) {
+    assert.equal(await after.set(id, raw), true, `${raw}: ${after.reason(id)}`);
+    assert.equal(after.input(id).value, expected, raw);
+    assert.equal(comp.committed, expected, raw);
+  }
+});
+
+test("#710 dayDefaulted follows formatDateText semantics and stays off when component truncates to yyyy-MM", async (t) => {
+  const html = `<div class="form-item"><label for="start">入学时间</label><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div>
+    <div class="form-item"><label for="end">毕业时间</label><input id="end" class="component-input-inner" placeholder="请输入毕业时间"></div>`;
+
+  // yyyy-MM-dd：两项年月资料都按 1 日补齐，状态栏说明 2 项按 1 日填写。
+  const pDay = page(t, html, [["入学时间", "2019.09"], ["毕业时间", "2023年6月"]], { dateDebounceMs: 55 });
+  mountDebouncedDate(t, pDay.input("start"), { debounceMs: 25, format: "yyyy-MM-dd" });
+  mountStrictDate(pDay.input("end"), { format: "yyyy-MM-dd" });
+  const rDay = await pDay.run();
+  assert.equal(rDay.filledCount, 2);
+  assert.equal(pDay.input("start").value, "2019-09-01");
+  assert.equal(pDay.input("end").value, "2023-06-01");
+  assert.equal(pDay.ui.status.textContent, "已填写 2 个字段（2 项日期资料里只有年月，已按 1 日填写）。");
+
+  // yyyy-MM：页面截去日只留 2019-09 / 2023-06，按日期比对仍算写上，且不误报「已按 1 日填写」。
+  const pMonth = page(t, html, [["入学时间", "2019.09"], ["毕业时间", "2023年6月15日"]], { dateDebounceMs: 55 });
+  mountDebouncedDate(t, pMonth.input("start"), { debounceMs: 25, format: "yyyy-MM" });
+  mountStrictDate(pMonth.input("end"), { format: "yyyy-MM" });
+  const rMonth = await pMonth.run();
+  assert.equal(rMonth.filledCount, 2);
+  assert.equal(pMonth.input("start").value, "2019-09");
+  assert.equal(pMonth.input("end").value, "2023-06");
+  assert.equal(pMonth.ui.status.textContent, "已填写 2 个字段。");
+});
+
+test("#710 placeholder format is respected during retry (and Chinese placeholder switches to dashes)", async (t) => {
+  const html = `<div class="form-item"><label for="ym">入学时间</label><input id="ym" placeholder="YYYY-MM"></div>
+    <div class="form-item"><label for="slash">毕业时间</label><input id="slash" placeholder="YYYY/MM/DD"></div>
+    <div class="form-item"><label for="zh">出生年月</label><input id="zh" placeholder="YYYY年MM月"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 55 });
+  const cYm = mountDebouncedDate(t, p.input("ym"), { debounceMs: 25, format: "yyyy-MM" });
+  const cSlash = mountStrictDate(p.input("slash"), { format: "yyyy-MM-dd" });
+  const cZh = mountStrictDate(p.input("zh"), { format: "yyyy-MM" });
+
+  assert.equal(await p.set("ym", "2019.09"), true, p.reason("ym"));
+  assert.equal(p.input("ym").value, "2019-09");
+  assert.ok(cYm.log.includes("input:2019-09"));
+
+  assert.equal(await p.set("slash", "2023年6月1日"), true, p.reason("slash"));
+  assert.equal(p.input("slash").value, "2023-06-01");
+  // 重写时按占位写的是 2023/06/01，组件规范回 2023-06-01，按日期核对通过。
+  assert.ok(cSlash.log.includes("input:2023/06/01"), cSlash.log.join(", "));
+
+  assert.equal(await p.set("zh", "1998-06"), true, p.reason("zh"));
+  assert.equal(p.input("zh").value, "1998-06");
+  // 占位是中文年月，第一次写 1998年06月被拒，重试改写横线 1998-06 并成功提交。
+  assert.ok(cZh.log.includes("input:1998-06"), cZh.log.join(", "));
+});
+
+test("#710 date class shape within 4 single-input ancestors triggers retry even without date keywords in label/placeholder", async (t) => {
+  const html = `<div class="field-begin_date"><div class="wrap-1"><div class="wrap-2"><div class="wrap-3">
+      <input id="by-class" class="component-input-inner" placeholder="请输入"></div></div></div></div>
+    <div class="field-begin_date"><div class="w1"><div class="w2"><div class="w3"><div class="w4">
+      <input id="too-deep" class="component-input-inner" placeholder="请输入"></div></div></div></div></div>
+    <div class="field-begin_date"><input id="sibling-a" placeholder="请输入"><input id="sibling-b" placeholder="请输入"></div>
+    <div class="candidate-field"><input id="candidate" placeholder="请输入"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 55 });
+  mountDebouncedDate(t, p.input("by-class"), { debounceMs: 25, format: "yyyy-MM" });
+  const deep = mountDebouncedDate(t, p.input("too-deep"), { debounceMs: 25 });
+  const sib = mountDebouncedDate(t, p.input("sibling-a"), { debounceMs: 25 });
+  const cand = mountDebouncedDate(t, p.input("candidate"), { debounceMs: 25 });
+
+  // 4 层以内且只装着它一个输入框：识别为日期框，重试成功（含页面截成 yyyy-MM 的按日期核对）。
+  assert.equal(await p.set("by-class", "2019年9月"), true, p.reason("by-class"));
+  assert.equal(p.input("by-class").value, "2019-09");
+
+  // 超过 4 层、多输入框祖先、类名只有 candidate 的，都不触发日期重试。
+  for (const [id, comp] of [["too-deep", deep], ["sibling-a", sib], ["candidate", cand]]) {
+    assert.equal(await p.set(id, "2019年9月"), false, id);
+    assert.equal(comp.log.some((entry) => entry.startsWith("keyup:Enter")), false, `${id} should not trigger date retry: ${comp.log.join(", ")}`);
+  }
+});
+
+test("#710 value_reverted triggers date retry only when box is empty or restored to previous value", async (t) => {
+  const html = `<div class="form-item"><label for="a">入学时间</label><input id="a" placeholder="请输入入学时间"></div>
+    <div class="form-item"><label for="b">毕业时间</label><input id="b" value="2018-01-01" placeholder="请输入毕业时间"></div>
+    <div class="form-item"><label for="c">出生日期</label><input id="c" placeholder="请输入出生日期"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 55 });
+  // a：异步失焦清空（value_reverted + empty）-> 触发重试并成功。
+  mountDebouncedDate(t, p.input("a"), { debounceMs: 25, asyncBlur: true });
+  // b：异步失焦退回原值 2018-01-01（value_reverted + previous）-> 触发重试并成功。
+  mountDebouncedDate(t, p.input("b"), { debounceMs: 25, asyncBlur: true });
+  // c：异步失焦改成另一个日期 1998-07-01（value_reverted + other）-> 不触发日期重试。
+  const otherEvents = [];
+  p.input("c").addEventListener("keydown", (event) => { if (event.key === "Enter") otherEvents.push("enter"); });
+  p.input("c").addEventListener("blur", () => setTimeout(() => { p.input("c").value = "1998-07-01"; }, 0));
+
+  assert.equal(await p.set("a", "2020-09-01"), true, p.reason("a"));
+  assert.equal(p.input("a").value, "2020-09-01");
+  assert.equal(await p.set("b", "2024-06-01"), true, p.reason("b"));
+  assert.equal(p.input("b").value, "2024-06-01");
+  assert.equal(await p.set("c", "1998-06-01"), false);
+  assert.equal(p.reason("c"), "value_reverted");
+  assert.deepEqual(otherEvents, []);
+});
+
+test("#710 non-date box refusing input, non-date value, readonly, and sequential inputs never trigger date retry", async (t) => {
+  const html = `<div class="form-item"><label for="plain">工号</label><input id="plain"></div>
+    <div class="form-item"><label for="grad">毕业时间</label><input id="grad"></div>
+    <div class="form-item"><label for="ro">入学时间</label><input id="ro" readonly></div>
+    <div class="form-item"><label for="phone">注册时间</label><input id="phone" name="phone"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 60 });
+  const enters = { plain: 0, grad: 0, ro: 0, phone: 0 };
+  for (const id of Object.keys(enters)) {
+    const el = p.input(id);
+    el.addEventListener("keyup", (event) => { if (event.keyCode === 13) enters[id] += 1; });
+    el.addEventListener("blur", () => { el.value = ""; });
+  }
+
+  assert.equal(await p.set("plain", "2020-09-01"), false);
+  assert.equal(p.reason("plain"), "value_not_committed");
+  assert.equal(await p.set("grad", "至今"), false);
+  assert.equal(p.reason("grad"), "value_not_committed");
+  assert.equal(await p.set("ro", "2020-09-01"), false);
+  assert.equal(p.reason("ro"), "readonly_picker");
+  assert.equal(await p.set("phone", "2020-09-01"), false);
+  assert.equal(p.reason("phone"), "value_not_committed");
+
+  assert.deepEqual(enters, { plain: 0, grad: 0, ro: 0, phone: 0 });
+});
+
+test("#710 date retry runs at most once, runs before suggest, and falls back to existing logic when it fails", async (t) => {
+  const html = `<div class="form-item"><label for="dead">入学时间</label><input id="dead"></div>
+    <div class="form-item"><label for="sugg">毕业时间</label><input id="sugg"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 25 });
+
+  // 永远清空的日期框：只重试一次（只发 1 次回车 keyup），保留原有 value_not_committed 诊断。
+  const dead = p.input("dead");
+  let deadEnters = 0;
+  dead.addEventListener("keyup", (event) => { if (event.keyCode === 13) deadEnters += 1; });
+  dead.addEventListener("blur", () => { dead.value = ""; });
+  assert.equal(await p.set("dead", "2020年9月1日"), false);
+  assert.equal(p.reason("dead"), "value_not_committed");
+  assert.equal(deadEnters, 1);
+
+  // 既是日期文案又是联想框：先走日期重试（1 次回车），没成再退回 suggest 点选建议。
+  const sugg = p.input("sugg");
+  let model = "";
+  let dropdown = null;
+  const order = [];
+  const close = () => { dropdown?.remove(); dropdown = null; };
+  sugg.addEventListener("keyup", (event) => {
+    if (event.keyCode === 13) order.push("date-enter");
+  });
+  sugg.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") order.push("suggest-type");
+  });
+  sugg.addEventListener("input", () => {
+    const q = sugg.value;
+    setTimeout(() => {
+      close();
+      if (!q || p.doc.activeElement !== sugg || order.indexOf("suggest-type") < 0) return;
+      dropdown = p.doc.createElement("div");
+      dropdown.className = "option-suggest";
+      const row = p.doc.createElement("div");
+      row.textContent = "2023-06-01";
+      row.addEventListener("click", () => {
+        order.push("suggest-pick");
+        model = "2023-06-01";
+        sugg.value = "2023-06-01";
+        close();
+      });
+      dropdown.append(row);
+      p.doc.body.append(dropdown);
+    }, 15);
+  });
+  sugg.addEventListener("blur", () => {
+    close();
+    sugg.value = model;
+  });
+  assert.equal(await p.set("sugg", "2023-06-01"), true, p.reason("sugg"));
+  assert.equal(sugg.value, "2023-06-01");
+  assert.equal(order.filter((item) => item === "date-enter").length, 1);
+  assert.ok(order.indexOf("date-enter") < order.indexOf("suggest-type"), order.join(", "));
+  assert.ok(order.includes("suggest-pick"), order.join(", "));
+});
+
+test("#710 default debounce constant is 1000ms, injectable via deps, and stops promptly on cancel or disconnect", async (t) => {
+  const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" type="search"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 500 });
+  assert.equal(p.w.ResumeProControls.DATE_DEBOUNCE_WAIT_MS, 1000);
+
+  // 通过 control-adapters 的 deps.dateDebounceMs 直接注入缩短等待（也覆盖 type=search 输入框）。
+  const el = p.input("d");
+  const comp = mountDebouncedDate(t, el, { debounceMs: 25 });
+  const customOp = createBaselineOperator(p.w, {
+    dateDebounceMs: 55,
+    retryDateText: () => ({ value: "2020-09-01" })
+  });
+  const t0 = Date.now();
+  const ok = await customOp.operate({ kind: "element", element: el, controlKind: "text" }, "2020年9月1日");
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal(el.value, "2020-09-01");
+  assert.equal(comp.model, "2020-09-01");
+  assert.ok(Date.now() - t0 < 500, `expected shortened wait, took ${Date.now() - t0}ms`);
+
+  // 等待防抖期间用户取消：立即停下，不派发回车。
+  el.value = "";
+  let entersAfterCancel = 0;
+  el.addEventListener("keydown", (event) => { if (event.key === "Enter") entersAfterCancel += 1; });
+  let active = true;
+  const slowOp = createBaselineOperator(p.w, {
+    dateDebounceMs: 1000,
+    retryDateText: () => ({ value: "2021-09-01" })
+  });
+  let inputs = 0;
+  el.addEventListener("input", () => {
+    inputs += 1;
+    if (inputs === 2) setTimeout(() => { active = false; }, 30);
+  });
+  const cancelStart = Date.now();
+  const cancelled = await slowOp.operate({ kind: "element", element: el, controlKind: "text" }, "2021-09-01", {
+    isCurrent: () => active
+  });
+  assert.equal(cancelled.ok, false);
+  assert.equal(cancelled.reason, "cancelled");
+  assert.equal(entersAfterCancel, 0);
+  assert.ok(Date.now() - cancelStart < 500, `cancel hung for ${Date.now() - cancelStart}ms`);
+
+  // 等待防抖期间页面移除节点：立即停下并报 element_disconnected，不派发回车。
+  el.value = "";
+  active = true;
+  inputs = 0;
+  let entersAfterRemove = 0;
+  el.addEventListener("keydown", (event) => { if (event.key === "Enter") entersAfterRemove += 1; });
+  const removeOnSecondInput = () => {
+    if (inputs === 2) setTimeout(() => { el.remove(); }, 30);
+  };
+  el.addEventListener("input", removeOnSecondInput);
+  const removeStart = Date.now();
+  const detached = await slowOp.operate({ kind: "element", element: el, controlKind: "text" }, "2022-09-01");
+  assert.equal(detached.ok, false);
+  assert.equal(detached.reason, "element_disconnected");
+  assert.equal(entersAfterRemove, 0);
+  assert.ok(Date.now() - removeStart < 500, `disconnect hung for ${Date.now() - removeStart}ms`);
+});

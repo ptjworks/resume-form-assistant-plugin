@@ -3,6 +3,8 @@
   // These are the shared #219 types. Component libraries are implementation details,
   // never new control kinds or instructions supplied by a model.
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
+  // #710 自研日期文本框重试时的默认防抖等待（长于常见的 800ms ng-model-options 防抖），可通过 deps 注入缩短。
+  const DATE_DEBOUNCE_WAIT_MS = 1000;
   function cleanHints(hints) {
     const clean = {};
     if (!hints || typeof hints !== 'object') return clean;
@@ -43,6 +45,7 @@
     const now = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     const settleMs = () => deps.getSettleMs ? deps.getSettleMs() : deps.settleMs ?? 250;
+    const dateDebounceMs = () => (deps.getDateDebounceMs ? deps.getDateDebounceMs() : deps.dateDebounceMs) ?? DATE_DEBOUNCE_WAIT_MS;
     const checks = new WeakMap();
     const timeoutMs = deps.timeoutMs ?? 2000;
     const visible = el => {
@@ -224,6 +227,57 @@
       return current === expected || Boolean(deps.sameTextValue?.(el, current, expected));
     }
 
+    async function waitWhileActive(ctx, ms) {
+      if (ms <= 0) return stop(ctx);
+      const start = now();
+      while (true) {
+        const reason = stop(ctx);
+        if (reason) return reason;
+        const left = ms - (now() - start);
+        if (left <= 0) return '';
+        await delay(Math.min(20, left));
+      }
+    }
+
+    function pressEnter(el, ctx) {
+      const ViewKeyboardEvent = el.ownerDocument?.defaultView?.KeyboardEvent || (typeof KeyboardEvent === 'function' ? KeyboardEvent : null);
+      if (!ViewKeyboardEvent) return '';
+      const init = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      el.dispatchEvent(new ViewKeyboardEvent('keydown', init));
+      const stopped = stop(ctx);
+      if (stopped) return stopped;
+      el.dispatchEvent(new ViewKeyboardEvent('keyup', init));
+      return '';
+    }
+
+    // #710 自研日期文本框慢提交重试：聚焦、原生 setter 写纯数字日期、派发 input、等过防抖、回车（keydown+keyup）、失焦并等提交后核对。
+    async function retryDateCommit(ctx, dateText) {
+      let stopped = stop(ctx, true);
+      if (stopped) return { stopped };
+      focus(ctx.el);
+      await delay(0);
+      stopped = stop(ctx, true);
+      if (stopped) return { stopped };
+      write(ctx.el, dateText, ctx);
+      if (deps.dispatchTextInput) deps.dispatchTextInput(ctx.el, dateText);
+      else ctx.el.dispatchEvent(new (ctx.el.ownerDocument?.defaultView?.Event || Event)('input', { bubbles: true }));
+      stopped = await waitWhileActive(ctx, Math.max(0, Number(dateDebounceMs()) || 0));
+      if (stopped) return { stopped };
+      stopped = pressEnter(ctx.el, ctx);
+      if (stopped) return { stopped };
+      stopped = stop(ctx);
+      if (stopped) return { stopped };
+      ctx.options.beforeDismiss?.();
+      blur(ctx.el);
+      const dateExpected = deps.normalizeText(ctx.el, dateText);
+      const committed = shows(ctx.el, dateExpected);
+      await deps.waitTextCommit();
+      stopped = stop(ctx);
+      if (stopped) return { stopped };
+      const verdict = deps.inspectText(ctx.el, dateExpected, committed);
+      return { verdict, expected: dateExpected, committed };
+    }
+
     // 写入被拒时框里剩下的是什么（#399 #405）：空、写之前的值或别的值。只给这三个词，不带值本身。
     const rejected = reason => ['value_not_committed', 'value_reverted'].includes(reason);
     function leftover(el, previous) {
@@ -271,14 +325,33 @@
         if (stopped) return result(false, stopped, ctx);
         verdict = deps.inspectText(ctx.el, expected, String(ctx.el.value ?? '') === expected);
       }
+      const plainInput = ctx.kind === 'text' && isInput(ctx.el) && ['text', 'search'].includes(ctx.el.type) && !readonly;
+      const sequential = Boolean(deps.prefersSequential?.(ctx.el));
+      let current = String(ctx.el.value ?? '');
+      // #710 打字后有防抖、失焦或回车才提交的自研日期文本框：只重试一次，先于 suggest；没成再按原有逻辑和诊断口径走。
+      const dateRejected = !verdict.ok && (verdict.reason === 'value_not_committed'
+        || (verdict.reason === 'value_reverted' && (!current.trim() || current === previous)));
+      const dateRetry = !shown && plainInput && !sequential && dateRejected ? deps.retryDateText?.(ctx.el, value) : null;
+      if (dateRetry?.value) {
+        const retried = await retryDateCommit(ctx, dateRetry.value);
+        if (retried.stopped) return result(false, retried.stopped, ctx);
+        if (retried.verdict.ok || !rejected(retried.verdict.reason)) {
+          typed = dateRetry.value;
+          expected = retried.expected;
+          ctx.acceptedOnce = retried.committed;
+          verdict = retried.verdict;
+          if (dateRetry.dayDefaulted && (!dateParts(ctx.el.value) || Boolean(dateParts(ctx.el.value).d))) {
+            ctx.observed = { ...ctx.observed, dayDefaulted: true };
+          }
+        }
+        current = String(ctx.el.value ?? '');
+      }
       // #301 写不进的普通文本框（大易 hotjob 的学校、专业，51job）：可能是只认从建议里选的联想框，框上没有任何下拉标记。
       // 保持焦点、带按键再打一次字，等贴着它新冒出来的建议，只点和要填的字相同的一项；点了或者没有建议框，都失焦再核对。
       // #577 有的框先显示了输入的字，再把它清空。写入时冒出过弹层才重试；选项仍须来自这次打字的新列表。
-      const current = String(ctx.el.value ?? '');
       const afterRollback = verdict.reason === 'value_reverted' && ctx.options.sawOverlay?.()
         && (current === previous || !current.trim());
-      const refusedText = verdict.reason === 'value_not_committed' && current === previous && !deps.prefersSequential(ctx.el);
-      const plainInput = ctx.kind === 'text' && isInput(ctx.el) && ['text', 'search'].includes(ctx.el.type) && !readonly;
+      const refusedText = verdict.reason === 'value_not_committed' && current === previous && !sequential;
       if (!shown && plainInput && (afterRollback || refusedText) && scope.ResumeProCustomControls?.suggest) {
         const picked = await scope.ResumeProCustomControls.suggest(ctx, typed, host, { afterRollback });
         stopped = stop(ctx);
@@ -299,7 +372,6 @@
       }
       let after = rejected(verdict.reason) ? leftover(ctx.el, previous) : '';
       let left = String(ctx.el.value ?? '');
-      const sequential = deps.prefersSequential(ctx.el);
       // #528 单行纯文本写后被清空，且没有弹层时，给页面一次在 change 前接收 input 的机会。
       const deferChange = ctx.options.prepare && plainInput && verdict.reason === 'value_reverted'
         && !left && !previous && !ctx.options.sawOverlay?.();
@@ -1180,5 +1252,5 @@
     const host = { helpers, visible, click, stop, write, input, type, waitUntil, blur, focus, timeoutMs };
     return { operate, check, openFallbackControl, operateFallback };
   }
-  scope.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)) };
+  scope.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)), DATE_DEBOUNCE_WAIT_MS };
 })(typeof self !== 'undefined' ? self : globalThis);

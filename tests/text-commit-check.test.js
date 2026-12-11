@@ -78,8 +78,9 @@ function page(t, body, resume = [], options = {}) {
   };
   for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
   const helpers = w.ResumeProHighlightTest;
-  // 页面自己的处理在 0 毫秒的定时器里，等 10 毫秒足够；弹层看 80 毫秒，测试不用等满 1 秒。
+  // 页面自己的处理在 0 毫秒的定时器里，等 10 毫秒足够；弹层看 80 毫秒，日期重试防抖等 20 毫秒，测试不用等满 1 秒。
   helpers.setTextCommitWaitMs(10);
+  helpers.setDateDebounceWaitMs?.(20);
   helpers.setOverlayWindowMs?.(80);
   // 日历收起动画按 200 毫秒等。
   helpers.setCalendarCloseMs?.(200);
@@ -626,10 +627,10 @@ test("#405 inputmode boxes that take any text keep what main wrote: phone with d
 });
 
 test("#405 an inputmode=numeric box that turns the text away without dropping letters keeps its text and the reason it gave", async (t) => {
-  // 证件号码：页面按 6-8-4 分段显示。离校时间：只收 YYYY-MM-DD，别的失焦后清空。都不是滤掉数字以外的字。
+  // 证件号码：页面按 6-8-4 分段显示。离校时间：只收 8 位纯数字（YYYYMMDD），别的失焦后清空。都不是滤掉数字以外的字。
   const p = page(t, item("cert", "证件号码", 'inputmode="numeric"') + item("leave", "离校时间", 'inputmode="numeric"'));
   controlled(p.input("cert"), { onInput: (value) => value.replace(/\s/g, "").replace(/^(\d{6})(\d{8})(\w{4})$/, "$1 $2 $3") });
-  controlled(p.input("leave"), { onBlur: (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ""), async: true });
+  controlled(p.input("leave"), { onBlur: (value) => (/^\d{8}$/.test(value) ? value : ""), async: true });
   assert.equal(await p.set("cert", "11010519491231002X"), false);
   assert.equal(p.reason("cert"), "value_not_committed");
   assert.equal(p.input("cert").value, "110105 19491231 002X");
