@@ -764,8 +764,9 @@
   }
 
   function educationDate(value, allowPresent = false) {
-    if (allowPresent && isPresentDate(value)) return "至今";
-    const raw = stripDateParenNote(toHalfWidth(numericDateText(value)).trim());
+    const clean = stripDateParenNote(toHalfWidth(value).trim());
+    if (allowPresent && isPresentDate(clean)) return "至今";
+    const raw = numericDateText(clean).trim();
     if (!/^\d{4}(?:\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\s*[-/.]\s*\d{1,2}(?:\s*[-/.]\s*\d{1,2})?)$/.test(raw)) return "";
     const { year, month, day } = parseDateParts(raw) || {};
     const y = Number(year), m = Number(month), d = Number(day || 1), date = new Date(y, m - 1, d);
@@ -2276,10 +2277,8 @@
     return EN_MONTH_ONLY.test(raw) ? EN_MONTHS.indexOf(raw.slice(0, 3).toLowerCase()) + 1 : 0;
   }
 
-  function englishDateParts(raw, allowNote = true) {
-    const half = toHalfWidth(raw).trim();
-    const text = allowNote ? stripDateParenNote(half) : half;
-    const hit = EN_DATE_ONLY.exec(text);
+  function englishDateParts(raw) {
+    const hit = EN_DATE_ONLY.exec(toHalfWidth(raw).trim());
     if (!hit) return null;
     const [, dayBefore, name, dayAfter, year] = hit;
     if (dayBefore && dayAfter) return null;
@@ -2346,7 +2345,7 @@
     const text = stripDateParenNote(toHalfWidth(raw).trim());
     if (!text || /(19|20)\d{2}[\s\S]+(19|20)\d{2}/.test(text)) return null;
 
-    const english = englishDateParts(text, false);
+    const english = englishDateParts(text);
     if (english) return english;
 
     const chineseMatch = text.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?(?:(?:T|\s+)(\d{1,2}):(\d{1,2}))?/);
@@ -2404,7 +2403,7 @@
     if (/^https?:\/\//i.test(text)) return "网址";
     if (rangeDateParts(text)) return "起止日期";
     if (cetResult(text)) return "大学英语考试等级及成绩";
-    if (/^[\d\s年月日\/\-.:T]+$/.test(stripDateParenNote(toHalfWidth(numericDateText(text)).trim())) && parseDateParts(text)?.year) return "日期";
+    if (/^[\d\s年月日\/\-.:T]+$/.test(numericDateText(stripDateParenNote(toHalfWidth(text)))) && parseDateParts(text)?.year) return "日期";
     if (/^\d+$/.test(compact)) return `${compact.length} 位数字`;
     return text.length > 60 ? "长文本" : "";
   }

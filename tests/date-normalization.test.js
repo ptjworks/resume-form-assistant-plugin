@@ -416,8 +416,10 @@ test("#708 评审回归：只转全角字符、认不出的起止不退回单日
     assert.equal(helpers.valueShape(raw), "", `double note shape: ${raw}`);
   }
   assert.equal(helpers.datePart("Sep 2023 (在读) (预计)", "month", { label: "毕业月份" }), "");
-  assert.equal(helpers.numericDateText("Sep 2023 (预计)"), "2023-09");
+  assert.equal(helpers.numericDateText("5 Sep 2000 (预计)"), "5 Sep 2000 (预计)");
+  assert.equal(helpers.numericDateText("Sep 2023 (预计)"), "Sep 2023 (预计)");
   assert.equal(helpers.numericDateText("Sep 2023 (在读) (预计)"), "Sep 2023 (在读) (预计)");
+  assert.equal(helpers.pickerDate(end, "Sep 2023（预计）"), "2023-09");
   assert.equal(helpers.pickerDate(start, "Sep 2023 预计毕业"), "");
   assert.equal(helpers.pickerDate(end, "Sep 2023 预计毕业"), "");
   assert.equal(helpers.normalizeDateValue("Sep 2023 预计毕业", "month"), "Sep 2023 预计毕业");
@@ -451,6 +453,27 @@ test("#708 二轮评审回归：educationRecords 日期分支与 datetime-local 
         `education filled: ${ok}`
       );
     }
+    for (const presentEnd of ["至今（在读）", "至今（预计）"]) {
+      const resume = [
+        { group: "教育经历", key: "教育经历1-学校", value: "虚构大学" },
+        { group: "教育经历", key: "教育经历1-入学时间", value: "2019.09" },
+        { group: "教育经历", key: "教育经历1-毕业时间", value: presentEnd }
+      ];
+      assert.deepEqual(
+        helpers.localRuleMatches(targets, resume, profile).map(match => [match.fieldId, match.value]),
+        [["s", "2019-09"], ["e", "至今"]],
+        `separate present end filled: ${presentEnd}`
+      );
+    }
+    assert.deepEqual(
+      helpers.localRuleMatches(targets, [
+        { group: "教育经历", key: "教育经历1-学校", value: "虚构大学" },
+        { group: "教育经历", key: "教育经历1-入学时间", value: "2019.09" },
+        { group: "教育经历", key: "教育经历1-毕业时间", value: "至今（在读）（预计）" }
+      ], profile),
+      [],
+      "separate present end with double note blocked"
+    );
   }
 
   const dt = { label: "面试时间", inputType: "datetime-local" };
