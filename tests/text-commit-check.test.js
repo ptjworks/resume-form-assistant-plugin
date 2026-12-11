@@ -638,6 +638,13 @@ test("#405 an inputmode=numeric box that turns the text away without dropping le
   assert.equal(p.reason("leave"), "value_reverted");
 });
 
+test("#710 an inputmode=numeric date box that only accepts YYYY-MM-DD is retried as 2020-06-01", async (t) => {
+  const p = page(t, item("leave", "离校时间", 'inputmode="numeric"'));
+  controlled(p.input("leave"), { onBlur: (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ""), async: true });
+  assert.equal(await p.set("leave", "2020-06"), true, p.reason("leave"));
+  assert.equal(p.input("leave").value, "2020-06-01");
+});
+
 test("#405 联系方式 in a box that keeps only digits counts as the same phone number", async (t) => {
   // id、name 里没有 phone、tel 这类词，只靠题目认出是电话。
   const p = page(t, item("contact", "联系方式", 'inputmode="numeric"'));
