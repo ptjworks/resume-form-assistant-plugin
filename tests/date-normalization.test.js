@@ -337,8 +337,71 @@ test("#708 拆分年月下拉和本地规则也受益于新日期写法，不破
   assert.deepEqual(helpers.localRuleMatches(eduTargets, eduResume, profile).map(match => [match.fieldId, match.value]),
     [["s", "2019-09"], ["e", "2023-06"]]);
 
-  const birthTargets = [{ fieldId: "b", label: "出生日期", inputType: "date-picker" }];
-  const birthResume = [{ group: "基本信息", key: "出生日期", value: "２０００．０３．１７" }];
-  assert.deepEqual(helpers.localRuleMatches(birthTargets, birthResume, profile).map(match => [match.fieldId, match.value]),
-    [["b", "2000-03-17"]]);
+  const birthResume = [
+    { group: "基本信息", key: "出生日期", value: "２０１９０９－２０２３０６" },
+    { group: "基本信息", key: "出生日期", value: "2000-03-17" }
+  ];
+  for (const inputType of ["text", "date-picker"]) {
+    assert.deepEqual(
+      helpers.localRuleMatches([{ fieldId: "b", label: "出生日期", inputType }], birthResume, profile).map(match => [match.fieldId, match.value]),
+      [["b", "2000-03-17"]],
+      `birth_date ${inputType}`
+    );
+  }
+});
+
+test("#708 评审回归：只转全角字符、认不出的起止不退回单日期、月份数字边界、只剥一个尾注", () => {
+  const start = { label: "开始时间", inputType: "date-picker" };
+  const end = { label: "结束时间", inputType: "date-picker" };
+
+  // 1. 不做 NFKC：上标、带圈数字不转成普通数字。
+  assert.equal(helpers.pickerDate(start, "2023.06.1²"), "2023-06-01");
+  assert.equal(helpers.pickerDate(end, "2023.06.1²"), "2023-06-01");
+  assert.equal(helpers.pickerDate(start, "2023.6¹"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023.6¹"), "2023-06");
+  assert.equal(helpers.datePart("2023.6¹", "month", { label: "开始月份" }), "06");
+  assert.equal(helpers.datePart("2023.6¹", "month", { label: "结束月份" }), "06");
+  assert.equal(helpers.pickerDate(start, "2023.06.①"), "2023-06");
+  assert.equal(helpers.pickerDate(end, "2023.06.①"), "2023-06");
+
+  // 3. 认不出的一段起止（含跨行、带另一头词）不退回成单个日期。
+  for (const raw of [
+    "２０１９．０９−至今（本科）",
+    "2019年09月−至今（本科）",
+    "2019.09 - 今（本科）",
+    "2019.09 - 现在在职",
+    "2019.09 - present (本科)",
+    "2019.09 - now（本科）",
+    "2019.09 - till now (其他)",
+    "2019.09 - to date (其他)",
+    "2019.09，\n2023.06",
+    "２０１９．０９，\n２０２３．０６"
+  ]) {
+    assert.equal(helpers.pickerDate(start, raw), "", `unrecognized span start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `unrecognized span end: ${raw}`);
+    assert.equal(helpers.valueShape(raw) === "日期" || helpers.valueShape(raw) === "起止日期", false, `unrecognized span shape: ${raw}`);
+  }
+  // 单个日期后仅跟普通文字仍按前缀解析。
+  for (const [raw, expected] of [["2023.06 本科", "2023-06"], ["2023.06（全日制）", "2023-06"], ["2023-06-01 星期四", "2023-06-01"]]) {
+    assert.equal(helpers.pickerDate(start, raw), expected, `prefix start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), expected, `prefix end: ${raw}`);
+  }
+
+  // 4. 数字月份后须有非数字边界，不把长数字串当成日期。
+  for (const raw of ["２０２３－０６１２３４", "2023-061234", "2023.061234", "2023/0612"]) {
+    assert.equal(helpers.pickerDate(start, raw), "", `month boundary start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `month boundary end: ${raw}`);
+    assert.notEqual(helpers.valueShape(raw), "日期", `month boundary shape: ${raw}`);
+    assert.equal(helpers.datePart(raw, "month", { label: "开始月份" }), "", `month boundary datePart: ${raw}`);
+  }
+
+  // 5. 一次解析只剥一个状态尾注，不连续剥掉多个。
+  for (const raw of ["Sep 2023 (在读) (预计)", "Sep 2023（在读）（预计）", "2019.09-2023.06 (在读) (预计)", "2019.09-至今 (在读) (预计)"]) {
+    assert.equal(helpers.pickerDate(start, raw), "", `double note start: ${raw}`);
+    assert.equal(helpers.pickerDate(end, raw), "", `double note end: ${raw}`);
+    assert.equal(helpers.valueShape(raw), "", `double note shape: ${raw}`);
+  }
+  assert.equal(helpers.datePart("Sep 2023 (在读) (预计)", "month", { label: "毕业月份" }), "");
+  assert.equal(helpers.numericDateText("Sep 2023 (预计)"), "2023-09");
+  assert.equal(helpers.numericDateText("Sep 2023 (在读) (预计)"), "Sep 2023 (在读) (预计)");
 });
