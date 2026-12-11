@@ -1,4 +1,4 @@
-// #710 自研日期文本框慢提交（中建招聘 recruit.cscec.com 学历信息「入学时间」「毕业时间」）：
+// #710 自研日期文本框慢提交（AngularJS 自研组件的普通 text 日期框）：
 // - 组件 A（hc-datetime-picker）：input 后带防抖才写入内部 model，失焦或回车 keyup（keyCode 13）时按 model 提交，
 //   防抖还没过就失焦会被清空。
 // - 组件 B（hc-input-datetime）：input 只更新内部变量，失焦或回车时只收纯数字日期（YYYY-MM-DD / YYYY/M/D / YYYYMMDD / YYYY-MM），
