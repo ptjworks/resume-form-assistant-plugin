@@ -638,7 +638,7 @@
       };
       const detail = named?.[2] || numbered?.[2] || key;
       const raw = String(field.value).normalize("NFKC").trim();
-      const date = raw.replace(/\s*\((?:全日制|非全日制|在读|预计)\)$/, "");
+      const date = toHalfWidth(field.value).trim().replace(/\s*\((?:全日制|非全日制)\)$/, "");
       if (named) add("school", named[1]);
       const role = Object.hasOwn(EDUCATION_KEYS, detail) ? EDUCATION_KEYS[detail] : "";
       if (role === "level") {
@@ -765,7 +765,7 @@
 
   function educationDate(value, allowPresent = false) {
     if (allowPresent && isPresentDate(value)) return "至今";
-    const raw = stripDateNote(toHalfWidth(numericDateText(value)).trim());
+    const raw = stripDateParenNote(toHalfWidth(numericDateText(value)).trim());
     if (!/^\d{4}(?:\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\s*[-/.]\s*\d{1,2}(?:\s*[-/.]\s*\d{1,2})?)$/.test(raw)) return "";
     const { year, month, day } = parseDateParts(raw) || {};
     const y = Number(year), m = Number(month), d = Number(day || 1), date = new Date(y, m - 1, d);
@@ -2262,12 +2262,13 @@
   const SPAN_DASH = "\\-~～—–\u2010\u2011\u2012\u2015\u2212\u301c";
   const SPAN_SEP_STRIP = new RegExp(`[\\s${SPAN_DASH}至到]`, "g");
   const SPAN_MARK = new RegExp(`[${SPAN_DASH}到至]|现在|present|\\b(?:to|now)\\b`, "i");
-  const SPAN_OTHER_END = /(?:至今|现在|今|\b(?:present|now|till\s+now|to\s+date)\b|(?:19|20)\d{2})/i;
-  // #481、#708：起止或单个日期末尾可带一个明确的状态备注（全角括号经 toHalfWidth 已转为半角），不放宽成任意括号内容。
+  // 日期前缀后面紧跟着起止/列表分隔符或英文「至今」词时，说明是一段未认出的起止或列表，不退回成单个日期。
+  const SPAN_TAIL_SEP = new RegExp(`^\\s*(?:[${SPAN_DASH}至到、，,;；]|(?:present|now|till\\s+now|to\\s+date)(?![a-z]))`, "i");
+  // #481、#708：单个日期和开放起止只剥带括号的状态备注（全角括号经 toHalfWidth 已转为半角）；不带括号的「预计毕业」只在两日期起止里忽略。
   const DATE_PAREN_NOTE = /\s*\(\s*(?:预计毕业|预计|在读)\s*\)$/;
   const DATE_END_NOTE = /\s*(?:\(\s*(?:预计毕业|预计|在读)\s*\)|预计毕业)$/;
-  function stripDateNote(text) {
-    return text.replace(DATE_END_NOTE, "");
+  function stripDateParenNote(text) {
+    return text.replace(DATE_PAREN_NOTE, "");
   }
   // 单写的英文月份名是几月（1 到 12），别的给 0。
   function englishMonth(text) {
@@ -2277,7 +2278,7 @@
 
   function englishDateParts(raw, allowNote = true) {
     const half = toHalfWidth(raw).trim();
-    const text = allowNote ? stripDateNote(half) : half;
+    const text = allowNote ? stripDateParenNote(half) : half;
     const hit = EN_DATE_ONLY.exec(text);
     if (!hit) return null;
     const [, dayBefore, name, dayAfter, year] = hit;
@@ -2332,25 +2333,25 @@
   function rangeDateParts(rawValue) {
     const raw = toHalfWidth(rawValue).trim();
     // #481、#708：忽略末尾明确的状态备注（预计毕业、括号里的预计/在读），不放宽成任意括号内容。
-    const span = stripDateNote(raw);
+    const span = raw.replace(DATE_END_NOTE, "");
     const dates = span.match(SPAN_DATE) || [];
     if (dates.length === 2 && !span.replace(SPAN_DATE, "").replace(SPAN_SEP_STRIP, "")) return [dates[0].trim(), dates[1].trim()];
-    const openSpan = raw.replace(DATE_PAREN_NOTE, "");
+    const openSpan = stripDateParenNote(raw);
     const openDates = openSpan === span ? dates : (openSpan.match(SPAN_DATE) || []);
     const open = openDates.length === 1 && openSpan.startsWith(openDates[0]) ? SPAN_OPEN_END.exec(openSpan.slice(openDates[0].length)) : null;
     return open ? [openDates[0].trim(), open[1]] : null;
   }
 
   function parseDateParts(raw) {
-    const text = stripDateNote(toHalfWidth(raw).trim());
+    const text = stripDateParenNote(toHalfWidth(raw).trim());
     if (!text || /(19|20)\d{2}[\s\S]+(19|20)\d{2}/.test(text)) return null;
 
     const english = englishDateParts(text, false);
     if (english) return english;
 
-    const chineseMatch = text.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?(?:[T\s](\d{1,2}):(\d{1,2}))?/);
+    const chineseMatch = text.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?(?:(?:T|\s+)(\d{1,2}):(\d{1,2}))?/);
     if (chineseMatch) {
-      if (SPAN_OTHER_END.test(text.slice(chineseMatch[0].length))) return null;
+      if (SPAN_TAIL_SEP.test(text.slice(chineseMatch[0].length))) return null;
       return {
         year: chineseMatch[1],
         month: chineseMatch[2],
@@ -2361,9 +2362,9 @@
     }
 
     // 分隔符两边可以带空格（「2019 - 09」「2019. 09」，#301 北森）。
-    const separatorMatch = text.match(/^(\d{4})\s*[\/\-.]\s*(\d{1,2})(?!\d)(?:\s*[\/\-.]\s*(\d{1,2})(?!\d))?(?:[T\s](\d{1,2}):(\d{1,2}))?/);
+    const separatorMatch = text.match(/^(\d{4})\s*[\/\-.]\s*(\d{1,2})(?!\d)(?:\s*[\/\-.]\s*(\d{1,2})(?!\d))?(?:(?:T|\s+)(\d{1,2}):(\d{1,2}))?/);
     if (separatorMatch) {
-      if (SPAN_OTHER_END.test(text.slice(separatorMatch[0].length))) return null;
+      if (SPAN_TAIL_SEP.test(text.slice(separatorMatch[0].length))) return null;
       return {
         year: separatorMatch[1],
         month: separatorMatch[2],
@@ -2403,7 +2404,7 @@
     if (/^https?:\/\//i.test(text)) return "网址";
     if (rangeDateParts(text)) return "起止日期";
     if (cetResult(text)) return "大学英语考试等级及成绩";
-    if (/^[\d\s年月日\/\-.:T]+$/.test(stripDateNote(toHalfWidth(numericDateText(text)).trim())) && parseDateParts(text)?.year) return "日期";
+    if (/^[\d\s年月日\/\-.:T]+$/.test(stripDateParenNote(toHalfWidth(numericDateText(text)).trim())) && parseDateParts(text)?.year) return "日期";
     if (/^\d+$/.test(compact)) return `${compact.length} 位数字`;
     return text.length > 60 ? "长文本" : "";
   }
@@ -2414,7 +2415,7 @@
   function datePart(value, part, field) {
     const hint = questionHint(field);
     const text = String(rangeDateValue(value, hint)).trim();
-    const yearOnly = /^((?:19|20)\d{2})\s*年?$/.exec(stripDateNote(toHalfWidth(text)));
+    const yearOnly = /^((?:19|20)\d{2})\s*年?$/.exec(stripDateParenNote(toHalfWidth(text)));
     const parsed = yearOnly ? { year: yearOnly[1] } : parseDateParts(text);
     const number = Number(parsed?.[part]);
     if (!["year", "month", "day"].includes(part) || !number) return "";
