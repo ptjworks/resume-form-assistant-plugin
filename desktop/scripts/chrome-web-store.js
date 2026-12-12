@@ -550,6 +550,12 @@ function zipEntries(zip) {
       size: zip.readUInt32LE(at + 24),
       localOffset: zip.readUInt32LE(at + 42),
     };
+    if (zip.readUInt16LE(at + 34) !== 0) {
+      throw new Error("不支持分卷 ZIP");
+    }
+    if (entry.compressedSize === 0xffffffff || entry.size === 0xffffffff || entry.localOffset === 0xffffffff) {
+      throw new Error("不支持 ZIP64");
+    }
     if (entry.flags & 0x1) {
       throw new Error(`${entry.name} 是加密的`);
     }
@@ -559,8 +565,8 @@ function zipEntries(zip) {
     entries.push(entry);
     at = next;
   }
-  // 结尾记录的条目数和中央目录大小要对得上，否则会漏列后面的条目。
-  if (at !== directoryEnd) {
+  // 中央目录要正好读完，并且紧挨着结尾记录：否则条目数和大小一起改小，就能把后面的条目藏起来。
+  if (at !== directoryEnd || directoryEnd !== end) {
     throw new Error("中央目录的条目数和大小对不上");
   }
   return entries;
@@ -571,10 +577,11 @@ function zipEntryData(zip, entry) {
   if (at + ZIP_LOCAL_SIZE > zip.length || zip.readUInt32LE(at) !== ZIP_LOCAL) {
     throw new Error(`${entry.name} 的本地文件头损坏`);
   }
-  // 大小和 CRC 可能写在数据描述符里，本地头不核对；压缩方式和文件名必须和中央目录一致。
+  // 大小和 CRC 可能写在数据描述符里，本地头不核对；标志位、压缩方式和文件名必须和中央目录一致。
   const nameLength = zip.readUInt16LE(at + 26);
   const nameStart = at + ZIP_LOCAL_SIZE;
   if (
+    zip.readUInt16LE(at + 6) !== entry.flags ||
     zip.readUInt16LE(at + 8) !== entry.method ||
     nameStart + nameLength > zip.length ||
     !zip.subarray(nameStart, nameStart + nameLength).equals(entry.nameBytes)

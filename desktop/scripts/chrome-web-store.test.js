@@ -491,9 +491,11 @@ test("ZIP 读不了时仍抛 StorePublishError，报错前缀不变", () => {
     writeFileSync(path, bytes);
     return path;
   };
-  const listFails = (path) => assert.throws(
+  const listFails = (path, detail = /\S/) => assert.throws(
     () => listZip(path),
-    (error) => error instanceof StorePublishError && /^无法列出 ZIP 内容：\S/.test(error.message),
+    (error) => error instanceof StorePublishError &&
+      error.message.startsWith("无法列出 ZIP 内容：") &&
+      detail.test(error.message.slice("无法列出 ZIP 内容：".length)),
   );
   const manifestFails = (path, detail = /\S/) => assert.throws(
     () => readZipManifest(path),
@@ -542,10 +544,32 @@ test("ZIP 读不了时仍抛 StorePublishError，报错前缀不变", () => {
       listFails(write("undercounted.zip", undercounted));
       manifestFails(write("undercounted.zip", undercounted));
 
-      // 本地文件头的压缩方式或文件名和中央目录对不上。
+      // 条目数和目录大小一起改小，把第二条记录夹在中央目录和结尾记录之间。
+      const hidden = buildZip([{ name: "manifest.json", data: "{}" }, { name: "desktop/secret.txt", data: "x" }]);
+      hidden.writeUInt16LE(1, hidden.length - 22 + 8);
+      hidden.writeUInt16LE(1, hidden.length - 22 + 10);
+      hidden.writeUInt32LE(46 + "manifest.json".length, hidden.length - 22 + 12);
+      listFails(write("hidden.zip", hidden), /条目数和大小对不上/);
+      manifestFails(write("hidden.zip", hidden), /条目数和大小对不上/);
+
+      // 单个条目带 ZIP64 标记或分卷号，也在列清单时停下。
+      const directoryAt = (zip) => zip.readUInt32LE(zip.length - 22 + 16);
+      for (const [field, value, detail] of [[20, 0xffffffff, /ZIP64/], [24, 0xffffffff, /ZIP64/], [42, 0xffffffff, /ZIP64/]]) {
+        const zip = buildZip(sampleFiles);
+        zip.writeUInt32LE(value, directoryAt(zip) + field);
+        listFails(write("zip64-entry.zip", zip), detail);
+      }
+      const otherDisk = buildZip(sampleFiles);
+      otherDisk.writeUInt16LE(1, directoryAt(otherDisk) + 34);
+      listFails(write("other-disk.zip", otherDisk), /分卷/);
+
+      // 本地文件头的标志位、压缩方式或文件名和中央目录对不上。
       const methodSwapped = buildZip([{ name: "manifest.json", data: "{}", method: 0 }]);
       methodSwapped.writeUInt16LE(8, 8);
       manifestFails(write("method-swapped.zip", methodSwapped), /本地文件头/);
+      const flagSwapped = buildZip([{ name: "manifest.json", data: "{}", method: 0 }]);
+      flagSwapped.writeUInt16LE(0x1, 6);
+      manifestFails(write("flag-swapped.zip", flagSwapped), /本地文件头/);
       const renamed = buildZip([{ name: "manifest.json", data: "{}" }]);
       renamed.write("M", 30);
       manifestFails(write("renamed.zip", renamed), /本地文件头/);
