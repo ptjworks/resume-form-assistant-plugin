@@ -8109,7 +8109,7 @@
 
   // 占位提示写明的日期格式：YYYY-MM-DD、yyyy/mm、YYYY年MM月、YYYYMMDD 这类，或只给了一个示例日期（例：2020.09）。
   // 带时分的、写了两个日期的（起止）不算。
-  function datePlaceholderFormat(element) {
+  function datePlaceholderFormat(element, hintText = null) {
     const hint = String(element?.getAttribute?.("placeholder") || "").normalize("NFKC");
     // 月、日写在年前面的（MM/DD/YYYY）也不认。
     if (!hint || /h{1,2}\s*:\s*m{1,2}|\d{1,2}:\d{2}/i.test(hint) || (hint.match(/y{4}/gi) || []).length > 1
@@ -8125,7 +8125,8 @@
     // 只给了示例的，框本身得是填日期的（题目、name 或占位提示里有日期、时间这类词），示例也得是一个真日期：
     // 「期望月薪」的「如：2000.50」是金额。
     const examples = hint.match(/(?<!\d)(?:19|20)\d{2}(?:([-/.])\d{1,2}(?:\1\d{1,2})?|年\d{1,2}月(?:\d{1,2}日)?)(?!\d)/g) || [];
-    if (examples.length !== 1 || !parseDateText(examples[0]) || !DATE_TEXT_HINT.test(`${controlHintText(element)} ${getFieldLabel(element)}`)) {
+    const dateHint = hintText === null ? `${controlHintText(element)} ${getFieldLabel(element)}` : hintText;
+    if (examples.length !== 1 || !parseDateText(examples[0]) || !DATE_TEXT_HINT.test(dateHint)) {
       return null;
     }
     const example = /^\d{4}(?:([-/.])(\d{1,2})(?:\1(\d{1,2}))?|年(\d{1,2})月(?:(\d{1,2})日)?)$/.exec(examples[0]);
@@ -8169,15 +8170,19 @@
   }
 
   // #710 写不进的日期文本框重试时的写法：只用数字和横线（不带汉字、字母）；
-  // 资格看三者之一：占位含日期格式、题目/占位/标签命中 DATE_TEXT_HINT、或 4 层单框祖先类名像日期（不看 name/id）。
+  // 资格看三者之一：占位含日期格式（示例占位要求可见文字命中日期词，不看 name/id）、
+  // 去掉 part-time/full-time 后的可见题目/占位/标签命中 DATE_TEXT_HINT、或 4 层单框祖先类名像日期。
   // 占位写明了格式的照占位（中文年月换成横线），没写明的写 YYYY-MM-DD（只有年月按 1 日补）。
   // 长度超过框的字数上限（textLimit，含原生 maxlength 与 antd 等字数统计上限）时不重试。
+  const NON_DATE_TIME_WORD = /(?<![a-z])(?:part|full)[\s_-]*time(?![a-z])/gi;
+
   function retryDateText(element, value) {
     if (!isInputElement(element) || !isTextControl(element)) {
       return null;
     }
-    const raw = datePlaceholderFormat(element);
-    if (!raw && !DATE_TEXT_HINT.test(visibleDateHintText(element)) && !hasDateClassShape(element)) {
+    const visibleHint = visibleDateHintText(element).replace(NON_DATE_TIME_WORD, " ");
+    const raw = datePlaceholderFormat(element, visibleHint);
+    if (!raw && !DATE_TEXT_HINT.test(visibleHint) && !hasDateClassShape(element)) {
       return null;
     }
     const format = raw

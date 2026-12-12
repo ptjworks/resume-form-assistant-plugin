@@ -477,6 +477,49 @@ test("#710 followUpDate keeps DATE_TEXT_HINT behavior, and compact digits like 2
   assert.equal(pHint.input("lbl-only").value, "2019-09-01");
 });
 
+test("#710 salary/amount fields (Part-time salary, full-time variants, and name-only example placeholders) never enter date retry", async (t) => {
+  const html = `<div class="form-item"><label for="pt-sal">Part-time salary</label><input id="pt-sal"></div>
+    <div class="form-item"><label for="ft-pay">Full time pay</label><input id="ft-pay"></div>
+    <div class="form-item"><label for="pt-joined">parttime bonus</label><input id="pt-joined"></div>
+    <div class="form-item"><label for="pts-ex">兼职年薪</label><input id="pts-ex" name="partTimeSalary" placeholder="如：2000.12"></div>
+    <div class="form-item"><label for="fmt-only">备注</label><input id="fmt-only" placeholder="YYYY-MM-DD"></div>
+    <div class="form-item"><label for="pt-date">Part-time start date</label><input id="pt-date"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 45 });
+
+  // Part-time salary、Full time pay、parttime bonus、以及仅靠 name=partTimeSalary + 示例占位「如：2000.12」：
+  // 首次被拒时均不触发日期重试，也不写入 2000-12-01。
+  for (const id of ["pt-sal", "ft-pay", "pt-joined", "pts-ex"]) {
+    const el = p.input(id);
+    const writes = [];
+    let sawKeydown = false;
+    let pendingDirect = false;
+    let retryBlurs = 0;
+    el.addEventListener("keydown", () => { sawKeydown = true; });
+    el.addEventListener("input", () => {
+      writes.push(el.value);
+      if (!sawKeydown) pendingDirect = true;
+      sawKeydown = false;
+    });
+    el.addEventListener("change", () => { pendingDirect = false; });
+    el.addEventListener("blur", () => {
+      if (pendingDirect) retryBlurs += 1;
+      pendingDirect = false;
+      el.value = "";
+    });
+    assert.equal(await p.set(id, "2000.12"), false, id);
+    assert.equal(retryBlurs, 0, `${id} should not enter date retry`);
+    assert.equal(writes.includes("2000-12-01"), false, `${id} writes: ${writes.join(", ")}`);
+  }
+
+  // 对比：明确写出格式的占位（YYYY-MM-DD）和带真正日期词的 Part-time start date 照旧放行重试。
+  mountDebouncedDate(t, p.input("fmt-only"), { debounceMs: 20 });
+  mountStrictDate(p.input("pt-date"));
+  assert.equal(await p.set("fmt-only", "2020年9月"), true, p.reason("fmt-only"));
+  assert.equal(p.input("fmt-only").value, "2020-09-01");
+  assert.equal(await p.set("pt-date", "2020.09"), true, p.reason("pt-date"));
+  assert.equal(p.input("pt-date").value, "2020-09-01");
+});
+
 test("#710 date retry dispatches zero Enter events (including capturing listeners on form and document) while components commit on blur", async (t) => {
   const html = `<div class="form-item"><label for="start">入学时间</label>
       <div class="hc-datetime-picker"><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div></div>
