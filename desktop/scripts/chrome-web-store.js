@@ -539,43 +539,56 @@ function zipEntries(zip) {
     if (next > directoryEnd) {
       throw new Error(`中央目录第 ${index} 项损坏`);
     }
-    entries.push({
-      name: zip.toString("utf8", at + ZIP_CENTRAL_SIZE, at + ZIP_CENTRAL_SIZE + nameLength),
+    const nameBytes = zip.subarray(at + ZIP_CENTRAL_SIZE, at + ZIP_CENTRAL_SIZE + nameLength);
+    const entry = {
+      name: nameBytes.toString("utf8"),
+      nameBytes,
       flags: zip.readUInt16LE(at + 8),
       method: zip.readUInt16LE(at + 10),
       crc: zip.readUInt32LE(at + 16),
       compressedSize: zip.readUInt32LE(at + 20),
       size: zip.readUInt32LE(at + 24),
       localOffset: zip.readUInt32LE(at + 42),
-    });
+    };
+    if (entry.flags & 0x1) {
+      throw new Error(`${entry.name} 是加密的`);
+    }
+    if (entry.method !== 0 && entry.method !== 8) {
+      throw new Error(`${entry.name} 用了不支持的压缩方式 ${entry.method}`);
+    }
+    entries.push(entry);
     at = next;
+  }
+  // 结尾记录的条目数和中央目录大小要对得上，否则会漏列后面的条目。
+  if (at !== directoryEnd) {
+    throw new Error("中央目录的条目数和大小对不上");
   }
   return entries;
 }
 
 function zipEntryData(zip, entry) {
-  if (entry.flags & 0x1) {
-    throw new Error(`${entry.name} 是加密的`);
-  }
   const at = entry.localOffset;
   if (at + ZIP_LOCAL_SIZE > zip.length || zip.readUInt32LE(at) !== ZIP_LOCAL) {
     throw new Error(`${entry.name} 的本地文件头损坏`);
   }
-  const dataStart = at + ZIP_LOCAL_SIZE + zip.readUInt16LE(at + 26) + zip.readUInt16LE(at + 28);
+  // 大小和 CRC 可能写在数据描述符里，本地头不核对；压缩方式和文件名必须和中央目录一致。
+  const nameLength = zip.readUInt16LE(at + 26);
+  const nameStart = at + ZIP_LOCAL_SIZE;
+  if (
+    zip.readUInt16LE(at + 8) !== entry.method ||
+    nameStart + nameLength > zip.length ||
+    !zip.subarray(nameStart, nameStart + nameLength).equals(entry.nameBytes)
+  ) {
+    throw new Error(`${entry.name} 的本地文件头和中央目录对不上`);
+  }
+  const dataStart = nameStart + nameLength + zip.readUInt16LE(at + 28);
   const dataEnd = dataStart + entry.compressedSize;
   if (dataEnd > zip.length) {
     throw new Error(`${entry.name} 的数据超出了文件范围`);
   }
   const packed = zip.subarray(dataStart, dataEnd);
-  let data;
-  if (entry.method === 0) {
-    data = packed;
-  } else if (entry.method === 8) {
-    // 解出来比中央目录记的大小还大就直接失败。
-    data = inflateRawSync(packed, { maxOutputLength: Math.max(1, entry.size) });
-  } else {
-    throw new Error(`${entry.name} 用了不支持的压缩方式 ${entry.method}`);
-  }
+  // 解出来比中央目录记的大小还大就直接失败。
+  const data = entry.method === 8 ? inflateRawSync(packed, { maxOutputLength: Math.max(1, entry.size) }) : packed;
   if (data.length !== entry.size || crc32(data) !== entry.crc) {
     throw new Error(`${entry.name} 的大小或 CRC 对不上`);
   }

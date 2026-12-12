@@ -397,7 +397,7 @@ function buildZip(files, { comment = "" } = {}) {
     const method = file.method ?? 8;
     const body = method === 8 ? deflateRawSync(data) : data;
     const crc = file.crc ?? crc32(data);
-    const flags = /[^\x20-\x7e]/.test(file.name) ? 0x800 : 0;
+    const flags = (file.flags ?? 0) | (/[^\x20-\x7e]/.test(file.name) ? 0x800 : 0);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
@@ -524,6 +524,31 @@ test("ZIP 读不了时仍抛 StorePublishError，报错前缀不变", () => {
 
       manifestFails(write("bad-crc.zip", buildZip([{ name: "manifest.json", data: "{}", crc: 1 }])));
       manifestFails(write("bzip2.zip", buildZip([{ name: "manifest.json", data: "{}", method: 12 }])), /12/);
+
+      // 不支持的条目哪怕不是 manifest 也不放过，列清单时就停下。
+      for (const [name, odd] of [
+        ["encrypted-sibling.zip", { name: "secret.bin", data: "x", flags: 0x1 }],
+        ["bzip2-sibling.zip", { name: "other.bin", data: "x", method: 12 }],
+      ]) {
+        const path = write(name, buildZip([...sampleFiles, odd]));
+        listFails(path);
+        manifestFails(path);
+      }
+
+      // 结尾记录说只有 1 项、中央目录里其实有 2 项：不能只列第一项就算数。
+      const undercounted = buildZip(sampleFiles.slice(0, 2));
+      undercounted.writeUInt16LE(1, undercounted.length - 22 + 8);
+      undercounted.writeUInt16LE(1, undercounted.length - 22 + 10);
+      listFails(write("undercounted.zip", undercounted));
+      manifestFails(write("undercounted.zip", undercounted));
+
+      // 本地文件头的压缩方式或文件名和中央目录对不上。
+      const methodSwapped = buildZip([{ name: "manifest.json", data: "{}", method: 0 }]);
+      methodSwapped.writeUInt16LE(8, 8);
+      manifestFails(write("method-swapped.zip", methodSwapped), /本地文件头/);
+      const renamed = buildZip([{ name: "manifest.json", data: "{}" }]);
+      renamed.write("M", 30);
+      manifestFails(write("renamed.zip", renamed), /本地文件头/);
 
       const notJson = write("not-json.zip", buildZip([{ name: "manifest.json", data: "{ version" }]));
       assert.throws(
