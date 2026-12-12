@@ -12,10 +12,10 @@
 // 凭据只从环境变量读。任何报错都不会带上私钥、refresh token 或 access token。
 
 import { createHash, createSign, createVerify, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { crc32, inflateRawSync } from "node:zlib";
 import { sourcePathOf } from "./pack-plugin.js";
 
 export const STORE_SCOPE = "https://www.googleapis.com/auth/chromewebstore";
@@ -490,20 +490,115 @@ function flag(argv, name) {
   return argv[index + 1] ?? "";
 }
 
+const ZIP_END = 0x06054b50;
+const ZIP_END_SIZE = 22;
+const ZIP_CENTRAL = 0x02014b50;
+const ZIP_CENTRAL_SIZE = 46;
+const ZIP_LOCAL = 0x04034b50;
+const ZIP_LOCAL_SIZE = 30;
+
+// ZIP 直接用 Node 读中央目录，不调外部 unzip：12-11 起 GitHub 的 Windows runner 上已经没有它。
+// 只认这里会遇到的普通 ZIP（git archive 打的插件包）：不分卷、不是 ZIP64、不加密，
+// 条目只用存储或 deflate。别的情况一律报错停下，不去猜。
+
+function findZipEnd(zip) {
+  // 结尾记录后面可以跟最多 65535 字节注释，pack-plugin 会在那里写提交号。
+  const lowest = Math.max(0, zip.length - ZIP_END_SIZE - 0xffff);
+  for (let at = zip.length - ZIP_END_SIZE; at >= lowest; at -= 1) {
+    if (zip.readUInt32LE(at) === ZIP_END && at + ZIP_END_SIZE + zip.readUInt16LE(at + 20) === zip.length) {
+      return at;
+    }
+  }
+  throw new Error("找不到 ZIP 结尾记录，不是 ZIP 或文件不完整");
+}
+
+/** 按中央目录的顺序列出条目，目录条目也在内，和 `unzip -Z -1` 一致。 */
+function zipEntries(zip) {
+  const end = findZipEnd(zip);
+  const count = zip.readUInt16LE(end + 10);
+  const size = zip.readUInt32LE(end + 12);
+  const start = zip.readUInt32LE(end + 16);
+  if (count === 0xffff || size === 0xffffffff || start === 0xffffffff) {
+    throw new Error("不支持 ZIP64");
+  }
+  if (zip.readUInt16LE(end + 4) !== 0 || zip.readUInt16LE(end + 6) !== 0 || zip.readUInt16LE(end + 8) !== count) {
+    throw new Error("不支持分卷 ZIP");
+  }
+  const directoryEnd = start + size;
+  if (directoryEnd > end) {
+    throw new Error("中央目录超出了文件范围");
+  }
+  const entries = [];
+  let at = start;
+  for (let index = 1; index <= count; index += 1) {
+    if (at + ZIP_CENTRAL_SIZE > directoryEnd || zip.readUInt32LE(at) !== ZIP_CENTRAL) {
+      throw new Error(`中央目录第 ${index} 项损坏`);
+    }
+    const nameLength = zip.readUInt16LE(at + 28);
+    const next = at + ZIP_CENTRAL_SIZE + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+    if (next > directoryEnd) {
+      throw new Error(`中央目录第 ${index} 项损坏`);
+    }
+    entries.push({
+      name: zip.toString("utf8", at + ZIP_CENTRAL_SIZE, at + ZIP_CENTRAL_SIZE + nameLength),
+      flags: zip.readUInt16LE(at + 8),
+      method: zip.readUInt16LE(at + 10),
+      crc: zip.readUInt32LE(at + 16),
+      compressedSize: zip.readUInt32LE(at + 20),
+      size: zip.readUInt32LE(at + 24),
+      localOffset: zip.readUInt32LE(at + 42),
+    });
+    at = next;
+  }
+  return entries;
+}
+
+function zipEntryData(zip, entry) {
+  if (entry.flags & 0x1) {
+    throw new Error(`${entry.name} 是加密的`);
+  }
+  const at = entry.localOffset;
+  if (at + ZIP_LOCAL_SIZE > zip.length || zip.readUInt32LE(at) !== ZIP_LOCAL) {
+    throw new Error(`${entry.name} 的本地文件头损坏`);
+  }
+  const dataStart = at + ZIP_LOCAL_SIZE + zip.readUInt16LE(at + 26) + zip.readUInt16LE(at + 28);
+  const dataEnd = dataStart + entry.compressedSize;
+  if (dataEnd > zip.length) {
+    throw new Error(`${entry.name} 的数据超出了文件范围`);
+  }
+  const packed = zip.subarray(dataStart, dataEnd);
+  let data;
+  if (entry.method === 0) {
+    data = packed;
+  } else if (entry.method === 8) {
+    // 解出来比中央目录记的大小还大就直接失败。
+    data = inflateRawSync(packed, { maxOutputLength: Math.max(1, entry.size) });
+  } else {
+    throw new Error(`${entry.name} 用了不支持的压缩方式 ${entry.method}`);
+  }
+  if (data.length !== entry.size || crc32(data) !== entry.crc) {
+    throw new Error(`${entry.name} 的大小或 CRC 对不上`);
+  }
+  return data;
+}
+
 export function listZip(zipPath) {
-  let listing;
   try {
-    listing = execFileSync("unzip", ["-Z", "-1", zipPath], { encoding: "utf8" });
+    return zipEntries(readFileSync(zipPath)).map((entry) => entry.name).filter((name) => name.length > 0);
   } catch (error) {
     throw new StorePublishError(`无法列出 ZIP 内容：${error instanceof Error ? error.message : error}`);
   }
-  return parseUnzipListing(listing);
 }
 
 export function readZipManifest(zipPath) {
   let raw;
   try {
-    raw = execFileSync("unzip", ["-p", zipPath, "manifest.json"], { encoding: "utf8" });
+    const zip = readFileSync(zipPath);
+    const found = zipEntries(zip).filter((entry) => entry.name === "manifest.json");
+    if (found.length !== 1) {
+      throw new Error(found.length === 0 ? "ZIP 里没有 manifest.json" : `ZIP 里有 ${found.length} 个 manifest.json`);
+    }
+    raw = zipEntryData(zip, found[0]).toString("utf8");
   } catch (error) {
     throw new StorePublishError(`无法从 ZIP 读出 manifest.json：${error instanceof Error ? error.message : error}`);
   }
