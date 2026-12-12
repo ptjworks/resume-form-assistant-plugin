@@ -8082,8 +8082,8 @@
       return null;
     }
     if (m && d) {
-      const real = new Date(+y, +m - 1, +d);
-      if (real.getFullYear() !== +y || real.getMonth() !== +m - 1 || real.getDate() !== +d) {
+      const real = new Date(Date.UTC(+y, +m - 1, +d));
+      if (real.getUTCFullYear() !== +y || real.getUTCMonth() !== +m - 1 || real.getUTCDate() !== +d) {
         return null;
       }
     }
@@ -11439,6 +11439,7 @@
       setFollowOnReportTimeoutMs(ms) {
         followOnReportTimeoutMs = ms;
       },
+      parseDateText,
       prepareTextValue,
       sameTextValue,
       textFillFailureReason(element) {

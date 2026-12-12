@@ -8,6 +8,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const { JSDOM } = require("jsdom");
 
 const ROOT = path.join(__dirname, "..", "extension");
@@ -128,8 +129,8 @@ function normalizeNumericDate(raw, format = "yyyy-MM-dd") {
     d = "01";
   }
   const yi = Number(y), mi = Number(m), di = Number(d);
-  const real = new Date(yi, mi - 1, di);
-  if (yi < 1900 || yi > 2100 || real.getFullYear() !== yi || real.getMonth() !== mi - 1 || real.getDate() !== di) return "";
+  const real = new Date(Date.UTC(yi, mi - 1, di));
+  if (yi < 1900 || yi > 2100 || real.getUTCFullYear() !== yi || real.getUTCMonth() !== mi - 1 || real.getUTCDate() !== di) return "";
   const mm = String(mi).padStart(2, "0");
   const dd = String(di).padStart(2, "0");
   return format === "yyyy-MM" ? `${y}-${mm}`
@@ -1325,4 +1326,53 @@ test("#710 cancellation inside retry blur returns cancelled immediately without 
   assert.equal(res.reason, "cancelled");
   assert.equal(waitCalls, 1, "waitTextCommit must not run after blur already cancelled");
   assert.ok(Date.now() - started < 500, `took ${Date.now() - started}ms`);
+});
+
+test("#710 parseDateText validates calendar days independently of local timezone (including leap years and TZ=Pacific/Apia)", (t) => {
+  const p = page(t, `<input id="d">`);
+  assert.equal(p.helpers.parseDateText("2021-02-31"), null);
+  assert.equal(p.helpers.parseDateText("2023-02-29"), null);
+  assert.equal(p.helpers.parseDateText("1900-02-29"), null);
+  assert.deepEqual({ ...p.helpers.parseDateText("2024-02-29") }, { y: "2024", m: "02", d: "29" });
+  assert.deepEqual({ ...p.helpers.parseDateText("2000-02-29") }, { y: "2000", m: "02", d: "29" });
+
+  // 在 TZ=Pacific/Apia（跳过了本地 2011-12-30）的子进程里跑 parseDateText("2011-12-30")，确认不受本地时区影响。
+  const script = `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const { JSDOM } = require("jsdom");
+    const root = ${JSON.stringify(ROOT)};
+    const scripts = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")).content_scripts[0].js;
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", url: "https://forms.example.test/apply" });
+    const w = dom.window;
+    w.__RESUME_PRO_TEST__ = true;
+    w.chrome = {
+      runtime: { id: "t", getURL: (f) => f, getManifest: () => ({ version: "0.5.3" }), onMessage: { addListener() {} }, sendMessage: async () => ({}) },
+      storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } }
+    };
+    for (const file of scripts) w.eval(fs.readFileSync(path.join(root, file), "utf8"));
+    const localProbe = new Date(2011, 11, 30);
+    const out = {
+      tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      localSkipped: localProbe.getDate() !== 30,
+      apia: w.ResumeProHighlightTest.parseDateText("2011-12-30"),
+      feb31: w.ResumeProHighlightTest.parseDateText("2021-02-31"),
+      feb29NonLeap: w.ResumeProHighlightTest.parseDateText("2023-02-29"),
+      feb29Leap: w.ResumeProHighlightTest.parseDateText("2024-02-29")
+    };
+    w.close();
+    process.stdout.write(JSON.stringify(out));
+  `;
+  const stdout = execFileSync(process.execPath, ["-e", script], {
+    env: { ...process.env, TZ: "Pacific/Apia" },
+    encoding: "utf8",
+    timeout: 10000
+  });
+  const out = JSON.parse(stdout);
+  assert.equal(out.tz, "Pacific/Apia");
+  assert.equal(out.localSkipped, true, "child process should actually observe Pacific/Apia skipping local 2011-12-30");
+  assert.deepEqual(out.apia, { y: "2011", m: "12", d: "30" });
+  assert.equal(out.feb31, null);
+  assert.equal(out.feb29NonLeap, null);
+  assert.deepEqual(out.feb29Leap, { y: "2024", m: "02", d: "29" });
 });
