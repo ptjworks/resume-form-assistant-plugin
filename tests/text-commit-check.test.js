@@ -291,7 +291,7 @@ test("#399 出生年月: a rewrite a moment after blur (1998.06 → 1998-06-01) 
 });
 
 test("#399 equal dates only: another month or day, or a box that is not about a date, is still a rejected write", async (t) => {
-  const p = page(t, item("birth", "出生年月") + item("start", "入学时间") + item("note", "备注") + item("day", "出生日期"));
+  const p = page(t, item("birth", "出生年月") + item("start", "开始日期") + item("note", "备注") + item("day", "出生日期"));
   controlled(p.input("birth"), { onBlur: () => "1998-07-01", async: true });
   controlled(p.input("start"), { onBlur: () => "2016-09-02" });
   controlled(p.input("note"), { onBlur: toIsoDay });
@@ -381,7 +381,7 @@ function calendarBox(p, id, { closeAfterMs = null, classes = ["x-popup x-datetim
 }
 
 test("#399 a date box whose calendar stays open after blur is still a rejected write when only the same date is shown", async (t) => {
-  const p = page(t, item("birth", "出生年月") + item("start", "入学时间") + item("leave", "离校时间"));
+  const p = page(t, item("birth", "出生年月") + item("start", "开始日期") + item("leave", "离校时间"));
   calendarBox(p, "birth");
   calendarBox(p, "start", { closeAfterMs: 0 });
   calendarBox(p, "leave", { closeAfterMs: 80 });
@@ -397,7 +397,7 @@ test("#399 a date box whose calendar stays open after blur is still a rejected w
 });
 
 test("#399 a calendar known only by datepicker or Calendar in its class names, with no role, is also seen as kept open", async (t) => {
-  const p = page(t, item("birth", "出生年月") + item("start", "入学时间"));
+  const p = page(t, item("birth", "出生年月") + item("start", "开始日期"));
   calendarBox(p, "birth", { classes: ["x-datetime-content", "x-datepicker"] });
   calendarBox(p, "start", { classes: ["Calendar_panel__k3x", "Calendar_days__p2"] });
   assert.equal(await p.set("birth", "1998-06"), false);
@@ -407,8 +407,8 @@ test("#399 a calendar known only by datepicker or Calendar in its class names, w
 });
 
 test("#399 a popup with date only inside another word (candidate, update, validate) is not taken for a calendar", async (t) => {
-  // 入学时间：日历随失焦收起，同时冒出几个一直开着的建议框、提示层，类名里的 date 只是别的词的一部分。
-  const p = page(t, item("start", "入学时间") + item("leave", "离校时间") + item("grad", "毕业时间"));
+  // 开始日期：日历随失焦收起，同时冒出几个一直开着的建议框、提示层，类名里的 date 只是别的词的一部分。
+  const p = page(t, item("start", "开始日期") + item("leave", "离校时间") + item("grad", "毕业时间"));
   calendarBox(p, "start", { closeAfterMs: 0 });
   p.input("start").addEventListener("blur", () => {
     for (const name of ["candidate-suggest", "update-tooltip", "validate-popup", "isUpdateModal"]) {

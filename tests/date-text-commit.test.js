@@ -251,8 +251,8 @@ function createBaselineOperator(w, { dateDebounceMs = 60, retryDateText = null, 
 }
 
 test("#710 component A (debounced hc-datetime-picker): fails before retry, succeeds after waiting debounce + blur", async (t) => {
-  const html = `<div class="form-item field-begin_date"><label for="start">入学时间</label>
-    <div class="hc-datetime-picker"><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div></div>`;
+  const html = `<div class="form-item field-begin_date"><label for="start">开始日期</label>
+    <div class="hc-datetime-picker"><input id="start" class="ui-input-inner" placeholder="请输入开始日期"></div></div>`;
 
   // 改动前：没有日期慢提交重试时，写完马上 blur，防抖没过、model 为空，框被清空。
   const before = page(t, html, [], { dateDebounceMs: 60 });
@@ -294,10 +294,10 @@ test("#710 component A (debounced hc-datetime-picker): fails before retry, succe
 });
 
 test("#710 component B (hc-input-datetime): rejects Chinese/English/dotted text before retry, commits numeric rewrite after retry", async (t) => {
-  const html = `<div class="form-item"><label for="d1">入学时间</label><input id="d1" class="component-input-inner" placeholder="请输入入学时间"></div>
-    <div class="form-item"><label for="d2">毕业时间</label><input id="d2" class="component-input-inner" placeholder="请输入毕业时间"></div>
-    <div class="form-item"><label for="d3">开始时间</label><input id="d3" class="component-input-inner" placeholder="请输入开始时间"></div>
-    <div class="form-item"><label for="d4">结束时间</label><input id="d4" class="component-input-inner" placeholder="请输入结束时间"></div>`;
+  const html = `<div class="form-item"><label for="d1">开始日期</label><input id="d1" class="ui-input-inner" placeholder="请输入开始日期"></div>
+    <div class="form-item"><label for="d2">毕业时间</label><input id="d2" class="ui-input-inner" placeholder="请输入毕业时间"></div>
+    <div class="form-item"><label for="d3">开始时间</label><input id="d3" class="ui-input-inner" placeholder="请输入开始时间"></div>
+    <div class="form-item"><label for="d4">结束时间</label><input id="d4" class="ui-input-inner" placeholder="请输入结束时间"></div>`;
 
   // 改动前：带汉字、字母或点号的写法被判格式不对并清空。
   const before = page(t, html, [], { dateDebounceMs: 30 });
@@ -332,11 +332,11 @@ test("#710 component B (hc-input-datetime): rejects Chinese/English/dotted text 
 });
 
 test("#710 dayDefaulted follows formatDateText semantics and stays off when component truncates to yyyy-MM", async (t) => {
-  const html = `<div class="form-item"><label for="start">入学时间</label><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div>
-    <div class="form-item"><label for="end">毕业时间</label><input id="end" class="component-input-inner" placeholder="请输入毕业时间"></div>`;
+  const html = `<div class="form-item"><label for="start">开始日期</label><input id="start" class="ui-input-inner" placeholder="请输入开始日期"></div>
+    <div class="form-item"><label for="end">毕业时间</label><input id="end" class="ui-input-inner" placeholder="请输入毕业时间"></div>`;
 
   // yyyy-MM-dd：两项年月资料都按 1 日补齐，状态栏说明 2 项按 1 日填写。
-  const pDay = page(t, html, [["入学时间", "2019.09"], ["毕业时间", "2023年6月"]], { dateDebounceMs: 55 });
+  const pDay = page(t, html, [["开始日期", "2019.09"], ["毕业时间", "2023年6月"]], { dateDebounceMs: 55 });
   mountDebouncedDate(t, pDay.input("start"), { debounceMs: 25, format: "yyyy-MM-dd" });
   mountStrictDate(pDay.input("end"), { format: "yyyy-MM-dd" });
   const rDay = await pDay.run();
@@ -346,7 +346,7 @@ test("#710 dayDefaulted follows formatDateText semantics and stays off when comp
   assert.equal(pDay.ui.status.textContent, "已填写 2 个字段（2 项日期资料里只有年月，已按 1 日填写）。");
 
   // yyyy-MM：页面截去日只留 2019-09 / 2023-06，按日期比对仍算写上，且不误报「已按 1 日填写」。
-  const pMonth = page(t, html, [["入学时间", "2019.09"], ["毕业时间", "2023年6月15日"]], { dateDebounceMs: 55 });
+  const pMonth = page(t, html, [["开始日期", "2019.09"], ["毕业时间", "2023年6月15日"]], { dateDebounceMs: 55 });
   mountDebouncedDate(t, pMonth.input("start"), { debounceMs: 25, format: "yyyy-MM" });
   mountStrictDate(pMonth.input("end"), { format: "yyyy-MM" });
   const rMonth = await pMonth.run();
@@ -357,7 +357,7 @@ test("#710 dayDefaulted follows formatDateText semantics and stays off when comp
 });
 
 test("#710 placeholder format is respected during retry (and Chinese placeholder switches to dashes)", async (t) => {
-  const html = `<div class="form-item"><label for="ym">入学时间</label><input id="ym" placeholder="YYYY-MM"></div>
+  const html = `<div class="form-item"><label for="ym">开始日期</label><input id="ym" placeholder="YYYY-MM"></div>
     <div class="form-item"><label for="slash">毕业时间</label><input id="slash" placeholder="YYYY/MM/DD"></div>
     <div class="form-item"><label for="zh">出生年月</label><input id="zh" placeholder="YYYY年MM月"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 55 });
@@ -382,10 +382,10 @@ test("#710 placeholder format is respected during retry (and Chinese placeholder
 
 test("#710 date class shape within 4 single-input ancestors triggers retry without altering first write or shared sameTextValue", async (t) => {
   const html = `<div class="field-begin_date"><div class="wrap-1"><div class="wrap-2"><div class="wrap-3">
-      <input id="by-class" class="component-input-inner" placeholder="请输入"></div></div></div></div>
+      <input id="by-class" class="ui-input-inner" placeholder="请输入"></div></div></div></div>
     <div class="hc-datetime-picker"><label for="keep-day">备注</label><input id="keep-day" placeholder="如 2020.09"></div>
     <div class="field-begin_date"><div class="w1"><div class="w2"><div class="w3"><div class="w4">
-      <input id="too-deep" class="component-input-inner" placeholder="请输入"></div></div></div></div></div>
+      <input id="too-deep" class="ui-input-inner" placeholder="请输入"></div></div></div></div></div>
     <div class="field-begin_date"><input id="sibling-a" placeholder="请输入"><input id="sibling-b" placeholder="请输入"></div>
     <div class="candidate-field"><input id="cand" placeholder="请输入"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 55 });
@@ -402,7 +402,7 @@ test("#710 date class shape within 4 single-input ancestors triggers retry witho
 
   // 一键填写全流程里仅靠祖先类名识别并截成 yyyy-MM 的框，结束前 recheckVerifiedControls 也通过。
   const pRun = page(t, `<div class="field-begin_date"><label for="start-only">开始</label>
-    <div class="hc-datetime-picker"><input id="start-only" class="component-input-inner" placeholder="请输入"></div></div>`,
+    <div class="hc-datetime-picker"><input id="start-only" class="ui-input-inner" placeholder="请输入"></div></div>`,
     [["开始", "2019年9月"]], { dateDebounceMs: 55 });
   mountDebouncedDate(t, pRun.input("start-only"), { debounceMs: 25, format: "yyyy-MM" });
   const runRes = await pRun.run();
@@ -423,7 +423,7 @@ test("#710 date class shape within 4 single-input ancestors triggers retry witho
 test("#710 followUpDate keeps DATE_TEXT_HINT behavior, and compact digits like 200012 or impossible dates never trigger date retry", async (t) => {
   const html = `<div class="form-item"><label for="follow">下次跟进</label><input id="follow" name="followUpDate"></div>
     <div class="form-item"><label for="salary">兼职年薪</label><input id="salary" name="partTimeSalary"></div>
-    <div class="form-item"><label for="bad">入学时间</label><input id="bad"></div>`;
+    <div class="form-item"><label for="bad">开始日期</label><input id="bad"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 40 });
   // followUpDate：页面把 2020.09 改成 2020-09，沿用原有 DATE_TEXT_HINT 判为写上。
   p.input("follow").addEventListener("blur", () => {
@@ -467,9 +467,9 @@ test("#710 followUpDate keeps DATE_TEXT_HINT behavior, and compact digits like 2
   assert.equal(await p.set("bad", "2021-02-31"), false);
   assert.equal(badRetryInputs, 0);
 
-  // 对比：仅靠占位「请输入入学时间」或仅靠题目「入学时间」（无 name/id）仍正常触发日期重试。
-  const pHint = page(t, `<div class="form-item"><input id="ph-only" placeholder="请输入入学时间"></div>
-    <div class="form-item"><label for="lbl-only">入学时间</label><input id="lbl-only"></div>`, [], { dateDebounceMs: 55 });
+  // 对比：仅靠占位「请输入开始日期」或仅靠题目「开始日期」（无 name/id）仍正常触发日期重试。
+  const pHint = page(t, `<div class="form-item"><input id="ph-only" placeholder="请输入开始日期"></div>
+    <div class="form-item"><label for="lbl-only">开始日期</label><input id="lbl-only"></div>`, [], { dateDebounceMs: 55 });
   mountDebouncedDate(t, pHint.input("ph-only"), { debounceMs: 25 });
   mountStrictDate(pHint.input("lbl-only"));
   assert.equal(await pHint.set("ph-only", "2019年9月"), true, pHint.reason("ph-only"));
@@ -522,10 +522,10 @@ test("#710 salary/amount fields (Part-time salary, full-time variants, and name-
 });
 
 test("#710 date retry dispatches zero Enter events (including capturing listeners on form and document) while components commit on blur", async (t) => {
-  const html = `<div class="form-item"><label for="start">入学时间</label>
-      <div class="hc-datetime-picker"><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div></div>
+  const html = `<div class="form-item"><label for="start">开始日期</label>
+      <div class="hc-datetime-picker"><input id="start" class="ui-input-inner" placeholder="请输入开始日期"></div></div>
     <div class="form-item"><label for="end">毕业时间</label>
-      <input id="end" class="component-input-inner" placeholder="请输入毕业时间"></div>`;
+      <input id="end" class="ui-input-inner" placeholder="请输入毕业时间"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 55 });
   const form = p.doc.querySelector("form");
   const enterEvents = [];
@@ -561,7 +561,7 @@ test("#710 date retry dispatches zero Enter events (including capturing listener
 
 test("#710 retry verifies against the original resume date (not the rewritten month-only string) both immediately and on recheck", async (t) => {
   // 占位「YYYY年MM月」、资料 2024-06-15 -> 重写成 2024-06，但组件擅自补成 2024-06-01：日与资料 15 不符，即时核对必须判失败。
-  const pWrongDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="YYYY年MM月"></div>`,
+  const pWrongDay = page(t, `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="YYYY年MM月"></div>`,
     [], { dateDebounceMs: 25 });
   const wrongComp = mountStrictDate(pWrongDay.input("d"), { format: "yyyy-MM-dd" });
   assert.equal(await pWrongDay.set("d", "2024-06-15"), false);
@@ -569,9 +569,9 @@ test("#710 retry verifies against the original resume date (not the rewritten mo
   assert.ok(wrongComp.log.some((entry) => entry.includes("2024-06->2024-06-01")), wrongComp.log.join(", "));
 
   // 同一场景若组件提交 2024-06，随后在复核前页面改回正确的 2024-06-15：延后复核（checks）判通过。
-  const pFixDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="YYYY年MM月"></div>
+  const pFixDay = page(t, `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="YYYY年MM月"></div>
     <div class="form-item"><label for="note">补充说明</label><input id="note"></div>`,
-    [["入学时间", "2024-06-15"], ["补充说明", "无"]], { dateDebounceMs: 25 });
+    [["开始日期", "2024-06-15"], ["补充说明", "无"]], { dateDebounceMs: 25 });
   mountStrictDate(pFixDay.input("d"), { format: "yyyy-MM" });
   let sawFixedMonth = false;
   pFixDay.input("note").addEventListener("focus", () => {
@@ -586,9 +586,9 @@ test("#710 retry verifies against the original resume date (not the rewritten mo
   assert.equal(pFixDay.input("d").value, "2024-06-15");
 
   // 相反，随后页面把 2024-06 改成错误的 2024-06-01：延后复核（checks）必须判失败（value_reverted）。
-  const pBreakDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="YYYY年MM月"></div>
+  const pBreakDay = page(t, `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="YYYY年MM月"></div>
     <div class="form-item"><label for="note">补充说明</label><input id="note"></div>`,
-    [["入学时间", "2024-06-15"], ["补充说明", "无"]], { dateDebounceMs: 25 });
+    [["开始日期", "2024-06-15"], ["补充说明", "无"]], { dateDebounceMs: 25 });
   mountStrictDate(pBreakDay.input("d"), { format: "yyyy-MM" });
   let sawBrokenMonth = false;
   pBreakDay.input("note").addEventListener("focus", () => {
@@ -603,7 +603,7 @@ test("#710 retry verifies against the original resume date (not the rewritten mo
   assert.equal(pBreakDay.reason("d"), "value_reverted");
 
   // 资料缺日（2019.09）、页面显示 2019-09-01：按 01 补齐口径判写上。
-  const pDefaultDay = page(t, `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`,
+  const pDefaultDay = page(t, `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="请输入开始日期"></div>`,
     [], { dateDebounceMs: 25 });
   mountStrictDate(pDefaultDay.input("d"), { format: "yyyy-MM-dd" });
   assert.equal(await pDefaultDay.set("d", "2019.09"), true, pDefaultDay.reason("d"));
@@ -614,8 +614,8 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
   // 1. 能补写：无弹层、未锁定时，重试失败后仍走 #528 补写（含重试失败但框里仍留着重写串的情况）。
   await t.test("backfills when failed retry has no overlay (both cleared and self-leftover)", async (t) => {
     // 1a. 端到端 #528 组件：首次失焦清空，日期重试没发 change 也被清空，随后 #528 延迟 change 补写原值。
-    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
-    const p = page(t, html, [["入学时间", "2019.09"]], { dateDebounceMs: 30 });
+    const html = `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="请输入开始日期"></div>`;
+    const p = page(t, html, [["开始日期", "2019.09"]], { dateDebounceMs: 30 });
     const input = p.input("d");
     let model = "";
     let accepted = "";
@@ -707,8 +707,8 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
 
   // 2. 冒出过弹层不补写：重试过程中冒出新弹层，即使框里留着重写串也不走 #528，且 after 仍记 empty。
   await t.test("skips #528 backfill when an overlay opens during retry", async (t) => {
-    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
-    const p = page(t, html, [["入学时间", "2019.09"]], { dateDebounceMs: 40 });
+    const html = `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="请输入开始日期"></div>`;
+    const p = page(t, html, [["开始日期", "2019.09"]], { dateDebounceMs: 40 });
     const input = p.input("d");
     let model = "";
     let accepted = "";
@@ -774,7 +774,7 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
 
   // 3. 框里是别的值（不是重试写的）时不补写，after 记 other。
   await t.test("skips #528 backfill when box holds another value after failed retry", async (t) => {
-    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
+    const html = `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="请输入开始日期"></div>`;
     const p = page(t, html, [], { dateDebounceMs: 30 });
     const input = p.input("d");
     let model = "";
@@ -810,8 +810,8 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
 });
 
 test("#710 redrawing ordinary ul/ol lists elsewhere in the form does not abort date retry", async (t) => {
-  const html = `<div class="form-item"><label for="start">入学时间</label>
-      <div class="hc-datetime-picker"><input id="start" class="component-input-inner" placeholder="请输入入学时间"></div></div>
+  const html = `<div class="form-item"><label for="start">开始日期</label>
+      <div class="hc-datetime-picker"><input id="start" class="ui-input-inner" placeholder="请输入开始日期"></div></div>
     <div id="notes"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 60 });
   const comp = mountDebouncedDate(t, p.input("start"), { debounceMs: 25 });
@@ -946,7 +946,7 @@ test("#710 matched retry preserves validation_not_cleared / framework_state_unsy
   });
 
   await t.test("framework_state_unsynced with matching retried date is preserved without falling back to suggest", async (t) => {
-    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d"></div>`;
+    const html = `<div class="form-item"><label for="d">开始日期</label><input id="d"></div>`;
     const p = page(t, html, [], { dateDebounceMs: 55 });
     const input = p.input("d");
     const item = input.closest(".form-item");
@@ -965,7 +965,7 @@ test("#710 matched retry preserves validation_not_cleared / framework_state_unsy
   });
 
   await t.test("mismatched retry restores saved verdict and suggest eligibility even when invalid is marked", async (t) => {
-    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d"></div>`;
+    const html = `<div class="form-item"><label for="d">开始日期</label><input id="d"></div>`;
     const p = page(t, html, [], { dateDebounceMs: 25 });
     const input = p.input("d");
     let blurCount = 0;
@@ -1014,7 +1014,7 @@ test("#710 matched retry preserves validation_not_cleared / framework_state_unsy
 });
 
 test("#710 textLimit (native maxLength and ant-input-show-count) and runtime readOnly/disabled checks prevent overflowing or locked retries", async (t) => {
-  const html = `<div class="form-item"><label for="m7">入学时间</label><input id="m7" maxlength="7" placeholder="请输入入学时间"></div>
+  const html = `<div class="form-item"><label for="m7">开始日期</label><input id="m7" maxlength="7" placeholder="请输入开始日期"></div>
     <div class="form-item"><label for="ant-m7">入职时间</label>
       <span class="ant-input-affix-wrapper ant-input-show-count" data-count="0 / 7">
         <input id="ant-m7" class="ant-input" placeholder="请输入入职时间">
@@ -1080,8 +1080,8 @@ test("#710 textLimit (native maxLength and ant-input-show-count) and runtime rea
 
 test("#710 dayDefaulted clears stale first-write flag for 2019-09/201909 and keeps it for YYYYMMDD (20240601)", async (t) => {
   // 占位是 YYYY-MM-DD（首次写入会标 dayDefaulted: true），但防抖组件实际按 yyyy-MM 截断成 2019-09：应清掉 dayDefaulted。
-  const pMonth = page(t, `<div class="form-item"><label for="a">入学时间</label><input id="a" placeholder="YYYY-MM-DD"></div>`,
-    [["入学时间", "2019.09"]], { dateDebounceMs: 55 });
+  const pMonth = page(t, `<div class="form-item"><label for="a">开始日期</label><input id="a" placeholder="YYYY-MM-DD"></div>`,
+    [["开始日期", "2019.09"]], { dateDebounceMs: 55 });
   mountDebouncedDate(t, pMonth.input("a"), { debounceMs: 25, format: "yyyy-MM" });
   const rMonth = await pMonth.run();
   assert.equal(rMonth.filledCount, 1);
@@ -1108,7 +1108,7 @@ test("#710 dayDefaulted clears stale first-write flag for 2019-09/201909 and kee
 });
 
 test("#710 value_reverted triggers date retry only when box is empty or restored to previous value", async (t) => {
-  const html = `<div class="form-item"><label for="a">入学时间</label><input id="a" placeholder="请输入入学时间"></div>
+  const html = `<div class="form-item"><label for="a">开始日期</label><input id="a" placeholder="请输入开始日期"></div>
     <div class="form-item"><label for="b">毕业时间</label><input id="b" value="2018-01-01" placeholder="请输入毕业时间"></div>
     <div class="form-item"><label for="c">出生日期</label><input id="c" placeholder="请输入出生日期"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 55 });
@@ -1133,7 +1133,7 @@ test("#710 value_reverted triggers date retry only when box is empty or restored
 test("#710 non-date box refusing input, non-date value, readonly, and sequential inputs never trigger date retry", async (t) => {
   const html = `<div class="form-item"><label for="plain">工号</label><input id="plain"></div>
     <div class="form-item"><label for="grad">毕业时间</label><input id="grad"></div>
-    <div class="form-item"><label for="ro">入学时间</label><input id="ro" readonly></div>
+    <div class="form-item"><label for="ro">开始日期</label><input id="ro" readonly></div>
     <div class="form-item"><label for="phone">注册时间</label><input id="phone" name="phone"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 60 });
   const retryWrites = { plain: 0, grad: 0, ro: 0, phone: 0 };
@@ -1167,7 +1167,7 @@ test("#710 non-date box refusing input, non-date value, readonly, and sequential
 });
 
 test("#710 date retry runs at most once, runs before suggest, and falls back to existing logic when it fails", async (t) => {
-  const html = `<div class="form-item"><label for="dead">入学时间</label><input id="dead"></div>
+  const html = `<div class="form-item"><label for="dead">开始日期</label><input id="dead"></div>
     <div class="form-item"><label for="sugg">毕业时间</label><input id="sugg"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 25 });
 
@@ -1233,7 +1233,7 @@ test("#710 date retry runs at most once, runs before suggest, and falls back to 
 });
 
 test("#710 default debounce constant is 1000ms, injectable via deps, and stops promptly on cancel or disconnect", async (t) => {
-  const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" type="search"></div>`;
+  const html = `<div class="form-item"><label for="d">开始日期</label><input id="d" type="search"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 500 });
   assert.equal(p.w.ResumeProControls.DATE_DEBOUNCE_WAIT_MS, 1000);
 
@@ -1295,7 +1295,7 @@ test("#710 default debounce constant is 1000ms, injectable via deps, and stops p
 });
 
 test("#710 cancellation inside retry blur returns cancelled immediately without waiting for waitTextCommit", async (t) => {
-  const html = `<div class="form-item"><label for="d">入学时间</label><input id="d"></div>`;
+  const html = `<div class="form-item"><label for="d">开始日期</label><input id="d"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 20 });
   const el = p.input("d");
   let blurs = 0;
