@@ -3,6 +3,8 @@
   // These are the shared #219 types. Component libraries are implementation details,
   // never new control kinds or instructions supplied by a model.
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
+  // #710 自研日期文本框重试时的默认防抖等待（长于常见的 800ms ng-model-options 防抖），可通过 deps 注入缩短。
+  const DATE_DEBOUNCE_WAIT_MS = 1000;
   function cleanHints(hints) {
     const clean = {};
     if (!hints || typeof hints !== 'object') return clean;
@@ -43,6 +45,7 @@
     const now = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     const settleMs = () => deps.getSettleMs ? deps.getSettleMs() : deps.settleMs ?? 250;
+    const dateDebounceMs = () => (deps.getDateDebounceMs ? deps.getDateDebounceMs() : deps.dateDebounceMs) ?? DATE_DEBOUNCE_WAIT_MS;
     const checks = new WeakMap();
     const timeoutMs = deps.timeoutMs ?? 2000;
     const visible = el => {
@@ -224,6 +227,101 @@
       return current === expected || Boolean(deps.sameTextValue?.(el, current, expected));
     }
 
+    const RETRY_OVERLAY_SELECTOR = [
+      '[role="listbox"]', '[role="menu"]', '[role="tree"]', '[role="dialog"]', '[role="alertdialog"]',
+      '[class*="dropdown" i]', '[class*="popper" i]', '[class*="popover" i]', '[class*="popup" i]',
+      '[class*="suggest" i]', '[class*="autocomplete" i]', '[class*="picker" i]', '[class*="calendar" i]',
+      '[class*="laydate" i]', '[class*="modal" i]'
+    ].join(', ');
+
+    function visibleRetryOverlays(el) {
+      const doc = el?.ownerDocument;
+      if (!doc?.querySelectorAll) return new Set();
+      const out = new Set();
+      for (const node of doc.querySelectorAll(antd(doc, RETRY_OVERLAY_SELECTOR))) {
+        if (!node.contains(el) && !node.closest?.('#resume-pro-sidebar-host')
+          && !node.closest?.('[role="alert"], [aria-live]') && visible(node)) out.add(node);
+      }
+      return out;
+    }
+
+    // 仅用于日期重试核对及复核：字面等于重写串或按资料原值（rawValue）做日期比对，不改共用 sameTextValue。
+    function matchesRetriedDate(el, dateExpected, rawValue) {
+      const shownNow = String(el.value ?? '');
+      if (shownNow === dateExpected) return true;
+      if (deps.sameDateText) return Boolean(deps.sameDateText(shownNow, rawValue));
+      return shows(el, dateExpected);
+    }
+
+    async function waitWhileActive(ctx, ms) {
+      if (ms <= 0) return stop(ctx);
+      const start = now();
+      while (true) {
+        const reason = stop(ctx);
+        if (reason) return reason;
+        const left = ms - (now() - start);
+        if (left <= 0) return '';
+        await delay(Math.min(20, left));
+      }
+    }
+
+    // #710 自研日期文本框慢提交重试：聚焦、原生 setter 写纯数字日期、派发 input、等过防抖、
+    // 检查弹层和只读/禁用后失焦并等提交，按资料日期核对。
+    async function retryDateCommit(ctx, dateText, rawValue) {
+      let stopped = stop(ctx, true);
+      if (stopped) return { stopped };
+      if (ctx.el.readOnly || ctx.el.disabled) return { ok: false, overlayOpened: false, locked: true };
+      const overlaysBefore = visibleRetryOverlays(ctx.el);
+      const hasFreshOverlay = () => {
+        for (const node of visibleRetryOverlays(ctx.el)) {
+          if (!overlaysBefore.has(node)) return true;
+        }
+        return false;
+      };
+      focus(ctx.el);
+      await delay(0);
+      stopped = stop(ctx, true);
+      if (stopped) return { stopped };
+      if (ctx.el.readOnly || ctx.el.disabled) {
+        blur(ctx.el);
+        stopped = stop(ctx);
+        return stopped ? { stopped } : { ok: false, overlayOpened: false, locked: true };
+      }
+      write(ctx.el, dateText, ctx);
+      if (deps.dispatchTextInput) deps.dispatchTextInput(ctx.el, dateText);
+      else ctx.el.dispatchEvent(new (ctx.el.ownerDocument?.defaultView?.Event || Event)('input', { bubbles: true }));
+      stopped = await waitWhileActive(ctx, Math.max(0, Number(dateDebounceMs()) || 0));
+      if (stopped) return { stopped };
+      ctx.options.beforeDismiss?.();
+      const overlayOpened = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
+      const locked = Boolean(ctx.el.readOnly || ctx.el.disabled);
+      blur(ctx.el);
+      stopped = stop(ctx);
+      if (stopped) return { stopped };
+      if (overlayOpened || locked) {
+        await deps.waitTextCommit();
+        stopped = stop(ctx);
+        return stopped ? { stopped } : { ok: false, overlayOpened, locked };
+      }
+      const dateExpected = deps.normalizeText(ctx.el, dateText);
+      const committed = matchesRetriedDate(ctx.el, dateExpected, rawValue);
+      await deps.waitTextCommit();
+      stopped = stop(ctx);
+      if (stopped) return { stopped };
+      const overlayAfter = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
+      const lockedAfter = Boolean(ctx.el.readOnly || ctx.el.disabled);
+      const shownNow = String(ctx.el.value ?? '');
+      if (!matchesRetriedDate(ctx.el, dateExpected, rawValue)) {
+        return {
+          ok: false, matched: false, overlayOpened: overlayAfter, locked: lockedAfter,
+          verdict: { ok: false, reason: committed ? 'value_reverted' : 'value_not_committed' },
+          expected: dateExpected, committed
+        };
+      }
+      const verdict = deps.inspectText(ctx.el, shownNow, committed);
+      return { ok: verdict.ok, matched: true, overlayOpened: overlayAfter, locked: lockedAfter, verdict, expected: dateExpected, committed };
+    }
+
     // 写入被拒时框里剩下的是什么（#399 #405）：空、写之前的值或别的值。只给这三个词，不带值本身。
     const rejected = reason => ['value_not_committed', 'value_reverted'].includes(reason);
     function leftover(el, previous) {
@@ -271,19 +369,78 @@
         if (stopped) return result(false, stopped, ctx);
         verdict = deps.inspectText(ctx.el, expected, String(ctx.el.value ?? '') === expected);
       }
+      const plainInput = ctx.kind === 'text' && isInput(ctx.el) && ['text', 'search'].includes(ctx.el.type) && !readonly;
+      const sequential = Boolean(deps.prefersSequential?.(ctx.el));
+      let current = String(ctx.el.value ?? '');
       // #301 写不进的普通文本框（大易 hotjob 的学校、专业，51job）：可能是只认从建议里选的联想框，框上没有任何下拉标记。
       // 保持焦点、带按键再打一次字，等贴着它新冒出来的建议，只点和要填的字相同的一项；点了或者没有建议框，都失焦再核对。
       // #577 有的框先显示了输入的字，再把它清空。写入时冒出过弹层才重试；选项仍须来自这次打字的新列表。
-      const current = String(ctx.el.value ?? '');
-      const afterRollback = verdict.reason === 'value_reverted' && ctx.options.sawOverlay?.()
+      let afterRollback = verdict.reason === 'value_reverted' && ctx.options.sawOverlay?.()
         && (current === previous || !current.trim());
-      const refusedText = verdict.reason === 'value_not_committed' && current === previous && !deps.prefersSequential(ctx.el);
-      const plainInput = ctx.kind === 'text' && isInput(ctx.el) && ['text', 'search'].includes(ctx.el.type) && !readonly;
+      let refusedText = verdict.reason === 'value_not_committed' && current === previous && !sequential;
+      // #710 打字后有防抖、失焦才提交的自研日期文本框：只重试一次，先于 suggest；
+      // 首次写入已冒出弹层、超字数上限（由 retryDateText 按 textLimit 判）或已变只读/禁用时不试；
+      // 重试成功，或值已按日期对上仅剩校验未清/状态未同步时采用重试判定（供宿主延后复核）；
+      // 值未对上时完整恢复原有判定、suggest 资格以及 #528 deferChange 的无弹层前提。
+      let dateRetried = false;
+      let noOverlayForDefer = null;
+      let failedDateRetry = null;
+      const dateRejected = !verdict.ok && (verdict.reason === 'value_not_committed'
+        || (verdict.reason === 'value_reverted' && (!current.trim() || current === previous)));
+      const dateRetry = !shown && plainInput && !sequential && dateRejected
+        && !ctx.el.readOnly && !ctx.el.disabled && !ctx.options.sawOverlay?.()
+        ? deps.retryDateText?.(ctx.el, value) : null;
+      if (dateRetry?.value) {
+        const saved = { verdict, current, afterRollback, refusedText, noOverlay: !ctx.options.sawOverlay?.() };
+        const retried = await retryDateCommit(ctx, dateRetry.value, value);
+        if (retried.stopped) return result(false, retried.stopped, ctx);
+        const keepRetried = retried.ok || (retried.matched
+          && ['validation_not_cleared', 'framework_state_unsynced'].includes(retried.verdict?.reason));
+        if (keepRetried) {
+          dateRetried = true;
+          typed = dateRetry.value;
+          expected = retried.expected;
+          ctx.acceptedOnce = retried.committed;
+          verdict = retried.verdict;
+          current = String(ctx.el.value ?? '');
+          afterRollback = false;
+          refusedText = false;
+          let defaultedDay;
+          if (current === retried.expected) {
+            defaultedDay = Boolean(dateRetry.dayDefaulted);
+          } else if (deps.parseDateText) {
+            const sourceDate = deps.parseDateText(value);
+            const shownDate = deps.parseDateText(current);
+            defaultedDay = Boolean(sourceDate && !sourceDate.d && shownDate?.d);
+          } else {
+            defaultedDay = Boolean(dateRetry.dayDefaulted && dateParts(current)?.d);
+          }
+          if (defaultedDay) {
+            ctx.observed = { ...ctx.observed, dayDefaulted: true };
+          } else if (ctx.observed?.dayDefaulted) {
+            const { dayDefaulted: _drop, ...rest } = ctx.observed;
+            ctx.observed = rest;
+          }
+        } else {
+          verdict = saved.verdict;
+          current = saved.current;
+          afterRollback = saved.afterRollback;
+          refusedText = saved.refusedText;
+          const retryBlocked = Boolean(retried.overlayOpened || retried.locked || ctx.el.readOnly || ctx.el.disabled);
+          noOverlayForDefer = saved.noOverlay && !retryBlocked;
+          failedDateRetry = {
+            typed: dateRetry.value,
+            normalized: deps.normalizeText(ctx.el, dateRetry.value),
+            savedCurrent: saved.current
+          };
+        }
+      }
       if (!shown && plainInput && (afterRollback || refusedText) && scope.ResumeProCustomControls?.suggest) {
         const picked = await scope.ResumeProCustomControls.suggest(ctx, typed, host, { afterRollback });
         stopped = stop(ctx);
         if (stopped) return result(false, stopped, ctx);
         if (picked.accepted || picked.typed) {
+          failedDateRetry = null;
           // 建议里的字和要填的只差大小写、空格、括号时，框里显示的是建议的写法。
           const current = String(ctx.el.value ?? '');
           if (helpers?.normalizeText?.(current) === helpers?.normalizeText?.(expected)) expected = current;
@@ -297,12 +454,19 @@
           verdict = deps.inspectText(ctx.el, expected, committed);
         } else if (picked.reason) verdict = { ok: false, reason: picked.reason };
       }
-      let after = rejected(verdict.reason) ? leftover(ctx.el, previous) : '';
       let left = String(ctx.el.value ?? '');
-      const sequential = deps.prefersSequential(ctx.el);
+      // 日期重试失败但框里仍留着重试自己写的字时，按重试前保存的值计算 left 和 after，避免挡掉 #528 或把 after 误记成 other。
+      if (failedDateRetry && (left === failedDateRetry.typed
+        || left === failedDateRetry.normalized
+        || deps.normalizeText(ctx.el, left) === failedDateRetry.normalized)) {
+        left = failedDateRetry.savedCurrent;
+      }
+      let after = rejected(verdict.reason)
+        ? (!left.trim() ? 'empty' : left === previous ? 'previous' : 'other') : '';
       // #528 单行纯文本写后被清空，且没有弹层时，给页面一次在 change 前接收 input 的机会。
       const deferChange = ctx.options.prepare && plainInput && verdict.reason === 'value_reverted'
-        && !left && !previous && !ctx.options.sawOverlay?.();
+        && !left && !previous && !ctx.el.readOnly && !ctx.el.disabled && !stop(ctx)
+        && (noOverlayForDefer !== null ? noOverlayForDefer : !ctx.options.sawOverlay?.());
       if (!verdict.ok && !shown && rejected(verdict.reason) && (sequential || deferChange)) {
         if (!await deps.runTextLifecycle(ctx.el, typed, sequential, guard, didWrite, {
           beforeBlur: ctx.options.beforeDismiss,
@@ -366,8 +530,13 @@
       }
       // 页面还提示无效的也留着复核：提示可能要等后面的字段填完才消（开始 / 结束时间）。
       if (verdict.ok || verdict.reason === 'validation_not_cleared') checks.set(ctx.el, { ctx, previous,
-        accepted: () => shows(ctx.el, expected),
-        inspect: () => deps.inspectText(ctx.el, expected, true) });
+        accepted: () => dateRetried ? matchesRetriedDate(ctx.el, expected, value) : shows(ctx.el, expected),
+        inspect: () => {
+          if (!dateRetried) return deps.inspectText(ctx.el, expected, true);
+          const shownNow = String(ctx.el.value ?? '');
+          if (!matchesRetriedDate(ctx.el, expected, value)) return { ok: false, reason: 'value_reverted' };
+          return deps.inspectText(ctx.el, shownNow, true);
+        } });
       return result(verdict.ok, verdict.reason, ctx, after ? { after } : {});
     }
 
@@ -1180,5 +1349,5 @@
     const host = { helpers, visible, click, stop, write, input, type, waitUntil, blur, focus, timeoutMs };
     return { operate, check, openFallbackControl, operateFallback };
   }
-  scope.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)) };
+  scope.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)), DATE_DEBOUNCE_WAIT_MS };
 })(typeof self !== 'undefined' ? self : globalThis);

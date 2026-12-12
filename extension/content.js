@@ -65,6 +65,8 @@
   const textLimits = new WeakMap();
   // 给页面自己的校验留一点时间。短到不拖慢整表，长过常见的几十毫秒回滚。
   let textCommitWaitMs = 100;
+  // #710 自研日期文本框重试时的防抖等待，null 表示按控件层默认值（1000ms）；测试可缩短。
+  let dateDebounceWaitMs = null;
   // #173：本次一键填写成功的文本框，只放在当前网页的内存里，不写 storage。
   let fillSession = null;
   let submitGesture = null;
@@ -8047,6 +8049,27 @@
   // #399 日期样式的文本框（简道云的「出生年月」不是认得出的日期组件，按文本框填）：组件失焦后常按自己的格式改写，
   // 1998-06 变成 1998-06-01、1998/06。按年月日比是同一天就是写上了。只认整段就是一个日期的写法。
   const DATE_TEXT_HINT = /出生|生日|日期|年月|时间|date|birth|time/i;
+  // #710 参考 page-outline.js 的 SHAPES / shapeOf：自身或 4 层以内只装着它一个输入框的祖先，class 里带日期组件词。
+  // 只用于日期重试的资格判断，不并入 isDateLikeText / datePlaceholderFormat，免得改变首次写入和常规比对。
+  const DATE_SHAPE_CLASS = /(?:^|[-_])(?:date(?:time)?|date(?:time)?[-_]?picker|calendar)(?:$|[-_])/i;
+  const DATE_SHAPE_DEPTH = 4;
+
+  function hasDateClassShape(element) {
+    for (let node = element, depth = 0; node && depth <= DATE_SHAPE_DEPTH; node = node.parentElement, depth += 1) {
+      const tag = String(node.tagName || "").toUpperCase();
+      if (tag === "BODY" || tag === "HTML") {
+        break;
+      }
+      if (node !== element && node.querySelectorAll?.("input, select, textarea")?.length > 1) {
+        break;
+      }
+      const tokens = classText(node).split(/\s+/).filter(Boolean);
+      if (tokens.some((token) => DATE_SHAPE_CLASS.test(token))) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   function parseDateText(text) {
     const raw = String(text ?? "").normalize("NFKC").trim();
@@ -8057,6 +8080,12 @@
     const [y, m, d] = dashed ? [dashed[1], dashed[3], dashed[4]] : written ? written.slice(1, 4) : year ? [year[1]] : [];
     if (!y || +y < 1900 || +y > 2100 || (m && (+m < 1 || +m > 12)) || (d && (+d < 1 || +d > 31))) {
       return null;
+    }
+    if (m && d) {
+      const real = new Date(Date.UTC(+y, +m - 1, +d));
+      if (real.getUTCFullYear() !== +y || real.getUTCMonth() !== +m - 1 || real.getUTCDate() !== +d) {
+        return null;
+      }
     }
     return { y, m: m ? m.padStart(2, "0") : null, d: d ? d.padStart(2, "0") : null };
   }
@@ -8080,7 +8109,7 @@
 
   // 占位提示写明的日期格式：YYYY-MM-DD、yyyy/mm、YYYY年MM月、YYYYMMDD 这类，或只给了一个示例日期（例：2020.09）。
   // 带时分的、写了两个日期的（起止）不算。
-  function datePlaceholderFormat(element) {
+  function datePlaceholderFormat(element, hintText = null) {
     const hint = String(element?.getAttribute?.("placeholder") || "").normalize("NFKC");
     // 月、日写在年前面的（MM/DD/YYYY）也不认。
     if (!hint || /h{1,2}\s*:\s*m{1,2}|\d{1,2}:\d{2}/i.test(hint) || (hint.match(/y{4}/gi) || []).length > 1
@@ -8096,7 +8125,8 @@
     // 只给了示例的，框本身得是填日期的（题目、name 或占位提示里有日期、时间这类词），示例也得是一个真日期：
     // 「期望月薪」的「如：2000.50」是金额。
     const examples = hint.match(/(?<!\d)(?:19|20)\d{2}(?:([-/.])\d{1,2}(?:\1\d{1,2})?|年\d{1,2}月(?:\d{1,2}日)?)(?!\d)/g) || [];
-    if (examples.length !== 1 || !parseDateText(examples[0]) || !DATE_TEXT_HINT.test(`${controlHintText(element)} ${getFieldLabel(element)}`)) {
+    const dateHint = hintText === null ? `${controlHintText(element)} ${getFieldLabel(element)}` : hintText;
+    if (examples.length !== 1 || !parseDateText(examples[0]) || !DATE_TEXT_HINT.test(dateHint)) {
       return null;
     }
     const example = /^\d{4}(?:([-/.])(\d{1,2})(?:\1(\d{1,2}))?|年(\d{1,2})月(?:(\d{1,2})日)?)$/.exec(examples[0]);
@@ -8120,6 +8150,54 @@
     }
     const value = format.sep === "年" ? `${parts[0]}年${parts[1]}月${parts[2] ? `${parts[2]}日` : ""}` : parts.join(format.sep);
     return format.precision === "day" && !date.d ? { value, dayDefaulted: true } : { value };
+  }
+
+  // #710 只看给人看的题目/占位/标签提示，不看 name、id、autocomplete（避免 partTimeSalary 等误触发日期重试）。
+  function visibleDateHintText(element) {
+    const parts = [
+      getFieldLabel(element),
+      element.getAttribute?.("placeholder"),
+      element.getAttribute?.("aria-label")
+    ];
+    try {
+      for (const label of Array.from(element.labels || [])) parts.push(label?.textContent);
+    } catch (_) {
+      // 忽略非标准 labels getter。
+    }
+    const labelledBy = String(element.getAttribute?.("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+    for (const id of labelledBy) parts.push(docOf(element).getElementById?.(id)?.textContent);
+    return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  }
+
+  // #710 写不进的日期文本框重试时的写法：只用数字和横线（不带汉字、字母）；
+  // 资格看三者之一：占位含日期格式（示例占位要求可见文字命中日期词，不看 name/id）、
+  // 去掉 part-time/full-time 后的可见题目/占位/标签命中 DATE_TEXT_HINT、或 4 层单框祖先类名像日期。
+  // 占位写明了格式的照占位（中文年月换成横线），没写明的写 YYYY-MM-DD（只有年月按 1 日补）。
+  // 长度超过框的字数上限（textLimit，含原生 maxlength 与 antd 等字数统计上限）时不重试。
+  const NON_DATE_TIME_WORD = /(?<![a-z])(?:part|full)[\s_-]*time(?![a-z])/gi;
+
+  function retryDateText(element, value) {
+    if (!isInputElement(element) || !isTextControl(element)) {
+      return null;
+    }
+    const visibleHint = visibleDateHintText(element).replace(NON_DATE_TIME_WORD, " ");
+    const raw = datePlaceholderFormat(element, visibleHint);
+    if (!raw && !DATE_TEXT_HINT.test(visibleHint) && !hasDateClassShape(element)) {
+      return null;
+    }
+    const format = raw
+      ? (raw.sep === "年" ? { ...raw, sep: "-", pad: true } : raw)
+      : { sep: "-", precision: "day", pad: true };
+    const formatted = formatDateText(value, format);
+    if (!formatted) {
+      return null;
+    }
+    const limit = textLimit(element);
+    const written = normalizeExpectedTextValue(element, formatted.value);
+    if (limit && self.ResumeProSiteKnowledge.measure(written, limit.bytes) > limit.max) {
+      return null;
+    }
+    return formatted;
   }
 
   // #405 数字框（type=number，或 inputmode 是 numeric / decimal）：type=number 会直接清掉不是数字的字，受控组件也常把它们滤掉，
@@ -8305,10 +8383,13 @@
       helpers: self.ResumeProAIHelpers, radioLabel: getRadioOptionLabel,
       isVisible, writeValue: writeControlValue, focus: focusControl, blur: blurControl,
       normalizeText: normalizeExpectedTextValue, prepareText: prepareTextValue, runTextLifecycle, sameTextValue,
+      sameDateText, parseDateText,
       inspectText: inspectTextCommit, waitTextCommit: waitForTextCommit,
       retryMobile: (element, value, refused = false) => compactMobileForField(element, value, refused ? "refused" : true),
+      retryDateText,
       replayFocusBlur, prefersSequential: prefersSequentialInput, dispatchTextInput,
-      getSettleMs: () => textCommitWaitMs <= 0 ? 0 : 250
+      getSettleMs: () => textCommitWaitMs <= 0 ? 0 : 250,
+      getDateDebounceMs: () => dateDebounceWaitMs !== null ? dateDebounceWaitMs : (textCommitWaitMs <= 0 ? 0 : undefined)
     });
     // #230's scanner uses date-picker; the #219 operation contract uses date.
     const entry = target?.controlKind === 'date-picker' ? { ...target, controlKind: 'date' } : target;
@@ -11346,6 +11427,9 @@
       setTextCommitWaitMs(ms) {
         textCommitWaitMs = ms;
       },
+      setDateDebounceWaitMs(ms) {
+        dateDebounceWaitMs = ms;
+      },
       setOverlayWindowMs(ms) {
         overlayWindowMs = ms;
       },
@@ -11355,6 +11439,7 @@
       setFollowOnReportTimeoutMs(ms) {
         followOnReportTimeoutMs = ms;
       },
+      parseDateText,
       prepareTextValue,
       sameTextValue,
       textFillFailureReason(element) {

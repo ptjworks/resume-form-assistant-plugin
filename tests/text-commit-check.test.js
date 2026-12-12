@@ -78,8 +78,9 @@ function page(t, body, resume = [], options = {}) {
   };
   for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
   const helpers = w.ResumeProHighlightTest;
-  // 页面自己的处理在 0 毫秒的定时器里，等 10 毫秒足够；弹层看 80 毫秒，测试不用等满 1 秒。
+  // 页面自己的处理在 0 毫秒的定时器里，等 10 毫秒足够；弹层看 80 毫秒，日期重试防抖等 20 毫秒，测试不用等满 1 秒。
   helpers.setTextCommitWaitMs(10);
+  helpers.setDateDebounceWaitMs?.(20);
   helpers.setOverlayWindowMs?.(80);
   // 日历收起动画按 200 毫秒等。
   helpers.setCalendarCloseMs?.(200);
@@ -290,7 +291,7 @@ test("#399 出生年月: a rewrite a moment after blur (1998.06 → 1998-06-01) 
 });
 
 test("#399 equal dates only: another month or day, or a box that is not about a date, is still a rejected write", async (t) => {
-  const p = page(t, item("birth", "出生年月") + item("start", "入学时间") + item("note", "备注") + item("day", "出生日期"));
+  const p = page(t, item("birth", "出生年月") + item("start", "开始日期") + item("note", "备注") + item("day", "出生日期"));
   controlled(p.input("birth"), { onBlur: () => "1998-07-01", async: true });
   controlled(p.input("start"), { onBlur: () => "2016-09-02" });
   controlled(p.input("note"), { onBlur: toIsoDay });
@@ -380,7 +381,7 @@ function calendarBox(p, id, { closeAfterMs = null, classes = ["x-popup x-datetim
 }
 
 test("#399 a date box whose calendar stays open after blur is still a rejected write when only the same date is shown", async (t) => {
-  const p = page(t, item("birth", "出生年月") + item("start", "入学时间") + item("leave", "离校时间"));
+  const p = page(t, item("birth", "出生年月") + item("start", "开始日期") + item("leave", "离校时间"));
   calendarBox(p, "birth");
   calendarBox(p, "start", { closeAfterMs: 0 });
   calendarBox(p, "leave", { closeAfterMs: 80 });
@@ -396,7 +397,7 @@ test("#399 a date box whose calendar stays open after blur is still a rejected w
 });
 
 test("#399 a calendar known only by datepicker or Calendar in its class names, with no role, is also seen as kept open", async (t) => {
-  const p = page(t, item("birth", "出生年月") + item("start", "入学时间"));
+  const p = page(t, item("birth", "出生年月") + item("start", "开始日期"));
   calendarBox(p, "birth", { classes: ["x-datetime-content", "x-datepicker"] });
   calendarBox(p, "start", { classes: ["Calendar_panel__k3x", "Calendar_days__p2"] });
   assert.equal(await p.set("birth", "1998-06"), false);
@@ -406,8 +407,8 @@ test("#399 a calendar known only by datepicker or Calendar in its class names, w
 });
 
 test("#399 a popup with date only inside another word (candidate, update, validate) is not taken for a calendar", async (t) => {
-  // 入学时间：日历随失焦收起，同时冒出几个一直开着的建议框、提示层，类名里的 date 只是别的词的一部分。
-  const p = page(t, item("start", "入学时间") + item("leave", "离校时间") + item("grad", "毕业时间"));
+  // 开始日期：日历随失焦收起，同时冒出几个一直开着的建议框、提示层，类名里的 date 只是别的词的一部分。
+  const p = page(t, item("start", "开始日期") + item("leave", "离校时间") + item("grad", "毕业时间"));
   calendarBox(p, "start", { closeAfterMs: 0 });
   p.input("start").addEventListener("blur", () => {
     for (const name of ["candidate-suggest", "update-tooltip", "validate-popup", "isUpdateModal"]) {
@@ -626,15 +627,22 @@ test("#405 inputmode boxes that take any text keep what main wrote: phone with d
 });
 
 test("#405 an inputmode=numeric box that turns the text away without dropping letters keeps its text and the reason it gave", async (t) => {
-  // 证件号码：页面按 6-8-4 分段显示。离校时间：只收 YYYY-MM-DD，别的失焦后清空。都不是滤掉数字以外的字。
+  // 证件号码：页面按 6-8-4 分段显示。离校时间：只收 8 位纯数字（YYYYMMDD），别的失焦后清空。都不是滤掉数字以外的字。
   const p = page(t, item("cert", "证件号码", 'inputmode="numeric"') + item("leave", "离校时间", 'inputmode="numeric"'));
   controlled(p.input("cert"), { onInput: (value) => value.replace(/\s/g, "").replace(/^(\d{6})(\d{8})(\w{4})$/, "$1 $2 $3") });
-  controlled(p.input("leave"), { onBlur: (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ""), async: true });
+  controlled(p.input("leave"), { onBlur: (value) => (/^\d{8}$/.test(value) ? value : ""), async: true });
   assert.equal(await p.set("cert", "11010519491231002X"), false);
   assert.equal(p.reason("cert"), "value_not_committed");
   assert.equal(p.input("cert").value, "110105 19491231 002X");
   assert.equal(await p.set("leave", "2020-06"), false);
   assert.equal(p.reason("leave"), "value_reverted");
+});
+
+test("#710 an inputmode=numeric date box that only accepts YYYY-MM-DD is retried as 2020-06-01", async (t) => {
+  const p = page(t, item("leave", "离校时间", 'inputmode="numeric"'));
+  controlled(p.input("leave"), { onBlur: (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ""), async: true });
+  assert.equal(await p.set("leave", "2020-06"), true, p.reason("leave"));
+  assert.equal(p.input("leave").value, "2020-06-01");
 });
 
 test("#405 联系方式 in a box that keeps only digits counts as the same phone number", async (t) => {
