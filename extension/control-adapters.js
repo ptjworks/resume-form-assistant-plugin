@@ -265,20 +265,8 @@
       }
     }
 
-    function pressEnter(el, ctx) {
-      const ViewKeyboardEvent = el.ownerDocument?.defaultView?.KeyboardEvent || (typeof KeyboardEvent === 'function' ? KeyboardEvent : null);
-      if (!ViewKeyboardEvent) return '';
-      // 不冒泡，避免外层 form 的 Enter 监听触发 requestSubmit；绑在输入框自身的 ng-keyup 仍能收到。
-      const init = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: false, cancelable: true };
-      el.dispatchEvent(new ViewKeyboardEvent('keydown', init));
-      const stopped = stop(ctx);
-      if (stopped) return stopped;
-      el.dispatchEvent(new ViewKeyboardEvent('keyup', init));
-      return '';
-    }
-
     // #710 自研日期文本框慢提交重试：聚焦、原生 setter 写纯数字日期、派发 input、等过防抖、
-    // 未冒出弹层且未变只读/禁用时回车（keydown+keyup）、失焦并等提交后按资料日期核对。
+    // 检查弹层和只读/禁用后失焦并等提交，按资料日期核对。
     async function retryDateCommit(ctx, dateText, rawValue) {
       let stopped = stop(ctx, true);
       if (stopped) return { stopped };
@@ -307,22 +295,19 @@
       ctx.options.beforeDismiss?.();
       const overlayOpened = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
       const locked = Boolean(ctx.el.readOnly || ctx.el.disabled);
-      if (!overlayOpened && !locked) {
-        stopped = pressEnter(ctx.el, ctx);
-        if (stopped) return { stopped };
-        stopped = stop(ctx);
-        if (stopped) return { stopped };
-        ctx.options.beforeDismiss?.();
-      }
       blur(ctx.el);
       stopped = stop(ctx);
       if (stopped) return { stopped };
+      if (overlayOpened || locked) {
+        await deps.waitTextCommit();
+        stopped = stop(ctx);
+        return stopped ? { stopped } : { ok: false };
+      }
       const dateExpected = deps.normalizeText(ctx.el, dateText);
       const committed = matchesRetriedDate(ctx.el, dateExpected, rawValue);
       await deps.waitTextCommit();
       stopped = stop(ctx);
       if (stopped) return { stopped };
-      if (overlayOpened || locked) return { ok: false };
       const shownNow = String(ctx.el.value ?? '');
       if (!matchesRetriedDate(ctx.el, dateExpected, rawValue)) {
         return { ok: false, verdict: { ok: false, reason: committed ? 'value_reverted' : 'value_not_committed' }, expected: dateExpected, committed };
@@ -387,7 +372,7 @@
       let afterRollback = verdict.reason === 'value_reverted' && ctx.options.sawOverlay?.()
         && (current === previous || !current.trim());
       let refusedText = verdict.reason === 'value_not_committed' && current === previous && !sequential;
-      // #710 打字后有防抖、失焦或回车才提交的自研日期文本框：只重试一次，先于 suggest；
+      // #710 打字后有防抖、失焦才提交的自研日期文本框：只重试一次，先于 suggest；
       // 首次写入已冒出弹层、超字数上限（由 retryDateText 按 textLimit 判）或已变只读/禁用时不试；
       // 重试未 ok 时完整恢复原有判定、suggest 资格以及 #528 deferChange 的无弹层前提。
       let dateRetriedOk = false;
