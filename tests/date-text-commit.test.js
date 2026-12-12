@@ -218,7 +218,7 @@ function createBaselineOperator(w, { dateDebounceMs = 60, retryDateText = null, 
     isVisible: (el) => !el.closest("[hidden]"),
     normalizeText: (el, value) => String(value ?? ""),
     sameTextValue: (el, current, expected) => w.ResumeProHighlightTest.sameTextValue(el, current, expected),
-    runTextLifecycle: async (el, value, sequential, guard, didWrite) => {
+    runTextLifecycle: async (el, value, sequential, guard, didWrite, opts = {}) => {
       el.focus();
       await tick();
       if (!guard()) return false;
@@ -226,6 +226,10 @@ function createBaselineOperator(w, { dateDebounceMs = 60, retryDateText = null, 
       didWrite();
       setter.call(el, value);
       el.dispatchEvent(new w.Event("input", { bubbles: true }));
+      if (opts?.deferChange) {
+        await tick();
+        if (!guard()) return false;
+      }
       el.dispatchEvent(new w.Event("change", { bubbles: true }));
       await tick();
       if (!guard()) return false;
@@ -562,41 +566,203 @@ test("#710 retry verifies against the original resume date (not the rewritten mo
   assert.equal(pDefaultDay.input("d").value, "2019-09-01");
 });
 
-test("#710 failed retry after an overlay preserves #528 deferChange eligibility", async (t) => {
-  const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
-  const p = page(t, html, [["入学时间", "2019.09"]], { dateDebounceMs: 40 });
-  const input = p.input("d");
-  let model = "";
-  let accepted = "";
-  let popup = null;
-  const changes = [];
-  const close = () => { popup?.remove(); popup = null; };
-  input.addEventListener("input", () => {
-    const value = input.value;
-    model = "";
-    p.w.setTimeout(() => { model = value; }, 0);
-    // 只在重试写进数字横线写法（2019-09-01）时冒出建议框。
-    if (value === "2019-09-01") {
-      close();
-      popup = p.doc.createElement("div");
-      popup.className = "option-suggest";
-      popup.innerHTML = "<div>2019-10-01</div>";
-      p.doc.body.append(popup);
-    }
-  });
-  input.addEventListener("change", () => {
-    changes.push(model);
-    accepted = model;
-  });
-  input.addEventListener("blur", () => {
-    close();
-    p.w.setTimeout(() => { input.value = accepted; }, 0);
+test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on retry overlay/lock, skips on other leftover value", async (t) => {
+  // 1. 能补写：无弹层、未锁定时，重试失败后仍走 #528 补写（含重试失败但框里仍留着重写串的情况）。
+  await t.test("backfills when failed retry has no overlay (both cleared and self-leftover)", async (t) => {
+    // 1a. 端到端 #528 组件：首次失焦清空，日期重试没发 change 也被清空，随后 #528 延迟 change 补写原值。
+    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
+    const p = page(t, html, [["入学时间", "2019.09"]], { dateDebounceMs: 30 });
+    const input = p.input("d");
+    let model = "";
+    let accepted = "";
+    const changes = [];
+    input.addEventListener("input", () => {
+      const value = input.value;
+      model = "";
+      p.w.setTimeout(() => { model = value; }, 0);
+    });
+    input.addEventListener("change", () => {
+      changes.push(model);
+      accepted = model;
+    });
+    input.addEventListener("blur", () => {
+      p.w.setTimeout(() => { input.value = accepted; }, 0);
+    });
+    const res = await p.run();
+    assert.equal(res.filledCount, 1);
+    assert.equal(input.value, "2019.09");
+    assert.deepEqual(changes, ["", "2019.09"]);
+
+    // 1b. 重试失败但框里正好留着重试自己写的字（2019-09-01）：left 和 after 按重试前的空值算，#528 仍能补写。
+    const pSelf = page(t, html, [], { dateDebounceMs: 25 });
+    const el = pSelf.input("d");
+    let m2 = "";
+    let acc2 = "";
+    let blurs = 0;
+    const ch2 = [];
+    el.addEventListener("input", () => {
+      const v = el.value;
+      m2 = "";
+      pSelf.w.setTimeout(() => { m2 = v; }, 0);
+    });
+    el.addEventListener("change", () => {
+      ch2.push(m2);
+      acc2 = m2;
+    });
+    el.addEventListener("blur", () => {
+      blurs += 1;
+      // 首次失焦清空触发 value_reverted；重试失焦故意保留重写串 2019-09-01；#528 失焦写回已提交值。
+      if (blurs !== 2) pSelf.w.setTimeout(() => { el.value = acc2; }, 0);
+    });
+    let inspectCalls = 0;
+    // 用带自定义 inspectText 的 operator 模拟重试失败且框里留着重写串（无弹层、未锁定）。
+    const opSelf = pSelf.w.ResumeProControls.create({
+      helpers: pSelf.w.ResumeProAIHelpers,
+      timeoutMs: 120,
+      settleMs: 20,
+      dateDebounceMs: 25,
+      isVisible: () => true,
+      normalizeText: (_, v) => String(v ?? ""),
+      sameTextValue: (node, cur, exp) => cur === exp,
+      runTextLifecycle: async (node, v, seq, guard, didWrite, opts = {}) => {
+        node.focus();
+        await new Promise((r) => setTimeout(r, 0));
+        if (!guard()) return false;
+        didWrite();
+        Object.getOwnPropertyDescriptor(pSelf.w.HTMLInputElement.prototype, "value").set.call(node, v);
+        node.dispatchEvent(new pSelf.w.Event("input", { bubbles: true }));
+        if (opts.deferChange) {
+          await new Promise((r) => setTimeout(r, 0));
+          if (!guard()) return false;
+        }
+        node.dispatchEvent(new pSelf.w.Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 0));
+        if (!guard()) return false;
+        node.blur();
+        return true;
+      },
+      waitTextCommit: () => new Promise((r) => setTimeout(r, 10)),
+      inspectText: (node, expected, committed) => {
+        inspectCalls += 1;
+        // 第 2 次核对（日期重试核对）模拟失败且非 validation/framework，框里留着 2019-09-01。
+        if (inspectCalls === 2) return { ok: false, reason: "value_not_committed" };
+        return node.value === expected
+          ? { ok: true, reason: "" }
+          : { ok: false, reason: committed ? "value_reverted" : "value_not_committed" };
+      },
+      replayFocusBlur: async () => {},
+      prefersSequential: () => false,
+      dispatchTextInput: (node, data) => node.dispatchEvent(new pSelf.w.InputEvent("input", { bubbles: true, inputType: "insertText", data: String(data ?? "") })),
+      retryDateText: () => ({ value: "2019-09-01" })
+    });
+    const rSelf = await opSelf.operate({ kind: "element", element: el, controlKind: "text" }, "2019.09", { prepare: true });
+    assert.equal(rSelf.ok, true, JSON.stringify(rSelf));
+    assert.equal(el.value, "2019.09");
+    assert.deepEqual(ch2, ["", "2019.09"]);
   });
 
-  const res = await p.run();
-  assert.equal(res.filledCount, 1);
-  assert.equal(input.value, "2019.09");
-  assert.deepEqual(changes, ["", "2019.09"]);
+  // 2. 冒出过弹层不补写：重试过程中冒出新弹层，即使框里留着重写串也不走 #528，且 after 仍记 empty。
+  await t.test("skips #528 backfill when an overlay opens during retry", async (t) => {
+    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
+    const p = page(t, html, [["入学时间", "2019.09"]], { dateDebounceMs: 40 });
+    const input = p.input("d");
+    let model = "";
+    let accepted = "";
+    let popup = null;
+    let blurs = 0;
+    const changes = [];
+    const close = () => { popup?.remove(); popup = null; };
+    input.addEventListener("input", () => {
+      const value = input.value;
+      model = "";
+      p.w.setTimeout(() => { model = value; }, 0);
+      if (value === "2019-09-01") {
+        close();
+        popup = p.doc.createElement("div");
+        popup.className = "option-suggest";
+        popup.innerHTML = "<div>2019-10-01</div>";
+        p.doc.body.append(popup);
+      }
+    });
+    input.addEventListener("change", () => {
+      changes.push(model);
+      accepted = model;
+    });
+    input.addEventListener("blur", () => {
+      blurs += 1;
+      close();
+      // 首次失焦清空，重试失焦故意把重写串留着以验证 after 不会变成 other 且不走 #528。
+      if (blurs === 1) p.w.setTimeout(() => { input.value = accepted; }, 0);
+    });
+
+    const opRes = await p.operate("d", "2019.09", { fill: true, prepare: true });
+    assert.equal(opRes.ok, false);
+    assert.equal(opRes.reason, "value_reverted");
+    assert.equal(opRes.observed.after, "empty");
+    assert.deepEqual(changes, [""]);
+
+    // 同一组件在重试等待期间变 readOnly（locked）：也不走 #528，且 after 仍记 empty。
+    const pLock = page(t, html, [], { dateDebounceMs: 40 });
+    const lockInput = pLock.input("d");
+    let lockModel = "";
+    let lockAcc = "";
+    let lockInputs = 0;
+    let lockBlurs = 0;
+    const lockChanges = [];
+    lockInput.addEventListener("input", () => {
+      lockInputs += 1;
+      const v = lockInput.value;
+      lockModel = "";
+      pLock.w.setTimeout(() => { lockModel = v; }, 0);
+      if (lockInputs === 2) setTimeout(() => { lockInput.readOnly = true; }, 10);
+    });
+    lockInput.addEventListener("change", () => { lockChanges.push(lockModel); lockAcc = lockModel; });
+    lockInput.addEventListener("blur", () => {
+      lockBlurs += 1;
+      if (lockBlurs === 1) pLock.w.setTimeout(() => { lockInput.value = lockAcc; }, 0);
+    });
+    const lockRes = await pLock.operate("d", "2019.09", { fill: true, prepare: true });
+    assert.equal(lockRes.ok, false);
+    assert.equal(lockRes.reason, "value_reverted");
+    assert.equal(lockRes.observed.after, "empty");
+    assert.deepEqual(lockChanges, [""]);
+  });
+
+  // 3. 框里是别的值（不是重试写的）时不补写，after 记 other。
+  await t.test("skips #528 backfill when box holds another value after failed retry", async (t) => {
+    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d" placeholder="请输入入学时间"></div>`;
+    const p = page(t, html, [], { dateDebounceMs: 30 });
+    const input = p.input("d");
+    let model = "";
+    let accepted = "";
+    let blurs = 0;
+    const changes = [];
+    input.addEventListener("input", () => {
+      const value = input.value;
+      model = "";
+      p.w.setTimeout(() => { model = value; }, 0);
+    });
+    input.addEventListener("change", () => {
+      changes.push(model);
+      accepted = model;
+    });
+    input.addEventListener("blur", () => {
+      blurs += 1;
+      if (blurs === 1) {
+        p.w.setTimeout(() => { input.value = accepted; }, 0);
+      } else if (blurs === 2) {
+        // 页面把值改成别的日期（既不是空也不是重写串 2019-09-01）：保持现状，不补写。
+        p.w.setTimeout(() => { input.value = "2019-10-01"; }, 0);
+      }
+    });
+
+    const opRes = await p.operate("d", "2019.09", { fill: true, prepare: true });
+    assert.equal(opRes.ok, false);
+    assert.equal(opRes.reason, "value_reverted");
+    assert.equal(opRes.observed.after, "other");
+    assert.equal(input.value, "2019-10-01");
+    assert.deepEqual(changes, [""]);
+  });
 });
 
 test("#710 redrawing ordinary ul/ol lists elsewhere in the form does not abort date retry", async (t) => {
