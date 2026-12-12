@@ -310,10 +310,10 @@
       if (stopped) return { stopped };
       const shownNow = String(ctx.el.value ?? '');
       if (!matchesRetriedDate(ctx.el, dateExpected, rawValue)) {
-        return { ok: false, verdict: { ok: false, reason: committed ? 'value_reverted' : 'value_not_committed' }, expected: dateExpected, committed };
+        return { ok: false, matched: false, verdict: { ok: false, reason: committed ? 'value_reverted' : 'value_not_committed' }, expected: dateExpected, committed };
       }
       const verdict = deps.inspectText(ctx.el, shownNow, committed);
-      return { ok: verdict.ok, verdict, expected: dateExpected, committed };
+      return { ok: verdict.ok, matched: true, verdict, expected: dateExpected, committed };
     }
 
     // 写入被拒时框里剩下的是什么（#399 #405）：空、写之前的值或别的值。只给这三个词，不带值本身。
@@ -374,8 +374,9 @@
       let refusedText = verdict.reason === 'value_not_committed' && current === previous && !sequential;
       // #710 打字后有防抖、失焦才提交的自研日期文本框：只重试一次，先于 suggest；
       // 首次写入已冒出弹层、超字数上限（由 retryDateText 按 textLimit 判）或已变只读/禁用时不试；
-      // 重试未 ok 时完整恢复原有判定、suggest 资格以及 #528 deferChange 的无弹层前提。
-      let dateRetriedOk = false;
+      // 重试成功，或值已按日期对上仅剩校验未清/状态未同步时采用重试判定（供宿主延后复核）；
+      // 值未对上时完整恢复原有判定、suggest 资格以及 #528 deferChange 的无弹层前提。
+      let dateRetried = false;
       let noOverlayForDefer = null;
       const dateRejected = !verdict.ok && (verdict.reason === 'value_not_committed'
         || (verdict.reason === 'value_reverted' && (!current.trim() || current === previous)));
@@ -386,8 +387,10 @@
         const saved = { verdict, current, afterRollback, refusedText, noOverlay: !ctx.options.sawOverlay?.() };
         const retried = await retryDateCommit(ctx, dateRetry.value, value);
         if (retried.stopped) return result(false, retried.stopped, ctx);
-        if (retried.ok) {
-          dateRetriedOk = true;
+        const keepRetried = retried.ok || (retried.matched
+          && ['validation_not_cleared', 'framework_state_unsynced'].includes(retried.verdict?.reason));
+        if (keepRetried) {
+          dateRetried = true;
           typed = dateRetry.value;
           expected = retried.expected;
           ctx.acceptedOnce = retried.committed;
@@ -505,9 +508,9 @@
       }
       // 页面还提示无效的也留着复核：提示可能要等后面的字段填完才消（开始 / 结束时间）。
       if (verdict.ok || verdict.reason === 'validation_not_cleared') checks.set(ctx.el, { ctx, previous,
-        accepted: () => dateRetriedOk ? matchesRetriedDate(ctx.el, expected, value) : shows(ctx.el, expected),
+        accepted: () => dateRetried ? matchesRetriedDate(ctx.el, expected, value) : shows(ctx.el, expected),
         inspect: () => {
-          if (!dateRetriedOk) return deps.inspectText(ctx.el, expected, true);
+          if (!dateRetried) return deps.inspectText(ctx.el, expected, true);
           const shownNow = String(ctx.el.value ?? '');
           if (!matchesRetriedDate(ctx.el, expected, value)) return { ok: false, reason: 'value_reverted' };
           return deps.inspectText(ctx.el, shownNow, true);

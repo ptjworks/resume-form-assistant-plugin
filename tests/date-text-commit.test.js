@@ -689,61 +689,118 @@ test("#710 date autocomplete with overlay on first write or during retry skips d
   }
 });
 
-test("#710 non-ok retry (validation_not_cleared / framework_state_unsynced) restores saved verdict and suggest eligibility", async (t) => {
-  for (const kind of ["validation", "framework"]) {
-    await t.test(kind, async (t) => {
-      const html = `<div class="form-item"><label for="d">入学时间</label><input id="d"></div>`;
-      const p = page(t, html, [], { dateDebounceMs: 25 });
-      const input = p.input("d");
-      const item = input.closest(".form-item");
-      let blurCount = 0;
-      let model = "";
-      let dropdown = null;
-      let suggestTyped = false;
-      const close = () => { dropdown?.remove(); dropdown = null; };
-      input.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter") suggestTyped = true;
-      });
-      input.addEventListener("input", () => {
-        if (!suggestTyped) return;
-        setTimeout(() => {
-          close();
-          if (!input.value || p.doc.activeElement !== input) return;
-          dropdown = p.doc.createElement("div");
-          dropdown.className = "option-suggest";
-          const row = p.doc.createElement("div");
-          row.textContent = "2020-09-01";
-          row.addEventListener("click", () => {
-            model = "2020-09-01";
-            input.value = "2020-09-01";
-            input.setAttribute("aria-invalid", "false");
-            item.classList.remove("has-error");
-            close();
-          });
-          dropdown.append(row);
-          p.doc.body.append(dropdown);
-        }, 15);
-      });
-      input.addEventListener("blur", () => {
-        blurCount += 1;
-        close();
-        if (blurCount === 1) {
-          // 首次失焦清空，产生 value_not_committed 与 refusedText=true。
-          input.value = "";
-        } else if (blurCount === 2) {
-          // 日期重试时保留值但标无效/框架未同步：重试不算 ok，应恢复原判定并交给 suggest。
-          if (kind === "validation") input.setAttribute("aria-invalid", "true");
-          else item.classList.add("has-error");
-        } else {
-          input.value = model;
-        }
-      });
-
-      assert.equal(await p.set("d", "2020-09-01"), true, p.reason("d"));
-      assert.equal(input.value, "2020-09-01");
-      assert.equal(suggestTyped, true);
+test("#710 matched retry preserves validation_not_cleared / framework_state_unsynced and passes deferred check after invalid clears; mismatched retry still restores suggest", async (t) => {
+  await t.test("validation_not_cleared keeps retried date and passes deferred recheck once invalid clears", async (t) => {
+    // 仅靠外层 hc-datetime-picker 识别且组件截成 yyyy-MM，重试值对上但先带 aria-invalid="true"（如等待结束日期填入）。
+    const html = `<div class="form-item"><label for="start">开始</label>
+        <div class="hc-datetime-picker"><input id="start" placeholder="请输入"></div></div>
+      <div class="form-item"><label for="end">毕业时间</label>
+        <input id="end" placeholder="请输入毕业时间"></div>`;
+    const pSingle = page(t, html, [], { dateDebounceMs: 55 });
+    const startSingle = pSingle.input("start");
+    let singleBlurs = 0;
+    let suggestTyped = false;
+    startSingle.addEventListener("keydown", () => { suggestTyped = true; });
+    mountDebouncedDate(t, startSingle, { debounceMs: 25, format: "yyyy-MM" });
+    startSingle.addEventListener("blur", () => {
+      singleBlurs += 1;
+      if (singleBlurs === 2) startSingle.setAttribute("aria-invalid", "true");
     });
-  }
+
+    // 校验未清时不能报成功，保留 validation_not_cleared，不退回 suggest。
+    const res = await pSingle.operate("start", "2019.09", { fill: true, prepare: true });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "validation_not_cleared");
+    assert.equal(startSingle.value, "2019-09");
+    assert.equal(suggestTyped, false);
+
+    // 完整一键填写：结束日期填完后清掉开始日期的 aria-invalid，结束前延后复核（checks）按日期核对通过。
+    const pRun = page(t, html, [["开始", "2019.09"], ["毕业时间", "2023-06-01"]], { dateDebounceMs: 55 });
+    const start = pRun.input("start");
+    const end = pRun.input("end");
+    let runBlurs = 0;
+    mountDebouncedDate(t, start, { debounceMs: 25, format: "yyyy-MM" });
+    start.addEventListener("blur", () => {
+      runBlurs += 1;
+      if (runBlurs === 2 && !end.value) start.setAttribute("aria-invalid", "true");
+    });
+    end.addEventListener("blur", () => {
+      if (end.value) start.removeAttribute("aria-invalid");
+    });
+    const runRes = await pRun.run();
+    assert.equal(runRes.filledCount, 2);
+    assert.equal(start.value, "2019-09");
+    assert.equal(end.value, "2023-06-01");
+    assert.equal(pRun.reason("start"), "");
+    assert.equal(pRun.ui.status.textContent, "已填写 2 个字段。");
+  });
+
+  await t.test("framework_state_unsynced with matching retried date is preserved without falling back to suggest", async (t) => {
+    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d"></div>`;
+    const p = page(t, html, [], { dateDebounceMs: 55 });
+    const input = p.input("d");
+    const item = input.closest(".form-item");
+    let blurCount = 0;
+    let suggestTyped = false;
+    input.addEventListener("keydown", () => { suggestTyped = true; });
+    mountDebouncedDate(t, input, { debounceMs: 25 });
+    input.addEventListener("blur", () => {
+      blurCount += 1;
+      if (blurCount === 2) item.classList.add("has-error");
+    });
+    assert.equal(await p.set("d", "2020-09-01"), false);
+    assert.equal(p.reason("d"), "framework_state_unsynced");
+    assert.equal(input.value, "2020-09-01");
+    assert.equal(suggestTyped, false);
+  });
+
+  await t.test("mismatched retry restores saved verdict and suggest eligibility even when invalid is marked", async (t) => {
+    const html = `<div class="form-item"><label for="d">入学时间</label><input id="d"></div>`;
+    const p = page(t, html, [], { dateDebounceMs: 25 });
+    const input = p.input("d");
+    let blurCount = 0;
+    let model = "";
+    let dropdown = null;
+    let suggestTyped = false;
+    const close = () => { dropdown?.remove(); dropdown = null; };
+    input.addEventListener("keydown", () => { suggestTyped = true; });
+    input.addEventListener("input", () => {
+      if (!suggestTyped) return;
+      setTimeout(() => {
+        close();
+        if (!input.value || p.doc.activeElement !== input) return;
+        dropdown = p.doc.createElement("div");
+        dropdown.className = "option-suggest";
+        const row = p.doc.createElement("div");
+        row.textContent = "2020-09-01";
+        row.addEventListener("click", () => {
+          model = "2020-09-01";
+          input.value = "2020-09-01";
+          input.removeAttribute("aria-invalid");
+          close();
+        });
+        dropdown.append(row);
+        p.doc.body.append(dropdown);
+      }, 15);
+    });
+    input.addEventListener("blur", () => {
+      blurCount += 1;
+      close();
+      if (blurCount === 1) {
+        input.value = "";
+      } else if (blurCount === 2) {
+        // 重试写完但框被清空并标无效（值未对上）：恢复首次判定并交给 suggest。
+        input.value = "";
+        input.setAttribute("aria-invalid", "true");
+      } else {
+        input.value = model;
+      }
+    });
+
+    assert.equal(await p.set("d", "2020-09-01"), true, p.reason("d"));
+    assert.equal(input.value, "2020-09-01");
+    assert.equal(suggestTyped, true);
+  });
 });
 
 test("#710 textLimit (native maxLength and ant-input-show-count) and runtime readOnly/disabled checks prevent overflowing or locked retries", async (t) => {
