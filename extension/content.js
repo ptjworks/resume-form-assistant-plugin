@@ -8169,11 +8169,11 @@
     return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   }
 
-  // #710 写不进的日期文本框重试时的写法：只用数字和横线（不带汉字、字母）；
+  // #710 写不进的日期文本框重试时的写法：不带汉字、字母，只有数字和分隔符；
   // 资格看三者之一：占位含日期格式（示例占位要求可见文字命中 RETRY_DATE_TEXT_HINT，不看 name/id）、
   // 去掉 part-time/full-time 后的可见题目/占位/标签命中 RETRY_DATE_TEXT_HINT、或 4 层单框祖先类名像日期。
   // 英文日期词前不能紧跟字母（排除 Overtime、update 等，保留 Birthday、Date of birth、Datetime）。
-  // 占位写明了格式的照占位（中文年月换成横线），没写明的写 YYYY-MM-DD（只有年月按 1 日补）。
+  // 占位写明了格式的照占位的分隔符（斜杠、点号照用，中文年月换成横线），没写明的写 YYYY-MM-DD（只有年月按 1 日补）。
   // 长度超过框的字数上限（textLimit，含原生 maxlength 与 antd 等字数统计上限）时不重试。
   const NON_DATE_TIME_WORD = /(?<![a-z])(?:part|full)[\s_-]*time(?![a-z])/gi;
   const RETRY_DATE_TEXT_HINT = /出生|生日|日期|年月|时间|(?<![a-z])(?:date|birth|time)/i;
