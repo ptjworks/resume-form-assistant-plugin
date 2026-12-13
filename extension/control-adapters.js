@@ -381,8 +381,8 @@
       let afterRollback = verdict.reason === 'value_reverted' && ctx.options.sawOverlay?.()
         && (current === previous || !current.trim());
       let refusedText = verdict.reason === 'value_not_committed' && current === previous && !sequential;
-      // #710 打字后有防抖、失焦才提交的自研日期文本框：只重试一次，先于 suggest；
-      // 首次写入已冒出弹层、超字数上限（由 retryDateText 按 textLimit 判）或已变只读/禁用时不试；
+      // #710 打字后有防抖、失焦才提交的自研日期文本框：只在一键填写（prepare）时重试一次，先于 suggest；
+      // 手动加值/替换/删除不带 prepare，照原样写；首次写入已冒出弹层、超字数上限或已变只读/禁用时不试；
       // 重试成功，或值已按日期对上仅剩校验未清/状态未同步时采用重试判定（供宿主延后复核）；
       // 值未对上时完整恢复原有判定、suggest 资格以及 #528 deferChange 的无弹层前提。
       let dateRetried = false;
@@ -390,7 +390,7 @@
       let failedDateRetry = null;
       const dateRejected = !verdict.ok && (verdict.reason === 'value_not_committed'
         || (verdict.reason === 'value_reverted' && (!current.trim() || current === previous)));
-      const dateRetry = !shown && plainInput && !sequential && dateRejected
+      const dateRetry = !shown && ctx.options.prepare && plainInput && !sequential && dateRejected
         && !ctx.el.readOnly && !ctx.el.disabled && !ctx.options.sawOverlay?.()
         ? deps.retryDateText?.(ctx.el, value) : null;
       if (dateRetry?.value) {

@@ -1307,7 +1307,7 @@ test("#710 default debounce constant is 1000ms, injectable via deps, and stops p
     retryDateText: () => ({ value: "2020-09-01" })
   });
   const t0 = Date.now();
-  const ok = await customOp.operate({ kind: "element", element: el, controlKind: "text" }, "2020年9月1日");
+  const ok = await customOp.operate({ kind: "element", element: el, controlKind: "text" }, "2020年9月1日", { prepare: true });
   assert.equal(ok.ok, true, JSON.stringify(ok));
   assert.equal(el.value, "2020-09-01");
   assert.equal(comp.model, "2020-09-01");
@@ -1330,6 +1330,7 @@ test("#710 default debounce constant is 1000ms, injectable via deps, and stops p
   });
   const cancelStart = Date.now();
   const cancelled = await slowOp.operate({ kind: "element", element: el, controlKind: "text" }, "2021-09-01", {
+    prepare: true,
     isCurrent: () => active
   });
   el.removeEventListener("blur", countCancelBlur);
@@ -1349,7 +1350,7 @@ test("#710 default debounce constant is 1000ms, injectable via deps, and stops p
   };
   el.addEventListener("input", removeOnSecondInput);
   const removeStart = Date.now();
-  const detached = await slowOp.operate({ kind: "element", element: el, controlKind: "text" }, "2022-09-01");
+  const detached = await slowOp.operate({ kind: "element", element: el, controlKind: "text" }, "2022-09-01", { prepare: true });
   assert.equal(detached.ok, false);
   assert.equal(detached.reason, "element_disconnected");
   assert.equal(blursDuringRemove, 1, "must stop on disconnect before retry blur");
@@ -1382,12 +1383,42 @@ test("#710 cancellation inside retry blur returns cancelled immediately without 
   });
   const started = Date.now();
   const res = await op.operate({ kind: "element", element: el, controlKind: "text" }, "2020-09-01", {
+    prepare: true,
     isCurrent: () => active
   });
   assert.equal(res.ok, false);
   assert.equal(res.reason, "cancelled");
   assert.equal(waitCalls, 1, "waitTextCommit must not run after blur already cancelled");
   assert.ok(Date.now() - started < 500, `took ${Date.now() - started}ms`);
+});
+
+test("#710 manual writes without prepare never trigger date retry and preserve original failure reason", async (t) => {
+  const html = `<div class="form-item"><label for="strict">毕业时间</label><input id="strict" placeholder="请输入毕业时间"></div>
+    <div class="form-item"><label for="debounced">开始日期</label>
+      <div class="hc-datetime-picker"><input id="debounced" class="ui-input-inner" placeholder="请输入开始日期"></div></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 55 });
+  const strictComp = mountStrictDate(p.input("strict"));
+  const debouncedComp = mountDebouncedDate(t, p.input("debounced"), { debounceMs: 25 });
+
+  // 手动写入（fill: false -> 不带 prepare）：不走日期重试，框里不会出现 2019-09-01，诊断原因照旧。
+  assert.equal(await p.set("strict", "2019.09", { fill: false }), false);
+  assert.equal(p.reason("strict"), "value_not_committed");
+  assert.equal(p.input("strict").value, "");
+  assert.equal(strictComp.committed, "");
+  assert.equal(strictComp.log.some((entry) => entry.includes("2019-09-01")), false, strictComp.log.join(", "));
+
+  const manualOp = await p.operate("debounced", "2019.09", {});
+  assert.equal(manualOp.ok, false);
+  assert.equal(manualOp.reason, "value_not_committed");
+  assert.equal(p.input("debounced").value, "");
+  assert.equal(debouncedComp.model, "");
+  assert.equal(debouncedComp.log.some((entry) => entry.includes("2019-09-01")), false, debouncedComp.log.join(", "));
+
+  // 对照：同一输入框在一键填写（fill: true -> prepare: true）时照常重试并写成 2019-09-01。
+  assert.equal(await p.set("strict", "2019.09", { fill: true }), true, p.reason("strict"));
+  assert.equal(p.input("strict").value, "2019-09-01");
+  assert.equal(await p.set("debounced", "2019.09", { fill: true }), true, p.reason("debounced"));
+  assert.equal(p.input("debounced").value, "2019-09-01");
 });
 
 test("#710 parseDateText validates calendar days independently of local timezone (including leap years and TZ=Pacific/Apia)", (t) => {
