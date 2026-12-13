@@ -648,16 +648,19 @@ test("#710 date retry dispatches zero Enter events (including capturing listener
   let submits = 0;
   form.requestSubmit = () => { submits += 1; };
   const recordEnter = (target, phase) => (event) => {
-    if (event.key === "Enter" || event.keyCode === 13) {
+    if (event.key === "Enter" || event.keyCode === 13 || event.which === 13 || event.charCode === 13) {
       enterEvents.push(`${target}:${phase}:${event.type}`);
       if (target === "form" && event.type === "keydown") form.requestSubmit();
     }
   };
   p.doc.addEventListener("keydown", recordEnter("document", "capture"), true);
+  p.doc.addEventListener("keypress", recordEnter("document", "capture"), true);
   p.doc.addEventListener("keyup", recordEnter("document", "capture"), true);
   form.addEventListener("keydown", recordEnter("form", "capture"), true);
+  form.addEventListener("keypress", recordEnter("form", "capture"), true);
   form.addEventListener("keyup", recordEnter("form", "capture"), true);
   form.addEventListener("keydown", recordEnter("form", "bubble"), false);
+  form.addEventListener("keypress", recordEnter("form", "bubble"), false);
   form.addEventListener("keyup", recordEnter("form", "bubble"), false);
 
   const compA = mountDebouncedDate(t, p.input("start"), { debounceMs: 25 });
