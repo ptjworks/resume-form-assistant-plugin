@@ -817,6 +817,69 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
     assert.equal(input.value, "2019-10-01");
     assert.deepEqual(changes, [""]);
   });
+
+  // 4. 重试失败且重试中没有弹层，随后 suggest 弹出联想列表又回滚：按当时的 sawOverlay 判断，#528 不补写。
+  await t.test("skips #528 backfill when suggest opens a listbox and rolls back after a clean failed retry", async (t) => {
+    const html = `<div class="form-item"><label for="d">毕业时间</label><input id="d" placeholder="请输入毕业时间"></div>`;
+    const p = page(t, html, [], { dateDebounceMs: 25 });
+    const input = p.input("d");
+    let model = "";
+    let accepted = "";
+    let sawRetryWrite = false;
+    let suggestTyped = false;
+    let dropdown = null;
+    let pickedSuggestion = false;
+    const changes = [];
+    const close = () => { dropdown?.remove(); dropdown = null; };
+    input.addEventListener("keydown", () => { suggestTyped = true; });
+    input.addEventListener("input", () => {
+      const value = input.value;
+      if (value === "2019-09-01") sawRetryWrite = true;
+      model = "";
+      p.w.setTimeout(() => { model = value; }, 0);
+      if (!suggestTyped) return;
+      setTimeout(() => {
+        close();
+        if (!input.value || p.doc.activeElement !== input) return;
+        dropdown = p.doc.createElement("div");
+        dropdown.className = "option-suggest";
+        dropdown.setAttribute("role", "listbox");
+        const row = p.doc.createElement("div");
+        row.setAttribute("role", "option");
+        row.textContent = "2019.09";
+        row.addEventListener("click", () => {
+          pickedSuggestion = true;
+          input.value = "2019.09";
+          close();
+        });
+        dropdown.append(row);
+        p.doc.body.append(dropdown);
+      }, 15);
+    });
+    input.addEventListener("change", () => {
+      changes.push(model);
+      accepted = model;
+    });
+    input.addEventListener("blur", () => {
+      close();
+      if (pickedSuggestion) {
+        // suggest 点选后失焦异步回滚成空，形成 value_reverted 且 sawOverlay 已为真。
+        pickedSuggestion = false;
+        p.w.setTimeout(() => { input.value = ""; }, 0);
+      } else {
+        // 首次写入和日期重试都在失焦时同步清空（无弹层），使首次得 value_not_committed 并进入重试与 suggest。
+        input.value = accepted;
+      }
+    });
+
+    assert.equal(await p.set("d", "2019.09", { fill: true }), false);
+    assert.equal(p.reason("d"), "value_reverted");
+    assert.equal(sawRetryWrite, true);
+    assert.equal(suggestTyped, true);
+    assert.equal(input.value, "");
+    // 若错误沿用重试前的无弹层状态，#528 会再派发一次延迟 change 并把 2019.09 写进 accepted。
+    assert.deepEqual(changes, [""]);
+  });
 });
 
 test("#710 visible role=listbox opened on retry blur fails retry, restores initial reason, and blocks #528 (post-blur readOnly lock still succeeds)", async (t) => {

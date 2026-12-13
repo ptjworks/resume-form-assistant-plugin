@@ -384,9 +384,9 @@
       // #710 打字后有防抖、失焦才提交的自研日期文本框：只在一键填写（prepare）时重试一次，先于 suggest；
       // 手动加值/替换/删除不带 prepare，照原样写；首次写入已冒出弹层、超字数上限或已变只读/禁用时不试；
       // 重试成功，或值已按日期对上仅剩校验未清/状态未同步时采用重试判定（供宿主延后复核）；
-      // 值未对上时完整恢复原有判定、suggest 资格以及 #528 deferChange 的无弹层前提。
+      // 值未对上时完整恢复原有判定和 suggest 资格；重试本身冒出弹层或锁定时阻止 #528，否则按当时弹层状态判 #528。
       let dateRetried = false;
-      let noOverlayForDefer = null;
+      let dateRetryBlocked = false;
       let failedDateRetry = null;
       const dateRejected = !verdict.ok && (verdict.reason === 'value_not_committed'
         || (verdict.reason === 'value_reverted' && (!current.trim() || current === previous)));
@@ -394,7 +394,7 @@
         && !ctx.el.readOnly && !ctx.el.disabled && !ctx.options.sawOverlay?.()
         ? deps.retryDateText?.(ctx.el, value) : null;
       if (dateRetry?.value) {
-        const saved = { verdict, current, afterRollback, refusedText, noOverlay: !ctx.options.sawOverlay?.() };
+        const saved = { verdict, current, afterRollback, refusedText };
         const retried = await retryDateCommit(ctx, dateRetry.value, value);
         if (retried.stopped) return result(false, retried.stopped, ctx);
         const keepRetried = retried.ok || (retried.matched
@@ -429,8 +429,7 @@
           current = saved.current;
           afterRollback = saved.afterRollback;
           refusedText = saved.refusedText;
-          const retryBlocked = Boolean(retried.overlayOpened || retried.locked || ctx.el.readOnly || ctx.el.disabled);
-          noOverlayForDefer = saved.noOverlay && !retryBlocked;
+          dateRetryBlocked = Boolean(retried.overlayOpened || retried.locked || ctx.el.readOnly || ctx.el.disabled);
           failedDateRetry = {
             typed: dateRetry.value,
             normalized: deps.normalizeText(ctx.el, dateRetry.value),
@@ -468,8 +467,8 @@
         ? (!left.trim() ? 'empty' : left === previous ? 'previous' : 'other') : '';
       // #528 单行纯文本写后被清空，且没有弹层时，给页面一次在 change 前接收 input 的机会。
       const deferChange = ctx.options.prepare && plainInput && verdict.reason === 'value_reverted'
-        && !left && !previous && !ctx.el.readOnly && !ctx.el.disabled && !stop(ctx)
-        && (noOverlayForDefer !== null ? noOverlayForDefer : !ctx.options.sawOverlay?.());
+        && !left && !previous && !dateRetryBlocked && !ctx.el.readOnly && !ctx.el.disabled && !stop(ctx)
+        && !ctx.options.sawOverlay?.();
       if (!verdict.ok && !shown && rejected(verdict.reason) && (sequential || deferChange)) {
         if (!await deps.runTextLifecycle(ctx.el, typed, sequential, guard, didWrite, {
           beforeBlur: ctx.options.beforeDismiss,
