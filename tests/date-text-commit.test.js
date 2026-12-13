@@ -467,9 +467,9 @@ test("#710 followUpDate keeps DATE_TEXT_HINT behavior, and compact digits like 2
   assert.equal(await p.set("bad", "2021-02-31"), false);
   assert.equal(badRetryInputs, 0);
 
-  // 对比：仅靠占位「请输入开始日期」或仅靠题目「开始日期」（无 name/id）仍正常触发日期重试。
-  const pHint = page(t, `<div class="form-item"><input id="ph-only" placeholder="请输入开始日期"></div>
-    <div class="form-item"><label for="lbl-only">开始日期</label><input id="lbl-only"></div>`, [], { dateDebounceMs: 55 });
+  // 对比：仅靠占位「请输入毕业时间」或仅靠题目「毕业时间」（无 name/id）仍正常触发日期重试。
+  const pHint = page(t, `<div class="form-item"><input id="ph-only" placeholder="请输入毕业时间"></div>
+    <div class="form-item"><label for="lbl-only">毕业时间</label><input id="lbl-only"></div>`, [], { dateDebounceMs: 55 });
   mountDebouncedDate(t, pHint.input("ph-only"), { debounceMs: 25 });
   mountStrictDate(pHint.input("lbl-only"));
   assert.equal(await pHint.set("ph-only", "2019年9月"), true, pHint.reason("ph-only"));
