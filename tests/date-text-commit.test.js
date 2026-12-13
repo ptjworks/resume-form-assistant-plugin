@@ -1493,10 +1493,12 @@ test("#710 parseDateText validates calendar days independently of local timezone
   assert.deepEqual({ ...p.helpers.parseDateText("2000-02-29") }, { y: "2000", m: "02", d: "29" });
 
   // 在 TZ=Pacific/Apia（跳过了本地 2011-12-30）的子进程里跑 parseDateText("2011-12-30")，确认不受本地时区影响。
+  const repoRoot = path.join(__dirname, "..");
+  const jsdomPath = require.resolve("jsdom");
   const script = `
     const fs = require("node:fs");
     const path = require("node:path");
-    const { JSDOM } = require("jsdom");
+    const { JSDOM } = require(${JSON.stringify(jsdomPath)});
     const root = ${JSON.stringify(ROOT)};
     const scripts = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")).content_scripts[0].js;
     const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", url: "https://forms.example.test/apply" });
@@ -1520,6 +1522,7 @@ test("#710 parseDateText validates calendar days independently of local timezone
     process.stdout.write(JSON.stringify(out));
   `;
   const stdout = execFileSync(process.execPath, ["-e", script], {
+    cwd: repoRoot,
     env: { ...process.env, TZ: "Pacific/Apia" },
     encoding: "utf8",
     timeout: 10000
