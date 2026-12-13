@@ -1102,12 +1102,16 @@ test("#710 date autocomplete with overlay on first write or during retry skips d
       let dropdown = null;
       let timer = null;
       let enters = 0;
+      let sawKeydown = false;
+      let directInputs = 0;
+      const trace = [];
       const picks = [];
       t.after(() => clearTimeout(timer));
       const close = () => { clearTimeout(timer); dropdown?.remove(); dropdown = null; };
       const openList = () => {
         close();
         if (!input.value || p.doc.activeElement !== input) return;
+        trace.push("open-list");
         dropdown = p.doc.createElement("ul");
         dropdown.className = "option-suggest";
         dropdown.setAttribute("role", "listbox");
@@ -1126,6 +1130,13 @@ test("#710 date autocomplete with overlay on first write or during retry skips d
         p.doc.body.append(dropdown);
       };
       input.addEventListener("input", () => {
+        if (!sawKeydown) {
+          directInputs += 1;
+          trace.push(directInputs === 1 ? "first-input" : "retry-input");
+        } else {
+          trace.push("suggest-input");
+        }
+        sawKeydown = false;
         if (asyncOpen) {
           clearTimeout(timer);
           timer = setTimeout(openList, 20);
@@ -1135,6 +1146,10 @@ test("#710 date autocomplete with overlay on first write or during retry skips d
       });
       // 如果插件在弹层开着时误发按键，组件会选中首项 2020-10-01。
       const onEnter = (event) => {
+        if (event.type === "keydown") {
+          sawKeydown = true;
+          trace.push("suggest-type");
+        }
         if (event.key !== "Enter" && event.keyCode !== 13) return;
         enters += 1;
         if (dropdown) {
@@ -1155,6 +1170,17 @@ test("#710 date autocomplete with overlay on first write or during retry skips d
       assert.equal(model, "2020-09-01");
       assert.deepEqual(picks, ["2020-09-01"]);
       assert.equal(enters, 0, "must not press Enter when an overlay is open");
+      if (asyncOpen) {
+        // 断言列表确实是在重试写入的 input 之后、suggest 打字之前弹出的。
+        const retryInputAt = trace.indexOf("retry-input");
+        const firstOpenAt = trace.indexOf("open-list");
+        const suggestTypeAt = trace.indexOf("suggest-type");
+        assert.ok(retryInputAt >= 0, `expected retry-input in trace: ${trace.join(", ")}`);
+        assert.ok(firstOpenAt > retryInputAt, `expected open-list after retry-input: ${trace.join(", ")}`);
+        assert.ok(suggestTypeAt > firstOpenAt, `expected open-list before suggest-type: ${trace.join(", ")}`);
+      } else {
+        assert.equal(directInputs, 1, `first-write overlay should skip date retry: ${trace.join(", ")}`);
+      }
     });
   }
 });
