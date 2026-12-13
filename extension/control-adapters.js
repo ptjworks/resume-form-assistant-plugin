@@ -266,7 +266,7 @@
     }
 
     // #710 自研日期文本框慢提交重试：聚焦、原生 setter 写纯数字日期、派发 input、等过防抖、
-    // 检查弹层和只读/禁用后失焦并等提交，按资料日期核对。
+    // 检查弹层和只读/禁用后派发 change（bubbles: true）、再检查弹层后失焦并等提交，按资料日期核对。
     async function retryDateCommit(ctx, dateText, rawValue) {
       let stopped = stop(ctx, true);
       if (stopped) return { stopped };
@@ -293,8 +293,17 @@
       stopped = await waitWhileActive(ctx, Math.max(0, Number(dateDebounceMs()) || 0));
       if (stopped) return { stopped };
       ctx.options.beforeDismiss?.();
-      const overlayOpened = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
+      let overlayOpened = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
       const locked = Boolean(ctx.el.readOnly || ctx.el.disabled);
+      if (!overlayOpened && !locked) {
+        stopped = stop(ctx);
+        if (stopped) return { stopped };
+        ctx.el.dispatchEvent(new (ctx.el.ownerDocument?.defaultView?.Event || Event)('change', { bubbles: true }));
+        stopped = stop(ctx);
+        if (stopped) return { stopped };
+        ctx.options.beforeDismiss?.();
+        overlayOpened = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
+      }
       blur(ctx.el);
       stopped = stop(ctx);
       if (stopped) return { stopped };

@@ -139,13 +139,23 @@ function normalizeNumericDate(raw, format = "yyyy-MM-dd") {
     : `${y}-${mm}-${dd}`;
 }
 
-// 假组件 A：模拟 hc-datetime-picker（ng-model-options debounce + blur 调 autoFillDate，顺便记录是否收到 Enter）。
-function mountDebouncedDate(t, input, { debounceMs = 35, format = "yyyy-MM-dd", asyncBlur = false } = {}) {
+// 假组件 A：模拟 hc-datetime-picker（ng-model-options debounce + blur 调 autoFillDate，顺便记录 change 与是否收到 Enter）。
+function mountDebouncedDate(t, input, { debounceMs = 35, format = "yyyy-MM-dd", asyncBlur = false, debounceOnChange = false } = {}) {
   let model = input.value;
   let timer = null;
   const log = [];
   t.after(() => clearTimeout(timer));
+  const schedule = (typed) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      model = typed;
+      log.push(`debounce:${model}`);
+    }, debounceMs);
+  };
   const autoFillDate = (trigger) => {
+    clearTimeout(timer);
+    timer = null;
     log.push(`${trigger}:${model}`);
     if (!model) {
       input.value = "";
@@ -158,12 +168,12 @@ function mountDebouncedDate(t, input, { debounceMs = 35, format = "yyyy-MM-dd", 
   input.addEventListener("input", () => {
     const typed = input.value;
     log.push(`input:${typed}`);
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      model = typed;
-      log.push(`debounce:${model}`);
-    }, debounceMs);
+    schedule(typed);
+  });
+  input.addEventListener("change", () => {
+    const typed = input.value;
+    log.push(`change:${typed}`);
+    if (debounceOnChange) schedule(typed);
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.keyCode === 13) log.push(`keydown:${event.key}:${event.keyCode}:${event.which}`);
@@ -274,21 +284,24 @@ test("#710 component A (debounced hc-datetime-picker): fails before retry, succe
   assert.equal(beforeWithSuggest.input("start").value, "");
   assert.equal(beforeSuggestComp.model, "");
 
-  // 改动后：聚焦 -> 原生 setter 写值 -> input -> 等过防抖 -> blur，不派发键盘按键，成功提交。
+  // 改动后：聚焦 -> 原生 setter 写值 -> input -> 等过防抖 -> change -> blur，不派发键盘按键，成功提交。
+  // 即使组件在 change 上也会重新开启防抖计时器，因 change 发生在防抖落地之后，model 已有值，失焦仍正常提交。
   const started = Date.now();
   const after = page(t, html, [], { dateDebounceMs: 65 });
-  const afterComp = mountDebouncedDate(t, after.input("start"), { debounceMs: 35 });
+  const afterComp = mountDebouncedDate(t, after.input("start"), { debounceMs: 35, debounceOnChange: true });
   assert.equal(await after.set("start", "2020-09-01"), true, after.reason("start"));
   assert.equal(after.input("start").value, "2020-09-01");
   assert.equal(afterComp.model, "2020-09-01");
   assert.equal(after.reason("start"), "");
   assert.ok(Date.now() - started < 800, "debounce wait was shortened via deps");
 
-  // 验证事件顺序：第二次 input -> 防抖落地 -> blur，全程无 keydown/keyup Enter。
+  // 验证事件顺序：第二次 input -> 防抖落地 -> change -> blur，全程无 keydown/keyup Enter。
   const debounceAt = afterComp.log.lastIndexOf("debounce:2020-09-01");
+  const lastChangeAt = afterComp.log.lastIndexOf("change:2020-09-01");
   const lastBlurAt = afterComp.log.lastIndexOf("blur:2020-09-01");
   assert.ok(debounceAt >= 0, afterComp.log.join(", "));
-  assert.ok(lastBlurAt > debounceAt, afterComp.log.join(", "));
+  assert.ok(lastChangeAt > debounceAt, afterComp.log.join(", "));
+  assert.ok(lastBlurAt > lastChangeAt, afterComp.log.join(", "));
   assert.equal(afterComp.log.some((entry) => entry.startsWith("keydown:") || entry.startsWith("keyup:") || entry.startsWith("enter:")), false,
     afterComp.log.join(", "));
 });
@@ -329,6 +342,107 @@ test("#710 component B (hc-input-datetime): rejects Chinese/English/dotted text 
     assert.equal(after.input(id).value, expected, raw);
     assert.equal(comp.committed, expected, raw);
   }
+});
+
+test("#710 retry dispatches change before blur so change-only date components commit (and aborts on change overlay/cancel)", async (t) => {
+  // 假组件 C：input 过滤汉字与字母，仅在 change 时存入内部 model，blur 时将框恢复成 model（空则清空）。
+  const mountChangeCommitDate = (input, { listenChange = true } = {}) => {
+    let model = input.value;
+    let changeBubbled = false;
+    input.addEventListener("input", () => {
+      input.value = input.value.replace(/[\u4e00-\u9fa5a-z]/gi, "");
+    });
+    if (listenChange) {
+      input.addEventListener("change", (event) => {
+        if (event.bubbles) changeBubbled = true;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(input.value)) model = input.value;
+      });
+    }
+    input.addEventListener("blur", () => {
+      input.value = model;
+    });
+    return { get model() { return model; }, get changeBubbled() { return changeBubbled; } };
+  };
+
+  const html = `<div class="form-item"><label for="with-ch">毕业时间</label><input id="with-ch" placeholder="请输入毕业时间"></div>
+    <div class="form-item"><label for="no-ch">开始日期</label><input id="no-ch" placeholder="请输入开始日期"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 25 });
+  const withCh = mountChangeCommitDate(p.input("with-ch"), { listenChange: true });
+  const noCh = mountChangeCommitDate(p.input("no-ch"), { listenChange: false });
+
+  // 首次写入「2019年9月」被过滤成 20199 失败；重试写 2019-09-01 后补发 change（bubbles: true），model 存入并判写上。
+  assert.equal(await p.set("with-ch", "2019年9月"), true, p.reason("with-ch"));
+  assert.equal(withCh.model, "2019-09-01");
+  assert.equal(withCh.changeBubbled, true);
+  assert.equal(p.input("with-ch").value, "2019-09-01");
+
+  // 对照：拿掉 change 监听时 model 保持为空，失焦清空后不会判成写上。
+  assert.equal(await p.set("no-ch", "2019年9月"), false);
+  assert.equal(noCh.model, "");
+  assert.equal(p.input("no-ch").value, "");
+  assert.equal(p.reason("no-ch"), "value_not_committed");
+
+  // 派发 change 时冒出新弹层：失焦后判失败、恢复首次判定且不走 #528。
+  const pChOverlay = page(t, `<div class="form-item"><label for="d">毕业时间</label><input id="d"></div>`, [], { dateDebounceMs: 25 });
+  const ovEl = pChOverlay.input("d");
+  let ovModel = "";
+  let ovAcc = "";
+  let ovBlurs = 0;
+  const ovChanges = [];
+  ovEl.addEventListener("input", () => {
+    const v = ovEl.value;
+    ovModel = "";
+    pChOverlay.w.setTimeout(() => { ovModel = v; }, 0);
+  });
+  ovEl.addEventListener("change", () => {
+    ovChanges.push(ovModel);
+    if (ovChanges.length === 2) {
+      const listbox = pChOverlay.doc.createElement("div");
+      listbox.setAttribute("role", "listbox");
+      listbox.innerHTML = `<div role="option">2019-10-01</div>`;
+      pChOverlay.doc.body.append(listbox);
+    } else {
+      ovAcc = ovModel;
+    }
+  });
+  ovEl.addEventListener("blur", () => {
+    ovBlurs += 1;
+    if (ovBlurs === 1) pChOverlay.w.setTimeout(() => { ovEl.value = ovAcc; }, 0);
+  });
+  const ovRes = await pChOverlay.operate("d", "2019.09", { fill: true, prepare: true });
+  assert.equal(ovRes.ok, false);
+  assert.equal(ovRes.reason, "value_reverted");
+  assert.equal(ovRes.observed.after, "empty");
+  assert.equal(ovBlurs, 2);
+  assert.deepEqual(ovChanges, ["", "2019-09-01"]);
+
+  // 派发 change 时用户取消：立刻返回 cancelled，不再执行重试失焦。
+  const pCancel = page(t, `<div class="form-item"><label for="d">毕业时间</label><input id="d"></div>`, [], { dateDebounceMs: 20 });
+  const cEl = pCancel.input("d");
+  let active = true;
+  let cChanges = 0;
+  let cBlurs = 0;
+  cEl.addEventListener("change", () => {
+    cChanges += 1;
+    if (cChanges === 2) active = false;
+  });
+  cEl.addEventListener("blur", () => {
+    cBlurs += 1;
+    if (cBlurs === 1) cEl.value = "";
+  });
+  const cOp = createBaselineOperator(pCancel.w, {
+    dateDebounceMs: 20,
+    withSuggest: false,
+    retryDateText: () => ({ value: "2020-09-01" })
+  });
+  const cRes = await cOp.operate({ kind: "element", element: cEl, controlKind: "text" }, "2020-09-01", {
+    prepare: true,
+    isCurrent: () => active
+  });
+  assert.equal(cRes.ok, false);
+  assert.equal(cRes.reason, "cancelled");
+  assert.equal(cChanges, 2);
+  assert.equal(cBlurs, 1);
 });
 
 test("#710 dayDefaulted follows formatDateText semantics and stays off when component truncates to yyyy-MM", async (t) => {
@@ -449,23 +563,19 @@ test("#710 followUpDate keeps DATE_TEXT_HINT behavior, and compact digits like 2
   assert.deepEqual(salaryWrites, ["2000.12", "200012"]);
   assert.equal(p.input("salary").value, "200,012");
 
-  // 非法日历日（2021-02-31）：不触发日期重试（仅有首次写入，无不带 change 的重试写入）。
-  let badPendingChange = false;
-  let badRetryInputs = 0;
+  // 非法日历日（2021-02-31）：不触发日期重试（仅有首次直接写入，无第二次直接写入）。
+  let badDirectInputs = 0;
   let badSawKeydown = false;
   p.input("bad").addEventListener("keydown", () => { badSawKeydown = true; });
   p.input("bad").addEventListener("input", () => {
-    if (!badSawKeydown) badPendingChange = true;
+    if (!badSawKeydown) badDirectInputs += 1;
     badSawKeydown = false;
   });
-  p.input("bad").addEventListener("change", () => { badPendingChange = false; });
   p.input("bad").addEventListener("blur", () => {
-    if (badPendingChange) badRetryInputs += 1;
-    badPendingChange = false;
     p.input("bad").value = "";
   });
   assert.equal(await p.set("bad", "2021-02-31"), false);
-  assert.equal(badRetryInputs, 0);
+  assert.equal(badDirectInputs, 1);
 
   // 对比：仅靠占位「请输入毕业时间」或仅靠题目「毕业时间」（无 name/id）仍正常触发日期重试。
   const pHint = page(t, `<div class="form-item"><input id="ph-only" placeholder="请输入毕业时间"></div>
@@ -497,22 +607,18 @@ test("#710 salary/amount fields (Part-time salary, Overtime pay, full-time varia
     const el = p.input(id);
     const writes = [];
     let sawKeydown = false;
-    let pendingDirect = false;
-    let retryBlurs = 0;
+    let directInputs = 0;
     el.addEventListener("keydown", () => { sawKeydown = true; });
     el.addEventListener("input", () => {
       writes.push(el.value);
-      if (!sawKeydown) pendingDirect = true;
+      if (!sawKeydown) directInputs += 1;
       sawKeydown = false;
     });
-    el.addEventListener("change", () => { pendingDirect = false; });
     el.addEventListener("blur", () => {
-      if (pendingDirect) retryBlurs += 1;
-      pendingDirect = false;
       el.value = "";
     });
     assert.equal(await p.set(id, "2000.12"), false, id);
-    assert.equal(retryBlurs, 0, `${id} should not enter date retry`);
+    assert.equal(directInputs, 1, `${id} should not enter date retry`);
     assert.equal(writes.includes("2000-12-01"), false, `${id} writes: ${writes.join(", ")}`);
   }
 
@@ -623,7 +729,7 @@ test("#710 retry verifies against the original resume date (not the rewritten mo
 test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on retry overlay/lock, skips on other leftover value", async (t) => {
   // 1. 能补写：无弹层、未锁定时，重试失败后仍走 #528 补写（含重试失败但框里仍留着重写串的情况）。
   await t.test("backfills when failed retry has no overlay (both cleared and self-leftover)", async (t) => {
-    // 1a. 端到端 #528 组件：首次失焦清空，日期重试没发 change 也被清空，随后 #528 延迟 change 补写原值。
+    // 1a. 端到端 #528 组件（只收点号格式）：首次失焦清空，日期重试的横线写法被拒也清空，随后 #528 延迟 change 补写原值。
     const html = `<div class="form-item"><label for="d">开始日期</label><input id="d" placeholder="请输入开始日期"></div>`;
     const p = page(t, html, [["开始日期", "2019.09"]], { dateDebounceMs: 30 });
     const input = p.input("d");
@@ -637,7 +743,7 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
     });
     input.addEventListener("change", () => {
       changes.push(model);
-      accepted = model;
+      if (/^\d{4}\.\d{2}$/.test(model)) accepted = model;
     });
     input.addEventListener("blur", () => {
       p.w.setTimeout(() => { input.value = accepted; }, 0);
@@ -645,7 +751,7 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
     const res = await p.run();
     assert.equal(res.filledCount, 1);
     assert.equal(input.value, "2019.09");
-    assert.deepEqual(changes, ["", "2019.09"]);
+    assert.deepEqual(changes, ["", "2019-09-01", "2019.09"]);
 
     // 1b. 重试失败但框里正好留着重试自己写的字（2019-09-01）：left 和 after 按重试前的空值算，#528 仍能补写。
     const pSelf = page(t, html, [], { dateDebounceMs: 25 });
@@ -712,7 +818,7 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
     const rSelf = await opSelf.operate({ kind: "element", element: el, controlKind: "text" }, "2019.09", { prepare: true });
     assert.equal(rSelf.ok, true, JSON.stringify(rSelf));
     assert.equal(el.value, "2019.09");
-    assert.deepEqual(ch2, ["", "2019.09"]);
+    assert.deepEqual(ch2, ["", "2019-09-01", "2019.09"]);
   });
 
   // 2. 冒出过弹层不补写：重试过程中冒出新弹层，即使框里留着重写串也不走 #528，且 after 仍记 empty。
@@ -815,7 +921,7 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
     assert.equal(opRes.reason, "value_reverted");
     assert.equal(opRes.observed.after, "other");
     assert.equal(input.value, "2019-10-01");
-    assert.deepEqual(changes, [""]);
+    assert.deepEqual(changes, ["", "2019-09-01"]);
   });
 
   // 4. 重试失败且重试中没有弹层，随后 suggest 弹出联想列表又回滚：按当时的 sawOverlay 判断，#528 不补写。
@@ -858,7 +964,7 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
     });
     input.addEventListener("change", () => {
       changes.push(model);
-      accepted = model;
+      if (/^\d{4}\.\d{2}$/.test(model)) accepted = model;
     });
     input.addEventListener("blur", () => {
       close();
@@ -878,7 +984,7 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
     assert.equal(suggestTyped, true);
     assert.equal(input.value, "");
     // 若错误沿用重试前的无弹层状态，#528 会再派发一次延迟 change 并把 2019.09 写进 accepted。
-    assert.deepEqual(changes, [""]);
+    assert.deepEqual(changes, ["", "2019-09-01"]);
   });
 });
 
@@ -918,7 +1024,7 @@ test("#710 visible role=listbox opened on retry blur fails retry, restores initi
   assert.equal(opRes.reason, "value_reverted");
   assert.equal(opRes.observed.after, "empty");
   assert.equal(input.value, "2019-09-01");
-  assert.deepEqual(changes, [""]);
+  assert.deepEqual(changes, ["", "2019-09-01"]);
 
   // 对照：失焦提交后组件把输入框设为 readOnly（无新弹层）、值对上，照旧算成功。
   const pLockAfter = page(t, html, [], { dateDebounceMs: 55 });
@@ -1261,23 +1367,20 @@ test("#710 non-date box refusing input, non-date value, readonly, and sequential
     <div class="form-item"><label for="ro">开始日期</label><input id="ro" readonly></div>
     <div class="form-item"><label for="phone">注册时间</label><input id="phone" name="phone"></div>`;
   const p = page(t, html, [], { dateDebounceMs: 60 });
-  const retryWrites = { plain: 0, grad: 0, ro: 0, phone: 0 };
-  for (const id of Object.keys(retryWrites)) {
+  const directInputs = { plain: 0, grad: 0, ro: 0 };
+  for (const id of Object.keys(directInputs)) {
     const el = p.input(id);
     let sawKeydown = false;
-    let pendingDirect = false;
     el.addEventListener("keydown", () => { sawKeydown = true; });
     el.addEventListener("input", () => {
-      if (!sawKeydown) pendingDirect = true;
+      if (!sawKeydown) directInputs[id] += 1;
       sawKeydown = false;
     });
-    el.addEventListener("change", () => { pendingDirect = false; });
-    el.addEventListener("blur", () => {
-      if (pendingDirect) retryWrites[id] += 1;
-      pendingDirect = false;
-      el.value = "";
-    });
+    el.addEventListener("blur", () => { el.value = ""; });
   }
+  const phoneWrites = [];
+  p.input("phone").addEventListener("input", () => phoneWrites.push(p.input("phone").value));
+  p.input("phone").addEventListener("blur", () => { p.input("phone").value = ""; });
 
   assert.equal(await p.set("plain", "2020-09-01"), false);
   assert.equal(p.reason("plain"), "value_not_committed");
@@ -1285,10 +1388,11 @@ test("#710 non-date box refusing input, non-date value, readonly, and sequential
   assert.equal(p.reason("grad"), "value_not_committed");
   assert.equal(await p.set("ro", "2020-09-01"), false);
   assert.equal(p.reason("ro"), "readonly_picker");
-  assert.equal(await p.set("phone", "2020-09-01"), false);
+  assert.equal(await p.set("phone", "2020年9月1日"), false);
   assert.equal(p.reason("phone"), "value_not_committed");
 
-  assert.deepEqual(retryWrites, { plain: 0, grad: 0, ro: 0, phone: 0 });
+  assert.deepEqual(directInputs, { plain: 1, grad: 1, ro: 1 });
+  assert.equal(phoneWrites.includes("2020-09-01"), false, phoneWrites.join(", "));
 });
 
 test("#710 date retry runs at most once, runs before suggest, and falls back to existing logic when it fails", async (t) => {
@@ -1310,12 +1414,12 @@ test("#710 date retry runs at most once, runs before suggest, and falls back to 
   assert.equal(p.reason("dead"), "value_not_committed");
   assert.equal(deadRetries, 1);
 
-  // 既是日期文案又是联想框：先走日期重试（1 次无 change 写值+失焦），没成再退回 suggest 点选建议。
+  // 既是日期文案又是联想框：先走日期重试（1 次写值+change+失焦），没成再退回 suggest 点选建议。
   const sugg = p.input("sugg");
   let model = "";
   let dropdown = null;
   let suggSawKeydown = false;
-  let suggPendingDirect = false;
+  let suggDirectInputs = 0;
   const order = [];
   const close = () => { dropdown?.remove(); dropdown = null; };
   sugg.addEventListener("keydown", () => {
@@ -1323,7 +1427,10 @@ test("#710 date retry runs at most once, runs before suggest, and falls back to 
     order.push("suggest-type");
   });
   sugg.addEventListener("input", () => {
-    if (!suggSawKeydown) suggPendingDirect = true;
+    if (!suggSawKeydown) {
+      suggDirectInputs += 1;
+      if (suggDirectInputs === 2) order.push("date-retry-input");
+    }
     suggSawKeydown = false;
     const q = sugg.value;
     setTimeout(() => {
@@ -1343,15 +1450,14 @@ test("#710 date retry runs at most once, runs before suggest, and falls back to 
       p.doc.body.append(dropdown);
     }, 15);
   });
-  sugg.addEventListener("change", () => { suggPendingDirect = false; });
   sugg.addEventListener("blur", () => {
-    if (suggPendingDirect) order.push("date-retry-blur");
-    suggPendingDirect = false;
+    if (suggDirectInputs === 2 && !order.includes("date-retry-blur")) order.push("date-retry-blur");
     close();
     sugg.value = model;
   });
   assert.equal(await p.set("sugg", "2023-06-01"), true, p.reason("sugg"));
   assert.equal(sugg.value, "2023-06-01");
+  assert.equal(order.filter((item) => item === "date-retry-input").length, 1);
   assert.equal(order.filter((item) => item === "date-retry-blur").length, 1);
   assert.ok(order.indexOf("date-retry-blur") < order.indexOf("suggest-type"), order.join(", "));
   assert.ok(order.includes("suggest-pick"), order.join(", "));
