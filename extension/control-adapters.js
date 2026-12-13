@@ -310,16 +310,19 @@
       if (stopped) return { stopped };
       const overlayAfter = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
       const lockedAfter = Boolean(ctx.el.readOnly || ctx.el.disabled);
+      if (overlayAfter) {
+        return { ok: false, matched: false, overlayOpened: true, locked: lockedAfter };
+      }
       const shownNow = String(ctx.el.value ?? '');
       if (!matchesRetriedDate(ctx.el, dateExpected, rawValue)) {
         return {
-          ok: false, matched: false, overlayOpened: overlayAfter, locked: lockedAfter,
+          ok: false, matched: false, overlayOpened: false, locked: lockedAfter,
           verdict: { ok: false, reason: committed ? 'value_reverted' : 'value_not_committed' },
           expected: dateExpected, committed
         };
       }
       const verdict = deps.inspectText(ctx.el, shownNow, committed);
-      return { ok: verdict.ok, matched: true, overlayOpened: overlayAfter, locked: lockedAfter, verdict, expected: dateExpected, committed };
+      return { ok: verdict.ok, matched: true, overlayOpened: false, locked: lockedAfter, verdict, expected: dateExpected, committed };
     }
 
     // 写入被拒时框里剩下的是什么（#399 #405）：空、写之前的值或别的值。只给这三个词，不带值本身。

@@ -819,6 +819,58 @@ test("#710 #528 deferChange after failed date retry: backfills cleanly, skips on
   });
 });
 
+test("#710 visible role=listbox opened on retry blur fails retry, restores initial reason, and blocks #528 (post-blur readOnly lock still succeeds)", async (t) => {
+  // 失焦时组件弹出看得见的 role="listbox"，框里仍留着重试的值 2019-09-01：重试判失败、恢复首次原因、不走 #528。
+  const html = `<div class="form-item"><label for="d">毕业时间</label><input id="d" placeholder="请输入毕业时间"></div>`;
+  const p = page(t, html, [], { dateDebounceMs: 30 });
+  const input = p.input("d");
+  let model = "";
+  let accepted = "";
+  let blurs = 0;
+  const changes = [];
+  input.addEventListener("input", () => {
+    const value = input.value;
+    model = "";
+    p.w.setTimeout(() => { model = value; }, 0);
+  });
+  input.addEventListener("change", () => {
+    changes.push(model);
+    accepted = model;
+  });
+  input.addEventListener("blur", () => {
+    blurs += 1;
+    if (blurs === 1) {
+      p.w.setTimeout(() => { input.value = accepted; }, 0);
+    } else if (blurs === 2) {
+      // 重试失焦时弹出看得见的 listbox，同时框里保留重试写进去的 2019-09-01。
+      const listbox = p.doc.createElement("div");
+      listbox.setAttribute("role", "listbox");
+      listbox.innerHTML = `<div role="option">2019-10-01</div>`;
+      p.doc.body.append(listbox);
+    }
+  });
+
+  const opRes = await p.operate("d", "2019.09", { fill: true, prepare: true });
+  assert.equal(opRes.ok, false);
+  assert.equal(opRes.reason, "value_reverted");
+  assert.equal(opRes.observed.after, "empty");
+  assert.equal(input.value, "2019-09-01");
+  assert.deepEqual(changes, [""]);
+
+  // 对照：失焦提交后组件把输入框设为 readOnly（无新弹层）、值对上，照旧算成功。
+  const pLockAfter = page(t, html, [], { dateDebounceMs: 55 });
+  const el = pLockAfter.input("d");
+  let lockBlurs = 0;
+  mountDebouncedDate(t, el, { debounceMs: 25 });
+  el.addEventListener("blur", () => {
+    lockBlurs += 1;
+    if (lockBlurs === 2 && el.value === "2019-09-01") el.readOnly = true;
+  });
+  assert.equal(await pLockAfter.set("d", "2019.09"), true, pLockAfter.reason("d"));
+  assert.equal(el.value, "2019-09-01");
+  assert.equal(el.readOnly, true);
+});
+
 test("#710 redrawing ordinary ul/ol lists elsewhere in the form does not abort date retry", async (t) => {
   const html = `<div class="form-item"><label for="start">开始日期</label>
       <div class="hc-datetime-picker"><input id="start" class="ui-input-inner" placeholder="请输入开始日期"></div></div>
