@@ -1040,6 +1040,32 @@ test("#710 visible role=listbox opened on retry blur fails retry, restores initi
   assert.equal(el.readOnly, true);
 });
 
+test("#710 late role=listbox appearing near end of first waitTextCommit refreshes overlay state and skips date retry", async (t) => {
+  const html = `<div class="form-item"><label for="d">毕业时间</label><input id="d" placeholder="请输入毕业时间"></div>`;
+  // textCommitWaitMs=20，首次失焦后 8ms 弹出可见 role="listbox"（此时距 watchOverlays 的 30ms 防抖到期还有约 18ms）：
+  // 若判断 dateRetry 前不调 beforeDismiss 刷新，sawOverlay() 仍为 false 会误进重试。
+  const p = page(t, html, [], { dateDebounceMs: 40, textCommitWaitMs: 20 });
+  const input = p.input("d");
+  const writes = [];
+  let timer = null;
+  t.after(() => clearTimeout(timer));
+  input.addEventListener("input", () => { writes.push(input.value); });
+  input.addEventListener("blur", () => {
+    p.w.setTimeout(() => { input.value = ""; }, 0);
+    timer = setTimeout(() => {
+      const listbox = p.doc.createElement("div");
+      listbox.setAttribute("role", "listbox");
+      listbox.innerHTML = `<div role="option">2019-10-01</div>`;
+      p.doc.body.append(listbox);
+    }, 8);
+  });
+
+  assert.equal(await p.set("d", "2019.09"), false);
+  assert.equal(p.reason("d"), "value_reverted");
+  assert.deepEqual(writes, ["2019.09"]);
+  assert.equal(writes.includes("2019-09-01"), false, writes.join(", "));
+});
+
 test("#710 redrawing ordinary ul/ol lists elsewhere in the form does not abort date retry", async (t) => {
   const html = `<div class="form-item"><label for="start">开始日期</label>
       <div class="hc-datetime-picker"><input id="start" class="ui-input-inner" placeholder="请输入开始日期"></div></div>

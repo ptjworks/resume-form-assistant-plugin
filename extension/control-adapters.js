@@ -399,9 +399,10 @@
       let failedDateRetry = null;
       const dateRejected = !verdict.ok && (verdict.reason === 'value_not_committed'
         || (verdict.reason === 'value_reverted' && (!current.trim() || current === previous)));
-      const dateRetry = !shown && ctx.options.prepare && plainInput && !sequential && dateRejected
-        && !ctx.el.readOnly && !ctx.el.disabled && !ctx.options.sawOverlay?.()
-        ? deps.retryDateText?.(ctx.el, value) : null;
+      const dateCandidate = !shown && ctx.options.prepare && plainInput && !sequential && dateRejected
+        && !ctx.el.readOnly && !ctx.el.disabled ? deps.retryDateText?.(ctx.el, value) : null;
+      if (dateCandidate?.value) ctx.options.beforeDismiss?.();
+      const dateRetry = dateCandidate?.value && !ctx.options.sawOverlay?.() ? dateCandidate : null;
       if (dateRetry?.value) {
         const saved = { verdict, current, afterRollback, refusedText };
         const retried = await retryDateCommit(ctx, dateRetry.value, value);
