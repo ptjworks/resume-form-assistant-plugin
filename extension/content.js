@@ -6749,7 +6749,7 @@
       if (!lca) return false;
       const branchA = childContaining(lca, a.root);
       const branchB = childContaining(lca, b.root);
-      if (branchA && branchB && branchA !== branchB && branchA.tagName === branchB.tagName) {
+      if (branchA && branchB && branchA !== branchB) {
         // 两个同级容器含有同名题（如两张教育经历卡片各有「学校」），说明跨了卡片，不配对。
         const labelsA = labelsIn(branchA, section);
         const labelsB = labelsIn(branchB, section);
@@ -8137,14 +8137,25 @@
   }
 
   const PLAIN_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
-  function sameNumericText(element, current, expected) {
-    if (!PLAIN_NUMBER.test(current) || !PLAIN_NUMBER.test(expected)) {
-      return false;
+  // #717 #718 按十进制文本归一小数末尾 0，避免超长整数用浮点数比较丢失精度。
+  function canonicalDecimalText(text) {
+    const raw = String(text ?? "");
+    if (!PLAIN_NUMBER.test(raw)) {
+      return "";
     }
+    const neg = raw.startsWith("-");
+    const unsigned = neg ? raw.slice(1) : raw;
+    const dot = unsigned.indexOf(".");
+    const normalized = dot < 0 ? unsigned : unsigned.slice(0, dot) + unsigned.slice(dot).replace(/0+$/, "").replace(/\.$/, "");
+    return neg && normalized !== "0" ? `-${normalized}` : normalized;
+  }
+
+  function sameNumericText(element, current, expected) {
     if (numericInputKind(element) !== "number" && !gpaRoleForElement(element)) {
       return false;
     }
-    return Number(current) === Number(expected);
+    const left = canonicalDecimalText(current);
+    return Boolean(left) && left === canonicalDecimalText(expected);
   }
 
   function sameTextValue(element, current, expected) {

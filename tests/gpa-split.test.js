@@ -239,7 +239,13 @@ test("#717 #718 gpaFieldRole distinguishes GPA, max-GPA, bare-max, and ranking f
   assert.equal(helpers.gpaFieldRole({ label: "平均学分绩点" }), "gpa");
   assert.equal(helpers.gpaFieldRole({ label: "GPA" }), "gpa");
   assert.equal(helpers.gpaFieldRole({ label: "绩点（满分4.0）" }), "gpa");
+  assert.equal(helpers.gpaFieldRole({ label: "绩点（满分4.0，如3.8）" }), "gpa");
   assert.equal(helpers.gpaFieldRole({ label: "GPA (out of 4.0)" }), "gpa");
+  assert.equal(helpers.gpaFieldRole({ label: "GPA (out of 4.0, e.g. 3.8)" }), "gpa");
+  assert.equal(helpers.gpaFieldRole({ label: "平均绩点（4.0分制，保留两位小数）" }), "gpa");
+  assert.equal(helpers.gpaFieldRole({ label: "绩点，满分4.0" }), "gpa");
+  assert.equal(helpers.gpaFieldRole({ label: "GPA out of 4.0" }), "gpa");
+  assert.equal(helpers.gpaFieldRole({ label: "GPA (scale: 4.0, e.g. 3.8)" }), "gpa");
   assert.equal(helpers.gpaFieldRole({ label: "绩点", placeholder: "如 3.8（满分 4.0）" }), "gpa");
   assert.equal(helpers.gpaFieldRole({ label: "绩点", placeholder: "满分4.0，如3.8" }), "gpa");
   assert.equal(helpers.gpaFieldRole({ label: "", ariaLabel: "GPA" }), "gpa");
@@ -259,7 +265,9 @@ test("#717 #718 gpaFieldRole distinguishes GPA, max-GPA, bare-max, and ranking f
   assert.equal(helpers.gpaFieldRole({ label: "满分" }), "bare-max");
   assert.equal(helpers.gpaFieldRole({ label: "分制" }), "bare-max");
   assert.equal(helpers.gpaFieldRole({ label: "满分（如 4.0）" }), "bare-max");
+  assert.equal(helpers.gpaFieldRole({ label: "满分（4.0或5.0）" }), "bare-max");
 
+  assert.equal(helpers.gpaFieldRole({ label: "总分" }), "");
   assert.equal(helpers.gpaFieldRole({ label: "专业排名" }), "");
   assert.equal(helpers.gpaFieldRole({ label: "成绩排名" }), "");
   assert.equal(helpers.gpaFieldRole({ label: "绩点排名" }), "");
@@ -564,4 +572,123 @@ test("#717 #718 max-GPA modified during fill is kept without aborting later fiel
   assert.equal(p.input("gpa").value, "3.8");
   assert.equal(p.input("max").value, "5.0");
   assert.equal(p.input("major").value, "示例专业");
+});
+
+test("#717 #718 GPA labels with scale + example notes stay gpa and write 3.8 instead of 4.0", async (t) => {
+  const fields = [
+    { fieldId: "zh", label: "绩点（满分4.0，如3.8）", group: "教育经历", inputType: "number" },
+    { fieldId: "en", label: "GPA (out of 4.0, e.g. 3.8)", group: "教育经历", inputType: "number" }
+  ];
+  const completed = helpers.completeGpaMatches(fields, [
+    { fieldId: "zh", value: "3.8/4.0" },
+    { fieldId: "en", value: "3.8/4.0" }
+  ]);
+  // 没有满分框时保持原值交由写入层拆出 3.8，绝不会当成满分框改写为 4.0。
+  assert.deepEqual(completed.matches, [
+    { fieldId: "zh", value: "3.8/4.0" },
+    { fieldId: "en", value: "3.8/4.0" }
+  ]);
+  assert.deepEqual(completed.added, []);
+
+  const html = '<h2>教育经历</h2>'
+    + `<div class="edu-card">${item("zh-gpa", "绩点（满分4.0，如3.8）", 'type="number"')}`
+    + `${item("en-gpa", "GPA (out of 4.0, e.g. 3.8)", 'type="number"')}</div>`;
+  const p = createPage(t, html);
+  assert.equal(await p.set("zh-gpa", "3.8/4.0"), true, p.reason("zh-gpa"));
+  assert.equal(p.input("zh-gpa").value, "3.8");
+  assert.equal(await p.set("en-gpa", "3.8/4.0"), true, p.reason("en-gpa"));
+  assert.equal(p.input("en-gpa").value, "3.8");
+});
+
+test("#717 #718 max-GPA dropdown requires exact numeric equality and never picks 4.5 for 4.0", async (t) => {
+  const noFour = { fieldId: "scale", label: "绩点分制", inputType: "select", options: ["请选择", "4.5分制", "5.0分制"] };
+  assert.equal(helpers.gpaMaxChoiceValue(noFour, "4.0"), "");
+  assert.equal(helpers.gpaMaxChoiceValue(noFour, "4"), "");
+  assert.equal(helpers.choiceValue(noFour, "4"), "");
+  assert.equal(helpers.choiceValue(noFour, "4.0"), "");
+
+  const withFour = {
+    fieldId: "scale",
+    label: "满分绩点",
+    inputType: "select",
+    options: [
+      { value: "", text: "请选择" },
+      { value: "1", text: "4.00分制" },
+      { value: "2", text: "4.5分制" },
+      { value: "4", text: "百分制" }
+    ]
+  };
+  // 4 = 4.0 = 4.00 对上「4.00分制」；不把「百分制」的枚举 value="4" 当成 4 分制。
+  assert.equal(helpers.gpaMaxChoiceValue(withFour, "4"), "4.00分制");
+  assert.equal(helpers.gpaMaxChoiceValue(withFour, "4.0"), "4.00分制");
+  assert.equal(helpers.gpaMaxChoiceValue(withFour, "100"), "百分制");
+  assert.equal(helpers.gpaMaxChoiceValue(withFour, "4.50"), "4.5分制");
+
+  // 端到端：下拉只有 4.5分制 / 5.0分制 时，绩点写 3.8，满分下拉留空不误选。
+  const resume = [["教育经历", "GPA", "3.8/4.0"]];
+  const html = '<h2>教育经历</h2>'
+    + '<div class="edu-card">'
+    + item("gpa", "绩点", 'type="number"')
+    + '<div class="form-item"><label for="scale">绩点分制</label>'
+    + '<select id="scale"><option value="">请选择</option><option value="4.5">4.5分制</option><option value="5.0">5.0分制</option></select></div>'
+    + '</div>';
+  const p = createPage(t, html, { resume });
+  const run = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  const call = p.worker.calls[0];
+  const gpaField = call.fields.find((field) => field.label === "绩点");
+  const ref = catalogOf(call.prompt).find((entry) => entry.key === "GPA").ref;
+  call.replyFields([{ fieldId: gpaField.fieldId, ref }]);
+  await run;
+  assert.equal(p.input("gpa").value, "3.8");
+  assert.equal(p.input("scale").value, "");
+});
+
+test("#717 #718 bare 总分 is never paired as a max-GPA box", () => {
+  const resume = profile.profileToResumeFields({
+    values: {},
+    custom: [{ key: "绩点", value: "3.8/4.0" }]
+  });
+  const fields = [
+    { fieldId: "gpa", label: "绩点", group: "基本信息", inputType: "text" },
+    { fieldId: "total", label: "总分", group: "基本信息", inputType: "text" }
+  ];
+  assert.deepEqual(helpers.localRuleMatches(fields, resume, profile), [
+    { fieldId: "gpa", value: "3.8/4.0" }
+  ]);
+});
+
+test("#717 #718 parseGpaScale handles long whitespace input without backtracking", () => {
+  const start = performance.now();
+  assert.equal(helpers.parseGpaScale(`3.8${" ".repeat(280)}a`), null);
+  assert.equal(helpers.parseGpaScale(`3.8${" ".repeat(2000)}a`), null);
+  assert.ok(performance.now() - start < 100);
+});
+
+test("#717 #718 sameTextValue compares numbers by decimal text without float precision loss", (t) => {
+  const p = createPage(t, item("num", "编号", 'type="number"'));
+  const num = p.input("num");
+  const { sameTextValue } = p.w.ResumeProHighlightTest;
+  assert.equal(sameTextValue(num, "4", "4.0"), true);
+  assert.equal(sameTextValue(num, "3.80", "3.8"), true);
+  assert.equal(sameTextValue(num, "0", "-0.0"), true);
+  assert.equal(sameTextValue(num, "12345678901234567890", "12345678901234567000"), false);
+  assert.equal(sameTextValue(num, "12345678901234567890.0", "12345678901234567890"), true);
+});
+
+test("#717 #718 cards with different tag names still block cross-card GPA pairing", async (t) => {
+  const resume = [["教育经历", "教育经历1-GPA", "3.8/4.0"]];
+  const html = '<h2>教育经历</h2>'
+    + `<div class="edu-a">${item("s1", "学校")}${item("g1", "绩点")}</div>`
+    + `<section class="edu-b">${item("m2", "满分绩点")}${item("s2", "学校")}</section>`;
+  const p = createPage(t, html, { resume });
+  const run = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  const call = p.worker.calls[0];
+  const g1 = call.fields.find((field) => field.label === "绩点");
+  const ref = catalogOf(call.prompt).find((entry) => entry.key === "教育经历1-GPA").ref;
+  call.replyFields([{ fieldId: g1.fieldId, ref }]);
+  await run;
+  assert.equal(p.input("g1").value, "3.8/4.0");
+  assert.equal(p.input("m2").value, "");
 });
