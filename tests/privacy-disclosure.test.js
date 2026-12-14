@@ -107,8 +107,8 @@ test("the notice names what reports now carry, and when they are sent", () => {
   // is the one looked at: the policy only promises the cascader's first column and lists before typing.
   assert.doesNotMatch(section, /上一级之后/);
   assert.ok(section.includes("级联选择只看第一列，插件输入过搜索词之后的列表不看"));
-  // The policy says the same about when a report is sent and that the user is asked again.
-  for (const words of ["AI 请求失败", "即使匹配到的字段都填上了也会上报", "报告内容增加时，之前的同意同样不算数，会重新询问"]) {
+  // 隐私政策说明默认开启、可以随时关闭，且报告内容更新时不再重新询问。
+  for (const words of ["AI 请求失败", "即使匹配到的字段都填上了也会上报", "自动错误报告默认开启，可以随时关闭", "报告内容更新时不再把已开启用户改回未选择或重新询问"]) {
     assert.ok(section.includes(words), words);
   }
 });
@@ -119,7 +119,7 @@ test("the policy names the private layer, where reports are kept and the ai_miss
     "保留 90 天，到期自动删除，只用于我们排查问题，不写进 GitHub issue，也不公开", "不标出插件想选的是哪一项",
     "插件已经选过别的下拉或单选、或者填过学校、专业、公司、地区这类文本框之后才点开的列表也不收", "原文只留英文的报错文字", "没加引号的英文单词会留下", "地区题只收级联选择的第一列，别的地区下拉都不收",
     "发到我们在 Cloudflare 上的数据中转服务，存放在境外", "资料里有这一类、AI 看过却没匹配上的字段达到 3 项时，即使别的字段都填上了也会上报",
-    "只有资料里有、AI 却没匹配上的", "没有同意当前说明时，手动反馈只带这次更新之前的诊断内容，不带不公开的部分"]) {
+    "只有资料里有、AI 却没匹配上的", "关闭自动错误报告时，手动反馈只带公开的基础诊断，不带不公开的部分"]) {
     assert.ok(section.includes(words), words);
   }
   assert.doesNotMatch(policy, /workers\.dev|19991107\.xyz\/feedback|https:\/\/[^\s`]*\/v1\/activity/);

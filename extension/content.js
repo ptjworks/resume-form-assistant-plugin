@@ -130,15 +130,22 @@
   // #497 最近一次填写的私有诊断：题目原文、分组、选项列表和出错字段附近的页面大纲（都已脱敏），
   // 只发到我们的中转，不进公开报告。手动反馈预览时一起显示。{ input, text }：text 用到时才拼（privateText）。
   let lastPrivate = null;
-  // #497 有没有同意自动错误报告（后台存的 feedbackStateV1，只读）：没同意时后台不发，填完也就不做私有诊断。
-  // 页面打开时读一次，每次一键填写开始时再读一次（填完之前早就读到了）。读不到当没同意。
+  // #497 自动错误报告是否开启（后台存的 feedbackStateV1，只读）：默认开启，只有明确关闭（consent === false）或读失败时关闭。
+  // 页面打开时读一次，每次一键填写开始时再读一次（填完之前早就读到了）。关闭时不生成私有诊断。
   let feedbackAgreed = false;
   function readFeedbackAgreed() {
     try {
       Promise.resolve(chrome.storage?.local?.get?.("feedbackStateV1"))
-        // 后台只认当前版本的同意（link/feedback.mjs 的 CONSENT_VERSION，现在是 4）；读失败当没同意。
-        .then(found => { feedbackAgreed = found?.feedbackStateV1?.consent === true && found.feedbackStateV1.consentVersion >= 4; },
-          () => { feedbackAgreed = false; });
+        // 存储异常或非对象值按关闭处理；未写过、未选择或旧版开启均视为开启。
+        .then(found => {
+          if (!found || typeof found !== "object") { feedbackAgreed = false; return; }
+          const stored = found.feedbackStateV1;
+          if (stored !== undefined && (typeof stored !== "object" || stored === null || Array.isArray(stored))) {
+            feedbackAgreed = false;
+            return;
+          }
+          feedbackAgreed = stored?.consent !== false;
+        }, () => { feedbackAgreed = false; });
     } catch {
       feedbackAgreed = false;
     }
@@ -6112,8 +6119,8 @@
       upload.reportForFill = false;
       writeFillDiagnostics(reportInput, session.diagnosticsBefore);
       // #497 私有诊断的材料：有没写上的、AI 没匹配上的字段、扫描丢弃的字段（本次填写存在故障时），或扫描出错时才留。
-      // 拼成文字（要遍历整页做大纲）留到用得上时：同意了自动报告、这次要发的时候（放开忙碌状态之后），或手动反馈预览的时候。
-      // 没同意自动报告的人，自动报告和手动反馈都不带私有层：页面元素和资料值不留到下一次填写。
+      // 拼成文字（要遍历整页做大纲）留到用得上时：开启了自动报告、这次要发的时候（放开忙碌状态之后），或手动反馈预览的时候。
+      // 关闭自动报告时，自动报告和手动反馈都不带私有层：页面元素和资料值不留到下一次填写。
       const includeDropped = Boolean(scanDroppedNodes.length && (verdict.category !== "none" || hinted || fieldCount === 0));
       lastPrivate = feedbackAgreed && (privateUnfilled.length || aiMisses.length || includeDropped || scanFault?.message)
         ? { input: { unfilled: privateUnfilled, missed: aiMisses, dropped: includeDropped ? scanDroppedNodes : [], fault: scanFault,
@@ -6135,12 +6142,12 @@
       button.disabled = state.desktopMode !== "ready" || !hasResumeData();
       if (repeatButton) repeatButton.disabled = state.desktopMode !== "ready" || !getActiveTemplate(state.currentStore);
       button.textContent = "一键 AI 填写";
-      // 没同意自动报告时后台什么都不发，私有诊断也就不做。
+      // 关闭自动报告时后台什么都不发，私有诊断也就不做。
       // #301 一键填写（reportControl）先把报告留在内存里，由 runOneClickFill / continueWithDeep 决定马上发还是等接着深度分析做完再补节发。
       if (autoReportKind) {
         try {
           const hidden = feedbackAgreed ? privateText(privateHolder) : "";
-          // 未同意自动报告时不把报告留到接着深度分析结束，照旧立刻交给后台按未同意丢弃，避免等待期间用户点同意后补发。
+          // 关闭自动报告时不把报告留到接着深度分析结束，照旧立刻交给后台按关闭丢弃，避免等待期间重新开启后补发旧错。
           if (reportControl && feedbackAgreed) {
             reportControl.report = holdPendingAutoReport({ kind: autoReportKind, reportInput, hidden, session, href: fillUrl });
           } else {

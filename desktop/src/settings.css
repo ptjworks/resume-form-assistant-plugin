@@ -7,12 +7,9 @@
 #feedback-consent:empty, #usage-notice:empty { display: none; }
 /* 首次说明收敛成顶栏下方的细条：去掉卡片的圆角、阴影，只留下边线。 */
 #feedback-consent .feedback-choice, #usage-notice .usage-notice { margin: 0; padding: 8px 20px; border-width: 0 0 1px; border-color: var(--ui-line); border-radius: 0; background: var(--ui-canvas); box-shadow: none; }
-#feedback-consent .feedback-choice .settings-dialog-head { padding: 0; }
 #feedback-consent .feedback-choice h2, #usage-notice .usage-notice h2 { margin: 0 0 4px; font-size: 14px; }
-#feedback-consent .feedback-choice .settings-dialog-body { padding: 4px 0 0; }
-#feedback-consent .feedback-choice .settings-dialog-actions { padding: 8px 0 0; }
-#usage-notice .usage-notice p { margin: 4px 0; font-size: 12.5px; line-height: 1.6; color: var(--ui-muted); }
-#usage-notice .usage-notice .settings-dialog-actions { padding: 6px 0 0; border: 0; }
+#feedback-consent .feedback-choice p, #usage-notice .usage-notice p { margin: 4px 0; font-size: 12.5px; line-height: 1.6; color: var(--ui-muted); }
+#feedback-consent .feedback-choice .settings-dialog-actions, #usage-notice .usage-notice .settings-dialog-actions { padding: 6px 0 0; border: 0; }
 .settings-layout { display: grid; grid-template-columns: 208px minmax(0, 1fr); height: 100%; min-height: 0; }
 /* 首次使用的提示条在 <main> 里、设置页上面：设置页只占提示条以外的剩余高度（至少 360px），
    不够再滚外层，避免页面内、外各滚一次。不用 :has()，由 main.ts 给 <main> 打 data-view。 */

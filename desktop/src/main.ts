@@ -63,7 +63,15 @@ import { describeDialogError, factList, fragment, openSettingsDialog, paragraph 
 
 const invoke: Invoke | undefined = window.__TAURI__?.core?.invoke;
 installFrontendErrors(invoke ?? null);
-mountFeedbackSettings(must("desktop-feedback"), must("feedback-consent"), invoke ?? null);
+mountFeedbackSettings(must("desktop-feedback"), must("feedback-consent"), invoke ?? null, () => {
+  void navigate("settings").then((moved) => {
+    if (!moved) return;
+    settingsNavigation.select("about");
+    const toggle = document.getElementById("feedback-auto");
+    toggle?.scrollIntoView({ block: "center" });
+    toggle?.focus({ preventScroll: true });
+  });
+});
 const usageListen = window.__TAURI__?.event?.listen;
 const usageSubscribe = usageListen
   ? (changed: () => void) => usageListen("usage-metrics-changed", changed)

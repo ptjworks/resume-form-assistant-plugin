@@ -3,8 +3,9 @@
 .feedback-card h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .feedback-card p { margin: 6px 0 0; }
 .feedback-card p:empty { display: none; }
-.feedback-notice { border-color: var(--accent-line, #c7dcd6); background: var(--accent-pale, #e9f3f0); box-shadow: none; }
+.feedback-notice { border: 1px solid var(--accent-line, #c7dcd6); background: var(--accent-pale, #e9f3f0); box-shadow: none; }
 .feedback-notice .feedback-note { color: #4d5866; }
+.feedback-notice-title { margin: 0; font-size: 13px; font-weight: 650; }
 .feedback-details { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line, #e2e6ed); }
 .feedback-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .feedback-card button, .feedback-preview-panel .task-foot button { min-height: 34px; margin: 10px 8px 0 0; padding: 5px 12px; border: 1px solid var(--line, #e2e6ed); border-radius: 8px; background: var(--panel, #fff); color: var(--ink, #20242d); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -12,8 +13,8 @@
 .feedback-actions button, .feedback-preview-panel .task-foot button { margin: 0; }
 .feedback-preview-panel .task-foot button { flex: 1 1 calc(50% - 4px); }
 .feedback-actions:not(:has(button:not([hidden]))) { display: none; }
-.feedback-card .feedback-primary, .feedback-card #feedback-enable, .feedback-preview-panel .task-foot .feedback-primary { border-color: var(--accent, #36756b); background: var(--accent, #36756b); color: #fff; }
-.feedback-card .feedback-primary:hover:not(:disabled), .feedback-card #feedback-enable:hover:not(:disabled), .feedback-preview-panel .task-foot .feedback-primary:hover:not(:disabled) { border-color: var(--accent-hover, #2b6058); background: var(--accent-hover, #2b6058); }
+.feedback-card .feedback-primary, .feedback-preview-panel .task-foot .feedback-primary { border-color: var(--accent, #36756b); background: var(--accent, #36756b); color: #fff; }
+.feedback-card .feedback-primary:hover:not(:disabled), .feedback-preview-panel .task-foot .feedback-primary:hover:not(:disabled) { border-color: var(--accent-hover, #2b6058); background: var(--accent-hover, #2b6058); }
 .feedback-card button:disabled, .feedback-preview-panel button:disabled { opacity: .5; cursor: not-allowed; }
 .feedback-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .feedback-head button { min-height: 30px; margin: 0; padding: 3px 12px; }

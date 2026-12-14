@@ -2455,6 +2455,7 @@ pub fn run() {
             telemetry::telemetry_enabled,
             telemetry::telemetry_touch,
             feedback::feedback_status,
+            feedback::feedback_dismiss_notice,
             feedback::feedback_consent,
             feedback::feedback_preview,
             feedback::feedback_send,

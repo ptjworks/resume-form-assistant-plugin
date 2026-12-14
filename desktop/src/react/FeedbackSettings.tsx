@@ -3,29 +3,30 @@ import { createPortal } from "react-dom";
 import type { Invoke } from "../api.ts";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 
-// `consent: null` means the user has not chosen; nothing automatic is sent until they do.
-type Status = { consent: boolean | null };
+// 自动错误报告默认开启，`notice_seen` 只控制首次说明是否展示。
+type Status = { consent: boolean; notice_seen: boolean };
 type Preview = { token: string; payload: Record<string, unknown> };
 type Receipt = { ok: boolean; id?: string; reason?: string };
 type Tone = "ok" | "warn" | "error" | "info" | "pending";
 
 const COOLDOWN_MS = 60000;
 
-/** 自动错误报告现在是什么状态。未决定不等于开启。 */
-function consentState(consent: boolean | null | undefined, saving: boolean, readFailed: boolean): { tone: Tone; text: string } {
-  if (saving) return { tone: "pending", text: "正在保存你的选择…" };
+/** 自动错误报告当前状态文案。 */
+function consentState(consent: boolean | undefined, saving: boolean, readFailed: boolean): { tone: Tone; text: string } {
+  if (saving) return { tone: "pending", text: "正在保存设置…" };
   if (readFailed) return { tone: "error", text: "无法读取反馈设置，请重新打开此页。" };
   if (consent === undefined) return { tone: "pending", text: "正在读取…" };
-  if (consent === null) return { tone: "warn", text: "你还没有选择。选择之前不会自动发送任何报告。" };
   return consent
     ? { tone: "ok", text: "已开启自动错误报告。程序出错时会发送脱敏的技术信息。" }
-    : { tone: "info", text: "自动错误报告没有开启，不会自动发送任何报告。" };
+    : { tone: "info", text: "已关闭自动错误报告，不会自动发送任何报告。" };
 }
 
-export function FeedbackSettings({ invoke, consentContainer }: { invoke: Invoke | null; consentContainer?: Element }) {
-  const [consent, setConsent] = useState<boolean | null | undefined>(undefined);
+export function FeedbackSettings({ invoke, consentContainer, onOpenSettings }: {
+  invoke: Invoke | null; consentContainer?: Element; onOpenSettings?: () => void;
+}) {
+  const [feedbackStatus, setFeedbackStatus] = useState<Status | null>(null);
+  const [dismissed, setDismissed] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
-  const [consentError, setConsentError] = useState("");
   const [consentNote, setConsentNote] = useState<{ tone: Tone; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
@@ -42,23 +43,42 @@ export function FeedbackSettings({ invoke, consentContainer }: { invoke: Invoke 
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     mounted.current = true;
-    if (invoke) void invoke<Status>("feedback_status").then(result => { if (mounted.current) { setConsent(result.consent); } }).catch(() => { if (mounted.current) setReadFailed(true); });
+    if (invoke) void invoke<Status>("feedback_status").then(result => { if (mounted.current) { setFeedbackStatus(result); } }).catch(() => { if (mounted.current) setReadFailed(true); });
     return () => { mounted.current = false; revision.current++; clearTimeout(timer.current); };
   }, [invoke]);
   async function changeConsent(enabled: boolean) {
     if (!invoke || saving) return;
-    setSaving(true); setConsentError(""); setConsentNote(null);
+    setSaving(true); setConsentNote(null);
     try {
       const result = await invoke<Status>("feedback_consent", { enabled });
-      setConsent(result.consent); setReadFailed(false);
-      setConsentNote(result.consent ? { tone: "ok", text: "已开启自动错误报告，谢谢。" } : { tone: "info", text: "自动错误报告没有开启，不会自动发送任何报告。" });
+      if (!mounted.current) return;
+      setFeedbackStatus(result); setReadFailed(false);
+      setConsentNote(result.consent ? { tone: "ok", text: "已开启自动错误报告。" } : { tone: "info", text: "已关闭自动错误报告，不会自动发送任何报告。" });
     }
     catch (error) {
+      if (!mounted.current) return;
       // 开关会按真实状态画（consent 没变），这里只把失败原因说出来。
       const message = typeof error === "string" && error.startsWith("本次运行已停止自动上报") ? error : "设置未能保存，请重试。";
-      setConsentError(message); setConsentNote({ tone: "error", text: message });
+      setConsentNote({ tone: "error", text: message });
     }
-    finally { setSaving(false); }
+    finally { if (mounted.current) setSaving(false); }
+  }
+  async function dismissNotice() {
+    setDismissed(true);
+    if (!invoke) return;
+    try {
+      const result = await invoke<Status>("feedback_dismiss_notice");
+      if (mounted.current) setFeedbackStatus(result);
+    } catch { /* 本次运行已收起，不阻塞操作 */ }
+  }
+  function openPrivacySettings() {
+    if (onOpenSettings) {
+      onOpenSettings();
+      return;
+    }
+    const toggle = document.getElementById("feedback-auto");
+    toggle?.scrollIntoView?.({ block: "center" });
+    toggle?.focus?.();
   }
   function invalidate() { revision.current++; setPreview(null); }
   async function prepare() {
@@ -94,30 +114,24 @@ export function FeedbackSettings({ invoke, consentContainer }: { invoke: Invoke 
     setOpen(false); invalidate(); setStatus(null);
   }
 
-  const choice = consent === null ? <section className="settings-card feedback-choice" aria-labelledby="feedback-choice-title">
-    <div className="settings-dialog-head">
-      <h2 id="feedback-choice-title">帮我们改进网申快填</h2>
-      <p>是否开启自动错误报告？请选择一项，之后可以在“设置 → 隐私与关于”里更改。</p>
-    </div>
-    <div className="settings-dialog-body">
-      <p>我们在用户群和社交平台上收到过不少反馈，但很多只有一句「用不了」，看不出卡在哪一步，很难找到原因。开启自动错误报告后，程序出错时会把当时的技术情况发给我们，帮我们更快找到问题、把它修好。</p>
-      <p>报告里只有技术信息：错误类型、出错的代码位置、程序版本、系统、发送时间和一个随机生成的安装编号。不包含你的简历、个人资料、填写的内容、Cookie 或密钥。发送前会先去掉可能的个人信息。报告最多保存 90 天；部分内容可能会公开在网申快填的 GitHub 项目里，方便复现问题，公开的内容会长期保留；安装编号不会公开。</p>
-      <p>你同意后才开始发送，同意前出的错不会补发。以后可以在“设置 → 隐私与关于”里关闭，关闭后删除安装编号，不影响正常使用。桌面程序和插件分开设置。</p>
-      {consentError && <p className="settings-dialog-error" role="alert">{consentError}</p>}
-    </div>
+  const notice = feedbackStatus?.consent === true && !feedbackStatus.notice_seen && !dismissed ? <section className="settings-card feedback-choice" aria-labelledby="feedback-notice-title">
+    <h2 id="feedback-notice-title">自动错误报告已开启</h2>
+    <p>程序出错时，会自动发送错误类型、代码位置、版本、系统、发送时间和随机安装编号，不含简历和个人资料。报告经境外中转暂存，最多保存 90 天，部分内容可能公开在网申快填的 GitHub 项目中，安装编号不公开。</p>
+    <p>可在「设置 → 隐私与关于」随时关闭，关闭后停止发送并删除安装编号，桌面和插件分开设置。</p>
     <div className="settings-dialog-actions">
-      <button type="button" disabled={saving} onClick={() => void changeConsent(false)}>暂不开启</button>
-      <button type="button" className="primary" disabled={saving} onClick={() => void changeConsent(true)}>{saving ? "正在保存…" : "同意并开启"}</button>
+      <button type="button" onClick={openPrivacySettings}>前往设置</button>
+      <button type="button" className="primary" onClick={() => void dismissNotice()}>知道了</button>
     </div>
   </section> : null;
 
+  const consent = feedbackStatus?.consent;
   const state = consentNote ?? consentState(consent, saving, readFailed);
   return <>
-    {consentContainer ? createPortal(choice, consentContainer) : choice}
+    {consentContainer ? createPortal(notice, consentContainer) : notice}
     <section className="settings-card">
       <header className="settings-card-head"><h2>桌面自动错误报告</h2><p>只管理桌面程序的脱敏错误报告，与插件开关分开。</p></header>
       <div className="setting-row">
-        <div><label htmlFor="feedback-auto" className="setting-label">桌面自动错误报告</label><p>你同意后才会开启。桌面程序出错时发送错误类型、代码位置、版本和系统等技术信息，不含简历和个人资料。插件自动错误报告需在插件状态页单独设置。</p></div>
+        <div><label htmlFor="feedback-auto" className="setting-label">桌面自动错误报告</label><p>默认开启，可随时关闭。桌面程序出错时发送错误类型、代码位置、版本、系统、发送时间和随机安装编号，不含简历和个人资料。关闭后停止发送并删除安装编号，不影响正常使用。插件自动错误报告需在插件状态页单独设置。</p></div>
         <input id="feedback-auto" type="checkbox" className="setting-toggle" checked={consent === true} disabled={!invoke || consent === undefined || saving} onChange={event => void changeConsent(event.target.checked)} />
       </div>
       {invoke ? <p className="settings-callout" data-tone={state.tone} role="status">{state.text}</p> : <p className="settings-callout" data-tone="warn">没连上桌面宿主，读不到反馈设置。</p>}

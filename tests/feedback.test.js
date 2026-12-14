@@ -16,31 +16,31 @@ async function fixture(options = {}) {
 }
 const crash = { kind: 'exception', name: 'TypeError', source: 'error', stack: 'content.js:100:2', message: 'Secret name and resume data' };
 
-test('new installs send and store nothing until the user agrees; opt out deletes identity', async () => {
+test('new installs enable automatic reports by default; notice dismisses once and opt out deletes identity', async () => {
   const f = await fixture();
-  assert.deepEqual(await f.service.status(), { consent: false, decided: false });
-  assert.equal((await f.service.automatic({ ...crash, stack: 'content.js:9:1' }, 'c.liepin.com')).reason, 'suppressed');
-  assert.equal(f.calls.length, 0);
-  // No identity and no dedup record: an error from before the choice leaves nothing to send later.
+  assert.deepEqual(await f.service.status(), { consent: true, noticeSeen: false });
+  // 首次读取不提前写盘；首次自动上报生成随机编号，不改变说明未读状态。
   assert.equal(f.data[f.key], undefined);
-  const restart = await fixture({ data: f.data });
-  assert.deepEqual(await restart.service.status(), { consent: false, decided: false });
-  assert.deepEqual(await f.service.setConsent(true), { consent: true, decided: true });
-  assert.equal(f.calls.length, 0);
+  await f.service.automatic(crash, 'c.liepin.com');
+  assert.equal(f.calls.length, 1);
   const id = f.data[f.key].anonymousId; assert.match(id, /^[0-9a-f-]{36}$/);
-  assert.equal(f.data[f.key].consentVersion, (await import('../extension/link/feedback.mjs')).CONSENT_VERSION);
-  await f.service.automatic(crash, 'c.liepin.com'); assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0].payload.anonymous_id, id);
+  assert.deepEqual(await f.service.status(), { consent: true, noticeSeen: false });
   // #497 The message stays out of everything that may be published; only the private layer, kept in the relay, has it.
   const { private_diagnostics: hidden, ...shown } = f.calls[0].payload;
   assert.ok(!JSON.stringify(shown).includes('Secret'));
   assert.match(hidden, /^--- 私有诊断 v1 ---\n\[异常\]\ntype: TypeError\nmessage: Secret name and resume data$/);
   assert.match(f.calls[0].payload.user_description, /^host: c\.liepin\.com$/m);
-  assert.deepEqual(await f.service.setConsent(false), { consent: false, decided: true });
+  // 点「知道了」只收起说明，不影响上报与随机编号，重启后不再显示。
+  assert.deepEqual(await f.service.dismissNotice(), { consent: true, noticeSeen: true });
+  assert.equal(f.data[f.key].anonymousId, id);
+  assert.deepEqual(await (await fixture({ data: f.data })).service.status(), { consent: true, noticeSeen: true });
+  assert.deepEqual(await f.service.setConsent(false), { consent: false, noticeSeen: true });
   assert.equal(f.data[f.key].anonymousId, null);
   await f.service.automatic({ ...crash, stack: 'content.js:300:1' }); assert.equal(f.calls.length, 1);
-  assert.deepEqual(await (await fixture({ data: f.data })).service.status(), { consent: false, decided: true });
-  await f.service.setConsent(true); assert.notEqual(f.data[f.key].anonymousId, id);
+  assert.deepEqual(await (await fixture({ data: f.data })).service.status(), { consent: false, noticeSeen: true });
+  assert.deepEqual(await f.service.setConsent(true), { consent: true, noticeSeen: true });
+  assert.notEqual(f.data[f.key].anonymousId, id);
 });
 
 test('50 simultaneous repeats only send once, including after worker restart', async () => {
@@ -257,13 +257,13 @@ test('router rejects foreign senders and binds exact previews to one privileged 
     const page = { id: 'test', url: origin + 'sidepanel.html', documentId: 'doc-a' };
     const content = { id: 'test', url: 'https://c.liepin.com/resume?private=value', tab: { id: 1 } };
     const message = (body, sender = page) => new Promise(resolve => listener(body, sender, resolve));
-    await message({ type: 'FEEDBACK_AUTO', report: crash }, content); assert.equal(calls.length, 0);
-    assert.deepEqual(await message({ type: 'FEEDBACK_STATUS' }), { consent: false, decided: false });
-    assert.equal((await message({ type: 'FEEDBACK_CONSENT', enabled: true }, content)).ok, false);
-    assert.equal((await message({ type: 'FEEDBACK_CONSENT', enabled: true }, { ...page, id: 'other' })).ok, false);
-    // Folding a notice is no longer a message at all, so it cannot stand in for a choice.
-    assert.equal((await message({ type: 'FEEDBACK_NOTICE_SEEN' })).ok, false);
-    assert.deepEqual(await message({ type: 'FEEDBACK_STATUS' }), { consent: false, decided: false });
+    assert.deepEqual(await message({ type: 'FEEDBACK_STATUS' }), { consent: true, noticeSeen: false });
+    assert.equal((await message({ type: 'FEEDBACK_CONSENT', enabled: false }, content)).ok, false);
+    assert.equal((await message({ type: 'FEEDBACK_CONSENT', enabled: false }, { ...page, id: 'other' })).ok, false);
+    assert.equal((await message({ type: 'FEEDBACK_NOTICE_SEEN' }, content)).ok, false);
+    assert.equal((await message({ type: 'FEEDBACK_NOTICE_SEEN' }, { ...page, id: 'other' })).ok, false);
+    assert.deepEqual(await message({ type: 'FEEDBACK_NOTICE_SEEN' }), { consent: true, noticeSeen: true });
+    assert.deepEqual(await message({ type: 'FEEDBACK_STATUS' }), { consent: true, noticeSeen: true });
     await message({ type: 'FEEDBACK_CONSENT', enabled: false });
     await message({ type: 'FEEDBACK_AUTO', report: crash }, content); assert.equal(calls.length, 0);
     await message({ type: 'FEEDBACK_CONSENT', enabled: true });
@@ -353,116 +353,75 @@ test('the real AI worker leaves uncaught errors to its host and reports rejectio
 });
 
 
-test('upgrades treat earlier default grants as undecided and keep every opt-out', async () => {
-  const { CONSENT_VERSION } = await import('../extension/link/feedback.mjs');
-  const undecided = { consent: false, decided: false };
+test('upgrades default undecided and earlier grants to on, keep every opt-out, and fail closed on corrupt storage', async () => {
   const cases = [
-    // Written by the default-on builds: never shown, folded with 「知道了」, or switched on by hand.
-    // The last two look the same in storage, so none of them proves a choice.
-    [{ consent: true, noticeSeen: false, anonymousId: 'old-id' }, undecided],
-    [{ consent: true, noticeSeen: true, anonymousId: 'old-id' }, undecided],
-    [{ consent: true, anonymousId: 'old-id' }, undecided],
-    [{ consent: true, consentVersion: CONSENT_VERSION + 1, anonymousId: 'old-id' }, undecided],
-    [{ consent: null, noticeSeen: false }, undecided],
-    [{ consent: false, noticeSeen: true, anonymousId: null }, { consent: false, decided: true }],
-    [{ consent: false }, { consent: false, decided: true }],
-    [{ consent: true, consentVersion: CONSENT_VERSION, anonymousId: 'granted-id' }, { consent: true, decided: true }]
+    // 新安装、未选择、曾被旧版本重置为未选择：升级后默认开启并显示一次说明。
+    [{}, { consent: true, noticeSeen: false }, null],
+    [{ consent: null, noticeSeen: false }, { consent: true, noticeSeen: false }, null],
+    [{ consent: null, consentVersion: 0, anonymousId: null, renewed: true }, { consent: true, noticeSeen: false }, null],
+    // 早期测试版与旧版已同意（任意 consentVersion）：继续开启、保留原安装编号。
+    [{ consent: true, noticeSeen: false, anonymousId: 'old-id' }, { consent: true, noticeSeen: false }, 'old-id'],
+    [{ consent: true, noticeSeen: true, anonymousId: 'old-id' }, { consent: true, noticeSeen: true }, 'old-id'],
+    [{ consent: true, anonymousId: 'old-id' }, { consent: true, noticeSeen: false }, 'old-id'],
+    [{ consent: true, consentVersion: 1, anonymousId: 'v1-id' }, { consent: true, noticeSeen: false }, 'v1-id'],
+    [{ consent: true, consentVersion: 2, anonymousId: 'v2-id' }, { consent: true, noticeSeen: false }, 'v2-id'],
+    [{ consent: true, consentVersion: 3, anonymousId: 'v3-id' }, { consent: true, noticeSeen: false }, 'v3-id'],
+    [{ consent: true, consentVersion: 4, anonymousId: 'v4-id' }, { consent: true, noticeSeen: false }, 'v4-id'],
+    [{ consent: true, consentVersion: 99, anonymousId: 'future-id' }, { consent: true, noticeSeen: false }, 'future-id'],
+    // 明确关闭（包括点过「暂不开启」）：升级后保持关闭，不显示已开启说明。
+    [{ consent: false, noticeSeen: true, anonymousId: null }, { consent: false, noticeSeen: true }, null],
+    [{ consent: false, consentVersion: 0, anonymousId: null }, { consent: false, noticeSeen: true }, null],
+    [{ consent: false, consentVersion: 2 }, { consent: false, noticeSeen: true }, null],
+    [{ consent: false }, { consent: false, noticeSeen: true }, null],
+    // 存储内容损坏：按关闭兜底，不发送。
+    ['corrupt', { consent: false, noticeSeen: true }, null],
+    [null, { consent: false, noticeSeen: true }, null]
   ];
-  for (const [stored, expected] of cases) {
+  for (const [stored, expected, keptId] of cases) {
     const label = JSON.stringify(stored);
     const f = await fixture({ data: { feedbackStateV1: stored } });
     assert.deepEqual(await f.service.status(), expected, label);
     await f.service.automatic(crash);
     assert.equal(f.calls.length, expected.consent ? 1 : 0, label);
-    if (expected.consent) assert.equal(f.calls[0].payload.anonymous_id, 'granted-id');
-    else assert.ok(!JSON.stringify(f.data).includes('old-id'), label);
+    if (keptId) assert.equal(f.calls[0].payload.anonymous_id, keptId, label);
+    if (expected.consent) {
+      assert.equal('consentVersion' in f.data[f.key], false, label);
+      assert.equal('renewed' in f.data[f.key], false, label);
+    }
     assert.deepEqual(await (await fixture({ data: f.data })).service.status(), expected, label);
   }
 });
-test('storage failures never turn automatic reports on', async () => {
+
+test('storage failures never send automatic reports', async () => {
   const { createFeedback } = await import('../extension/link/feedback.mjs');
   let requests = 0;
   const options = { fetchImpl: async () => { requests++; }, version: 'test', os: 'test' };
+  // 写入失败时保存去重和编号失败，绝不发送请求。
   const broken = createFeedback({ ...options, storage: { get: async () => ({}), set: async () => { throw new Error('disk'); } } });
-  assert.equal((await broken.automatic(crash)).reason, 'suppressed');
-  await assert.rejects(broken.setConsent(true), /disk/);
-  assert.equal((await broken.automatic(crash)).reason, 'suppressed');
-  // An old default grant whose downgrade cannot be written is still treated as undecided.
-  const legacy = createFeedback({ ...options, storage: { get: async () => ({ feedbackStateV1: { consent: true, anonymousId: 'old-id' } }), set: async () => { throw new Error('disk'); } } });
-  assert.deepEqual(await legacy.status(), { consent: false, decided: false });
-  assert.equal((await legacy.automatic(crash)).reason, 'suppressed');
+  await assert.rejects(broken.automatic(crash), /disk/);
+  const optedOut = createFeedback({ ...options, storage: { get: async () => ({ feedbackStateV1: { consent: false } }), set: async () => { throw new Error('disk'); } } });
+  await assert.rejects(optedOut.setConsent(true), /disk/);
+  assert.equal((await optedOut.automatic(crash)).reason, 'suppressed');
   const unreadable = createFeedback({ ...options, storage: { get: async () => { throw new Error('read'); }, set: async () => {} } });
   await assert.rejects(unreadable.automatic(crash), /read/);
   assert.equal(requests, 0);
 });
-test('an install or update that leaves the choice open shows it right away; a made choice is not asked again', async () => {
-  const { installFeedback, CONSENT_VERSION } = await import('../extension/link/feedback.mjs');
-  const cases = [
-    ['install', undefined, true],
-    ['update', undefined, true],
-    // 0.4.1 had no reports; an earlier test build's default grant is no choice either.
-    ['update', { consent: true, noticeSeen: true, anonymousId: 'old-id' }, true],
-    ['update', { consent: false }, false],
-    ['update', { consent: true, consentVersion: CONSENT_VERSION, anonymousId: 'granted-id' }, false],
-    ['chrome_update', undefined, false]
-  ];
-  for (const [reason, stored, opens] of cases) {
-    const data = stored ? { feedbackStateV1: stored } : {};
-    const opened = []; let onInstalled;
-    installFeedback({
-      runtime: { id: 'test', getURL: p => `chrome-extension://test/${p}`, getManifest: () => ({ version: '0.4.2' }),
-        onMessage: { addListener: () => {} }, onInstalled: { addListener: fn => { onInstalled = fn; } } },
-      storage: { local: { get: async () => structuredClone(data), set: async value => Object.assign(data, structuredClone(value)) } },
-      tabs: { create: async ({ url }) => { opened.push(url); } }
-    });
-    onInstalled({ reason });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.deepEqual(opened, opens ? ['chrome-extension://test/popup.html'] : [], `${reason} ${JSON.stringify(stored)}`);
-  }
-});
 
-// #301：告知版本升到 2（自动报告多了安装方式、填写入口和网页焦点、AI 档位、下拉弹层有没有选项，AI 请求失败也上报）；
-// 升到 3（U2 U5：全部没填上的字段按失败原因码计数，#497 加私有层）；
-// 升到 4（#676 / #301：加 auto_deep、[接着深度分析] 与控件兜底、本站配方状态、AI 停止原因、写入前核对计数）。之前任一版本的同意都要重新询问。
-for (const old of [1, 2, 3]) test(`a grant given under the version-${old} notice is asked again: nothing is sent until the user agrees; an opt-out stays`, async () => {
-  const { CONSENT_VERSION, installFeedback } = await import('../extension/link/feedback.mjs');
-  assert.equal(CONSENT_VERSION, 4);
-  const earlier = { consent: true, consentVersion: old, anonymousId: 'earlier-id', recent: {}, hourly: [], fillHourly: [] };
-  const f = await fixture({ data: { feedbackStateV1: structuredClone(earlier) } });
-  // Marked as renewed, so the choice can say the notice changed.
-  const renewed = { consent: false, decided: false, renewed: true };
-  assert.deepEqual(await f.service.status(), renewed);
-  await f.service.automatic(crash, 'c.liepin.com');
-  await f.service.automatic({ kind: 'fill_partial', diagnostics: '[错误]\nerror_category: timeout' }, 'c.liepin.com');
-  assert.equal(f.calls.length, 0, 'nothing is sent on the old grant');
-  assert.ok(!JSON.stringify(f.data).includes('earlier-id'), 'the old installation id is gone');
-  assert.deepEqual(await (await fixture({ data: f.data })).service.status(), renewed, 'still undecided after a restart');
-  // An update that leaves the older grant behind opens the choice right away.
-  const opened = []; let onInstalled;
-  const stored = { feedbackStateV1: structuredClone(earlier) };
-  installFeedback({
-    runtime: { id: 'test', getURL: p => `chrome-extension://test/${p}`, getManifest: () => ({ version: '0.4.5' }),
-      onMessage: { addListener: () => {} }, onInstalled: { addListener: fn => { onInstalled = fn; } } },
-    storage: { local: { get: async () => structuredClone(stored), set: async value => Object.assign(stored, structuredClone(value)) } },
+test('install or update no longer opens the status page automatically and CONSENT_VERSION is removed', async () => {
+  const mod = await import('../extension/link/feedback.mjs');
+  assert.equal('CONSENT_VERSION' in mod, false);
+  const listeners = [];
+  const opened = [];
+  const data = {};
+  mod.installFeedback({
+    runtime: { id: 'test', getURL: p => `chrome-extension://test/${p}`, getManifest: () => ({ version: '0.5.0' }),
+      onMessage: { addListener: () => {} }, onInstalled: { addListener: fn => { listeners.push(fn); } } },
+    storage: { local: { get: async () => structuredClone(data), set: async value => Object.assign(data, structuredClone(value)) } },
     tabs: { create: async ({ url }) => { opened.push(url); } }
   });
-  onInstalled({ reason: 'update' });
+  for (const fn of listeners) { fn({ reason: 'install' }); fn({ reason: 'update' }); }
   await new Promise(resolve => setTimeout(resolve, 20));
-  assert.deepEqual(opened, ['chrome-extension://test/popup.html']);
-  // Agreeing to the current notice starts sending again, under a new id.
-  assert.deepEqual(await f.service.setConsent(true), { consent: true, decided: true });
-  assert.equal(f.data[f.key].consentVersion, 4);
-  assert.equal('renewed' in f.data[f.key], false, 'a made choice clears the mark');
-  await f.service.automatic(crash, 'c.liepin.com');
-  assert.equal(f.calls.length, 1);
-  assert.notEqual(f.calls[0].payload.anonymous_id, 'earlier-id');
-  // Opting out under an older version stays an opt-out.
-  for (const optOut of [{ consent: false, consentVersion: 0, anonymousId: null }, { consent: false, consentVersion: old }, { consent: false }]) {
-    const out = await fixture({ data: { feedbackStateV1: optOut } });
-    assert.deepEqual(await out.service.status(), { consent: false, decided: true }, JSON.stringify(optOut));
-    await out.service.automatic(crash, 'c.liepin.com');
-    assert.equal(out.calls.length, 0);
-  }
+  assert.deepEqual(opened, []);
 });
 
 test('[来源] carries the install type for automatic and manual reports; an unknown, failed or slow lookup leaves it out', async () => {
@@ -498,14 +457,11 @@ test('an error from before a choice is dropped, even while the install type is s
   const slow = () => new Promise(resolve => setTimeout(resolve, 50, 'normal'));
   const later = () => new Promise(resolve => setTimeout(resolve, 2));
   const cases = {
-    'undecided, then agreed': [{}, async s => { await s.setConsent(true); }],
-    'a version-1 grant asked again, then agreed': [{ feedbackStateV1: { consent: true, consentVersion: 1, anonymousId: 'v1-id' } },
-      async s => { await s.setConsent(true); }],
-    'agreed, then turned off and on': [null, async s => { await s.setConsent(false); await s.setConsent(true); }]
+    'opted out, then re-enabled': [{ feedbackStateV1: { consent: false } }, async s => { await s.setConsent(true); }],
+    'enabled, then turned off and on': [{}, async s => { await s.setConsent(false); await s.setConsent(true); }]
   };
   for (const [name, [data, choose]] of Object.entries(cases)) {
-    const f = await fixture({ install: slow, data: data || {} });
-    if (!data) await f.service.setConsent(true);
+    const f = await fixture({ install: slow, data });
     const auto = f.service.automatic(crash, 'c.liepin.com');
     await later();
     await choose(f.service);
@@ -514,10 +470,12 @@ test('an error from before a choice is dropped, even while the install type is s
     await f.service.automatic({ ...crash, stack: 'content.js:7:1' }, 'c.liepin.com');
     assert.equal(f.calls.length, 1, `${name}: errors after the choice are sent`);
   }
-  // A choice made before the error still counts: the report waits for the lookup and carries it.
+  // 收起说明不改变开关状态，等待 installType 期间的报告照常发送。
   const f = await fixture({ install: slow });
-  await f.service.setConsent(true);
-  assert.equal((await f.service.automatic(crash, 'c.liepin.com')).ok, true);
+  const auto = f.service.automatic(crash, 'c.liepin.com');
+  await later();
+  await f.service.dismissNotice();
+  assert.equal((await auto).ok, true);
   assert.match(f.calls[0].payload.user_description, /^install: normal$/m);
 });
 
@@ -547,7 +505,7 @@ test('turning reports off and on while a report is being written down drops that
     const off = service.setConsent(false); const on = service.setConsent(true);
     release();
     assert.equal((await report).reason, 'suppressed', slots);
-    assert.deepEqual(await Promise.all([off, on]), [{ consent: false, decided: true }, { consent: true, decided: true }]);
+    assert.deepEqual(await Promise.all([off, on]), [{ consent: false, noticeSeen: true }, { consent: true, noticeSeen: true }]);
     assert.equal(calls.length, 0);
     assert.deepEqual([data.feedbackStateV1.recent, data.feedbackStateV1[slots]], [{}, []], slots);
     // Reports after the choice are sent as usual.
@@ -597,35 +555,47 @@ test('automatic reports never carry the job flow [岗位]; a manual preview keep
   assert.ok(preview.endsWith(`\n\n${job}`), preview);
 });
 
-test('a choice brought back by a new notice says the report contents changed; a first choice does not', async () => {
+test('the one-time notice shows only while enabled and unseen, hides on dismiss, and has no renewed prompt', async () => {
   const { JSDOM } = require('jsdom');
   const fs = require('node:fs');
   const path = require('node:path');
   const read = file => fs.readFileSync(path.join(__dirname, '..', 'extension', file), 'utf8');
   const mount = async (variant, status) => {
+    const calls = [];
     const { window } = new JSDOM(variant === 'compact'
       ? '<div id="feedback-notice-root" hidden></div><div id="feedback-manual-root"></div><div id="feedback-auto-root" data-variant="compact"></div>'
       : '<div id="feedback-auto-root"></div>', { runScripts: 'outside-only' });
     window.chrome = {
-      runtime: { sendMessage: async message => message.type === 'FEEDBACK_STATUS' ? status
-        : message.type === 'FEEDBACK_CONSENT' ? { consent: message.enabled, decided: true } : { ok: false } },
+      runtime: {
+        sendMessage: async message => {
+          calls.push(message);
+          if (message.type === 'FEEDBACK_STATUS') return status;
+          if (message.type === 'FEEDBACK_NOTICE_SEEN') return { consent: true, noticeSeen: true };
+          if (message.type === 'FEEDBACK_CONSENT') return { consent: message.enabled, noticeSeen: true };
+          return { ok: false };
+        },
+        openOptionsPage: () => { calls.push({ type: 'OPEN_OPTIONS' }); }
+      },
       tabs: { query: async () => [], onActivated: { addListener() {} }, onUpdated: { addListener() {} } },
       storage: { onChanged: { addListener() {} } }
     };
     window.eval(read('feedback-core.js'));
     window.eval(read('feedback-ui.js'));
     await new Promise(resolve => setTimeout(resolve, 10));
-    return window.document.getElementById('feedback-renewed');
+    return { doc: window.document, calls };
   };
   for (const variant of ['compact', 'status']) {
-    const renewed = await mount(variant, { consent: false, decided: false, renewed: true });
-    assert.equal(renewed.hidden, false, variant);
-    assert.equal(renewed.textContent, '报告内容有更新，需要重新选择。');
-    assert.equal((await mount(variant, { consent: false, decided: false })).hidden, true, `${variant}: a first choice`);
-    assert.equal((await mount(variant, { consent: true, decided: true })).hidden, true, `${variant}: already chosen`);
+    const fresh = await mount(variant, { consent: true, noticeSeen: false });
+    assert.equal(fresh.doc.getElementById('feedback-renewed'), null, variant);
+    assert.equal(fresh.doc.getElementById('feedback-notice').hidden, false, variant);
+    fresh.doc.getElementById('feedback-dismiss').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(fresh.doc.getElementById('feedback-notice').hidden, true, `${variant}: hidden after dismiss`);
+    assert.ok(fresh.calls.some(c => c.type === 'FEEDBACK_NOTICE_SEEN'), variant);
+
+    const seen = await mount(variant, { consent: true, noticeSeen: true });
+    assert.equal(seen.doc.getElementById('feedback-notice').hidden, true, `${variant}: already seen`);
+    const off = await mount(variant, { consent: false, noticeSeen: true });
+    assert.equal(off.doc.getElementById('feedback-notice').hidden, true, `${variant}: opted out`);
   }
-  const renewed = await mount('status', { consent: false, decided: false, renewed: true });
-  renewed.ownerDocument.getElementById('feedback-enable').click();
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(renewed.hidden, true, 'gone once chosen');
 });
