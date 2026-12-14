@@ -136,7 +136,7 @@
   function readFeedbackAgreed() {
     try {
       Promise.resolve(chrome.storage?.local?.get?.("feedbackStateV1"))
-        // 存储异常或非对象值按关闭处理；未写过、未选择或旧版开启均视为开启。
+        // 存储异常、非对象值或 consent 字段类型异常均按关闭处理；未写过、未选择或旧版开启视为开启。
         .then(found => {
           if (!found || typeof found !== "object") { feedbackAgreed = false; return; }
           const stored = found.feedbackStateV1;
@@ -144,7 +144,8 @@
             feedbackAgreed = false;
             return;
           }
-          feedbackAgreed = stored?.consent !== false;
+          const consent = stored?.consent;
+          feedbackAgreed = consent === true || consent === undefined || consent === null;
         }, () => { feedbackAgreed = false; });
     } catch {
       feedbackAgreed = false;

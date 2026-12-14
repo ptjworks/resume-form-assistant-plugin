@@ -354,28 +354,38 @@ test('the real AI worker leaves uncaught errors to its host and reports rejectio
 
 
 test('upgrades default undecided and earlier grants to on, keep every opt-out, and fail closed on corrupt storage', async () => {
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const oldId = '11111111-1111-4111-8111-111111111111';
+  const v1Id = '22222222-2222-4222-8222-222222222222';
+  const v2Id = '33333333-3333-4333-8333-333333333333';
+  const v3Id = '44444444-4444-4444-8444-444444444444';
+  const v4Id = '55555555-5555-4555-8555-555555555555';
+  const futureId = '66666666-6666-4666-8666-666666666666';
   const cases = [
     // 新安装、未选择、曾被旧版本重置为未选择：升级后默认开启并显示一次说明。
     [{}, { consent: true, noticeSeen: false }, null],
     [{ consent: null, noticeSeen: false }, { consent: true, noticeSeen: false }, null],
     [{ consent: null, consentVersion: 0, anonymousId: null, renewed: true }, { consent: true, noticeSeen: false }, null],
-    // 早期测试版与旧版已同意（任意 consentVersion）：继续开启、保留原安装编号。
-    [{ consent: true, noticeSeen: false, anonymousId: 'old-id' }, { consent: true, noticeSeen: false }, 'old-id'],
-    [{ consent: true, noticeSeen: true, anonymousId: 'old-id' }, { consent: true, noticeSeen: true }, 'old-id'],
-    [{ consent: true, anonymousId: 'old-id' }, { consent: true, noticeSeen: false }, 'old-id'],
-    [{ consent: true, consentVersion: 1, anonymousId: 'v1-id' }, { consent: true, noticeSeen: false }, 'v1-id'],
-    [{ consent: true, consentVersion: 2, anonymousId: 'v2-id' }, { consent: true, noticeSeen: false }, 'v2-id'],
-    [{ consent: true, consentVersion: 3, anonymousId: 'v3-id' }, { consent: true, noticeSeen: false }, 'v3-id'],
-    [{ consent: true, consentVersion: 4, anonymousId: 'v4-id' }, { consent: true, noticeSeen: false }, 'v4-id'],
-    [{ consent: true, consentVersion: 99, anonymousId: 'future-id' }, { consent: true, noticeSeen: false }, 'future-id'],
+    // 早期测试版与旧版已同意（任意 consentVersion）：继续开启、保留合法 UUID 安装编号。
+    [{ consent: true, noticeSeen: false, anonymousId: oldId }, { consent: true, noticeSeen: false }, oldId],
+    [{ consent: true, noticeSeen: true, anonymousId: oldId }, { consent: true, noticeSeen: true }, oldId],
+    [{ consent: true, anonymousId: oldId }, { consent: true, noticeSeen: false }, oldId],
+    [{ consent: true, consentVersion: 1, anonymousId: v1Id }, { consent: true, noticeSeen: false }, v1Id],
+    [{ consent: true, consentVersion: 2, anonymousId: v2Id }, { consent: true, noticeSeen: false }, v2Id],
+    [{ consent: true, consentVersion: 3, anonymousId: v3Id }, { consent: true, noticeSeen: false }, v3Id],
+    [{ consent: true, consentVersion: 4, anonymousId: v4Id }, { consent: true, noticeSeen: false }, v4Id],
+    [{ consent: true, consentVersion: 99, anonymousId: futureId }, { consent: true, noticeSeen: false }, futureId],
     // 明确关闭（包括点过「暂不开启」）：升级后保持关闭，不显示已开启说明。
     [{ consent: false, noticeSeen: true, anonymousId: null }, { consent: false, noticeSeen: true }, null],
     [{ consent: false, consentVersion: 0, anonymousId: null }, { consent: false, noticeSeen: true }, null],
     [{ consent: false, consentVersion: 2 }, { consent: false, noticeSeen: true }, null],
     [{ consent: false }, { consent: false, noticeSeen: true }, null],
-    // 存储内容损坏：按关闭兜底，不发送。
+    // 整体损坏或 consent 字段为非法类型：按关闭兜底，不发送。
     ['corrupt', { consent: false, noticeSeen: true }, null],
-    [null, { consent: false, noticeSeen: true }, null]
+    [null, { consent: false, noticeSeen: true }, null],
+    [{ consent: 'false' }, { consent: false, noticeSeen: true }, null],
+    [{ consent: 0 }, { consent: false, noticeSeen: true }, null],
+    [{ consent: {} }, { consent: false, noticeSeen: true }, null]
   ];
   for (const [stored, expected, keptId] of cases) {
     const label = JSON.stringify(stored);
@@ -385,10 +395,22 @@ test('upgrades default undecided and earlier grants to on, keep every opt-out, a
     assert.equal(f.calls.length, expected.consent ? 1 : 0, label);
     if (keptId) assert.equal(f.calls[0].payload.anonymous_id, keptId, label);
     if (expected.consent) {
+      assert.match(f.calls[0].payload.anonymous_id, uuidRe, label);
       assert.equal('consentVersion' in f.data[f.key], false, label);
       assert.equal('renewed' in f.data[f.key], false, label);
     }
     assert.deepEqual(await (await fixture({ data: f.data })).service.status(), expected, label);
+  }
+  // anonymousId 存在但不是合法 UUID 时丢弃，发送时使用新生成的合法 UUID 并落盘。
+  for (const badId of ['not-a-uuid', '12345', 'old-id']) {
+    const f = await fixture({ data: { feedbackStateV1: { consent: true, noticeSeen: true, anonymousId: badId } } });
+    assert.deepEqual(await f.service.status(), { consent: true, noticeSeen: true }, badId);
+    await f.service.automatic(crash);
+    assert.equal(f.calls.length, 1, badId);
+    const sentId = f.calls[0].payload.anonymous_id;
+    assert.notEqual(sentId, badId, badId);
+    assert.match(sentId, uuidRe, badId);
+    assert.equal(f.data[f.key].anonymousId, sentId, badId);
   }
 });
 

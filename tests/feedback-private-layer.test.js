@@ -23,7 +23,7 @@ function layout(w) {
 }
 
 // resume：模板里的 { 字段名: 值 }；groups：显式多分组模板 [{ name, fields }]。ai(message, ids)：AI 替身的回复，ids 是题目 → fieldId。
-function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true }) {
+function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true, feedbackState }) {
   const dom = new JSDOM(`<!doctype html><html><head><title>投递简历</title></head><body>${body}</body></html>`,
     { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/apply" });
   const w = dom.window;
@@ -52,7 +52,9 @@ function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true })
         const ids = Object.fromEntries(message.formFields.map((field) => [field.label, field.fieldId]));
         return ai(message, ids);
       } },
-    storage: { local: { get: async (key) => (key === "feedbackStateV1" && !agreed ? { feedbackStateV1: { consent: false } } : {}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
+    storage: { local: { get: async (key) => (key === "feedbackStateV1"
+      ? (feedbackState !== undefined ? { feedbackStateV1: feedbackState } : (!agreed ? { feedbackStateV1: { consent: false } } : {}))
+      : {}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
   const context = dom.getInternalVMContext();
@@ -328,11 +330,13 @@ test("一个下拉的列表是在插件这次已经选过别的下拉之后才�
 
 test("关闭自动报告：填完不做私有诊断，自动报告也不带它", async (t) => {
   const after = twoSelects([["major", "所学专业", ["计算机科学", "数学"]]]);
-  const p = page(t, { ...after, agreed: false, resume: { 专业: "历史学" }, ai: answer });
-  await p.run();
-  const report = p.reports.find((entry) => entry.kind === "fill_failed" || entry.kind === "fill_partial");
-  assert.ok(report, JSON.stringify(p.reports));
-  assert.equal(report.private, undefined);
+  for (const feedbackState of [{ consent: false }, { consent: "false" }, { consent: 0 }, { consent: {} }]) {
+    const p = page(t, { ...after, feedbackState, resume: { 专业: "历史学" }, ai: answer });
+    await p.run();
+    const report = p.reports.find((entry) => entry.kind === "fill_failed" || entry.kind === "fill_partial");
+    assert.ok(report, JSON.stringify(p.reports));
+    assert.equal(report.private, undefined, JSON.stringify(feedbackState));
+  }
 });
 
 test("代码异常的原文只留代码本身的英文报错：引号里不是标识符的、中文和长数字都换掉，后台再做一遍结果不变", async () => {

@@ -17,6 +17,7 @@ const DAY = 24 * HOUR;
 // different sites in one sitting, and it should not cut those off after five.
 const ERRORS_PER_HOUR = 5;
 const FILLS_PER_HOUR = 20;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const core = globalThis.ResumeProFeedback;
 const empty = () => ({ consent: true, noticeSeen: false, anonymousId: null, recent: {}, hourly: [], fillHourly: [], backoff: 0, manualAt: 0 });
 
@@ -45,14 +46,19 @@ export function createFeedback({ storage, fetchImpl = fetch, now = Date.now, uui
       return { ...empty(), consent: false, noticeSeen: true };
     }
     const stored = raw || {};
+    // consent 只接受布尔值、缺省或旧版 null；其他类型按坏数据关闭兜底。
+    if (stored.consent !== undefined && stored.consent !== null && typeof stored.consent !== 'boolean') {
+      return { ...empty(), consent: false, noticeSeen: true };
+    }
     const state = { ...empty(), ...stored };
     delete state.consentVersion;
     delete state.renewed;
     // 默认开启；只有明确关闭（consent === false）时保持关闭，升级不再把已开启或未选择退回关闭。
     state.consent = stored.consent !== false;
     state.noticeSeen = stored.noticeSeen === true;
-    if (state.consent !== true) state.anonymousId = null;
-    else if (typeof state.anonymousId !== 'string' || !state.anonymousId) state.anonymousId = null;
+    if (state.consent !== true || typeof state.anonymousId !== 'string' || !UUID.test(state.anonymousId)) {
+      state.anonymousId = null;
+    }
     for (const key of ['hourly', 'fillHourly']) if (!Array.isArray(state[key])) state[key] = [];
     if (!state.recent || typeof state.recent !== 'object' || Array.isArray(state.recent)) state.recent = {};
     return state;
