@@ -8151,11 +8151,12 @@
   }
 
   function sameNumericText(element, current, expected) {
-    if (numericInputKind(element) !== "number" && !gpaRoleForElement(element)) {
+    // 先比数字，不是数字时不去读题目（sameTextValue 每次核对都会走到这里）。
+    const left = canonicalDecimalText(current);
+    if (!left || left !== canonicalDecimalText(expected)) {
       return false;
     }
-    const left = canonicalDecimalText(current);
-    return Boolean(left) && left === canonicalDecimalText(expected);
+    return numericInputKind(element) === "number" || Boolean(gpaRoleForElement(element));
   }
 
   function sameTextValue(element, current, expected) {
