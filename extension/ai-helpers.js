@@ -350,13 +350,7 @@
       || /\d{5,}/.test(text.replace(URL_TOKEN, "#").replace(DATE_TOKEN, "#").replace(/[\s\-—–().·+/,_:;|、]/g, ""));
   }
 
-  // 只看字段自己的文字：group 是所属区块（「联系方式」「家庭成员」），会把「地址」「QQ」也带成电话。
-  // 区块只用来分清是谁的字段（personScope）。
-  // 以题目为准：先只看 label，认不出再依次看 aria-label、placeholder、name、id，哪一样认得出就用哪一样。
-  // 几样拼在一起按 FIELD_SEMANTICS 的顺序找，题目写「身份证号码」、name 是 mobile 的框会认成电话（排在前面）。
-  // 只靠「联系方式」认成电话的（CONTACT_WORD），后面几样认得出是电话还是邮箱就照那样认，都认不出才按电话；
-  // 后面认出别的类不算，「联系方式」的框 name 是 contactName 也不是姓名。同一样文字里写了邮箱的（「联系方式（邮箱）」），
-  // 表里邮箱排在电话前面，先认成邮箱，轮不到这一步。
+  // #718 选项里有证件名称（括号里的补充说明去掉也算），或占位选项写着证件类型（inferFieldSemantic）。
   function hasIdTypeOption(field) {
     if (!Array.isArray(field?.options)) return false;
     return field.options.some((option) => {
@@ -374,6 +368,13 @@
     });
   }
 
+  // 只看字段自己的文字：group 是所属区块（「联系方式」「家庭成员」），会把「地址」「QQ」也带成电话。
+  // 区块只用来分清是谁的字段（personScope）。
+  // 以题目为准：先只看 label，认不出再依次看 aria-label、placeholder、name、id，哪一样认得出就用哪一样。
+  // 几样拼在一起按 FIELD_SEMANTICS 的顺序找，题目写「身份证号码」、name 是 mobile 的框会认成电话（排在前面）。
+  // 只靠「联系方式」认成电话的（CONTACT_WORD），后面几样认得出是电话还是邮箱就照那样认，都认不出才按电话；
+  // 后面认出别的类不算，「联系方式」的框 name 是 contactName 也不是姓名。同一样文字里写了邮箱的（「联系方式（邮箱）」），
+  // 表里邮箱排在电话前面，先认成邮箱，轮不到这一步。
   function inferFieldSemantic(field) {
     const choice = field?.inputType === "select" || field?.inputType === "radio";
     let contact = false;
