@@ -2764,18 +2764,29 @@
 
   function gpaMaxChoiceValue(field, max) {
     if (!["select", "radio"].includes(field?.inputType) || !hasRealOptions(field)) return max;
-    const target = canonicalDecimal(String(max ?? "").normalize("NFKC").trim());
+    const raw = String(max ?? "").normalize("NFKC").trim();
+    const target = canonicalDecimal(raw);
     if (!target) return "";
-    const hits = [];
+    const usable = [];
     for (const option of field.options) {
       if (isPlaceholderOption(option)) continue;
       const text = String(typeof option === "object" && option !== null ? (option.text ?? "") : option ?? "").trim();
       const value = String(typeof option === "object" && option !== null ? (option.value ?? "") : option ?? "").trim();
-      const label = text || value;
-      if (!label) continue;
-      if (optionGpaScale(label) === target) hits.push(label);
+      if (!text && !value) continue;
+      usable.push({ text, value, normText: text.normalize("NFKC"), normValue: value.normalize("NFKC"), scale: optionGpaScale(text || value) });
     }
-    return hits.length === 1 ? hits[0] : "";
+    // 值与选项文字或 value 完全相同时优先采用（如同时存在「4」和「4.0」）；排除枚举 value 撞号但文字是别的分制或「其他」的项。
+    const exactText = usable.filter((item) => item.normText && item.normText === raw);
+    if (exactText.length === 1) return exactText[0].text;
+    if (exactText.length > 1) return "";
+    const exactValue = usable.filter((item) => item.normValue && item.normValue === raw
+      && (!item.text || item.scale === target
+        || (!item.scale && !/^(?:其他|其它|无|other|none)$/i.test(item.normText)
+          && !usable.some((other) => other !== item && other.scale === target))));
+    if (exactValue.length === 1) return exactValue[0].value;
+    if (exactValue.length > 1) return "";
+    const hits = usable.filter((item) => item.scale === target);
+    return hits.length === 1 ? (hits[0].text || hits[0].value) : "";
   }
 
   function findGpaPairs(formFields) {

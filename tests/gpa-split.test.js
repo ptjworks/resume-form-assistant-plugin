@@ -644,6 +644,64 @@ test("#717 #718 max-GPA dropdown requires exact numeric equality and never picks
   assert.equal(p.input("scale").value, "");
 });
 
+test("#717 #718 max-GPA dropdown with both 4 and 4.0 prefers exact text/value and refuses ambiguous numeric fallback", async (t) => {
+  const bothText = { fieldId: "scale", label: "满分绩点", inputType: "select", options: ["请选择", "4", "4.0", "5.0"] };
+  assert.equal(helpers.gpaMaxChoiceValue(bothText, "4"), "4");
+  assert.equal(helpers.gpaMaxChoiceValue(bothText, "4.0"), "4.0");
+  assert.equal(helpers.choiceValue(bothText, "4"), "4");
+  assert.equal(helpers.choiceValue(bothText, "4.0"), "4.0");
+  // 没有与 4.00 完全相同的项，按数值找到「4」「4.0」两项时不猜。
+  assert.equal(helpers.gpaMaxChoiceValue(bothText, "4.00"), "");
+  assert.equal(helpers.choiceValue(bothText, "4.00"), "");
+
+  const bothValue = {
+    fieldId: "scale",
+    label: "绩点分制",
+    inputType: "select",
+    options: [
+      { value: "", text: "请选择" },
+      { value: "4", text: "4分制" },
+      { value: "4.0", text: "4.0分制" }
+    ]
+  };
+  assert.equal(helpers.gpaMaxChoiceValue(bothValue, "4"), "4");
+  assert.equal(helpers.gpaMaxChoiceValue(bothValue, "4.0"), "4.0");
+  assert.equal(helpers.gpaMaxChoiceValue(bothValue, "4.00"), "");
+
+  // 枚举 value 撞号且展示文字为「其他」时不误选「其他」。
+  const otherEnum = {
+    fieldId: "scale",
+    label: "满分绩点",
+    inputType: "select",
+    options: [
+      { value: "", text: "请选择" },
+      { value: "1", text: "4.0分制" },
+      { value: "4", text: "其他" }
+    ]
+  };
+  assert.equal(helpers.gpaMaxChoiceValue(otherEnum, "4"), "4.0分制");
+
+  // 端到端：下拉同时有「4」和「4.0」，资料「3.8/4.0」精确选中「4.0」。
+  const resume = [["教育经历", "GPA", "3.8/4.0"]];
+  const html = '<h2>教育经历</h2>'
+    + '<div class="edu-card">'
+    + item("gpa", "绩点", 'type="number"')
+    + '<div class="form-item"><label for="scale">满分绩点</label>'
+    + '<select id="scale"><option value="">请选择</option><option value="4">4</option><option value="4.0">4.0</option><option value="5.0">5.0</option></select></div>'
+    + '</div>';
+  const p = createPage(t, html, { resume });
+  const run = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  const call = p.worker.calls[0];
+  const gpaField = call.fields.find((field) => field.label === "绩点");
+  const ref = catalogOf(call.prompt).find((entry) => entry.key === "GPA").ref;
+  call.replyFields([{ fieldId: gpaField.fieldId, ref }]);
+  const result = await run;
+  assert.equal(result.outcome, "success");
+  assert.equal(p.input("gpa").value, "3.8");
+  assert.equal(p.input("scale").value, "4.0");
+});
+
 test("#717 #718 bare 总分 is never paired as a max-GPA box", () => {
   const resume = profile.profileToResumeFields({
     values: {},
