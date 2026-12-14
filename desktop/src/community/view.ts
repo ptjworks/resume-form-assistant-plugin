@@ -1642,8 +1642,8 @@ export function mountCommunity(root: HTMLElement, options: {
         const guestBar = element("div", "", "community-guest-bar");
         const copy = element("div", "", "community-guest-copy");
         copy.append(
-          element("strong", "简历、投递记录和本地心得全部保存在这台电脑上"),
-          element("span", "登录后可查看完整帖子详情、搜索全站面经并参与评论投票。"),
+          element("strong", "未登录也可正常使用本机简历、投递与心得"),
+          element("span", "登录账号不会上传你的本地简历与投递记录，仅用于查看完整帖子、搜索面经并参与互动。"),
         );
         guestBar.append(copy, button("登录后继续浏览", () => void requireUser(frame), "primary community-load-more"));
         bottom.append(guestBar);

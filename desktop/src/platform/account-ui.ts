@@ -142,7 +142,9 @@ export async function mountPlatformAccount(
   let restoring: Promise<void> | null = null;
   let pendingLogin: ((user: AuthSession["user"]) => void) | undefined;
   let editingNickname = false;
+  let nicknameDraft: string | null = null;
   let settingsBanner: { text: string; tone: "error" | "info" } | null = null;
+  let popoverBanner: { text: string; tone: "error" | "info" } | null = null;
   const listeners = new Set<(value: AuthSession) => void>();
 
   const existing = getPlatformServices();
@@ -213,12 +215,17 @@ export async function mountPlatformAccount(
     return Boolean(popover && !popover.hidden);
   }
 
-  function setPopoverOpen(openNext: boolean) {
+  function setPopoverOpen(openNext: boolean, preserveBanner = false) {
     if (!popover) return;
     const shouldOpen = Boolean(openNext && profile);
     popover.hidden = !shouldOpen;
     if (topButton) topButton.setAttribute("aria-expanded", String(shouldOpen));
-    if (shouldOpen) renderPopover();
+    if (shouldOpen) {
+      if (!preserveBanner) popoverBanner = null;
+      renderPopover();
+    } else {
+      popoverBanner = null;
+    }
   }
 
   function renderTopbar() {
@@ -252,10 +259,16 @@ export async function mountPlatformAccount(
           ? `<button type="button" class="platform-popover-item is-danger" data-popover-action="delete-resume">${warnIcon}<span>继续注销</span></button>`
           : ""}
         <button type="button" class="platform-popover-item is-logout" data-popover-action="logout">${logoutIcon}<span>退出登录</span></button>
-      </div>`;
+      </div>
+      <p id="platform-account-popover-message" class="platform-account-message platform-popover-message" role="status" aria-live="polite"></p>`;
     popover.querySelector("[data-popover-name]")!.textContent = profile.nickname;
     popover.querySelector("[data-popover-email]")!.textContent = profile.email;
     paintAvatar(popover.querySelector<HTMLElement>("[data-popover-avatar]")!);
+    setStatusMessage(
+      popover.querySelector<HTMLElement>("#platform-account-popover-message"),
+      popoverBanner?.text ?? "",
+      popoverBanner?.tone ?? "error",
+    );
   }
 
   function renderSettingsPanel() {
@@ -272,7 +285,7 @@ export async function mountPlatformAccount(
           <div class="platform-settings-guest-icon" aria-hidden="true">${settingsIcon}</div>
           <div>
             <h2>当前处于本机离线模式</h2>
-            <p id="platform-account-settings-state" class="platform-settings-desc">简历、投递记录和本地心得默认保存在这台电脑上，无需账号即可使用。登录账号后可参与社区讨论与面经发布。</p>
+            <p id="platform-account-settings-state" class="platform-settings-desc">未登录也可正常使用简历、投递和本地心得功能；登录账号不会上传这些本地资料，仅用于社区讨论与面经发布。</p>
           </div>
           <div class="platform-settings-guest-actions">
             <button id="platform-account-settings-open" type="button" class="primary">登录账号</button>
@@ -317,7 +330,7 @@ export async function mountPlatformAccount(
           </div>
           ${editingNickname ? `<form class="platform-inline-edit" data-settings-nickname-form autocomplete="off">
             <div class="platform-inline-edit-row">
-              <input name="nickname" required autocomplete="nickname" maxlength="40" aria-label="修改昵称" placeholder="1–40 个字符，不能包含空格">
+              <input name="nickname" required autocomplete="nickname" aria-label="修改昵称" placeholder="1–40 个字符，不能包含空格">
               <button type="button" data-settings-action="cancel-nickname">取消</button>
               <button type="submit" class="primary">保存</button>
             </div>
@@ -376,7 +389,10 @@ export async function mountPlatformAccount(
       }
       if (editingNickname) {
         const input = settingsPanel.querySelector<HTMLInputElement>('input[name="nickname"]');
-        if (input) input.value = profile.nickname;
+        if (input) {
+          input.value = nicknameDraft ?? profile.nickname;
+          syncNicknameHint(input, settingsPanel.querySelector<HTMLElement>("[data-settings-nickname-hint]"));
+        }
       }
     }
 
@@ -387,10 +403,26 @@ export async function mountPlatformAccount(
 
   function setProfile(next: Profile | null) {
     const avatarChanged = next?.avatar_id !== profile?.avatar_id;
+    const accountChanged = next?.id !== profile?.id;
     const changed = JSON.stringify(next) !== JSON.stringify(profile);
+    if (!changed && !avatarChanged) return;
+
+    const activeEl = root.activeElement;
+    const nickWasFocused = Boolean(
+      editingNickname &&
+      activeEl instanceof HTMLInputElement &&
+      activeEl.name === "nickname" &&
+      settingsPanel?.contains(activeEl),
+    );
+    const selStart = nickWasFocused ? (activeEl as HTMLInputElement).selectionStart : null;
+    const selEnd = nickWasFocused ? (activeEl as HTMLInputElement).selectionEnd : null;
+
     profile = next;
     if (avatarChanged) avatarData = null;
-    if (!next) editingNickname = false;
+    if (!next || accountChanged) {
+      editingNickname = false;
+      nicknameDraft = null;
+    }
     session = next ? {
       mode: "authenticated",
       user: {
@@ -406,6 +438,14 @@ export async function mountPlatformAccount(
     if (!next) setPopoverOpen(false);
     else if (isPopoverOpen()) renderPopover();
     renderSettingsPanel();
+
+    if (nickWasFocused && editingNickname) {
+      const nextInput = settingsPanel?.querySelector<HTMLInputElement>('input[name="nickname"]');
+      if (nextInput) {
+        nextInput.focus();
+        if (selStart !== null && selEnd !== null) nextInput.setSelectionRange(selStart, selEnd);
+      }
+    }
 
     if (changed) for (const listener of listeners) listener(session);
 
@@ -545,7 +585,7 @@ export async function mountPlatformAccount(
               </div>
               <div class="platform-facts-row">
                 <span class="platform-facts-key is-local">仅留本机</span>
-                <span class="platform-facts-val">简历文件、投递记录和本地心得始终保存在这台电脑上。</span>
+                <span class="platform-facts-val">登录账号不会上传你的简历、投递记录和本地心得（除非你单独配置云备份）。</span>
               </div>
             </div>
             <label class="platform-account-consent">
@@ -591,7 +631,7 @@ export async function mountPlatformAccount(
         content!.innerHTML = `${stepBarHtml(3)}
           <form class="platform-account-form" autocomplete="off">
             <label class="platform-field"><span>昵称</span>
-              <input name="nickname" required autocomplete="nickname" maxlength="40" placeholder="例如：林深" aria-describedby="platform-nickname-help">
+              <input name="nickname" required autocomplete="nickname" placeholder="例如：林深" aria-describedby="platform-nickname-help">
             </label>
             <p id="platform-nickname-help" class="platform-field-hint">1–40 个字符，区分大小写，不能包含空格。</p>
             <div class="platform-field">
@@ -693,12 +733,15 @@ export async function mountPlatformAccount(
     updateResend();
   }
 
-  async function during(operation: () => Promise<void>, source: "modal" | "settings" = "modal") {
+  async function during(operation: () => Promise<void>, source: "modal" | "settings" | "popover" = "modal") {
     if (busy) return;
     const current = epoch;
     busy = true;
     if (source === "modal") setStatusMessage(message, "");
-    else {
+    else if (source === "popover") {
+      popoverBanner = null;
+      setStatusMessage(popover?.querySelector<HTMLElement>("#platform-account-popover-message") ?? null, "");
+    } else {
       settingsBanner = null;
       setStatusMessage(settingsPanel?.querySelector<HTMLElement>("#platform-account-settings-message") ?? null, "");
     }
@@ -711,6 +754,17 @@ export async function mountPlatformAccount(
         : errorMessage(error);
       if (source === "modal") {
         if (epoch === current && dialog!.open) setStatusMessage(message, text, "error");
+      } else if (source === "popover") {
+        if (epoch === current) {
+          if (profile) {
+            popoverBanner = { text, tone: "error" };
+            setPopoverOpen(true, true);
+          } else {
+            settingsBanner = { text, tone: "error" };
+            renderSettingsPanel();
+            void openAccountSettings?.();
+          }
+        }
       } else if (epoch === current) {
         settingsBanner = { text, tone: "error" };
         setStatusMessage(settingsPanel?.querySelector<HTMLElement>("#platform-account-settings-message") ?? null, text, "error");
@@ -728,7 +782,11 @@ export async function mountPlatformAccount(
     if (expected === epoch && dialog!.open) work();
   }
 
-  async function finishDeletion(kind: "delete_finish" | "delete_resume", params?: Record<string, unknown>) {
+  async function finishDeletion(
+    kind: "delete_finish" | "delete_resume",
+    params?: Record<string, unknown>,
+    source: "modal" | "settings" | "popover" = "modal",
+  ) {
     const expected = epoch;
     let result: DeletionResult;
     try {
@@ -739,7 +797,8 @@ export async function mountPlatformAccount(
         if (expected === epoch) {
           settingsBanner = { text: errors.login_required, tone: "error" };
           if (dialog!.open) close();
-          else renderSettingsPanel();
+          renderSettingsPanel();
+          if (source === "popover") void openAccountSettings?.();
         }
         return;
       }
@@ -752,9 +811,12 @@ export async function mountPlatformAccount(
       ? "账号已注销。本机凭证暂未清除，应用会在读取账号状态时重试。"
       : "账号已注销。";
     flow = null;
+    popoverBanner = null;
     settingsBanner = { text, tone: "info" };
     setProfile(null);
     if (expected === epoch && dialog!.open) close();
+    renderSettingsPanel();
+    if (source === "popover") void openAccountSettings?.();
   }
 
   async function send() {
@@ -858,16 +920,15 @@ export async function mountPlatformAccount(
           void openAccountSettings?.();
           break;
         case "delete-resume":
-          setPopoverOpen(false);
-          void during(() => finishDeletion("delete_resume"), "settings");
+          void during(() => finishDeletion("delete_resume", undefined, "popover"), "popover");
           break;
         case "logout":
-          setPopoverOpen(false);
           void during(async () => {
             await operate("logout");
             settingsBanner = null;
+            popoverBanner = null;
             setProfile(null);
-          }, "settings");
+          }, "popover");
           break;
       }
     });
@@ -879,7 +940,10 @@ export async function mountPlatformAccount(
     setPopoverOpen(false);
   });
   root.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && isPopoverOpen()) setPopoverOpen(false);
+    if (event.key === "Escape" && isPopoverOpen()) {
+      setPopoverOpen(false);
+      topButton?.focus();
+    }
   });
   onWindowDismiss?.(() => {
     if (dialog.open) close();
@@ -927,13 +991,20 @@ export async function mountPlatformAccount(
         case "nickname": {
           const nickname = String(fields.get("nickname") ?? "");
           if (!validNickname(nickname)) throw { code: "invalid_nickname" };
-          let next = await operate<Profile>("register_finish", { flow: currentFlow(), nickname });
+          const chosenPreset = regPreset;
+          const next = await operate<Profile>("register_finish", { flow: currentFlow(), nickname });
           flow = null;
-          if (regPreset) {
-            next = await operate<Profile>("avatar", { preset: regPreset }).catch(() => next);
-          }
           setProfile(next);
           finishAuthentication(expected);
+          if (chosenPreset) {
+            void operate<Profile>("avatar", { preset: chosenPreset }).then((updated) => {
+              if (profile?.id === next.id) setProfile(updated);
+            }).catch(() => {
+              if (profile?.id !== next.id) return;
+              settingsBanner = { text: "账号已创建，初始头像暂未保存，可在「头像外观」重新选择。", tone: "info" };
+              renderSettingsPanel();
+            });
+          }
           break;
         }
         case "delete-code": {
@@ -1005,6 +1076,7 @@ export async function mountPlatformAccount(
           break;
         case "toggle-nickname":
           editingNickname = !editingNickname;
+          nicknameDraft = editingNickname ? (profile?.nickname ?? "") : null;
           settingsBanner = null;
           renderSettingsPanel();
           if (editingNickname) {
@@ -1013,6 +1085,7 @@ export async function mountPlatformAccount(
           break;
         case "cancel-nickname":
           editingNickname = false;
+          nicknameDraft = null;
           renderSettingsPanel();
           break;
         case "preset":
@@ -1020,6 +1093,11 @@ export async function mountPlatformAccount(
             const next = await operate<Profile>("avatar", { preset: button.dataset.preset || null });
             settingsBanner = { text: "头像已更新。", tone: "info" };
             setProfile(next);
+            setStatusMessage(
+              settingsPanel.querySelector<HTMLElement>("#platform-account-settings-message"),
+              settingsBanner.text,
+              settingsBanner.tone,
+            );
           }, "settings");
           break;
         case "choose-avatar":
@@ -1043,6 +1121,7 @@ export async function mountPlatformAccount(
 
     settingsPanel.addEventListener("input", (event) => {
       if (!(event.target instanceof HTMLInputElement) || event.target.name !== "nickname") return;
+      nicknameDraft = event.target.value;
       syncNicknameHint(
         event.target,
         settingsPanel.querySelector<HTMLElement>("[data-settings-nickname-hint]"),
@@ -1058,6 +1137,7 @@ export async function mountPlatformAccount(
         if (!validNickname(nickname)) throw { code: "invalid_nickname" };
         const next = await operate<Profile>("nickname", { nickname });
         editingNickname = false;
+        nicknameDraft = null;
         settingsBanner = { text: `昵称已更新为「${next.nickname}」。`, tone: "info" };
         setProfile(next);
       }, "settings");

@@ -215,10 +215,13 @@
 .platform-popover-item.is-danger:hover:not(:disabled) .icon {
   color: var(--ui-danger);
 }
+.platform-popover-message {
+  margin: 8px 0 0;
+}
 
 /* 居中极简认证与注销确认弹窗 */
 dialog.platform-account-drawer {
-  position: relative;
+  position: fixed;
   inset: 0;
   margin: auto;
   width: min(420px, calc(100vw - 32px));
@@ -481,7 +484,7 @@ dialog.platform-account-drawer::backdrop {
   border-color: var(--ui-brand);
   box-shadow: 0 0 0 3px rgb(47 122 108 / 15%);
 }
-.platform-otp-wrap .platform-otp-input {
+.platform-account-form .platform-otp-wrap .platform-otp-input {
   position: absolute;
   inset: 0;
   width: 100%;
