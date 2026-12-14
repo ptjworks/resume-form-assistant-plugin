@@ -661,12 +661,12 @@
         // 聚焦之前记下看得见的弹层（见 custom-controls.js 的 shownLayers）：有的下拉、日历一聚焦就展开，聚焦后再记就把它算成了原有的。
         // 只读日期框和 iView 日期区间也走 custom-controls 的日历路径，弹层可能在聚焦时就打开。
         if (custom || (ctx.kind === 'date' && (ctx.el?.readOnly || ctx.entry.pickerType === 'iview'))) ctx.popupsBeforeFocus = scope.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
-        // #429 区间日期的两个框由 operateRange 自己去点：先不聚焦，Element 一聚焦就打开日历，两头已经填好时只核对、不该打开。
-        if (!direct && !(ctx.kind === 'date' && (rangeBoxes(ctx) || ['boss', 'period'].includes(ctx.entry.pickerType)))) focus(ctx.el);
+        // #717 可输入的单框和 #429 区间一样，确定要写才聚焦，免得遇到「至今」也打开日历。
+        if (!direct && !(ctx.kind === 'date' && (editablePicker(ctx) || rangeBoxes(ctx) || ['boss', 'period'].includes(ctx.entry.pickerType)))) focus(ctx.el);
         await delay(0);
         const afterFocus = stop(ctx, true);
         if (afterFocus) return result(false, afterFocus, ctx);
-        let accepted, typedDate = false;
+        let accepted, typedDate = false, picker;
         if (custom) {
           const outcome = await scope.ResumeProCustomControls.run(ctx, desiredValue, host);
           // #269 联想输入框（智联学校名称 el-autocomplete）：本来就允许直接输入，建议里没有时按文本框填写并核对。
@@ -735,6 +735,7 @@
           if (date.typeText) return await text(ctx, desiredValue);
           if (date.reason) return result(false, date.reason, ctx, date.observed);
           typedDate = Boolean(date.typedDate);
+          picker = date.picker;
           if (date.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
           accepted = date.accepted || (() => {
             const display = String(ctx.el.value ?? '');
@@ -751,32 +752,57 @@
           const expected = String(desiredValue ?? ''); write(ctx.el, expected, ctx); input(ctx.el);
           accepted = () => ctx.el.value === expected;
         }
-        ctx.acceptedOnce = accepted();
-        if (!direct) blur(ctx.el);
         const inspect = ['date', 'custom-select', 'cascader'].includes(ctx.kind) && !direct && deps.inspectText
           ? () => deps.inspectText(ctx.el, String(ctx.el.value ?? ''), true) : null;
-        let verified = await verify(ctx, accepted, inspect);
+        const verifyWritten = () => {
+          ctx.acceptedOnce = accepted();
+          // #717 Element UI 2 单框按 Tab 才会提交并收起，单独失焦可能还显示着没收下的字。
+          if (picker && !ctx.noCalendarTyping && editablePicker(ctx)) {
+            const stopped = stop(ctx, true);
+            if (stopped) return result(false, stopped, ctx);
+            pressTab(ctx.el);
+          }
+          if (!direct) blur(ctx.el);
+          return verify(ctx, accepted, inspect);
+        };
+        let verified = await verifyWritten();
+        // #717 组件在 change 时就清空，或失焦才退回：换一次年月 / 年月日，仍不收就点日历格子。
+        const rejected = () => picker?.alternate && editablePicker(ctx)
+          && ['value_reverted', 'value_not_committed'].includes(verified.reason);
+        if (rejected()) {
+          const reason = await typePickerDate(ctx, picker.alternate);
+          if (reason) return result(false, reason, ctx);
+          verified = await verifyWritten();
+        }
         // 日历自带输入框回车后失焦又把值改回（#366 北森）：改按逐级点选年、月、日再试一次。
-        if (typedDate && verified.reason === 'value_reverted' && ctx.observed?.popupRole === 'calendar'
-          && !ctx.noCalendarTyping && !stop(ctx, true)) {
+        const calendarReverted = typedDate && verified.reason === 'value_reverted' && ctx.observed?.popupRole === 'calendar';
+        if ((calendarReverted || rejected()) && !ctx.noCalendarTyping && scope.ResumeProCustomControls?.run) {
+          const before = stop(ctx, true);
+          if (before) return result(false, before, ctx);
           ctx.noCalendarTyping = true;
           ctx.popupsBeforeFocus = scope.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
           focus(ctx.el);
           await delay(0);
           const stopped = stop(ctx, true);
           if (stopped) return result(false, stopped, ctx);
-          const retry = await scope.ResumeProCustomControls.run(ctx, desiredValue, host);
-          if (retry.reason) {
-            const afterRetry = stop(ctx);
-            return afterRetry ? result(false, afterRetry, ctx) : verified;
+          if (picker && !editablePicker(ctx)) return verified;
+          const retry = await scope.ResumeProCustomControls.run(ctx, picker?.raw ?? desiredValue, host);
+          const afterRetry = stop(ctx, true);
+          if (afterRetry) return result(false, afterRetry, ctx);
+          if (retry.reason) return verified;
+          if (!picker) {
+            accepted = retry.accepted;
+            if (retry.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
           }
-          accepted = retry.accepted;
-          if (retry.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
-          ctx.acceptedOnce = accepted();
-          if (!direct) blur(ctx.el);
-          verified = await verify(ctx, accepted, inspect);
+          verified = await verifyWritten();
         }
-        if (verified.ok || verified.reason === 'validation_not_cleared') checks.set(ctx.el, { ctx, accepted, inspect });
+        if (verified.ok || verified.reason === 'validation_not_cleared') {
+          if (picker?.monthOnly && dateParts(ctx.el.value)?.d) {
+            ctx.observed = { ...ctx.observed, dayDefaulted: true };
+            verified.observed.dayDefaulted = true;
+          }
+          checks.set(ctx.el, { ctx, accepted, inspect });
+        }
         return verified;
       } catch {
         // Page exceptions are untrusted and can contain resume data. Only a fixed code escapes.
@@ -788,6 +814,8 @@
 
     // 题目和占位提示：一段起止取哪一头看它们（见 ai-helpers.js 的 rangeDateValue）。
     const dateHint = ctx => [ctx.entry?.binding?.label, ctx.el?.getAttribute?.('placeholder'), ctx.el?.getAttribute?.('aria-label')].filter(Boolean).join(' ');
+    const editablePicker = ctx => ctx.startedEditable && !ctx.el.readOnly && ['text', 'search'].includes(ctx.el.type)
+      && ['element', 'generic'].includes(ctx.entry.pickerType);
     async function operateDate(ctx, raw) {
       if (ctx.entry.pickerType === 'boss') return await scope.ResumeProCustomControls?.pickBossDate?.(ctx, raw, host)
         || { reason: 'unsupported_control' };
@@ -798,7 +826,7 @@
       const ranged = boxes ? await operateRange(ctx, raw, boxes) : null;
       if (ranged && !ranged.single) return ranged;
       // 照原来只填这一个框：和原来一样先聚焦（区间的框进来时没有聚焦，见 operate）。
-      if (ranged?.single) focus(ctx.el);
+      if (ranged?.single && !editablePicker(ctx)) focus(ctx.el);
       // #301 日期题收到一段起止（「2019.09-2023.06」）：题目写明开始还是结束时取那一头，各种日期控件都一样。
       raw = helpers?.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
       if (['date', 'month', 'datetime-local', 'time', 'week'].includes(ctx.el.type)) {
@@ -819,18 +847,53 @@
       if ((ctx.el.readOnly || ctx.entry.pickerType === 'iview' && helpers?.rangeDateParts?.(raw)) && scope.ResumeProCustomControls?.run) {
         return await scope.ResumeProCustomControls.run(ctx, raw, host);
       }
-      const expected = helpers?.normalizeDateValue?.(raw, ctx.entry.pickerInputType || 'date') ?? String(raw ?? '');
       if (ctx.el.readOnly) return { reason: 'unsupported_control' };
-      if (typeof ctx.el.click === 'function') {
-        const reason = click(ctx.el, ctx); if (reason) return { reason };
+      if (helpers?.isPresentDate?.(raw)) return { reason: 'no_option_match' };
+      const typed = pickerDateInput(ctx, raw, boxes);
+      const reason = await typePickerDate(ctx, typed.expected);
+      return reason ? { reason } : typed;
+    }
+
+    // #717、#718 单框只有一键填写才换精度。认不出精度先照资料打，外层按通用组件扫描的也看框自己的类名。
+    function pickerDateInput(ctx, raw, boxes) {
+      const mode = ctx.entry.pickerInputType;
+      const expected = helpers?.normalizeDateValue?.(raw, mode || 'date') ?? String(raw ?? '');
+      if (boxes || !editablePicker(ctx) || !ctx.options.prepare) return { expected };
+      const element = ctx.entry.pickerType === 'element' || ctx.el.closest?.('.el-date-editor');
+      if (element && mode === 'year') return { expected: helpers?.datePart?.(raw, 'year') || expected, mode, picker: { raw } };
+      if (element && mode === 'datetime-local' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(expected)) {
+        // #717 Element 默认用空格分隔日期和时间，核对时保留时分。
+        return { expected: expected.replace('T', ' ') + ':00', picker: { raw },
+          accepted: () => helpers.normalizeDateValue(ctx.el.value, mode) === expected };
       }
-      // Preserve the existing generic/Element picker opening window. Recheck the
-      // target and user edits after the page has had time to render its popup.
+      const want = (!mode || mode === 'month' || mode === 'date') && dateParts(raw);
+      if (!want) return { expected };
+      // 核对和复核都看页面显示到哪一位；换成月再试也不能把同月的另一天算成写上。
+      const month = dateInputValue(want, 'month'), day = dateInputValue(want, 'date');
+      const target = { ...want, d: want.d || 1 };
+      const accepted = () => deps.sameDateText ? deps.sameDateText(ctx.el.value, day) : showsDate(ctx.el, target);
+      if (!element) return { expected, accepted };
+      const monthFirst = mode === 'month' || (!mode && !want.d);
+      return { expected: monthFirst ? month : day, accepted, picker: { raw, monthOnly: !want.d, alternate: monthFirst ? day : month } };
+    }
+
+    async function typePickerDate(ctx, expected) {
+      if (editablePicker(ctx)) {
+        const stopped = stop(ctx, true);
+        if (stopped) return stopped;
+        focus(ctx.el);
+        await delay(0);
+      }
+      if (typeof ctx.el.click === 'function') {
+        const reason = click(ctx.el, ctx); if (reason) return reason;
+      }
+      // #717 每次点开都等页面画出弹层，写入前再看用户有没有改过。
       await delay(150);
       const afterOpening = stop(ctx, true);
-      if (afterOpening) return { reason: afterOpening };
+      if (afterOpening) return afterOpening;
+      if (ctx.el.readOnly) return 'unsupported_control';
       write(ctx.el, expected, ctx); input(ctx.el);
-      return { expected };
+      return stop(ctx, true);
     }
 
     async function antDate(ctx, raw) {
@@ -943,6 +1006,7 @@
       return boxes.length === 2 && boxes.includes(ctx.el) ? boxes : null;
     }
     const pad2 = value => String(value).padStart(2, '0');
+    const dateInputValue = (date, mode) => mode === 'month' ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
     // 拆成年、月、日，只到月的 d 是 0。认不出、年份不在 1900～2100、没有这一天的给 null。
     function dateParts(value) {
       const text = String(value ?? '').trim();
@@ -1079,7 +1143,6 @@
     // only：手动只填一头时只写这一个框，不回车，弹层开着等另一头（见 operateRange）。
     async function typedRange(ctx, want, boxes, only = -1, forced = '') {
       const mode = forced || (ctx.entry.pickerInputType === 'month' ? 'month' : 'date');
-      const text = date => mode === 'month' ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
       const doc = ctx.el.ownerDocument, View = doc.defaultView;
       // 只看这次打开的日历：上一个日期框的日历可能还在退场。
       const layers = () => Array.from(doc.querySelectorAll(antd(doc, CALENDAR_LAYERS))).filter(visible);
@@ -1093,7 +1156,7 @@
         // 点开以后没有新冒出来的日历：这个区间的日历可能早就开着（手动先填了一头，日历一直开着等另一头），开着的都要看。
         if (index === 0 && !layers().some(layer => !before.has(layer))) before.clear();
         const stopped = stop(ctx, true); if (stopped) return { reason: stopped };
-        write(boxes[index], text(want[index]), ctx); input(boxes[index]);
+        write(boxes[index], dateInputValue(want[index], mode), ctx); input(boxes[index]);
         // 让一拍：Element UI 要等 Vue 处理完这次改动，紧跟着回车不收起弹层。
         await delay(0);
         // #301 认不出是哪家组件的区间（飞书招聘）：每个框各自回车才收下，焦点一离开开始框，没回车的字就被换回原来的。
