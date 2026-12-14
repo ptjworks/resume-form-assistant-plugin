@@ -2576,6 +2576,7 @@
       const scanGroup = String(descriptor?.group ?? "").trim();
       const base = text => String(text ?? "").replace(/\s*\d+$/, "").replace(/\s+/g, "");
       if (scanGroup && scanGroup !== field.group && (!field.group || base(scanGroup) === base(field.group))) field.group = scanGroup;
+      if (descriptor?.gpaPair && !field.gpaPair) field.gpaPair = descriptor.gpaPair;
       // 深度分析的文字推测不能覆盖 BOSS 已识别的级联或日历。
       if (isBossScanField(descriptor, known)) {
         Object.assign(entry, { root: known.root, controlKind: known.controlKind, pickerType: known.pickerType, pickerInputType: known.pickerInputType });
@@ -4809,6 +4810,10 @@
             && normalize(item.key) === normalize(field.label));
           if (same.length === 1) local.push(...(helpers?.filterValidMatches ? helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }]) : []));
         }
+        if (helpers?.completeGpaMatches && local.length) {
+          const completed = helpers.completeGpaMatches(added, local, new Set(local.map(match => match.fieldId)));
+          local.splice(0, local.length, ...completed.matches, ...completed.added);
+        }
         noteMatchedKinds(local);
         const localIds = new Set(local.map(match => match.fieldId));
         grown.local += localIds.size;
@@ -4871,7 +4876,8 @@
             const meta = fieldMetaMap.get(match.fieldId);
             if (meta?.bossEducation || meta?.bossWork || meta?.bossCet) return false;
             // #429 第 4 项：传完简历后网站解析填上的不算已有内容，照样先填。
-            return entry && isFieldBindingCurrent(entry) && (!hasExistingValue(entry) || parsedBySite(entry))
+            // #717 #718 补出的满分绩点框已经有值时不动。
+            return entry && isFieldBindingCurrent(entry) && (!hasExistingValue(entry) || (!match.gpaScaleFrom && parsedBySite(entry)))
               && !(entry.kind === "element" && isSelectElement(entry.element) && !hasRealSelectOptions(entry.element));
           }).map(match => match.fieldId));
           // 联动下拉从上往下：上一级没先填，下面几级也不先填。
@@ -5101,7 +5107,7 @@
               continue;
             }
             if (now !== approvedValues.get(entry)) {
-              keep(match);
+              if (!match.gpaScaleFrom) keep(match);
               continue;
             }
             approvedValues.set(fresh, approvedValues.get(entry));
@@ -5109,9 +5115,11 @@
             fieldMap.set(match.fieldId, fresh);
             entry = fresh;
           } else if (entry && fillValueSnapshot(entry) !== approvedValues.get(entry)) {
-            keep(match);
+            if (!match.gpaScaleFrom) keep(match);
             continue;
           }
+          // #717 #718 补出的满分绩点框已经有值（网页默认、用户填写或简历解析）时不动，也不弹覆盖确认。
+          if (match.gpaScaleFrom && entry && hasExistingValue(entry)) continue;
           // 先填时页面跟着带出值的另一半（Moka 的月份）不算已有内容。
           // 不填的（blocked）不用问要不要覆盖。
           // 网站解析简历填上的（#429 第 4 项）不是用户手动改的，有资料就填，不问。
@@ -5297,6 +5305,10 @@
         const mismatch = recordFailure();
         if (mismatch) {
           noteControlFailure(element, fieldMeta, match.value, mismatch);
+          continue;
+        }
+        // #717 #718 满分框在排队期间已被用户修改或页面带出值时不动，也不中止后续字段填写。
+        if (match.gpaScaleFrom && (hasExistingValue(element) || (!assisted && fillValueSnapshot(element) !== approvedValues.get(element)))) {
           continue;
         }
         // 控件内部也会异步等待；实际写入及重试前复查，不能仅在进入控件时检查。
@@ -6696,7 +6708,95 @@
     return { root, selected, otherSelected: Boolean(labels.length && !selected) };
   }
 
+  // #717 #718 同一区块同一张经历卡片内相邻的「绩点 + 满分绩点」配对，只给本地拆写和补值用，不发给 AI。
+  function attachGpaPairs(controls, addedFields, prefix) {
+    const helpers = self.ResumeProAIHelpers;
+    if (!helpers?.gpaFieldRole || controls.length !== addedFields.length || !controls.length) return;
+    const normalize = (value) => (helpers.normalizeText ? helpers.normalizeText(value) : String(value ?? "").trim().toLowerCase());
+    const roles = addedFields.map((field) => helpers.gpaFieldRole(field));
+    const canBeGpa = (index) => roles[index] === "gpa" && helpers.isGpaValueField(addedFields[index]);
+    const canBeMax = (index, allowBare) => (roles[index] === "max" || (allowBare && roles[index] === "bare-max"))
+      && helpers.isGpaMaxField(addedFields[index]);
+    const lcaOf = (a, b) => {
+      if (!a || !b) return null;
+      for (let node = a; node; node = node.parentElement) {
+        if (node.contains(b)) return node;
+      }
+      return null;
+    };
+    const childContaining = (parent, node) => {
+      for (let current = node; current && current !== parent; current = current.parentElement) {
+        if (current.parentElement === parent) return current;
+      }
+      return null;
+    };
+    const labelsIn = (container, section) => {
+      const found = new Set();
+      for (const control of controls) {
+        if (normalize(control.section) !== section) continue;
+        if (control.root && container.contains(control.root) && control.label) found.add(normalize(control.label));
+      }
+      return found;
+    };
+    const sameDomCard = (indexA, indexB) => {
+      const a = controls[indexA];
+      const b = controls[indexB];
+      const section = normalize(a.section);
+      if (section !== normalize(b.section)) return false;
+      if ((a.recordIndex || b.recordIndex) && a.recordIndex !== b.recordIndex) return false;
+      if (a.repeatIndex && b.repeatIndex && a.repeatIndex !== b.repeatIndex) return false;
+      const lca = lcaOf(a.root, b.root);
+      if (!lca) return false;
+      const branchA = childContaining(lca, a.root);
+      const branchB = childContaining(lca, b.root);
+      if (branchA && branchB && branchA !== branchB && branchA.tagName === branchB.tagName) {
+        // 两个同级容器含有同名题（如两张教育经历卡片各有「学校」），说明跨了卡片，不配对。
+        const labelsA = labelsIn(branchA, section);
+        const labelsB = labelsIn(branchB, section);
+        for (const label of labelsA) {
+          if (labelsB.has(label)) return false;
+        }
+      }
+      return true;
+    };
+    const used = new Set();
+    let pairSeq = 0;
+    const markPair = (gpaIndex, maxIndex) => {
+      const id = `${prefix}${pairSeq}`;
+      pairSeq += 1;
+      addedFields[gpaIndex].gpaPair = { id, role: "gpa" };
+      addedFields[maxIndex].gpaPair = { id, role: "max" };
+      used.add(gpaIndex);
+      used.add(maxIndex);
+    };
+    for (let i = 0; i < controls.length; i += 1) {
+      if (!canBeGpa(i) || used.has(i)) continue;
+      const neighbors = [i + 1, i - 1].filter((j) => j >= 0 && j < controls.length && !used.has(j) && canBeMax(j, true) && sameDomCard(i, j));
+      if (!neighbors.length) continue;
+      const picked = neighbors.length === 2 && roles[neighbors[1]] === "max" && roles[neighbors[0]] !== "max" ? neighbors[1] : neighbors[0];
+      markPair(i, picked);
+    }
+    for (let i = 0; i < controls.length; i += 1) {
+      if (!canBeGpa(i) || used.has(i) || !normalize(controls[i].section)) continue;
+      const sameGpa = [];
+      const sameMax = [];
+      for (let j = 0; j < controls.length; j += 1) {
+        if (used.has(j) || !sameDomCard(i, j)) continue;
+        if (canBeGpa(j)) sameGpa.push(j);
+        else if (canBeMax(j, false)) sameMax.push(j);
+      }
+      if (sameGpa.length === 1 && sameMax.length === 1) markPair(sameGpa[0], sameMax[0]);
+    }
+    // 已经按 DOM 卡片核对过但没配成对的绩点/满分框记空标记，防止 worker 回退按 group 跨卡误配。
+    for (let i = 0; i < controls.length; i += 1) {
+      if (!used.has(i) && (canBeGpa(i) || canBeMax(i, true))) {
+        addedFields[i].gpaPair = { id: "", role: "" };
+      }
+    }
+  }
+
   function addScannedControls(scan, fields, fieldMap, prefix) {
+    const start = fields.length;
     const educationPairs = new Map();
     const educationRows = new Map();
     const educationRow = el => self.ResumeProIsBossCampus(el.ownerDocument?.location?.hostname)
@@ -6823,6 +6923,7 @@
           : []
       });
     });
+    attachGpaPairs(scan.controls, fields.slice(start), prefix);
   }
 
   // 诊断漏斗（#215 / #228）：页面上全部输入框按「为什么没进入匹配」分开数。只数数，不读值。
@@ -8035,12 +8136,26 @@
     return wantsEleven(hint) || digitsPattern.includes(pattern) ? digits : "";
   }
 
+  const PLAIN_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+  function sameNumericText(element, current, expected) {
+    if (!PLAIN_NUMBER.test(current) || !PLAIN_NUMBER.test(expected)) {
+      return false;
+    }
+    if (numericInputKind(element) !== "number" && !gpaRoleForElement(element)) {
+      return false;
+    }
+    return Number(current) === Number(expected);
+  }
+
   function sameTextValue(element, current, expected) {
     if (current === expected) {
       return true;
     }
     const digits = phoneDigits(current);
     if (digits && digits === phoneDigits(expected) && isPhoneInput(element)) {
+      return true;
+    }
+    if (sameNumericText(element, current, expected)) {
       return true;
     }
     return sameDateText(current, expected) && isDateLikeText(element);
@@ -8241,6 +8356,37 @@
       .filter(([, pattern]) => pattern.test(text)).map(([period]) => period);
   }
 
+  // #717 #718 只看题目、aria-label、占位文字认绩点框，不看 name / id。
+  function visibleGpaField(element) {
+    let label = String(getFieldLabel(element) || "").trim();
+    if (!label) {
+      const parts = [];
+      try {
+        for (const item of Array.from(element.labels || [])) parts.push(item?.textContent);
+      } catch (_) {
+        // 忽略非标准 labels getter。
+      }
+      const labelledBy = String(element.getAttribute?.("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+      for (const id of labelledBy) parts.push(docOf(element).getElementById?.(id)?.textContent);
+      label = parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+    }
+    return {
+      label,
+      ariaLabel: element.getAttribute?.("aria-label") || "",
+      placeholder: element.getAttribute?.("placeholder") || ""
+    };
+  }
+
+  function gpaRoleForElement(element) {
+    if (!isInputElement(element) || !self.ResumeProAIHelpers?.gpaFieldRole) return "";
+    return self.ResumeProAIHelpers.gpaFieldRole(visibleGpaField(element));
+  }
+
+  function gpaSplitValue(element, text) {
+    if (gpaRoleForElement(element) !== "gpa") return "";
+    return self.ResumeProAIHelpers?.parseGpaScale?.(text)?.gpa || "";
+  }
+
   // 能放心写进数字框的数字；取不出返回 null。
   function numericText(element, text) {
     const raw = String(text ?? "").normalize("NFKC").trim();
@@ -8249,6 +8395,10 @@
     }
     if (isPhoneInput(element) && phoneDigits(raw)) {
       return phoneDigits(raw);
+    }
+    const gpa = gpaSplitValue(element, raw);
+    if (gpa) {
+      return gpa;
     }
     const hit = /^(¥\s*)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*([^\d\s.,][^\d]*)?$/.exec(raw);
     if (!hit) {
@@ -8299,6 +8449,13 @@
     const limit = textLimit(element);
     const written = normalizeExpectedTextValue(element, prepared.value);
     if (!limit || self.ResumeProSiteKnowledge.measure(written, limit.bytes) <= limit.max) return prepared;
+    // #717 #718 绩点文本框有字数上限放不下「a/b」、只写 a 放得下时直接写 a。
+    if (typeof prepared.gpaRetry === "string" && prepared.gpaRetry) {
+      const shortWritten = normalizeExpectedTextValue(element, prepared.gpaRetry);
+      if (self.ResumeProSiteKnowledge.measure(shortWritten, limit.bytes) <= limit.max) {
+        return { value: prepared.gpaRetry };
+      }
+    }
     textLimits.set(element, limit);
     return { reason: "too_long" };
   }
@@ -8313,22 +8470,25 @@
     const format = datePlaceholderFormat(element);
     const prepared = (format && formatDateText(text, format)) || { value: text };
     const numeric = numericInputKind(element);
+    const gpaRetry = gpaSplitValue(element, prepared.value);
     if (!numeric) {
-      return prepared;
+      return gpaRetry ? { ...prepared, gpaRetry } : prepared;
     }
     const number = numericText(element, prepared.value);
     if (numeric === "number") {
       return number === null ? { reason: "format_mismatch" } : { ...prepared, value: number };
     }
-    return number === prepared.value.normalize("NFKC").trim() ? prepared : { ...prepared, numeric: number };
+    const base = number === prepared.value.normalize("NFKC").trim() ? prepared : { ...prepared, numeric: number };
+    return gpaRetry ? { ...base, gpaRetry } : base;
   }
 
-  // 框里显示的是不是一键填写写进去的字：按 prepareTextValue 整理过的，或 inputmode 数字框改写过的数字。
+  // 框里显示的是不是一键填写写进去的字：按 prepareTextValue 整理过的，或 inputmode 数字框、绩点框改写过的数字。
   function showsPreparedText(element, shown, value) {
     const prepared = prepareTextValue(element, value);
     const typed = prepared.reason ? String(value ?? "") : prepared.value;
     return sameTextValue(element, shown, normalizeExpectedTextValue(element, typed))
-      || (typeof prepared.numeric === "string" && sameTextValue(element, shown, prepared.numeric));
+      || (typeof prepared.numeric === "string" && sameTextValue(element, shown, prepared.numeric))
+      || (typeof prepared.gpaRetry === "string" && sameTextValue(element, shown, prepared.gpaRetry));
   }
 
   function inspectTextCommit(element, expected, committedBeforeWait) {

@@ -504,13 +504,19 @@
       // 取不出的（10k-15k）只在页面滤掉了数字以外的字时不留滤剩的字（1015），恢复原值，报只能填数字。
       // 页面没有滤字、是别的原因不收的（自己改了格式、整段清空），照原来的原因报，框里的不动。
       // #301 飞书招聘的手机号框：带空格的号码整段不收（框里还是原来的字），也不出提示。整段被退回的手机号框照样改写连续 11 位再试。
+      // #717 #718 普通绩点文本框收到「3.8/4.0」后被页面过滤改坏（after=other）或无弹层拒收/报错时，改写绩点部分再试；原样收下时不拆。
       const refused = rejected(verdict.reason) && String(ctx.el.value ?? '') === previous;
       const mobile = !shown && ctx.options.prepare && (verdict.reason === 'validation_not_cleared' || refused)
         ? deps.retryMobile?.(ctx.el, typed, refused) : '';
       const retryNumeric = rejected(verdict.reason) && 'numeric' in prepared
         && (prepared.numeric !== null || droppedNonDigits(left, typed));
-      const retryValue = mobile || prepared.numeric;
-      if (!verdict.ok && (mobile || retryNumeric) && guard()) {
+      if (!verdict.ok && !shown && ctx.options.prepare && plainInput && prepared.gpaRetry) ctx.options.beforeDismiss?.();
+      const retryGpa = !shown && ctx.options.prepare && plainInput && !ctx.el.readOnly && !ctx.el.disabled
+        && Boolean(prepared.gpaRetry)
+        && ((rejected(verdict.reason) && (after === 'other' || !ctx.options.sawOverlay?.()))
+          || (verdict.reason === 'validation_not_cleared' && !ctx.options.sawOverlay?.()));
+      const retryValue = mobile || (retryNumeric ? prepared.numeric : retryGpa ? prepared.gpaRetry : undefined);
+      if (!verdict.ok && (mobile || retryNumeric || retryGpa) && guard()) {
         if (retryValue === null) {
           if (String(ctx.el.value ?? '') !== previous) {
             write(ctx.el, previous); deps.dispatchTextInput(ctx.el, previous);
