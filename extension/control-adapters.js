@@ -849,16 +849,17 @@
       }
       if (ctx.el.readOnly) return { reason: 'unsupported_control' };
       if (helpers?.isPresentDate?.(raw)) return { reason: 'no_option_match' };
-      const typed = pickerDateInput(ctx, raw, boxes);
+      // #717 真正的区间已在上面处理完，退回 single 的这一头也按单框填写。
+      const typed = pickerDateInput(ctx, raw);
       const reason = await typePickerDate(ctx, typed.expected);
       return reason ? { reason } : typed;
     }
 
     // #717、#718 单框只有一键填写才换精度。认不出精度先照资料打，外层按通用组件扫描的也看框自己的类名。
-    function pickerDateInput(ctx, raw, boxes) {
+    function pickerDateInput(ctx, raw) {
       const mode = ctx.entry.pickerInputType;
       const expected = helpers?.normalizeDateValue?.(raw, mode || 'date') ?? String(raw ?? '');
-      if (boxes || !editablePicker(ctx) || !ctx.options.prepare) return { expected };
+      if (!editablePicker(ctx) || !ctx.options.prepare) return { expected };
       const element = ctx.entry.pickerType === 'element' || ctx.el.closest?.('.el-date-editor');
       if (element && mode === 'year') return { expected: helpers?.datePart?.(raw, 'year') || expected, mode, picker: { raw } };
       if (element && mode === 'datetime-local' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(expected)) {
@@ -878,6 +879,8 @@
     }
 
     async function typePickerDate(ctx, expected) {
+      // #717 重试时用户可能在弹层点了日期，组件直接改值，输入框上没有可信事件。
+      const beforeRetry = ctx.wrote ? ctx.el.value : null;
       if (editablePicker(ctx)) {
         const stopped = stop(ctx, true);
         if (stopped) return stopped;
@@ -889,6 +892,7 @@
       }
       // #717 每次点开都等页面画出弹层，写入前再看用户有没有改过。
       await delay(150);
+      if (beforeRetry !== null && ctx.el.value !== beforeRetry) ctx.userEdited = true;
       const afterOpening = stop(ctx, true);
       if (afterOpening) return afterOpening;
       if (ctx.el.readOnly) return 'unsupported_control';

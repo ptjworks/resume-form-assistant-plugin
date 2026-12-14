@@ -93,6 +93,53 @@ test("#717 起止各用一个日框，取开始月份补 1 日，组件更换分
   assert.deepEqual(p.log.writes, ["2022-04-01"]);
 });
 
+test("#717 通用区间只填一头时，里面的 Element 日框补 1 日，退回后换精度再提交", async t => {
+  const top = `<form><div class="row"><label class="row-label">研习周期</label>
+    <div class="study-date-range-picker">
+      <div class="el-date-editor el-date-editor--date"><input id="from" placeholder="研习开始时间"></div>
+      <span>至</span>
+      <div class="el-date-editor el-date-editor--date"><input id="to" placeholder="研习结束时间"></div>
+    </div></div></form>`;
+  for (const format of ["date", "month"]) {
+    const p = await openFramedPage({ top, values: { "研习周期（开始）": "2022-04" } });
+    t.after(() => p.win.close());
+    const start = mount(p.find("from"), format, undefined, true);
+    const end = mount(p.find("to"), "date");
+    await p.fill();
+    assert.deepEqual(Array.from(p.aiRequests[0].formFields, field => [field.pickerType, field.pickerInputType]),
+      [["generic", "date"], ["generic", "date"]]);
+    const expected = format === "date" ? ["2022-04-01"] : ["2022-04-01", "2022-04"];
+    assert.deepEqual(start.writes, expected);
+    assert.equal(start.tabs, expected.length);
+    assert.equal(p.find("from").value, expected.at(-1));
+    assert.equal(end.opens, 0);
+    assert.deepEqual(end.writes, []);
+    const { status } = await p.status();
+    assert.match(status, /已填写 1 个字段/);
+    assert.equal(status.includes("1 项日期资料里只有年月"), format === "date");
+  }
+});
+
+test("#717 Element 区间两头按组件类型识别精度，不受日期或时间占位影响", async t => {
+  const ranges = [
+    ["monthrange", "研习周期", "日期", "month"],
+    ["daterange", "筹备周期", "时间", "date"],
+    ["datetimerange", "展示时段", "时间", "datetime-local"],
+    ["timerange", "值班时段", "时间", "time"]
+  ];
+  const top = `<form>${ranges.map(([mode, label, unit]) => `
+    <div class="row"><label class="row-label">${label}</label>
+      <div class="el-date-editor el-range-editor el-date-editor--${mode}">
+        <input class="el-range-input" placeholder="计划开始${unit}"><span>至</span>
+        <input class="el-range-input" placeholder="计划结束${unit}">
+      </div></div>`).join("")}</form>`;
+  const p = await openFramedPage({ top });
+  t.after(() => p.win.close());
+  await p.fill();
+  assert.deepEqual(Array.from(p.aiRequests[0].formFields, field => [field.pickerType, field.pickerInputType]),
+    ranges.flatMap(([, , , type]) => [["element", type], ["element", type]]));
+});
+
 test("#718 月框按年月核对，日框只显示到月也不重写", async t => {
   for (const mode of ["month", "date"]) {
     const p = await picker(t, mode, mode, () => "2022年4月");
@@ -222,4 +269,24 @@ test("#717 重试聚焦后用户改了值，停止打字或点日历", async t =
     assert.equal(p.log.writes.length, stopAt - 1);
     assert.deepEqual(p.log.days, []);
   }
+});
+
+test("#717 换精度等弹层时用户点了日历，组件直接改值也要保留", async t => {
+  const p = await picker(t, "date", "calendar");
+  p.input.addEventListener("click", () => {
+    if (p.log.opens !== 2) return;
+    // #717 日历挂在表单外，点格子只更新组件的值，输入框上没有可信事件。
+    const day = p.win.document.querySelector(".el-date-table td:nth-child(22)");
+    p.win.setTimeout(() => day.click(), 10);
+  });
+  const edits = [];
+  const result = await p.hooks.operateControl(p.entry, "2022-04", {
+    prepare: true, beforeWrite: edited => { if (edited) edits.push(edited); return !edited; }
+  });
+  assert.equal(result.reason, "value_changed");
+  assert.deepEqual(edits, [true]);
+  assert.equal(p.input.value, "2022/04/22");
+  assert.deepEqual(p.log.writes, ["2022-04-01"]);
+  assert.deepEqual(p.log.days, [22]);
+  assert.equal(p.log.opens, 2);
 });
