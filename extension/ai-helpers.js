@@ -34,6 +34,7 @@
   // 「联系方式」是泛称，可能要电话也可能要邮箱：只靠它认成电话的不作数，往后看（inferFieldSemantic）。
   const CONTACT_WORD = normalizeText("联系方式");
   const PHONE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "phone").keywords.filter((word) => word !== CONTACT_WORD);
+  const ID_TYPE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "id_type").keywords;
   // 表里没有、但看得出是别的号码的简历字段名：不是手机也不是证件号，不按值去猜。
   const OTHER_NUMBER_KEY = /微信|wechat|qq|学号|学生证|工号|准考证|考生号|报名号|学籍|证书|编号|卡号|账号|帐号|邮编|邮政编码/;
   // 字段名认不出、只能按值猜手机和证件号时用（isResumeFieldMatch）；核对手机和证件号的值时也拿来互相排除（isValueValidForField）。
@@ -58,6 +59,7 @@
     ["居民身份证", ["resident"]], ["港澳居民居住证", ["hkmo"]], ["台湾居民居住证", ["tw"]], [JOINT_RESIDENCE, ["hkmo", "tw"]],
     ["外国人永久居留身份证", ["foreign"]], ["护照", []], ["港澳居民来往内地通行证", []], ["台湾居民来往大陆通行证", []]
   ];
+  const ID_TYPE_OPTION_NAMES = [...new Set([...Object.values(ID_TYPE_NAMES).flat(), ...STATED_ID_TYPES.map(([name]) => name)])];
 
   // #429 下拉、单选的选项和资料是同一个意思的不同写法，又不是包含关系（「汉族」对「汉」、「共青团员」对「中国共产主义青年团团员」）。
   // 每组是同一个意思的几种写法，选项里正好一项是同组的另一种写法才用它（findSelectOptionIndex）。只收确定同义的：
@@ -355,6 +357,23 @@
   // 只靠「联系方式」认成电话的（CONTACT_WORD），后面几样认得出是电话还是邮箱就照那样认，都认不出才按电话；
   // 后面认出别的类不算，「联系方式」的框 name 是 contactName 也不是姓名。同一样文字里写了邮箱的（「联系方式（邮箱）」），
   // 表里邮箱排在电话前面，先认成邮箱，轮不到这一步。
+  function hasIdTypeOption(field) {
+    if (!Array.isArray(field?.options)) return false;
+    return field.options.some((option) => {
+      const isObject = typeof option === "object" && option !== null;
+      const text = String(isObject ? option.text ?? "" : option ?? "").trim();
+      if (isPlaceholderOption(option)) {
+        const haystack = normalizeText(questionText(text));
+        return Boolean(haystack && ID_TYPE_WORDS.some((word) => haystack.includes(word)));
+      }
+      return [text, isObject ? String(option.value ?? "").trim() : ""].some((raw) => {
+        if (!raw) return false;
+        const bare = raw.replace(/[（(][^）)]*[）)]/g, "");
+        return ID_TYPE_OPTION_NAMES.some((name) => isSameOptionText(raw, name) || (bare !== raw && isSameOptionText(bare, name)));
+      });
+    });
+  }
+
   function inferFieldSemantic(field) {
     const choice = field?.inputType === "select" || field?.inputType === "radio";
     let contact = false;
@@ -371,6 +390,13 @@
       if (type === "phone" && !PHONE_WORDS.some((word) => haystack.includes(word))) {
         contact = true;
         continue;
+      }
+      // #718 共用「证件号码」题目的证件种类下拉：其余文字提到证件类型或选项里有证件名称时改判成 id_type。
+      if (type === "id_number" && choice && (parts.slice(at + 1).some((rest) => {
+        const text = normalizeText(rest);
+        return Boolean(text && ID_TYPE_WORDS.some((word) => text.includes(word)));
+      }) || hasIdTypeOption(field))) {
+        return "id_type";
       }
       return type;
     }
