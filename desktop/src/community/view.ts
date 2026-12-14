@@ -1639,8 +1639,14 @@ export function mountCommunity(root: HTMLElement, options: {
       } else if (user) {
         bottom.append(button("加载更多", () => void loadFeed(frame, true), "community-load-more"));
       } else {
-        bottom.append(button("登录后继续浏览", () => void requireUser(frame),
-          "primary community-load-more"));
+        const guestBar = element("div", "", "community-guest-bar");
+        const copy = element("div", "", "community-guest-copy");
+        copy.append(
+          element("strong", "简历、投递记录和本地心得全部保存在这台电脑上"),
+          element("span", "登录后可查看完整帖子详情、搜索全站面经并参与评论投票。"),
+        );
+        guestBar.append(copy, button("登录后继续浏览", () => void requireUser(frame), "primary community-load-more"));
+        bottom.append(guestBar);
       }
     }
     if (bottom.children.length) box.append(bottom);

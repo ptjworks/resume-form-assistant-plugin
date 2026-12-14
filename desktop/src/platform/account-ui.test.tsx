@@ -1,25 +1,42 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { Invoke } from "../api.ts";
 import { mountPlatformAccount } from "./account-ui.ts";
 import { createLocalOnlyPlatform } from "./local-only.ts";
 import { configurePlatformServices, getPlatformServices } from "./registry.ts";
 
-type Call = { kind: string; flow?: string; nickname?: string };
+type Call = { kind: string; flow?: string; nickname?: string; preset?: string | null };
 const profile = {
-  id: "user-fixture", email: "fixture@example.test", nickname: "Alice",
-  avatar_id: null, avatar_preset: null, banned: false, deleting: false,
+  id: "user-fixture",
+  email: "fixture@example.test",
+  nickname: "Alice",
+  avatar_id: null as string | null,
+  avatar_preset: null as string | null,
+  banned: false,
+  deleting: false,
 };
 
 beforeEach(() => {
   configurePlatformServices(createLocalOnlyPlatform());
   document.body.innerHTML = `
-    <button id="platform-account-open">账号</button><span id="platform-account-top-avatar"></span>
-    <button id="platform-account-settings-open">管理账号</button><p id="platform-account-settings-state"></p>
-    <span id="settings-version-tag" hidden>v0.5.3</span>
+    <button id="platform-account-open" data-state="guest" aria-label="账号">
+      <span id="platform-account-top-avatar"></span>
+      <span id="platform-account-top-label">登录</span>
+    </button>
+    <div id="platform-account-popover" hidden></div>
+    <div id="platform-account-settings-panel">
+      <p id="platform-account-settings-state"></p>
+      <button id="platform-account-settings-open">登录账号</button>
+    </div>
     <dialog id="platform-account-drawer" aria-labelledby="platform-account-title">
-      <h2 id="platform-account-title">账号</h2><button id="platform-account-close">关闭账号</button>
-      <div id="platform-account-content"></div><p id="platform-account-message" role="status"></p>
+      <button id="platform-account-close" aria-label="关闭账号">×</button>
+      <header>
+        <div id="platform-account-emblem"></div>
+        <h2 id="platform-account-title">登录网申快填</h2>
+        <p id="platform-account-subtitle"></p>
+      </header>
+      <p id="platform-account-message" role="status"></p>
+      <div id="platform-account-content"></div>
     </dialog>`;
   const drawer = document.querySelector("dialog")!;
   drawer.showModal = () => { drawer.open = true; };
@@ -31,7 +48,7 @@ afterEach(() => {
   configurePlatformServices(createLocalOnlyPlatform());
 });
 
-async function mount(onWindowDismiss?: (dismiss: () => void) => void) {
+async function mount(onWindowDismiss?: (dismiss: () => void) => void, openAccountSettings?: () => void) {
   const calls: Call[] = [];
   const invoke = (async (name: string, input?: { action: Call }) => {
     if (name === "platform_account_config") return { enabled: true, region: "本机测试" };
@@ -41,22 +58,32 @@ async function mount(onWindowDismiss?: (dismiss: () => void) => void) {
     if (action.kind === "register_finish") return profile;
     return null;
   }) as unknown as Invoke;
-  await mountPlatformAccount(document, invoke, onWindowDismiss);
-  fireEvent.click(screen.getByRole("button", { name: "账号" }));
-  await screen.findByRole("button", { name: "创建账号" });
+  await mountPlatformAccount(document, invoke, onWindowDismiss, openAccountSettings);
+  fireEvent.click(document.getElementById("platform-account-open")!);
+  await screen.findByRole("tab", { name: "创建账号" });
   return calls;
 }
 
 async function reachNickname() {
-  fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
-  fireEvent.click(screen.getByRole("button", { name: "我同意" }));
+  fireEvent.click(screen.getByRole("tab", { name: "创建账号" }));
   fireEvent.change(screen.getByRole("textbox", { name: "邮箱" }), { target: { value: profile.email } });
-  fireEvent.submit(document.querySelector("form")!);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.submit(document.querySelector("#platform-account-content form")!);
   const code = await screen.findByRole("textbox", { name: "六位验证码" });
   fireEvent.change(code, { target: { value: "012345" } });
-  fireEvent.submit(document.querySelector("form")!);
+  fireEvent.submit(document.querySelector("#platform-account-content form")!);
   return await screen.findByRole("textbox", { name: "昵称" });
 }
+
+test("register tab requires consent checkbox before sending verification code", async () => {
+  const calls = await mount();
+  fireEvent.click(screen.getByRole("tab", { name: "创建账号" }));
+  expect(screen.getByLabelText("境外数据存储说明").textContent).toContain("Supabase 测试环境");
+  fireEvent.change(screen.getByRole("textbox", { name: "邮箱" }), { target: { value: profile.email } });
+  fireEvent.submit(document.querySelector("#platform-account-content form")!);
+  expect(document.getElementById("platform-account-message")!.textContent).toContain("同意境外数据存储说明");
+  expect(calls.some(({ kind }) => kind === "register_send")).toBe(false);
+});
 
 test("discarding a verified registration reopens at the beginning", async () => {
   const calls = await mount();
@@ -66,27 +93,30 @@ test("discarding a verified registration reopens at the beginning", async () => 
 
   fireEvent.click(screen.getByRole("button", { name: "关闭账号" }));
   expect(calls.at(-1)).toEqual({ kind: "cancel", flow: verified.flow });
-  fireEvent.click(screen.getByRole("button", { name: "账号" }));
-  fireEvent.click(await screen.findByRole("button", { name: "创建账号" }));
-  expect(screen.getByRole("heading", { name: "境外数据存储说明" })).toBeDefined();
+  fireEvent.click(document.getElementById("platform-account-open")!);
+  fireEvent.click(await screen.findByRole("tab", { name: "创建账号" }));
+  expect(screen.getByLabelText("境外数据存储说明")).toBeDefined();
   expect(screen.queryByRole("textbox", { name: "昵称" })).toBeNull();
   expect((await getPlatformServices().auth.getSession()).mode).toBe("local_guest");
 });
 
-test("the final Register button is the only call that creates an account", async () => {
+test("the final Register button is the only call that creates an account and updates topbar & settings", async () => {
   const calls = await mount();
   const nick = await reachNickname();
   fireEvent.change(nick, { target: { value: "Alice Lee" } });
-  fireEvent.submit(document.querySelector("form")!);
-  await waitFor(() => expect(screen.getByRole("status").textContent).toContain("昵称不能包含空格"));
+  fireEvent.submit(document.querySelector("#platform-account-content form")!);
+  await waitFor(() => expect(document.getElementById("platform-account-message")!.textContent).toContain("昵称不能包含空格"));
   expect(calls.some(({ kind }) => kind === "register_finish")).toBe(false);
 
   fireEvent.change(nick, { target: { value: "Alice" } });
-  fireEvent.submit(document.querySelector("form")!);
-  await screen.findByText(profile.email, { selector: "[data-profile-email]" });
+  fireEvent.submit(document.querySelector("#platform-account-content form")!);
+  await waitFor(() => expect(document.querySelector("dialog")!.open).toBe(false));
   expect(calls.filter(({ kind }) => kind === "register_finish")).toHaveLength(1);
   expect(calls.at(-1)?.nickname).toBe("Alice");
-  expect(screen.getByRole("button", { name: "上传照片" })).toBeDefined();
+  expect(document.getElementById("platform-account-top-label")!.textContent).toBe("Alice");
+  const settings = within(document.getElementById("platform-account-settings-panel")!);
+  expect(settings.getByText(profile.email, { selector: "[data-profile-email]" })).toBeDefined();
+  expect(settings.getByRole("button", { name: "上传照片" })).toBeDefined();
 });
 
 test("closing the main window also discards a verified registration", async () => {
@@ -101,7 +131,7 @@ test("closing the main window also discards a verified registration", async () =
   expect(document.querySelector("dialog")!.open).toBe(false);
 });
 
-test("clicking inside the drawer keeps the draft until the backdrop is clicked", async () => {
+test("clicking inside the modal keeps the draft until the backdrop is clicked", async () => {
   const calls = await mount();
   await reachNickname();
   const drawer = document.querySelector("dialog")!;
@@ -116,7 +146,68 @@ test("clicking inside the drawer keeps the draft until the backdrop is clicked",
   expect(calls.at(-1)?.kind).toBe("cancel");
 });
 
-test("an interrupted deletion can resume and clears the UI even if credential cleanup is pending", async () => {
+test("signed-in topbar click toggles popover, opens settings, and logs out", async () => {
+  let saved: typeof profile | null = profile;
+  const openSettings = vi.fn();
+  const invoke = vi.fn(async (name: string, input?: { action: Call }) => {
+    if (name === "platform_account_config") return { enabled: true };
+    if (input?.action.kind === "restore") return saved;
+    if (input?.action.kind === "logout") {
+      saved = null;
+      return null;
+    }
+    return null;
+  });
+  await mountPlatformAccount(document, invoke as unknown as Invoke, undefined, openSettings);
+  await waitFor(() => expect(document.getElementById("platform-account-top-label")!.textContent).toBe(profile.nickname));
+
+  const trigger = document.getElementById("platform-account-open")!;
+  const popover = document.getElementById("platform-account-popover")!;
+  fireEvent.click(trigger);
+  expect(popover.hidden).toBe(false);
+  expect(document.querySelector("dialog")!.open).toBe(false);
+
+  fireEvent.click(within(popover).getByRole("button", { name: "账号与资料设置" }));
+  expect(openSettings).toHaveBeenCalledTimes(1);
+  expect(popover.hidden).toBe(true);
+
+  fireEvent.click(trigger);
+  expect(popover.hidden).toBe(false);
+  fireEvent.click(within(popover).getByRole("button", { name: "退出登录" }));
+  await waitFor(() => expect(document.getElementById("platform-account-top-label")!.textContent).toBe("登录"));
+  expect(popover.hidden).toBe(true);
+});
+
+test("settings panel supports inline nickname editing and avatar preset selection", async () => {
+  let current = { ...profile };
+  const invoke = vi.fn(async (name: string, input?: { action: Call }) => {
+    if (name === "platform_account_config") return { enabled: true };
+    if (input?.action.kind === "restore") return current;
+    if (input?.action.kind === "nickname") {
+      current = { ...current, nickname: input.action.nickname! };
+      return current;
+    }
+    if (input?.action.kind === "avatar") {
+      current = { ...current, avatar_preset: input.action.preset ?? null };
+      return current;
+    }
+    return null;
+  });
+  await mountPlatformAccount(document, invoke as unknown as Invoke);
+  const settingsEl = document.getElementById("platform-account-settings-panel")!;
+  await within(settingsEl).findByText(profile.email, { selector: "[data-profile-email]" });
+
+  fireEvent.click(within(settingsEl).getByRole("button", { name: "修改昵称" }));
+  const input = within(settingsEl).getByRole("textbox", { name: "修改昵称" });
+  fireEvent.change(input, { target: { value: "Bob" } });
+  fireEvent.submit(input.closest("form")!);
+
+  await waitFor(() => expect(document.getElementById("platform-account-top-label")!.textContent).toBe("Bob"));
+  fireEvent.click(within(settingsEl).getByRole("button", { name: "月亮" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("platform_account_action", { action: { kind: "avatar", preset: "moon" } }));
+});
+
+test("an interrupted deletion can resume from settings and clears the UI even if credential cleanup is pending", async () => {
   let saved = { ...profile, banned: true };
   const invoke = vi.fn(async (name: string, input?: { action: Call }) => {
     if (name === "platform_account_config") return { enabled: true };
@@ -130,16 +221,20 @@ test("an interrupted deletion can resume and clears the UI even if credential cl
     }
   });
   await mountPlatformAccount(document, invoke as unknown as Invoke);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "账号" })); });
-  fireEvent.click(screen.getByRole("button", { name: "注销账号" }));
-  expect(screen.getByText(/无法还原邮箱的带密钥摘要/)).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "发送注销验证码" }));
-  fireEvent.change(await screen.findByRole("textbox", { name: "六位验证码" }), { target: { value: "012345" } });
-  fireEvent.submit(document.querySelector("form")!);
+  const settingsEl = document.getElementById("platform-account-settings-panel")!;
+  await within(settingsEl).findByRole("button", { name: "注销账号" });
 
-  fireEvent.click(await screen.findByRole("button", { name: "继续注销" }));
-  await screen.findByRole("button", { name: "创建账号" });
-  expect(screen.getByRole("status").textContent).toContain("账号已注销。本机凭证暂未清除");
+  fireEvent.click(within(settingsEl).getByRole("button", { name: "注销账号" }));
+  const modal = within(document.querySelector("dialog")!);
+  expect(modal.getByText(/无法还原邮箱的带密钥摘要/)).toBeDefined();
+  fireEvent.click(modal.getByRole("button", { name: "发送注销验证码" }));
+  fireEvent.change(await modal.findByRole("textbox", { name: "六位验证码" }), { target: { value: "012345" } });
+  fireEvent.submit(document.querySelector("#platform-account-content form")!);
+
+  await waitFor(() => expect(document.querySelector("dialog")!.open).toBe(false));
+  fireEvent.click(await within(settingsEl).findByRole("button", { name: "继续注销" }));
+  await within(settingsEl).findByRole("button", { name: "创建账号" });
+  expect(document.getElementById("platform-account-settings-message")!.textContent).toContain("账号已注销。本机凭证暂未清除");
   expect(screen.queryByText(saved.email)).toBeNull();
 });
 
@@ -150,7 +245,7 @@ test("an unconfigured build keeps the account capability off", async () => {
   expect(invoke.mock.calls.flat()).toEqual(["platform_account_config"]);
 });
 
-test("a deletion retry with no remaining session shows the guest overview", async () => {
+test("a deletion retry with no remaining session shows the guest settings view", async () => {
   let saved: typeof profile | null = { ...profile, deleting: true };
   const invoke = (async (name: string, input?: { action: Call }) => {
     if (name === "platform_account_config") return { enabled: true };
@@ -162,35 +257,33 @@ test("a deletion retry with no remaining session shows the guest overview", asyn
     return null;
   }) as unknown as Invoke;
   await mountPlatformAccount(document, invoke);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "账号" })); });
-  fireEvent.click(screen.getByRole("button", { name: "继续注销" }));
+  const settingsEl = document.getElementById("platform-account-settings-panel")!;
+  await act(async () => {
+    fireEvent.click(await within(settingsEl).findByRole("button", { name: "继续注销" }));
+  });
 
-  await screen.findByRole("button", { name: "登录" });
-  expect(document.querySelector(".platform-account-version")?.textContent).toBe("v0.5.3");
-  expect(screen.getByRole("status").textContent).toContain("请重新登录");
+  await within(settingsEl).findByRole("button", { name: "登录账号" });
+  expect(document.getElementById("platform-account-settings-message")!.textContent).toContain("请重新登录");
   expect(screen.queryByText(profile.email)).toBeNull();
   expect(screen.queryByRole("button", { name: "继续注销" })).toBeNull();
 });
 
-test("a community login resumes once and cancellation drops a delayed response", async () => {
+test("a community login resumes once, cancellation drops a delayed response, and open popover suppresses requestLogin", async () => {
   let verification: (value: typeof profile) => void = () => {};
   const invoke = (async (name: string, args?: { action: Call }) => {
     if (name === "platform_account_config") return { enabled: true, region: "本机测试", community_enabled: true };
-    if (args?.action.kind === "login_verify") return new Promise<typeof profile>(resolve => { verification = resolve; });
+    if (args?.action.kind === "login_verify") return new Promise<typeof profile>((resolve) => { verification = resolve; });
     return null;
   }) as unknown as Invoke;
   const mounted = await mountPlatformAccount(document, invoke);
   expect(getPlatformServices().capabilities.communityRemoteEnabled).toBe(true);
 
   async function enterCode() {
-    if (!screen.queryByRole("textbox", { name: "邮箱" })) {
-      fireEvent.click(screen.getByRole("button", { name: "登录" }));
-    }
     fireEvent.change(screen.getByRole("textbox", { name: "邮箱" }), { target: { value: profile.email } });
-    fireEvent.submit(document.querySelector("form")!);
+    fireEvent.submit(document.querySelector("#platform-account-content form")!);
     const code = await screen.findByRole("textbox", { name: "六位验证码" });
     fireEvent.change(code, { target: { value: "123456" } });
-    fireEvent.submit(document.querySelector("form")!);
+    fireEvent.submit(document.querySelector("#platform-account-content form")!);
   }
 
   const pending = mounted!.requestLogin();
@@ -205,4 +298,8 @@ test("a community login resumes once and cancellation drops a delayed response",
   verification(profile);
   expect((await next)?.id).toBe(profile.id);
   expect(document.querySelector("dialog")!.open).toBe(false);
+
+  fireEvent.click(document.getElementById("platform-account-open")!);
+  expect(document.getElementById("platform-account-popover")!.hidden).toBe(false);
+  expect(await mounted!.requestLogin()).toBeUndefined();
 });
