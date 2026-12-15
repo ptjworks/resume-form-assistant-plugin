@@ -397,8 +397,8 @@
     for (const [at, part] of parts.entries()) {
       const haystack = normalizeText(part);
       // 只认号码题，不把「护照有效期」「是否有护照」当成号码。
-      const travel = /(护照|(?:港澳居民来往内地|台湾居民来往大陆)?通行证|回乡证|台胞证)号/.exec(haystack)?.[1]
-        || (/passport[\s_-]*(?:number|no)\b/i.test(part) ? "护照" : "");
+      const travel = /(?:护照|通行证|回乡证|台胞证)编?号/.test(haystack)
+        || (at < 3 ? /passport[\s_-]*(?:number|no)\b/i.test(part) : /passport(?:number|no(?![a-z]))/.test(haystack));
       // 英文的「sex」按整词认，只看题目、aria-label、占位文字：Middlesex、Essex 这类校名、地名里也有这几个字母。
       const type = (haystack && SEMANTIC_KEYWORDS.find((item) => (item.type !== "id_type" || choice)
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
@@ -416,8 +416,12 @@
       }) || hasIdTypeOption(field))) {
         return { type: "id_type" };
       }
-      // 种类和题目取自同一处，避免 name 或占位文字改掉题意。「身份证件」是泛称。
-      if (type === "id_number") return { type, idKind: travel ? documentKind(travel) : /身份证(?!件)/.test(haystack) ? "resident" : "" };
+      if (type === "id_number") {
+        // 同一题里的全称和简称算一种。泛称映成空串，和具体证件并列时仍按通用框填。
+        const names = haystack.match(/身份证[件明]?|证件号|idnumber|护照|passport|(?:港澳居民来往内地|台湾居民来往大陆)?通行证|回乡证|台胞证/g) || [];
+        const kinds = [...new Set(names.map(documentKind))];
+        return { type, idKind: kinds.length === 1 ? kinds[0] : "" };
+      }
       return { type };
     }
     return { type: contact ? "phone" : "" };
@@ -584,14 +588,14 @@
   const LEGACY_ID = /^[0-9xX]{8,18}$/;
   function validIdNumber(text, asked, sourceKind) {
     if (MOBILE_VALUE.test(text)) return false;
-    // 写明旅行证件时按该种类验格式，能认出的 18 位证件号仍由种类框报告冲突。
-    if (!asked && LEGACY_ID.test(text) && (!sourceKind || sourceKind === "resident" || idNumberInfo(text)?.valid)) return true;
+    // 通用框里能认出的 18 位证件号照旧填，和「护照」的冲突由种类框报告。
+    if (!asked && LEGACY_ID.test(text) && (sourceKind !== "passport" || idNumberInfo(text)?.valid)) return true;
     const kind = sourceKind || asked;
     if (kind === "resident") return LEGACY_ID.test(text);
     // 资料未注明种类（空串）时只认常见写法。最后复核只剩值（undefined），来源已经查过。
     const passport = sourceKind === "" ? /^(?:[EG]\d{8}|(?:E[A-Z]|A)\d{7})$/i.test(text) : /^(?=.*\d)[A-Z0-9]{6,9}$/i.test(text);
     const permit = /^[HM]\d{8}(?:\d{2})?$/i.test(text);
-    const taiwan = /^\d{8}$/.test(text);
+    const taiwan = /^\d{8}(?:\d{2})?$/.test(text);
     if (kind === "passport") return passport;
     if (kind === "hkPermit") return permit;
     if (kind === "twPermit") return taiwan;

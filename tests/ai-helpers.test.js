@@ -1038,6 +1038,74 @@ const residentNo = namedNumber("身份证号", "11010519491231002X");
 const passportNo = namedNumber("护照号", "E12345678");
 const homeNo = namedNumber("回乡证号", "H12345678");
 const residenceNo = namedNumber("证件号码", "810000199408230021");
+const numericNo = namedNumber("证件号码", "12345678");
+
+// 单独走 worker 的编号回填，避免本地规则先匹配后跳过来源核对。
+function checkDocumentFields(fields, type, source, accepted = true) {
+  const resume = [...idResume(type), source];
+  const worker = loadWorker(() => {});
+  const catalog = worker.buildCatalog(resume);
+  const expected = accepted ? [{ fieldId: "no", value: source.value }] : [];
+  for (const input of fields) {
+    const field = textField("no", "", typeof input === "string" ? { label: input } : input);
+    const found = worker.refMatches([{ fieldId: "no", ref: `r${resume.length}` }], [field], catalog);
+    const ai = helpers.filterValidMatches([field], found);
+    const local = helpers.localRuleMatches([field], resume, require("../extension/profile-fields.js"));
+    assert.deepEqual([local, JSON.parse(JSON.stringify(ai))], [expected, expected], JSON.stringify(input));
+  }
+}
+
+const mixedQuestions = ["身份证/护照号码", "身份证号/护照号", "身份证或护照号码", "身份证（护照）号码", "身份证/护照/通行证号码",
+  "身份证号码（外籍填护照号码）", "身份证号（港澳台填通行证号）", "证件号码（如护照号）", "ID Number / Passport Number",
+  "护照/身份证号码", "护照或身份证号", "证件号码（身份证/护照）", "身份证件号码", "身份证明号码"];
+for (const [type, source] of [["居民身份证", residentNo], ["护照", passportNo], ["回乡证", homeNo]]) {
+  test(`#728 revised: mixed document questions accept ${type}`, () => {
+    checkDocumentFields(mixedQuestions, type, namedNumber("证件号码", source.value));
+  });
+}
+
+test("#728 revised: mixed questions use generic source priority, aliases keep one kind", () => {
+  const resume = [...idResume("居民身份证"), passportNo, residentNo];
+  assert.deepEqual(numberMatches("身份证号/护照号", resume), [{ fieldId: "no", value: residentNo.value }]);
+  assert.equal(helpers.writeCheck({ label: "身份证号/护照号" }, [passportNo], passportNo.value, { resumeFields: resume }), "sensitive_field");
+  const hk = "港澳居民来往内地通行证（回乡证）号码";
+  const tw = "台湾居民来往大陆通行证（台胞证）号码";
+  checkDocumentFields([hk], "回乡证", homeNo);
+  checkDocumentFields([tw], "台胞证", numericNo);
+  checkDocumentFields([hk, "护照号码", "护照号（须与护照照片一致）", "通行证号码"], "居民身份证", residentNo, false);
+  checkDocumentFields([tw, "身份证号码（须与身份证照片一致）"], "回乡证", homeNo, false);
+});
+
+test("#728 revised: generic number fields retain 8 and 10 digit permit numbers", () => {
+  for (const type of ["回乡证", "台胞证", "通行证"]) {
+    for (const value of ["12345678", "1234567801"]) checkDocumentFields(["证件号码"], type, namedNumber("证件号码", value));
+  }
+});
+
+test("#728 revised: a Taiwan permit number may include its two digit issue count", () => {
+  const source = namedNumber("证件号码", "1234567801");
+  checkDocumentFields(["台胞证号", "台湾居民来往大陆通行证号码", "通行证号码"], "台胞证", source);
+  assert.equal(helpers.isValueValidForField({ label: "回乡证号" }, source.value), false);
+  assert.equal(helpers.isValueValidForField({ label: "台胞证号" }, "123456789"), false);
+});
+
+test("#728 revised: passport identifiers normalize differently from visible wording", () => {
+  for (const attr of ["name", "idAttr"]) {
+    checkDocumentFields(["passportNumberInput", "passportNo1", "passport_no_1", "user.passport.number", "passport[number]"]
+      .map(value => ({ [attr]: value })), "护照", passportNo);
+  }
+  for (const attr of ["label", "ariaLabel", "placeholder"]) {
+    checkDocumentFields([{ [attr]: "Passport No. (Required)" }], "护照", passportNo);
+    checkDocumentFields([{ [attr]: "Passport Notes" }, { [attr]: "Passport / No" }], "护照", passportNo, false);
+  }
+});
+
+test("#728 revised: 编号 also identifies a passport or permit number", () => {
+  checkDocumentFields(["护照编号"], "", passportNo);
+  checkDocumentFields(["通行证编号"], "", homeNo);
+  checkDocumentFields(["护照编号", "通行证编号"], "居民身份证", residentNo, false);
+});
+
 for (const [type, items, selected, chosen, blocked] of [
   ["居民身份证", [passportNo, residentNo], "居民身份证", residentNo],
   ["居民身份证", [homeNo, residentNo], "居民身份证", residentNo],
@@ -1052,7 +1120,7 @@ for (const [type, items, selected, chosen, blocked] of [
   ["护照", [namedNumber("护照号", residentNo.value), passportNo], "护照", passportNo],
   ["护照", [residentNo, namedNumber("证件号码", passportNo.value)], "护照", passportNo],
   ["回乡证", [residentNo, homeNo], "回乡证", homeNo],
-  ["回乡证", [namedNumber("证件号码", "12345678"), homeNo], "回乡证", homeNo],
+  ["回乡证", [numericNo, homeNo], "回乡证", numericNo],
   ["回乡证", [residentNo, namedNumber("证件号码", homeNo.value)], "回乡证", homeNo],
   ["居民身份证", [residenceNo, residentNo], "居民身份证", residentNo],
   ["台胞证", [homeNo, namedNumber("通行证号", "12345678")], "台胞证", namedNumber("通行证号", "12345678")],
