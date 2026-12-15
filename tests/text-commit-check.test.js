@@ -498,7 +498,9 @@ test("#405 what counts as a number safe to take out", async (t) => {
     ["期望月薪", 'type="number"', "20万", null],
     ["期望月薪", 'type="number"', "8000-10000", null],
     ["工作年限", 'inputmode="numeric"', "3年以上", null],
-    ["GPA", 'inputmode="decimal"', "3.8/4.0", null],
+    // #717 #718 绩点框收到「绩点/满分」拆出绩点写入；排名等多数字写法仍不拆。
+    ["GPA", 'inputmode="decimal"', "3.8/4.0", "3.8"],
+    ["专业排名", 'inputmode="decimal"', "3/120", null],
     ["期望月薪", 'inputmode="numeric"', "面议", null],
     ["专业排名", 'type="number"', "前10%", null]
   ];

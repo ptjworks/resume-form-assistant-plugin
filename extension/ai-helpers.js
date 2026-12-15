@@ -298,7 +298,14 @@
     datePart,
     catalogKeys,
     maskResumeValues,
-    looseText
+    looseText,
+    parseGpaScale,
+    gpaFieldRole,
+    isGpaValueField,
+    isGpaMaxField,
+    gpaMaxChoiceValue,
+    findGpaPairs,
+    completeGpaMatches
   };
 
   globalScope.ResumeProAIHelpers = helpers;
@@ -1060,7 +1067,9 @@
       // 学校名取自这一段的每一项，学校名下存的联系电话不该替学校那项拦下学校。
       return sources.some((source) => !writeCheck(field, [{ ...source, record: records.records.get(source) || null }], match.value, context));
     });
-    return [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
+    const combined = [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
+    const completed = completeGpaMatches(safe, combined, new Set(combined.map((match) => match.fieldId)), context);
+    return [...completed.matches, ...completed.added];
   }
 
   // #581 这些基础题的「我的信息」字段已有明确含义：按完整题目比，资料有两个不同答案或题目属于重复条目时交给 AI。
@@ -2044,7 +2053,14 @@
       const mode = text.includes("非全日制") ? "非全日制" : text.includes("全日制") ? "全日制" : "";
       if (mode && mode !== text && findSelectOptionIndex(field.options, value) < 0 && findSelectOptionIndex(field.options, mode) >= 0) return mode;
     }
-    if (inferFieldSemantic(field) !== "gender" || !hasRealOptions(field) || findSelectOptionIndex(field.options, value) >= 0) return value;
+    if (inferFieldSemantic(field) !== "gender" || !hasRealOptions(field) || findSelectOptionIndex(field.options, value) >= 0) {
+      // #717 #718 满分绩点下拉按数值精确对上（4 = 4.0 = 4.00、百分制 = 100），避免按包含关系误选「4.5分制」。
+      if (hasRealOptions(field) && ["max", "bare-max"].includes(gpaFieldRole(field))
+        && canonicalDecimal(String(value ?? "").normalize("NFKC").trim())) {
+        return gpaMaxChoiceValue({ ...field, inputType: field.inputType || "select" }, value);
+      }
+      return value;
+    }
     const text = normalizeText(value);
     const letter = GENDER_LETTERS.find(([, words]) => words.includes(text))?.[0];
     return letter && findSelectOptionIndex(field.options, letter) >= 0 ? letter : value;
@@ -2627,5 +2643,271 @@
       }
       return done.get(slot);
     });
+  }
+
+  // #717 #718 绩点与满分拆写：识别「绩点 + 满分」合写（如 3.8/4.0、3.8／4、3.8（满分 4.0）、88.5/100），
+  // 排除排名写法（3/120、前 10%、低数字/100）和日期写法（03/04、2024/09）。
+  const GPA_WORD = /绩点|(?<![a-z])c?gpa(?![a-z])/i;
+  const GPA_RANK_WORD = /排名|名次|(?<![a-z])rank(?:ing)?(?![a-z])/i;
+  // 括号里带具体分制数字的说明（「绩点（满分4.0，如3.8）」「GPA (out of 4.0, e.g. 3.8)」「平均绩点（4分制）」）是在说明本框分制，不是在问满分。
+  const GPA_SCALE_CONTENT = /(?:满分(?:绩点|值)?|满)\s*(?:为|是)?\s*[:：]?\s*\d|(?<![a-z])(?:out\s+of|max(?:imum)?|scale)\s*[:：]?\s*\d|\d(?:\.\d+)?\s*(?:分?制|scale\b)|百分制/i;
+  // 同时问绩点和满分的单框（「绩点/满分」「GPA/满分」）不当成满分框，也不在配对层主动拆。
+  const GPA_COMBINED_LABEL = /(?:绩点|(?<![a-z])c?gpa)\s*[/、]\s*(?:满分|满绩|总绩点|分制|scale|max)|(?:满分|满绩|分制)\s*[/、]\s*(?:绩点|(?<![a-z])c?gpa)/i;
+  const GPA_MAX_WORD = /满分(?!\s*(?:绩点|值)?\s*(?:为|是)?\s*[:：]?\s*\d)|满绩|(?<!\d\s*)分制|绩点制|(?<![a-z])c?gpa\s*制|最高绩点|最大绩点|绩点上限|(?<![a-z])c?gpa\s*上限|绩点总分|(?<![a-z])c?gpa\s*总分|(?<![a-z])(?:max(?:imum)?|full)\s*c?gpa(?![a-z])(?!\s*[:：]?\s*\d)|(?<![a-z])c?gpa\s*(?:scale(?!\s*[:：]?\s*\d)|max(?:imum)?(?!\s*[:：]?\s*\d)|full|base|out\s*of(?!\s*\d))(?![a-z])/i;
+  const BARE_MAX_LABEL = /^(?:满分(?:值|标准)?|满绩点?|分制|(?<![a-z])(?:max(?:imum)?|scale|out\s*of|full\s*(?:mark|score)s?)(?![a-z]))$/i;
+  const PLACEHOLDER_ASKS_MAX = /^(?:请)?(?:输入|填写|选择|填)? ?(?:(?:c?gpa|绩点) ?)?(?:满分(?:绩点|值)?(?! ?(?:为|是)? ?:? ?\d)|满绩点?|(?<!\d ?)分制|绩点制|(?<![a-z])c?gpa ?制|最高绩点|max(?:imum)?(?: ?c?gpa)?(?! ?:? ?\d)|full ?c?gpa|(?:c?gpa ?)?scale|out of(?! \d))/i;
+  const GPA_VALUE_NUM = "(?:0|[1-9]\\d*)(?:\\.\\d{1,4})?";
+  const GPA_VALUE_RANK = /排名|名次|前|第|人|%|(?<![a-z])(?:top|rank)(?![a-z])/i;
+  const GPA_VALUE_PREFIX = /^(?:(?:平均(?:学分)?|累计|总)?绩点|c?gpa)(?: ?:)? ?/i;
+  // parseGpaScale 先把连续空白压成单个空格，以下正则只用单个可选空格，避免重叠重复回溯。
+  const GPA_SLASH_RE = new RegExp(`^(${GPA_VALUE_NUM})(?: ?分)? ?\\/ ?(?:(?:满分(?:绩点)?|总分|满)(?: ?[为是])?(?: ?:)? ?)?(${GPA_VALUE_NUM})(?: ?(?:分?制|分|scale))?$`, "i");
+  const GPA_PAREN_MAX_RE = new RegExp(`^(${GPA_VALUE_NUM})(?: ?分)? ?\\( ?(?:(?:满分(?:绩点)?|总分|总绩点|max(?:imum)?|full(?: c?gpa)?|scale)(?: ?[为是])?(?: ?:)? ?(${GPA_VALUE_NUM})(?: ?(?:分?制|分))?|(${GPA_VALUE_NUM})(?: ?(?:分?制|scale))|out of (${GPA_VALUE_NUM})|(百分制)) ?\\)$`, "i");
+  const GPA_INLINE_MAX_RE = new RegExp(`^(${GPA_VALUE_NUM})(?: ?分)?(?: ?[,;、] ?| )(?:(?:满分(?:绩点)?|总分|总绩点|max(?:imum)?|full(?: c?gpa)?)(?: ?[为是])?(?: ?:)? ?(${GPA_VALUE_NUM})(?: ?(?:分?制|分))?|out of (${GPA_VALUE_NUM})|(${GPA_VALUE_NUM})(?: ?(?:分制|scale)))$`, "i");
+  const GPA_VALUE_INPUT_TYPES = new Set(["text", "number", "search"]);
+  const GPA_MAX_INPUT_TYPES = new Set(["text", "number", "search", "select", "radio"]);
+  const GPA_MAX_CONTROL_KINDS = new Set(["text", "native-select", "custom-select", "select", "radio"]);
+  const GPA_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+  const GPA_OPTION_RANGE_RE = /以上|以下|大于|小于|超过|不足|[<>≥≤~～\-—–]/;
+
+  function canonicalDecimal(text) {
+    const raw = String(text ?? "").trim();
+    if (!GPA_DECIMAL_RE.test(raw)) return "";
+    const neg = raw.startsWith("-");
+    const unsigned = neg ? raw.slice(1) : raw;
+    const dot = unsigned.indexOf(".");
+    const normalized = dot < 0 ? unsigned : unsigned.slice(0, dot) + unsigned.slice(dot).replace(/0+$/, "").replace(/\.$/, "");
+    return neg && normalized !== "0" ? `-${normalized}` : normalized;
+  }
+
+  function parseGpaScale(value) {
+    const raw = String(value ?? "").normalize("NFKC").replace(/\s+/g, " ").trim();
+    if (!raw || GPA_VALUE_RANK.test(raw)) return null;
+    const body = raw.replace(GPA_VALUE_PREFIX, "").trim();
+    if (!body) return null;
+    let gpa = "";
+    let max = "";
+    let explicitMax = false;
+    let hit = GPA_SLASH_RE.exec(body);
+    if (hit) {
+      gpa = hit[1];
+      max = hit[2];
+      explicitMax = /满分|总分|满|制|scale/i.test(body);
+    } else if ((hit = GPA_PAREN_MAX_RE.exec(body))) {
+      gpa = hit[1];
+      max = hit[5] ? "100" : (hit[2] || hit[3] || hit[4]);
+      explicitMax = true;
+    } else if ((hit = GPA_INLINE_MAX_RE.exec(body))) {
+      gpa = hit[1];
+      max = hit[2] || hit[3] || hit[4];
+      explicitMax = true;
+    } else {
+      return null;
+    }
+    const gpaNum = Number(gpa);
+    const maxNum = Number(max);
+    if (!Number.isFinite(gpaNum) || !Number.isFinite(maxNum) || gpaNum <= 0 || gpaNum > maxNum) return null;
+    const smallScale = maxNum <= 10 && (explicitMax ? maxNum > 0 : maxNum >= 3);
+    // 百分制（满分 100）：未写明「满分」时排除「3/100」这类低数字排名写法。
+    const hundredScale = maxNum === 100 && (explicitMax || gpaNum >= 40);
+    if (!smallScale && !hundredScale) return null;
+    return { gpa, max };
+  }
+
+  function cleanGpaHint(text) {
+    return questionText(text).normalize("NFKC").replace(/\s+/g, " ").trim();
+  }
+
+  function stripGpaScaleNotes(text) {
+    return text.replace(/\([^()]*\)/g, (part) => (GPA_SCALE_CONTENT.test(part) ? " " : part));
+  }
+
+  function stripGpaLabelNoise(text) {
+    return text.replace(/\([^()]*\)/g, " ").replace(/[\s:：*＊,，.。;；()（）\[\]【】\-—–_]+/g, " ").trim();
+  }
+
+  // 返回 "gpa"（问绩点值）、"max"（明确问满分绩点/分制）、"bare-max"（只写「满分」「分制」等，仅在同组紧邻绩点框时算满分框）或 ""。
+  // 只看题目、aria-label、占位文字，不看 name / id。
+  function gpaFieldRole(field) {
+    const label = cleanGpaHint(field?.label);
+    const aria = cleanGpaHint(field?.ariaLabel);
+    const placeholder = cleanGpaHint(field?.placeholder);
+    const classify = (text, isPlaceholder = false) => {
+      if (!text || GPA_RANK_WORD.test(text) || GPA_COMBINED_LABEL.test(text)) return "";
+      const withoutNote = stripGpaScaleNotes(text);
+      if (isPlaceholder) {
+        const main = withoutNote.replace(/\([^()]*\)/g, " ").trim();
+        if (PLACEHOLDER_ASKS_MAX.test(main)) return GPA_WORD.test(text) ? "max" : "bare-max";
+        return GPA_WORD.test(text) ? "gpa" : "";
+      }
+      if (GPA_MAX_WORD.test(withoutNote)) {
+        if (GPA_WORD.test(withoutNote) || /满绩|绩点制|最高绩点|最大绩点|绩点上限|绩点总分/i.test(withoutNote)) return "max";
+        return BARE_MAX_LABEL.test(stripGpaLabelNoise(withoutNote)) ? "bare-max" : "";
+      }
+      if (GPA_WORD.test(withoutNote)) return "gpa";
+      return BARE_MAX_LABEL.test(stripGpaLabelNoise(withoutNote)) ? "bare-max" : "";
+    };
+    const labelFromPlaceholder = Boolean(label && placeholder && label === placeholder);
+    let fromLabel = classify(label, labelFromPlaceholder);
+    if (!fromLabel && labelFromPlaceholder && BARE_MAX_LABEL.test(stripGpaLabelNoise(label))) {
+      fromLabel = "bare-max";
+    }
+    if (fromLabel === "max") return "max";
+    if (fromLabel === "bare-max") return GPA_WORD.test(aria) || GPA_WORD.test(placeholder) ? "max" : "bare-max";
+    if (fromLabel === "gpa") {
+      // 题目是泛称「绩点」但 aria-label / 占位明确要填满分时，按满分框认。
+      const ariaRole = classify(aria, false);
+      if (ariaRole === "max" || ariaRole === "bare-max") return "max";
+      const phRole = classify(placeholder, true);
+      if (phRole === "max" || phRole === "bare-max") return "max";
+      return "gpa";
+    }
+    if (label && (GPA_RANK_WORD.test(label) || GPA_COMBINED_LABEL.test(label))) return "";
+    const fromAria = classify(aria, false);
+    if (fromAria) return fromAria === "bare-max" && label ? "" : fromAria;
+    const fromPlaceholder = classify(placeholder, true);
+    return fromPlaceholder === "bare-max" && label ? "" : fromPlaceholder;
+  }
+
+  function isGpaValueField(field) {
+    if (!field || field.multiple === true || field.cascade === true || field.cascadeGroup !== undefined) return false;
+    if (field.controlKind && field.controlKind !== "text") return false;
+    return GPA_VALUE_INPUT_TYPES.has(String(field.inputType || "text").toLowerCase());
+  }
+
+  function isGpaMaxField(field) {
+    if (!field || field.multiple === true || field.cascade === true || field.cascadeGroup !== undefined) return false;
+    if (field.controlKind && !GPA_MAX_CONTROL_KINDS.has(field.controlKind)) return false;
+    return GPA_MAX_INPUT_TYPES.has(String(field.inputType || "text").toLowerCase());
+  }
+
+  function optionGpaScale(text) {
+    const raw = String(text ?? "").normalize("NFKC").trim();
+    if (!raw || GPA_OPTION_RANGE_RE.test(raw)) return "";
+    const nums = raw.match(/(?:0|[1-9]\d*)(?:\.\d+)?/g) || [];
+    if (!nums.length) return /百分制/.test(raw) ? "100" : "";
+    const unique = new Set(nums.map(canonicalDecimal).filter(Boolean));
+    return unique.size === 1 ? [...unique][0] : "";
+  }
+
+  function gpaMaxChoiceValue(field, max) {
+    if (!["select", "radio"].includes(field?.inputType) || !hasRealOptions(field)) return max;
+    const raw = String(max ?? "").normalize("NFKC").trim();
+    const target = canonicalDecimal(raw);
+    if (!target) return "";
+    const usable = [];
+    for (const option of field.options) {
+      if (isPlaceholderOption(option)) continue;
+      const text = String(typeof option === "object" && option !== null ? (option.text ?? "") : option ?? "").trim();
+      const value = String(typeof option === "object" && option !== null ? (option.value ?? "") : option ?? "").trim();
+      if (!text && !value) continue;
+      usable.push({ text, value, normText: text.normalize("NFKC"), normValue: value.normalize("NFKC"), scale: optionGpaScale(text || value) });
+    }
+    // 值与选项文字或 value 完全相同时优先采用（如同时存在「4」和「4.0」）；排除枚举 value 撞号但文字是别的分制或「其他」的项。
+    const exactText = usable.filter((item) => item.normText && item.normText === raw);
+    if (exactText.length === 1) return exactText[0].text;
+    if (exactText.length > 1) return "";
+    const exactValue = usable.filter((item) => item.normValue && item.normValue === raw
+      && (!item.text || item.scale === target
+        || (!item.scale && !/^(?:其他|其它|无|other|none)$/i.test(item.normText)
+          && !usable.some((other) => other !== item && other.scale === target))));
+    if (exactValue.length === 1) return exactValue[0].value;
+    if (exactValue.length > 1) return "";
+    const hits = usable.filter((item) => item.scale === target);
+    return hits.length === 1 ? (hits[0].text || hits[0].value) : "";
+  }
+
+  function findGpaPairs(formFields) {
+    const list = Array.isArray(formFields) ? formFields : [];
+    const pairs = [];
+    const byPairId = new Map();
+    const domChecked = new Set();
+    for (const field of list) {
+      if (!field?.fieldId || !field.gpaPair) continue;
+      domChecked.add(field.fieldId);
+      const { id, role } = field.gpaPair;
+      if (!id || (role !== "gpa" && role !== "max")) continue;
+      if (!byPairId.has(id)) byPairId.set(id, { gpa: [], max: [] });
+      byPairId.get(id)[role].push(field);
+    }
+    const pairedIds = new Set();
+    for (const group of byPairId.values()) {
+      if (group.gpa.length === 1 && group.max.length === 1
+        && isGpaValueField(group.gpa[0]) && isGpaMaxField(group.max[0])) {
+        pairs.push({ gpa: group.gpa[0], max: group.max[0] });
+        pairedIds.add(group.gpa[0].fieldId);
+        pairedIds.add(group.max[0].fieldId);
+      }
+    }
+    // 未带 DOM 配对信息的字段（如直接传入字段描述）：按同分组、同条目和相邻位置配对。
+    const roles = list.map((field) => (field?.fieldId && !domChecked.has(field.fieldId) ? gpaFieldRole(field) : ""));
+    const sameGroup = (a, b) => {
+      if (normalizeText(a?.group) !== normalizeText(b?.group)) return false;
+      if ((a?.recordIndex || b?.recordIndex) && a?.recordIndex !== b?.recordIndex) return false;
+      if (a?.repeatIndex && b?.repeatIndex && a.repeatIndex !== b.repeatIndex) return false;
+      return true;
+    };
+    const isGpaAt = (idx) => roles[idx] === "gpa" && !pairedIds.has(list[idx].fieldId) && isGpaValueField(list[idx]);
+    const isMaxAt = (idx, allowBare) => (roles[idx] === "max" || (allowBare && roles[idx] === "bare-max"))
+      && !pairedIds.has(list[idx].fieldId) && isGpaMaxField(list[idx]);
+    for (let i = 0; i < list.length; i += 1) {
+      if (!isGpaAt(i)) continue;
+      const neighbors = [i + 1, i - 1].filter((j) => j >= 0 && j < list.length && isMaxAt(j, true) && sameGroup(list[i], list[j]));
+      if (!neighbors.length) continue;
+      const picked = neighbors.length === 2 && roles[neighbors[1]] === "max" && roles[neighbors[0]] !== "max" ? neighbors[1] : neighbors[0];
+      pairs.push({ gpa: list[i], max: list[picked] });
+      pairedIds.add(list[i].fieldId);
+      pairedIds.add(list[picked].fieldId);
+    }
+    for (let i = 0; i < list.length; i += 1) {
+      if (!isGpaAt(i) || !normalizeText(list[i]?.group)) continue;
+      const sameGpa = list.filter((f, idx) => isGpaAt(idx) && sameGroup(list[i], f));
+      const sameMax = list.filter((f, idx) => isMaxAt(idx, false) && sameGroup(list[i], f));
+      if (sameGpa.length === 1 && sameMax.length === 1) {
+        pairs.push({ gpa: sameGpa[0], max: sameMax[0] });
+        pairedIds.add(sameGpa[0].fieldId);
+        pairedIds.add(sameMax[0].fieldId);
+      }
+    }
+    return pairs;
+  }
+
+  // #717 #718 同组有满分绩点框时：把绩点框的「a/b」拆成 a；满分框未填时补 b（标出 gpaScaleFrom，写前复查已有值不动）。
+  // 同组满分框若也被配成了「a/b」合写，一并只留 b。
+  function completeGpaMatches(formFields, matches, excludedIds = new Set(), context = {}) {
+    const fields = Array.isArray(formFields) ? formFields : [];
+    const list = Array.isArray(matches) ? matches : [];
+    if (!fields.length || !list.length) return { matches: list, added: [] };
+    const byId = new Map(fields.map((field) => [field.fieldId, field]));
+    const pairs = findGpaPairs(fields);
+    const maxByGpa = new Map(pairs.map((pair) => [pair.gpa.fieldId, pair.max]));
+    const pairedMaxIds = new Set(pairs.map((pair) => pair.max.fieldId));
+    const added = [];
+    const addedIds = new Set();
+    const updated = list.map((match) => {
+      if (!match || match.blocked) return match;
+      const field = byId.get(match.fieldId);
+      if (!field) return match;
+      const parsed = parseGpaScale(match.value);
+      if (!parsed) return match;
+      const maxField = maxByGpa.get(field.fieldId);
+      if (maxField) {
+        if (!excludedIds.has(maxField.fieldId) && !addedIds.has(maxField.fieldId)) {
+          const maxValue = gpaMaxChoiceValue(maxField, parsed.max);
+          if (maxValue && isValueValidForField(maxField, maxValue) && !writeCheck(maxField, [], maxValue, context)) {
+            added.push({ fieldId: maxField.fieldId, value: maxValue, gpaScaleFrom: field.fieldId });
+            addedIds.add(maxField.fieldId);
+          }
+        }
+        return { ...match, value: parsed.gpa };
+      }
+      if ((pairedMaxIds.has(field.fieldId) || gpaFieldRole(field) === "max") && isGpaMaxField(field)) {
+        const maxValue = gpaMaxChoiceValue(field, parsed.max);
+        if (maxValue && isValueValidForField(field, maxValue)) {
+          return { ...match, value: maxValue };
+        }
+      }
+      return match;
+    });
+    return { matches: updated, added };
   }
 })(typeof self !== "undefined" ? self : globalThis);
