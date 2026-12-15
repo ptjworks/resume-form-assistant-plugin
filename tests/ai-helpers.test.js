@@ -1028,6 +1028,39 @@ test("id type: a blocked match survives the validity filter and keeps the field 
   assert.deepEqual(JSON.parse(JSON.stringify(result.matches)), [{ fieldId: "type", value: "护照", blocked: "id_type_mismatch" }]);
 });
 
+// #718：证件种类下拉和号码框共用「证件号码」题目时，按占位、aria-label 或选项改判成 id_type。
+test("#718 a choice field labeled 证件号码 becomes id_type when hints or options show ID types", () => {
+  const kind = (field) => helpers.inferFieldSemantic(field);
+  // 题目写证件号码、占位或 aria-label / name 写证件类型的下拉判成 id_type。
+  assert.equal(kind({ label: "证件号码", placeholder: "选一种证件类型", inputType: "select", options: [] }), "id_type");
+  assert.equal(kind({ label: "证件号码", ariaLabel: "请选择证件种类", inputType: "select", options: [] }), "id_type");
+  assert.equal(kind({ label: "证件号码", placeholder: "请选择", name: "idType", inputType: "select", options: [] }), "id_type");
+  // 题目写证件号码、选项是证件名称的下拉或单选判成 id_type。
+  assert.equal(kind({ label: "证件号码", placeholder: "请选择", inputType: "select", options: options(["请选择", "身份证", "护照"]) }), "id_type");
+  assert.equal(kind({ label: "证件号码", inputType: "radio", options: options(["居民身份证", "护照", "回乡证"]) }), "id_type");
+  assert.equal(kind({ label: "证件号码", inputType: "select", options: options(["请选择证件种类"]) }), "id_type");
+  // 选项看不出、文字也没提证件类型的下拉不硬改。
+  assert.equal(kind({ label: "证件号码", placeholder: "请选择", inputType: "select", options: options(["请选择", "甲", "乙"]) }), "id_number");
+  // 题目写证件号码的输入框（含占位写「请先选择证件类型」）仍是 id_number。
+  assert.equal(kind({ label: "证件号码", inputType: "text" }), "id_number");
+  assert.equal(kind({ label: "证件号码", placeholder: "请先选择证件类型", inputType: "text" }), "id_number");
+
+  // 改判后走现有 #429 逻辑：按 18 位身份证号能选中「身份证」，同表号码框照填号码。
+  const dropdown = idTypeField(["请选择", "身份证", "护照"], { label: "证件号码", placeholder: "选一种证件类型" });
+  const numberBox = textField("no", "证件号码", { placeholder: "请先选择证件类型" });
+  const idNumber = "11010519491231002X";
+  assert.deepEqual(helpers.buildRuleBasedMatches([dropdown, numberBox], idResume("", idNumber)), [
+    { fieldId: "type", value: "居民身份证" },
+    { fieldId: "no", value: idNumber }
+  ]);
+  assert.equal(dropdown.options[helpers.findSelectOptionIndex(dropdown.options, "居民身份证")].text, "身份证");
+
+  // 写入核对会拦住往改判后的下拉里写证件号码，号码框照常放行。
+  const source = [{ group: "基本信息", key: "证件号码", value: idNumber }];
+  assert.equal(helpers.writeCheck(dropdown, source, idNumber), "sensitive_field");
+  assert.equal(helpers.writeCheck(numberBox, source, idNumber), "");
+});
+
 // #429 C20：日期的哪一头、哪一部分，题目写在 name、id、aria-label 上的也认。
 test("a date part reads which end of a span to take from the name or id when the label does not say it", () => {
   assert.equal(helpers.datePart("2019.09-2023.06", "month", { label: "月", name: "graduationMonth", options: [] }), "06");
