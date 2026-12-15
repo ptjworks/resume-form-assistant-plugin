@@ -253,6 +253,7 @@
     localRuleMatches,
     isFamilySection,
     familyRecordFields,
+    completeBirthDay,
     hasNamedPersonScope,
     personReferenceFits,
     writeCheck,
@@ -1180,6 +1181,25 @@
       const row = index ? numbered.get(index) : indexes.get(role[1] + role[2]);
       return row ? [[field, { index: row, label }]] : [];
     }));
+  }
+
+  // #727 「我的信息」里的生日只到年月。资料里本人的 18 位身份证号有效、又是同一个月的，按号码补上日，
+  // 要到日的框不用按 1 日填：北森填了证件号码，会把生日改成号码里的那天。
+  // 返回 { fields, date, month }：date 是号码里的生日（没有，或几个号码不一样时是空的），month 是补日之前的原文（没补时是空的）。
+  function completeBirthDay(resumeFields) {
+    const own = (item) => !personScope(normalizeText([item?.group, item?.key].filter(Boolean).join(" "))).length;
+    const dates = new Set(resumeFields.filter((item) => idNumberInfo(item?.value)?.valid && own(item))
+      .map((item) => String(item.value).replace(/\s/g, "").replace(/^\d{6}(\d{4})(\d{2})(\d{2}).*$/, "$1-$2-$3")));
+    const date = dates.size === 1 ? [...dates][0] : "";
+    let month = "";
+    const fields = !date ? resumeFields : resumeFields.map((item) => {
+      if (resumeKeyType(item?.key) !== "birth_date" || !own(item)) return item;
+      const parsed = parseDateParts(String(item.value ?? ""));
+      if (!parsed || parsed.day || `${parsed.year}-${pad2(parsed.month)}` !== date.slice(0, 7)) return item;
+      month ||= String(item.value).trim();
+      return { ...item, value: date };
+    });
+    return { fields, date, month };
   }
 
   function hasNamedPersonScope(field) {

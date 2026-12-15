@@ -1059,6 +1059,63 @@ test("an ID type the number contradicts is left empty and reported, not sent to 
   assert.match(report, /^- 证件类型: select form=select reason=id_type_mismatch$/m);
 });
 
+// #727 北森的表单：填了证件号码，页面按号码改生日（不补零）和性别，不管原来有没有内容。号码是按规则算出来的虚构号码。
+const BIRTH = input("birth", "出生日期").replace("<input", '<input placeholder="YYYY-MM-DD"');
+const GENDER = item("sex", "性别", '<select id="sex" name="sex"><option value="">请选择</option><option value="1">男</option><option value="2">女</option></select>');
+function linkedPage(t, body, birth, number = "110101200105120011") {
+  const p = page(t, body, { resume: [["基本信息", "出生年月", birth], ["基本信息", "证件号码", number], ...RESUME] });
+  const at = (id) => p.w.document.getElementById(id);
+  at("idNo").addEventListener("input", () => {
+    const [, y, m, d] = /^\d{6}(\d{4})(\d{2})(\d{2})/.exec(at("idNo").value);
+    at("birth").value = `${y}/${Number(m)}/${Number(d)}`;
+    if (at("sex")) at("sex").value = Number(at("idNo").value[16]) % 2 ? "1" : "2";
+  });
+  return p;
+}
+async function runLinked(p) {
+  const running = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  p.worker.calls[0].reply();
+  return running;
+}
+
+for (const [order, body] of [["after", BIRTH + input("idNo", "证件号码") + GENDER], ["before", input("idNo", "证件号码") + BIRTH + GENDER]]) {
+  test(`#727 a page that rewrites the birthday from an ID number ${order} it keeps the fill going`, async (t) => {
+    const p = linkedPage(t, body + input("school", "毕业院校"), "2001.05");
+    const result = await runLinked(p);
+    assert.deepEqual(["sex", "idNo", "school"].map(p.value), ["1", "110101200105120011", "示例大学"]);
+    assert.match(p.value("birth"), /^2001[-/]0?5[-/]12$/, "the day comes from the ID number, not day 1");
+    assert.equal(result.outcome, "success", p.ui.diag.value);
+    assert.equal(p.ui.status.textContent, "已填写 4 个字段。");
+  });
+
+  test(`#727 a birthday the ID number ${order} it contradicts is reported as such`, async (t) => {
+    const p = linkedPage(t, body + input("school", "毕业院校"), "2001.04");
+    const result = await runLinked(p);
+    assert.equal(p.value("birth"), "2001/5/12", "what the page derived stays");
+    assert.equal(p.value("school"), "示例大学", "the rest is still filled");
+    assert.equal(result.filledCount, 3);
+    assert.equal(p.ui.status.textContent, "已填写 3 个字段。1 项没填上：出生日期（和证件号码对不上），请手动补上。");
+    assert.match((await p.report()).diagnosticsReport, /^- 出生日期: input\[text\].* reason=id_type_mismatch$/m);
+  });
+}
+
+test("#727 a user's own edit during the fill still stops it", async (t) => {
+  const p = page(t, input("idNo", "证件号码") + BIRTH + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("birth").value = "1999-09-09"; });
+  await runLinked(p);
+  assert.equal(p.value("birth"), "1999-09-09");
+  assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
+});
+
+test("#727 the day from the ID number reaches a native date input, and a year-month question keeps the year and month", async (t) => {
+  const p = page(t, input("birth", "生日", { type: "date" }) + input("ym", "出生年月") + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "生日", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  await runLinked(p);
+  assert.deepEqual(["birth", "ym"].map(p.value), ["2001-05-12", "2001.05"]);
+});
+
 test("a contradicted ID type that already has a value asks no overwrite question and stays as it is", async (t) => {
   const resume = [["基本信息", "证件类型", "护照"], ["基本信息", "证件号码", "11010519491231002X"], ...RESUME];
   const p = page(t, ID_PAGE("1"), { resume, confirm: () => false });

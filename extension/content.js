@@ -114,7 +114,7 @@
     operation_failed: "控件操作失败",
     probe_restore_failed: "没能撤回插件写进去的内容",
     cancelled: "填写已停止",
-    // #429 本地规则特意不填的（ai-helpers.js 的 blocked）。
+    // #429 本地规则特意不填的（ai-helpers.js 的 blocked）；#727 网页按证件号码改了生日、和资料里的不一样。
     id_type_mismatch: "和证件号码对不上"
   };
   let shadowRoot = null;
@@ -4398,9 +4398,11 @@
       if (!assisted) closeProfileOffer();
       // 模板字段在前并且优先；「我的信息」只补模板里没有的字段名。
       const templateFields = activeTemplate ? flattenTemplateFields(activeTemplate) : [];
-      const resumeFields = self.ResumeProProfile
+      const mergedFields = self.ResumeProProfile
         ? self.ResumeProProfile.mergeResumeFields(templateFields, profileFields)
         : templateFields;
+      const ownBirth = self.ResumeProAIHelpers?.completeBirthDay?.(mergedFields) || { fields: mergedFields, date: "", month: "" };
+      const resumeFields = ownBirth.fields;
       // #429：页面上有问到对方公司的题，才去读这个网站记住的回答，并进资料（本网站回答组，只按题目原样比）。
       // 辅助新增不收起上一轮的保存候选，候选按的那份网站回答也留着用。
       if (!assisted) state.siteAnswers = null;
@@ -4633,6 +4635,9 @@
             nodes: fieldNodes(entry), ...privateOptions(entry, meta, label, kind, null) });
         }
       };
+      // #727 生日题显示的是身份证号里的生日，和资料要填的不是同一天：网页按证件号码改的，不是没写上。
+      const showsIdBirth = (entry, meta, value) => Boolean(ownBirth.date) && value !== ownBirth.date && value !== ownBirth.month
+        && self.ResumeProAIHelpers.inferFieldSemantic(meta) === "birth_date" && showsFilledValue(entry, ownBirth.date);
       let controlsRechecked = false;
       recheckVerifiedControls = () => {
         if (controlsRechecked) return;
@@ -4654,8 +4659,10 @@
               fallbackFilled = Math.max(0, fallbackFilled - 1);
               fallbackGaveUp.verify_failed = (fallbackGaveUp.verify_failed || 0) + 1;
             }
+            if (item.element.kind === 'element' && dayDefaultedControls.has(item.element.element)) dayDefaulted -= 1;
             rememberLeftover(item.element, checked);
-            noteControlFailure(item.element, item.fieldMeta, item.value, checked.reason);
+            noteControlFailure(item.element, item.fieldMeta, item.value,
+              checked.reason === 'value_reverted' && showsIdBirth(item.element, item.fieldMeta, item.value) ? 'id_type_mismatch' : checked.reason);
           }
         }
         // 当时还提示无效的：提示已经消了就算填上；提示还在照旧记「页面仍提示无效」，值被页面退回的记复核读到的原因，
@@ -5315,6 +5322,10 @@
           noteControlFailure(element, fieldMeta, match.value, mismatch);
           continue;
         }
+        // 只问年月、没写格式的文本框照资料填年月，不带按身份证号补的日（#727）。
+        if (ownBirth.month && match.value === ownBirth.date && /年月/.test(fieldMeta?.label || "") && element.kind === "element"
+          && !element.pickerType && !["custom-select", "cascader", "date", "date-picker"].includes(element.controlKind)
+          && isTextControl(element.element) && !datePlaceholderFormat(element.element)) match.value = ownBirth.month;
         // #717 #718 满分框在排队期间已被用户修改或页面带出值时不动，也不中止后续字段填写。
         if (match.gpaScaleFrom && (hasExistingValue(element) || (!assisted && fillValueSnapshot(element) !== approvedValues.get(element)))) {
           continue;
@@ -5386,7 +5397,14 @@
           }
           return done;
         };
-        let filled = await writeField();
+        // #727 前面填的字段会让页面自己带出这一格（北森填了证件号码，就按号码改生日和性别）。带出的正是要填的，算填上，不再写；
+        // 带出的生日和资料不一样，记下对不上。别的变化照旧当成用户改过，停下。
+        const carried = !assisted && fillValueSnapshot(element) !== approvedValues.get(element);
+        if (carried && showsIdBirth(element, fieldMeta, match.value)) {
+          noteControlFailure(element, fieldMeta, match.value, "id_type_mismatch");
+          continue;
+        }
+        let filled = (carried && showsFilledValue(element, match.value)) || await writeField();
         stopInterruptedControl();
         // 展开或选完时网页重画（北森、智联）：旧字段已经不在了，看找回的新字段——
         // 内容和填写前一样就在新字段上重做一次；已经尝试写入且显示的是这次的值，才算填上；

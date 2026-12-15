@@ -927,6 +927,32 @@ test("idNumberInfo checks the check digit, the birth date and the leading code",
   for (const value of ["110105491231002", "E12345678", "H12345678", "", null]) assert.equal(info(value), null, String(value));
 });
 
+// #727 资料里的生日只到年月，按本人身份证号补上日。
+test("completeBirthDay adds the day only from the person's own valid ID number of the same month", () => {
+  const item = (key, value, group = "基本信息") => ({ group, key, value });
+  const id = item("证件号码", "110101200105120011");
+  const run = (...fields) => helpers.completeBirthDay(fields);
+  for (const month of ["2001-05", "2001.5", "2001年5月", "May 2001"]) {
+    const done = run(item("出生年月", month), id);
+    assert.equal(done.fields[0].value, "2001-05-12", month);
+    assert.deepEqual([done.date, done.month], ["2001-05-12", month]);
+  }
+  // 资料已经到日的、不是同一个月的、别的日期、别人的生日都不动。
+  for (const field of [item("出生日期", "2001-05-11"), item("出生年月", "2001-04"), item("毕业时间", "2001-05"), item("父亲出生年月", "2001-05", "家庭成员")]) {
+    const done = run(field, id);
+    assert.equal(done.fields[0], field, field.key);
+    assert.deepEqual([done.date, done.month], ["2001-05-12", ""]);
+  }
+  // 没有能用的号码：校验码错、护照、别人的号码、两个号码生日不一样。
+  const birth = item("出生年月", "2001-05");
+  for (const numbers of [[], [item("证件号码", "110101200105120012")], [item("证件号码", "E12345678")], [item("父亲证件号码", id.value, "家庭成员")],
+    [id, item("身份证号", "11010519491231002X")]]) {
+    const done = run(birth, ...numbers);
+    assert.equal(done.fields[0], birth);
+    assert.deepEqual([done.date, done.month], ["", ""]);
+  }
+});
+
 test("residence permits fall back to the joint option only when the page has no separate one", () => {
   const pick = (texts, value) => { const index = helpers.findSelectOptionIndex(options(texts), value); return index < 0 ? null : texts[index]; };
   assert.equal(pick(["居民身份证", "港澳台居民居住证"], "港澳居民居住证"), "港澳台居民居住证");
