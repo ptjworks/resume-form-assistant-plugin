@@ -9333,6 +9333,16 @@
     // 简道云日期框的类名都带 datetime（x-datetime），说明不了格式，只看占位文字。
     const cls = container.matches?.(".fx-form-datetime .x-datetime") ? "" : container.className || "";
     const placeholder = (inner.getAttribute("placeholder") || "").toLowerCase();
+    // #717、#718 Element 先看日期框自己的类型。「时间」也常用在日期题里，精度不明时保留资料的写法。
+    const editor = inner.closest?.(".el-date-editor")?.className || cls;
+    if (/(?:^|\s)el-date-editor(?:--|\s|$)/.test(editor)) {
+      const mode = /(?:^|\s)el-date-editor--(date|month|year|datetime|time|time-select|week)(?:range)?(?:\s|$)/.exec(editor)?.[1];
+      if (mode) return mode === "datetime" ? "datetime-local" : mode === "time-select" ? "time" : mode;
+      if (/hh:mm/.test(placeholder)) return /yyyy/.test(placeholder) ? "datetime-local" : "time";
+      const precision = datePlaceholderFormat(inner)?.precision;
+      if (precision) return precision === "day" ? "date" : precision;
+      return /年月|月份|month/.test(placeholder) ? "month" : "";
+    }
     if (/time/i.test(cls) || /时间|hh:mm/.test(placeholder)) return "time";
     if (/month/i.test(cls) || /年月|月份|month/.test(placeholder)) return "month";
     if (/datetime/i.test(cls) || /日期.*时间|datetime/.test(placeholder)) return "datetime-local";
