@@ -1017,6 +1017,70 @@ test("id type: a stated type wins, and one the number contradicts is blocked ins
 const numberMatches = (label, resume, extra) => helpers.localRuleMatches([textField("no", label, extra)], resume, require("../extension/profile-fields.js"));
 const namedNumber = (key, value) => ({ group: "基本信息", key, value });
 
+test("#728 Passport No keeps its word boundary before an instruction or qualifier", () => {
+  const resume = idResume("护照", "E12345678");
+  for (const label of ["Passport No.", "Passport No. *", "Passport No.（必填）", "Passport No. (Required)",
+    "Passport No (if any)", "Passport Number (Required)", "Passport-No. (optional)"]) {
+    assert.deepEqual(numberMatches(label, resume), [{ fieldId: "no", value: "E12345678" }], label);
+    assert.equal(helpers.writeCheck({ label }, [resume[1]], resume[1].value, { resumeFields: resume }), "", label);
+  }
+  for (const label of ["Passport Notes", "Passport not available", "Passport Nationality", "Do you have a passport? No",
+    "Passport: No", "Passport / No", "Passport Numbering"]) {
+    assert.deepEqual(numberMatches(label, resume), [], label);
+    assert.equal(helpers.writeCheck({ label }, [resume[1]], resume[1].value, { resumeFields: resume }), "sensitive_field", label);
+  }
+  for (const name of ["passportNo", "passport_no", "passportNumber"]) {
+    for (const attr of ["name", "idAttr"]) assert.equal(helpers.inferFieldSemantic({ [attr]: name }), "id_number");
+  }
+});
+
+const residentNo = namedNumber("身份证号", "11010519491231002X");
+const passportNo = namedNumber("护照号", "E12345678");
+const homeNo = namedNumber("回乡证号", "H12345678");
+const residenceNo = namedNumber("证件号码", "810000199408230021");
+for (const [type, items, selected, chosen, blocked] of [
+  ["居民身份证", [passportNo, residentNo], "居民身份证", residentNo],
+  ["居民身份证", [homeNo, residentNo], "居民身份证", residentNo],
+  ["居民身份证", [passportNo], "居民身份证", null],
+  ["", [passportNo, residentNo], "居民身份证", residentNo],
+  ["其他", [passportNo, residenceNo], "港澳居民居住证", residenceNo],
+  ["港澳居民居住证", [homeNo, residenceNo], "港澳居民居住证", residenceNo],
+  ["", [passportNo], "", passportNo],
+  ["护照", [residentNo], "护照", residentNo, "id_type_mismatch"],
+  ["护照", [residentNo, passportNo], "护照", passportNo],
+  ["护照", [namedNumber("证件号码", residentNo.value), passportNo], "护照", passportNo],
+  ["护照", [namedNumber("护照号", residentNo.value), passportNo], "护照", passportNo],
+  ["护照", [residentNo, namedNumber("证件号码", passportNo.value)], "护照", passportNo],
+  ["回乡证", [residentNo, homeNo], "回乡证", homeNo],
+  ["回乡证", [namedNumber("证件号码", "12345678"), homeNo], "回乡证", homeNo],
+  ["回乡证", [residentNo, namedNumber("证件号码", homeNo.value)], "回乡证", homeNo],
+  ["居民身份证", [residenceNo, residentNo], "居民身份证", residentNo],
+  ["台胞证", [homeNo, namedNumber("通行证号", "12345678")], "台胞证", namedNumber("通行证号", "12345678")],
+  ["通行证", [passportNo, homeNo], "通行证", homeNo]
+]) {
+  test(`#728 generic ID: ${type || "未注明"} / ${items.map(item => item.key).join("、")}`, async () => {
+    const resumeFields = [...idResume(type), ...items];
+    const fields = [idTypeField(["居民身份证", "护照", "回乡证", "台胞证", "通行证", "港澳居民居住证", "其他"]), textField("no", "证件号码")];
+    const expected = [
+      ...(selected ? [{ fieldId: "type", value: selected, ...(blocked ? { blocked } : {}) }] : []),
+      ...(chosen ? [{ fieldId: "no", value: chosen.value }] : [])
+    ];
+    const worker = loadWorker(() => {});
+    for (const formFields of [fields, [...fields].reverse()]) {
+      const wanted = formFields === fields ? expected : [...expected].reverse();
+      const result = await worker.handleAiFill({ formFields, resumeFields });
+      assert.deepEqual(helpers.buildRuleBasedMatches(formFields, resumeFields), wanted);
+      assert.deepEqual(JSON.parse(JSON.stringify(result.matches)), wanted);
+    }
+  });
+}
+
+test("#728 explicit document questions still take their own named source", () => {
+  for (const [type, label, item] of [["居民身份证", "护照号码", passportNo], ["居民身份证", "通行证号码", homeNo], ["护照", "身份证号码", residentNo]]) {
+    assert.deepEqual(numberMatches(label, [...idResume(type), item]), [{ fieldId: "no", value: item.value }]);
+  }
+});
+
 test("document follow-up 1: resident questions keep numeric IDs whose stated type is not a travel document", () => {
   for (const [type, value] of [["其他", "810000199408230021"], ["港澳居民居住证", "810000199408230021"],
     ["台湾居民居住证", "830000199201300022"], ["外国人永久居留身份证", "911840199001010018"]]) {

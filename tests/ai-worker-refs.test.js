@@ -79,6 +79,35 @@ test("ID numbers A-C/F: AI references respect the document, source key and perso
   assert.deepEqual(answer("护照签发地", "护照号", "E12345678"), []);
 });
 
+test("#728 a passport reference survives English qualifiers but not unrelated passport questions", () => {
+  const { context } = worker();
+  const catalog = context.buildCatalog([{ group: "基本信息", key: "证件类型", value: "护照" },
+    { group: "基本信息", key: "证件号码", value: "E12345678" }]);
+  const answer = label => context.refMatches([{ fieldId: "no", ref: "r2" }], [{ fieldId: "no", label, inputType: "text" }], catalog);
+  for (const label of ["Passport No. (Required)", "Passport No (if any)", "Passport Number (Required)"]) {
+    assert.equal(answer(label)[0]?.value, "E12345678", label);
+  }
+  for (const label of ["Passport Notes", "Passport not available", "Passport Nationality", "Do you have a passport? No"]) {
+    assert.equal(answer(label).length, 0, label);
+  }
+});
+
+test("#728 AI cannot put a conflicting travel document into a generic number field", () => {
+  const { context } = worker();
+  const field = { fieldId: "no", label: "证件号码", inputType: "text" };
+  for (const [type, key, value] of [["居民身份证", "护照号", "E12345678"], ["居民身份证", "回乡证号", "H12345678"],
+    ["居民身份证", "台胞证号", "12345678"], ["居民身份证", "通行证号码", "H12345678"], ["护照", "回乡证号", "H12345678"],
+    ["回乡证", "台胞证号码", "12345678"], ["台胞证", "护照号码", "格式错误"]]) {
+    const source = { group: "基本信息", key, value };
+    const resumeFields = [{ group: "基本信息", key: "证件类型", value: type }, source];
+    const reasons = new Map();
+    const matches = context.refMatches([{ fieldId: "no", ref: "r2" }], [field], context.buildCatalog(resumeFields), null, false, reasons);
+    assert.equal(helpers.writeCheck(field, [source], value, { resumeFields }), "sensitive_field", key);
+    assert.equal(matches.length, 0, key);
+    assert.equal(reasons.get("no"), "sensitive_field", key);
+  }
+});
+
 test("document follow-up: the worker can check the same passport source twice", () => {
   const { context } = worker();
   const field = { fieldId: "no", inputType: "text", label: "护照号码" };
