@@ -1035,6 +1035,13 @@
     const options = el.tagName === "SELECT" ? Array.from(el.options || []) : null;
     const hints = textsOf(options ? options.filter((option) => !String(option.value ?? "").trim())
       : [control.root, ...control.root.querySelectorAll("*")].filter((node) => !node.children.length && ctx.isVisible(node)));
+    // 独立下拉只有「请选择」时按证件种类试选；推断只给填写用，不改扫描到的占位文字。
+    if (!cluster && !el.value && title.includes("证件号")) {
+      const prompts = [attr(el, "placeholder"), ...hints].filter(Boolean);
+      if (prompts.length && prompts.every(text => /^(?:请?(?:点击)?选择|please select|select|choose)[.。…\s]*$/i.test(text))) {
+        control.inferredPlaceholder = ID_TYPE_PART;
+      }
+    }
     if (!options && hints.some((text) => !isNoiseText(text) && !isIdType({ label: text }))) return false;
     if (!cluster) return hints.some(text => isIdType({ label: text }));
     const label = cluster.members.length > 2 && isIdType({ label: title }) ? "证件号码" : title;
@@ -1891,6 +1898,7 @@
       rangeInLabel: Boolean(control.rangeInLabel),
       mixed: Boolean(control.mixed),
       placeholder: control.idTypeHint ? ID_TYPE_PART : attr(control.element, "placeholder"),
+      ...(control.inferredPlaceholder ? { inferredPlaceholder: control.inferredPlaceholder } : {}),
       // Local-only anchors: field descriptors and reports do not include these.
       anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name")
     };

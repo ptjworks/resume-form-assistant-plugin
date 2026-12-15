@@ -85,6 +85,15 @@ test("ID numbers G: selected values, unrelated prompts and hidden text never bec
     [{ fieldId: "no", value: "E12345678" }]);
 });
 
+test("document follow-up 5: only a neutral prompt on a separate ID select supplies a type hint", (t) => {
+  const ui = '<div class="el-select"><div class="el-input"><input class="el-input__inner" readonly value="居民身份证" placeholder="请选择"></div></div>';
+  const html = item("证件号码", plusSelect("请选择…")) + item("证件号码", plusSelect("请选择签发国家"))
+    + item("证件号码", plusSelect("居民身份证", true)) + item("证件号码", ui) + item("学历", plusSelect("请选择"))
+    + item("证件号码", '<select><option value="">请选择</option><option>甲</option><option>乙</option></select>');
+  const { controls } = scan(form(t, html));
+  assert.deepEqual(controls.map(control => control.inferredPlaceholder || ""), ["证件类型", "", "", "", "", ""]);
+});
+
 test("#718 Element Plus: an ID type select beside the ID number box is its own field, while area code and unit selects stay merged", (t) => {
   const doc = load(t, ELEMENT_PLUS);
   const result = scan(doc);

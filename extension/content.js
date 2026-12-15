@@ -6863,7 +6863,7 @@
       const base = {
         controlKind,
         label: control.label,
-        placeholder: control.placeholder,
+        placeholder: control.inferredPlaceholder || control.placeholder,
         ariaLabel: element.getAttribute("aria-label") || "",
         group: control.group,
         ...(control.recordIndex ? { recordIndex: control.recordIndex } : {}),

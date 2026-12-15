@@ -60,7 +60,7 @@ test("ID numbers A-C/F: AI references respect the document, source key and perso
   for (const key of ["微信号", "学号", "工号", "准考证号", "学生证号", "报名号", "证书编号", "账号", "邮编"]) {
     assert.deepEqual(answer("证件号", key, "E12345678", "护照"), [], key);
   }
-  for (const value of ["wxid_xxx", "S20210001", "010-12345678", "2001-05-07", "13812345678", "demo@example.test"]) {
+  for (const value of ["wxid_xxx", "010-12345678", "2001-05-07", "13812345678", "demo@example.test"]) {
     assert.deepEqual(answer("证件号码", "证件号码", value, "护照"), []);
   }
   assert.deepEqual(answer("Passport No.", "证件号码", "C01X00T47", "护照"), ["C01X00T47"]);
@@ -77,6 +77,44 @@ test("ID numbers A-C/F: AI references respect the document, source key and perso
   assert.deepEqual(answer("护照号码", "证件号码", "12345678", "台胞证"), []);
   assert.deepEqual(answer("通行证号", "护照号", "12345678"), []);
   assert.deepEqual(answer("护照签发地", "护照号", "E12345678"), []);
+});
+
+test("document follow-up: the worker can check the same passport source twice", () => {
+  const { context } = worker();
+  const field = { fieldId: "no", inputType: "text", label: "护照号码" };
+  const catalog = context.buildCatalog([{ group: "基本信息", key: "证件类型", value: "护照" },
+    { group: "基本信息", key: "证件号码", value: "E12345678" }]);
+  let checks = 0;
+  context.ResumeProAIHelpers = { ...helpers, writeCheck(...args) {
+    const first = helpers.writeCheck(...args);
+    assert.equal(first, "");
+    assert.equal(helpers.writeCheck(...args), first);
+    checks++;
+    return first;
+  } };
+  context.refMatches([{ fieldId: "no", ref: "r2" }], [field], catalog);
+  assert.equal(checks, 1);
+});
+
+test("document follow-up 1/2/4: AI references require the right document source and reject other numbers and dates", () => {
+  const { context } = worker();
+  const answer = (label, key, value, type) => {
+    const fields = [{ fieldId: "no", inputType: "text", label }];
+    const catalog = context.buildCatalog([{ group: "基本信息", key, value }, { group: "基本信息", key: "证件种类", value: type }]);
+    const found = context.refMatches([{ fieldId: "no", ref: "r1" }], fields, catalog);
+    return Array.from(helpers.filterValidMatches(fields, found), match => match.value);
+  };
+  assert.deepEqual(answer("身份证号码", "证件号码", "810000199408230021", "其他"), ["810000199408230021"]);
+  for (const label of ["证件号", "护照号码"]) {
+    for (const value of ["TR1234567", "A12345678", "12AB34567", "AB123456", "1ABCDE", "E1234567", "S20210001"]) {
+      assert.deepEqual(answer(label, "证件号码", value, "护照"), [value]);
+      assert.deepEqual(answer(label, "护照号", value, ""), [value]);
+      assert.deepEqual(answer(label, "证件号码", value, ""), []);
+    }
+    for (const key of ["学号", "工号", "微信号"]) assert.deepEqual(answer(label, key, "S20210001", "护照"), []);
+    assert.deepEqual(answer(label, "护照有效期", "20300101", "护照"), []);
+  }
+  assert.deepEqual(answer("通行证号码", "证件号码", "H1234567801", "回乡证"), ["H1234567801"]);
 });
 
 test("CET grades and scores stay paired across explicit score fields and the BOSS language row", async () => {

@@ -1017,6 +1017,74 @@ test("id type: a stated type wins, and one the number contradicts is blocked ins
 const numberMatches = (label, resume, extra) => helpers.localRuleMatches([textField("no", label, extra)], resume, require("../extension/profile-fields.js"));
 const namedNumber = (key, value) => ({ group: "基本信息", key, value });
 
+test("document follow-up 1: resident questions keep numeric IDs whose stated type is not a travel document", () => {
+  for (const [type, value] of [["其他", "810000199408230021"], ["港澳居民居住证", "810000199408230021"],
+    ["台湾居民居住证", "830000199201300022"], ["外国人永久居留身份证", "911840199001010018"]]) {
+    assert.deepEqual(numberMatches("身份证号码", idResume(type, value)), [{ fieldId: "no", value }], type);
+  }
+  for (const type of ["护照", "通行证", "回乡证", "台胞证"]) {
+    assert.deepEqual(numberMatches("身份证号码", idResume(type, "12345678")), []);
+  }
+});
+
+test("document follow-up 2: passport sources allow 6 to 9 letters and digits with at least one digit", () => {
+  for (const value of ["TR1234567", "A12345678", "12AB34567", "aB123456", "M123A4567", "C01X00T47",
+    "abcD5F", "123456", "12aB345", "E1234567", "S20210001"]) {
+    for (const label of ["证件号码", "Passport No."]) {
+      for (const resume of [idResume("护照", value), [namedNumber("护照号", value)]]) {
+        assert.deepEqual(numberMatches(label, resume), [{ fieldId: "no", value }], value);
+      }
+    }
+    assert.ok(!numberMatches("证件号码", idResume("", value)).some(match => match.value), value);
+  }
+  for (const value of ["AB123", "AB12345678", "1234567890", "ABCDEF", "XXXXXXXX", "AB_12345", "汉123456"]) {
+    for (const label of ["护照号", "证件号码"]) {
+      assert.deepEqual(numberMatches(label, idResume("护照", value)), [{ fieldId: "no", value: "", blocked: "invalid_id_number" }]);
+    }
+  }
+  for (const key of ["学号", "工号", "微信号"]) {
+    for (const value of ["TR1234567", "S20210001", "E1234567"]) {
+      assert.deepEqual(numberMatches("证件号码", [...idResume("护照"), namedNumber(key, value)]), []);
+    }
+  }
+});
+
+test("document follow-up 3: a valid number already used by another question keeps the second one available to AI", async () => {
+  const value = "11010519491231002X";
+  const formFields = [textField("first", "证件号码"), textField("second", "身份证号码")];
+  for (const numbers of [[namedNumber("身份证号", value), namedNumber("证件号码", "E12345678")],
+    [namedNumber("证件号码", "E12345678"), namedNumber("身份证号", value)]]) {
+    const resumeFields = [...idResume("居民身份证"), ...numbers];
+    let sent = [];
+    const worker = loadWorker(request => { sent = JSON.parse(request.user.split("\n")[1]); });
+    const result = await worker.handleAiFill({ formFields, resumeFields });
+    assert.deepEqual(JSON.parse(JSON.stringify(result.matches)), [{ fieldId: "first", value }]);
+    assert.deepEqual(sent.map(field => field.fieldId), ["second"]);
+  }
+});
+
+test("document follow-up 4: document dates, issuing details, addresses and photos are never numbers or format errors", () => {
+  for (const key of ["护照有效期", "证件失效日期", "身份证件签发日期", "居民身份证住址", "通行证到期日", "护照签发地",
+    "证件地址", "身份证照片", "证件照", "通行证签发机关", "台胞证有效期", "回乡证到期时间"]) {
+    const resume = [...idResume("护照"), namedNumber(key, "20300101")];
+    assert.deepEqual(numberMatches("证件号码", resume), [], key);
+    assert.deepEqual(numberMatches("护照号", resume), [], key);
+    assert.deepEqual(numberMatches("证件号码", [namedNumber(key, "示例")]), [], key);
+    assert.deepEqual(numberMatches(key, idResume("居民身份证", ID_18)), [], key);
+    assert.deepEqual(numberMatches("证件号码", [...resume, namedNumber("护照号", "E12345678")]),
+      [{ fieldId: "no", value: "E12345678" }], key);
+  }
+});
+
+test("document follow-up: old home return permits have ten digits after H or M", () => {
+  for (const value of ["H1234567801", "m9876543202"]) {
+    assert.deepEqual(numberMatches("证件号码", idResume("", value)), [{ fieldId: "no", value }]);
+    assert.deepEqual(numberMatches("通行证号", idResume("回乡证", value)), [{ fieldId: "no", value }]);
+    assert.deepEqual(numberMatches("身份证号码", idResume("回乡证", value)), []);
+  }
+  assert.equal(helpers.isValueValidForField({ label: "通行证号" }, "H123456789"), false);
+});
+
 test("ID numbers A/B: generic questions accept document formats and preserve case, resident ID questions keep the old format", () => {
   for (const label of ["证件号码", "证件号", "身份证件号码", "有效身份证件号码"]) {
     for (const [type, value] of [["", "E12345678"], ["", "eA1234567"], ["", "g98765432"], ["", "H12345678"], ["", "m76543210"],
@@ -1036,7 +1104,7 @@ test("ID numbers A/B: generic questions accept document formats and preserve cas
 });
 
 test("ID numbers A: unrelated values and other number keys never supply a document number", () => {
-  for (const value of [MOBILE, "010-12345678", "2001-05-07", "demo@example.test", "wxid_xxx", "S20210001", "E1234567", "ABC12345678901"]) {
+  for (const value of [MOBILE, "010-12345678", "2001-05-07", "demo@example.test", "wxid_xxx", "ABC12345678901"]) {
     assert.equal(helpers.isValueValidForField({ label: "证件号码" }, value), false);
     assert.ok(!numberMatches("证件号码", idResume("护照", value)).some(match => match.value));
   }

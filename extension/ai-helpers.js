@@ -37,6 +37,8 @@
   const ID_TYPE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "id_type").keywords;
   // 表里没有、但看得出是别的号码的简历字段名：不是手机也不是证件号，不按值去猜。
   const OTHER_NUMBER_KEY = /微信|wechat|qq|学号|学生证|工号|准考证|考生号|报名号|学籍|证书|编号|卡号|账号|帐号|邮编|邮政编码/;
+  // 「护照有效期」也可能是八位数字，不能拿来猜号码。
+  const ID_DETAIL_KEY = /(?:证件|身份证|护照|通行证|回乡证|台胞证)(?:有效|失效|到期|过期|签发|发证|地址|住址|照|相片|正面|反面|复印件|扫描件|图片)/;
   // 字段名认不出时按值猜，核对手机和证件号的值时也拿来互相排除。
   const MOBILE_VALUE = /^(\+?86)?1[3-9]\d{9}$/;
   const CN_ID_VALUE = /^[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dxX]$/;
@@ -401,6 +403,7 @@
       const type = (haystack && SEMANTIC_KEYWORDS.find((item) => (item.type !== "id_type" || choice)
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
         || (travel ? "id_number" : at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
+      if ((!type || type === "id_number") && ID_DETAIL_KEY.test(haystack)) return { type: "", idDetail: true };
       if (!type || (contact && type !== "phone" && type !== "email")) continue;
       if (type === "phone" && !PHONE_WORDS.some((word) => haystack.includes(word))) {
         contact = true;
@@ -482,10 +485,16 @@
         // 核对种类时和通用号码框取同一条，号码框先填过也要拿它来比。
         const numberField = semantic === "id_number" ? field : null;
         let invalid = false;
+        let usedValid = false;
         const index = resumeFields.findIndex((item, i) => {
-          if ((numberField && usedResumeIndexes.has(i)) || !isSamePersonScope(item, formScope)) return false;
+          if (!isSamePersonScope(item, formScope)) return false;
           const problem = idNumberProblem(numberField, idKind, item, stated, item.value);
           if (problem === "invalid_id_number") invalid = true;
+          // 合格的号码已经填过另一题，这一题交给 AI，不报格式错误。
+          if (!problem && numberField && usedResumeIndexes.has(i)) {
+            usedValid = true;
+            return false;
+          }
           return !problem;
         });
         const number = resumeFields[index];
@@ -495,7 +504,7 @@
         } else if (number) {
           matches.push({ fieldId: field.fieldId, value: number.value, sources: [number] });
           usedResumeIndexes.add(index);
-        } else if (invalid) {
+        } else if (invalid && !usedValid) {
           matches.push({ fieldId: field.fieldId, value: "", blocked: "invalid_id_number" });
         }
         return;
@@ -565,16 +574,15 @@
   const LEGACY_ID = /^[0-9xX]{8,18}$/;
   function validIdNumber(text, asked, sourceKind) {
     if (MOBILE_VALUE.test(text)) return false;
-    // 通用框原先能填的数字照旧交给 idTypeMatch 核对；字母号码不能抢走居民身份证的位置。
-    if (!asked && LEGACY_ID.test(text)) return true;
+    // 通用框里能认出的 18 位证件号照旧填，和「护照」的冲突由种类框报告。
+    if (!asked && LEGACY_ID.test(text) && (sourceKind !== "passport" || idNumberInfo(text)?.valid)) return true;
     const kind = sourceKind || asked;
     if (kind === "resident") return LEGACY_ID.test(text);
-    // 混排护照在有来源可查时必须注明是护照。最后按值复核时只剩题目和号码。
-    const passport = /^(?:[EG]\d{8}|(?:E[A-Z]|A)\d{7})$/i.test(text)
-      || ((sourceKind === undefined || sourceKind === "passport") && /^(?:M\d{3}[A-Z]\d{4}|C\d[A-Z0-9]{6}\d)$/i.test(text));
-    const permit = /^[HM]\d{8}$/i.test(text);
+    // 资料未注明种类（空串）时只认常见写法。最后复核只剩值（undefined），来源已经查过。
+    const passport = sourceKind === "" ? /^(?:[EG]\d{8}|(?:E[A-Z]|A)\d{7})$/i.test(text) : /^(?=.*\d)[A-Z0-9]{6,9}$/i.test(text);
+    const permit = /^[HM]\d{8}(?:\d{2})?$/i.test(text);
     const taiwan = /^\d{8}$/.test(text);
-    if (kind === "passport") return passport || /^\d{8,9}$/.test(text);
+    if (kind === "passport") return passport;
     if (kind === "hkPermit") return permit;
     if (kind === "twPermit") return taiwan;
     if (kind === "permit") return permit || taiwan;
@@ -590,13 +598,13 @@
     if (!text) return "sensitive_field";
     const key = normalizeText(item.key);
     const source = fieldMeaning({ label: item.key, inputType: "select" });
-    if (/身份证(?:件)?(?:有效期|签发|到期)/.test(key)) return "sensitive_field";
+    if (source.idDetail) return "sensitive_field";
     const named = source.type === "id_number" || /证件(?:编号|账号|卡号)/.test(key);
     // 自定义的「号码1」照旧只按原来的数字格式猜，不扩大猜测范围。
     if (!named && (resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
     const kind = source.idKind || stated.kind;
     const same = !asked || asked === kind || (asked === "permit" && (kind === "hkPermit" || kind === "twPermit"));
-    if (!same && !(asked === "resident" && !kind && !stated.item)) return "sensitive_field";
+    if (!same && !(asked === "resident" && !kind)) return "sensitive_field";
     if (!validIdNumber(text, asked, kind)) return named && same ? "invalid_id_number" : "sensitive_field";
     if (hasRealOptions(field) && !isValueValidForField(field, value)) return "sensitive_field";
     return "";
