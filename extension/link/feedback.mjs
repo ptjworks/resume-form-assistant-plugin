@@ -6,19 +6,6 @@ import { KEYS } from './store.mjs';
 // working for older versions.
 export const ENDPOINT = 'https://feedback.19991107.xyz/feedback';
 export const STORAGE_KEY = 'feedbackStateV1';
-// The explanation the user agreed to. Raise it when automatic reports start carrying something
-// the notice does not describe: earlier grants then count as undecided and the user is asked again.
-// 2 (#301): install type, how a fill was started and whether the page had focus, the AI tier,
-// whether an unfilled select's popup opened and had any option, and a report when the AI request fails;
-// #299 adds how long the AI service took to start answering and where a timeout stopped, before any
-// release carried version 2, so it stays 2.
-// 3 (#301 U2 U5): every unfilled field counted by its failure reason code, not only the ten listed.
-// #497 adds to 3 before any release carried it: field kinds, what each control is and how its popup waited,
-// the AI's misses by kind and a report for them, the property a TypeError failed on, the build, and the
-// private layer kept only in the relay.
-// 4 (#301): automatic reports wait for auto follow-on deep analysis and add [接着深度分析], recipe_status,
-// ai_requests, ai_stop_reason, write_rejected, and auto_deep entry.
-export const CONSENT_VERSION = 4;
 // The commit the release zip was packed from (first 8 hex digits), or `dev` for a copy loaded from the repository.
 const BUILD_ID = /^(?:[0-9a-f]{8}|dev)$/.test(BUILD) ? BUILD : 'dev';
 // chrome.management.getSelf().installType; getSelf needs no "management" permission.
@@ -30,8 +17,9 @@ const DAY = 24 * HOUR;
 // different sites in one sitting, and it should not cut those off after five.
 const ERRORS_PER_HOUR = 5;
 const FILLS_PER_HOUR = 20;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const core = globalThis.ResumeProFeedback;
-const empty = () => ({ consent: null, consentVersion: 0, anonymousId: null, recent: {}, hourly: [], fillHourly: [], backoff: 0, manualAt: 0 });
+const empty = () => ({ consent: true, noticeSeen: false, anonymousId: null, recent: {}, hourly: [], fillHourly: [], backoff: 0, manualAt: 0 });
 
 export function createFeedback({ storage, fetchImpl = fetch, now = Date.now, uuid = () => crypto.randomUUID(), version, os, install = () => '', timeoutMs = 5000 }) {
   let serial = Promise.resolve();
@@ -52,29 +40,36 @@ export function createFeedback({ storage, fetchImpl = fetch, now = Date.now, uui
   const locked = fn => { const next = serial.then(fn); serial = next.catch(() => {}); return next; };
   const save = state => storage.set({ [STORAGE_KEY]: state });
   const read = async () => {
-    const { noticeSeen, ...stored } = (await storage.get(STORAGE_KEY))[STORAGE_KEY] || {};
-    const state = { ...empty(), ...stored };
-    if (state.consent !== true && state.consent !== false) state.consent = null;
-    // Nothing is sent until the user agrees. Builds before #247 wrote consent: true by default and
-    // their 「知道了」 only folded the notice, so a grant without the current version is no grant.
-    // An opt-out is kept whatever wrote it.
-    if (state.consent === true && state.consentVersion !== CONSENT_VERSION) {
-      // A grant under an older notice (not a pre-#247 default): the choice says the notice changed.
-      Object.assign(state, { consent: null, consentVersion: 0, anonymousId: null, renewed: state.consentVersion >= 1 && state.consentVersion < CONSENT_VERSION });
-      await save(state).catch(() => {}); // Undecided in memory either way; the next choice rewrites it.
+    const raw = (await storage.get(STORAGE_KEY))?.[STORAGE_KEY];
+    // 存储内容损坏时按关闭处理，避免覆盖已有退出选择。
+    if (raw !== undefined && (typeof raw !== 'object' || raw === null || Array.isArray(raw))) {
+      return { ...empty(), consent: false, noticeSeen: true };
     }
-    if (state.consent !== true) state.anonymousId = null;
+    const stored = raw || {};
+    // consent 只接受布尔值、缺省或旧版 null；其他类型按坏数据关闭兜底。
+    if (stored.consent !== undefined && stored.consent !== null && typeof stored.consent !== 'boolean') {
+      return { ...empty(), consent: false, noticeSeen: true };
+    }
+    const state = { ...empty(), ...stored };
+    delete state.consentVersion;
+    delete state.renewed;
+    // 默认开启；只有明确关闭（consent === false）时保持关闭，升级不再把已开启或未选择退回关闭。
+    state.consent = stored.consent !== false;
+    state.noticeSeen = stored.noticeSeen === true;
+    if (state.consent !== true || typeof state.anonymousId !== 'string' || !UUID.test(state.anonymousId)) {
+      state.anonymousId = null;
+    }
     for (const key of ['hourly', 'fillHourly']) if (!Array.isArray(state[key])) state[key] = [];
+    if (!state.recent || typeof state.recent !== 'object' || Array.isArray(state.recent)) state.recent = {};
     return state;
   };
-  const view = state => ({ consent: state.consent === true, decided: state.consent !== null,
-    ...(state.consent === null && state.renewed === true ? { renewed: true } : {}) });
+  const view = state => ({ consent: state.consent === true, noticeSeen: state.noticeSeen === true || state.consent !== true });
   function build(input, host, id) {
     const kind = ['fill_failed', 'fill_partial', 'manual'].includes(input.kind) ? input.kind : 'exception';
     const errorType = kind === 'exception' ? (['Error','TypeError','ReferenceError','SyntaxError','RangeError','URIError','EvalError','AggregateError'].includes(input.name) ? input.name : 'Error') : kind;
     const stack = kind === 'exception' ? String(input.stack || '').split('\n').filter(line => /^(?:[a-z][a-z0-9-]*\.js|link\/(?:[a-z][a-z0-9-]*\/)*[a-z][a-z0-9-]*\.mjs):\d{1,6}:\d{1,6}$/.test(line)).slice(0, 20).join('\n') : '';
     // Only manual feedback, which the user previews, may carry the job flow's [岗位] (#301). A manual report
-    // from someone who has not agreed to the current notice (version 4) keeps the pre-#497 legacy report (`legacy`).
+    // while automatic error reporting is turned off keeps the pre-#497 legacy report (`legacy`).
     const legacy = kind === 'manual' && input.legacy === true;
     // An exception's property (#497 failedProperty) is the only part of its message in the public report.
     const property = kind === 'exception' && typeof input.property === 'string' ? `[错误]\nerror_property: ${input.property}` : '';
@@ -86,8 +81,8 @@ export function createFeedback({ storage, fetchImpl = fetch, now = Date.now, uui
     const desktop = kind === 'manual' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(input.desktopVersion || '') ? [`desktop_version: ${input.desktopVersion}`] : [];
     const source = ['[来源]', `app_version: ${version}`, `os: ${os}`, ...(installType ? [`install: ${installType}`] : []),
       ...(legacy ? [] : [`build: ${BUILD_ID}`]), ...desktop, ...(host ? [`host: ${host}`] : [])].join('\n');
-    // #497 The private layer: only in the relay, never in an issue. Not for a manual report from someone who has not
-    // agreed to the current notice (version 4). An exception's is its message, kept to the code's own English wording (codeMessage), here
+    // #497 The private layer: only in the relay, never in an issue. Omitted from manual reports when
+    // automatic error reporting is turned off (`legacy`). An exception's is its message, kept to the code's own English wording (codeMessage), here
     // again whatever the page did.
     const message = kind === 'exception' && typeof input.message === 'string' ? core.codeMessage(input.message) : '';
     const raw = kind === 'exception' ? (message ? core.privateReport({ exception: { name: errorType, message } }) : '') : input.private;
@@ -138,9 +133,19 @@ export function createFeedback({ storage, fetchImpl = fetch, now = Date.now, uui
       if (stopped) for (const controller of active) controller.abort();
       return locked(async () => {
         const state = await read(); state.consent = enabled === true;
-        state.consentVersion = enabled === true ? CONSENT_VERSION : 0; delete state.renewed;
+        state.noticeSeen = true;
         state.anonymousId = enabled === true ? state.anonymousId || uuid() : null;
         await save(state); return view(state);
+      });
+    },
+    dismissNotice() {
+      return locked(async () => {
+        const state = await read();
+        if (state.consent === true && !state.noticeSeen) {
+          state.noticeSeen = true;
+          await save(state);
+        }
+        return view(state);
       });
     },
     preview(input, host = '') { return build({ ...input, kind: 'manual' }, host, uuid()); },
@@ -223,9 +228,9 @@ export function installFeedback(api) {
       if (!page) return { ok: false, reason: 'forbidden' };
       if (message.type === 'FEEDBACK_STATUS') return service.status();
       if (message.type === 'FEEDBACK_CONSENT') return service.setConsent(message.enabled === true);
+      if (message.type === 'FEEDBACK_NOTICE_SEEN') return service.dismissNotice();
       if (message.type === 'FEEDBACK_PREVIEW') {
-        // #497 / #301 Only someone who agreed to the current notice (version 4) sends the newer report words and the
-        // private layer, both shown in the preview. Anyone else sends the pre-#497 legacy report.
+        // #497 / #301 自动错误报告开启时，手动反馈附带完整诊断和私有层（均在预览里展示）；关闭时只带旧版基础诊断。
         const legacy = (await service.status().catch(() => null))?.consent !== true;
         const input = { description: core.redact(message.description, 1400), diagnostics: core.diagnostics(message.diagnostics, { manual: true, legacy }),
           desktopVersion: await desktopVersion(), legacy, private: legacy ? '' : core.privateLayer(message.private) };
@@ -250,15 +255,6 @@ export function installFeedback(api) {
     };
     handle().then(reply).catch(() => reply({ ok: false, reason: 'unavailable' }));
     return true;
-  });
-  // Ask right away instead of waiting for the user to find the setting: after an install, or an
-  // update, that leaves the choice unanswered, open the status page, which shows the choice.
-  // Registered synchronously, as MV3 requires for events that wake the worker.
-  api.runtime.onInstalled?.addListener(details => {
-    if (details?.reason !== 'install' && details?.reason !== 'update') return;
-    service.status()
-      .then(view => view.decided ? null : api.tabs.create({ url: api.runtime.getURL('popup.html') }))
-      .catch(() => {});
   });
   core.install(data => service.automatic(data).catch(() => {}), { origin });
   return service;

@@ -4,8 +4,8 @@
 (function (root) {
   const TYPES = new Set(["Error", "TypeError", "ReferenceError", "SyntaxError", "RangeError", "URIError", "EvalError", "AggregateError"]);
   const FILES = /^(?:[a-z][a-z0-9-]*\.js|link\/(?:[a-z][a-z0-9-]*\/)*[a-z][a-z0-9-]*\.mjs)$/;
-  // The field names the reports showed before #497. A manual report from someone who has not agreed to
-  // the current notice (version 4) keeps to this pre-#497 set (diagnostics({ legacy: true })).
+  // The field names the reports showed before #497. When automatic error reporting is turned off,
+  // manual feedback keeps to this pre-#497 set (diagnostics({ legacy: true })).
   const LEGACY_LABELS = new Set(["姓名", "性别", "出生年月", "手机", "手机号", "邮箱", "学历", "学位", "学校", "专业", "毕业时间", "参加工作时间", "现居住地", "当前城市", "求职状态", "工作经历", "教育经历"]);
   // #497 What kind of field a report talks about, from its title: a fixed word, or `unknown`. This table is
   // for reports only. Local matching keeps its own (FIELD_SEMANTICS in ai-helpers.js); changing that one
@@ -403,8 +403,8 @@
     + `|inputmode=(?:${INPUT_MODES.join("|")})|after=(?:${AFTER.join("|")})|overlay=(?:${OVERLAYS.join("|")})`
     + `|form=(?:${FORMS.join("|")})|(?:search|remote|multi|spinner)=(?:yes|no)|ver=(?:${VERSIONS.join("|")})|(?:open_ms|wait_ms)=\\d{1,6}`
     + `|reason=(?:${FILL_REASONS.join("|")}))$`);
-  // What a manual report from someone who has not agreed to the current notice (version 4) leaves out:
-  // everything added in notice 3 (#497) and notice 4 (#301), keeping to the pre-#497 legacy format.
+  // What manual feedback leaves out when automatic error reporting is turned off:
+  // everything added in #497 and #301, keeping to the pre-#497 legacy format.
   const NEW_SECTIONS = new Set(["AI未匹配", "接着深度分析"]);
   const NEW_KEYS = new Set(["ai_missed", "ai_missed_in_resume", "ai_missed_with_data", "exception_type", "error_property",
     "recipe_status", "ai_requests", "ai_stop_reason",
@@ -759,7 +759,7 @@
 
   // Keep only v1 lines whose key and value are both in the closed vocabulary. The job flow's
   // [岗位] (#301) stays only in manual feedback, which the user previews before sending.
-  // `legacy` (#497 / #301): a manual report from someone who has not agreed to the current notice (version 4)
+  // `legacy` (#497 / #301): manual feedback while automatic error reporting is turned off
   // keeps to what reports carried before #497: none of the sections, keys and control words added since,
   // `write_rejected` folded back into `ai_unmatched`, and only the old field names.
   function legacyDrops(value) {
