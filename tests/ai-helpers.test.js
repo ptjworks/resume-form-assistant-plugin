@@ -1063,6 +1063,27 @@ test("document follow-up 3: a valid number already used by another question keep
   }
 });
 
+for (const [label, value] of [
+  ["身份证号码（须与身份证照片一致）", ID_18],
+  ["身份证号码（请同时上传身份证正面照）", ID_18],
+  ["证件号码（以证件有效期内的为准）", ID_18],
+  ["护照号（须与护照照片一致）", "E12345678"],
+  ["通行证号（请核对通行证有效期）", "H12345678"]
+]) {
+  test(`document number wording: ${label}`, () => {
+    const filled = [{ fieldId: "no", value }];
+    assert.deepEqual(numberMatches(label, [namedNumber(label.split("（")[0], value)]), filled);
+    assert.deepEqual(numberMatches("证件号码", [namedNumber(label, value)]), filled);
+  });
+}
+
+test("document number wording: 身份证住址 and 身份证有效期 stay separate from the number", () => {
+  for (const label of ["身份证住址", "身份证有效期"]) {
+    assert.deepEqual(numberMatches(label, idResume("居民身份证", ID_18)), []);
+    assert.deepEqual(numberMatches("证件号码", [namedNumber(label, "20300101")]), []);
+  }
+});
+
 test("document follow-up 4: document dates, issuing details, addresses and photos are never numbers or format errors", () => {
   for (const key of ["护照有效期", "证件失效日期", "身份证件签发日期", "居民身份证住址", "通行证到期日", "护照签发地",
     "证件地址", "身份证照片", "证件照", "通行证签发机关", "台胞证有效期", "回乡证到期时间"]) {

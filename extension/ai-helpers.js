@@ -403,7 +403,7 @@
       const type = (haystack && SEMANTIC_KEYWORDS.find((item) => (item.type !== "id_type" || choice)
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
         || (travel ? "id_number" : at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
-      if ((!type || type === "id_number") && ID_DETAIL_KEY.test(haystack)) return { type: "", idDetail: true };
+      if ((!type || type === "id_number") && ID_DETAIL_KEY.test(haystack) && !travel && !/身份证号|证件号|idnumber/.test(haystack)) return { type: "", idDetail: true };
       if (!type || (contact && type !== "phone" && type !== "email")) continue;
       if (type === "phone" && !PHONE_WORDS.some((word) => haystack.includes(word))) {
         contact = true;
