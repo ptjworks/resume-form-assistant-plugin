@@ -964,7 +964,7 @@
   // 控件自己的表单项里没有题目，因为同一格里还有别的控件，往上一层就碰到了「别的控件」。
   // 这样的几个控件自己没有任何题目文字（带字的只有控件组件里面显示的已选值、占位文字），
   // 就把它们当成一个整体，从整体往上找题目。整体里只有一个文字框：题目属于它；
-  // 其余的下拉是它的前缀或后缀（区号、证件类型、单位），不单独填，也不重复用同一个题目。
+  // 其余的下拉是它的前缀或后缀（区号、单位），不单独填，也不重复用同一个题目；证件类型下拉另外成题，见 asksIdType。
   // 整体里有两个以上文字框（手机号 + 验证码）、有单选勾选上传、超过 4 个控件、或者自己带着文字的，不在这里处理。
   function controlCluster(control, ctx) {
     if (control.kind !== "element" || !["text", "custom-select", "select"].includes(control.controlKind)) return null;
@@ -1018,17 +1018,46 @@
     return text && text.length <= MAX_PART_CHARS ? text : "";
   }
 
+  // #718 「证件号码」一题里的证件种类下拉问的是另一件事，不是号码的前缀：当成前缀跳过，证件种类就一直空着，也没有提示。
+  // 认法和填写时是同一套（ai-helpers.js 的 inferFieldSemantic）：下拉自己的占位、name、id 提到证件类型，或者题目是证件号码、
+  // 原生下拉的选项里有证件名称。占位不只看 placeholder 属性：Element Plus、antd 把提示字画在框里，原生下拉写在空值的选项里。
+  // 组件下拉框里已经显示着别的字（飞书默认的「中国 - 居民身份证」、签发国家），是选好的值或别的题：照旧跟着文字框走。
+  // 题目自己写着证件类型（「证件类型及号码」）时，只有一个下拉才算数；有几个就分不清说的是哪一个，只看下拉自己。
+  const ID_TYPE_PART = "证件类型";
+  function asksIdType(control, title, cluster, ctx) {
+    const helpers = globalScope.ResumeProAIHelpers || (typeof require === "function" ? require("./ai-helpers.js") : null);
+    if (!helpers) return false;
+    const isIdType = (field) => helpers.inferFieldSemantic({ inputType: "select", ...field }) === "id_type";
+    const textsOf = (nodes) => nodes.map((node) => squash(node.textContent)).filter((text) => /[\p{L}\p{N}]/u.test(text));
+    const el = control.element;
+    const options = el.tagName === "SELECT" ? Array.from(el.options || []) : null;
+    const hints = textsOf(options ? options.filter((option) => !String(option.value ?? "").trim())
+      : [control.root, ...control.root.querySelectorAll("*")].filter((node) => !node.children.length && ctx.isVisible(node)));
+    if (!options && hints.some((text) => !isNoiseText(text) && !isIdType({ label: text }))) return false;
+    const label = cluster.members.length > 2 && isIdType({ label: title }) ? "证件号码" : title;
+    return isIdType({ label, placeholder: [attr(el, "placeholder"), ...hints].join(" "), name: attr(el, "name"), idAttr: attr(el, "id"),
+      options: textsOf(options || []) });
+  }
+
   function clusterLabel(control, ctx) {
     const cluster = controlCluster(control, ctx);
     if (!cluster) return null;
     if (!cluster.members.some((el) => control.elements.includes(el))) return null;
-    // 前缀、后缀下拉：认出来、不填，也不算「对不上题目」。
-    if (cluster.main && !control.elements.includes(cluster.main)) return { text: "", source: "affix", labelEl: null, affix: true };
     let item = cluster.box;
     while (item.parentElement && item.parentElement !== ctx.body && item.parentElement.tagName !== "HTML"
       && !hasForeignControl(item.parentElement, cluster.box, ctx)) item = item.parentElement;
     const whole = { kind: "element", controlKind: "text", element: cluster.main || cluster.members[0], elements: cluster.members, root: cluster.box };
     const found = itemLabel(whole, item, ctx) || siblingLabel(whole, item, ctx);
+    if (cluster.main && !control.elements.includes(cluster.main)) {
+      // 选好以后提示字会换成已选的值，所以扫描时认出来的记在控件上（clusterPart），填写前后核对时不重认。
+      if (control.clusterPart === ID_TYPE_PART || asksIdType(control, found?.text || "", cluster, ctx)) {
+        // 整道题没有题目：和号码框一样只有占位可依，来源按占位算。
+        return found ? { ...found, text: `${found.text} - ${ID_TYPE_PART}`, question: item, part: ID_TYPE_PART }
+          : { text: ID_TYPE_PART, source: "placeholder", labelEl: null, part: ID_TYPE_PART };
+      }
+      // 前缀、后缀下拉：认出来、不填，也不算「对不上题目」。
+      return { text: "", source: "affix", labelEl: null, affix: true };
+    }
     if (!found) return null;
     if (cluster.main) return { ...found, question: item };
     const index = cluster.members.findIndex((el) => control.elements.includes(el));
@@ -1670,7 +1699,7 @@
         control.chrome = isPageChrome(control.root);
         // 禁用的控件和文件框只用来划分表单项边界，不填写。
         const disabled = isDisabledControl(control, ctx);
-        // #301 前缀、后缀下拉（区号、证件类型）跟着旁边的文字框走，不单独填，也不算对不上题目。
+        // #301 前缀、后缀下拉（区号、单位）跟着旁边的文字框走，不单独填，也不算对不上题目。
         const affix = Boolean(resolved.affix);
         control.fillable = control.controlKind !== "file" && !disabled && !affix && control.labelSource !== "none";
         control.skipReason = control.controlKind === "file" ? "file" : disabled ? "disabled" : affix ? "affix" : control.labelSource === "none" ? "noLabel" : "";
