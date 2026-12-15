@@ -56,6 +56,7 @@
   };
   // 选项里没有分开写的居住证、只有合写的一项时选合写的（findSelectOptionIndex）。
   const JOINT_RESIDENCE = "港澳台居民居住证";
+  const OTHER_ID_TYPE = /^其[他它]$/;
   // 资料里写的证件类型认得出是哪一种（连同 OPTION_SYNONYMS 里的写法），才拿来和号码比；认不出的不算对不上。
   const STATED_ID_TYPES = [
     ["居民身份证", ["resident"]], ["港澳居民居住证", ["hkmo"]], ["台湾居民居住证", ["tw"]], [JOINT_RESIDENCE, ["hkmo", "tw"]],
@@ -514,7 +515,7 @@
           if (alternate < 0) alternate = i;
           return false;
         });
-        const index = preferred < 0 ? alternate : preferred;
+        const index = preferred < 0 && !usedValid ? alternate : preferred;
         const number = resumeFields[index];
         if (semantic === "id_type") {
           const match = idTypeMatch(field, stated, number);
@@ -574,7 +575,7 @@
 
   function documentKind(name) {
     if (isSameOptionText(name, "居民身份证")) return "resident";
-    if (/^(?:(?:普通|中国|外国)?护照|passport)$/i.test(name)) return "passport";
+    if (/^passport$/i.test(name) || (name.endsWith("护照") && !/^(?:非|并非|不|无|没|未)/.test(name))) return "passport";
     if (isSameOptionText(name, "回乡证")) return "hkPermit";
     if (isSameOptionText(name, "台胞证")) return "twPermit";
     return /^(?:港澳|台湾)?通行证$/.test(name) ? "permit" : "";
@@ -627,8 +628,8 @@
     if (!text) return "sensitive_field";
     const key = source.key;
     if (source.idDetail) return "sensitive_field";
-    if (!asked && stated.kind && source.travel && !acceptsIdKind(stated.kind, source.idKind)
-      && !acceptsIdKind(source.idKind, stated.kind)) return "sensitive_field";
+    if (!asked && stated.item && !OTHER_ID_TYPE.test(stated.name) && source.travel
+      && !acceptsIdKind(stated.kind, source.idKind) && !acceptsIdKind(source.idKind, stated.kind)) return "sensitive_field";
     const named = source.type === "id_number" || /证件(?:编号|账号|卡号)/.test(key);
     // 自定义的「号码1」照旧只按原来的数字格式猜，不扩大猜测范围。
     if (!named && (resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
@@ -655,7 +656,7 @@
     if (!stated) return inferred ? match(inferred) : null;
     const blocked = { ...match(stated), blocked: "id_type_mismatch" };
     // 「我的信息」的证件类型里没有居住证和永久居留证，持这几种证的只能选「其他」。
-    if (/^其[他它]$/.test(stated)) return number.kind === "resident" ? blocked : match(inferred || stated);
+    if (OTHER_ID_TYPE.test(stated)) return number.kind === "resident" ? blocked : match(inferred || stated);
     // 括号里的补充（「居民身份证（二代）」）不看。认不出的写法照资料填，选项里没有就交给 AI。
     const kinds = STATED_ID_TYPES.find(([label]) => isSameOptionText(label, name))?.[1];
     if (kinds && !kinds.includes(number.kind)) return blocked;

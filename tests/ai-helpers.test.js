@@ -1189,6 +1189,63 @@ for (const [type, items, selected, chosen, blocked] of [
   });
 }
 
+for (const [type, label, selected, chosen] of [
+  ["护照", "护照号码", "护照", passportNo],
+  ["", "身份证号码", "居民身份证", residentNo],
+  ["护照", "身份证/护照号码", "护照", passportNo]
+]) {
+  test(`#728 round 2: a generic question after ${label} goes to AI instead of taking a different document`, async () => {
+    const first = textField("first", label);
+    const generic = textField("no", "证件号码");
+    const choice = idTypeField(["居民身份证", "护照"]);
+    for (const items of [[residentNo, passportNo], [passportNo, residentNo]]) {
+      const resumeFields = [...idResume(type), ...items];
+      for (const formFields of [[first, generic, choice], [choice, first, generic], [first, choice, generic]]) {
+        const expected = formFields.filter(field => field !== generic).map(({ fieldId }) =>
+          ({ fieldId, value: fieldId === "type" ? selected : chosen.value }));
+        let sent = [];
+        const worker = loadWorker(request => { sent = JSON.parse(request.user.split("\n")[1]); });
+        const result = await worker.handleAiFill({ formFields, resumeFields });
+        assert.deepEqual(helpers.buildRuleBasedMatches(formFields, resumeFields), expected);
+        assert.deepEqual(JSON.parse(JSON.stringify(result.matches)), expected);
+        assert.deepEqual(sent.map(field => field.fieldId), ["no"]);
+      }
+    }
+  });
+}
+
+for (const type of ["港澳居民居住证", "外国人永久居留身份证", "军官证"]) {
+  test(`#728 round 2: ${type} excludes named travel documents from generic questions`, () => {
+    for (const source of [passportNo, homeNo]) {
+      const resumeFields = [...idResume(type), source];
+      const field = textField("no", "证件号码");
+      assert.deepEqual(helpers.buildRuleBasedMatches([idTypeField([type, "护照", "回乡证"]), field], resumeFields),
+        [{ fieldId: "type", value: type }]);
+      assert.equal(helpers.writeCheck(field, [source], source.value, { resumeFields }), "sensitive_field");
+      checkDocumentFields(["证件号码"], type, source, false);
+      checkDocumentFields([source.key], type, source);
+    }
+  });
+}
+
+test("#728 round 2: unnamed and other types still allow a named travel document", () => {
+  for (const type of ["", "其他", "其它"]) {
+    for (const source of [passportNo, homeNo]) checkDocumentFields(["证件号码"], type, source);
+  }
+});
+
+for (const type of ["日本护照", "中华人民共和国护照", "因私普通护照", "南非护照"]) {
+  test(`#728 round 2: ${type} identifies the passport source`, () => {
+    checkDocumentFields(["证件号码", "护照号码"], type, namedNumber("证件号码", "TR1234567"));
+  });
+}
+
+test("#728 round 2: negative descriptions do not identify a passport", () => {
+  for (const type of ["非护照", "非普通护照", "并非护照", "不是护照", "无护照", "没有护照", "未持有护照"]) {
+    checkDocumentFields(["护照号码"], type, namedNumber("证件号码", "TR1234567"), false);
+  }
+});
+
 test("#728 explicit document questions still take their own named source", () => {
   for (const [type, label, item] of [["居民身份证", "护照号码", passportNo], ["居民身份证", "通行证号码", homeNo], ["护照", "身份证号码", residentNo]]) {
     assert.deepEqual(numberMatches(label, [...idResume(type), item]), [{ fieldId: "no", value: item.value }]);
