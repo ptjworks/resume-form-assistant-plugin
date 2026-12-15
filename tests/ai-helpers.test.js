@@ -1064,6 +1064,52 @@ for (const [type, source] of [["居民身份证", residentNo], ["护照", passpo
   });
 }
 
+const permitQuestions = ["回乡证/台胞证号码", "港澳通行证/回乡证号码", "港澳居民来往内地通行证/台湾居民来往大陆通行证号码"];
+const travelQuestions = ["护照/通行证号码", "护照/回乡证/台胞证号码", "护照号/回乡证号", "外籍护照或港澳台通行证号码"];
+for (const [type, value, permit, travel] of [
+  ["居民身份证", residentNo.value, false, false],
+  ["护照", passportNo.value, false, true],
+  ["回乡证", homeNo.value, true, true],
+  ["台胞证", "1234567801", true, true],
+  ["", passportNo.value, false, false],
+  ["港澳居民居住证", residenceNo.value, false, false],
+  ["通行证", numericNo.value, true, true]
+]) {
+  for (const [questions, accepted] of [[permitQuestions, permit], [travelQuestions, travel]]) {
+    test(`#728 travel-only: ${questions[0]} and variants with ${type || "未注明种类"}`, () => {
+      const source = namedNumber("证件号码", value);
+      checkDocumentFields(questions, type, source, accepted);
+      if (!accepted) {
+        for (const label of questions) {
+          assert.equal(helpers.writeCheck({ label }, [source], value, { resumeFields: idResume(type, value) }), "sensitive_field", label);
+        }
+      }
+    });
+  }
+}
+
+test("#728 travel-only: a combined source key respects the stated kind and does not imply a specific document", () => {
+  const key = "护照/通行证号";
+  checkDocumentFields(["护照号码", ...travelQuestions], "护照", namedNumber(key, "TR1234567"));
+  checkDocumentFields(["通行证号码", ...permitQuestions, ...travelQuestions], "台胞证", namedNumber(key, "1234567801"));
+  checkDocumentFields(["回乡证号", ...permitQuestions], "回乡证", namedNumber("回乡证/台胞证号", homeNo.value));
+  checkDocumentFields(["台胞证号", ...travelQuestions], "台胞证", namedNumber("回乡证/台胞证号", "1234567801"));
+  checkDocumentFields(travelQuestions, "", namedNumber(key, "1234567801"));
+  checkDocumentFields(["护照号码", "通行证号码"], "", namedNumber(key, passportNo.value), false);
+  checkDocumentFields(travelQuestions, "居民身份证", namedNumber(key, residentNo.value), false);
+});
+
+test("#728 travel-only: source formats still apply and generic wording still accepts resident IDs", () => {
+  for (const label of travelQuestions) {
+    assert.deepEqual(numberMatches(label, idResume("回乡证", passportNo.value)), [{ fieldId: "no", value: "", blocked: "invalid_id_number" }]);
+    for (const value of [residentNo.value, residenceNo.value, "ABC110180010101"]) {
+      assert.equal(helpers.isValueValidForField({ label }, value), false);
+    }
+  }
+  checkDocumentFields(["身份证/护照/通行证号码", "证件号（护照或通行证号）", "ID Number / Passport Number / 通行证号",
+    "身份证件号码（护照或通行证）", "身份证明号码（护照或通行证）"], "居民身份证", residentNo);
+});
+
 test("#728 revised: mixed questions use generic source priority, aliases keep one kind", () => {
   const resume = [...idResume("居民身份证"), passportNo, residentNo];
   assert.deepEqual(numberMatches("身份证号/护照号", resume), [{ fieldId: "no", value: residentNo.value }]);

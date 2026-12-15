@@ -420,6 +420,10 @@
         // 同一题里的全称和简称算一种。泛称映成空串，和具体证件并列时仍按通用框填。
         const names = haystack.match(/身份证[件明]?|证件号|idnumber|护照|passport|(?:港澳居民来往内地|台湾居民来往大陆)?通行证|回乡证|台胞证/g) || [];
         const kinds = [...new Set(names.map(documentKind))];
+        // 只列旅行证件的题不能填身份证号。
+        if (kinds.length > 1 && kinds.every(kind => acceptsIdKind("travel", kind))) {
+          return { type, idKind: kinds.includes("passport") ? "travel" : "permit", mixedId: true };
+        }
         return { type, idKind: kinds.length === 1 ? kinds[0] : "" };
       }
       return { type };
@@ -600,16 +604,18 @@
     if (kind === "hkPermit") return permit;
     if (kind === "twPermit") return taiwan;
     if (kind === "permit") return permit || taiwan;
+    if (kind === "travel") return passport || permit || taiwan;
     // 旧版外国人永久居留证是三位字母加十二位数字。
     return passport || permit || /^[A-Z]{3}\d{12}$/i.test(text);
   }
 
   function idNumberSource(item) {
     const source = fieldMeaning({ label: item.key, inputType: "select" });
-    return { ...source, key: normalizeText(item.key), travel: source.idKind && source.idKind !== "resident" };
+    return { ...source, key: normalizeText(item.key), travel: acceptsIdKind("travel", source.idKind) };
   }
 
   function acceptsIdKind(asked, kind) {
+    if (asked === "travel") return Boolean(kind && kind !== "resident");
     return asked === kind || (asked === "permit" && (kind === "hkPermit" || kind === "twPermit"));
   }
 
@@ -626,7 +632,8 @@
     const named = source.type === "id_number" || /证件(?:编号|账号|卡号)/.test(key);
     // 自定义的「号码1」照旧只按原来的数字格式猜，不扩大猜测范围。
     if (!named && (resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
-    const kind = source.idKind || stated.kind;
+    // 「护照/通行证号」只说明范围，具体种类以资料写明的为准。
+    const kind = source.mixedId && stated.kind ? stated.kind : source.idKind || stated.kind;
     const same = !asked || acceptsIdKind(asked, kind);
     if (!same && !(asked === "resident" && !kind)) return "sensitive_field";
     if (!validIdNumber(text, asked, kind)) return named && same ? "invalid_id_number" : "sensitive_field";
