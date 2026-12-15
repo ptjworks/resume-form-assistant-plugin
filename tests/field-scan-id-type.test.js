@@ -12,7 +12,7 @@ const isVisible = (el) => !el.closest("[hidden], [style*='display: none'], [styl
 const ELEMENT_PLUS = fs.readFileSync(path.join(__dirname, "fixtures", "field-scan", "element-plus-id-type.html"), "utf8");
 
 function load(t, html) {
-  const doc = new JSDOM(html).window.document;
+  const doc = new JSDOM(html, { runScripts: "outside-only" }).window.document;
   t.after(() => doc.defaultView.close());
   return doc;
 }
@@ -26,6 +26,64 @@ const plusSelect = (text, chosen = false) => `<div class="el-select"><div class=
   + `<div class="el-select__selected-item el-select__input-wrapper is-hidden"><input type="text" class="el-select__input" role="combobox" readonly aria-autocomplete="none" aria-haspopup="listbox"></div>`
   + `<div class="el-select__selected-item el-select__placeholder${chosen ? "" : " is-transparent"}"><span>${text}</span></div></div></div></div>`;
 const numberBox = `<div class="el-input"><input class="el-input__inner" placeholder="请输入"></div>`;
+
+test("ID numbers G: separate Element Plus and antd items use the drawn type prompt and stay bound after selection", async (t) => {
+  const antd = `<div class="ant-select ant-select-single"><div class="ant-select-selector"><span class="ant-select-selection-search">`
+    + `<input role="combobox" aria-haspopup="listbox" type="search" class="ant-select-selection-search-input"></span>`
+    + `<span class="ant-select-selection-placeholder">请选择证件种类</span></div></div>`;
+  for (const select of [plusSelect("请选择证件类型"), antd]) {
+    const doc = form(t, item("证件号码", select) + item("证件号码", numberBox));
+    const { controls } = scan(doc);
+    const fields = controls.map(({ label, controlKind, placeholder }, index) => ({
+      fieldId: String(index), label, placeholder, inputType: controlKind === "custom-select" ? "select" : "text", options: []
+    }));
+    assert.deepEqual(fields.map(helpers.inferFieldSemantic), ["id_type", "id_number"]);
+    const resume = [{ group: "基本信息", key: "证件类型", value: "护照" }, { group: "基本信息", key: "证件号码", value: "E12345678" }];
+    const matches = helpers.localRuleMatches(fields, resume, require("../extension/profile-fields.js"));
+    assert.deepEqual(matches, [{ fieldId: "0", value: "护照" }, { fieldId: "1", value: "E12345678" }]);
+    const [type, number] = controls;
+    assert.ok(scanner.isBindingCurrent(type, doc, { isVisible }));
+    const shown = type.root.querySelector(".el-select__placeholder, .ant-select-selection-placeholder");
+    const w = doc.defaultView;
+    for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
+      w.eval(fs.readFileSync(path.join(__dirname, "..", "extension", file), "utf8"));
+    }
+    const ant = select === antd;
+    const popup = doc.createElement("div");
+    popup.className = ant ? "ant-select-dropdown" : "el-select__popper";
+    popup.innerHTML = ["居民身份证", "护照"].map(name => ant
+      ? `<div class="ant-select-item ant-select-item-option"><div class="ant-select-item-option-content">${name}</div></div>`
+      : `<li class="el-select-dropdown__item"><span>${name}</span></li>`).join("");
+    type.root.querySelector(".el-select__wrapper, .ant-select-selector").onclick = () => doc.body.append(popup);
+    for (const option of popup.children) option.onclick = () => {
+      if (ant) shown.className = "ant-select-selection-item";
+      else shown.classList.remove("is-transparent");
+      shown.textContent = option.textContent;
+      popup.remove();
+    };
+    const api = w.ResumeProControls.create({ timeoutMs: 350, settleMs: 35, isVisible });
+    const result = await api.operate({ ...type, binding: type, hints: {} }, matches[0].value);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(shown.textContent, "护照");
+    assert.ok(scanner.isBindingCurrent(type, doc, { isVisible }));
+    assert.ok(scanner.isBindingCurrent(number, doc, { isVisible }));
+    doc.querySelector(".el-form-item__label").textContent = "监护人证件号码";
+    assert.equal(scanner.isBindingCurrent(type, doc, { isVisible }), false);
+  }
+});
+
+test("ID numbers G: selected values, unrelated prompts and hidden text never become placeholders", (t) => {
+  const html = item("证件号码", plusSelect("居民身份证", true)) + item("证件号码", plusSelect("请选择签发国家"))
+    + item("学历", plusSelect("请选择学历")) + item("城市", plusSelect("某市", true).replace("<input ", '<input placeholder="选城市" '))
+    + item("证件号码", plusSelect("请选择").replace("</span>", "</span><span hidden>证件种类</span>"));
+  const { controls } = scan(form(t, html));
+  assert.deepEqual(controls.map(({ label, placeholder }) => [label, placeholder]),
+    [["证件号码", ""], ["证件号码", ""], ["学历", ""], ["城市", "选城市"], ["证件号码", ""]]);
+  const fields = controls.map(({ label, placeholder, controlKind }, fieldId) => ({ fieldId, label, placeholder, controlKind, inputType: "select", options: [] }));
+  fields.push({ fieldId: "no", label: "证件号码", inputType: "text" });
+  assert.deepEqual(helpers.buildRuleBasedMatches(fields, [{ group: "基本信息", key: "证件号码", value: "E12345678" }]),
+    [{ fieldId: "no", value: "E12345678" }]);
+});
 
 test("#718 Element Plus: an ID type select beside the ID number box is its own field, while area code and unit selects stay merged", (t) => {
   const doc = load(t, ELEMENT_PLUS);

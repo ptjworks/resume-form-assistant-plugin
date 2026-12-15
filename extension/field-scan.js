@@ -1027,6 +1027,8 @@
   function asksIdType(control, title, cluster, ctx) {
     const helpers = globalScope.ResumeProAIHelpers || (typeof require === "function" ? require("./ai-helpers.js") : null);
     if (!helpers) return false;
+    // 独立表单项只补充「证件号码」下拉的提示，别的下拉不读框内文字。
+    if (!cluster && helpers.inferFieldSemantic({ inputType: "select", label: title }) !== "id_number") return false;
     const isIdType = (field) => helpers.inferFieldSemantic({ inputType: "select", ...field }) === "id_type";
     const textsOf = (nodes) => nodes.map((node) => squash(node.textContent)).filter((text) => /[\p{L}\p{N}]/u.test(text));
     const el = control.element;
@@ -1034,6 +1036,7 @@
     const hints = textsOf(options ? options.filter((option) => !String(option.value ?? "").trim())
       : [control.root, ...control.root.querySelectorAll("*")].filter((node) => !node.children.length && ctx.isVisible(node)));
     if (!options && hints.some((text) => !isNoiseText(text) && !isIdType({ label: text }))) return false;
+    if (!cluster) return hints.some(text => isIdType({ label: text }));
     const label = cluster.members.length > 2 && isIdType({ label: title }) ? "证件号码" : title;
     return isIdType({ label, placeholder: [attr(el, "placeholder"), ...hints].join(" "), name: attr(el, "name"), idAttr: attr(el, "id"),
       options: textsOf(options || []) });
@@ -1695,6 +1698,10 @@
         if (!itemByRoot.has(control.root)) itemByRoot.set(control.root, findItem(control.root, ctx));
         control.item = itemByRoot.get(control.root);
         const resolved = applyResolved(control, resolveLabel(control, control.item, ctx));
+        // 只记扫描时认出的种类，选好后提示会消失，核对仍用原题目。
+        if (control.controlKind === "custom-select" && !control.clusterPart && !resolved.affix) {
+          control.idTypeHint = asksIdType(control, control.label, null, ctx);
+        }
         control.searchLike = control.controlKind === "text" && control.elements.some(looksSearchLike);
         control.chrome = isPageChrome(control.root);
         // 禁用的控件和文件框只用来划分表单项边界，不填写。
@@ -1883,7 +1890,7 @@
       clusterPart: control.clusterPart || "",
       rangeInLabel: Boolean(control.rangeInLabel),
       mixed: Boolean(control.mixed),
-      placeholder: attr(control.element, "placeholder"),
+      placeholder: control.idTypeHint ? ID_TYPE_PART : attr(control.element, "placeholder"),
       // Local-only anchors: field descriptors and reports do not include these.
       anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name")
     };

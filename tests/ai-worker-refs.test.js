@@ -42,6 +42,43 @@ function worker(respond = () => [], { withRegions = true } = {}) {
 const fieldsOf = (call) => JSON.parse(call.user.split("\n")[1]);
 const valueOf = (result, fieldId) => result.matches.find((match) => match.fieldId === fieldId)?.value;
 
+test("ID numbers A-C/F: AI references respect the document, source key and person even when the value looks right", () => {
+  const ref = { fieldId: "no", ref: "r1" };
+  const item = (key, value) => ({ group: "基本信息", key, value });
+  // 直接走按编号取值和随后的过滤，免得本地先填完，根本没测到 AI 回答。
+  const { context } = worker();
+  const answer = (label, key, value, type = "", group = "") => {
+    const fields = [{ fieldId: "no", inputType: "text", label, group }];
+    const catalog = context.buildCatalog([item(key, value), ...(type ? [item("证件类型", type)] : [])]);
+    const matches = context.refMatches([ref], fields, catalog);
+    return Array.from(helpers.filterValidMatches(fields, matches), match => match.value);
+  };
+  for (const value of ["e12345678", "EA1234567", "H12345678", "ABC110180010101", "A2345678"]) {
+    assert.deepEqual(answer("证件号码", "证件号码", value), [value]);
+    assert.deepEqual(answer("身份证号", "证件号码", value), []);
+  }
+  for (const key of ["微信号", "学号", "工号", "准考证号", "学生证号", "报名号", "证书编号", "账号", "邮编"]) {
+    assert.deepEqual(answer("证件号", key, "E12345678", "护照"), [], key);
+  }
+  for (const value of ["wxid_xxx", "S20210001", "010-12345678", "2001-05-07", "13812345678", "demo@example.test"]) {
+    assert.deepEqual(answer("证件号码", "证件号码", value, "护照"), []);
+  }
+  assert.deepEqual(answer("Passport No.", "证件号码", "C01X00T47", "护照"), ["C01X00T47"]);
+  assert.deepEqual(answer("护照号", "护照号码", "E12345678"), ["E12345678"]);
+  assert.deepEqual(answer("通行证号码", "证件号码", "H12345678", "回乡证"), ["H12345678"]);
+  for (const label of ["护照号", "通行证号"]) {
+    assert.deepEqual(answer(label, "证件号码", "12345678"), []);
+    assert.deepEqual(answer(label, "身份证号", "110101199003071233"), []);
+    assert.deepEqual(answer(label, "证件号码", "110101199003071233", "护照"), []);
+    for (const group of ["紧急联系人", "家庭成员"]) assert.deepEqual(answer(label, label, "12345678", "", group), []);
+  }
+  assert.deepEqual(answer("身份证号", "证件号码", "123456789", "护照"), []);
+  assert.deepEqual(answer("证件号码", "工号", "A2345678"), []);
+  assert.deepEqual(answer("护照号码", "证件号码", "12345678", "台胞证"), []);
+  assert.deepEqual(answer("通行证号", "护照号", "12345678"), []);
+  assert.deepEqual(answer("护照签发地", "护照号", "E12345678"), []);
+});
+
 test("CET grades and scores stay paired across explicit score fields and the BOSS language row", async () => {
   const env = worker(() => { throw new Error("CET fields should be handled locally"); });
   const field = (fieldId, label, inputType, bossCet) => ({ fieldId, label, inputType, bossCet });

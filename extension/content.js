@@ -95,6 +95,7 @@
     cascade_unsupported: "两级选择暂不支持",
     control_disabled: "字段不可操作",
     invalid_date: "日期格式或范围不符",
+    invalid_id_number: "证件号码格式不符",
     ai_conflict: "AI 对同一题给了不同的值",
     too_many_items: "AI 给的资料项太多",
     region_unavailable: "地区数据没加载",
@@ -4814,6 +4815,8 @@
         for (const field of added) {
           if (field.bossEducation || field.educationRange || field.bossWork) continue;
           if (local.some(match => match.fieldId === field.fieldId)) continue;
+          // 证件号码已经按人和证件种类核对过，不能只凭同名补填。
+          if (helpers?.inferFieldSemantic?.(field) === "id_number") continue;
           const same = resumeFields.filter(item => item?.value && (!customGroup || item.group !== customGroup) && (!siteGroup || item.group !== siteGroup)
             && normalize(item.key) === normalize(field.label));
           if (same.length === 1) local.push(...(helpers?.filterValidMatches ? helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }]) : []));

@@ -1250,7 +1250,7 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
       const aka = aliasesOf(source?.key);
       return { ...source, ...(aka ? { aka } : {}), record: catalog.records?.get(ref) || null };
     });
-    const checkContext = { counts: catalog.recordCounts, pageSections };
+    const checkContext = { counts: catalog.recordCounts, pageSections, resumeFields: catalog.items.values() };
     const accept = (value, extra = {}) => {
       const reason = helpers.writeCheck(field, checkSources, value, checkContext);
       if (reason) {
