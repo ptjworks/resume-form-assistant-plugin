@@ -1632,7 +1632,8 @@
     }
 
     // 「全日制」不能落到「非全日制」，反过来也一样；male 也不能落到 female。
-    const negatedBefore = (text, at) => /(非|不|无|未)$/.test(text.slice(0, at)) || (at >= 2 && text.startsWith("female", at - 2));
+    const negatedBefore = (text, at, word) => /(非|不|无|未)$/.test(text.slice(0, at))
+      || (word.startsWith("male") && at >= 2 && text.startsWith("female", at - 2));
     const targetEducation = isEducationValue(normalizedTarget);
     const targetQualified = targetEducation && isQualifiedEducationValue(normalizedTarget);
     const candidates = usable.flatMap(({ option, index: optionIndex }) => {
@@ -1647,12 +1648,12 @@
 
       const inOption = text.indexOf(normalizedTarget);
       if (inOption >= 0) {
-        return negatedBefore(text, inOption) ? [] : [optionIndex];
+        return negatedBefore(text, inOption, normalizedTarget) ? [] : [optionIndex];
       }
 
       const inTarget = normalizedTarget.indexOf(text);
       if (inTarget >= 0) {
-        return negatedBefore(normalizedTarget, inTarget) ? [] : [optionIndex];
+        return negatedBefore(normalizedTarget, inTarget, text) ? [] : [optionIndex];
       }
 
       return [];

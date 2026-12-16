@@ -1205,6 +1205,25 @@ for (const [birth, said] of [["2001.05", /^已填写 3 个字段。$/], ["2001.0
   });
 }
 
+// 填完以后页面把这一格重画了：内容没变仍算填上，新的框还在报错就不算。
+for (const [invalid, said] of [[false, /^已填写 3 个字段。$/], [true, /^已填写 2 个字段。1 项没填上：出生日期（页面仍提示无效），请手动补上。$/]]) {
+  test(`#727 a birthday box redrawn with the same value ${invalid ? "but marked invalid is not" : "still is"} counted as filled`, async (t) => {
+    const p = page(t, input("birth", "出生日期") + input("idNo", "证件号码") + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    const old = p.w.document.getElementById("birth");
+    p.w.document.getElementById("idNo").addEventListener("input", () => {
+      const fresh = old.cloneNode(true);
+      fresh.value = old.value;
+      if (invalid) fresh.setAttribute("aria-invalid", "true");
+      old.replaceWith(fresh);
+    }, { once: true });
+    await runLinked(p);
+    assert.equal(old.isConnected, false);
+    assert.equal(p.value("birth"), old.value);
+    assert.match(p.ui.status.textContent, said);
+  });
+}
+
 test("#727 a dropdown of months still finds the month after the day is added", async (t) => {
   const months = item("ym", "出生年月", '<select id="ym" name="ym"><option value="">请选择</option><option value="a">2001-04</option><option value="b">2001-05</option></select>');
   const p = page(t, months + input("idNo", "证件号码") + input("school", "毕业院校"),

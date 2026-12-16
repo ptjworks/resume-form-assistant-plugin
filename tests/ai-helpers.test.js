@@ -958,6 +958,8 @@ test("male and female never stand in for each other when only one of them is lis
   assert.equal(pick(["Female"], "Male"), -1);
   assert.equal(pick(["Male"], "Female"), -1);
   assert.equal(pick(["Male / 男"], "Male"), 0);
+  // 只写一个「M」的两项都沾边，照旧不选。
+  assert.equal(pick(["Male / 男", "Female / 女"], "M"), -1);
   assert.equal(pick(["Cafe Barista"], "Barista"), 0);
 });
 

@@ -4642,6 +4642,11 @@
         if (!ownBirth.date || self.ResumeProAIHelpers.inferFieldSemantic(meta) !== "birth_date" || !showsFilledValue(entry, ownBirth.date)) return "";
         return sameDateAsPage(value, ownBirth.date) || showsFilledValue(entry, value) ? "same" : "other";
       };
+      // 内容已经核对过的，再看一眼页面有没有报错。
+      const pageVerdict = (entry) => {
+        const control = entry.kind === "radio" ? entry.elements[0] : entry.element;
+        return inspectTextCommit(control, String(control.value ?? ""), true);
+      };
       // 结束前只读复核。页面带出、插件没写的（#727）没有控件层的记录，按页面现在显示的比；生日被页面按证件号码改过的，
       // 和资料一致算填上，不一致报「和证件号码对不上」。这两种都不是插件写的内容，再看一眼页面有没有报错。
       const recheckControl = (item) => {
@@ -4650,8 +4655,7 @@
         const idBirth = idBirthShown(item.element, item.fieldMeta, item.value);
         if (idBirth === "other") return { ...checked, reason: 'id_type_mismatch' };
         if (idBirth !== "same" && !(item.carried && showsFilledValue(item.element, item.value))) return checked;
-        const control = item.element.kind === "radio" ? item.element.elements[0] : item.element.element;
-        return inspectTextCommit(control, String(control.value ?? ""), true);
+        return pageVerdict(item.element);
       };
       let controlsRechecked = false;
       recheckVerifiedControls = () => {
@@ -4661,10 +4665,10 @@
           let checked;
           if (isFieldBindingCurrent(item.element)) checked = recheckControl(item);
           else {
-            // 页面重画过：找回的新字段显示的内容和填完那一刻一样，仍算填上。
+            // 页面重画过：找回的新字段显示的内容和填完那一刻一样、页面没有报错，仍算填上。
             const fresh = rebindFieldEntry(item.element);
             checked = fresh && item.after != null && fillValueSnapshot(fresh) === item.after
-              ? { ok: true } : { ok: false, reason: 'element_disconnected' };
+              ? pageVerdict(fresh) : { ok: false, reason: 'element_disconnected' };
           }
           if (checked && !checked.ok) {
             item.recheckFailed = true;
