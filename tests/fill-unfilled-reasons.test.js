@@ -58,6 +58,7 @@ test("a reasons line with every code at six digits still passes the allowlist", 
   // Read from the source, so a code added later is covered too.
   const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "extension", "feedback-core.js"), "utf8");
   const codes = [...JSON.parse(source.match(/const FILL_REASONS = (\[[^\]]*\]);/)[1]), "other"];
+  assert.ok(codes.includes("invalid_id_number"));
   assert.ok(codes.length > 30, codes.join());
   const line = `reasons: ${codes.map(code => `${code}=999999`).join(",")}`;
   assert.equal(core.diagnostics(`[未填字段]\n${line}`), `[未填字段]\n${line}`);

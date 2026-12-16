@@ -1031,6 +1031,80 @@ const ID_PAGE = (selected = "") => input("name", "姓名") + item("idType", "证
   + [["1", "居民身份证"], ["2", "港澳台居民居住证"], ["3", "护照"]].map(([value, text]) => `<option value="${value}"${value === selected ? " selected" : ""}>${text}</option>`).join("")
   + `</select>`) + input("idNo", "证件号码") + input("school", "毕业院校");
 
+test("document follow-up 5: a separate 请选择 select picks the inferred type or reports no matching option", async (t) => {
+  const id = "11010519491231002X";
+  for (const [plus, choices] of [[false, ["居民身份证", "护照"]], [true, ["居民身份证", "护照"]], [true, ["甲", "乙"]]]) {
+    const picker = plus
+      ? '<div class="el-select__wrapper"><input id="kind" class="el-select__input" role="combobox" readonly aria-haspopup="listbox">'
+        + '<div class="el-select__selected-item el-select__placeholder is-transparent"><span>请选择</span></div></div>'
+      : '<div class="el-input"><input id="kind" class="el-input__inner" readonly placeholder="请选择"></div>';
+    const body = item("kind", "证件号码", `<div class="el-select">${picker}</div>`) + input("no", "证件号码") + input("school", "毕业院校");
+    const p = page(t, body, { resume: [["基本信息", "证件号码", id], ...RESUME] });
+    const doc = p.w.document;
+    const shown = doc.querySelector(".el-select__placeholder");
+    const menu = doc.createElement("div");
+    menu.className = plus ? "el-select__popper" : "el-select-dropdown el-popper";
+    for (const text of choices) {
+      const li = doc.createElement("li");
+      li.className = "el-select-dropdown__item";
+      li.textContent = text;
+      li.onclick = () => {
+        if (plus) {
+          shown.classList.remove("is-transparent");
+          shown.textContent = text;
+        } else doc.getElementById("kind").value = text;
+        menu.remove();
+      };
+      menu.append(li);
+    }
+    doc.querySelector(".el-select").onclick = () => doc.body.append(menu);
+    const running = p.run();
+    assert.ok(await p.until(() => p.worker.calls.length === 1));
+    p.worker.calls[0].replyFields([]);
+    await running;
+    assert.equal(p.value("no"), id);
+    if (choices.includes("居民身份证")) assert.equal(plus ? shown.textContent : p.value("kind"), "居民身份证");
+    else assert.match(p.ui.status.textContent, /证件号码（没有匹配的选项）/);
+  }
+});
+
+test("ID numbers F: a newly revealed emergency contact field cannot reuse the applicant's identically named passport", async (t) => {
+  const gender = item("gender", "性别", '<select id="gender"><option value="">请选择</option><option value="m">男</option></select>');
+  const p = page(t, input("name", "姓名") + gender + input("school", "毕业院校"), {
+    resume: [...RESUME, ["基本信息", "护照号", "E12345678"]],
+    onGender(doc) {
+      if (!doc.getElementById("passport")) doc.getElementById("apply").insertAdjacentHTML("beforeend",
+        "<h2>紧急联系人</h2>" + input("passport", "护照号") + input("relation", "与本人关系"));
+    }
+  });
+  const running = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  p.worker.calls[0].reply();
+  assert.ok(await p.until(() => p.worker.calls.length === 2));
+  p.worker.calls[1].reply();
+  await running;
+  assert.equal(p.value("passport"), "");
+});
+
+test("ID numbers H: a malformed passport is counted without exposing the number or retrying it with AI", async (t) => {
+  const bad = "E-98765432";
+  const resume = [["基本信息", "证件类型", "护照"], ["基本信息", "证件号码", bad], ...RESUME];
+  const p = page(t, input("name", "姓名") + input("passport", "护照号码") + input("school", "毕业院校"), { resume });
+  const running = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  const call = p.worker.calls[0];
+  call.reply();
+  const result = await running;
+  assert.deepEqual(call.labels, ["毕业院校"]);
+  assert.equal(p.value("passport"), "");
+  assert.equal(result.unfilledCount, 1);
+  assert.match(p.ui.status.textContent, /1 项没填上：护照号码（证件号码格式不符）/);
+  const report = await p.report();
+  assert.match(report.diagnosticsReport, /^reasons: invalid_id_number=1$/m);
+  assert.match(report.diagnosticsReport, /reason=invalid_id_number$/m);
+  assert.ok(!JSON.stringify([p.ui.status.textContent, p.ui.diag.value, report, call.prompt]).includes(bad));
+});
+
 test("the ID number picks the ID type before the AI answers when the profile states none", async (t) => {
   const p = page(t, ID_PAGE(), { resume: [["基本信息", "证件号码", "810000199408230021"], ...RESUME] });
   const running = p.run();

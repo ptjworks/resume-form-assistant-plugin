@@ -1162,6 +1162,7 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
   const source = Array.isArray(payload) ? payload : payload?.matches;
   if (!Array.isArray(source)) throw new Error("结果不是 JSON 数组。");
   const byId = new Map(fields.map(field => [field.fieldId, field]));
+  const checkContext = { counts: catalog.recordCounts, pageSections, resumeFields: [...catalog.items.values()] };
   const noteReject = (fieldId, reason) => {
     if (rejectedReasons && fieldId && !rejectedReasons.has(fieldId)) rejectedReasons.set(fieldId, reason);
   };
@@ -1250,7 +1251,6 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
       const aka = aliasesOf(source?.key);
       return { ...source, ...(aka ? { aka } : {}), record: catalog.records?.get(ref) || null };
     });
-    const checkContext = { counts: catalog.recordCounts, pageSections };
     const accept = (value, extra = {}) => {
       const reason = helpers.writeCheck(field, checkSources, value, checkContext);
       if (reason) {

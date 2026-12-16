@@ -37,7 +37,9 @@
   const ID_TYPE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "id_type").keywords;
   // 表里没有、但看得出是别的号码的简历字段名：不是手机也不是证件号，不按值去猜。
   const OTHER_NUMBER_KEY = /微信|wechat|qq|学号|学生证|工号|准考证|考生号|报名号|学籍|证书|编号|卡号|账号|帐号|邮编|邮政编码/;
-  // 字段名认不出、只能按值猜手机和证件号时用（isResumeFieldMatch）；核对手机和证件号的值时也拿来互相排除（isValueValidForField）。
+  // 「护照有效期」也可能是八位数字，不能拿来猜号码。
+  const ID_DETAIL_KEY = /(?:证件|身份证|护照|通行证|回乡证|台胞证)(?:有效|失效|到期|过期|签发|发证|地址|住址|照|相片|正面|反面|复印件|扫描件|图片)/;
+  // 字段名认不出时按值猜，核对手机和证件号的值时也拿来互相排除。
   const MOBILE_VALUE = /^(\+?86)?1[3-9]\d{9}$/;
   const CN_ID_VALUE = /^[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dxX]$/;
   // #429 18 位身份证号（GB 11643）：6 位地址码、8 位出生日期、3 位顺序码、1 位校验码（ISO 7064 MOD 11-2）。
@@ -54,6 +56,7 @@
   };
   // 选项里没有分开写的居住证、只有合写的一项时选合写的（findSelectOptionIndex）。
   const JOINT_RESIDENCE = "港澳台居民居住证";
+  const OTHER_ID_TYPE = /^其[他它]$/;
   // 资料里写的证件类型认得出是哪一种（连同 OPTION_SYNONYMS 里的写法），才拿来和号码比；认不出的不算对不上。
   const STATED_ID_TYPES = [
     ["居民身份证", ["resident"]], ["港澳居民居住证", ["hkmo"]], ["台湾居民居住证", ["tw"]], [JOINT_RESIDENCE, ["hkmo", "tw"]],
@@ -376,6 +379,10 @@
     });
   }
 
+  function inferFieldSemantic(field) {
+    return fieldMeaning(field).type;
+  }
+
   // 只看字段自己的文字：group 是所属区块（「联系方式」「家庭成员」），会把「地址」「QQ」也带成电话。
   // 区块只用来分清是谁的字段（personScope）。
   // 以题目为准：先只看 label，认不出再依次看 aria-label、placeholder、name、id，哪一样认得出就用哪一样。
@@ -383,7 +390,7 @@
   // 只靠「联系方式」认成电话的（CONTACT_WORD），后面几样认得出是电话还是邮箱就照那样认，都认不出才按电话；
   // 后面认出别的类不算，「联系方式」的框 name 是 contactName 也不是姓名。同一样文字里写了邮箱的（「联系方式（邮箱）」），
   // 表里邮箱排在电话前面，先认成邮箱，轮不到这一步。
-  function inferFieldSemantic(field) {
+  function fieldMeaning(field) {
     const choice = field?.inputType === "select" || field?.inputType === "radio";
     let contact = false;
     // name、id 是程序用的标识（「ai:email」），不按指令截断。
@@ -391,10 +398,15 @@
       ...[field?.name, field?.idAttr].map((text) => String(text ?? "").normalize("NFKC"))];
     for (const [at, part] of parts.entries()) {
       const haystack = normalizeText(part);
+      // 只认号码题，不把「护照有效期」「是否有护照」当成号码。
+      const travel = /(?:护照|通行证|回乡证|台胞证)编?号/.test(haystack)
+        || (at < 3 ? /passport[\s_-]*(?:number|no)\b/i.test(part) : /passport(?:number|no(?![a-z]))/.test(haystack));
       // 英文的「sex」按整词认，只看题目、aria-label、占位文字：Middlesex、Essex 这类校名、地名里也有这几个字母。
       const type = (haystack && SEMANTIC_KEYWORDS.find((item) => (item.type !== "id_type" || choice)
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
-        || (at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
+        || (travel ? "id_number" : at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
+      if ((!type || type === "id_number") && ID_DETAIL_KEY.test(haystack) && !travel && !/身份证号|证件号|idnumber/.test(haystack)) return { type: "", idDetail: true };
+      if (type === "id_number" && /号码?(?:有效期[至限]?|到期日|(?:签发|发证)(?:日期|机关))$/.test(haystack)) return { type: "", idDetail: true };
       if (!type || (contact && type !== "phone" && type !== "email")) continue;
       if (type === "phone" && !PHONE_WORDS.some((word) => haystack.includes(word))) {
         contact = true;
@@ -405,11 +417,20 @@
         const text = normalizeText(rest);
         return Boolean(text && ID_TYPE_WORDS.some((word) => text.includes(word)));
       }) || hasIdTypeOption(field))) {
-        return "id_type";
+        return { type: "id_type" };
       }
-      return type;
+      if (type === "id_number") {
+        // 全称和简称算一种。出现泛称时不限种类，只列旅行证件时沿用通行证整类匹配。
+        const names = haystack.match(/身份证[件明]?|证件号|idnumber|护照|passport|(?:港澳居民来往内地|台湾居民来往大陆)?通行证|回乡证|台胞证/g) || [];
+        const kinds = new Set(names.map(documentKind));
+        if (kinds.has("")) kinds.clear();
+        if (kinds.has("resident") && haystack.includes("外国人永久居留身份证")) kinds.add("foreign");
+        if (kinds.size > 1 && !kinds.has("resident")) kinds.add("permit");
+        return { type, idKinds: [...kinds] };
+      }
+      return { type };
     }
-    return contact ? "phone" : "";
+    return { type: contact ? "phone" : "" };
   }
 
   // 18 位的号码返回 { valid, kind }：校验码、出生日期和开头都对才 valid，kind 是 ID_TYPE_NAMES 里的一种，不 valid 时为空。
@@ -436,8 +457,7 @@
 
   // 简历字段名是哪一类：先查 FIELD_SEMANTICS，再认 DOB 这类缩写（整个名字才算，Adobe 不算）和别的号码。
   // 认不出返回空串。只看字段名不看分组，和 inferFieldSemantic 一样：分组「联系方式」会把整组都认成电话。
-  function resumeKeyType(key) {
-    const type = inferFieldSemantic({ label: key });
+  function resumeKeyType(key, type = inferFieldSemantic({ label: key })) {
     if (type) return type;
     const text = normalizeText(key);
     if (/^(dob|born)$/.test(text)) return "birth_date";
@@ -463,16 +483,52 @@
     };
 
     formFields.forEach((field) => {
-      const semantic = inferFieldSemantic(field);
+      const { type: semantic, idKinds = [] } = fieldMeaning(field);
 
       if (!strongTypes.has(semantic)) {
         return;
       }
 
       const formScope = personScope(fieldContextText(field));
-      if (semantic === "id_type") {
-        const match = idTypeMatch(field, resumeFields, formScope, keyTypeOf);
-        if (match) matches.push(match);
+      if (semantic === "id_type" || semantic === "id_number") {
+        const stated = statedIdType(resumeFields, formScope, idKinds);
+        const preferredKind = stated.applies && stated.kind;
+        // 核对种类时和通用号码框取同一条，号码框先填过也要拿它来比。
+        const numberField = semantic === "id_number" ? field : null;
+        let invalid = false;
+        let usedValid = false;
+        let alternate = -1;
+        const preferred = resumeFields.findIndex((item, i) => {
+          if (!isSamePersonScope(item, formScope)) return false;
+          const source = idNumberSource(item);
+          const problem = idNumberProblem(numberField, idKinds, source, stated, item.value);
+          if (problem === "invalid_id_number") invalid = true;
+          if (problem) return false;
+          // 合格的号码已经填过另一题，这一题交给 AI，不报格式错误。
+          if (numberField && usedResumeIndexes.has(i)) {
+            usedValid = true;
+            return false;
+          }
+          if (idKinds.length === 1 || (idKinds.length && !idKinds.includes("resident"))) return true;
+          // 所写种类不在题目范围内时，优先填身份证号。
+          const kind = idNumberInfo(item.value)?.kind || (source.travel ? preferredKind : source.idKinds[0]);
+          const defer = preferredKind ? kind && kind !== preferredKind
+            : source.travel || (idKinds.length && !LEGACY_ID.test(String(item.value).replace(/\s/g, "")));
+          if (!defer) return true;
+          if (alternate < 0) alternate = i;
+          return false;
+        });
+        const index = preferred < 0 && !usedValid ? alternate : preferred;
+        const number = resumeFields[index];
+        if (semantic === "id_type") {
+          const match = idTypeMatch(field, stated, number);
+          if (match) matches.push(match);
+        } else if (number) {
+          matches.push({ fieldId: field.fieldId, value: number.value, sources: [number] });
+          usedResumeIndexes.add(index);
+        } else if (invalid && !usedValid) {
+          matches.push({ fieldId: field.fieldId, value: "", blocked: "invalid_id_number" });
+        }
         return;
       }
       // #429 级联的地区题（一个「籍贯」框从省选到区县）：同一个问题下简历里分开存的省、市、县拼成一条路径（「河南省/南阳市/南召县」）。
@@ -520,18 +576,82 @@
       && isValueValidForField(field, resumeField.value);
   }
 
-  // 证件类型拿来比的号码按普通的证件号码框取（idTypeMatch）。
-  const ID_NUMBER_FIELD = { label: "证件号码", inputType: "text", options: [] };
+  function documentKind(name) {
+    if (isSameOptionText(name, "居民身份证")) return "resident";
+    if (/^passport$/i.test(name) || (name.endsWith("护照") && !/^(?:非|并非|不|无|没|未)/.test(name))) return "passport";
+    if (isSameOptionText(name, "回乡证")) return "hkPermit";
+    if (isSameOptionText(name, "台胞证")) return "twPermit";
+    return /^(?:港澳|台湾)?通行证$/.test(name) ? "permit" : "";
+  }
+
+  function statedIdType(resumeFields, formScope, asked) {
+    for (const item of resumeFields) {
+      if (!/证件(类型|种类)/.test(normalizeText(item.key)) || !String(item.value ?? "").trim() || !isSamePersonScope(item, formScope)) continue;
+      const name = normalizeText(String(item.value).replace(/[（(][^）)]*[）)]/g, ""));
+      const kind = documentKind(name);
+      // 题目限定种类时，只有列出的种类才能决定优先级、排除冲突来源。
+      const applies = !asked.length || acceptsIdKind(asked, kind);
+      return { item, name, kind, applies };
+    }
+    return { kind: "" };
+  }
+
+  const LEGACY_ID = /^[0-9xX]{8,18}$/;
+  function validIdNumber(text, asked, sourceKinds) {
+    if (MOBILE_VALUE.test(text)) return false;
+    // 通用框里能认出的 18 位证件号照旧填，和「护照」的冲突由种类框报告。
+    if (!asked.length && LEGACY_ID.test(text) && (sourceKinds?.length !== 1 || sourceKinds[0] !== "passport" || idNumberInfo(text)?.valid)) return true;
+    const kinds = sourceKinds?.length ? sourceKinds : asked;
+    // 资料未注明种类时只认常见写法。最后复核只剩值（undefined），来源已经查过。
+    const passport = sourceKinds?.length === 0 ? /^(?:[EG]\d{8}|(?:E[A-Z]|A)\d{7})$/i.test(text) : /^(?=.*\d)[A-Z0-9]{6,9}$/i.test(text);
+    const permit = /^[HM]\d{8}(?:\d{2})?$/i.test(text);
+    const taiwan = /^\d{8}(?:\d{2})?$/.test(text);
+    // 旧版外国人永久居留证是三位字母加十二位数字。
+    if (/^[A-Z]{3}\d{12}$/i.test(text)) return !kinds.length || kinds.includes("foreign");
+    if (!kinds.length) return passport || permit;
+    return (kinds.includes("resident") && LEGACY_ID.test(text)) || (kinds.includes("passport") && passport)
+      || (acceptsIdKind(kinds, "hkPermit") && permit) || (acceptsIdKind(kinds, "twPermit") && taiwan);
+  }
+
+  function idNumberSource(item) {
+    const { type, idKinds = [], idDetail } = fieldMeaning({ label: item.key, inputType: "select" });
+    return { type, idKinds, idDetail, key: normalizeText(item.key), travel: idKinds.length && !idKinds.includes("resident") };
+  }
+
+  function acceptsIdKind(asked, kind) {
+    return asked.includes(kind) || (asked.includes("permit") && (kind === "hkPermit" || kind === "twPermit"));
+  }
+
+  // 先对证件种类，再看格式。别的证件、学号等不算「有号码但格式不符」。
+  function idNumberProblem(field, asked, source, stated, value) {
+    // 只有共用的题目、没认出种类的下拉不能占掉旁边的号码。
+    if (field?.inputType === "select" && !hasRealOptions(field)) return "sensitive_field";
+    const text = String(value ?? "").replace(/\s/g, "");
+    if (!text) return "sensitive_field";
+    const key = source.key;
+    if (source.idDetail) return "sensitive_field";
+    // 「通行证号」能按资料细分为回乡证或台胞证，不能改成护照号。
+    const useStated = stated.kind && (!source.idKinds.length || acceptsIdKind(source.idKinds, stated.kind));
+    if (stated.applies && !OTHER_ID_TYPE.test(stated.name) && source.travel && !useStated
+      && !source.idKinds.some(kind => acceptsIdKind([stated.kind], kind))) return "sensitive_field";
+    const named = source.type === "id_number" || /证件(?:编号|账号|卡号)/.test(key);
+    // 八位数字也可能是日期，只问旅行证件时不按值猜。
+    if (!named && ((asked.length && !asked.includes("resident")) || resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
+    const kinds = useStated ? [stated.kind] : source.idKinds;
+    // 新版永居证仍按身份证号码处理，只有旧版需要题目明确接受永居证。
+    const same = !asked.length || (kinds.length && kinds.every(kind => acceptsIdKind(asked, kind)
+      || (kind === "foreign" && LEGACY_ID.test(text))));
+    if (!same && !(asked.includes("resident") && !kinds.length)) return "sensitive_field";
+    // 合写的来源和所写种类矛盾时，不能断定是同一种证件的格式错误。
+    if (!validIdNumber(text, asked, kinds)) return named && same && (!stated.kind || kinds.length <= 1) ? "invalid_id_number" : "sensitive_field";
+    if (hasRealOptions(field) && !isValueValidForField(field, value)) return "sensitive_field";
+    return "";
+  }
 
   // #429 证件类型：号码看不出类型的照资料填。看得出的，资料没写就按号码选；资料写的和号码对不上不填，
   // 带上 blocked，填写时记作没填上（「和证件号码对不上」），也不再交给 AI。
-  function idTypeMatch(field, resumeFields, formScope, keyTypeOf) {
-    const own = resumeFields.filter((item) => String(item?.value ?? "").trim() && isSamePersonScope(item, formScope));
-    const statedItem = own.find((item) => /证件(类型|种类)/.test(normalizeText(item.key)));
+  function idTypeMatch(field, { item: statedItem, name }, numberItem) {
     const stated = String(statedItem?.value ?? "").trim();
-    // 和证件号码框取同一条：同一个判断（fitsResumeField），按顺序取第一条。不跳过已经用掉的资料：
-    // 号码框排在证件类型前面时，它用掉的正是要比的这条。
-    const numberItem = resumeFields.find((item, index) => fitsResumeField("id_number", ID_NUMBER_FIELD, item, formScope, () => keyTypeOf(index)));
     const info = numberItem ? idNumberInfo(numberItem.value) : null;
     const number = info?.valid ? info : null;
     // 来源：照资料写的是「证件类型」那一项；按号码推出来的类型不是号码本身，不算取自号码。
@@ -542,10 +662,9 @@
     if (!stated) return inferred ? match(inferred) : null;
     const blocked = { ...match(stated), blocked: "id_type_mismatch" };
     // 「我的信息」的证件类型里没有居住证和永久居留证，持这几种证的只能选「其他」。
-    if (/^其[他它]$/.test(stated)) return number.kind === "resident" ? blocked : match(inferred || stated);
+    if (OTHER_ID_TYPE.test(stated)) return number.kind === "resident" ? blocked : match(inferred || stated);
     // 括号里的补充（「居民身份证（二代）」）不看。认不出的写法照资料填，选项里没有就交给 AI。
-    const bare = stated.replace(/[（(][^）)]*[）)]/g, "");
-    const kinds = STATED_ID_TYPES.find(([name]) => isSameOptionText(name, bare))?.[1];
+    const kinds = STATED_ID_TYPES.find(([label]) => isSameOptionText(label, name))?.[1];
     if (kinds && !kinds.includes(number.kind)) return blocked;
     // 资料写合写的「港澳台居民居住证」、选项分开写的：号码分得清是哪一种，按号码选。
     const fits = !hasRealOptions(field) || findSelectOptionIndex(field.options, stated) >= 0;
@@ -1054,7 +1173,7 @@
     // 也照样数条数，别的资料项碰巧是同一个值也不替真正的来源放行。按号码推出来的证件类型这类不取自哪一项的，来源是空的，只看题目和值本身。
     // 用户保存过、题目原样对得上的回答（saved）照填。拦下的题不算本地填了，照常交给 AI，AI 的结果在 refMatches 里再核对一遍。
     let records = null;
-    const context = { pageSections: experienceSectionsOf(pageFields) };
+    const context = { pageSections: experienceSectionsOf(pageFields), resumeFields: resume };
     const checked = (list) => list.filter((match) => {
       if (match.blocked) return true;
       const sources = (match.sources || []).filter(Boolean);
@@ -1422,7 +1541,11 @@
     // 题目说别填的，什么都不填。
     if (leavesBlank(field)) return "leave_blank";
     // 证件号、手机号只进认得出是同一类的框（题目里写给 AI 的指令不算，见 inferFieldSemantic）。
-    const semantic = inferFieldSemantic(field);
+    const { type: semantic, idKinds } = fieldMeaning(field);
+    if (semantic === "id_number") {
+      const stated = statedIdType(context.resumeFields || [], personScope(fieldContextText(field)), idKinds);
+      if (list.some(item => idNumberProblem(field, idKinds, idNumberSource(item), stated, value))) return "sensitive_field";
+    }
     for (const kind of sensitiveKinds(list, value, field)) {
       if (semantic !== kind) return "sensitive_field";
     }
@@ -1927,16 +2050,15 @@
     const keyText = normalizeText([resumeField?.group, resumeField?.key].filter(Boolean).join(" "));
     const value = String(resumeField?.value ?? "").trim();
     const ownKey = normalizeText(resumeField?.key);
-    // 字段名自己带着「手机」「证件」这类词就算，哪怕它归到了别的类（「证件编号」算别的号码，「手机/邮箱」算邮箱）。
+    // 字段名自己带着「手机」这类词就算，哪怕它归到了别的类（「手机/邮箱」算邮箱）。
     // 不带的，字段名认得出是哪一类（微信、准考证号、姓名）就只按名字算，认不出的（自定义的「号码1」）才看分组名和值：
-    // 手机号也是 8 到 18 位数字，纯数字的身份证号也像电话，按值算会让排在前面的那项填进另一个框；
-    // 分组名同理，「证件信息」下的准考证号、「手机与微信」下的微信不是证件号码和手机。
+    // 例如「手机与微信」下的微信不是手机。
     const byKeyName = (words, valueFits) => {
       if (words.some((word) => ownKey.includes(word))) return true;
       const type = keyType();
       return type ? type === semantic : words.some((word) => keyText.includes(word)) || valueFits();
     };
-    // 按值猜时，明确是大陆手机号的不当证件号，明确是 18 位身份证号的不当电话：「号码1」「号码2」谁排前面都不互相顶替。
+    // 按值猜时，明确是 18 位身份证号的不当电话。
     const compact = value.replace(/[\s-]/g, "");
 
     switch (semantic) {
@@ -1953,8 +2075,6 @@
       case "birth_date":
         // 日期看不出是谁的：毕业时间、实习起止时间也是这个样子，出生日期只按名字认。
         return /出生|生日|birth/.test(ownKey) || keyType() === "birth_date";
-      case "id_number":
-        return byKeyName(["身份证", "证件"], () => /^[0-9xX]{8,18}$/.test(value.replace(/\s/g, "")) && !MOBILE_VALUE.test(compact));
       case "hometown":
         return isSameRegionTopic(resumeField, formField);
       case "region":
@@ -2099,7 +2219,7 @@
 
   function isValueValidForField(field, value) {
     const text = String(choiceValue(field, value) ?? "").trim();
-    const semantic = inferFieldSemantic(field);
+    const { type: semantic, idKinds } = fieldMeaning(field);
 
     if (!text) {
       return false;
@@ -2141,7 +2261,7 @@
         return /(男|女|male|female)/i.test(text)
           || (/^[mf]$/i.test(text) && hasRealOptions(field) && findSelectOptionIndex(field.options, text) >= 0);
       case "id_number":
-        return /^[0-9xX]{8,18}$/.test(unspaced) && !MOBILE_VALUE.test(unspaced);
+        return validIdNumber(unspaced, idKinds);
       case "name":
         return text.length <= 20 && !/@/.test(text) && !/\d{5,}/.test(text);
       case "hometown":
