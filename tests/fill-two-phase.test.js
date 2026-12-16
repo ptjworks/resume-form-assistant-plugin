@@ -1224,6 +1224,42 @@ for (const [invalid, said] of [[false, /^已填写 3 个字段。$/], [true, /^�
   });
 }
 
+// 原生下拉按「包含」认选项：「2001-05-1」也在「2001-05-12」里，带出的生日要按日期比。
+for (const [order, said] of [["before", /字段内容已变化，已停止后续填写/], ["after", /1 项没填上：出生日期（值被页面退回）/]]) {
+  test(`#727 a birthday dropdown the page moved to another day ${order === "before" ? "before its turn" : "after it was filled"} is not counted as filled`, async (t) => {
+    const days = item("day", "出生日期", '<select id="day" name="day"><option value="">请选择</option><option value="a">2001-05-1</option><option value="b">2001-05-12</option></select>');
+    const number = input("idNo", "证件号码");
+    const p = page(t, (order === "before" ? number + days : days + number) + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("day").value = "a"; });
+    await runLinked(p);
+    assert.match(p.ui.status.textContent, said);
+  });
+}
+
+test("#727 a gender radio the page picked and still marks invalid is not counted as filled", async (t) => {
+  const radios = '<fieldset id="sex-item"><legend>性别</legend><label><input type="radio" name="sex" id="sex-f" value="f">女</label><label><input type="radio" name="sex" id="sex-m" value="m">男</label></fieldset>';
+  for (const [invalid, said] of [[false, /^已填写 3 个字段。$/], [true, /^已填写 2 个字段。1 项没填上：性别（页面仍提示无效），请手动补上。$/]]) {
+    const p = page(t, input("idNo", "证件号码") + radios + input("school", "毕业院校"), { resume: [["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => {
+      const male = p.w.document.getElementById("sex-m");
+      male.checked = true;
+      if (invalid) male.setAttribute("aria-invalid", "true");
+    });
+    await runLinked(p);
+    assert.match(p.ui.status.textContent, said);
+  }
+});
+
+test("#727 the birthday as the resume wrote it stays out of the names sent to AI after the day is added", async (t) => {
+  const p = page(t, input("birth", "出生日期") + input("idNo", "证件号码") + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001年5月"], ["基本信息", "证件号码", "110101200105120011"], ["2001年5月的资料", "备注", "无"], ...RESUME] });
+  await runLinked(p);
+  const { prompt } = p.worker.calls[0];
+  assert.match(prompt, /〔出生年月〕的资料/);
+  assert.doesNotMatch(prompt, /2001年5月|2001-05-12/);
+});
+
 test("#727 a dropdown of months still finds the month after the day is added", async (t) => {
   const months = item("ym", "出生年月", '<select id="ym" name="ym"><option value="">请选择</option><option value="a">2001-04</option><option value="b">2001-05</option></select>');
   const p = page(t, months + input("idNo", "证件号码") + input("school", "毕业院校"),

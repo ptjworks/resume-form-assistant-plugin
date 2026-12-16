@@ -4636,16 +4636,23 @@
             nodes: fieldNodes(entry), ...privateOptions(entry, meta, label, kind, null) });
         }
       };
+      // #727 页面带出的值是不是 value。原生下拉按「包含」认选项，「2001-05-1」也算「2001-05-12」：选项写着日期的再按日期比。
+      const showsCarried = (entry, value) => {
+        const el = entry.element;
+        const option = isSelectElement(el) ? el.options[el.selectedIndex]?.text || "" : "";
+        return showsFilledValue(entry, value) && (!/\d{4}\D+\d/.test(option) || sameDateAsPage(option, value));
+      };
       // #727 生日题显示的是身份证号里的生日（网页按证件号码改的）：和资料要填的一致是 "same"（资料只到年月的比年月），
       // 不一致是 "other"；显示的不是号码里的生日，是空的。
       const idBirthShown = (entry, meta, value) => {
-        if (!ownBirth.date || self.ResumeProAIHelpers.inferFieldSemantic(meta) !== "birth_date" || !showsFilledValue(entry, ownBirth.date)) return "";
-        return sameDateAsPage(value, ownBirth.date) || showsFilledValue(entry, value) ? "same" : "other";
+        if (!ownBirth.date || self.ResumeProAIHelpers.inferFieldSemantic(meta) !== "birth_date" || !showsCarried(entry, ownBirth.date)) return "";
+        return sameDateAsPage(value, ownBirth.date) || showsCarried(entry, value) ? "same" : "other";
       };
-      // 内容已经核对过的，再看一眼页面有没有报错。
+      // 内容已经核对过的，再看一眼页面有没有报错。单选的报错可能挂在任何一项上，每一项都看。
       const pageVerdict = (entry) => {
-        const control = entry.kind === "radio" ? entry.elements[0] : entry.element;
-        return inspectTextCommit(control, String(control.value ?? ""), true);
+        const verdicts = (entry.kind === "radio" ? entry.elements : [entry.element])
+          .map((control) => inspectTextCommit(control, String(control.value ?? ""), true));
+        return verdicts.find((verdict) => !verdict.ok) || verdicts[0];
       };
       // 结束前只读复核。页面带出、插件没写的（#727）没有控件层的记录，按页面现在显示的比；生日被页面按证件号码改过的，
       // 和资料一致算填上，不一致报「和证件号码对不上」。这两种都不是插件写的内容，再看一眼页面有没有报错。
@@ -4654,7 +4661,7 @@
         if (checked?.reason !== 'value_reverted') return checked;
         const idBirth = idBirthShown(item.element, item.fieldMeta, item.value);
         if (idBirth === "other") return { ...checked, reason: 'id_type_mismatch' };
-        if (idBirth !== "same" && !(item.carried && showsFilledValue(item.element, item.value))) return checked;
+        if (idBirth !== "same" && !(item.carried && showsCarried(item.element, item.value))) return checked;
         return pageVerdict(item.element);
       };
       let controlsRechecked = false;
@@ -5424,7 +5431,7 @@
           noteControlFailure(element, fieldMeta, match.value, "id_type_mismatch");
           continue;
         }
-        const carried = idBirth === "same" || (linked && showsFilledValue(element, match.value));
+        const carried = idBirth === "same" || (linked && showsCarried(element, match.value));
         let filled = carried || await writeField();
         stopInterruptedControl();
         // 展开或选完时网页重画（北森、智联）：旧字段已经不在了，看找回的新字段——
