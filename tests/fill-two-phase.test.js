@@ -1155,6 +1155,64 @@ test("#727 a multiple select the page changed with one extra option is not taken
   assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
 });
 
+// 身份证号只定得了生日和性别：别的字段变了，哪怕正好是要填的，也照旧停下。
+test("#727 only the birthday and the gender may be carried in from an ID number", async (t) => {
+  const p = page(t, input("idNo", "证件号码") + input("email", "邮箱") + input("school", "毕业院校"),
+    { resume: [["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("email").value = "tester@example.com"; });
+  await runLinked(p);
+  assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
+});
+
+test("#727 an English gender the page carried in is not taken for the other one", async (t) => {
+  const english = GENDER.replace(">男<", ">Male<").replace(">女<", ">Female<");
+  const resume = [...RESUME.filter(([, key]) => key !== "性别"), ["基本信息", "性别", "Male"]];
+  for (const [number, outcome] of [["110101200105120011", /^已填写 2 个字段。$/], ["11010120010512002X", /字段内容已变化，已停止后续填写/]]) {
+    const p = page(t, input("idNo", "证件号码") + english, { resume: [["基本信息", "证件号码", number], ...resume] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("sex").value = number === "110101200105120011" ? "1" : "2"; });
+    const running = p.run();
+    if (await p.until(() => p.worker.calls.length === 1, 1500)) p.worker.calls[0].reply();
+    await running;
+    assert.match(p.ui.status.textContent, outcome, number);
+  }
+});
+
+// 页面带出的值、按号码改过的值，页面还在报错就不算填上。
+for (const order of ["after", "before"]) {
+  test(`#727 a birthday the page set from an ID number ${order} it and still marks invalid is not counted as filled`, async (t) => {
+    const number = input("idNo", "证件号码"), birth = input("birth", "出生年月");
+    const p = page(t, (order === "after" ? birth + number : number + birth) + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => {
+      p.w.document.getElementById("birth").value = "2001/5/12";
+      p.w.document.getElementById("birth").setAttribute("aria-invalid", "true");
+    });
+    await runLinked(p);
+    assert.equal(p.ui.status.textContent, "已填写 2 个字段。1 项没填上：出生年月（页面仍提示无效），请手动补上。");
+  });
+}
+
+// 填的时候页面还报错、填完证件号码才消的，结束时和别的生日一样核对。
+for (const [birth, said] of [["2001.05", /^已填写 3 个字段。$/], ["2001.04", /1 项没填上：出生年月（和证件号码对不上）/]]) {
+  test(`#727 a birthday (${birth}) that stays invalid until the ID number is entered is checked against that number`, async (t) => {
+    const p = page(t, input("birth", "出生年月") + input("idNo", "证件号码") + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", birth], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    const box = p.w.document.getElementById("birth");
+    box.addEventListener("input", () => box.setAttribute("aria-invalid", "true"));
+    p.w.document.getElementById("idNo").addEventListener("input", () => { box.value = "2001/5/12"; box.removeAttribute("aria-invalid"); });
+    await runLinked(p);
+    assert.match(p.ui.status.textContent, said);
+  });
+}
+
+test("#727 a dropdown of months still finds the month after the day is added", async (t) => {
+  const months = item("ym", "出生年月", '<select id="ym" name="ym"><option value="">请选择</option><option value="a">2001-04</option><option value="b">2001-05</option></select>');
+  const p = page(t, months + input("idNo", "证件号码") + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  await runLinked(p);
+  assert.equal(p.value("ym"), "b");
+});
+
 test("a contradicted ID type that already has a value asks no overwrite question and stays as it is", async (t) => {
   const resume = [["基本信息", "证件类型", "护照"], ["基本信息", "证件号码", "11010519491231002X"], ...RESUME];
   const p = page(t, ID_PAGE("1"), { resume, confirm: () => false });

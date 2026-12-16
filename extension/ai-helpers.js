@@ -1631,8 +1631,8 @@
       if (index >= 0) return index;
     }
 
-    // 「全日制」不能落到「非全日制」，反过来也一样。
-    const negatedBefore = (text, at) => /(非|不|无|未)$/.test(text.slice(0, at));
+    // 「全日制」不能落到「非全日制」，反过来也一样；male 也不能落到 female。
+    const negatedBefore = (text, at) => /(非|不|无|未)$/.test(text.slice(0, at)) || (at >= 2 && text.startsWith("female", at - 2));
     const targetEducation = isEducationValue(normalizedTarget);
     const targetQualified = targetEducation && isQualifiedEducationValue(normalizedTarget);
     const candidates = usable.flatMap(({ option, index: optionIndex }) => {

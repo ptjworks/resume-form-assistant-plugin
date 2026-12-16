@@ -953,6 +953,14 @@ test("completeBirthDay adds the day only from the person's own valid ID number o
   }
 });
 
+test("male and female never stand in for each other when only one of them is listed", () => {
+  const pick = (texts, value) => helpers.findSelectOptionIndex(options(texts), value);
+  assert.equal(pick(["Female"], "Male"), -1);
+  assert.equal(pick(["Male"], "Female"), -1);
+  assert.equal(pick(["Male / 男"], "Male"), 0);
+  assert.equal(pick(["Cafe Barista"], "Barista"), 0);
+});
+
 test("residence permits fall back to the joint option only when the page has no separate one", () => {
   const pick = (texts, value) => { const index = helpers.findSelectOptionIndex(options(texts), value); return index < 0 ? null : texts[index]; };
   assert.equal(pick(["居民身份证", "港澳台居民居住证"], "港澳居民居住证"), "港澳台居民居住证");

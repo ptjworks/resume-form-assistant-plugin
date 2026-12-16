@@ -375,6 +375,16 @@ test("手动反馈的描述很长时，诊断从末尾按整行截掉，[来源]
   assert.ok(block.split("\n").includes(last), `cut inside a line: ${last}`);
 });
 
+test("#727 生日按身份证号补了日以后，资料里原来的几种写法都不进私有部分", async (t) => {
+  const after = twoSelects([["degree", "学历层次", ["本科", "硕士"]], ["major", "所学专业", ["计算机科学", "数学"]]]);
+  const p = page(t, { ...after, body: after.body.replace("教育信息", "教育信息（2001年5月出生）"), ai: answer,
+    resume: { 学历: "硕士", 专业: "历史学", 出生年月: "2001.05", 生日: "2001年5月", 证件号码: "110101200105120011" } });
+  await p.run();
+  const hidden = p.reports.find((entry) => entry.private)?.private || "";
+  assert.match(hidden, /^label: 所学专业$/m, hidden);
+  assert.doesNotMatch(hidden, /2001年5月/);
+});
+
 test("地区类的下拉（就叫「现居住地」、看不出是哪一级）不收选项；出错字段在后面的区块里也有大纲", async (t) => {
   const body = `<form><h3>基本信息</h3>${item("姓名", '<input id="name">')}
     <h3>联系方式</h3>${item("邮箱", '<input id="email">')}
