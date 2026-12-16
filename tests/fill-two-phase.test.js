@@ -1116,6 +1116,16 @@ test("#727 the day from the ID number reaches a native date input, and a year-mo
   assert.deepEqual(["birth", "ym"].map(p.value), ["2001-05-12", "2001.05"]);
 });
 
+// 题目里有「年月」、但问到日的，要写整日。
+for (const label of ["出生年月日", "出生年月（精确到日）"]) {
+  test(`#727 a plain text box labelled ${label} gets the day from the ID number`, async (t) => {
+    const p = page(t, input("ymd", label) + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    await runLinked(p);
+    assert.deepEqual(["ymd", "school"].map(p.value), ["2001-05-12", "示例大学"]);
+  });
+}
+
 test("#727 a year-month box that states its format gets the year and month in that format", async (t) => {
   const p = page(t, input("ym", "出生年月").replace("<input", '<input placeholder="YYYY-MM"') + input("school", "毕业院校"),
     { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });

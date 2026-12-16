@@ -5347,8 +5347,8 @@
           noteControlFailure(element, fieldMeta, match.value, mismatch);
           continue;
         }
-        // 只问年月、没写格式的文本框照资料填年月，不带按身份证号补的日（#727）。
-        if (ownBirth.month && match.value === ownBirth.date && /年月/.test(fieldMeta?.label || "") && element.kind === "element"
+        // 只问年月、没写格式的文本框照资料填年月，不带按身份证号补的日（#727）。「出生年月日」「出生年月（精确到日）」问的是整日。
+        if (ownBirth.month && match.value === ownBirth.date && /年月(?!.*日)/.test(fieldMeta?.label || "") && element.kind === "element"
           && !element.pickerType && !["custom-select", "cascader", "date", "date-picker"].includes(element.controlKind)
           && isTextControl(element.element) && !datePlaceholderFormat(element.element)) match.value = ownBirth.month;
         // #717 #718 满分框在排队期间已被用户修改或页面带出值时不动，也不中止后续字段填写。
