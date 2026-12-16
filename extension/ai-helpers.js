@@ -418,14 +418,12 @@
         return { type: "id_type" };
       }
       if (type === "id_number") {
-        // 同一题里的全称和简称算一种。泛称映成空串，和具体证件并列时仍按通用框填。
+        // 全称和简称算一种。出现泛称时不限种类，只列旅行证件时沿用通行证整类匹配。
         const names = haystack.match(/身份证[件明]?|证件号|idnumber|护照|passport|(?:港澳居民来往内地|台湾居民来往大陆)?通行证|回乡证|台胞证/g) || [];
-        const kinds = [...new Set(names.map(documentKind))];
-        // 只列旅行证件的题不能填身份证号。
-        if (kinds.length > 1 && kinds.every(kind => acceptsIdKind("travel", kind))) {
-          return { type, idKind: kinds.includes("passport") ? "travel" : "permit", mixedId: true };
-        }
-        return { type, idKind: kinds.length === 1 ? kinds[0] : "" };
+        const kinds = new Set(names.map(documentKind));
+        if (kinds.has("")) kinds.clear();
+        if (kinds.size > 1 && !kinds.has("resident")) kinds.add("permit");
+        return { type, idKinds: [...kinds] };
       }
       return { type };
     }
@@ -482,7 +480,7 @@
     };
 
     formFields.forEach((field) => {
-      const { type: semantic, idKind } = fieldMeaning(field);
+      const { type: semantic, idKinds = [] } = fieldMeaning(field);
 
       if (!strongTypes.has(semantic)) {
         return;
@@ -490,7 +488,8 @@
 
       const formScope = personScope(fieldContextText(field));
       if (semantic === "id_type" || semantic === "id_number") {
-        const stated = statedIdType(resumeFields, formScope);
+        const stated = statedIdType(resumeFields, formScope, idKinds);
+        const preferredKind = stated.applies && stated.kind;
         // 核对种类时和通用号码框取同一条，号码框先填过也要拿它来比。
         const numberField = semantic === "id_number" ? field : null;
         let invalid = false;
@@ -499,7 +498,7 @@
         const preferred = resumeFields.findIndex((item, i) => {
           if (!isSamePersonScope(item, formScope)) return false;
           const source = idNumberSource(item);
-          const problem = idNumberProblem(numberField, idKind, source, stated, item.value);
+          const problem = idNumberProblem(numberField, idKinds, source, stated, item.value);
           if (problem === "invalid_id_number") invalid = true;
           if (problem) return false;
           // 合格的号码已经填过另一题，这一题交给 AI，不报格式错误。
@@ -507,10 +506,11 @@
             usedValid = true;
             return false;
           }
-          if (idKind) return true;
-          // 通用框优先取同类号码；没写明种类时，单列的旅行证件排在普通号码后面。
-          const kind = idNumberInfo(item.value)?.kind || (source.travel ? stated.kind : source.idKind);
-          const defer = stated.kind ? kind && kind !== stated.kind : source.travel;
+          if (idKinds.length === 1 || (idKinds.length && !idKinds.includes("resident"))) return true;
+          // 所写种类不在题目范围内时，优先填身份证号。
+          const kind = idNumberInfo(item.value)?.kind || (source.travel ? preferredKind : source.idKinds[0]);
+          const defer = preferredKind ? kind && kind !== preferredKind
+            : source.travel || (idKinds.length && !LEGACY_ID.test(String(item.value).replace(/\s/g, "")));
           if (!defer) return true;
           if (alternate < 0) alternate = i;
           return false;
@@ -581,43 +581,41 @@
     return /^(?:港澳|台湾)?通行证$/.test(name) ? "permit" : "";
   }
 
-  function statedIdType(resumeFields, formScope) {
+  function statedIdType(resumeFields, formScope, asked) {
     for (const item of resumeFields) {
       if (!/证件(类型|种类)/.test(normalizeText(item.key)) || !String(item.value ?? "").trim() || !isSamePersonScope(item, formScope)) continue;
       const name = normalizeText(String(item.value).replace(/[（(][^）)]*[）)]/g, ""));
-      return { item, name, kind: documentKind(name) };
+      const kind = documentKind(name);
+      // 身份证与旅行证件并列时，只有题目列出的种类才能决定优先级、排除冲突来源。
+      const applies = !asked.length || (asked.includes("resident") && acceptsIdKind(asked, kind));
+      return { item, name, kind, applies };
     }
     return { kind: "" };
   }
 
   const LEGACY_ID = /^[0-9xX]{8,18}$/;
-  function validIdNumber(text, asked, sourceKind) {
+  function validIdNumber(text, asked, sourceKinds) {
     if (MOBILE_VALUE.test(text)) return false;
     // 通用框里能认出的 18 位证件号照旧填，和「护照」的冲突由种类框报告。
-    if (!asked && LEGACY_ID.test(text) && (sourceKind !== "passport" || idNumberInfo(text)?.valid)) return true;
-    const kind = sourceKind || asked;
-    if (kind === "resident") return LEGACY_ID.test(text);
-    // 资料未注明种类（空串）时只认常见写法。最后复核只剩值（undefined），来源已经查过。
-    const passport = sourceKind === "" ? /^(?:[EG]\d{8}|(?:E[A-Z]|A)\d{7})$/i.test(text) : /^(?=.*\d)[A-Z0-9]{6,9}$/i.test(text);
+    if (!asked.length && LEGACY_ID.test(text) && (sourceKinds?.length !== 1 || sourceKinds[0] !== "passport" || idNumberInfo(text)?.valid)) return true;
+    const kinds = sourceKinds?.length ? sourceKinds : asked;
+    // 资料未注明种类时只认常见写法。最后复核只剩值（undefined），来源已经查过。
+    const passport = sourceKinds?.length === 0 ? /^(?:[EG]\d{8}|(?:E[A-Z]|A)\d{7})$/i.test(text) : /^(?=.*\d)[A-Z0-9]{6,9}$/i.test(text);
     const permit = /^[HM]\d{8}(?:\d{2})?$/i.test(text);
     const taiwan = /^\d{8}(?:\d{2})?$/.test(text);
-    if (kind === "passport") return passport;
-    if (kind === "hkPermit") return permit;
-    if (kind === "twPermit") return taiwan;
-    if (kind === "permit") return permit || taiwan;
-    if (kind === "travel") return passport || permit || taiwan;
     // 旧版外国人永久居留证是三位字母加十二位数字。
-    return passport || permit || /^[A-Z]{3}\d{12}$/i.test(text);
+    if (!kinds.length) return passport || permit || /^[A-Z]{3}\d{12}$/i.test(text);
+    return (kinds.includes("resident") && LEGACY_ID.test(text)) || (kinds.includes("passport") && passport)
+      || (acceptsIdKind(kinds, "hkPermit") && permit) || (acceptsIdKind(kinds, "twPermit") && taiwan);
   }
 
   function idNumberSource(item) {
-    const source = fieldMeaning({ label: item.key, inputType: "select" });
-    return { ...source, key: normalizeText(item.key), travel: acceptsIdKind("travel", source.idKind) };
+    const { type, idKinds = [], idDetail } = fieldMeaning({ label: item.key, inputType: "select" });
+    return { type, idKinds, idDetail, key: normalizeText(item.key), travel: idKinds.length && !idKinds.includes("resident") };
   }
 
   function acceptsIdKind(asked, kind) {
-    if (asked === "travel") return Boolean(kind && kind !== "resident");
-    return asked === kind || (asked === "permit" && (kind === "hkPermit" || kind === "twPermit"));
+    return asked.includes(kind) || (asked.includes("permit") && (kind === "hkPermit" || kind === "twPermit"));
   }
 
   // 先对证件种类，再看格式。别的证件、学号等不算「有号码但格式不符」。
@@ -628,16 +626,16 @@
     if (!text) return "sensitive_field";
     const key = source.key;
     if (source.idDetail) return "sensitive_field";
-    if (!asked && stated.item && !OTHER_ID_TYPE.test(stated.name) && source.travel
-      && !acceptsIdKind(stated.kind, source.idKind) && !acceptsIdKind(source.idKind, stated.kind)) return "sensitive_field";
+    if (stated.applies && !OTHER_ID_TYPE.test(stated.name) && source.travel && !acceptsIdKind(source.idKinds, stated.kind)
+      && !source.idKinds.some(kind => acceptsIdKind([stated.kind], kind))) return "sensitive_field";
     const named = source.type === "id_number" || /证件(?:编号|账号|卡号)/.test(key);
     // 自定义的「号码1」照旧只按原来的数字格式猜，不扩大猜测范围。
     if (!named && (resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
     // 「护照/通行证号」只说明范围，具体种类以资料写明的为准。
-    const kind = source.mixedId && stated.kind ? stated.kind : source.idKind || stated.kind;
-    const same = !asked || acceptsIdKind(asked, kind);
-    if (!same && !(asked === "resident" && !kind)) return "sensitive_field";
-    if (!validIdNumber(text, asked, kind)) return named && same ? "invalid_id_number" : "sensitive_field";
+    const kinds = source.idKinds.length !== 1 && stated.kind ? [stated.kind] : source.idKinds;
+    const same = !asked.length || (kinds.length && kinds.every(kind => acceptsIdKind(asked, kind)));
+    if (!same && !(asked.includes("resident") && !kinds.length)) return "sensitive_field";
+    if (!validIdNumber(text, asked, kinds)) return named && same ? "invalid_id_number" : "sensitive_field";
     if (hasRealOptions(field) && !isValueValidForField(field, value)) return "sensitive_field";
     return "";
   }
@@ -1515,10 +1513,10 @@
     // 题目说别填的，什么都不填。
     if (leavesBlank(field)) return "leave_blank";
     // 证件号、手机号只进认得出是同一类的框（题目里写给 AI 的指令不算，见 inferFieldSemantic）。
-    const { type: semantic, idKind } = fieldMeaning(field);
+    const { type: semantic, idKinds } = fieldMeaning(field);
     if (semantic === "id_number") {
-      const stated = statedIdType(context.resumeFields || [], personScope(fieldContextText(field)));
-      if (list.some(item => idNumberProblem(field, idKind, idNumberSource(item), stated, value))) return "sensitive_field";
+      const stated = statedIdType(context.resumeFields || [], personScope(fieldContextText(field)), idKinds);
+      if (list.some(item => idNumberProblem(field, idKinds, idNumberSource(item), stated, value))) return "sensitive_field";
     }
     for (const kind of sensitiveKinds(list, value, field)) {
       if (semantic !== kind) return "sensitive_field";
@@ -2192,7 +2190,7 @@
 
   function isValueValidForField(field, value) {
     const text = String(choiceValue(field, value) ?? "").trim();
-    const { type: semantic, idKind } = fieldMeaning(field);
+    const { type: semantic, idKinds } = fieldMeaning(field);
 
     if (!text) {
       return false;
@@ -2234,7 +2232,7 @@
         return /(男|女|male|female)/i.test(text)
           || (/^[mf]$/i.test(text) && hasRealOptions(field) && findSelectOptionIndex(field.options, text) >= 0);
       case "id_number":
-        return validIdNumber(unspaced, idKind);
+        return validIdNumber(unspaced, idKinds);
       case "name":
         return text.length <= 20 && !/@/.test(text) && !/\d{5,}/.test(text);
       case "hometown":

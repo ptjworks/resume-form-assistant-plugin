@@ -1055,14 +1055,72 @@ function checkDocumentFields(fields, type, source, accepted = true) {
   }
 }
 
-const mixedQuestions = ["身份证/护照号码", "身份证号/护照号", "身份证或护照号码", "身份证（护照）号码", "身份证/护照/通行证号码",
-  "身份证号码（外籍填护照号码）", "身份证号（港澳台填通行证号）", "证件号码（如护照号）", "ID Number / Passport Number",
-  "护照/身份证号码", "护照或身份证号", "证件号码（身份证/护照）", "身份证件号码", "身份证明号码"];
+const residentPassport = ["身份证/护照号码", "身份证号/护照号", "身份证或护照号码", "身份证（护照）号码",
+  "身份证号码（外籍填护照号码）", "护照/身份证号码", "护照或身份证号"];
+const residentPermit = ["身份证号（港澳台填通行证号）"];
+const mixedQuestions = [...residentPassport, ...residentPermit, "身份证/护照/通行证号码", "证件号码（如护照号）",
+  "ID Number / Passport Number", "证件号码（身份证/护照）", "身份证件号码", "身份证明号码"];
 for (const [type, source] of [["居民身份证", residentNo], ["护照", passportNo], ["回乡证", homeNo]]) {
   test(`#728 revised: mixed document questions accept ${type}`, () => {
-    checkDocumentFields(mixedQuestions, type, namedNumber("证件号码", source.value));
+    const excluded = type === "回乡证" ? residentPassport : type === "护照" ? residentPermit : [];
+    const item = namedNumber("证件号码", source.value);
+    checkDocumentFields(mixedQuestions.filter(label => !excluded.includes(label)), type, item);
+    if (excluded.length) checkDocumentFields(excluded, type, item, false);
   });
 }
+
+const kPassport = namedNumber("护照号", "K12345678");
+const hkType = "港澳居民来往内地通行证";
+const untypedId = namedNumber("证件号码", residentNo.value);
+const untypedPassport = namedNumber("证件号码", passportNo.value);
+const either = "身份证/护照号码";
+const allThree = "身份证/护照/通行证号码";
+for (const [label, type, items, preferred, allowed] of [
+  [either, hkType, [kPassport, homeNo], kPassport, [kPassport]],
+  [either, "", [homeNo, kPassport], kPassport, [kPassport]],
+  [either, hkType, [residentNo, homeNo], residentNo, [residentNo]],
+  ["身份证/回乡证号码", "护照", [passportNo], null, []],
+  [either, "居民身份证", [residentNo, kPassport], residentNo, [residentNo]],
+  [either, "护照", [residentNo, kPassport], kPassport, [residentNo, kPassport]],
+  [either, hkType, [residentNo, kPassport], residentNo, [residentNo, kPassport]],
+  [either, "", [residentNo, kPassport], residentNo, [residentNo, kPassport]],
+  [either, "", [untypedPassport, untypedId], untypedId, [untypedId, untypedPassport]],
+  [either, "", [namedNumber("证件号码", homeNo.value), kPassport], kPassport, [kPassport]],
+  ["身份证/回乡证号码", hkType, [residentNo, homeNo], homeNo, [residentNo, homeNo]],
+  ["身份证/回乡证号码", "护照", [passportNo, homeNo], homeNo, [homeNo]],
+  [allThree, "护照", [homeNo, kPassport], kPassport, [kPassport]],
+  [allThree, hkType, [kPassport, homeNo], homeNo, [homeNo]],
+  [allThree, "", [homeNo, kPassport], null, [homeNo, kPassport]]
+]) {
+  test(`#728 listed IDs: ${label} / ${type || "未注明"} / ${items.map(item => item.key).join("、")}`, () => {
+    const worker = loadWorker(() => {});
+    const field = textField("no", label);
+    for (const order of [items, [...items].reverse()]) {
+      const resume = [...order, ...idResume(type)];
+      const chosen = preferred || order.find(item => allowed.includes(item));
+      assert.deepEqual(numberMatches(label, resume), chosen ? [{ fieldId: "no", value: chosen.value }] : []);
+      const catalog = worker.buildCatalog(resume);
+      for (const [i, item] of order.entries()) {
+        const reasons = new Map();
+        const found = worker.refMatches([{ fieldId: "no", ref: `r${i + 1}` }], [field], catalog, null, false, reasons);
+        const accepted = allowed.includes(item);
+        assert.equal(helpers.filterValidMatches([field], found)[0]?.value, accepted ? item.value : undefined);
+        assert.equal(reasons.get("no"), accepted ? undefined : "sensitive_field");
+      }
+    }
+  });
+}
+
+test("#728 listed IDs: untyped values must match a listed format and 18 digit residence cards still fit", () => {
+  for (const item of [untypedId, untypedPassport, residenceNo]) checkDocumentFields([either], "", item);
+  checkDocumentFields([either], "港澳居民居住证", residenceNo);
+  checkDocumentFields([either], "外国人永久居留身份证", namedNumber("证件号码", "911840199001010018"));
+  checkDocumentFields([either], "", namedNumber("证件号码", homeNo.value), false);
+  checkDocumentFields([either], "", namedNumber("台胞证号", "12345678"), false);
+  checkDocumentFields([either], "", namedNumber("通行证号", homeNo.value), false);
+  checkDocumentFields(["身份证/回乡证号码"], "", namedNumber("台胞证号", "12345678"), false);
+  checkDocumentFields([...residentPermit, allThree], "", namedNumber("台胞证号", "1234567801"));
+});
 
 const permitQuestions = ["回乡证/台胞证号码", "港澳通行证/回乡证号码", "港澳居民来往内地通行证/台湾居民来往大陆通行证号码"];
 const travelQuestions = ["护照/通行证号码", "护照/回乡证/台胞证号码", "护照号/回乡证号", "外籍护照或港澳台通行证号码"];
