@@ -405,6 +405,7 @@
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
         || (travel ? "id_number" : at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
       if ((!type || type === "id_number") && ID_DETAIL_KEY.test(haystack) && !travel && !/身份证号|证件号|idnumber/.test(haystack)) return { type: "", idDetail: true };
+      if (type === "id_number" && /号码?(?:有效期[至限]?|到期日|(?:签发|发证)(?:日期|机关))$/.test(haystack)) return { type: "", idDetail: true };
       if (!type || (contact && type !== "phone" && type !== "email")) continue;
       if (type === "phone" && !PHONE_WORDS.some((word) => haystack.includes(word))) {
         contact = true;
@@ -422,6 +423,7 @@
         const names = haystack.match(/身份证[件明]?|证件号|idnumber|护照|passport|(?:港澳居民来往内地|台湾居民来往大陆)?通行证|回乡证|台胞证/g) || [];
         const kinds = new Set(names.map(documentKind));
         if (kinds.has("")) kinds.clear();
+        if (kinds.has("resident") && haystack.includes("外国人永久居留身份证")) kinds.add("foreign");
         if (kinds.size > 1 && !kinds.has("resident")) kinds.add("permit");
         return { type, idKinds: [...kinds] };
       }
@@ -586,8 +588,8 @@
       if (!/证件(类型|种类)/.test(normalizeText(item.key)) || !String(item.value ?? "").trim() || !isSamePersonScope(item, formScope)) continue;
       const name = normalizeText(String(item.value).replace(/[（(][^）)]*[）)]/g, ""));
       const kind = documentKind(name);
-      // 身份证与旅行证件并列时，只有题目列出的种类才能决定优先级、排除冲突来源。
-      const applies = !asked.length || (asked.includes("resident") && acceptsIdKind(asked, kind));
+      // 题目限定种类时，只有列出的种类才能决定优先级、排除冲突来源。
+      const applies = !asked.length || acceptsIdKind(asked, kind);
       return { item, name, kind, applies };
     }
     return { kind: "" };
@@ -604,7 +606,8 @@
     const permit = /^[HM]\d{8}(?:\d{2})?$/i.test(text);
     const taiwan = /^\d{8}(?:\d{2})?$/.test(text);
     // 旧版外国人永久居留证是三位字母加十二位数字。
-    if (!kinds.length) return passport || permit || /^[A-Z]{3}\d{12}$/i.test(text);
+    if (/^[A-Z]{3}\d{12}$/i.test(text)) return !kinds.length || kinds.includes("foreign");
+    if (!kinds.length) return passport || permit;
     return (kinds.includes("resident") && LEGACY_ID.test(text)) || (kinds.includes("passport") && passport)
       || (acceptsIdKind(kinds, "hkPermit") && permit) || (acceptsIdKind(kinds, "twPermit") && taiwan);
   }
@@ -626,16 +629,20 @@
     if (!text) return "sensitive_field";
     const key = source.key;
     if (source.idDetail) return "sensitive_field";
-    if (stated.applies && !OTHER_ID_TYPE.test(stated.name) && source.travel && !acceptsIdKind(source.idKinds, stated.kind)
+    // 「通行证号」能按资料细分为回乡证或台胞证，不能改成护照号。
+    const useStated = stated.kind && (!source.idKinds.length || acceptsIdKind(source.idKinds, stated.kind));
+    if (stated.applies && !OTHER_ID_TYPE.test(stated.name) && source.travel && !useStated
       && !source.idKinds.some(kind => acceptsIdKind([stated.kind], kind))) return "sensitive_field";
     const named = source.type === "id_number" || /证件(?:编号|账号|卡号)/.test(key);
-    // 自定义的「号码1」照旧只按原来的数字格式猜，不扩大猜测范围。
-    if (!named && (resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
-    // 「护照/通行证号」只说明范围，具体种类以资料写明的为准。
-    const kinds = source.idKinds.length !== 1 && stated.kind ? [stated.kind] : source.idKinds;
-    const same = !asked.length || (kinds.length && kinds.every(kind => acceptsIdKind(asked, kind)));
+    // 八位数字也可能是日期，只问旅行证件时不按值猜。
+    if (!named && ((asked.length && !asked.includes("resident")) || resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
+    const kinds = useStated ? [stated.kind] : source.idKinds;
+    // 新版永居证仍按身份证号码处理，只有旧版需要题目明确接受永居证。
+    const same = !asked.length || (kinds.length && kinds.every(kind => acceptsIdKind(asked, kind)
+      || (kind === "foreign" && LEGACY_ID.test(text))));
     if (!same && !(asked.includes("resident") && !kinds.length)) return "sensitive_field";
-    if (!validIdNumber(text, asked, kinds)) return named && same ? "invalid_id_number" : "sensitive_field";
+    // 合写的来源和所写种类矛盾时，不能断定是同一种证件的格式错误。
+    if (!validIdNumber(text, asked, kinds)) return named && same && (!stated.kind || kinds.length <= 1) ? "invalid_id_number" : "sensitive_field";
     if (hasRealOptions(field) && !isValueValidForField(field, value)) return "sensitive_field";
     return "";
   }
