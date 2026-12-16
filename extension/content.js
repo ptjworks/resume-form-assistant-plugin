@@ -114,7 +114,7 @@
     operation_failed: "控件操作失败",
     probe_restore_failed: "没能撤回插件写进去的内容",
     cancelled: "填写已停止",
-    // #429 本地规则特意不填的（ai-helpers.js 的 blocked）。
+    // #429 本地规则特意不填的（ai-helpers.js 的 blocked）；#727 网页按证件号码改了生日、和资料里的不一样。
     id_type_mismatch: "和证件号码对不上"
   };
   let shadowRoot = null;
@@ -4398,9 +4398,11 @@
       if (!assisted) closeProfileOffer();
       // 模板字段在前并且优先；「我的信息」只补模板里没有的字段名。
       const templateFields = activeTemplate ? flattenTemplateFields(activeTemplate) : [];
-      const resumeFields = self.ResumeProProfile
+      const mergedFields = self.ResumeProProfile
         ? self.ResumeProProfile.mergeResumeFields(templateFields, profileFields)
         : templateFields;
+      const ownBirth = self.ResumeProAIHelpers?.completeBirthDay?.(mergedFields) || { fields: mergedFields, date: "", month: "" };
+      const resumeFields = ownBirth.fields;
       // #429：页面上有问到对方公司的题，才去读这个网站记住的回答，并进资料（本网站回答组，只按题目原样比）。
       // 辅助新增不收起上一轮的保存候选，候选按的那份网站回答也留着用。
       if (!assisted) state.siteAnswers = null;
@@ -4408,7 +4410,8 @@
         resumeFields.push(...siteAnswerResumeFields(currentSiteAnswers() || await loadSiteAnswers()));
       }
       // 诊断里要藏起来的简历内容（一个字的值太容易撞上普通字段名，不参与比较）。
-      const resumeValues = resumeFields.map(field => normalizeForOverlap(field?.value)).filter(value => value.length >= 2);
+      // 生日补了日的（#727），资料里原来的写法也要藏。
+      const resumeValues = [...resumeFields, ...mergedFields].map(field => normalizeForOverlap(field?.value)).filter(value => value.length >= 2);
       privateValues = resumeValues;
       try {
         resumeKindSet = self.ResumeProFeedback?.resumeKinds?.(resumeFields) || new Set();
@@ -4633,18 +4636,46 @@
             nodes: fieldNodes(entry), ...privateOptions(entry, meta, label, kind, null) });
         }
       };
+      // #727 页面带出的值是不是 value。原生下拉按「包含」认选项，「2001-05-1」也算「2001-05-12」：选项写着日期的再按日期比。
+      const showsCarried = (entry, value) => {
+        const el = entry.element;
+        const option = isSelectElement(el) ? el.options[el.selectedIndex]?.text || "" : "";
+        return showsFilledValue(entry, value) && (!/\d{4}\D+\d/.test(option) || sameDateAsPage(option, value));
+      };
+      // #727 生日题显示的是身份证号里的生日（网页按证件号码改的）：和资料要填的一致是 "same"（资料只到年月的比年月），
+      // 不一致是 "other"；显示的不是号码里的生日，是空的。
+      const idBirthShown = (entry, meta, value) => {
+        if (!ownBirth.date || self.ResumeProAIHelpers.inferFieldSemantic(meta) !== "birth_date" || !showsCarried(entry, ownBirth.date)) return "";
+        return sameDateAsPage(value, ownBirth.date) || showsCarried(entry, value) ? "same" : "other";
+      };
+      // 内容已经核对过的，再看一眼页面有没有报错。单选的报错可能挂在任何一项上，每一项都看。
+      const pageVerdict = (entry) => {
+        const verdicts = (entry.kind === "radio" ? entry.elements : [entry.element])
+          .map((control) => inspectTextCommit(control, String(control.value ?? ""), true));
+        return verdicts.find((verdict) => !verdict.ok) || verdicts[0];
+      };
+      // 结束前只读复核。页面带出、插件没写的（#727）没有控件层的记录，按页面现在显示的比；生日被页面按证件号码改过的，
+      // 和资料一致算填上，不一致报「和证件号码对不上」。这两种都不是插件写的内容，再看一眼页面有没有报错。
+      const recheckControl = (item) => {
+        const checked = item.carried ? { ok: false, reason: 'value_reverted' } : controlOperator?.check(item.element);
+        if (checked?.reason !== 'value_reverted') return checked;
+        const idBirth = idBirthShown(item.element, item.fieldMeta, item.value);
+        if (idBirth === "other") return { ...checked, reason: 'id_type_mismatch' };
+        if (idBirth !== "same" && !(item.carried && showsCarried(item.element, item.value))) return checked;
+        return pageVerdict(item.element);
+      };
       let controlsRechecked = false;
       recheckVerifiedControls = () => {
         if (controlsRechecked) return;
         controlsRechecked = true;
         for (const item of verifiedControls) {
           let checked;
-          if (isFieldBindingCurrent(item.element)) checked = controlOperator?.check(item.element);
+          if (isFieldBindingCurrent(item.element)) checked = recheckControl(item);
           else {
-            // 页面重画过：找回的新字段显示的内容和填完那一刻一样，仍算填上。
+            // 页面重画过：找回的新字段显示的内容和填完那一刻一样、页面没有报错，仍算填上。
             const fresh = rebindFieldEntry(item.element);
             checked = fresh && item.after != null && fillValueSnapshot(fresh) === item.after
-              ? { ok: true } : { ok: false, reason: 'element_disconnected' };
+              ? pageVerdict(fresh) : { ok: false, reason: 'element_disconnected' };
           }
           if (checked && !checked.ok) {
             item.recheckFailed = true;
@@ -4654,6 +4685,7 @@
               fallbackFilled = Math.max(0, fallbackFilled - 1);
               fallbackGaveUp.verify_failed = (fallbackGaveUp.verify_failed || 0) + 1;
             }
+            if (item.element.kind === 'element' && dayDefaultedControls.has(item.element.element)) dayDefaulted -= 1;
             rememberLeftover(item.element, checked);
             noteControlFailure(item.element, item.fieldMeta, item.value, checked.reason);
           }
@@ -4663,7 +4695,7 @@
         // 只读：不写值、不聚焦，也不滚动页面。
         for (const item of invalidControls) {
           const current = isFieldBindingCurrent(item.element);
-          const checked = current ? controlOperator?.check(item.element) : null;
+          const checked = current ? recheckControl(item) : null;
           if (!checked?.ok) {
             rememberLeftover(item.element, checked);
             noteControlFailure(item.element, item.fieldMeta, item.value, current ? checked?.reason || 'validation_not_cleared' : 'element_disconnected');
@@ -5315,6 +5347,10 @@
           noteControlFailure(element, fieldMeta, match.value, mismatch);
           continue;
         }
+        // 只问年月、没写格式的文本框照资料填年月，不带按身份证号补的日（#727）。「出生年月日」「出生年月（精确到日）」问的是整日。
+        if (ownBirth.month && match.value === ownBirth.date && /年月(?!.*日)/.test(fieldMeta?.label || "") && element.kind === "element"
+          && !element.pickerType && !["custom-select", "cascader", "date", "date-picker"].includes(element.controlKind)
+          && isTextControl(element.element) && !datePlaceholderFormat(element.element)) match.value = ownBirth.month;
         // #717 #718 满分框在排队期间已被用户修改或页面带出值时不动，也不中止后续字段填写。
         if (match.gpaScaleFrom && (hasExistingValue(element) || (!assisted && fillValueSnapshot(element) !== approvedValues.get(element)))) {
           continue;
@@ -5386,7 +5422,17 @@
           }
           return done;
         };
-        let filled = await writeField();
+        // #727 北森填了证件号码，会按号码改生日和性别。只有这两样可能是页面带出的：带出的正是要填的，算填上，不再写；
+        // 带出的生日和资料不一样，记下对不上。别的字段变了、变成别的内容，照旧当成用户改过，停下。
+        const linked = !assisted && !element.element?.multiple && fillValueSnapshot(element) !== approvedValues.get(element)
+          && ["birth_date", "gender"].includes(self.ResumeProAIHelpers?.inferFieldSemantic(fieldMeta));
+        const idBirth = linked ? idBirthShown(element, fieldMeta, match.value) : "";
+        if (idBirth === "other") {
+          noteControlFailure(element, fieldMeta, match.value, "id_type_mismatch");
+          continue;
+        }
+        const carried = idBirth === "same" || (linked && showsCarried(element, match.value));
+        let filled = carried || await writeField();
         stopInterruptedControl();
         // 展开或选完时网页重画（北森、智联）：旧字段已经不在了，看找回的新字段——
         // 内容和填写前一样就在新字段上重做一次；已经尝试写入且显示的是这次的值，才算填上；
@@ -5436,9 +5482,9 @@
           if (newFieldIds.has(match.fieldId)) supplemented += 1;
           if (element.kind === "element" && dayDefaultedControls.has(element.element)) dayDefaulted += 1;
           verifiedControls.push({ element, fieldMeta, value: match.value, after: fillValueSnapshot(element), isNew: newFieldIds.has(match.fieldId),
-            fieldId: match.fieldId });
+            fieldId: match.fieldId, carried });
           highlightFilledField(element, match.value);
-          if (element.kind === "element" && !element.pickerType && !["custom-select", "cascader"].includes(element.controlKind)) {
+          if (!carried && element.kind === "element" && !element.pickerType && !["custom-select", "cascader"].includes(element.controlKind)) {
             recordFilledTextControl(session, element.element);
           }
         } else {
@@ -5538,7 +5584,7 @@
             fallbackBudgetSkipped = true;
             for (const item of fallbackQueue) markFallbackGiveUp(item, "budget_short");
           } else {
-            const resumeVals = deepResumeValues(resumeFields);
+            const resumeVals = deepResumeValues([...resumeFields, ...mergedFields]);
             const outlineRedact = self.ResumeProPageOutline.createRedactor(resumeVals, { labelWords: true, cookieWording: true });
             const strictRedact = self.ResumeProPageOutline.createRedactor(resumeVals);
             const exclude = el => Boolean(el?.closest?.(`#${SIDEBAR_ID}`));

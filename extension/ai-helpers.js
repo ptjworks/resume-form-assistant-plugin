@@ -253,6 +253,7 @@
     localRuleMatches,
     isFamilySection,
     familyRecordFields,
+    completeBirthDay,
     hasNamedPersonScope,
     personReferenceFits,
     writeCheck,
@@ -1182,6 +1183,26 @@
     }));
   }
 
+  // #727 「我的信息」里的生日只到年月。资料里本人的 18 位身份证号有效、又是同一个月的，按号码补上日，
+  // 要到日的框不用按 1 日填：北森填了证件号码，会把生日改成号码里的那天。
+  // 返回 { fields, date, month }：date 是号码里的生日（没有，或几个号码不一样时是空的），month 是补日之前的原文（没补时是空的）。
+  // 补了日的那项在 written 里留着原文，发给 AI 的字段名、分组名照样要遮住它（maskResumeValues）。
+  function completeBirthDay(resumeFields) {
+    const own = (item) => !personScope(normalizeText([item?.group, item?.key].filter(Boolean).join(" "))).length;
+    const dates = new Set(resumeFields.filter((item) => idNumberInfo(item?.value)?.valid && own(item))
+      .map((item) => String(item.value).replace(/\s/g, "").replace(/^\d{6}(\d{4})(\d{2})(\d{2}).*$/, "$1-$2-$3")));
+    const date = dates.size === 1 ? [...dates][0] : "";
+    let month = "";
+    const fields = !date ? resumeFields : resumeFields.map((item) => {
+      if (resumeKeyType(item?.key) !== "birth_date" || !own(item)) return item;
+      const parsed = parseDateParts(String(item.value ?? ""));
+      if (!parsed || parsed.day || `${parsed.year}-${pad2(parsed.month)}` !== date.slice(0, 7)) return item;
+      month ||= String(item.value).trim();
+      return { ...item, value: date, written: item.value };
+    });
+    return { fields, date, month };
+  }
+
   function hasNamedPersonScope(field) {
     return personScope(fieldContextText(field)).some(tag => tag !== "relative");
   }
@@ -1611,8 +1632,9 @@
       if (index >= 0) return index;
     }
 
-    // 「全日制」不能落到「非全日制」，反过来也一样。
-    const negatedBefore = (text, at) => /(非|不|无|未)$/.test(text.slice(0, at));
+    // 「全日制」不能落到「非全日制」，反过来也一样；male 也不能落到 female。
+    const negatedBefore = (text, at, word) => /(非|不|无|未)$/.test(text.slice(0, at))
+      || (word.startsWith("male") && at >= 2 && text.startsWith("female", at - 2));
     const targetEducation = isEducationValue(normalizedTarget);
     const targetQualified = targetEducation && isQualifiedEducationValue(normalizedTarget);
     const candidates = usable.flatMap(({ option, index: optionIndex }) => {
@@ -1627,12 +1649,12 @@
 
       const inOption = text.indexOf(normalizedTarget);
       if (inOption >= 0) {
-        return negatedBefore(text, inOption) ? [] : [optionIndex];
+        return negatedBefore(text, inOption, normalizedTarget) ? [] : [optionIndex];
       }
 
       const inTarget = normalizedTarget.indexOf(text);
       if (inTarget >= 0) {
-        return negatedBefore(normalizedTarget, inTarget) ? [] : [optionIndex];
+        return negatedBefore(normalizedTarget, inTarget, text) ? [] : [optionIndex];
       }
 
       return [];
@@ -2589,10 +2611,10 @@
   // labels[i] 是第 i 项资料在目录里的字段名，做占位用。
   function maskResumeValues(texts, resumeFields, { labels = [], groups = [], prefixes = [] } = {}) {
     const values = resumeFields.flatMap((field, owner) => {
-      const value = String(field?.value ?? "");
       const key = String(field?.key ?? "");
       const named = NAME_KEY.test(key) || IDENTIFYING_KEY.test(key);
-      return [...new Set([looseText(value), looseText(sanitizeAnchor(value)), looseText(value.replace(/\s+/g, " ").trim().slice(0, 80))])]
+      return [...new Set([field?.value, field?.written].map((value) => String(value ?? ""))
+        .flatMap((value) => [looseText(value), looseText(sanitizeAnchor(value)), looseText(value.replace(/\s+/g, " ").trim().slice(0, 80))]))]
         .filter((text) => text.length >= 2 && (named || /\d/.test(text) || text.length >= 4))
         .map((text) => ({ text, owner, group: field?.group, number: /^\d{2,4}$/.test(text) }));
     });
