@@ -171,9 +171,12 @@
       // Custom option handlers can change type/form/href during click dispatch.
       // Cancel default activation while still letting selection handlers run.
       // Native checkbox/radio activation keeps its normal toggle behavior.
-      const preventDefaultActivation = event => event.preventDefault();
+      // Element UI 2 严格级联靠原生单选框的 change 提交。只给这个单选框保留默认动作，点时换了类型仍拦下。
+      const elementRadio = committing && ctx.kind === 'cascader' && ctx.observed?.library === 'element'
+        && el.matches('.el-cascader-node.is-selectable > .el-radio input.el-radio__original[type="radio"]');
+      const preventDefaultActivation = event => { if (!elementRadio || el.type !== 'radio') event.preventDefault(); };
       const cancelDefault = el.tagName === 'BUTTON' || ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind);
-      if (cancelDefault) el.addEventListener('click', preventDefaultActivation, { capture: true });
+      if (cancelDefault) el.addEventListener('click', preventDefaultActivation, { capture: !elementRadio });
       ctx.activating = true;
       // SVG icons (#269 北森的单选圈) have no click(); dispatch the same activation event instead.
       try {
@@ -181,7 +184,7 @@
         if (typeof el.click === 'function') el.click();
         else if (ViewMouseEvent) el.dispatchEvent(new ViewMouseEvent('click', { bubbles: true, cancelable: true }));
       } finally {
-        if (cancelDefault) el.removeEventListener('click', preventDefaultActivation, true);
+        if (cancelDefault) el.removeEventListener('click', preventDefaultActivation, !elementRadio);
         ctx.activating = false;
       }
       return '';
