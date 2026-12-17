@@ -1068,6 +1068,65 @@ test("document follow-up 5: a separate 请选择 select picks the inferred type 
   }
 });
 
+for (const scenario of ["same", "replace", "decline", "edit"]) {
+  test(`Element Plus preset select during two-phase fill: ${scenario}`, async (t) => {
+    const same = scenario === "same", edited = scenario === "edit", declined = scenario === "decline";
+    const number = same ? "11010519491231002X" : "E12345678";
+    const resume = [["基本信息", "证件号码", number], ["求职意向", "期望薪资", "15000"]];
+    if (!same) resume.push(["基本信息", "证件类型", "护照"]);
+    const picker = '<div class="el-select"><div class="el-select__wrapper">'
+      + '<input id="kind" class="el-select__input" role="combobox" readonly aria-haspopup="listbox" aria-expanded="false" aria-controls="choices">'
+      + '<div class="el-select__selected-item el-select__placeholder"><span>身份证</span></div></div></div>';
+    const p = page(t, item("kind", "证件类型", picker) + input("no", "证件号码") + input("pay", "期望薪资"),
+      { resume, confirm: () => !declined });
+    const doc = p.w.document, combo = doc.getElementById("kind"), shown = doc.querySelector(".el-select__placeholder");
+    const permit = "港澳居民来往内地通行证";
+    doc.querySelector(".el-select__wrapper").onclick = () => {
+      combo.setAttribute("aria-expanded", "true");
+      shown.classList.add("is-transparent");
+      if (edited) shown.textContent = permit;
+      const menu = doc.createElement("ul");
+      menu.id = "choices";
+      menu.setAttribute("role", "listbox");
+      for (const text of ["身份证", "护照", permit]) {
+        const li = doc.createElement("li");
+        li.textContent = text;
+        const selected = text === shown.textContent;
+        li.className = "el-select-dropdown__item" + (selected ? " is-selected" : "");
+        li.setAttribute("aria-selected", String(selected));
+        li.onclick = () => {
+          shown.textContent = text;
+          shown.classList.remove("is-transparent");
+          combo.setAttribute("aria-expanded", "false");
+          menu.remove();
+        };
+        menu.append(li);
+      }
+      doc.body.append(menu);
+    };
+    const running = p.run();
+    assert.ok(await p.until(() => p.value("no") === number && p.worker.calls.length === 1));
+    assert.equal(p.confirms.length, 0);
+    p.worker.calls[0].reply();
+    const result = await running;
+    assert.equal(p.confirms.length, 1);
+    assert.match(p.confirms[0], /重新填写 1 个已有内容的字段/);
+    assert.equal(p.value("no"), number);
+    assert.equal(p.value("pay"), edited || declined ? "" : "15000", p.ui.status.textContent);
+    if (edited) {
+      assert.equal(shown.textContent, permit);
+      assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
+    } else if (declined) {
+      assert.equal(shown.textContent, "身份证");
+      assert.match(p.ui.status.textContent, /已取消后续填写/);
+    } else {
+      assert.equal(shown.textContent, same ? "身份证" : "护照");
+      assert.equal(result.filledCount, 3);
+      assert.equal(result.unfilledCount, 0);
+    }
+  });
+}
+
 test("ID numbers F: a newly revealed emergency contact field cannot reuse the applicant's identically named passport", async (t) => {
   const gender = item("gender", "性别", '<select id="gender"><option value="">请选择</option><option value="m">男</option></select>');
   const p = page(t, input("name", "姓名") + gender + input("school", "毕业院校"), {

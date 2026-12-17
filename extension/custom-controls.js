@@ -306,6 +306,13 @@
     }
     if (selector) {
       const values = Array.from(root.querySelectorAll(selector)).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
+      // Element Plus 展开时会给已选文字也加上 is-transparent。只有自己的列表里有同名的唯一选中项，才不是空框提示。
+      if (library === 'element' && !cascade && !values.length && info.combo.getAttribute('aria-expanded') === 'true') {
+        const label = root.querySelector('.el-select__selected-item.el-select__placeholder.is-transparent');
+        const text = label && shown(label) && trim(label.textContent);
+        const selected = text && ownedPopup(info, shown).popup?.querySelectorAll('.el-select-dropdown__item.is-selected[aria-selected="true"]');
+        if (selected?.length === 1 && trim(selected[0].textContent) === text) values.push(text);
+      }
       // antd 6（@rc-component/select 1.x，2026-11-02 在 antd 6.6.8 上看到）的单选和级联不再套 selection-item：
       // 已选文字直接写在根下面的 .ant-select-content 里（选项带样式时套一层 .ant-select-content-value），旁边是输入框，
       // 搜索时打的字在输入框里；没选时是 .ant-select-placeholder。
