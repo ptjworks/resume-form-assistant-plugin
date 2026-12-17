@@ -184,14 +184,14 @@ test("使用指南 4 分类切换与重看首次向导", async () => {
   render(<UserGuideModal open onClose={onClose} onReplayWizard={onReplayWizard} onOpenStore={vi.fn()} />);
 
   expect(screen.getByText("网申快填 · 使用指南")).toBeTruthy();
-  await user.click(screen.getByRole("tab", { name: /填表与插件/ }));
-  expect(screen.getByText(/一键 AI 填写（没填全自动深度补填）/)).toBeTruthy();
-  await user.click(screen.getByRole("tab", { name: /管理与防丢/ }));
-  expect(screen.getByText("发现岗位多选搜")).toBeTruthy();
-  await user.click(screen.getByRole("tab", { name: /心得与隐私/ }));
-  expect(screen.getByText("私人心得一键脱敏发社区")).toBeTruthy();
+  await user.click(screen.getByRole("tab", { name: /网页填表技巧/ }));
+  expect(screen.getByText("一键填写，没填全怎么办")).toBeTruthy();
+  await user.click(screen.getByRole("tab", { name: /求职进度管理/ }));
+  expect(screen.getByText("在「发现岗位」一次搜多个关键词")).toBeTruthy();
+  await user.click(screen.getByRole("tab", { name: /隐私与常见问题/ }));
+  expect(screen.getByText("插件提示「未连接桌面端」怎么办？")).toBeTruthy();
 
-  await user.click(screen.getByRole("tab", { name: /快速上手/ }));
+  await user.click(screen.getByRole("tab", { name: /新手入门/ }));
   await user.click(screen.getByRole("button", { name: "重看首次向导" }));
   expect(onClose).toHaveBeenCalledOnce();
   expect(onReplayWizard).toHaveBeenCalledOnce();
