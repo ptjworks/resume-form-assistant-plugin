@@ -4851,7 +4851,9 @@
           if (helpers?.inferFieldSemantic?.(field) === "id_number") continue;
           const same = resumeFields.filter(item => item?.value && (!customGroup || item.group !== customGroup) && (!siteGroup || item.group !== siteGroup)
             && normalize(item.key) === normalize(field.label));
-          if (same.length === 1) local.push(...(helpers?.filterValidMatches ? helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }]) : []));
+          if (same.length === 1 && helpers?.filterValidMatches) {
+            local.push(...helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }], resumeFields));
+          }
         }
         if (helpers?.completeGpaMatches && local.length) {
           const completed = helpers.completeGpaMatches(added, local, new Set(local.map(match => match.fieldId)));
@@ -5405,6 +5407,10 @@
         // #429 区间日期：另一头这次也要填的，把它的值一起交给控件层，一次点开填完两头（见 control-adapters.js 的 operateRange）。
         const rangeId = rangePartnerId(fieldMap, element);
         const writeField = async () => {
+          // 点开才有选项的下拉也要核对证件，控件只需要判断结果。
+          if (element.binding && self.ResumeProAIHelpers?.isChinaChoice?.(fieldMeta, match.value)) {
+            element.binding.mainlandChina = self.ResumeProAIHelpers.hasMainlandId(mergedFields);
+          }
           let other = rangeId ? fieldMap.get(rangeId) : null;
           // 页面重画过（下面找回新字段重试时）：另一头也按新页面找回，和这一头一样，内容和批准时一样才换成新的。
           if (other && !isFieldBindingCurrent(other)) {

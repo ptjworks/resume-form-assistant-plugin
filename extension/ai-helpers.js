@@ -135,7 +135,8 @@
     ["文学学士", "B.A.", "Bachelor of Arts"],
     ["文学硕士", "M.A.", "Master of Arts"],
     ["工商管理硕士", "MBA", "Master of Business Administration"]
-    // 「中国」不当成「中国大陆」：港澳台居民的国籍也是中国，选项把港澳台分开列时照旧不选。
+    // 港澳台居民的国籍也是中国，不能把「中国」和「中国大陆」列为同义词。只有国家/地区、国籍题没有单列中国，
+    // 本人有大陆居民身份证佐证、手机号也不冲突时，才选大陆（chinaOption）。
   ];
   // 英文表单的学历层次下拉（#649）：选项这一边是英文层次时，中文的学历、学位按层次对上（chineseLevel）。
   // 只认这一个方向，中文选项里「本科」和「学士」照旧是两回事。
@@ -250,6 +251,8 @@
     normalizeText,
     inferFieldSemantic,
     idNumberInfo,
+    isChinaChoice,
+    hasMainlandId,
     buildRuleBasedMatches,
     isSecretFormField,
     isSafeResumeField,
@@ -541,12 +544,12 @@
       }
       const dateControl = ["date", "datetime-local", "month", "date-picker"].includes(field?.inputType);
       const matchIndex = resumeFields.findIndex((resumeField, index) => {
-        return !usedResumeIndexes.has(index) && fitsResumeField(semantic, field, resumeField, formScope, () => keyTypeOf(index))
+        return !usedResumeIndexes.has(index) && fitsResumeField(semantic, field, resumeField, formScope, () => keyTypeOf(index), resumeFields)
           && (!dateControl || Boolean(pickerDate(field, choiceValue(field, resumeField.value))));
       });
 
       if (matchIndex >= 0) {
-        const chosen = choiceValue(field, resumeFields[matchIndex].value);
+        const chosen = choiceValue(field, resumeFields[matchIndex].value, resumeFields);
         matches.push({
           fieldId: field.fieldId,
           value: dateControl ? pickerDate(field, chosen) : chosen,
@@ -571,9 +574,9 @@
 
   // 一条简历资料能不能填进这个网页字段：同一个人、语义对得上、值这个字段收得下。
   // 语义对得上、但值收不下的（下拉里没有这个选项），不能占住位置，调用方接着往后找。
-  function fitsResumeField(semantic, field, resumeField, formScope, keyType) {
+  function fitsResumeField(semantic, field, resumeField, formScope, keyType, resumeFields) {
     return isSamePersonScope(resumeField, formScope) && isResumeFieldMatch(semantic, resumeField, field, keyType)
-      && isValueValidForField(field, resumeField.value);
+      && isValueValidForField(field, resumeField.value, resumeFields);
   }
 
   function documentKind(name) {
@@ -1160,10 +1163,10 @@
       ...educationRangeMatches(safe, resume), ...bossEducationMatches(safe, resume), ...bossWorkMatches(safe, resume),
       ...cet]);
     const taken = new Set(rules.map((match) => match.fieldId));
-    const profileRules = filterValidMatches(forms, exactProfileMatches(forms, resume, profile, taken, pageFields));
+    const profileRules = filterValidMatches(forms, exactProfileMatches(forms, resume, profile, taken, pageFields), resume);
     profileRules.forEach(match => taken.add(match.fieldId));
     const saved = typeof profile.savedAnswerMatches === "function"
-      ? dateChecked(filterValidMatches(forms, profile.savedAnswerMatches(forms, resume, taken, pageFields))) : [];
+      ? dateChecked(filterValidMatches(forms, profile.savedAnswerMatches(forms, resume, taken, pageFields), resume)) : [];
     const occupied = new Set([...taken, ...saved.map((match) => match.fieldId)]);
     const english = englishResultMatches(forms, resume, pageFields, occupied);
     english.forEach((match) => occupied.add(match.fieldId));
@@ -1224,10 +1227,10 @@
     });
   }
 
-  function filterValidMatches(formFields, matches) {
+  function filterValidMatches(formFields, matches, resumeFields) {
     const formFieldMap = new Map(formFields.map((field) => [field.fieldId, field]));
 
-    return matches.filter((match) => {
+    const valid = matches.filter((match) => {
       const formField = formFieldMap.get(match.fieldId);
 
       if (!formField) {
@@ -1235,7 +1238,14 @@
       }
 
       // 本地规则特意不填的（blocked）照样留着：填写时要报出来，也不能让 AI 再填。
-      return Boolean(match.blocked) || isValueValidForField(formField, match.value);
+      return Boolean(match.blocked) || isValueValidForField(formField, match.value, resumeFields);
+    });
+    if (!resumeFields) return valid;
+    // 已保存的「中国」通过核对后，原生下拉还需要具体选项文字才能区分大陆和港澳台。
+    return valid.map((match) => {
+      const field = formFieldMap.get(match.fieldId);
+      if (match.blocked || !isChinaChoice(field, match.value)) return match;
+      return { ...match, value: choiceValue(field, match.value, resumeFields) };
     });
   }
 
@@ -2177,7 +2187,72 @@
     return EDUCATION_SEARCH_TERMS[kind] || null;
   }
 
-  function choiceValue(field, value) {
+  const CHINA = /^(?:中国|中华人民共和国|china|prc|people'?srepublicofchina)$/;
+  const MAINLAND = /^(?:(?:中国)?(?:大陆|内地)|中国不含港澳台)(?:地区)?$/;
+  const MAINLAND_EN = /(?:mainlandchina|chinesemainland|chinamainland)$/;
+  const countryName = text => normalizeText(String(text ?? "").normalize("NFKC"));
+
+  function mainlandOption(label) {
+    // 「中国（大陆）」的括号是名称的一部分，「中国大陆（不含港澳台）」的括号才是附注。
+    const text = String(label ?? "").normalize("NFKC");
+    return [text, text.replace(/\([^()]*\)\s*$/, "")].some(part => {
+      const name = countryName(part);
+      const chinese = name.replace(MAINLAND_EN, "");
+      return name && (!chinese || MAINLAND.test(chinese));
+    });
+  }
+
+  function isChinaChoice(field, value) {
+    if (!["select", "radio"].includes(field?.inputType) || field.multiple || field.cascade || field.cascadeGroup !== undefined
+      || !CHINA.test(countryName(value)) || personScope(fieldContextText(field)).length) return false;
+    // 「地区」还可能问籍贯、户口或现居地，不能只看 region 这个大类。
+    const label = questionText(field.label || field.ariaLabel || field.placeholder || field.name || field.idAttr);
+    return /^(?:请?选择)?(?:国家(?:或?地区)?|国籍(?:地区)?|country(?:(?:or)?region)?|nationality)$/.test(countryName(label));
+  }
+
+  function hasMainlandId(resumeFields) {
+    const stated = statedIdType(resumeFields, [], []);
+    if (stated.item && stated.kind !== "resident") return false;
+    let resident = stated.kind === "resident";
+    for (const item of resumeFields) {
+      if (!isSamePersonScope(item, [])) continue;
+      const type = resumeKeyType(item.key);
+      if (type !== "phone" && type !== "id_number") continue;
+      const text = String(item.value ?? "").normalize("NFKC").replace(/[\s()-]/g, "");
+      if (type === "phone") {
+        if (/固定电话|座机|办公电话|传真/.test(item.key)) continue;
+        const phone = text.replace(/^\+00/, "00");
+        // 单个 0 也可能是国内座机区号或 086，不能仅凭位数排除大陆居民。
+        if (/^(?:\+|00)(?!86)\d/.test(phone) || /^(?:85[23]\d{8}|8860?9\d{8})$/.test(phone)) return false;
+        continue;
+      }
+      if (/^8[123]\d{15}[\dxX]$/.test(text)) return false;
+      const kind = idNumberInfo(text)?.kind;
+      if (kind && kind !== "resident") return false;
+      if (kind === "resident") resident = true;
+    }
+    return resident;
+  }
+
+  function chinaOption(options, value, mainland, control = false) {
+    const labelOf = option => typeof option === "object" ? option?.text : option;
+    const labels = options.filter(option => !isPlaceholderOption(option)).map(labelOf);
+    const china = labels.filter(label => CHINA.test(countryName(label)));
+    const exact = china.find(label => countryName(label) === countryName(value));
+    if (exact) return exact;
+    const choices = china.length || !mainland ? china : labels.filter(mainlandOption);
+    if (choices.length) return choices.length === 1 ? choices[0] : "";
+    // 「中国 China」「中国（含港澳台）」仍可按包含关系选，只有落到大陆专用项时才需要证件。
+    const index = findSelectOptionIndex(options, value);
+    if (index < 0) return value;
+    const label = labelOf(options[index]);
+    if (!mainland && mainlandOption(label)) return null;
+    // 搜索、滚动后的控件还会按完整选项文字复核。
+    return control && label ? label : value;
+  }
+
+  function choiceValue(field, value, resumeFields) {
+    if (resumeFields && isChinaChoice(field, value) && hasRealOptions(field)) return chinaOption(field.options, value, hasMainlandId(resumeFields));
     if (isEnglishLevelLabel(field?.label) || isEnglishScoreLabel(field?.label)) {
       const result = cetResult(value);
       if (result) return isEnglishScoreLabel(field.label) ? result.score : result.level;
@@ -2212,13 +2287,14 @@
   // 上下文和 content.js 发给 worker 的字段一样：字段名、占位文字，加上控件自己的 name、id、aria-label（英文表的题目可能只写在这些上）。
   function controlChoiceValue(binding, options, value) {
     if (!binding) return value;
+    if (binding.mainlandChina !== undefined && CHINA.test(countryName(value))) return chinaOption(options, value, binding.mainlandChina, true);
     const attr = (name) => binding.element?.getAttribute?.(name) || "";
     return choiceValue({ label: binding.label, placeholder: binding.placeholder, name: attr("name"), idAttr: binding.element?.id || "",
       ariaLabel: attr("aria-label"), inputType: "select", options }, value);
   }
 
-  function isValueValidForField(field, value) {
-    const text = String(choiceValue(field, value) ?? "").trim();
+  function isValueValidForField(field, value, resumeFields = []) {
+    const text = String(choiceValue(field, value, resumeFields) ?? "").trim();
     const { type: semantic, idKinds } = fieldMeaning(field);
 
     if (!text) {

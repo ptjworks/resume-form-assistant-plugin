@@ -279,6 +279,75 @@ test("#481 an education level keeps an offered program-specific choice and separ
   }
 });
 
+for (const [key, value, allowed] of [
+  ["电话", "010-12345678", true], ["联系电话", "021 6123 4567", true], ["联系电话", "0755-88886666", true],
+  ["手机号码", "08613800138000", true], ["手机号码", "0086 13800138000", true], ["电话", "61234567", true],
+  ["手机号码", "+852 51234567", false], ["电话", "00 1 202 555 0199", false],
+  ["手机号码", "852 51234567", false], ["手机号码", "853 61234567", false], ["手机号码", "886 912345678", false]
+]) {
+  test(`mainland phone: ${key} ${value}`, () => {
+    assert.equal(helpers.hasMainlandId([{ key: "证件类型", value: "身份证" }, { key, value }]), allowed);
+  });
+}
+
+test("mainland choice: country labels and evidence stay scoped to the applicant", () => {
+  const choose = (names, evidence, value = "China") => {
+    const field = { fieldId: "cn", label: "国家/地区", inputType: "select", options: options(names) };
+    const resume = Object.entries({ "国家/地区": value, ...evidence }).map(([key, value]) => ({ group: "基本信息", key, value }));
+    return helpers.buildRuleBasedMatches([field], resume)[0]?.value;
+  };
+  const id = { 证件类型: "中国居民身份证", 手机: "13800138000" };
+  for (const label of ["中国大陆", "中国内地", "大陆", "内地", "中国（大陆）", "中国 (不含港澳台)",
+    "Mainland China", "Chinese Mainland", "China (Mainland)", "China Mainland"]) {
+    assert.equal(choose([label, "中国香港", "其他"], id), label);
+  }
+  assert.equal(choose(["中国大陆", "China"], id, "中国"), "China");
+  assert.equal(choose(["中国大陆"], { ...id, 手机区号: "+86" }), "中国大陆");
+  assert.equal(choose(["中国大陆"], { 证件类型: "身份证", 固定电话: "010-12345678" }), "中国大陆");
+  assert.equal(choose(["中国大陆", "中国内地"], id), undefined);
+  assert.equal(choose(["中国大陆"], { ...id, 紧急联系人手机: "+85251234567" }), "中国大陆");
+  for (const evidence of [{ 父亲证件类型: "居民身份证" }, { 证件号码: "110105194912310021" }, { 证件号码: "820000200002290021" },
+    { 证件类型: "护照", 证件号码: "11010519491231002X" }, { ...id, 证件号码: "830000199201300022" },
+    { ...id, 手机: "+85361234567" }, { ...id, 手机: "+886912345678" }, { ...id, 手机: "+1 202 555 0199" }]) {
+    assert.equal(choose(["中国大陆", "其他"], evidence, "中国"), undefined);
+  }
+});
+
+for (const [labels, mainlandOnly] of [
+  [["中国 China", "美国 United States", "日本 Japan"], false],
+  [["中国（含港澳台）", "外国"], false],
+  [["中国大陆地区", "港澳台地区", "海外"], true]
+]) {
+  for (const id of [true, false]) {
+    test(`country fallback: ${labels[0]} ${id ? "with" : "without"} ID`, () => {
+      const resume = id ? [{ key: "证件类型", value: "身份证" }] : [];
+      const expected = mainlandOnly && !id ? -1 : 0;
+      for (const label of ["国籍", "国家/地区"]) {
+        const field = { label, inputType: "select", options: options(labels) };
+        const chosen = helpers.choiceValue(field, "中国", resume);
+        const control = helpers.controlChoiceValue({ label, mainlandChina: id }, field.options, "中国");
+        assert.equal(helpers.isValueValidForField(field, "中国", resume), expected >= 0);
+        assert.equal(helpers.findSelectOptionIndex(field.options, chosen), expected);
+        assert.equal(helpers.findSelectOptionIndex(field.options, control), expected);
+      }
+    });
+  }
+}
+
+test("country fallback: mainland qualifiers, ambiguity and standalone China", () => {
+  const choose = (labels, id = true) => helpers.controlChoiceValue({ label: "国籍", mainlandChina: id }, options(labels), "China");
+  for (const name of ["大陆地区", "内地地区", "中国内地地区", "中国大陆（不含港澳台）", "中国（大陆地区）", "Mainland China (PRC)"]) {
+    assert.equal(choose([name, "Hong Kong, China"]), name);
+  }
+  assert.equal(choose(["中国大陆地区", "内地（不含港澳台）"]), "");
+  assert.equal(choose(["中国大陆地区", "内地地区", "中国"]), "中国");
+  assert.equal(choose(["Mainland China (PRC)", "Japan"], false), null);
+  for (const label of ["中国（不含港澳台地区）", "中国大陆 Mainland China"]) {
+    const field = { label: "国籍", inputType: "radio", options: [label, "其他"] };
+    assert.equal(helpers.isValueValidForField(field, "中国", []), false);
+  }
+});
+
 test("findSelectOptionIndex: synonyms stay inside their own meaning", () => {
   const index = (list, value) => helpers.findSelectOptionIndex(options(list), value);
   // 学历和学位不混。

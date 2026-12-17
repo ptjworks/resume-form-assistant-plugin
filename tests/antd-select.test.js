@@ -106,7 +106,7 @@ function antd3(choices, { label = '学历', loadAfter = 0, multiple = false, sel
 
 // AntD 4/5（rc-select 14）：input[type=search][role=combobox] 在组件根里，真选项是 .ant-select-item-option（虚拟列表只渲染第一屏）。
 // remote：边输边搜，输入前没有弹层。autoComplete：AutoComplete 组件，输入框里的字就是字段的值。
-function antd4(choices, { label = '专业', remote = false, autoComplete = false, matchesQuery = (text, query) => text.includes(query) } = {}) {
+function antd4(choices, { label = '专业', remote = false, autoComplete = false, matchesQuery = (text, query) => text.includes(query), optionValues } = {}) {
   const typing = remote || autoComplete;
   const h = load(label, `<div class="ant-select${autoComplete ? ' ant-select-auto-complete' : ''} ant-select-single${typing ? ' ant-select-show-search' : ''}">
     <div class="ant-select-selector"><span class="ant-select-selection-search"><input type="search" autocomplete="off" class="ant-select-selection-search-input"
@@ -140,8 +140,10 @@ function antd4(choices, { label = '专业', remote = false, autoComplete = false
     dropdown.querySelector('[role="listbox"]').innerHTML = items.slice(0, 2).map((text, index) => `<div role="option" aria-label="${text}" id="rc_select_0_list_${index}">v${index}</div>`).join('');
     const inner = dropdown.querySelector('.rc-virtual-list-holder-inner');
     inner.innerHTML = '';
+    inner.parentElement.classList.toggle('rc-virtual-list-scrollbar', remote && items.length > 10);
     for (const text of items.slice(0, 10)) {
       const item = doc.createElement('div'); item.className = 'ant-select-item ant-select-item-option'; item.title = text;
+      if (optionValues?.[text]) item.dataset.value = optionValues[text];
       item.innerHTML = `<div class="ant-select-item-option-content">${text}</div>`;
       item.addEventListener('click', () => choose(text));
       inner.append(item);
@@ -191,6 +193,35 @@ test('a gender select whose M and F options appear only when opened takes 男 as
   size.target.binding = size.found;
   assert.equal((await size.api.operate(size.target, '男')).reason, 'no_option_match');
   assert.deepEqual(size.picked, []);
+});
+
+for (const [title, query, choices, mainlandChina, expected, reason, optionValues] of [
+  ['without ID', '中国', ['中国大陆', '美国', '日本'], false, [], 'no_option_match'],
+  ['English without ID', 'China', ['Mainland China'], false, [], 'no_option_match'],
+  ['with ID', '中国', ['中国大陆'], true, ['中国大陆']],
+  ['standalone China', '中国', ['中国大陆', '中国'], false, ['中国']],
+  ['ambiguous with ID', '中国', ['中国大陆', '中国内地'], true, [], 'ambiguous_option'],
+  ['virtual results without ID', '中国', ['中国大陆', ...Array.from({ length: 10 }, (_, i) => '其他' + i)],
+    false, [], 'no_option_match', { 中国大陆: '中国' }],
+  ['standalone label before internal value', '中国', ['中国大陆', '中国'], false, ['中国'], undefined, { 中国大陆: '中国', 中国: 'CN' }]
+]) {
+  test(`remote country: ${title}`, async (t) => {
+    const h = antd4(choices, { label: '国籍', remote: true, matchesQuery: () => true, optionValues });
+    t.after(() => h.w.close());
+    const result = await h.api.operate({ ...h.target, binding: { ...h.found, mainlandChina } }, query);
+    assert.equal(h.searches[0], query);
+    assert.deepEqual(h.picked, expected);
+    assert.equal(result.ok, !reason, result.reason);
+    if (reason) assert.equal(result.reason, reason);
+  });
+}
+
+test('mainland choice: a remote nationality select can search across languages', async (t) => {
+  const h = antd4(['Mainland China', 'Hong Kong'], { label: '国籍', remote: true });
+  t.after(() => h.w.close());
+  const result = await h.api.operate({ ...h.target, binding: { ...h.found, mainlandChina: true } }, '中国');
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(h.picked, ['Mainland China']);
 });
 
 test('#481 an education select preserves an unfinished degree status', async (t) => {

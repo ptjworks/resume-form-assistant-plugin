@@ -458,7 +458,7 @@ test('a rebuilt form whose field now holds something else is not written', async
 
 // #269 智联真机：选完「学历」后表单才长出「专业」「研究方向」等字段。选完等页面安静再扫一次，
 // 新出现的空字段先在本地匹配当场填，本地匹配不上的这一轮结束后交给 AI 补填。
-function grownForm({ newLabel, newValue = '', resume, aiMore = [] }) {
+function grownForm({ newLabel, newValue = '', newOptions, resume, aiMore = [] }) {
   const late = lateScanner();
   const requests = [];
   const ctx = loadHighlightHelpers({ formElements: [], fieldScan: late.proxy, aiHelpers: require('../extension/ai-helpers.js'),
@@ -471,11 +471,17 @@ function grownForm({ newLabel, newValue = '', resume, aiMore = [] }) {
     } });
   const edu = new ctx.HTMLSelectElement(); edu.tagName = 'SELECT';
   edu.options = [{ value: '', text: '请选择' }, { value: 'bk', text: '本科' }]; edu.selectedIndex = 0;
-  const grown = new ctx.HTMLInputElement(); grown.value = newValue;
+  const grown = newOptions ? new ctx.HTMLSelectElement() : new ctx.HTMLInputElement();
+  grown.value = newValue;
+  if (newOptions) {
+    grown.tagName = 'SELECT';
+    grown.options = [{ value: '', text: '请选择' }, ...newOptions.map(text => ({ value: text, text }))];
+    grown.selectedIndex = 0;
+  }
   const base = [control(edu, { controlKind: 'select', label: '学历', section: '教育经历' })];
   const scanner = scanWith(base);
   late.holder.current = { ...scanner, scanPage: (...args) => ({ ...scanner.scanPage(...args),
-    controls: edu.selectedIndex === 1 ? [...base, control(grown, { label: newLabel, section: '教育经历' })] : base }) };
+    controls: edu.selectedIndex === 1 ? [...base, control(grown, { label: newLabel, section: '教育经历', controlKind: newOptions ? 'select' : 'text' })] : base }) };
   ctx.helpers.setCurrentStore({ templates: [{ id: 't', name: '模板', groups: [{ name: '教育经历', fields: [{ key: '学历', value: '本科' }, ...resume] }] }], activeTemplateId: 't' });
   const view = shadow();
   ctx.helpers.setShadowRoot(view.root);
@@ -490,6 +496,22 @@ test('a field that appears after a choice and matches locally is filled in the s
   assert.equal(h.requests.length, 1, 'no extra AI request for a locally matched field');
   assert.match(h.view.parts['#resume-pro-status'].textContent, /新出现的字段补填 1 项/);
 });
+
+for (const [title, hasId, regions] of [
+  ['with a resident ID', true, []],
+  ['with a resident ID and separate regions', true, ['中国香港', '中国澳门', '中国台湾']],
+  ['without a resident ID', false, []]
+]) {
+  test(`new same-name nationality select: ${title}`, async () => {
+    const resume = [{ key: '国籍', value: '中国' }];
+    if (hasId) resume.push({ key: '证件类型', value: '居民身份证' });
+    const h = grownForm({ newLabel: '国籍', newOptions: ['中国大陆', ...regions, '美国'], resume });
+    const result = await h.ctx.helpers.handleAiFillClick({ currentTarget: { disabled: false, textContent: '' } });
+    assert.equal(h.grown.value, hasId ? '中国大陆' : '');
+    assert.equal(result.filledCount, hasId ? 2 : 1);
+    assert.equal(h.requests.length, hasId ? 1 : 2);
+  });
+}
 
 test('a new field the local rules cannot match is sent to AI once after the round, alone', async () => {
   const h = grownForm({ newLabel: '研究方向', resume: [{ key: '研究课题', value: '示例方向' }], aiMore: ['示例方向'] });

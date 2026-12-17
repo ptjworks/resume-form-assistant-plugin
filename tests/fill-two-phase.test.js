@@ -684,10 +684,10 @@ test("after 30 seconds the wait hint says how many fields are already filled, an
 // AI 回来时选项已经有了。原来所有字段都等 AI 回来才填，这一项能填上；先填没填上的要在 AI 回来后再试一次。
 const SLOW_GENDER = `<div class="form-item" id="gender-item"><label class="title">性别</label>`
   + `<label class="sd-Input-container-3Fx sd-Select-container-9Qa select"><input id="gender" class="sd-Input-input-7Kd" readonly placeholder="请选择"></label></div>`;
-function slowOptions(p, choices = ["男", "女"]) {
+function slowOptions(p, choices = ["男", "女"], id = "gender") {
   const state = { loaded: false, opened: 0 };
   const doc = p.w.document;
-  const gender = doc.getElementById("gender");
+  const gender = doc.getElementById(id);
   gender.addEventListener("click", () => {
     state.opened += 1;
     if (!state.loaded) return;
@@ -787,6 +787,51 @@ test("an early select whose list is there but has no matching option is not trie
 // 期望薪资这类不这样复用，照旧交给 AI。
 const radios = (id, label, options) => `<fieldset class="form-item" id="${id}-item"><legend>${label}</legend>${options.map((option) =>
   `<label><input type="radio" name="${id}" value="${option}">${option}</label>`).join("")}</fieldset>`;
+
+const countries = ["中国大陆", "中国香港", "中国澳门", "中国台湾", "其他"];
+const englishCountries = ["Mainland China", "Hong Kong", "Macau", "Taiwan", "Other"];
+for (const [title, label, control, value, evidence, expected, choices = countries] of [
+  ["resident ID and +86", "国家/地区", "popup", "中国", { 证件类型: "居民身份证", 手机号码: "+86 13800138000" }, "中国大陆"],
+  ["nationality via AI ref without a phone", "国籍", "popup", "中国", { 证件种类: "二代身份证" }, "中国大陆"],
+  ["ID number alone", "国家/地区", "select", "中华人民共和国", { 证件号码: "11010519491231002X" }, "中国大陆"],
+  ["nationality radio via AI fits", "国籍", "radio", "PRC", { 证件类型: "身份证" }, "中国大陆"],
+  ["English options", "国家/地区", "popup", "中国", { 证件类型: "身份证" }, "Mainland China", englishCountries],
+  ["a phone alone", "国家/地区", "popup", "中国", { 手机号码: "+8613800138000" }, ""],
+  ["no ID even with one substring hit", "国籍", "popup", "China", {}, "", englishCountries],
+  ["travel permit", "国籍", "select", "中国", { 证件类型: "港澳居民来往内地通行证" }, ""],
+  ["HK residence card", "国家/地区", "select", "中国", { 证件号码: "810000199408230021" }, ""],
+  ["non-mainland mobile", "国家/地区", "popup", "中国", { 证件类型: "身份证", 手机号码: "+852 51234567" }, ""],
+  ["explicit Hong Kong", "国家/地区", "popup", "中国香港", { 证件类型: "身份证" }, "中国香港"],
+  ["standalone China wins", "国家/地区", "popup", "中国", { 证件类型: "身份证" }, "中国", [...countries, "中国"]],
+  ...[true, false].flatMap(id => {
+    const evidence = id ? { 证件类型: "身份证" } : {};
+    const suffix = id ? "with ID" : "without ID";
+    return [
+      [`country fallback bilingual ${suffix}`, "国家/地区", "popup", "中国", evidence, "中国 China", ["中国 China", "美国 United States", "日本 Japan"]],
+      [`country fallback inclusive ${suffix}`, "国籍", "select", "中国", evidence, "中国（含港澳台）", ["中国（含港澳台）", "外国"]],
+      [`country fallback region ${suffix}`, "国籍", "popup", "中国", evidence, id ? "中国大陆地区" : "", ["中国大陆地区", "港澳台地区", "海外"]]
+    ];
+  }),
+  ...["籍贯", "户口所在地", "现居住地"].map(label => [label, label, "popup", "中国", { 证件类型: "身份证" }, ""])
+]) {
+  test(`mainland choice: ${title}`, async (t) => {
+    const resume = [RESUME[0], ["教育经历", "毕业院校", "示例大学"],
+      ...Object.entries({ [label]: value, ...evidence }).map(([key, text]) => ["基本信息", key, text])];
+    const choice = control === "popup" ? SLOW_GENDER.replaceAll("gender", "nation").replace("性别", label)
+      : control === "radio" ? radios("nation", label, choices)
+      : item("nation", label, `<select id="nation"><option value="">请选择</option>${choices.map(c => `<option>${c}</option>`).join("")}</select>`);
+    const p = page(t, input("name", "姓名") + choice + input("school", "毕业院校"), { resume });
+    if (control === "popup") slowOptions(p, choices, "nation").loaded = true;
+    const running = p.run();
+    assert.ok(await p.until(() => p.worker.calls.length === 1));
+    p.worker.calls[0].reply();
+    await running;
+    const actual = control === "radio" ? p.w.document.querySelector("[name=nation]:checked")?.value || "" : p.value("nation");
+    assert.equal(actual, expected, p.ui.diag.value);
+    assert.equal(p.value("school"), "示例大学");
+  });
+}
+
 const SAVED = [{ key: "是否服从调剂", value: "是" }, { key: "每周可实习天数", value: "5天" }, { key: "期望薪资", value: "面议" }];
 
 test("a saved answer to the same question is filled with the local matches; a salary question still goes to the AI", async (t) => {

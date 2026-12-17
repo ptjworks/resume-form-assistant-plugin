@@ -260,6 +260,32 @@ function elementUi(choices, rendered, { scrollbar = 0 } = {}) {
   return { ...h, target, picked };
 }
 
+const splitChina = ["中国大陆", "中国香港", "中国澳门", "中国台湾", "其他"];
+for (const [label, mainlandChina, choices, picked, reason] of [
+  ["国家/地区", false, splitChina, [], "ambiguous_option"],
+  ["国籍", false, splitChina, [], "ambiguous_option"],
+  ["国籍", false, ["中国大陆", "其他"], [], "no_option_match"],
+  ["国家/地区", true, splitChina, ["中国大陆"]],
+  ["国籍", false, [...splitChina, "中国"], ["中国"]]
+]) {
+  test(`Element UI country: ${label} ${reason || picked[0]}`, async (t) => {
+    const h = fakeClock(elementUi(choices, choices.length));
+    t.after(() => h.w.close());
+    const result = await h.api.operate({ ...h.target, binding: { label, mainlandChina } }, "中国");
+    assert.deepEqual(h.picked, picked);
+    assert.equal(result.ok, !reason);
+    if (reason) assert.equal(result.reason, reason);
+  });
+}
+
+test("Element UI country: a partial list cannot establish ambiguity", async (t) => {
+  const h = fakeClock(elementUi([...splitChina, ...SCHOOLS], 10));
+  t.after(() => h.w.close());
+  const result = await h.api.operate({ ...h.target, binding: { label: "国籍", mainlandChina: false } }, "中国");
+  assert.deepEqual(h.picked, []);
+  assert.equal(result.reason, "no_option_match");
+});
+
 test("a list taller than what it drew is not complete even without a virtual-list class name", async () => {
   const h = elementUi(SCHOOLS, 10);
   const result = await h.api.operate(h.target, "北京大学");
@@ -614,6 +640,17 @@ function fakeClock(h) {
   Object.defineProperty(w.performance, "now", { configurable: true, value: () => perf + now });
   return h;
 }
+
+test("country fallback: a complete virtual list can confirm a bilingual label or expose two mainland choices", async (t) => {
+  for (const [first, last, expected] of [["中国 China", "日本 Japan", "中国 China"], ["大陆地区", "内地地区", ""]]) {
+    const h = fakeClock(scrollingAntd([first, ...Array.from({ length: 20 }, (_, i) => "其他 " + i), last]));
+    t.after(() => h.w.close());
+    const result = await h.api.operate({ ...h.target, binding: { label: "国籍", mainlandChina: true } }, "中国");
+    assert.equal(result.ok, Boolean(expected), result.reason);
+    if (!expected) assert.equal(result.reason, "ambiguous_option");
+    assert.deepEqual(h.picked, expected ? [expected] : []);
+  }
+});
 
 test("#481 a CET synonym on the first screen is only chosen after checking for options off screen", async (t) => {
   const choices = ["四级", "六级", ...Array.from({ length: 20 }, (_, i) => "其他等级 " + i)];
