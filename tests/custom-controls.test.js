@@ -325,7 +325,7 @@ test('an open Element Plus select distinguishes its current option from an empty
   option.setAttribute('aria-selected', 'true');
   assert.deepEqual(selection(), ['硕士']);
   label.textContent = '本科';
-  assert.notDeepEqual(selection(), ['硕士']);
+  assert.deepEqual(selection(), []);
 });
 
 test('Element filterable remote options are searched without a model hint', async () => {
