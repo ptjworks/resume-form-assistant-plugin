@@ -68,8 +68,8 @@
   // 弹层里的操作文字（北森「勾选 + 确定」式底部按钮、已选计数）不是选项。
   const GENERIC_ACTION = /^(?:确定|确认|完成|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
   const GENERIC_NOISE = /(?:^|[-_])(?:error|message|tip|tips|tooltip|help|hint|feedback)(?:$|[-_])/i;
-  // 北森「勾选 + 确定」式弹层里列表周围的字：左侧的「全部」面包屑，右侧拆成几段的「已选 0/1」计数，没选时的「请在左侧选择内容」。
-  const GENERIC_COUNTER = /^已选\s*\d+\s*\/\s*\d+$/;
+  // 北森「勾选 + 确定」式弹层里列表周围的字：左侧的「全部」面包屑，右侧拆成几段的「已选 0/1」「已选地区 0 /1」计数，没选时的「请在左侧选择内容」。
+  const GENERIC_COUNTER = /^已选[\u4e00-\u9fff]{0,4}\s*\d+\s*\/\s*\d+$/;
   const GENERIC_PROMPT = /^请(?:在|从)左(?:侧|边)选择/;
   // 搜索时列表上面的「搜索结果3个」。后台搜索（北森学校名称）的结果回来之前是「搜索结果0个」。
   const GENERIC_RESULT_COUNT = /^搜索结果\s*\d+\s*个$/;
@@ -482,8 +482,9 @@
       // 中英双语的选项（「男/Male」）：按中文部分比，后半是纯英文时才拆。
       const [first, ...rest] = full.split(/\s*\/\s*/);
       const primary = rest.length && /^[\x20-\x7e]+$/.test(rest.join('/')) ? first : full;
-      const disabled = node.getAttribute('aria-disabled') === 'true' || /(?:^|[-_])disabled(?:$|[-_])/i.test(String(node.className || ''));
-      return { node, target: clickTarget(node, hasText, beside, popup), text: primary, value: full, full, disabled };
+      const disabled = node.getAttribute('aria-disabled') === 'true' || DISABLED_CLASS.test(String(node.getAttribute('class') || ''));
+      const mark = optionMark(node, hasText, beside, popup);
+      return { node, target: mark || clickTarget(node, hasText), mark, text: primary, value: full, full, disabled };
     }).filter(option => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full)
       && !option.node.closest('button, [role="button"], [class*="footer" i]'));
   }
@@ -502,13 +503,30 @@
   // 否则点文字所在的最里层，事件向外冒泡，网站把点击处理挂在哪一层都收得到。
   const MARK_CLASS = /radio|checkbox|check-?box|checked|unchecked/i;
   const MARK_INPUTS = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
+  const DISABLED_CLASS = /(?:^|[-_])disabled(?:$|[-_])/i;
   // items、popup：通用路径弹层里的全部条目和弹层，给了才在条目旁边找（见 markBeside）。
-  function clickTarget(node, hasText, items, popup) {
+  function optionMark(node, hasText, items, popup) {
     const marks = Array.from(node.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class]'))
       .filter(el => el.matches('input, [role="radio"], [role="checkbox"]') || (!hasText(el) && MARK_CLASS.test(String(el.getAttribute('class') || ''))));
     const outer = marks.filter(el => !marks.some(other => other !== el && other.contains(el)));
     if (outer.length === 1) return outer[0];
-    if (!outer.length && items) { const mark = markBeside(node, hasText, items, popup); if (mark) return mark; }
+    return !outer.length && items ? markBeside(node, hasText, items, popup) : null;
+  }
+  // 北森地区弹层禁选上级（areasEnableChooseRange）或按层级隐藏单选圈（selectedLevel）时，
+  // 禁用类名或 visibility:hidden 只挂在单选图标上，名字仍可点开下钻；不能点这种图标当选中。
+  function disabledMark(mark, limit) {
+    if (!mark) return false;
+    if (mark.disabled || mark.getAttribute('aria-disabled') === 'true'
+      || DISABLED_CLASS.test(String(mark.getAttribute('class') || ''))) return true;
+    if (mark.matches('input')) return false;
+    for (let current = mark; current && current !== limit; current = current.parentElement) {
+      if (current.hidden) return true;
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === 'none' || css.visibility === 'hidden')) return true;
+    }
+    return false;
+  }
+  function clickTarget(node, hasText) {
     let target = node;
     for (let inner = target.firstElementChild; inner; inner = target.firstElementChild) {
       const texty = Array.from(target.children).filter(hasText);
@@ -1433,7 +1451,11 @@
     // 整段要填的值（级联按「/」拆开以前的）：地区路径从它认，通用路径的整段比对、整段搜索也用它。
     const wholeValue = Array.isArray(raw) ? raw.map(trim).join('/') : trim(raw);
     let region = (info.cascade || info.library === 'generic') && regions?.resolve ? regions.resolve(wholeValue) : null;
-    if (region && !info.cascade && region.path.filter(part => !part.placeholder).length < 2) region = null;
+    // 直辖市只写到省一级（「北京市」「北京市/北京市」「上海市/市辖区」）时，通用地区弹层可能禁选一级，需要留着 region 以便下钻到二级同名/市辖区项。
+    const namedParts = region ? region.path.filter(part => !part.placeholder) : [];
+    const municipalityOnly = !info.cascade && namedParts.length === 1 && namedParts[0].level === 0
+      && Boolean(regions.resolve(`${namedParts[0].name}/市辖区`)) ? namedParts[0] : null;
+    if (region && !info.cascade && !municipalityOnly && namedParts.length < 2) region = null;
     // 通用路径的别的级联不做：分不清每一列，宁可不填。
     if (info.library === 'generic' && info.cascade && !region) return { reason: 'unsupported_control' };
     const desired = info.cascade ? (Array.isArray(raw) ? raw.map(trim) : trim(raw).split(/\s*(?:\/|>|→)\s*/)) : [trim(raw)];
@@ -1842,14 +1864,14 @@
         }, list => !loading() && lastSignature !== signature && list.length > 0 && Date.now() - stableSince >= 80);
         if (updated.reason && updated.reason !== 'verification_timeout') return { reason: updated.reason };
         const list = updated.value || layerList();
-        const same = list.filter(option => !option.disabled && [option.text, option.value].some(text => text != null && sameText(String(text), whole)));
+        const same = list.filter(option => !option.disabled && !disabledMark(option.mark, ctx.popup) && [option.text, option.value].some(text => text != null && sameText(String(text), whole)));
         if (same.length === 1) return { option: same[0], next: region.path.length, final: true };
         if (same.length > 1) return { reason: 'ambiguous_option' };
         if (term.whole) continue;
         // 搜索结果可能一行写着整条路径（「广东省/深圳市/南山区」）：认出来是路径上到这一级为止的同一个地方也算。
         const upTo = named.filter(item => item.at <= at).map(item => item.part.name).join('/');
         const samePlace = text => { const found = regions.resolve(text); return Boolean(found) && found.path.filter(one => !one.placeholder).map(one => one.name).join('/') === upTo; };
-        let hits = list.filter(option => !option.disabled && [option.text, option.value].some(text => text != null && (regions.matches(String(text), part) || samePlace(String(text)))));
+        let hits = list.filter(option => !option.disabled && !disabledMark(option.mark, ctx.popup) && [option.text, option.value].some(text => text != null && (regions.matches(String(text), part) || samePlace(String(text)))));
         if (hits.length > 1) {
           const above = named.filter(item => item.at < at).map(item => item.part);
           const row = option => {
@@ -1872,10 +1894,12 @@
       let step = whole.length === 1 ? { option: whole[0], next: region.path.length, final: true } : whole.length ? { reason: 'ambiguous_option' } : regionStart(first);
       if (!step.option && step.reason !== 'ambiguous_option' && searchable && !searchDone) step = await searchRegion();
       if (!step.option) return { reason: step.reason || 'no_option_match' };
-      for (let clicks = 0; !step.final && step.next < region.path.length; clicks++) {
+      const itemSig = item => `${item.full}\0${Boolean(item.mark)}\0${item.mark ? disabledMark(item.mark, ctx.popup) : false}`;
+      const targetEnd = municipalityOnly ? 1 : region.path.length;
+      for (let clicks = 0; !step.final && step.next < targetEnd; clicks++) {
         if (clicks >= 8) return { reason: 'cascade_unsupported' };
         // 点之前每个条目的文字：换成新节点的、或同一个节点换了文字的（按位置复用节点重画的列表）都算新冒出来的。
-        const option = step.option, before = new Map(layerList().map(item => [item.node, item.full]));
+        const option = step.option, before = new Map(layerList().map(item => [item.node, itemSig(item)]));
         state.activated = true; info.lastChoice = option.node;
         const reason = h.click(nameTarget(option), ctx, true);
         if (reason) return { reason };
@@ -1884,7 +1908,7 @@
         let lastKey = null, steadySince = 0;
         const fresh = () => {
           if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
-          const list = layerList().filter(item => before.get(item.node) !== item.full), key = list.map(item => item.full).join('\n');
+          const list = layerList().filter(item => before.get(item.node) !== itemSig(item)), key = list.map(item => item.full).join('\n');
           if (key !== lastKey) { lastKey = key; steadySince = Date.now(); }
           return list;
         };
@@ -1896,7 +1920,7 @@
           // 弹层一直开着、只是等不到新选项时，可能是下一级加载得慢：这一项带着有下级的样子（展开箭头这类）就照等待下一级选项超时报，
           // 不把它当成要填的选上；不带的（只列省的平铺列表）当网站只到这一级。点了名字弹层就收起的，是网站自己收下了，照下面核对。
           if (loading() || (next.reason && expandable(option))) return { reason: 'cascade_timeout' };
-          if (step.pass) return { reason: 'no_option_match' };
+          if (step.pass || disabledMark(option.mark, ctx.popup)) return { reason: 'no_option_match' };
           const mark = option.target && option.target !== nameTarget(option) && option.target.isConnected ? option.target : null;
           if (mark && !markChecked(mark)) {
             shownBefore = new Set(layerList().map(optionKey));
@@ -1909,6 +1933,43 @@
         if (!step.option) return { reason: step.reason };
       }
       const option = step.option;
+      const markOff = disabledMark(option.mark, ctx.popup);
+      // 直辖市一级禁选（禁用/隐藏单选圈）或一级没有单选圈（北森 selectLevel）：点名字看能否下钻到二级的同名直辖市或「市辖区」；
+      // 点完立刻收起或已选中说明是平铺列表，照常提交；下钻后只剩区县的不猜。
+      if (municipalityOnly && !searchDone && (markOff || !option.mark)) {
+        const before = new Map(layerList().map(item => [item.node, itemSig(item)]));
+        state.activated = true; info.lastChoice = option.node;
+        const reason = h.click(nameTarget(option), ctx, true);
+        if (reason) return { reason };
+        chosenLabels.push(option.text); chosenValues.push(String(option.value));
+        regionAt = step.next;
+        let lastKey = null, steadySince = 0;
+        const fresh = () => {
+          if (!ctx.popup?.isConnected || !h.visible(ctx.popup) || accepted()) return null;
+          const list = layerList().filter(item => before.get(item.node) !== itemSig(item)), key = list.map(item => item.full).join('\n');
+          if (key !== lastKey) { lastKey = key; steadySince = Date.now(); }
+          return list;
+        };
+        const next = await h.waitUntil(ctx, doc.documentElement, fresh, list => list === null || (!loading() && list.length > 0 && Date.now() - steadySince >= DRILL_STEADY_MS),
+          Math.max(h.timeoutMs ?? 2000, DRILL_STEADY_MS * 3));
+        if (next.reason && next.reason !== 'verification_timeout') return { reason: next.reason };
+        if (next.reason || next.value === null) {
+          return markOff ? { reason: loading() ? 'cascade_timeout' : 'no_option_match' } : {};
+        }
+        const placeholder = { name: '市辖区', placeholder: true };
+        const hits = next.value.filter(item => !item.disabled && !disabledMark(item.mark, ctx.popup)
+          && [item.text, item.value].some(text => text != null && (regions.matches(String(text), municipalityOnly) || regions.placeholderLike(String(text), placeholder))));
+        if (hits.length !== 1) return { reason: hits.length > 1 ? 'ambiguous_option' : 'no_option_match' };
+        const leaf = hits[0];
+        shownBefore = new Set(layerList().map(optionKey));
+        state.activated = true; info.lastChoice = leaf.node;
+        const clicked = h.click(leaf.target || leaf.node, ctx, true);
+        if (clicked) return { reason: clicked };
+        chosenLabels.push(leaf.text); chosenValues.push(String(leaf.value));
+        regionAt = region.path.length;
+        return {};
+      }
+      if (markOff) return { reason: 'no_option_match' };
       shownBefore = new Set(layerList().map(optionKey));
       state.activated = true; info.lastChoice = option.node;
       const reason = h.click(option.target || option.node, ctx, true);
@@ -2055,6 +2116,7 @@
       const activation = info.library === 'arco' && info.cascade
         ? latest.option.node.querySelector('.arco-cascader-list-item-label') || latest.option.node
         : info.library === 'generic' ? latest.option.target || latest.option.node : latest.option.node;
+      if (info.library === 'generic' && disabledMark(latest.option.mark, ctx.popup)) return { reason: 'no_option_match' };
       if (!info.cascade && !info.freeText) shownBefore = new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
       state.activated = true;
       info.lastChoice = latest.option.node;
