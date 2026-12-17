@@ -1056,3 +1056,48 @@ test("column-style generic region picker that keeps earlier columns drills appen
   assert.equal(input.value, "广东省");
   assert.deepEqual(clicks, ["广东省", "ok"]);
 });
+
+test("flat province picker that keeps rows mounted and appends a selected summary still commits via 确定", async () => {
+  // 保持原有选项节点不重画，只在已选区追加与刚点选项同名的汇总标签 + 「确定」：非直辖市不能把同名汇总当成下一级。
+  for (const [label, value, expected] of [
+    ["籍贯", "广东省/深圳市", "广东省"],
+    ["户口所在地", "浙江省/杭州市", "浙江省"]
+  ]) {
+    const h = load(`<div class="item"><label class="title">${label}</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".keep-summary-popup")) return;
+      let picked = "";
+      const popup = doc.createElement("div");
+      popup.className = "keep-summary-popup";
+      popup.innerHTML = `<ul class="opts">${["北京市", "广东省", "浙江省", "江苏省"].map((name) =>
+        `<li class="row"><i class="radio"></i><span>${name}</span></li>`).join("")}</ul>`
+        + `<div class="picked-box"></div><div class="foot"><button type="button" class="ok">确定</button></div>`;
+      const summary = popup.querySelector(".picked-box");
+      for (const li of popup.querySelectorAll("li.row")) {
+        li.addEventListener("click", () => {
+          const name = li.querySelector("span").textContent;
+          clicks.push(name);
+          picked = name;
+          for (const row of popup.querySelectorAll("li.row")) {
+            row.querySelector("i").classList.toggle("checked", row === li);
+          }
+          summary.innerHTML = `<span class="picked-tag">${name}</span>`;
+        });
+      }
+      popup.querySelector(".ok").addEventListener("click", () => {
+        clicks.push("ok");
+        input.value = picked;
+        popup.remove();
+      });
+      doc.body.append(popup);
+    });
+    const res = await h.api.operate(scanned(doc, label), value);
+    assert.equal(res.ok, true, `${label}:${value} ${JSON.stringify(res)}`);
+    assert.equal(input.value, expected, `${label}:${value}`);
+    assert.deepEqual(clicks, [expected, "ok"], `${label}:${value}`);
+  }
+});

@@ -1937,15 +1937,19 @@
       if (!step.option) return { reason: step.reason || 'no_option_match' };
       const itemSig = item => `${item.full}\0${Boolean(activeMark(item, ctx.popup))}\0${disabledMark(item.mark, markLimit(item, ctx.popup))}`;
       // 重画整张列表（原有节点未全部保留、文字集合与点之前相同，最多多出右侧已选汇总）算原地重绘，不算新冒出下一级；
-      // 原有节点全部还在、又追加了新节点（分列选择器向右展开新列，含直辖市同名二级列）算下一级；
+      // 原有节点全部还在、又追加了新节点时：如果新增条目全都是刚点选项的同名拷贝，只在下一级允许直辖市同名/市辖区下钻时算下一级，
+      // 否则（已选汇总标签）不算下一级；新增了别的名字（真正的下一级列）照常算下一级；
       // 列表本来只有一项且图标状态变了（单项直辖市禁选/隐藏变可选）仍算下一级。
-      const freshList = (beforeItems, before, beforeTexts, beforeSigs) => {
+      const freshList = (beforeItems, before, beforeTexts, beforeSigs, clickedOption, allowSameNameChild) => {
         const all = layerList();
         const allNodes = new Set(all.map(item => item.node));
         const keptAll = beforeItems.length > 0 && beforeItems.every(item => allNodes.has(item.node));
         const added = all.filter(item => !before.has(item.node));
         if (keptAll && added.length) {
-          return all.filter(item => !before.has(item.node) || before.get(item.node).full !== item.full);
+          const changed = all.filter(item => !before.has(item.node) || before.get(item.node).full !== item.full);
+          const copiesOnly = Boolean(clickedOption) && changed.every(item => optionKey(item) === optionKey(clickedOption));
+          if (copiesOnly && !allowSameNameChild) return [];
+          return changed;
         }
         const allTexts = new Set(all.map(optionKey));
         const sameTexts = all.length >= beforeItems.length
@@ -1962,6 +1966,13 @@
         const before = new Map(beforeItems.map(item => [item.node, { full: item.full, sig: itemSig(item) }]));
         const beforeTexts = new Set(beforeItems.map(optionKey));
         const beforeSigs = new Set(beforeItems.map(itemSig));
+        const clickedPart = !step.pass ? region.path[step.next - 1] : null;
+        const nextPart = !step.pass ? region.path[step.next] : null;
+        const allowSameName = Boolean(clickedPart && (
+          Boolean(regions.resolve(`${clickedPart.name}/市辖区`))
+          || (nextPart && (sameText(nextPart.name, clickedPart.name)
+            || (nextPart.placeholder && ['市辖区', '县'].includes(nextPart.name))))
+        ));
         state.activated = true; info.lastChoice = option.node;
         const reason = h.click(nameTarget(option), ctx, true);
         if (reason) return { reason };
@@ -1970,7 +1981,7 @@
         let lastKey = null, steadySince = 0;
         const fresh = () => {
           if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
-          const list = freshList(beforeItems, before, beforeTexts, beforeSigs), key = list.map(item => item.full).join('\n');
+          const list = freshList(beforeItems, before, beforeTexts, beforeSigs, option, allowSameName), key = list.map(item => item.full).join('\n');
           if (key !== lastKey) { lastKey = key; steadySince = Date.now(); }
           return list;
         };
@@ -2014,7 +2025,7 @@
         let lastKey = null, steadySince = 0;
         const fresh = () => {
           if (!ctx.popup?.isConnected || !h.visible(ctx.popup) || accepted()) return null;
-          const list = freshList(beforeItems, before, beforeTexts, beforeSigs), key = list.map(item => item.full).join('\n');
+          const list = freshList(beforeItems, before, beforeTexts, beforeSigs, option, true), key = list.map(item => item.full).join('\n');
           if (key !== lastKey) { lastKey = key; steadySince = Date.now(); }
           return list;
         };
