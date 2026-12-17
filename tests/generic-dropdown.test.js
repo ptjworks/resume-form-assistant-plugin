@@ -1603,3 +1603,77 @@ test("#301 a combobox with real ARIA wiring still takes the ARIA path", () => {
   const target = { kind: "element", element: control.element, elements: control.elements, root: control.root, controlKind: control.controlKind, hints: {} };
   assert.equal(w.ResumeProCustomControls.describe(target).library, "aria");
 });
+
+test("enabled rows with hidden decorative radio/checked marks still commit by clicking the row", async () => {
+  // 回归 2：行里藏着的装饰单选圈、选中勾（visibility:hidden / display:none / hidden）不是禁用，点击行文字正常提交。
+  for (const [label, choices, value, markHtml, withConfirm] of [
+    ["性别", ["男", "女"], "女", '<i class="radio" style="visibility:hidden"></i>', false],
+    ["民族", ["汉族", "回族", "满族"], "回族", '<i class="checked" style="display:none"></i>', true],
+    ["民族", ["汉族", "回族", "满族"], "回族", '<i class="checked" hidden></i>', true]
+  ]) {
+    const h = load(`<div class="item"><label class="title">${label}</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".dec-popup")) return;
+      let picked = "";
+      const popup = doc.createElement("div");
+      popup.className = "dec-popup";
+      popup.innerHTML = `<ul>${choices.map((name) => `<li class="opt">${markHtml}<span>${name}</span></li>`).join("")}</ul>`
+        + (withConfirm ? '<div class="foot"><button type="button" class="ok">确定</button></div>' : "");
+      popup.querySelectorAll("li.opt").forEach((li) => li.addEventListener("click", () => {
+        const name = li.querySelector("span").textContent;
+        clicks.push(name);
+        if (withConfirm) {
+          picked = name;
+          popup.querySelectorAll("li.opt i").forEach((icon) => { icon.style.display = "none"; icon.hidden = true; });
+          const icon = li.querySelector("i");
+          icon.style.display = "inline"; icon.hidden = false;
+        } else {
+          input.value = name;
+          popup.remove();
+        }
+      }));
+      popup.querySelector(".ok")?.addEventListener("click", () => {
+        clicks.push("ok");
+        input.value = picked;
+        popup.remove();
+      });
+      doc.body.append(popup);
+    });
+    const result = await h.api.operate(scanned(doc, label), value);
+    assert.equal(result.ok, true, `${label}:${value} ${JSON.stringify(result)}`);
+    assert.equal(input.value, value, `${label}:${value}`);
+    assert.deepEqual(clicks, withConfirm ? [value, "ok"] : [value], `${label}:${value}`);
+  }
+});
+
+test("native radio inside an explicitly disabled wrapper is still rejected without clicking", async () => {
+  // 审查 A1：原生 radio 本身没设 disabled，但外层 label/包装带 disabled 类或 aria-disabled="true" 时，不能选。
+  for (const wrapper of ['<label class="custom-radio-disabled"><input type="radio" name="g"></label>', '<label aria-disabled="true"><input type="radio" name="g"></label>']) {
+    const h = load(`<div class="item"><label class="title">性别</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".wrap-dis-popup")) return;
+      const popup = doc.createElement("div");
+      popup.className = "wrap-dis-popup";
+      popup.style.position = "absolute";
+      popup.innerHTML = `<ul><li class="opt" role="option"><label class="custom-radio"><input type="radio" name="g"></label><span>男</span></li>`
+        + `<li class="opt" role="option">${wrapper}<span>女</span></li></ul>`;
+      popup.addEventListener("click", (event) => {
+        const li = event.target.closest("li.opt");
+        if (li) clicks.push(li.querySelector("span").textContent);
+      });
+      doc.body.append(popup);
+    });
+    const result = await h.api.operate(scanned(doc, "性别"), "女");
+    assert.equal(result.ok, false, wrapper);
+    assert.equal(result.reason, "no_option_match", wrapper);
+    assert.deepEqual(clicks, [], wrapper);
+  }
+});

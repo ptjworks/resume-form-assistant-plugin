@@ -509,16 +509,26 @@
     const marks = Array.from(node.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class]'))
       .filter(el => el.matches('input, [role="radio"], [role="checkbox"]') || (!hasText(el) && MARK_CLASS.test(String(el.getAttribute('class') || ''))));
     const outer = marks.filter(el => !marks.some(other => other !== el && other.contains(el)));
-    if (outer.length === 1) return outer[0];
-    return !outer.length && items ? markBeside(node, hasText, items, popup) : null;
+    const picked = outer.length === 1 ? outer[0] : (!outer.length && items ? markBeside(node, hasText, items, popup) : null);
+    if (!picked || picked.matches('input')) return picked;
+    const inputs = picked.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+    return inputs.length === 1 ? inputs[0] : picked;
   }
-  // 北森地区弹层禁选上级（areasEnableChooseRange）或按层级隐藏单选圈（selectedLevel）时，
-  // 禁用类名或 visibility:hidden 只挂在单选图标上，名字仍可点开下钻；不能点这种图标当选中。
+  // 只有显式禁用信号（disabled 属性、aria-disabled="true"、disabled 类名）才算禁选；
+  // 挂在图标自身或外层包装（含原生 radio/checkbox 的外层包装）上都算，不能点这种图标当选中。
   function disabledMark(mark, limit) {
     if (!mark) return false;
-    if (mark.disabled || mark.getAttribute('aria-disabled') === 'true'
-      || DISABLED_CLASS.test(String(mark.getAttribute('class') || ''))) return true;
-    if (mark.matches('input')) return false;
+    for (let current = mark; current && current !== limit; current = current.parentElement) {
+      if (current.disabled || current.getAttribute('aria-disabled') === 'true'
+        || DISABLED_CLASS.test(String(current.getAttribute('class') || ''))) return true;
+    }
+    return false;
+  }
+  // 非原生输入控件的单选/勾选图标被隐藏（visibility:hidden、display:none、hidden）时不算禁用：
+  // 既可能是平时藏着、选中后才显示的装饰勾，也可能是按层级隐藏的单选圈（北森 selectedLevel）。
+  // 跳过隐藏图标改点行文字，由下钻或提交核对决定。
+  function hiddenMark(mark, limit) {
+    if (!mark || mark.matches('input')) return false;
     for (let current = mark; current && current !== limit; current = current.parentElement) {
       if (current.hidden) return true;
       const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
@@ -526,6 +536,13 @@
     }
     return false;
   }
+  const markLimit = (option, popup) => option?.node && option.mark && option.node.contains(option.mark) ? option.node.parentElement : popup;
+  const activeMark = (option, popup) => option?.mark && !hiddenMark(option.mark, markLimit(option, popup)) ? option.mark : null;
+  const activationTarget = (option, popup) => {
+    const mark = activeMark(option, popup);
+    if (mark) return mark;
+    return option.mark ? clickTarget(option.node, el => Boolean(trim(el.textContent))) : (option.target || option.node);
+  };
   function clickTarget(node, hasText) {
     let target = node;
     for (let inner = target.firstElementChild; inner; inner = target.firstElementChild) {
@@ -1832,9 +1849,11 @@
     const expandable = option => [option.node, ...option.node.querySelectorAll('[class], [aria-expanded], [aria-haspopup]')].some(el =>
       el.hasAttribute('aria-expanded') || (el.hasAttribute('aria-haspopup') && el.getAttribute('aria-haspopup') !== 'false')
       || EXPAND_CLASS.test(String(el.getAttribute('class') || '')) || EXPAND_CAMEL.test(String(el.getAttribute('class') || '')));
-    // 圆圈已经是选中的（点名字时就选上了）不再点，免得又点掉。
-    const markChecked = mark => mark.getAttribute('aria-checked') === 'true' || mark.checked === true
-      || String(mark.getAttribute('class') || '').split(/\s+/).some(token => /checked$/i.test(token) && !/un-?checked$/i.test(token));
+    // 圆圈或条目已经是选中的（点名字时就选上了）不再点，免得又点掉。
+    const checkedNode = el => Boolean(el) && (el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true'
+      || el.checked === true
+      || String(el.getAttribute('class') || '').split(/\s+/).some(token => /(?:checked|selected)$/i.test(token) && !/un-?(?:checked|selected)$/i.test(token)));
+    const markChecked = (mark, node) => checkedNode(mark) || checkedNode(node);
     // 搜最后一级；最后一级是区县、搜不到时再搜市（网站可能只到市，搜到的市当最后一级选）。
     // 搜出来几项同名（「南山区」深圳、鹤岗都有）时，看哪一行里写着上面几级的名字，正好一行才选。
     const searchRegion = async () => {
@@ -1864,14 +1883,14 @@
         }, list => !loading() && lastSignature !== signature && list.length > 0 && Date.now() - stableSince >= 80);
         if (updated.reason && updated.reason !== 'verification_timeout') return { reason: updated.reason };
         const list = updated.value || layerList();
-        const same = list.filter(option => !option.disabled && !disabledMark(option.mark, ctx.popup) && [option.text, option.value].some(text => text != null && sameText(String(text), whole)));
+        const same = list.filter(option => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some(text => text != null && sameText(String(text), whole)));
         if (same.length === 1) return { option: same[0], next: region.path.length, final: true };
         if (same.length > 1) return { reason: 'ambiguous_option' };
         if (term.whole) continue;
         // 搜索结果可能一行写着整条路径（「广东省/深圳市/南山区」）：认出来是路径上到这一级为止的同一个地方也算。
         const upTo = named.filter(item => item.at <= at).map(item => item.part.name).join('/');
         const samePlace = text => { const found = regions.resolve(text); return Boolean(found) && found.path.filter(one => !one.placeholder).map(one => one.name).join('/') === upTo; };
-        let hits = list.filter(option => !option.disabled && !disabledMark(option.mark, ctx.popup) && [option.text, option.value].some(text => text != null && (regions.matches(String(text), part) || samePlace(String(text)))));
+        let hits = list.filter(option => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some(text => text != null && (regions.matches(String(text), part) || samePlace(String(text)))));
         if (hits.length > 1) {
           const above = named.filter(item => item.at < at).map(item => item.part);
           const row = option => {
@@ -1894,12 +1913,26 @@
       let step = whole.length === 1 ? { option: whole[0], next: region.path.length, final: true } : whole.length ? { reason: 'ambiguous_option' } : regionStart(first);
       if (!step.option && step.reason !== 'ambiguous_option' && searchable && !searchDone) step = await searchRegion();
       if (!step.option) return { reason: step.reason || 'no_option_match' };
-      const itemSig = item => `${item.full}\0${Boolean(item.mark)}\0${item.mark ? disabledMark(item.mark, ctx.popup) : false}`;
+      const itemSig = item => `${item.full}\0${Boolean(activeMark(item, ctx.popup))}\0${disabledMark(item.mark, markLimit(item, ctx.popup))}`;
+      // 重画整张列表（换成新节点、文字集合与点之前相同，最多多出右侧已选汇总）：算原地重绘，不算新冒出下一级。
+      // 列表本来只有一项且图标状态变了（单项直辖市禁选/隐藏变可选）仍算下一级。
+      const freshList = (beforeItems, before, beforeTexts, beforeSigs) => {
+        const all = layerList();
+        const allTexts = new Set(all.map(optionKey));
+        const sameTexts = all.length >= beforeItems.length
+          && all.every(item => beforeTexts.has(optionKey(item)))
+          && beforeItems.every(item => allTexts.has(optionKey(item)));
+        if (sameTexts && (beforeItems.length > 1 || all.every(item => beforeSigs.has(itemSig(item))))) return [];
+        return all.filter(item => before.get(item.node) !== itemSig(item));
+      };
       const targetEnd = municipalityOnly ? 1 : region.path.length;
       for (let clicks = 0; !step.final && step.next < targetEnd; clicks++) {
         if (clicks >= 8) return { reason: 'cascade_unsupported' };
         // 点之前每个条目的文字：换成新节点的、或同一个节点换了文字的（按位置复用节点重画的列表）都算新冒出来的。
-        const option = step.option, before = new Map(layerList().map(item => [item.node, itemSig(item)]));
+        const option = step.option, beforeItems = layerList();
+        const before = new Map(beforeItems.map(item => [item.node, itemSig(item)]));
+        const beforeTexts = new Set(beforeItems.map(optionKey));
+        const beforeSigs = new Set(beforeItems.map(itemSig));
         state.activated = true; info.lastChoice = option.node;
         const reason = h.click(nameTarget(option), ctx, true);
         if (reason) return { reason };
@@ -1908,7 +1941,7 @@
         let lastKey = null, steadySince = 0;
         const fresh = () => {
           if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
-          const list = layerList().filter(item => before.get(item.node) !== itemSig(item)), key = list.map(item => item.full).join('\n');
+          const list = freshList(beforeItems, before, beforeTexts, beforeSigs), key = list.map(item => item.full).join('\n');
           if (key !== lastKey) { lastKey = key; steadySince = Date.now(); }
           return list;
         };
@@ -1920,9 +1953,11 @@
           // 弹层一直开着、只是等不到新选项时，可能是下一级加载得慢：这一项带着有下级的样子（展开箭头这类）就照等待下一级选项超时报，
           // 不把它当成要填的选上；不带的（只列省的平铺列表）当网站只到这一级。点了名字弹层就收起的，是网站自己收下了，照下面核对。
           if (loading() || (next.reason && expandable(option))) return { reason: 'cascade_timeout' };
-          if (step.pass || disabledMark(option.mark, ctx.popup)) return { reason: 'no_option_match' };
-          const mark = option.target && option.target !== nameTarget(option) && option.target.isConnected ? option.target : null;
-          if (mark && !markChecked(mark)) {
+          const current = option.node.isConnected ? option : layerList().find(item => optionKey(item) === optionKey(option));
+          const leaf = current || option;
+          if (step.pass || disabledMark(leaf.mark, markLimit(leaf, ctx.popup))) return { reason: 'no_option_match' };
+          const mark = activeMark(leaf, ctx.popup);
+          if (mark && mark.isConnected && !markChecked(mark, leaf.node)) {
             shownBefore = new Set(layerList().map(optionKey));
             const clicked = h.click(mark, ctx, true);
             if (clicked) return { reason: clicked };
@@ -1933,11 +1968,15 @@
         if (!step.option) return { reason: step.reason };
       }
       const option = step.option;
-      const markOff = disabledMark(option.mark, ctx.popup);
-      // 直辖市一级禁选（禁用/隐藏单选圈）或一级没有单选圈（北森 selectLevel）：点名字看能否下钻到二级的同名直辖市或「市辖区」；
-      // 点完立刻收起或已选中说明是平铺列表，照常提交；下钻后只剩区县的不猜。
-      if (municipalityOnly && !searchDone && (markOff || !option.mark)) {
-        const before = new Map(layerList().map(item => [item.node, itemSig(item)]));
+      const mark = activeMark(option, ctx.popup);
+      const markOff = disabledMark(option.mark, markLimit(option, ctx.popup));
+      // 直辖市一级禁选（显式禁用单选圈）或一级没有可见单选圈（北森 selectLevel / 隐藏装饰图标）：
+      // 点名字看能否下钻到二级的同名直辖市或「市辖区」；点完立刻收起、已选中或只是原地重绘说明是平铺列表，照常提交；下钻后只剩区县的不猜。
+      if (municipalityOnly && !searchDone && (markOff || !mark)) {
+        const beforeItems = layerList();
+        const before = new Map(beforeItems.map(item => [item.node, itemSig(item)]));
+        const beforeTexts = new Set(beforeItems.map(optionKey));
+        const beforeSigs = new Set(beforeItems.map(itemSig));
         state.activated = true; info.lastChoice = option.node;
         const reason = h.click(nameTarget(option), ctx, true);
         if (reason) return { reason };
@@ -1946,7 +1985,7 @@
         let lastKey = null, steadySince = 0;
         const fresh = () => {
           if (!ctx.popup?.isConnected || !h.visible(ctx.popup) || accepted()) return null;
-          const list = layerList().filter(item => before.get(item.node) !== itemSig(item)), key = list.map(item => item.full).join('\n');
+          const list = freshList(beforeItems, before, beforeTexts, beforeSigs), key = list.map(item => item.full).join('\n');
           if (key !== lastKey) { lastKey = key; steadySince = Date.now(); }
           return list;
         };
@@ -1957,13 +1996,13 @@
           return markOff ? { reason: loading() ? 'cascade_timeout' : 'no_option_match' } : {};
         }
         const placeholder = { name: '市辖区', placeholder: true };
-        const hits = next.value.filter(item => !item.disabled && !disabledMark(item.mark, ctx.popup)
+        const hits = next.value.filter(item => !item.disabled && !disabledMark(item.mark, markLimit(item, ctx.popup))
           && [item.text, item.value].some(text => text != null && (regions.matches(String(text), municipalityOnly) || regions.placeholderLike(String(text), placeholder))));
         if (hits.length !== 1) return { reason: hits.length > 1 ? 'ambiguous_option' : 'no_option_match' };
         const leaf = hits[0];
         shownBefore = new Set(layerList().map(optionKey));
         state.activated = true; info.lastChoice = leaf.node;
-        const clicked = h.click(leaf.target || leaf.node, ctx, true);
+        const clicked = h.click(activationTarget(leaf, ctx.popup), ctx, true);
         if (clicked) return { reason: clicked };
         chosenLabels.push(leaf.text); chosenValues.push(String(leaf.value));
         regionAt = region.path.length;
@@ -1972,7 +2011,7 @@
       if (markOff) return { reason: 'no_option_match' };
       shownBefore = new Set(layerList().map(optionKey));
       state.activated = true; info.lastChoice = option.node;
-      const reason = h.click(option.target || option.node, ctx, true);
+      const reason = h.click(activationTarget(option, ctx.popup), ctx, true);
       if (reason) return { reason };
       chosenLabels.push(option.text); chosenValues.push(String(option.value));
       regionAt = step.next;
@@ -2115,8 +2154,8 @@
       // Every path activation can change component state, even before the leaf.
       const activation = info.library === 'arco' && info.cascade
         ? latest.option.node.querySelector('.arco-cascader-list-item-label') || latest.option.node
-        : info.library === 'generic' ? latest.option.target || latest.option.node : latest.option.node;
-      if (info.library === 'generic' && disabledMark(latest.option.mark, ctx.popup)) return { reason: 'no_option_match' };
+        : info.library === 'generic' ? activationTarget(latest.option, ctx.popup) : latest.option.node;
+      if (info.library === 'generic' && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) return { reason: 'no_option_match' };
       if (!info.cascade && !info.freeText) shownBefore = new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
       state.activated = true;
       info.lastChoice = latest.option.node;
@@ -2493,7 +2532,7 @@
       // 点过（或点到一半）就不恢复原来的字：网页可能按下时就选上了，随后移除建议项（React 17 在按下事件里同步更新）。
       // 点不成、点了框里没换成这一项，都交宿主失焦后按文本框核对，不留焦点和建议框。
       undo = false;
-      if (h.click(found.option.target || found.option.node, ctx, true)) { const reason = h.stop(ctx); return reason ? { reason } : { typed: true }; }
+      if (h.click(activationTarget(found.option, layer), ctx, true)) { const reason = h.stop(ctx); return reason ? { reason } : { typed: true }; }
       // 点完框里换成这一项（组件可能下一拍才写）。
       const shown = await h.waitUntil(ctx, doc.documentElement, () => String(el.value ?? ''),
         value => h.helpers.normalizeText(value) === h.helpers.normalizeText(found.option.text), POPUP_LEAVE_MS);
