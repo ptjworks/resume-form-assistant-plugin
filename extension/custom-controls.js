@@ -247,6 +247,12 @@
     }
     return null;
   }
+  // #301 #417 element-ui 2.15 选中的叶子：is-active，前面多一个勾（el-cascader-node__prefix），没有 aria-checked。只有 is-active 不算。
+  function elementCascadeChecked(leaf) {
+    return leaf?.isConnected && (leaf.getAttribute('aria-checked') === 'true'
+      || leaf.classList.contains('is-checked') || Boolean(leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked'))
+      || (leaf.classList.contains('is-active') && Boolean(leaf.querySelector(':scope > .el-icon-check.el-cascader-node__prefix'))));
+  }
   // Element UI（Vue 2）可搜索的下拉：收起时输入框只读、显示已选文字；展开时输入框清空，已选文字挪到占位提示里。
   // 记下收起时的占位提示，展开时占位提示和它不同，就是已选文字（#269 智联）。
   const closedPlaceholder = new WeakMap();
@@ -296,14 +302,7 @@
     const selector = library === 'antd' ? antd(root, '.ant-select-selection-item, .ant-select-selection-selected-value')
       : library === 'element' ? '.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text'
       : library === 'arco' ? '.arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value' : '';
-    if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly)) {
-      const leaf = info.lastChoice;
-      // #301 #417 element-ui 2.15 选中的叶子：is-active，前面多一个勾（el-cascader-node__prefix），没有 aria-checked。只有 is-active 不算。
-      const checked = leaf?.isConnected && (leaf.getAttribute('aria-checked') === 'true'
-        || leaf.classList.contains('is-checked') || Boolean(leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked'))
-        || (leaf.classList.contains('is-active') && Boolean(leaf.querySelector(':scope > .el-icon-check.el-cascader-node__prefix'))));
-      if (!checked) return [];
-    }
+    if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info.lastChoice)) return [];
     if (selector) {
       const values = Array.from(root.querySelectorAll(selector)).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
       // antd 6（@rc-component/select 1.x，2026-11-02 在 antd 6.6.8 上看到）的单选和级联不再套 selection-item：
@@ -1434,6 +1433,7 @@
     const wholeValue = Array.isArray(raw) ? raw.map(trim).join('/') : trim(raw);
     let region = (info.cascade || info.library === 'generic') && regions?.resolve ? regions.resolve(wholeValue) : null;
     if (region && !info.cascade && region.path.filter(part => !part.placeholder).length < 2) region = null;
+    const elementRegion = region && info.cascade && info.library === 'element' && libraryVersion(info) === 'element-ui';
     // 通用路径的别的级联不做：分不清每一列，宁可不填。
     if (info.library === 'generic' && info.cascade && !region) return { reason: 'unsupported_control' };
     const desired = info.cascade ? (Array.isArray(raw) ? raw.map(trim) : trim(raw).split(/\s*(?:\/|>|→)\s*/)) : [trim(raw)];
@@ -1724,6 +1724,12 @@
       if (values === null && info.freeText && info.library === 'aria') {
         return chosenLabels.length === 1 && (!picking || collapsed()) && h.helpers.normalizeText(info.el.value) === h.helpers.normalizeText(chosenLabels[0]);
       }
+      // Element UI 2 可以自定分隔符，也可以只显示末级。只看末级分不清同名地区，还要看到点过的那一项打了勾。
+      if (elementRegion && values?.length === 1 && chosenLabels.length > 1) {
+        const flat = text => h.helpers.normalizeText(text.replace(PATH_SEPARATORS, ''));
+        const shown = flat(values[0]);
+        return shown === flat(chosenLabels.join('')) || (shown === flat(chosenLabels.at(-1)) && elementCascadeChecked(info.lastChoice));
+      }
       // #429 通用路径的地区：组件上可能只显示最后一级，也可能显示整条路径（分隔符各家不同）。去掉分隔符后对得上点过的几级、
       // 或路径走到的这几级（带不带「市辖区」这类占位的一级），或最后一级的别的写法，都算。
       if (region && ['generic', 'boss'].includes(info.library) && (info.cascade || info.library === 'generic')) {
@@ -1754,7 +1760,7 @@
     // #429 地区路径（region.path 的下标 k）上的这一级在这一列里是哪一项。占位的一级（直辖市的「市辖区」、重庆的「县」）：
     // 网站的选项里有对应写法（「北京城区」「重庆郊县」）就点它，没有就当网站没有这一级。网站多出来的一级（和上一级同名的
     // 「北京市 / 北京市」，最前面的「中国」）点过去接着找。几项都对得上不猜。next：选了这一项以后路径走到哪一级。
-    let regionAt = 0;
+    let regionAt = 0, repeatMunicipality = false, elementRadio = null;
     const regionStep = (list, k, level) => {
       const usable = list.filter(option => !option.disabled && !h.helpers.isPlaceholderOption(option));
       const one = test => {
@@ -1762,6 +1768,10 @@
         return hits.length === 1 ? { option: hits[0] } : hits.length ? { reason: 'ambiguous_option' } : null;
       };
       const parts = region.path;
+      if (repeatMunicipality) {
+        const hit = one(text => regions.matches(text, parts[0]));
+        return hit?.option ? { option: hit.option, next: 1 } : hit || { reason: 'no_option_match' };
+      }
       let at = k;
       for (; at < parts.length && parts[at].placeholder; at++) {
         const hit = one(text => regions.placeholderLike(text, parts[at]) || regions.matches(text, parts[at]));
@@ -2058,12 +2068,30 @@
       if (!info.cascade && !info.freeText) shownBefore = new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
       state.activated = true;
       info.lastChoice = latest.option.node;
-      const reason = h.click(activation, ctx, true);
+      if (elementRegion) {
+        // checkStrictly 点行只展开。走到要填的一级，或网站已没有下级时，才点这一行的单选框。
+        const node = info.lastChoice;
+        const branch = node.getAttribute('aria-haspopup') === 'true' || Boolean(node.querySelector(':scope > .el-cascader-node__postfix'));
+        if (node.classList.contains('is-selectable') && (latest.next === region.path.length || !branch)) {
+          elementRadio = node.querySelector(':scope > .el-radio input.el-radio__original[type="radio"]');
+          if (elementRadio) info.requireCascadeSignal = true;
+        }
+        // 简历只写了直辖市，网站还要选一遍「北京市 / 北京市」：下一列只找同名项，不猜区县。
+        repeatMunicipality = level === 0 && branch && !elementRadio && latest.next === 1 && region.path.length === 1
+          && ['北京市', '天津市', '上海市', '重庆市'].includes(region.path[0].name);
+      }
+      const reason = h.click(elementRadio || activation, ctx, true);
       if (reason) return { reason };
       chosenLabels.push(latest.option.text);
       chosenValues.push(String(latest.option.value));
-      if (region) regionAt = latest.next;
+      if (elementRadio) break;
+      if (region) regionAt = repeatMunicipality ? 0 : latest.next;
       if (info.cascade && (region ? regionAt < region.path.length : level < desired.length - 1)) {
+        // expandTrigger 为 hover 时，菜单多一块悬停区，父项只在鼠标移入时展开。
+        if (elementRegion && activation.isConnected && activation.parentElement.querySelector(':scope > .el-cascader-menu__hover-zone')) {
+          const stopped = h.stop(ctx, true); if (stopped) return { reason: stopped };
+          activation.dispatchEvent(new doc.defaultView.MouseEvent('mouseenter'));
+        }
         // 地区：网站只到这一级（只有省、市两级，要填的写到了区县）时，点的这一项就是最后一级：弹层收起、组件上显示的正是点过的几级，就算选上。
         const leafCommitted = () => Boolean(region) && (!popup.isConnected || !h.visible(popup)) && accepted();
         const next = await h.waitUntil(ctx, doc.documentElement, () => leafCommitted() ? null : readOptions(level + 1), children => children === null || (!loading() && children.length > 0 && (parentActive
@@ -2087,7 +2115,8 @@
     if (committed.reason) return { reason: committed.reason === 'verification_timeout' ? 'selection_not_committed' : committed.reason };
     if (committed.value === 'next') return { reason: 'cascade_unsupported' };
     // 联想框里插件打过字：之后才到的建议会再弹出来，由宿主发 Tab 收起（closeSuggestions）。
-    return { accepted: () => accepted(false), closeSuggestions: Boolean(info.freeText && searchDone) };
+    // Element UI 2 严格模式选完不会自动收起，和联想框一样按 Tab 收起。
+    return { accepted: () => accepted(false), closeSuggestions: Boolean(info.freeText && searchDone || elementRadio && !collapsed()) };
   }
   // #429 antd（4/5/6、3 和 ant-design-vue 1.x）、Element（UI 2、Plus）的多选下拉。要选的几项按 splitMultipleValues 拆开
   // （整段正好是一个标签或选项时不拆），标签和要选的项对不对得上和选项一样按 findSelectOptionIndex 认。
