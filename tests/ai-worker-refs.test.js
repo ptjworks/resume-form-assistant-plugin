@@ -1217,6 +1217,16 @@ test("with resume values sent, an open question still takes only a resume item o
   assert.equal(result.diagnostics.openUnanswered, 2);
 });
 
+test("mainland choice: an AI-proposed option cannot replace a missing resident ID", async () => {
+  const env = worker(() => [{ fieldId: "nation", ref: "r1", option: "中国大陆" }]);
+  const result = await env.run({
+    formFields: [{ fieldId: "nation", label: "国籍", inputType: "select", options: ["中国大陆", "中国香港", "其他"] }],
+    resumeFields: [{ group: "基本信息", key: "国籍", value: "中国" }],
+    sendValues: true
+  });
+  assert.equal(valueOf(result, "nation"), undefined);
+});
+
 test("#481 a model-proposed education option cannot discard the resume's unfinished status", async () => {
   const env = worker(() => [{ fieldId: "degree", ref: "r1", option: "本科" }]);
   const result = await env.run({

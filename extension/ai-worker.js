@@ -1114,6 +1114,7 @@ const SPAN_SIDES = ["start", "end"];
 // withValues（发资料原文）时一项都填不进去的照发，不带 fits：AI 看得到值，可以回「编号 + 选项」。填得进去的照样带 fits，只认 fits 里的编号。
 function promptFields(fields, catalog, withValues = false) {
   const helpers = ResumeProAIHelpers;
+  const resumeFields = [...catalog.items.values()];
   const sent = [];
   let noFit = 0;
   const noFitIds = new Set();
@@ -1138,7 +1139,7 @@ function promptFields(fields, catalog, withValues = false) {
     const fits = catalog.entries.flatMap(({ ref }) => {
       const value = catalog.values.get(ref);
       if (shortOptions && field.multiple !== true && value.length > 100) return [];
-      const whole = (!numbers || numbers.has(bare(helpers.normalizeText(value)))) && helpers.isValueValidForField(field, value);
+      const whole = (!numbers || numbers.has(bare(helpers.normalizeText(value)))) && helpers.isValueValidForField(field, value, resumeFields);
       const list = whole ? [ref] : [];
       for (const part of parts) {
         const piece = helpers.datePart(value, part, field);
@@ -1299,7 +1300,7 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
       const { value, coarse } = regionPrefix(joined, field);
       return coarse ? [{ fieldId: field.fieldId, value: "", blocked: "region_too_coarse" }] : accept(value);
     }
-    const value = ResumeProAIHelpers.choiceValue(field, joined);
+    const value = ResumeProAIHelpers.choiceValue(field, joined, checkContext.resumeFields);
     if (!value) {
       noteReject(field.fieldId, "invalid_value");
       return [];
@@ -1318,6 +1319,8 @@ function optionMatch(item, field, refs, catalog, allowed) {
   if (!choice || !helpers.hasRealOptions(field)) return null;
   // 有附加说明的学历按原资料走本地匹配，不能让模型直接改成一个不含说明的选项。
   if (refs.some(ref => helpers.hasQualifiedEducationValue(field, catalog.values.get(REF_TOKEN.exec(String(ref).trim())?.[1])))) return null;
+  // 泛称中国时也要按本人的证件判断，不能由模型指定大陆。
+  if (refs.some(ref => helpers.isChinaChoice(field, catalog.values.get(REF_TOKEN.exec(String(ref).trim())?.[1])))) return null;
   const picked = field.multiple === true && Array.isArray(item.options) ? item.options : item.option === undefined ? [] : [item.option];
   if (!picked.length || (field.multiple !== true && picked.length !== 1)) return null;
   const offered = new Set(field.options.filter(option => !helpers.isPlaceholderOption(option))

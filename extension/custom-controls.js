@@ -769,6 +769,7 @@
         break;
       }
       const list = seen.sort((a, b) => a.at - b.at);
+      if (ctx.entry?.binding?.mainlandChina !== undefined) value = h.helpers.controlChoiceValue(ctx.entry.binding, list, value);
       const matched = match(list, value, h.helpers, true, englishLevel, true);
       if (!matched.option) return { reason: matched.reason };
       const wanted = matched.option;
@@ -1446,7 +1447,13 @@
     const desired = info.cascade ? (Array.isArray(raw) ? raw.map(trim) : trim(raw).split(/\s*(?:\/|>|→)\s*/)) : [trim(raw)];
     // 搜索框里打的字：有别的写法时打各种写法共有的一段（「土家族」打「土家」），见 ai-helpers.js 的 optionSearchText。
     const searchLabel = !info.cascade && !info.freeText ? ctx.entry?.binding?.label : undefined;
-    const searchPlan = text => info.freeText ? { queries: [text] } : optionSearchPlan(h.helpers, text, searchLabel, englishLevel);
+    const mainland = !info.cascade && !info.freeText ? ctx.entry?.binding?.mainlandChina : undefined;
+    const searchPlan = text => {
+      if (info.freeText) return { queries: [text] };
+      // 远程下拉不输入就没有选项，搜「中国」也找不到英文和只写「大陆」的项。
+      if (mainland) return { queries: [...new Set([text, 'China', '中国', '大陆', '内地', 'Mainland'])] };
+      return optionSearchPlan(h.helpers, text, searchLabel, englishLevel);
+    };
     // 选项文字和要填的值算不算同一项：归一化后相同，或是同一个意思的另一种写法（#429）。
     const sameText = (text, value) => h.helpers.isSameOptionText ? h.helpers.isSameOptionText(text, value, englishLevel)
       : h.helpers.normalizeText(text) === h.helpers.normalizeText(value);
@@ -1944,7 +1951,8 @@
       const partial = current => partialList(current, popup, ctx.popup);
       // 学历：列表是全的就交 educationChoice 选（选项只写层次也行）；列表不全只认同名，不猜，搜出来再选。
       const insistOriginal = items => education && (partial(items) || Boolean(original) && state.query === original);
-      const wanted = items => insistOriginal(items) ? desired[level] : wantedIn(items, level);
+      // 首屏之外可能还有单列的「中国」，看全之前只选原文。
+      const wanted = items => insistOriginal(items) || (mainland !== undefined && partial(items)) ? desired[level] : wantedIn(items, level);
       const sameName = list => {
         const value = wanted(list);
         return list.some(option => !option.disabled && [option.text, option.value].some(text => sameText(text, value)));
@@ -1956,6 +1964,7 @@
       const pick = items => {
         if (info.freeText) return sameOption(items, desired[level], h.helpers);
         const value = wanted(items);
+        if (value === null) return { reason: 'no_option_match' };
         if (!value) return { reason: 'ambiguous_option' };
         // 显式联想框和只有一条的 Moka 菜单，只选确认同名的那一项。
         if ((ariaTypeAhead && state.searchInput === ariaTypeAhead)
@@ -2030,7 +2039,7 @@
           found = { reason: 'no_option_match' };
           continue;
         }
-        if (updated.reason === 'verification_timeout' && education && !loading()) {
+        if (updated.reason === 'verification_timeout' && (education || mainland !== undefined) && !loading()) {
           list = readOptions(level);
           found = pick(list);
           continue;

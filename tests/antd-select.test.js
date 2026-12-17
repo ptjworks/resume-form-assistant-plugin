@@ -193,6 +193,14 @@ test('a gender select whose M and F options appear only when opened takes 男 as
   assert.deepEqual(size.picked, []);
 });
 
+test('mainland choice: a remote nationality select can search across languages', async (t) => {
+  const h = antd4(['Mainland China', 'Hong Kong'], { label: '国籍', remote: true });
+  t.after(() => h.w.close());
+  const result = await h.api.operate({ ...h.target, binding: { ...h.found, mainlandChina: true } }, '中国');
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(h.picked, ['Mainland China']);
+});
+
 test('#481 an education select preserves an unfinished degree status', async (t) => {
   const value = '本科（未毕业）';
   for (const choices of [['本科'], ['本科', value]]) {

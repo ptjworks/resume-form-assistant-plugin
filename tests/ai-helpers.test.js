@@ -279,6 +279,29 @@ test("#481 an education level keeps an offered program-specific choice and separ
   }
 });
 
+test("mainland choice: country labels and evidence stay scoped to the applicant", () => {
+  const choose = (names, evidence, value = "China") => {
+    const field = { fieldId: "cn", label: "国家/地区", inputType: "select", options: options(names) };
+    const resume = Object.entries({ "国家/地区": value, ...evidence }).map(([key, value]) => ({ group: "基本信息", key, value }));
+    return helpers.buildRuleBasedMatches([field], resume)[0]?.value;
+  };
+  const id = { 证件类型: "中国居民身份证", 手机: "13800138000" };
+  for (const label of ["中国大陆", "中国内地", "大陆", "内地", "中国（大陆）", "中国 (不含港澳台)",
+    "Mainland China", "Chinese Mainland", "China (Mainland)", "China Mainland"]) {
+    assert.equal(choose([label, "中国香港", "其他"], id), label);
+  }
+  assert.equal(choose(["中国大陆", "China"], id, "中国"), "China");
+  assert.equal(choose(["中国大陆"], { ...id, 手机区号: "+86" }), "中国大陆");
+  assert.equal(choose(["中国大陆"], { 证件类型: "身份证", 固定电话: "010-12345678" }), "中国大陆");
+  assert.equal(choose(["中国大陆", "中国内地"], id), undefined);
+  assert.equal(choose(["中国大陆"], { ...id, 紧急联系人手机: "+85251234567" }), "中国大陆");
+  for (const evidence of [{ 父亲证件类型: "居民身份证" }, { 证件号码: "110105194912310021" }, { 证件号码: "820000200002290021" },
+    { 证件类型: "护照", 证件号码: "11010519491231002X" }, { ...id, 证件号码: "830000199201300022" },
+    { ...id, 手机: "+85361234567" }, { ...id, 手机: "+886912345678" }, { ...id, 手机: "+1 202 555 0199" }]) {
+    assert.equal(choose(["中国大陆", "其他"], evidence, "中国"), undefined);
+  }
+});
+
 test("findSelectOptionIndex: synonyms stay inside their own meaning", () => {
   const index = (list, value) => helpers.findSelectOptionIndex(options(list), value);
   // 学历和学位不混。
