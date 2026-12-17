@@ -1163,10 +1163,10 @@
       ...educationRangeMatches(safe, resume), ...bossEducationMatches(safe, resume), ...bossWorkMatches(safe, resume),
       ...cet]);
     const taken = new Set(rules.map((match) => match.fieldId));
-    const profileRules = filterValidMatches(forms, exactProfileMatches(forms, resume, profile, taken, pageFields));
+    const profileRules = filterValidMatches(forms, exactProfileMatches(forms, resume, profile, taken, pageFields), resume);
     profileRules.forEach(match => taken.add(match.fieldId));
     const saved = typeof profile.savedAnswerMatches === "function"
-      ? dateChecked(filterValidMatches(forms, profile.savedAnswerMatches(forms, resume, taken, pageFields))) : [];
+      ? dateChecked(filterValidMatches(forms, profile.savedAnswerMatches(forms, resume, taken, pageFields), resume)) : [];
     const occupied = new Set([...taken, ...saved.map((match) => match.fieldId)]);
     const english = englishResultMatches(forms, resume, pageFields, occupied);
     english.forEach((match) => occupied.add(match.fieldId));
@@ -1227,10 +1227,10 @@
     });
   }
 
-  function filterValidMatches(formFields, matches) {
+  function filterValidMatches(formFields, matches, resumeFields) {
     const formFieldMap = new Map(formFields.map((field) => [field.fieldId, field]));
 
-    return matches.filter((match) => {
+    const valid = matches.filter((match) => {
       const formField = formFieldMap.get(match.fieldId);
 
       if (!formField) {
@@ -1238,7 +1238,14 @@
       }
 
       // 本地规则特意不填的（blocked）照样留着：填写时要报出来，也不能让 AI 再填。
-      return Boolean(match.blocked) || isValueValidForField(formField, match.value);
+      return Boolean(match.blocked) || isValueValidForField(formField, match.value, resumeFields);
+    });
+    if (!resumeFields) return valid;
+    // 已保存的「中国」通过核对后，原生下拉还需要具体选项文字才能区分大陆和港澳台。
+    return valid.map((match) => {
+      const field = formFieldMap.get(match.fieldId);
+      if (match.blocked || !isChinaChoice(field, match.value)) return match;
+      return { ...match, value: choiceValue(field, match.value, resumeFields) };
     });
   }
 
