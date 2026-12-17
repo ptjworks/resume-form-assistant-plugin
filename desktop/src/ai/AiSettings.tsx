@@ -39,6 +39,12 @@ export function AiSettings() {
 
   useEffect(reload, [invoke]);
 
+  useEffect(() => {
+    const onChanged = () => reload();
+    window.addEventListener("ai-settings-changed", onChanged);
+    return () => window.removeEventListener("ai-settings-changed", onChanged);
+  }, [invoke]);
+
   if (!invoke) {
     return (
       <section className="settings-card">

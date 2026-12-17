@@ -110,9 +110,12 @@ label.button-like.disabled { cursor: default; opacity: .45; }
 /* 未读点与当前页面的选中样式区分开；固定在文字右侧，避免显隐时移动选中指示条。 */
 .nav-dot { position: absolute; top: calc(50% - 9px); right: 7px; width: 5px; height: 5px; border-radius: 50%; background: #e2a64e; }
 .topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
-.topbar-actions :is(.support-link, .topbar-review) { display: inline-flex; flex: none; align-items: center; gap: 5px; min-height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-sub); font-size: 12px; white-space: nowrap; text-decoration: none; }
-.topbar-actions :is(.support-link, .topbar-review):hover { background: var(--ui-line-soft); color: var(--ui-ink); }
-.topbar-actions :is(.support-link, .topbar-review) .icon { width: 14px; height: 14px; }
+.topbar-actions-sep { flex: none; width: 1px; height: 14px; margin: 0 3px; background: var(--ui-line); }
+.support-link, .topbar-review { display: inline-flex; flex: none; align-items: center; gap: 5px; min-height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ui-sub); font-size: 12px; white-space: nowrap; text-decoration: none; }
+.brand .support-link { gap: 4px; padding-left: 2px; }
+.brand .support-link::before { content: ""; width: 1px; height: 14px; margin-right: 4px; background: var(--ui-line); }
+.support-link:hover, .topbar-review:hover { background: var(--ui-line-soft); color: var(--ui-ink); }
+.support-link .icon, .topbar-review .icon { width: 14px; height: 14px; }
 .support-link .icon { color: var(--ui-brand); }
 .topbar-review .icon { color: #a38651; fill: #f1d69a; }
 .topbar-gear { position: relative; flex: none; display: grid; place-items: center; width: 30px; height: 30px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--ui-sub); }

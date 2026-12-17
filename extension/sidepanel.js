@@ -45,6 +45,8 @@
     recipeReanalyze: document.getElementById("recipe-reanalyze"),
     recipeDelete: document.getElementById("recipe-delete"),
     fillResult: document.getElementById("fill-result"),
+    deepGuideHint: document.getElementById("deep-guide-hint"),
+    deepGuideDismiss: document.getElementById("deep-guide-dismiss"),
     storeReviewPrompt: document.getElementById("store-review-prompt"),
     uploadSite: document.getElementById("upload-site"),
     uploadRows: document.getElementById("upload-rows"),
@@ -202,6 +204,16 @@
   let aiUnconfiguredChanged = false;
   let aiHintDismissed = false;
   const AI_UNCONFIGURED_KEY = "desktopAiUnconfigured";
+  const DEEP_HINT_DISMISSED_KEY = "resume_pro_sidepanel_deep_hint_dismissed";
+  function readDeepGuideDismissed() {
+    try {
+      return typeof localStorage !== "undefined" && localStorage.getItem(DEEP_HINT_DISMISSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+  let deepGuideDismissed = readDeepGuideDismissed();
+  let deepOfferProminent = false;
   let selectedView = "fill";
   let reviewDecided = false;
   let storeSnapshot = "";
@@ -447,6 +459,11 @@
   function renderAiConfigHint() {
     if (!elements.aiConfigHint) return;
     elements.aiConfigHint.hidden = desktopMode !== "ready" || !aiUnconfigured;
+  }
+
+  function renderDeepGuideHint() {
+    if (!elements.deepGuideHint) return;
+    elements.deepGuideHint.hidden = !(!deepGuideDismissed && deepOfferProminent);
   }
 
   // A line icon by what the group is about; decoration only.
@@ -2553,6 +2570,8 @@
       if (nextTabId !== currentTabId) {
         elements.fillResult.hidden = true;
         elements.fillResult.textContent = "";
+        deepOfferProminent = false;
+        renderDeepGuideHint();
         jobSave = null;
         jobFilled = "";
         jobLocalError = "";
@@ -2627,6 +2646,10 @@
       }
       renderAiConfigHint();
       renderDeep();
+      deepOfferProminent = Boolean(
+        connected && !response.busy && !elements.fillResult.hidden && response.deepOffer === "prominent",
+      );
+      renderDeepGuideHint();
       // The AI-settings hint belongs to the fill that raised it. Once the page stops
       // reporting it (a new fill started, or another tab), go back to the desktop state.
       if (response?.openView !== "settings-ai" && elements.desktopConnectionAction.dataset.kind === "settings-ai") {
@@ -3154,6 +3177,13 @@
   }
   elements.desktopConnectionAction.addEventListener("click", () => desktopAction(elements.desktopConnectionAction.dataset.kind).catch(() => toast("当前操作不可用。")));
   elements.aiConfigHintAction?.addEventListener("click", () => desktopAction("settings-ai").catch(() => toast("当前操作不可用。")));
+  elements.deepGuideDismiss?.addEventListener("click", () => {
+    deepGuideDismissed = true;
+    renderDeepGuideHint();
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(DEEP_HINT_DISMISSED_KEY, "1");
+    } catch {}
+  });
   async function openStoreReview() {
     const reply = await chrome.runtime.sendMessage({ type: "STORE_REVIEW_OPEN" }).catch(() => null);
     if (!reply?.opened) {

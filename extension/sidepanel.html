@@ -23,6 +23,16 @@
         <button type="button" role="tab" id="tab-fields" data-tab="fields" aria-selected="false" aria-controls="fields-view" tabindex="-1">简历字段</button>
         <button type="button" role="tab" id="tab-mail" data-tab="mail" aria-selected="false" aria-controls="mail-view" tabindex="-1">存邮件</button>
       </nav>
+      <div id="mail-hint-pop" class="hint-pop hint-pop--mail" role="region" aria-label="存邮件提示" hidden>
+        <div class="hint-pop__row">
+          <img class="hint-pop__mascot" src="icons/mascot-tea.png" width="36" height="36" alt="">
+          <p class="hint-pop__text"><strong>检测到网页邮箱：</strong>点右上角「存邮件」，可把面试邮件原件和附件存回桌面「通知」。</p>
+        </div>
+        <div class="hint-pop__actions">
+          <button id="mail-hint-dismiss" type="button">知道了</button>
+          <button id="mail-hint-go" class="hint-pop__primary" type="button">去存这封邮件</button>
+        </div>
+      </div>
 
       <div id="desktop-connection" class="status-strip is-warn" role="status" hidden>
         <svg class="icon status-strip__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20z"/><path d="M12 10v4"/><path d="M12 17h.01"/></svg>
@@ -98,6 +108,15 @@
                 <button id="ai-config-hint-action" type="button">打开桌面 AI 设置</button>
               </div>
               <div id="fill-result" class="fill-result" role="status" hidden></div>
+              <div id="deep-guide-hint" class="hint-pop hint-pop--deep" role="region" aria-label="深度补填说明" hidden>
+                <div class="hint-pop__row">
+                  <img class="hint-pop__mascot" src="icons/mascot-plane.png" width="36" height="36" alt="">
+                  <p class="hint-pop__text">没填全别急：「一键 AI 填写」会自动深度识别折叠区块并补填；经历框不够用时，可点上方「辅助新增经历」。</p>
+                </div>
+                <div class="hint-pop__actions">
+                  <button id="deep-guide-dismiss" type="button">知道了</button>
+                </div>
+              </div>
               <div id="store-review-prompt" class="store-review-prompt" hidden>
                 <p>这次填写体验怎么样？</p>
                 <button id="store-review-go" class="store-review-link" type="button">去商店评价 <span aria-hidden="true">↗</span></button>

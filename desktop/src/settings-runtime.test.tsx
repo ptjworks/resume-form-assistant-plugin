@@ -118,10 +118,13 @@ test("the main toolbar action opens store reviews while the browser settings act
   ]);
 });
 
-test("the support link beside the plugin review button opens the about panel and focuses its support heading", async () => {
+test("the support link in the brand area opens the about panel and focuses its support heading, while help sits beside review", async () => {
   await start();
-  const link = document.querySelector<HTMLAnchorElement>(".topbar-actions .support-link")!;
-  expect(link.nextElementSibling?.id).toBe("review-extension");
+  const link = document.querySelector<HTMLAnchorElement>(".brand .support-link")!;
+  expect(link).toBeTruthy();
+  const review = document.querySelector<HTMLElement>(".topbar-actions #review-extension")!;
+  const help = document.querySelector<HTMLElement>(".topbar-actions #btn-help-guide")!;
+  expect(review.nextElementSibling?.nextElementSibling).toBe(help);
   const heading = document.querySelector<HTMLElement>(link.hash)!;
   heading.scrollIntoView = vi.fn();
   fireEvent.click(link);

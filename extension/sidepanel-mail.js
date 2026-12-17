@@ -18,6 +18,14 @@
   const contextTitle = document.getElementById('mail-context-title');
   const contextHint = document.getElementById('mail-context-hint');
   const domain = document.getElementById('mail-context-domain');
+  const mailHintPop = document.getElementById('mail-hint-pop');
+  const mailHintGo = document.getElementById('mail-hint-go');
+  const mailHintDismiss = document.getElementById('mail-hint-dismiss');
+  const tabMail = document.getElementById('tab-mail');
+  const mailView = document.getElementById('mail-view');
+  const MAIL_HINT_KEY = 'sidepanelMailHintDismissed';
+  let mailHintDismissed = false;
+  let mailHintLoaded = typeof chrome?.storage?.local?.get !== 'function';
   let current = null;
   let supported = false;
   let revision = 0;
@@ -121,6 +129,7 @@
       contextHint.textContent = '支持 QQ、163、126、Gmail 网页邮箱。切换到邮箱页面后，即可保存当前打开的邮件。';
     }
     setBusy(busy, busyAction);
+    renderMailHint();
     if (changed) {
       clearOffer();
       resetAssociation();
@@ -271,6 +280,36 @@
     selectedApplication = candidates.find(item => item.applicationId === event.target.value) || null;
     showSelection();
   });
+  function renderMailHint() {
+    if (!mailHintPop || !tabMail) return;
+    const onMailTab = mailView ? !mailView.hidden : false;
+    const show = mailHintLoaded && !mailHintDismissed && supported && !onMailTab;
+    mailHintPop.hidden = !show;
+    if (show) tabMail.dataset.hintDot = 'true';
+    else delete tabMail.dataset.hintDot;
+  }
+  function dismissMailHint() {
+    mailHintDismissed = true;
+    renderMailHint();
+    try { void chrome?.storage?.local?.set?.({ [MAIL_HINT_KEY]: true }); } catch {}
+  }
+  mailHintDismiss?.addEventListener('click', dismissMailHint);
+  mailHintGo?.addEventListener('click', () => {
+    dismissMailHint();
+    tabMail?.click();
+  });
+  tabMail?.addEventListener('click', dismissMailHint);
+  if (!mailHintLoaded) {
+    Promise.resolve(chrome.storage.local.get(MAIL_HINT_KEY))
+      .then((stored) => {
+        if (stored?.[MAIL_HINT_KEY] === true) mailHintDismissed = true;
+      })
+      .catch(() => {})
+      .finally(() => {
+        mailHintLoaded = true;
+        renderMailHint();
+      });
+  }
   renderCandidates();
   chrome.tabs.onActivated.addListener(() => { void refresh(); });
   chrome.tabs.onUpdated.addListener((id, change) => { if (id === current?.id && (change.url || change.status === 'complete')) void refresh(); });
