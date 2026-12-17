@@ -93,7 +93,12 @@ test("Step 1 保存 AI 调用 save_ai_provider_cmd 并派发 ai-settings-changed
     </InvokeProvider>,
   );
 
-  await user.type(await screen.findByLabelText("API Key"), "sk-test-123456");
+  await user.click(await screen.findByRole("button", { name: "通义千问" }));
+  expect(await screen.findByLabelText("2. 粘贴 通义千问 的 API Key")).toBeTruthy();
+  expect(screen.getByText("bailian.console.aliyun.com")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: "DeepSeek" }));
+  await user.type(await screen.findByLabelText(/API Key/), "sk-test-123456");
   await user.click(screen.getByRole("button", { name: "保存并继续" }));
 
   await waitFor(() => expect(calls.some((c) => c.cmd === "save_ai_provider_cmd")).toBe(true));

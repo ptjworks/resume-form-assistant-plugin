@@ -25,6 +25,10 @@ const WIZARD_PRESETS: Preset[] = WIZARD_PRESET_IDS
   .map((id) => PRESETS.find((preset) => preset.id === id))
   .filter((preset): preset is Preset => Boolean(preset));
 
+function formatKeyPageDisplay(url: string): string {
+  return url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+}
+
 const STEP_LABELS: Record<Exclude<OnboardingStep, 0>, string> = {
   1: "配 AI",
   2: "传简历",
@@ -371,7 +375,7 @@ function OnboardingWizardBody({
         {step === 1 ? (
           <section className="ob-step" aria-label="配置 AI 服务商">
             <h2 className="ob-title">先配一个 AI 帮手</h2>
-            <p className="ob-sub">解析 PDF/Word 简历和智能填表都需要它，填完直接同步到设置。</p>
+            <p className="ob-sub">解析简历和自动填表都会用到它。选一家你顺手的，填完会自动同步到设置。</p>
 
             {configuredAi && !editingAi ? (
               <div className="ob-result-card">
@@ -386,6 +390,10 @@ function OnboardingWizardBody({
               </div>
             ) : (
               <div>
+                <div className="ob-section-label">
+                  <span>1. 选择你要用的 AI 平台</span>
+                  <span className="ob-section-tip">不确定选哪家？推荐 DeepSeek，便宜够用</span>
+                </div>
                 <div className="ob-preset-row">
                   {WIZARD_PRESETS.map((preset) => (
                     <button
@@ -401,12 +409,8 @@ function OnboardingWizardBody({
                 <div className="ob-clean-form">
                   <div>
                     <div className="ob-field-head">
-                      <label htmlFor="ob-ai-key">API Key</label>
-                      {activePreset?.keyPage ? (
-                        <button type="button" className="ob-mini-link" onClick={() => void copyKeyPage()}>
-                          {copiedKeyPage ? "已复制申请网址" : `复制申请网址（${activePreset.name}）`}
-                        </button>
-                      ) : null}
+                      <label htmlFor="ob-ai-key">2. 粘贴 {activePreset?.name ?? "AI"} 的 API Key</label>
+                      <span className="ob-field-hint">仅存本机凭据库，不会上传</span>
                     </div>
                     <input
                       id="ob-ai-key"
@@ -417,12 +421,30 @@ function OnboardingWizardBody({
                         setKey(event.target.value);
                         setAiMsg(null);
                       }}
-                      placeholder="粘贴你的 sk-... 密钥（仅存本机凭据库）"
+                      placeholder={`粘贴你的 ${activePreset?.name ?? "AI"} API Key（通常以 sk- 开头）`}
                     />
+                    {activePreset?.keyPage ? (
+                      <div className="ob-key-helper">
+                        <div className="ob-key-helper-text">
+                          <span>还没有 {activePreset.name} 的 Key？去官网申请一个：</span>
+                          <code className="ob-key-url">{formatKeyPageDisplay(activePreset.keyPage)}</code>
+                        </div>
+                        <button
+                          type="button"
+                          className={`ob-copy-btn${copiedKeyPage ? " is-copied" : ""}`}
+                          onClick={() => void copyKeyPage()}
+                        >
+                          {copiedKeyPage ? "已复制，粘贴到浏览器打开" : "复制网址"}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                   <div>
                     <div className="ob-field-head">
-                      <label htmlFor="ob-ai-model">模型名称</label>
+                      <label htmlFor="ob-ai-model">3. 选一个模型</label>
+                      <span className="ob-field-hint">
+                        {activePreset?.modelHint ? "已填好常用模型，也可点右侧拉取" : "填完 Key 后点右侧「拉取模型」直接选"}
+                      </span>
                     </div>
                     <div className="ob-input-row">
                       <input
@@ -431,7 +453,7 @@ function OnboardingWizardBody({
                         type="text"
                         value={model}
                         onChange={(event) => setModel(event.target.value)}
-                        placeholder={activePreset?.modelHint || "填入模型名"}
+                        placeholder={activePreset?.modelHint || "填完 Key 后点右侧拉取"}
                       />
                       <button type="button" disabled={modelsBusy || !invoke} onClick={() => void fetchModels()}>
                         {modelsBusy ? "拉取中…" : "拉取模型"}
@@ -455,7 +477,7 @@ function OnboardingWizardBody({
                   className="ob-subtle-link"
                   onClick={() => finishWizard("settings", { settingsTab: "ai" })}
                 >
-                  使用自定义接口地址？去完整设置
+                  用中转站或其他自定义接口？去完整 AI 设置
                 </button>
               </div>
             )}
