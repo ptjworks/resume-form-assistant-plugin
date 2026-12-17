@@ -2,9 +2,12 @@
 // page code are executed. The host owns write guards, events, waits and verification.
 (function attachCustomControls(scope) {
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
-  const ROOTS = '.ant-select, .ant-cascader, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select';
+  const ANTD_CASCADERS = '.ant-cascader, .ant-cascader-picker';
+  const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
+  const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select`;
   const SHELLS = '.ant-select-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup';
-  const POPUPS = `${SHELLS}, [role="listbox"], [role="tree"]`;
+  // antd 3 的弹层就是 menus，4 起外面还有 dropdown，交给 outerPopup 取外层。
+  const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
   const BOSS_POPUP = '.ui-select-dropdown';
   const BOSS_CALENDAR = '.ui-picker-panel.ui-date-picker.ui-popper';
   const BOSS_CASCADE = '.ui-cascader2__dropdown';
@@ -173,7 +176,7 @@
     if (bossTrigger) return { el, root: boss, combo: bossTrigger, library: 'boss', cascade: false,
       multiple: boss.classList.contains('ui-select-multiple') };
     const root = el?.closest?.(antd(el, ROOTS)) || target?.root || el;
-    let library = root?.matches?.(antd(root, '.ant-select, .ant-cascader')) ? 'antd'
+    let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? 'antd'
       : root?.matches?.('.el-select, .el-cascader') ? 'element'
       : root?.matches?.('.arco-select, .arco-cascader') ? 'arco'
       : root?.matches?.('.layui-form-select') ? 'layui' : 'aria';
@@ -182,7 +185,7 @@
     // 顺着 ARIA 找不到弹层，选项也没有 role=option。这样的标记不足以按 ARIA 操作，和没有标记一样走通用路径。
     if (library === 'aria' && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = 'generic';
     if (library === 'generic') return { el, root, combo: el, library, cascade: target?.controlKind === 'cascader', multiple: false };
-    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, '.ant-cascader, .el-cascader, .arco-cascader'));
+    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader`));
     const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
     const multiple = combo?.getAttribute?.('aria-multiselectable') === 'true'
       || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple'))
@@ -293,7 +296,9 @@
       return el.value ? null : [];
     }
     // AntD 3 和 ant-design-vue 1.x（大易 hotjob、B 站）把已选文字放在 selection-selected-value 里。
-    const selector = library === 'antd' ? antd(root, '.ant-select-selection-item, .ant-select-selection-selected-value')
+    // antd 3 级联的输入框只用于搜索，选中的整条路径写在旁边的 picker-label 里。
+    const selector = library === 'antd' ? antd(root, '.ant-select-selection-item, .ant-select-selection-selected-value'
+      + (cascade ? ', .ant-cascader-picker-label' : ''))
       : library === 'element' ? '.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text'
       : library === 'arco' ? '.arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value' : '';
     if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly)) {
