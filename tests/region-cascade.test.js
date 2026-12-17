@@ -969,3 +969,90 @@ test("region picker with enabled level-1 radios and flat generic dropdown keep s
   assert.equal(input.value, "北京市");
   assert.deepEqual(clicks, ["北京市"]);
 });
+
+test("column-style generic region picker that keeps earlier columns drills appended same-name municipality and city columns", async () => {
+  // 分列自研地区选择器：点省份后保留省份列并在右侧追加新列；直辖市第二列与省同名（「北京市」→「北京市」→「海淀区」），不能误判成原地重绘。
+  const tree = {
+    北京市: { 北京市: { 东城区: null, 海淀区: null } },
+    上海市: { 市辖区: { 浦东新区: null } },
+    安徽省: { 合肥市: null, 芜湖市: null }
+  };
+  for (const [value, expected, expectedClicks] of [
+    ["北京市/海淀区", "北京市/北京市/海淀区", ["0:北京市", "1:北京市", "2:海淀区"]],
+    ["安徽省/合肥市", "安徽省/合肥市", ["0:安徽省", "1:合肥市"]]
+  ]) {
+    const h = load(`<div class="item"><label class="title">籍贯</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".col-picker")) return;
+      const popup = doc.createElement("div");
+      popup.className = "col-picker";
+      const path = [];
+      const appendCol = (depth, branch) => {
+        while (popup.children.length > depth) popup.lastElementChild.remove();
+        const col = doc.createElement("ul");
+        col.className = "col";
+        for (const [name, below] of Object.entries(branch)) {
+          const li = doc.createElement("li");
+          li.className = "col-item";
+          if (below) li.setAttribute("aria-expanded", "false");
+          li.textContent = name;
+          li.addEventListener("click", () => {
+            clicks.push(`${depth}:${name}`);
+            path.length = depth;
+            path.push(name);
+            if (below) {
+              li.setAttribute("aria-expanded", "true");
+              appendCol(depth + 1, below);
+            } else {
+              input.value = path.join("/");
+              popup.remove();
+            }
+          });
+          col.append(li);
+        }
+        popup.append(col);
+      };
+      appendCol(0, tree);
+      doc.body.append(popup);
+    });
+    const result = await h.api.operate(scanned(doc, "籍贯"), value);
+    assert.equal(result.ok, true, `${value} ${JSON.stringify(result)}`);
+    assert.equal(input.value, expected, value);
+    assert.deepEqual(clicks, expectedClicks, value);
+  }
+  // 顺便核对不重画整列、保持原节点挂载并切换隐藏勾 + 「确定」的平铺省份列表也能照常提交。
+  const h = load(`<div class="item"><label class="title">籍贯</label>
+    <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+  const { doc } = h;
+  const input = doc.querySelector("input");
+  const clicks = [];
+  input.addEventListener("click", () => {
+    if (doc.querySelector(".flat-keep-popup")) return;
+    let picked = "";
+    const popup = doc.createElement("div");
+    popup.className = "flat-keep-popup";
+    popup.innerHTML = `<ul class="opts">${["北京市", "广东省", "浙江省"].map((name) => `<li class="row"><i class="checked" style="display:none"></i><span>${name}</span></li>`).join("")}</ul><div class="foot"><button type="button" class="ok">确定</button></div>`;
+    for (const li of popup.querySelectorAll("li.row")) {
+      li.addEventListener("click", () => {
+        const name = li.querySelector("span").textContent;
+        clicks.push(name);
+        picked = name;
+        for (const row of popup.querySelectorAll("li.row")) row.querySelector("i").style.display = row === li ? "inline-block" : "none";
+      });
+    }
+    popup.querySelector(".ok").addEventListener("click", () => {
+      clicks.push("ok");
+      input.value = picked;
+      popup.remove();
+    });
+    doc.body.append(popup);
+  });
+  const keepRes = await h.api.operate(scanned(doc, "籍贯"), "广东省/深圳市");
+  assert.equal(keepRes.ok, true, JSON.stringify(keepRes));
+  assert.equal(input.value, "广东省");
+  assert.deepEqual(clicks, ["广东省", "ok"]);
+});

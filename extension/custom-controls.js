@@ -1936,23 +1936,30 @@
       if (!step.option && step.reason !== 'ambiguous_option' && searchable && !searchDone) step = await searchRegion();
       if (!step.option) return { reason: step.reason || 'no_option_match' };
       const itemSig = item => `${item.full}\0${Boolean(activeMark(item, ctx.popup))}\0${disabledMark(item.mark, markLimit(item, ctx.popup))}`;
-      // 重画整张列表（换成新节点、文字集合与点之前相同，最多多出右侧已选汇总）：算原地重绘，不算新冒出下一级。
+      // 重画整张列表（原有节点未全部保留、文字集合与点之前相同，最多多出右侧已选汇总）算原地重绘，不算新冒出下一级；
+      // 原有节点全部还在、又追加了新节点（分列选择器向右展开新列，含直辖市同名二级列）算下一级；
       // 列表本来只有一项且图标状态变了（单项直辖市禁选/隐藏变可选）仍算下一级。
       const freshList = (beforeItems, before, beforeTexts, beforeSigs) => {
         const all = layerList();
+        const allNodes = new Set(all.map(item => item.node));
+        const keptAll = beforeItems.length > 0 && beforeItems.every(item => allNodes.has(item.node));
+        const added = all.filter(item => !before.has(item.node));
+        if (keptAll && added.length) {
+          return all.filter(item => !before.has(item.node) || before.get(item.node).full !== item.full);
+        }
         const allTexts = new Set(all.map(optionKey));
         const sameTexts = all.length >= beforeItems.length
           && all.every(item => beforeTexts.has(optionKey(item)))
           && beforeItems.every(item => allTexts.has(optionKey(item)));
         if (sameTexts && (beforeItems.length > 1 || all.every(item => beforeSigs.has(itemSig(item))))) return [];
-        return all.filter(item => before.get(item.node) !== itemSig(item));
+        return all.filter(item => before.get(item.node)?.sig !== itemSig(item));
       };
       const targetEnd = municipalityOnly ? 1 : region.path.length;
       for (let clicks = 0; !step.final && step.next < targetEnd; clicks++) {
         if (clicks >= 8) return { reason: 'cascade_unsupported' };
         // 点之前每个条目的文字：换成新节点的、或同一个节点换了文字的（按位置复用节点重画的列表）都算新冒出来的。
         const option = step.option, beforeItems = layerList();
-        const before = new Map(beforeItems.map(item => [item.node, itemSig(item)]));
+        const before = new Map(beforeItems.map(item => [item.node, { full: item.full, sig: itemSig(item) }]));
         const beforeTexts = new Set(beforeItems.map(optionKey));
         const beforeSigs = new Set(beforeItems.map(itemSig));
         state.activated = true; info.lastChoice = option.node;
@@ -1996,7 +2003,7 @@
       // 点名字看能否下钻到二级的同名直辖市或「市辖区」；点完立刻收起、已选中或只是原地重绘说明是平铺列表，照常提交；下钻后只剩区县的不猜。
       if (municipalityOnly && !searchDone && (markOff || !mark)) {
         const beforeItems = layerList();
-        const before = new Map(beforeItems.map(item => [item.node, itemSig(item)]));
+        const before = new Map(beforeItems.map(item => [item.node, { full: item.full, sig: itemSig(item) }]));
         const beforeTexts = new Set(beforeItems.map(optionKey));
         const beforeSigs = new Set(beforeItems.map(itemSig));
         state.activated = true; info.lastChoice = option.node;
