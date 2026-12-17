@@ -34,6 +34,18 @@ function shortPresetLabel(preset?: Preset): string {
   return preset.id === "doubao" ? "豆包" : preset.name;
 }
 
+function pickVisibleModels(models: string[] | null, current: string): string[] {
+  if (!models || models.length === 0) return [];
+  const trimmed = current.trim();
+  if (models.length <= 16) return models;
+  if (!trimmed || models.includes(trimmed)) {
+    const rest = models.filter((item) => item !== trimmed);
+    return trimmed && models.includes(trimmed) ? [trimmed, ...rest.slice(0, 15)] : models.slice(0, 16);
+  }
+  const matched = matchModels(models, trimmed);
+  return (matched.length > 0 ? matched : models).slice(0, 16);
+}
+
 const STEP_LABELS: Record<Exclude<OnboardingStep, 0>, string> = {
   1: "配 AI",
   2: "传简历",
@@ -300,7 +312,7 @@ function OnboardingWizardBody({
   };
 
   const currentTemplate = templates.find((item) => item.id === activeTemplateId) ?? templates[0] ?? null;
-  const candidateModels = models ? matchModels(models, model).slice(0, 12) : [];
+  const candidateModels = pickVisibleModels(models, model);
   const mod = MOD_DATA[activeMod];
 
   const doneMap: Record<Exclude<OnboardingStep, 0>, boolean> = {
@@ -455,18 +467,27 @@ function OnboardingWizardBody({
                         {modelsBusy ? "拉取中…" : "拉取模型"}
                       </button>
                     </div>
+                    {modelsNote ? <p className={`note ob-note ${modelsNote.tone}`}>{modelsNote.text}</p> : null}
                     {candidateModels.length > 0 ? (
-                      <div className="ob-model-chips">
-                        {candidateModels.map((item) => (
-                          <button key={item} type="button" className="ob-model-chip" onClick={() => setModel(item)}>
-                            {item}
-                          </button>
-                        ))}
+                      <div className="ob-model-chips" role="group" aria-label="可选模型">
+                        {candidateModels.map((item) => {
+                          const active = item === model.trim();
+                          return (
+                            <button
+                              key={item}
+                              type="button"
+                              className={`ob-model-chip${active ? " is-active" : ""}`}
+                              aria-pressed={active}
+                              onClick={() => setModel(item)}
+                            >
+                              {item}
+                            </button>
+                          );
+                        })}
                       </div>
                     ) : null}
-                    {modelsNote ? <p className={`note ${modelsNote.tone}`}>{modelsNote.text}</p> : null}
                   </div>
-                  {aiMsg ? <p className={`note ${aiMsg.tone}`}>{aiMsg.text}</p> : null}
+                  {aiMsg ? <p className={`note ob-note ${aiMsg.tone}`}>{aiMsg.text}</p> : null}
                 </div>
                 <button
                   type="button"

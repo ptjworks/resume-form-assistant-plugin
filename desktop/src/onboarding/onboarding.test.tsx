@@ -64,6 +64,14 @@ test("Step 1 保存 AI 调用 save_ai_provider_cmd 并派发 ai-settings-changed
     if (cmd === "get_ai_settings_cmd") return { providers: [], activeProviderId: null, strongProviderId: null, credentialError: null } satisfies AiSettingsView;
     if (cmd === "resume_overview_cmd") return { templates: [], activeTemplateId: null } satisfies ResumeOverview;
     if (cmd === "get_runtime_status") return { nativeMessaging: [{ label: "Chrome", registered: false }] } as RuntimeStatus;
+    if (cmd === "list_ai_models_cmd") {
+      return {
+        models: ["deepseek-chat", "deepseek-reasoner"],
+        hiddenCount: 0,
+        unsupportedCount: 0,
+        host: "api.deepseek.com",
+      };
+    }
     if (cmd === "save_ai_provider_cmd") {
       return {
         view: {
@@ -99,6 +107,19 @@ test("Step 1 保存 AI 调用 save_ai_provider_cmd 并派发 ai-settings-changed
 
   await user.click(screen.getByRole("button", { name: "DeepSeek" }));
   await user.type(await screen.findByLabelText(/API Key/), "sk-test-123456");
+  await user.click(screen.getByRole("button", { name: "拉取模型" }));
+
+  const chatBtn = await screen.findByRole("button", { name: "deepseek-chat" });
+  const reasonerBtn = screen.getByRole("button", { name: "deepseek-reasoner" });
+  expect(chatBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(reasonerBtn.getAttribute("aria-pressed")).toBe("false");
+
+  await user.click(reasonerBtn);
+  expect((screen.getByLabelText("3. 模型") as HTMLInputElement).value).toBe("deepseek-reasoner");
+  expect(screen.getByRole("button", { name: "deepseek-reasoner" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("button", { name: "deepseek-chat" }).getAttribute("aria-pressed")).toBe("false");
+
+  await user.click(screen.getByRole("button", { name: "deepseek-chat" }));
   await user.click(screen.getByRole("button", { name: "保存并继续" }));
 
   await waitFor(() => expect(calls.some((c) => c.cmd === "save_ai_provider_cmd")).toBe(true));
