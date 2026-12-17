@@ -250,65 +250,48 @@
 }
 
 .ob-section-label {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
   margin-bottom: 8px;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--ui-ink);
+  color: var(--ui-sub);
 }
 
-.ob-section-tip,
-.ob-field-hint {
-  font-size: 11.5px;
-  font-weight: 400;
+.ob-key-inline {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
   color: var(--ui-muted);
 }
 
-.ob-key-helper {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px dashed var(--ui-line);
-  border-radius: 8px;
-  background: var(--ui-surface);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.ob-key-helper-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--ui-sub);
+.ob-key-inline-label {
+  flex: none;
 }
 
 .ob-key-url {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
-  color: var(--ui-muted);
+  color: var(--ui-sub);
   word-break: break-all;
 }
 
-.ob-copy-btn {
-  flex: none;
-  min-height: 28px;
-  padding: 3px 10px;
-  border-radius: 7px;
-  font-size: 12px;
+.ob-copy-inline {
+  min-height: 0;
+  padding: 1px 7px;
+  border: 1px solid var(--ui-line);
+  border-radius: 5px;
+  background: var(--ui-surface);
+  font-size: 11.5px;
+  color: var(--ui-sub);
 }
 
-.ob-copy-btn.is-copied {
-  background: var(--ui-brand-pale);
+.ob-copy-inline:hover:not(:disabled),
+.ob-copy-inline.is-copied {
   border-color: var(--ui-brand-line);
   color: var(--ui-brand-hover);
+  background: var(--ui-brand-pale);
 }
 
 .ob-input-row {

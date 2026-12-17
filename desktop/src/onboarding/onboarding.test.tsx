@@ -94,7 +94,7 @@ test("Step 1 保存 AI 调用 save_ai_provider_cmd 并派发 ai-settings-changed
   );
 
   await user.click(await screen.findByRole("button", { name: "通义千问" }));
-  expect(await screen.findByLabelText("2. 粘贴 通义千问 的 API Key")).toBeTruthy();
+  expect(await screen.findByLabelText("2. 填写 通义千问 API Key")).toBeTruthy();
   expect(screen.getByText("bailian.console.aliyun.com")).toBeTruthy();
 
   await user.click(screen.getByRole("button", { name: "DeepSeek" }));
