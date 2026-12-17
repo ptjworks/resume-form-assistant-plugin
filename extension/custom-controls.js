@@ -2641,7 +2641,8 @@
   }
   // 自制单选（#269 北森 phoenix-radio）和通用路线共用：选项怎么点、选中了没有。
   const CHECKED_TOKEN = /(?:^|[-_])checked$/i;
-  function optionTarget(node) { return clickTarget(node, el => Boolean(trim(el.textContent))); }
+  // 条目里正好一个单选圈、勾选框时点它（日历里的「至今」勾选框），否则点文字。
+  function optionTarget(node) { const hasText = el => Boolean(trim(el.textContent)); return optionMark(node, hasText) || clickTarget(node, hasText); }
   function isChecked(node) {
     if (node instanceof node.ownerDocument.defaultView.HTMLInputElement) return node.checked;
     return [node, ...node.querySelectorAll('[aria-checked], [class]')].some(el => el.getAttribute('aria-checked') === 'true'
