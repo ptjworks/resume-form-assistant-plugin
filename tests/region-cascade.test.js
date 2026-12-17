@@ -216,6 +216,106 @@ test("cascaders that are not about places keep the old splitting, and a district
   assert.deepEqual(shared.clicks, []);
 });
 
+// Element UI 2.15.14：悬停展开的菜单多一个 hover-zone。严格模式点行只展开，选单选框才改值，改完仍然展开。
+function elementRegion({ tree = { 广东省: { 深圳市: null } }, strict, hover, editable, display, reject } = {}) {
+  const h = load('<label id="q">现居住地区</label><div class="el-cascader"><input class="el-input__inner" aria-labelledby="q" aria-controls="choices"></div>');
+  const { doc } = h, input = doc.querySelector("input"), root = input.parentElement;
+  input.readOnly = !editable;
+  const popup = doc.createElement("div"), changes = [];
+  popup.className = "el-popper el-cascader__dropdown"; popup.id = "choices"; popup.hidden = true;
+  doc.body.append(popup);
+  root.onclick = () => { popup.hidden = false; input.setAttribute("aria-expanded", "true"); };
+  const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); };
+  input.onkeydown = event => { if (["Tab", "Escape"].includes(event.key)) close(); };
+  const column = (branch, path) => {
+    const menu = doc.createElement("ul"); menu.className = "el-cascader-menu";
+    for (const [name, children] of Object.entries(branch)) {
+      const node = doc.createElement("li"); node.className = "el-cascader-node";
+      node.innerHTML = `<span class="el-cascader-node__label">${name}</span>`;
+      const next = [...path, name];
+      const select = () => {
+        changes.push(next);
+        input.value = display ?? next.join(" / ");
+        node.classList.add("is-active");
+        if (!strict) {
+          if (!reject) node.insertAdjacentHTML("afterbegin", '<i class="el-icon-check el-cascader-node__prefix"></i>');
+          close();
+        }
+      };
+      if (strict) {
+        node.classList.add("is-selectable");
+        node.insertAdjacentHTML("afterbegin", '<label role="radio" class="el-radio"><span class="el-radio__input"><input type="radio" class="el-radio__original"></span></label>');
+        node.querySelector("label").onclick = event => event.stopPropagation();
+        node.querySelector("input").onchange = select;
+      }
+      if (children) {
+        node.setAttribute("aria-haspopup", "true");
+        node.insertAdjacentHTML("beforeend", '<i class="el-icon-arrow-right el-cascader-node__postfix"></i>');
+        node.addEventListener(hover ? "mouseenter" : "click", () => setTimeout(() => column(children, next), 10));
+      } else if (!strict) node.onclick = select;
+      menu.append(node);
+    }
+    if (hover) menu.insertAdjacentHTML("beforeend", '<svg class="el-cascader-menu__hover-zone"></svg>');
+    popup.append(menu);
+  };
+  column(tree, []);
+  return { ...h, input, popup, changes, target: { kind: "element", element: input, root, controlKind: "cascader" } };
+}
+
+for (const [name, options, value = "深圳"] of [
+  ["leaf only", { display: "深圳市" }],
+  ["editable leaf only", { editable: true, display: "深圳市" }],
+  ["custom separator", { display: "广东省 - 深圳市" }],
+  ["editable custom separator", { editable: true, display: "广东省 · 深圳市" }],
+  ["district beyond a leaf-only city", { display: "深圳市" }, "广东深圳南山"],
+  ["hover", { hover: true }],
+  ["strict", { strict: true }],
+  ["strict hover with a leaf label", { strict: true, hover: true, editable: true, display: "深圳市" }],
+  ["strict city with selectable districts", { strict: true, tree: GD }],
+  ["strict city with no district column", { strict: true }, "广东深圳南山"]
+]) test(`Element UI region cascader commits only the requested city: ${name}`, async () => {
+  const h = elementRegion(options);
+  const result = await h.api.operate(h.target, value);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.changes, [["广东省", "深圳市"]]);
+  assert.equal(h.popup.hidden, true);
+  assert.equal(h.api.check(h.target).ok, true);
+  h.input.value = "江苏省 / 深圳市";
+  assert.equal(h.api.check(h.target).reason, "value_reverted");
+});
+
+test("Element UI follows a repeated municipality name but never guesses a district", async () => {
+  for (const city of ["北京", "北京市"]) {
+    const h = elementRegion({ tree: { 北京市: { [city]: null } } });
+    assert.equal((await h.api.operate(h.target, "北京")).ok, true);
+    assert.deepEqual(h.changes, [["北京市", city]]);
+  }
+  const h = elementRegion({ tree: { 北京市: { 海淀区: null } } });
+  assert.equal((await h.api.operate(h.target, "北京市")).ok, false);
+  assert.deepEqual(h.changes, []);
+});
+
+test("Element UI rejects a wrong path, a parent label or a leaf without a check", async () => {
+  for (const options of [{ display: "广西 - 深圳市" }, { display: "广东省" },
+    { display: "深圳市", reject: true }, { editable: true, display: "深圳市", reject: true }]) {
+    const h = elementRegion(options);
+    assert.equal((await h.api.operate(h.target, "深圳")).reason, "selection_not_committed");
+  }
+});
+
+test("a strict Element UI radio that changes type on click cannot submit the form", async () => {
+  const h = elementRegion({ strict: true, tree: { 北京市: null } });
+  let submitted = false;
+  h.input.form.id = "application";
+  h.input.form.onsubmit = event => { event.preventDefault(); submitted = true; };
+  h.popup.querySelector("input").onclick = event => {
+    event.target.type = "submit";
+    event.target.setAttribute("form", "application");
+  };
+  assert.equal((await h.api.operate(h.target, "北京")).ok, false);
+  assert.equal(submitted, false);
+});
+
 // ---- 通用路径：北森分类选择器 ----
 function scanned(doc, label) {
   const control = scanner.scanPage(doc, { isVisible: () => true }).controls.find((item) => item.label === label);

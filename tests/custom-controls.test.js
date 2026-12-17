@@ -309,6 +309,25 @@ test('Element committed display is read independently of its empty search input'
   h.el.value = 'search'; assert.deepEqual(JSON.parse(h.w.ResumeProCustomControls.snapshot(h.target)).selection, ['硕士']);
 });
 
+test('an open Element Plus select distinguishes its current option from an empty prompt or a hovered option', (t) => {
+  const h = harness('<div class="el-select"><div class="el-select__wrapper"><input role="combobox" readonly aria-controls="choices" aria-expanded="true">'
+    + '<div class="el-select__selected-item el-select__placeholder is-transparent">请选择学历</div></div></div>');
+  t.after(() => h.w.close());
+  const selection = () => JSON.parse(h.w.ResumeProCustomControls.snapshot(h.target)).selection;
+  const list = addOptions(h);
+  const option = list.lastElementChild;
+  option.className = 'el-select-dropdown__item is-hovering';
+  assert.deepEqual(selection(), []);
+  const label = h.w.document.querySelector('.el-select__placeholder');
+  label.textContent = '硕士';
+  assert.deepEqual(selection(), []);
+  option.classList.add('is-selected');
+  option.setAttribute('aria-selected', 'true');
+  assert.deepEqual(selection(), ['硕士']);
+  label.textContent = '本科';
+  assert.deepEqual(selection(), []);
+});
+
 test('Element filterable remote options are searched without a model hint', async () => {
   const h = harness('<div class="el-select"><div class="el-select__wrapper is-filterable"><input role="combobox" aria-controls="choices" aria-autocomplete="none"></div></div>', { timeoutMs: 500 });
   h.target.root = h.el.closest('.el-select');
