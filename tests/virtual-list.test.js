@@ -260,6 +260,32 @@ function elementUi(choices, rendered, { scrollbar = 0 } = {}) {
   return { ...h, target, picked };
 }
 
+const splitChina = ["中国大陆", "中国香港", "中国澳门", "中国台湾", "其他"];
+for (const [label, mainlandChina, choices, picked, reason] of [
+  ["国家/地区", false, splitChina, [], "ambiguous_option"],
+  ["国籍", false, splitChina, [], "ambiguous_option"],
+  ["国籍", false, ["中国大陆", "其他"], [], "no_option_match"],
+  ["国家/地区", true, splitChina, ["中国大陆"]],
+  ["国籍", false, [...splitChina, "中国"], ["中国"]]
+]) {
+  test(`Element UI country: ${label} ${reason || picked[0]}`, async (t) => {
+    const h = fakeClock(elementUi(choices, choices.length));
+    t.after(() => h.w.close());
+    const result = await h.api.operate({ ...h.target, binding: { label, mainlandChina } }, "中国");
+    assert.deepEqual(h.picked, picked);
+    assert.equal(result.ok, !reason);
+    if (reason) assert.equal(result.reason, reason);
+  });
+}
+
+test("Element UI country: a partial list cannot establish ambiguity", async (t) => {
+  const h = fakeClock(elementUi([...splitChina, ...SCHOOLS], 10));
+  t.after(() => h.w.close());
+  const result = await h.api.operate({ ...h.target, binding: { label: "国籍", mainlandChina: false } }, "中国");
+  assert.deepEqual(h.picked, []);
+  assert.equal(result.reason, "no_option_match");
+});
+
 test("a list taller than what it drew is not complete even without a virtual-list class name", async () => {
   const h = elementUi(SCHOOLS, 10);
   const result = await h.api.operate(h.target, "北京大学");

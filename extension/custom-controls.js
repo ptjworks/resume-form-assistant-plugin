@@ -801,6 +801,17 @@
       if (!found) scroller.scrollTop = home;
     }
   }
+  // 国家/地区核对过证件后，包含关系只能解释为什么没选，不能用来另选一项。
+  function unmatchedOptionReason(list, value, helpers, partial) {
+    if (partial) return 'no_option_match';
+    const target = helpers.normalizeText(value);
+    const possible = list.filter(option => {
+      if (helpers.isPlaceholderOption(option)) return false;
+      const text = helpers.normalizeText(option.text);
+      return text.includes(target) || target.includes(text);
+    });
+    return possible.length > 1 ? 'ambiguous_option' : 'no_option_match';
+  }
   function countryOption(list, value, binding, helpers, partial = false) {
     const wanted = helpers.controlChoiceValue(binding, list, value);
     // 首屏之外可能还有单列的「中国」，看全之前只选原文。
@@ -808,7 +819,8 @@
     if (wanted === '') return { reason: 'ambiguous_option' };
     // 「中国大陆」的内部值也可能是「中国」，不能让它盖过已经核对过证件的选项文字。
     const hits = list.filter(option => !helpers.isPlaceholderOption(option) && helpers.isSameOptionText(option.text, wanted));
-    return hits.length === 1 ? { option: hits[0] } : { reason: hits.length ? 'ambiguous_option' : 'no_option_match' };
+    if (!hits.length) return { reason: unmatchedOptionReason(list, wanted, helpers, partial) };
+    return hits.length === 1 ? { option: hits[0] } : { reason: 'ambiguous_option' };
   }
   // partial：列表不全（见 partialList），或滚着看过、说不准看全了没有（见 scanList）。只认完全相同、归一化相同或同一个意思的
   // 另一种写法（#429，ai-helpers.js 的 OPTION_SYNONYMS）的一项，不靠「包含」去猜，几项都沾边也按没有匹配，好去搜索或滚着往下找。
@@ -820,14 +832,10 @@
     const index = helpers.findSelectOptionIndex(list, value, englishLevel);
     if (partial && index >= 0 && !same(list[index])) return { reason: 'no_option_match' };
     if (index < 0) {
-      const possible = list.filter(option => !helpers.isPlaceholderOption(option)).filter(option => {
-        const text = helpers.normalizeText(option.text), target = helpers.normalizeText(value);
-        return text.includes(target) || target.includes(text);
-      });
       if (allowEnglishSynonyms && list.filter(option => !helpers.isPlaceholderOption(option) && same(option)).length > 1) {
         return { reason: 'ambiguous_option' };
       }
-      return { reason: !partial && possible.length > 1 ? 'ambiguous_option' : 'no_option_match' };
+      return { reason: unmatchedOptionReason(list, value, helpers, partial) };
     }
     // Preserve native first-exact semantics, but never guess between indistinguishable
     // custom choices. Re-running the same resolver without the winner exposes ties.
