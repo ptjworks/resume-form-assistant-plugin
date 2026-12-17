@@ -302,6 +302,41 @@ test("mainland choice: country labels and evidence stay scoped to the applicant"
   }
 });
 
+for (const [labels, mainlandOnly] of [
+  [["中国 China", "美国 United States", "日本 Japan"], false],
+  [["中国（含港澳台）", "外国"], false],
+  [["中国大陆地区", "港澳台地区", "海外"], true]
+]) {
+  for (const id of [true, false]) {
+    test(`country fallback: ${labels[0]} ${id ? "with" : "without"} ID`, () => {
+      const resume = id ? [{ key: "证件类型", value: "身份证" }] : [];
+      const expected = mainlandOnly && !id ? -1 : 0;
+      for (const label of ["国籍", "国家/地区"]) {
+        const field = { label, inputType: "select", options: options(labels) };
+        const chosen = helpers.choiceValue(field, "中国", resume);
+        const control = helpers.controlChoiceValue({ label, mainlandChina: id }, field.options, "中国");
+        assert.equal(helpers.isValueValidForField(field, "中国", resume), expected >= 0);
+        assert.equal(helpers.findSelectOptionIndex(field.options, chosen), expected);
+        assert.equal(helpers.findSelectOptionIndex(field.options, control), expected);
+      }
+    });
+  }
+}
+
+test("country fallback: mainland qualifiers, ambiguity and standalone China", () => {
+  const choose = (labels, id = true) => helpers.controlChoiceValue({ label: "国籍", mainlandChina: id }, options(labels), "China");
+  for (const name of ["大陆地区", "内地地区", "中国内地地区", "中国大陆（不含港澳台）", "中国（大陆地区）", "Mainland China (PRC)"]) {
+    assert.equal(choose([name, "Hong Kong, China"]), name);
+  }
+  assert.equal(choose(["中国大陆地区", "内地（不含港澳台）"]), "");
+  assert.equal(choose(["中国大陆地区", "内地地区", "中国"]), "中国");
+  assert.equal(choose(["Mainland China (PRC)", "Japan"], false), null);
+  for (const label of ["中国（不含港澳台地区）", "中国大陆 Mainland China"]) {
+    const field = { label: "国籍", inputType: "radio", options: [label, "其他"] };
+    assert.equal(helpers.isValueValidForField(field, "中国", []), false);
+  }
+});
+
 test("findSelectOptionIndex: synonyms stay inside their own meaning", () => {
   const index = (list, value) => helpers.findSelectOptionIndex(options(list), value);
   // 学历和学位不混。

@@ -803,6 +803,15 @@ for (const [title, label, control, value, evidence, expected, choices = countrie
   ["non-mainland mobile", "国家/地区", "popup", "中国", { 证件类型: "身份证", 手机号码: "+852 51234567" }, ""],
   ["explicit Hong Kong", "国家/地区", "popup", "中国香港", { 证件类型: "身份证" }, "中国香港"],
   ["standalone China wins", "国家/地区", "popup", "中国", { 证件类型: "身份证" }, "中国", [...countries, "中国"]],
+  ...[true, false].flatMap(id => {
+    const evidence = id ? { 证件类型: "身份证" } : {};
+    const suffix = id ? "with ID" : "without ID";
+    return [
+      [`country fallback bilingual ${suffix}`, "国家/地区", "popup", "中国", evidence, "中国 China", ["中国 China", "美国 United States", "日本 Japan"]],
+      [`country fallback inclusive ${suffix}`, "国籍", "select", "中国", evidence, "中国（含港澳台）", ["中国（含港澳台）", "外国"]],
+      [`country fallback region ${suffix}`, "国籍", "popup", "中国", evidence, id ? "中国大陆地区" : "", ["中国大陆地区", "港澳台地区", "海外"]]
+    ];
+  }),
   ...["籍贯", "户口所在地", "现居住地"].map(label => [label, label, "popup", "中国", { 证件类型: "身份证" }, ""])
 ]) {
   test(`mainland choice: ${title}`, async (t) => {

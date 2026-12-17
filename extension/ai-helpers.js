@@ -2181,8 +2181,19 @@
   }
 
   const CHINA = /^(?:中国|中华人民共和国|china|prc|people'?srepublicofchina)$/;
-  const MAINLAND = /^(?:中国(?:大陆|内地|不含港澳台)|大陆|内地|mainlandchina|chinesemainland|chinamainland)$/;
+  const MAINLAND = /^(?:(?:中国)?(?:大陆|内地)|中国不含港澳台)(?:地区)?$/;
+  const MAINLAND_EN = /(?:mainlandchina|chinesemainland|chinamainland)$/;
   const countryName = text => normalizeText(String(text ?? "").normalize("NFKC"));
+
+  function mainlandOption(label) {
+    // 「中国（大陆）」的括号是名称的一部分，「中国大陆（不含港澳台）」的括号才是附注。
+    const text = String(label ?? "").normalize("NFKC");
+    return [text, text.replace(/\([^()]*\)\s*$/, "")].some(part => {
+      const name = countryName(part);
+      const chinese = name.replace(MAINLAND_EN, "");
+      return name && (!chinese || MAINLAND.test(chinese));
+    });
+  }
 
   function isChinaChoice(field, value) {
     if (!["select", "radio"].includes(field?.inputType) || field.multiple || field.cascade || field.cascadeGroup !== undefined
@@ -2214,15 +2225,21 @@
     return resident;
   }
 
-  function chinaOption(options, value, mainland) {
-    const labels = options.filter(option => !isPlaceholderOption(option))
-      .map(option => typeof option === "object" ? option?.text : option);
+  function chinaOption(options, value, mainland, control = false) {
+    const labelOf = option => typeof option === "object" ? option?.text : option;
+    const labels = options.filter(option => !isPlaceholderOption(option)).map(labelOf);
     const china = labels.filter(label => CHINA.test(countryName(label)));
     const exact = china.find(label => countryName(label) === countryName(value));
     if (exact) return exact;
-    // 单独一项 Mainland China 也能被 China 包含匹配，没证件时不能退回包含匹配。
-    const choices = china.length || !mainland ? china : labels.filter(label => MAINLAND.test(countryName(label)));
-    return choices.length > 1 ? "" : choices[0] ?? null;
+    const choices = china.length || !mainland ? china : labels.filter(mainlandOption);
+    if (choices.length) return choices.length === 1 ? choices[0] : "";
+    // 「中国 China」「中国（含港澳台）」仍可按包含关系选，只有落到大陆专用项时才需要证件。
+    const index = findSelectOptionIndex(options, value);
+    if (index < 0) return value;
+    const label = labelOf(options[index]);
+    if (!mainland && mainlandOption(label)) return null;
+    // 搜索、滚动后的控件还会按完整选项文字复核。
+    return control && label ? label : value;
   }
 
   function choiceValue(field, value, resumeFields) {
@@ -2261,7 +2278,7 @@
   // 上下文和 content.js 发给 worker 的字段一样：字段名、占位文字，加上控件自己的 name、id、aria-label（英文表的题目可能只写在这些上）。
   function controlChoiceValue(binding, options, value) {
     if (!binding) return value;
-    if (binding.mainlandChina !== undefined && CHINA.test(countryName(value))) return chinaOption(options, value, binding.mainlandChina);
+    if (binding.mainlandChina !== undefined && CHINA.test(countryName(value))) return chinaOption(options, value, binding.mainlandChina, true);
     const attr = (name) => binding.element?.getAttribute?.(name) || "";
     return choiceValue({ label: binding.label, placeholder: binding.placeholder, name: attr("name"), idAttr: binding.element?.id || "",
       ariaLabel: attr("aria-label"), inputType: "select", options }, value);

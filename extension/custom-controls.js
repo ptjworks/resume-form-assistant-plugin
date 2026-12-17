@@ -769,7 +769,10 @@
         break;
       }
       const list = seen.sort((a, b) => a.at - b.at);
-      if (ctx.entry?.binding?.mainlandChina !== undefined) value = h.helpers.controlChoiceValue(ctx.entry.binding, list, value);
+      if (ctx.entry?.binding?.mainlandChina !== undefined) {
+        value = h.helpers.controlChoiceValue(ctx.entry.binding, list, value);
+        if (value === '') return { reason: 'ambiguous_option' };
+      }
       const matched = match(list, value, h.helpers, true, englishLevel, true);
       if (!matched.option) return { reason: matched.reason };
       const wanted = matched.option;

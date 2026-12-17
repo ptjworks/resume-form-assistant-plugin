@@ -615,6 +615,17 @@ function fakeClock(h) {
   return h;
 }
 
+test("country fallback: a complete virtual list can confirm a bilingual label or expose two mainland choices", async (t) => {
+  for (const [first, last, expected] of [["中国 China", "日本 Japan", "中国 China"], ["大陆地区", "内地地区", ""]]) {
+    const h = fakeClock(scrollingAntd([first, ...Array.from({ length: 20 }, (_, i) => "其他 " + i), last]));
+    t.after(() => h.w.close());
+    const result = await h.api.operate({ ...h.target, binding: { label: "国籍", mainlandChina: true } }, "中国");
+    assert.equal(result.ok, Boolean(expected), result.reason);
+    if (!expected) assert.equal(result.reason, "ambiguous_option");
+    assert.deepEqual(h.picked, expected ? [expected] : []);
+  }
+});
+
 test("#481 a CET synonym on the first screen is only chosen after checking for options off screen", async (t) => {
   const choices = ["四级", "六级", ...Array.from({ length: 20 }, (_, i) => "其他等级 " + i)];
   for (const [last, expected, multiple] of [
