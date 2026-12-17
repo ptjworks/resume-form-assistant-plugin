@@ -4851,7 +4851,9 @@
           if (helpers?.inferFieldSemantic?.(field) === "id_number") continue;
           const same = resumeFields.filter(item => item?.value && (!customGroup || item.group !== customGroup) && (!siteGroup || item.group !== siteGroup)
             && normalize(item.key) === normalize(field.label));
-          if (same.length === 1) local.push(...(helpers?.filterValidMatches ? helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }]) : []));
+          if (same.length === 1 && helpers?.filterValidMatches) {
+            local.push(...helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }], resumeFields));
+          }
         }
         if (helpers?.completeGpaMatches && local.length) {
           const completed = helpers.completeGpaMatches(added, local, new Set(local.map(match => match.fieldId)));

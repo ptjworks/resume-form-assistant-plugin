@@ -31,6 +31,8 @@ const button = '<label id="question">学历</label><button type="button" role="c
 
 for (const [title, values, regions, expected] of [
   ['resident ID', { idType: '居民身份证' }, [], '中国大陆'],
+  ['resident ID with +0086', { idType: '居民身份证', phone: '+0086 13800138000' }, [], '中国大陆'],
+  ['resident ID with +00852', { idType: '居民身份证', phone: '+00852 51234567' }, [], ''],
   ['resident ID with separate regions', { idType: '居民身份证' }, ['中国香港', '中国澳门', '中国台湾'], '中国大陆'],
   ['no ID', {}, [], ''],
   ['no ID with separate regions', {}, ['中国香港', '中国澳门', '中国台湾'], ''],

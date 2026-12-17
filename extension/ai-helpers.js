@@ -2221,8 +2221,9 @@
       const text = String(item.value ?? "").normalize("NFKC").replace(/[\s()-]/g, "");
       if (type === "phone") {
         if (/固定电话|座机|办公电话|传真/.test(item.key)) continue;
+        const phone = text.replace(/^\+00/, "00");
         // 单个 0 也可能是国内座机区号或 086，不能仅凭位数排除大陆居民。
-        if (/^(?:\+|00)(?!86)\d/.test(text) || /^(?:85[23]\d{8}|8860?9\d{8})$/.test(text)) return false;
+        if (/^(?:\+|00)(?!86)\d/.test(phone) || /^(?:85[23]\d{8}|8860?9\d{8})$/.test(phone)) return false;
         continue;
       }
       if (/^8[123]\d{15}[\dxX]$/.test(text)) return false;
