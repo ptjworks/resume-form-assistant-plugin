@@ -773,11 +773,9 @@
         break;
       }
       const list = seen.sort((a, b) => a.at - b.at);
-      if (ctx.entry?.binding?.mainlandChina !== undefined) {
-        value = h.helpers.controlChoiceValue(ctx.entry.binding, list, value);
-        if (value === '') return { reason: 'ambiguous_option' };
-      }
-      const matched = match(list, value, h.helpers, true, englishLevel, true);
+      const matched = ctx.entry?.binding?.mainlandChina !== undefined
+        ? countryOption(list, value, ctx.entry.binding, h.helpers)
+        : match(list, value, h.helpers, true, englishLevel, true);
       if (!matched.option) return { reason: matched.reason };
       const wanted = matched.option;
       const locate = list => placed(list).find(({ option, at }) => keyOf(option) === wanted.key && Math.abs(at - wanted.at) < row / 2)?.option || null;
@@ -802,6 +800,15 @@
     } finally {
       if (!found) scroller.scrollTop = home;
     }
+  }
+  function countryOption(list, value, binding, helpers, partial = false) {
+    const wanted = helpers.controlChoiceValue(binding, list, value);
+    // 首屏之外可能还有单列的「中国」，看全之前只选原文。
+    if (wanted === null || (partial && !helpers.isSameOptionText(wanted, value))) return { reason: 'no_option_match' };
+    if (wanted === '') return { reason: 'ambiguous_option' };
+    // 「中国大陆」的内部值也可能是「中国」，不能让它盖过已经核对过证件的选项文字。
+    const hits = list.filter(option => !helpers.isPlaceholderOption(option) && helpers.isSameOptionText(option.text, wanted));
+    return hits.length === 1 ? { option: hits[0] } : { reason: hits.length ? 'ambiguous_option' : 'no_option_match' };
   }
   // partial：列表不全（见 partialList），或滚着看过、说不准看全了没有（见 scanList）。只认完全相同、归一化相同或同一个意思的
   // 另一种写法（#429，ai-helpers.js 的 OPTION_SYNONYMS）的一项，不靠「包含」去猜，几项都沾边也按没有匹配，好去搜索或滚着往下找。
@@ -1969,9 +1976,10 @@
       const partial = current => partialList(current, popup, ctx.popup);
       // 学历：列表是全的就交 educationChoice 选（选项只写层次也行）；列表不全只认同名，不猜，搜出来再选。
       const insistOriginal = items => education && (partial(items) || Boolean(original) && state.query === original);
-      // 首屏之外可能还有单列的「中国」，看全之前只选原文。
-      const wanted = items => insistOriginal(items) || (mainland !== undefined && partial(items)) ? desired[level] : wantedIn(items, level);
+      const country = items => countryOption(items, desired[level], ctx.entry.binding, h.helpers, partial(items));
+      const wanted = items => insistOriginal(items) ? desired[level] : wantedIn(items, level);
       const sameName = list => {
+        if (mainland !== undefined) return Boolean(country(list).option);
         const value = wanted(list);
         return list.some(option => !option.disabled && [option.text, option.value].some(text => sameText(text, value)));
       };
@@ -1981,6 +1989,7 @@
       // 联想框只选同名的一项（见 sameOption）：网页先给出的建议里没有，就打字再找；打字后还没有，交宿主按文本框写。
       const pick = items => {
         if (info.freeText) return sameOption(items, desired[level], h.helpers);
+        if (mainland !== undefined) return country(items);
         const value = wanted(items);
         if (value === null) return { reason: 'no_option_match' };
         if (!value) return { reason: 'ambiguous_option' };

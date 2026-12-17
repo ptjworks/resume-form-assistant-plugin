@@ -279,6 +279,17 @@ test("#481 an education level keeps an offered program-specific choice and separ
   }
 });
 
+for (const [key, value, allowed] of [
+  ["电话", "010-12345678", true], ["联系电话", "021 6123 4567", true], ["联系电话", "0755-88886666", true],
+  ["手机号码", "08613800138000", true], ["手机号码", "0086 13800138000", true], ["电话", "61234567", true],
+  ["手机号码", "+852 51234567", false], ["电话", "00 1 202 555 0199", false],
+  ["手机号码", "852 51234567", false], ["手机号码", "853 61234567", false], ["手机号码", "886 912345678", false]
+]) {
+  test(`mainland phone: ${key} ${value}`, () => {
+    assert.equal(helpers.hasMainlandId([{ key: "证件类型", value: "身份证" }, { key, value }]), allowed);
+  });
+}
+
 test("mainland choice: country labels and evidence stay scoped to the applicant", () => {
   const choose = (names, evidence, value = "China") => {
     const field = { fieldId: "cn", label: "国家/地区", inputType: "select", options: options(names) };
