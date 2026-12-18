@@ -2640,6 +2640,130 @@
       }
     }
   }
+  // #693 大易的专业和学校是普通受控输入框，只有在弹窗里选中并确定才会提交名称和编码。
+  function dialogTrigger(el) {
+    return el?.tagName === 'INPUT' && el.type === 'text' && !el.readOnly && !el.disabled
+      && (el.getAttribute?.('aria-haspopup') === 'dialog' || /选择|选取|\b(?:choose|select|pick)\b/i.test(el.placeholder))
+      && !el.closest(antd(el, ROOTS + ', .el-autocomplete, [role="combobox"], [aria-autocomplete]'));
+  }
+  function dialogButton(dialog, action, h) {
+    const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]')).filter(node => {
+      const label = (trim(node.textContent) || node.getAttribute('aria-label') || '').replace(/\s/g, '');
+      if (action === 'close') return (node.matches(antd(node, '.ant-modal-close, .el-dialog__headerbtn'))
+        || /^(?:关闭|close|×)$/i.test(label)) && h.visible(node);
+      return (action === 'ok' ? CONFIRM_TEXT : /^(?:取消|cancel)$/i).test(label) && h.visible(node);
+    });
+    return buttons.length === 1 ? buttons[0] : null;
+  }
+  function dialogOptions(dialog, h) {
+    const rows = dialog.querySelectorAll('[role="option"], .school-list > .school-item, ul > li, ol > li, .search-results > .item, .result-list > .item');
+    return Array.from(rows).filter(node => h.visible(node) && !node.closest('a[href], button, [role="button"]'))
+      .map(node => ({ node, text: node.textContent.trim() }))
+      .filter(item => item.text && !GENERIC_EMPTY.test(item.text));
+  }
+  function dialogValueMatches(text, wanted) {
+    const name = String(wanted ?? '').trim();
+    const shown = text.trim();
+    if (!name || !shown.startsWith(name)) return false;
+    if (shown === name) return true;
+    const suffix = shown.slice(name.length).trim();
+    return Boolean(suffix.slice(1, -1).trim()) && /^(?:\([^()（）]+\)|（[^()（）]+）)$/.test(suffix);
+  }
+  function dialogMatch(rows, wanted) {
+    const exact = rows.filter(row => row.text === wanted);
+    const matches = exact.length ? exact : rows.filter(row => dialogValueMatches(row.text, wanted));
+    return matches.length === 1 ? matches[0] : { reason: matches.length ? 'ambiguous_option' : 'no_option_match' };
+  }
+  async function pickDialog(ctx, raw, h) {
+    const el = ctx.el, doc = el.ownerDocument, previous = el.value, wanted = raw.trim();
+    const selector = antd(doc, 'dialog[open], [role="dialog"], [aria-modal="true"], .ant-modal-wrap, .el-dialog, .modal');
+    const dialogs = () => Array.from(doc.querySelectorAll(selector)).filter(h.visible);
+    const before = new Set(dialogs());
+    const opened = () => {
+      const fresh = dialogs().filter(node => !before.has(node) && !node.contains(el));
+      return fresh.filter(node => !fresh.some(other => other !== node && other.contains(node)));
+    };
+    // 只用于回收这次点击打开的弹窗。即使用户停止或原输入框已卸载，也要能点取消、等退场。
+    const cleanup = { el: doc.documentElement, nodes: [doc.documentElement], options: {} };
+    // 有的控件在 mousedown 就展开；即使 click 被停止，也要查刚刚打开的弹窗。
+    const reason = h.click(el, ctx);
+    const opening = await h.waitUntil(cleanup, doc.documentElement, opened, list => list.length || reason, POPUP_LEAVE_MS);
+    if (reason && !opening.value?.length) return { reason };
+    if (opening.reason) return opening.reason === 'verification_timeout' ? null : opening;
+    const dialog = opening.value[0];
+    const gone = (layer = dialog) => !layer.isConnected || !h.visible(layer);
+    const button = action => dialogButton(dialog, action, h);
+    const until = (read, limit, failure) => h.waitUntil(ctx, dialog, read, Boolean, limit)
+      .then(answer => answer.reason === 'verification_timeout' ? { reason: failure } : answer);
+    try {
+      if (opening.value.length !== 1) return { reason: 'ambiguous_popup' };
+      if (reason) return { reason };
+      const ready = await until(() => {
+        const inputs = Array.from(dialog.querySelectorAll('input')).filter(input => ['text', 'search'].includes(input.type)
+          && !input.readOnly && !input.disabled && h.visible(input));
+        const search = inputs[0];
+        if (inputs.length !== 1 || !(search.matches('input[type="search"], [role="searchbox"]')
+          || search.closest('.search-bar, [role="search"], .school-wrap') || /搜索|查询|search/i.test(search.placeholder))) return null;
+        return button('ok') && (button('cancel') || button('close')) && search;
+      }, POPUP_LEAVE_MS, 'options_not_rendered');
+      if (ready.reason) return ready;
+      const search = ready.value;
+      // 学校页初始已有按省份浏览的列表，搜索后必须看到新结果，不能在防抖期间选中默认项。
+      const initial = new Map(dialogOptions(dialog, h).map(row => [row.node, row.text]));
+      const lists = () => Array.from(dialog.querySelectorAll('.school-list, [role="listbox"], .search-results, .result-list, ul, ol')).filter(h.visible);
+      const beforeSearch = new Set(lists());
+      h.focus(search);
+      const stopped = h.stop(ctx);
+      if (stopped || el.value !== previous) return { reason: stopped || 'value_changed' };
+      h.type(search, wanted, ctx);
+      let emptyList = false;
+      const results = await until(() => {
+        emptyList = false;
+        if (gone() || search.value !== wanted || Array.from(dialog.querySelectorAll(antd(dialog,
+          '[aria-busy="true"], .ant-spin-spinning'))).some(h.visible)) return null;
+        const rows = dialogOptions(dialog, h);
+        if (rows.some(row => initial.get(row.node) !== row.text)) return rows;
+        // 空壳可能比数据先到。明确的空状态可直接返回，否则等到截止再区分空列表和未渲染。
+        emptyList = !rows.length && lists().some(node => !beforeSearch.has(node));
+        if (emptyList && Array.from(dialog.querySelectorAll(antd(dialog, '.ant-empty, .empty, [role="status"]')))
+          .some(node => h.visible(node) && (node.matches(antd(node, '.ant-empty')) || GENERIC_EMPTY.test(trim(node.textContent))))) return [];
+        return null;
+      }, 3000, 'options_not_rendered');
+      if (results.reason === 'options_not_rendered' && emptyList) return { reason: 'no_option_match' };
+      if (results.reason) return results;
+      const match = dialogMatch(results.value, wanted);
+      if (match.reason) return match;
+      const marked = node => node.matches('[aria-selected="true"], [aria-checked="true"]')
+        || (!node.hasAttribute('aria-selected') && !node.hasAttribute('aria-checked') && node.matches('.active, .selected, .is-selected'));
+      if (marked(match.node)) return { reason: 'selection_not_committed' };
+      const pick = h.click(match.node, ctx);
+      if (pick) return { reason: pick };
+      // 选项可能随 React 重绘；重新读取，不能把其他条目的选中态当作这次选择。
+      const selected = () => {
+        const rows = dialogOptions(dialog, h);
+        const active = rows.filter(row => marked(row.node));
+        return !gone() && active.length === 1 && active[0].text === match.text && dialogMatch(rows, wanted) === active[0];
+      };
+      const checked = await until(selected, POPUP_LEAVE_MS, 'selection_not_committed');
+      if (checked.reason) return checked;
+      const ok = button('ok');
+      if (!ok || el.value !== previous) return { reason: ok ? 'value_changed' : 'selection_not_committed' };
+      ctx.options.beforeDismiss?.();
+      const commit = h.click(ok, ctx, true, () => el.value === previous && selected());
+      if (commit) return { reason: commit };
+      const saved = await until(() => gone() && el.value === match.text, POPUP_LEAVE_MS, 'selection_not_committed');
+      return saved.reason ? saved : { text: match.text };
+    } finally {
+      if (opening.value.some(layer => !gone(layer))) ctx.options.beforeDismiss?.();
+      for (const layer of opening.value) {
+        for (const action of ['cancel', 'close']) {
+          if (gone(layer)) break;
+          const dismiss = dialogButton(layer, action, h);
+          if (dismiss && !h.click(dismiss, cleanup)) await h.waitUntil(cleanup, doc.documentElement, () => gone(layer), Boolean, POPUP_LEAVE_MS);
+        }
+      }
+    }
+  }
   // #301 #417 只读文本框写不上（智联 Element 的 el-input 配网页自己的选择器）时，收起聚焦它时网页打开的对话框或浮层。
   // before 是聚焦前看得见的（见 openLayers）：只收之后新冒出来、不装着这个框的一块；冒出几块、拿不准就不动。
   // 框在对话框、抽屉里时不按 Esc（见 DIALOGS），只在那层里、框旁边按下、松开一次；不在的在框上按 Esc
@@ -2780,6 +2904,6 @@
       || String(el.getAttribute('class') || '').split(/\s+/).some(token => CHECKED_TOKEN.test(token)));
   }
   scope.ResumeProCustomControls = { describe, acceptsFreeText, snapshot, hasExistingValue, pickPeriod, periodShown, readSelection, visiblePopups, optionTarget, isChecked, run, suggest, libraryVersion,
-    openLayers, dismissOpened, pickRange, leaveRange, pickBossDate,
+    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, pickDialog, pickRange, leaveRange, pickBossDate,
     matchOption: match, sameOption, dismissLayer: leaveCalendar, shownDate, dateTarget, yearOf, monthOf, yearMonthOf };
 })(typeof self !== 'undefined' ? self : globalThis);

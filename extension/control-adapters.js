@@ -132,7 +132,7 @@
     }
     function focus(el) { if (deps.focus) deps.focus(el); else el.focus?.(); }
     function blur(el) { if (deps.blur) deps.blur(el); else el.blur?.(); }
-    function click(el, ctx, committing = false) {
+    function click(el, ctx, committing = false, stillSelected) {
       const reason = stop(ctx, true);
       if (reason) return reason;
       const disabled = () => el.disabled || Boolean(el.closest?.(antd(el, '[aria-disabled="true"], .ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled')))
@@ -164,6 +164,7 @@
       if (ViewMouseEvent) dispatch(new ViewMouseEvent('mouseup', { bubbles: true }));
       const beforeActivation = stop(ctx, true);
       if (beforeActivation || el.isConnected === false) return beforeActivation || 'element_disconnected';
+      if (stillSelected && !stillSelected()) return 'selection_not_committed';
       if (submits() || navigates()) return 'unsupported_control';
       if (disabled()) return 'control_disabled';
       // Native activation emits trusted input/change even when .click() itself is
@@ -367,6 +368,12 @@
       // #301 #417 只读的框：聚焦之前记下看得见的对话框、浮层，写不上时收起聚焦后网页打开的那一块（见末尾）。
       const readonly = !shown && ctx.el.readOnly === true;
       const layersBefore = readonly ? scope.ResumeProCustomControls?.openLayers?.(ctx.el.ownerDocument, visible) || null : null;
+      const dialogCandidate = !shown && ctx.kind === 'text' && expected.trim()
+        && scope.ResumeProCustomControls?.dialogTrigger?.(ctx.el);
+      if (dialogCandidate && scope.ResumeProCustomControls.dialogValueMatches(previous, expected)) {
+        shown = true;
+        expected = previous;
+      }
       if (!shown && !await deps.runTextLifecycle(ctx.el, typed, false, guard, didWrite, {
         beforeBlur: ctx.options.beforeDismiss
       })) return result(false, stop(ctx) || 'value_changed', ctx);
@@ -448,6 +455,21 @@
             normalized: deps.normalizeText(ctx.el, dateRetry.value),
             savedCurrent: saved.current
           };
+        }
+      }
+      // #693 有选择提示、整段退回且没出建议的框，点一次看是否打开搜索弹窗。没弹窗仍按原来的联想框处理。
+      if (!shown && dialogCandidate && rejected(verdict.reason) && !sequential && !dateCandidate
+        && current === previous && !ctx.options.sawOverlay?.() && !ctx.el.readOnly && !ctx.el.disabled) {
+        const picked = await scope.ResumeProCustomControls.pickDialog(ctx, typed, host);
+        stopped = stop(ctx);
+        if (stopped || picked?.reason) return result(false, stopped || picked.reason, ctx);
+        if (picked) {
+          expected = picked.text;
+          await deps.waitTextCommit();
+          stopped = stop(ctx);
+          if (stopped) return result(false, stopped, ctx);
+          verdict = deps.inspectText(ctx.el, expected, true);
+          afterRollback = refusedText = false;
         }
       }
       if (!shown && plainInput && (afterRollback || refusedText) && scope.ResumeProCustomControls?.suggest) {
