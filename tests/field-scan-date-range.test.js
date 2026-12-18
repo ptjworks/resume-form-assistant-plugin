@@ -561,3 +561,79 @@ test("#698 PR #701 review round 2: a control inserted between a pair matched by 
     assert.deepEqual(internship.map((control) => scanner.isBindingCurrent(control, doc, { isVisible })), [false, false], extra);
   }
 });
+
+// #709 中信：工作经历弹窗里第一题只写「时间」，两个 Element 月份框中间没有连接字。
+function citicDialog(t, section = "工作经历") {
+  const month = `<div class="el-date-editor el-input el-input--small el-input--prefix el-input--suffix el-date-editor--month">
+    <input type="text" autocomplete="off" name="" placeholder="请选择年月" class="el-input__inner">
+    <span class="el-input__prefix"><i class="el-input__icon el-icon-date"></i></span><span class="el-input__suffix"></span></div>`;
+  const item = (label, content) => `<div class="el-form-item"><label class="el-form-item__label">${label}</label>
+    <div class="el-form-item__content">${content}</div></div>`;
+  const doc = new JSDOM(`<!doctype html><body><div class="el-dialog__wrapper">
+    <div role="dialog" aria-modal="true" aria-label="${section}" class="el-dialog">
+      <div class="el-dialog__header"><span class="el-dialog__title">${section}</span>
+        <button type="button" aria-label="Close" class="el-dialog__headerbtn"><i class="el-dialog__close el-icon el-icon-close"></i></button></div>
+      <div class="el-dialog__body"><form class="el-form"><div class="createFormSection-right">
+        <div class="el-form-item"><div class="el-form-item__content">
+          ${item("时间", `<div class="block">${month}${month}</div>`)}
+          ${["单位", "部门", "岗位"].map((label) => item(label, '<div class="el-input"><input type="text" class="el-input__inner"></div>')).join("")}
+          ${item("职责概述", '<div class="el-textarea"><textarea class="el-textarea__inner"></textarea></div>')}
+          <button disabled type="button" class="el-button el-button--text is-disabled"><span>请填写下一条</span></button>
+        </div></div>
+      </div></form></div>
+      <div class="el-dialog__footer"><button>取消</button><button>确定</button></div>
+    </div></div></body>`).window.document;
+  t.after(() => doc.defaultView.close());
+  return doc;
+}
+
+test("#709 month pickers under 时间 in the CITIC work dialog take opposite ends and share the other fields' group", (t) => {
+  const doc = citicDialog(t);
+  const { controls } = scan(doc);
+  const pickers = controls.filter((control) => control.controlKind === "date-picker");
+  assert.deepEqual(pickers.map((control) => [control.label, control.rangePart, control.group]), [
+    ["时间（开始）", "开始", "工作经历"], ["时间（结束）", "结束", "工作经历"]
+  ]);
+  assert.deepEqual(controls.filter((control) => control.controlKind !== "date-picker").map(row), [
+    ["单位", "工作经历"], ["部门", "工作经历"], ["岗位", "工作经历"], ["职责概述", "工作经历"]
+  ]);
+  assert.deepEqual(pickers.map((control) => helpers.rangeDateValue("2019.09-2023.06", control.label)), ["2019.09", "2023.06"]);
+});
+
+test("#709 a generic 时间 question outside an experience section does not pair its pickers", (t) => {
+  for (const section of ["基本信息", "实习意向"]) {
+    const doc = citicDialog(t, section);
+    const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+    assert.deepEqual(pickers.map((control) => control.rangePart), ["", ""], section);
+  }
+});
+
+test("#709 both bindings expire when the shared 时间 question changes to 出生日期", (t) => {
+  const doc = citicDialog(t);
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  const current = () => pickers.map((control) => scanner.isBindingCurrent(control, doc, { isVisible }));
+  assert.deepEqual(current(), [true, true]);
+  doc.querySelector(".el-form-item__label").textContent = "出生日期";
+  assert.deepEqual(current(), [false, false]);
+});
+
+test("#709 only a previously paired picker may lose its placeholder", (t) => {
+  const doc = citicDialog(t);
+  const pickers = scan(doc).controls.filter((control) => control.controlKind === "date-picker");
+  doc.querySelector(".el-date-editor input").removeAttribute("placeholder");
+  assert.deepEqual(pickers.map((control) => scanner.isBindingCurrent(control, doc, { isVisible })), [true, true]);
+  assert.ok(!scan(doc).controls.some((control) => control.rangePart));
+});
+
+test("#709 日期 and 年月 also pair matching inputs without placeholders in experience sections", (t) => {
+  for (const [section, question] of [["教育背景", "年月"], ["社会实践", "日期"]]) {
+    const doc = new JSDOM(`<!doctype html><body><form><h3>${section}</h3>
+      <label>${question}</label><input type="month"><span>至</span><input type="month">
+      </form></body>`).window.document;
+    t.after(() => doc.defaultView.close());
+    const { controls } = scan(doc);
+    assert.deepEqual(controls.map(row), [[`${question}（开始）`, section], [`${question}（结束）`, section]]);
+    doc.querySelector("h3").textContent = "基本信息";
+    assert.deepEqual(controls.map((control) => scanner.isBindingCurrent(control, doc, { isVisible })), [false, false]);
+  }
+});
