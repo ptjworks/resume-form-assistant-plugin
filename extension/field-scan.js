@@ -1312,32 +1312,41 @@
 
   // 题目问的是一段时间（「起止时间」「在校时间」「实习时间」「项目时间」），不是某一天（「出生日期」「到岗时间」「可面试日期」）。
   const SPAN_QUESTION = /起止|起讫|始末|期间|时段|时间段|区间|(?:在校|在读|就读|学习|实习|工作|任职|在职|项目|服役|培训|活动|经历)(?:时间|日期|年月)|\b(?:period|duration)\b/i;
+  const SHORT_DATE_QUESTION = /^(?:时间|日期|年月)$/;
+  const EXPERIENCE_SECTION = /^(?:添加|新增|编辑|修改)?(?:工作|任职|实习|教育|在校|校园|项目|培训|社会实践)(?:经历|经验|背景)?(?:[-－_]?\d+)?$/;
   // 日期框是哪一种：Element 的 el-date-editor--month、--date、--time 这类修饰类名。
   const PICKER_MODE = /--(?:dates?|datetime|time|time-select|months?|years?|week|quarter)$/i;
   function pickerMode(root) {
     return classTokens(root).filter((token) => PICKER_MODE.test(token)).sort().join(" ");
   }
 
-  // 按位置认出哪一头的起止两个日期框（#698）：填写前核对时照样按 pairedByPosition 重新认，不拿记下的哪一头兜底。
+  // 按位置认出哪一头的起止两个日期框（#698）：填写前核对时照样按位置重新认，不拿记下的哪一头兜底。
   // 和 DATE_QUESTIONS 一样按交出去的控件对象记，不放在控件对象上。
   const POSITIONAL_PAIRS = new WeakSet();
 
   // #698 两个框的占位都不说哪一头（Element 默认的「选择日期」）时，下面几条都成立才按位置认第一个是开始、第二个是结束：
-  //  · 题目问的是一段时间、又不说哪一头；
+  //  · 题目问的是一段时间、又不说哪一头，或是经历区块里的「时间」「日期」「年月」（#709）；
   //  · 两个框是同一种：同一种输入、同一种日期框，占位一样（选好值后占位没了的那个不比）。日期框配时间框的「活动时间」不算；
   //  · 中间只有「至」「-」这类连接字。「出生日期 [框] 入学日期 [框]」是挨在一起的两道题，不这样配；
   //  · 框自己的占位、aria-label、name、id 不说另一头：填写时这几样和题目一起读（ai-helpers.js 的 questionHint），
   //    两个框占位都是「入学日期」时，第二个就成了「起止时间（结束） 入学日期」，两头都有，取不出值。
-  function pairedByPosition(found, roots, skip, question, ctx) {
+  function positionalPairScope(control, found, roots, skip, question, ctx) {
+    if (!question || namesEnd(question.text)) return null;
     const [first, second] = found.members;
-    if (pickerSide(first) || pickerSide(second)) return false;
+    if (pickerSide(first) || pickerSide(second)) return null;
     const hint = (el) => ["placeholder", "aria-label", "name", "id"].map((name) => attr(el, name)).join(" ");
-    if (END_WORDS.test(hint(first)) || START_WORDS.test(hint(second))) return false;
+    if (END_WORDS.test(hint(first)) || START_WORDS.test(hint(second))) return null;
     const [one, two] = [attr(first, "placeholder"), attr(second, "placeholder")];
-    if (inputType(first) !== inputType(second) || pickerMode(roots[0]) !== pickerMode(roots[1]) || (one && two && one !== two)) return false;
-    if (!question || !SPAN_QUESTION.test(question.text) || namesEnd(question.text)) return false;
-    return !usefulSegments(textSegments(found.node, ctx, new Set(skip)), []).some((segment) => isBefore(roots[0], segment.node)
-      && isBefore(segment.node, roots[1]) && !RANGE_SEPARATOR.test(segment.text));
+    if (inputType(first) !== inputType(second) || pickerMode(roots[0]) !== pickerMode(roots[1]) || (one && two && one !== two)) return null;
+    if (usefulSegments(textSegments(found.node, ctx, new Set(skip)), []).some((segment) => isBefore(roots[0], segment.node)
+      && isBefore(segment.node, roots[1]) && !RANGE_SEPARATOR.test(segment.text))) return null;
+    if (SPAN_QUESTION.test(question.text)) return found.node;
+
+    // #709 短题目本身看不出起止。初次配对要求占位相同或都没有，核对时允许选好值的一头丢了占位。
+    if (!SHORT_DATE_QUESTION.test(question.text) || (one !== two && !POSITIONAL_PAIRS.has(control))) return null;
+    // 只有这两格时 dateScope 可能连区块标题也包进去了。两格都从第一格往外找区块，跳过它们共用的题目。
+    const section = findSection({ question: roots[0] }, ctx, new Set([question.labelEl])).text;
+    return EXPERIENCE_SECTION.test(recordSection({ section })) ? roots[0] : null;
   }
 
   // 开始、结束两个单独的日期框。填写前核对时（控件上已经记着是哪一头）占位文字没了的那一个按位置算。
@@ -1352,8 +1361,8 @@
     const skip = [...roots, ...found.toggles];
     const question = dateQuestion(scopeLead(found.node, skip, roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
     const sides = found.members.map(pickerSide);
-    const byPosition = pairedByPosition(found, roots, skip, question, ctx);
-    if (byPosition) {
+    const pairScope = positionalPairScope(control, found, roots, skip, question, ctx);
+    if (pairScope) {
       sides[0] = "开始";
       sides[1] = "结束";
     } else if (control.rangePart && !POSITIONAL_PAIRS.has(control)) {
@@ -1363,8 +1372,8 @@
     if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
     // 只有「项目时间」「起止时间」这类不说哪一头的才两格共用，题目后面加「（开始）」「（结束）」。
     if (question && !namesEnd(question.text)) {
-      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node,
-        rangePart: sides[index], byPosition };
+      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: pairScope || found.node,
+        rangePart: sides[index], byPosition: Boolean(pairScope) };
     }
     // 题目说了开始或结束：再加「（结束）」，题目里两头都有，填写时（spanSide）取不出哪一头。题目元素照样认领（labelEl），
     // 不让它被当成后面字段的区块标题；原来的题目另外记下（questionText），填写前核对时题目换了就不认。
@@ -1923,6 +1932,8 @@
     const ctx = makeContext(doc || control.item.ownerDocument, options);
     if (hasForeignControl(control.item, control.root, ctx)) return false;
     const resolved = resolveLabel(control, control.item, ctx);
+    // 不能把单独读到的同名题目（如区块改名后第一格旁的「时间」）和旧的哪一头拼回去。
+    if (POSITIONAL_PAIRS.has(control) && !resolved.rangePart) return false;
     // 只靠占位文字的下拉选好值后占位文字会消失（#301 Moka 年 / 月）：没冒出别的题目就还是同一个。文本框不放宽。
     if (control.labelSource === "placeholder") return resolved.source === "placeholder"
       || (["custom-select", "cascader"].includes(control.controlKind) && resolved.source === "none");
