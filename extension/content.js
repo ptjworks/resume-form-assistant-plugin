@@ -5171,9 +5171,8 @@
           if (entry && !match.blocked && !pageFilled.has(entry) && hasExistingValue(entry)) {
             // #674 自动接着的深度分析只填空着的题：等 AI 时用户刚填上的保留，不问要不要覆盖。
             if (deep?.onlyEmpty) { keep(match); continue; }
-            // #693 同名项不用问覆盖，仍要交给控件层核对显示值和页面校验结果。
-            const alreadySelected = entry.controlKind === "text" && self.ResumeProCustomControls?.dialogTrigger?.(entry.element)
-              && self.ResumeProCustomControls.dialogValueMatches(entry.element.value, match.value);
+            // #693 大易、#710 中建同名项不用问覆盖，仍要交给控件层核对显示值和页面校验结果。
+            const alreadySelected = self.ResumeProCustomControls?.dialogAlreadySelected?.(entry, match.value);
             if (!alreadySelected && !parsedBySite(entry)) occupied.add(entry);
           }
           later.push(match);
@@ -7004,7 +7003,7 @@
   // 页头页脚的不算）。都只给侧栏诊断、零字段提示和深度分析入口用，不进上报。
   function scanStats(scans, fields) {
     const list = scans || fillDocuments().map(({ doc }) => ({ doc, scan: null, before: 0 }));
-    const all = list.flatMap(({ doc, scan }) => [...doc.querySelectorAll("input, select, textarea"), ...(scan?.bossRoots || [])])
+    const all = list.flatMap(({ doc, scan }) => [...doc.querySelectorAll("input, select, textarea"), ...(scan?.bossRoots || []), ...(scan?.hcRoots || [])])
       .filter((element) => !element.closest?.(`#${SIDEBAR_ID}`));
     let typeHidden = 0;
     let nonFillable = 0;
@@ -7014,7 +7013,8 @@
       const type = isInputElement(element) ? String(element.type || "").toLowerCase() : "";
       if (type === "hidden") typeHidden += 1;
       else if (["file", "button", "submit", "reset", "image"].includes(type)) nonFillable += 1;
-      else if (element.disabled || (self.ResumeProIsBossCampus(element.ownerDocument?.location?.hostname)
+      else if (element.disabled || self.ResumeProFieldScan?.hcSelectorBlockReason?.(element)
+        || (self.ResumeProIsBossCampus(element.ownerDocument?.location?.hostname)
         && (element.closest?.("form.ui-form .form-item.lock") || element.matches?.(".ui-select.ui-select-disabled, .ui-select[aria-disabled='true']")))) disabled += 1;
       else if (isVisible(element)) visible += 1;
     }

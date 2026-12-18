@@ -92,6 +92,10 @@
           if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
           if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled'))) return 'control_disabled';
           if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
+          if (info.library === 'hc') {
+            const reason = scope.ResumeProFieldScan?.hcSelectorBlockReason(root);
+            if (reason) return reason;
+          }
         }
       }
       if (ctx.kind === 'date' && ['date', 'month', 'datetime-local', 'time', 'week'].includes(ctx.el.type) && ctx.el.readOnly) return 'unsupported_control';

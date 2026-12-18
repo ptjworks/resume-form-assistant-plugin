@@ -7,7 +7,9 @@
   const COMBO_TRIGGER = "[role='combobox'], button[aria-haspopup='listbox']";
   const STANDARD_CONTROL = `input, textarea, select, ${COMBO_TRIGGER}`;
   const STRUCTURED_SELECT = ".ui-select:has(> .ui-select-selection)";
-  const CONTROL_SELECTOR = `${STANDARD_CONTROL}, ${STRUCTURED_SELECT}`;
+  // #710 中建的下拉没有 input，普通输入和日期也用 component-container，只认这个标签的直属容器。
+  const HC_SELECT = "hc-super-selector:has(> .component-container)";
+  const CONTROL_SELECTOR = `${STANDARD_CONTROL}, ${STRUCTURED_SELECT}, ${HC_SELECT}`;
   const NON_CONTROL_TYPES = new Set(["hidden", "button", "submit", "reset", "image"]);
   const DATE_TYPES = new Set(["date", "month", "time", "datetime-local", "week"]);
   // 这几类控件的自带文字是选项本身，不能当题目。
@@ -26,7 +28,7 @@
     "page-header", "global-header", "app-header", "main-header", "layout-header", "ant-layout-header", "el-header",
     "top-nav", "main-nav", "menu-bar"]);
   // layui 的选项列表 dl 在组件根 .layui-form-select 里面（#301）。
-  const POPUP_SELECTOR = "[role='listbox'], [role='tree'], [role='menu'], [role='option'], .layui-form-select > dl";
+  const POPUP_SELECTOR = "[role='listbox'], [role='tree'], [role='menu'], [role='option'], .layui-form-select > dl, hc-dialog[name='hc-super-selector']";
   const POPUP_TOKEN = /[-_](?:dropdown|popper|popover|popup)(?:[-_]?(?:menu|panel|content|wrapper|list|inner))?$|^(?:dropdown-menu|popper|popover)$/i;
   // #301 简道云表单的日期框：.fx-form-datetime 里的 .x-datetime（类名不带 date-picker）。
   const DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime";
@@ -109,6 +111,7 @@
 
   function isControlElement(el, ctx) {
     if (!el) return false;
+    if (el.tagName === "HC-SUPER-SELECTOR") return el.matches(HC_SELECT);
     if (bossItem(el, ctx) && el.closest(".combo-input-container > .ui-dropmenu")) return false;
     const select = structuredSelect(el);
     if (!select && el.matches(STRUCTURED_SELECT) && !el.matches(STANDARD_CONTROL)) return false;
@@ -389,6 +392,7 @@
 
   // 自定义下拉、级联、自动完成：取最外层像组件根、又只装着这个控件的祖先。
   function customSelectRoot(el, ctx) {
+    if (el.tagName === "HC-SUPER-SELECTOR") return el;
     const cascader = bossItem(el, ctx) && el.closest(".ui-cascader2");
     if (cascader && el.matches("input:not(.ui-cascader2__search-input)")) return cascader;
     const select = structuredSelect(el);
@@ -1850,13 +1854,25 @@
       skipped,
       sources,
       bossRoots,
+      hcRoots: allControls.filter(el => el.tagName === "HC-SUPER-SELECTOR"),
       fault,
       unreadable
     };
   }
 
+  // #710 中建单选的 ng-class 也含 options.multi，只认明确的多选配置。绑定变量的要等弹层打开再看操作栏。
+  function hcSelectorBlockReason(el) {
+    if (el.tagName !== "HC-SUPER-SELECTOR") return "";
+    if (el.closest("hc-form-component.read-only") || el.matches("[disabled], [aria-disabled='true']")
+      || el.querySelector(":scope > .component-container > .input-icon.ng-hide")) return "control_disabled";
+    if (el.matches("[multiple], [multi]:not([multi='false'])")
+      || /(?:^|[{,])\s*["']?multi["']?\s*:\s*true\b/.test(attr(el, "options"))) return "unsupported_control";
+    return "";
+  }
+
   function isDisabledControl(control, ctx) {
     return control.elements.every((el) => el.disabled)
+      || Boolean(hcSelectorBlockReason(control.root))
       || bossItem(control.root, ctx)?.classList.contains("lock")
       || (structuredSelect(control.root) === control.root && control.root.matches(".ui-select-disabled, [aria-disabled='true']"));
   }
@@ -1991,7 +2007,7 @@
       control = { kind: "radio", controlKind: "radio", element, elements: [element], root: element.closest("[role='radiogroup']") || element };
     } else {
       const picker = element.tagName === "INPUT" && !DATE_TYPES.has(type) && !CHOICE_TYPES.has(type) ? datePickerRoot(element, ctx) : null;
-      const selectRoot = !picker && (element.tagName === "INPUT" || structuredSelect(element) === element)
+      const selectRoot = !picker && (element.tagName === "INPUT" || element.tagName === "HC-SUPER-SELECTOR" || structuredSelect(element) === element)
         && !DATE_TYPES.has(type) && !CHOICE_TYPES.has(type) ? customSelectRoot(element, ctx) : null;
       const controlKind = element.tagName === "SELECT" ? "select" : element.tagName === "TEXTAREA" ? "textarea"
         : CHOICE_TYPES.has(type) ? type : picker ? "date-picker" : selectRoot ? "custom-select" : "text";
@@ -2157,6 +2173,7 @@
     displayedStateForGuard,
     frameDocuments,
     hasDisplayedValue,
+    hcSelectorBlockReason,
     isBindingCurrent,
     isNoiseText,
     labelForElement,
