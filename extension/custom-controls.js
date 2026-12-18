@@ -2725,7 +2725,8 @@
       }, POPUP_LEAVE_MS);
       if (ready.reason) return ready;
       // #710 中建的多选和单选外观相同，多选弹层另有全选、确定操作栏。
-      if (dialog.querySelector('.hc-dialog-window > footer')) return { reason: 'unsupported_control' };
+      const hasFooter = () => dialog.querySelector('.hc-dialog-window > footer');
+      if (hasFooter()) return { reason: 'unsupported_control' };
       const panel = ready.value;
       const rows = () => Array.from(panel.querySelectorAll('.selector-list > .selector-item:not(.is_disabled)'))
         .filter(h.visible).map(node => ({ node, text: node.querySelector('span.ellipsis-text')?.textContent.trim() }))
@@ -2750,6 +2751,8 @@
           return changed ? current : null;
         }, 2000);
         if (results.reason) return results;
+        // #710 中建用 ng-if 挂载多选操作栏，可能比列表晚出现，搜索后点选前再查一次。
+        if (hasFooter()) return { reason: 'unsupported_control' };
         options = results.value;
       }
       const match = dialogMatch(options, wanted);

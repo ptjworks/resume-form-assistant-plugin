@@ -47,7 +47,7 @@ test('中建按标签和直属容器识别下拉，普通输入和日期仍只�
 });
 
 async function fixture(t, { previous = '', choices = ['中共党员', wanted, '群众'], initial = choices,
-  search = 'shown', multi = false, onSearch, writeBack = {} } = {}) {
+  search = 'shown', multi = false, footerDelay = 0, onSearch, writeBack = {} } = {}) {
   const page = await form(t, field('政治面貌', selector('政治面貌', previous, 'options="options"')));
   const { win, hooks } = page, doc = win.document;
   const root = doc.querySelector('hc-super-selector'), inner = root.querySelector('.component-input-inner');
@@ -59,7 +59,7 @@ async function fixture(t, { previous = '', choices = ['中共党员', wanted, '�
     dialog.setAttribute('name', 'hc-super-selector');
     dialog.innerHTML = `<div class="hc-dialog-mask mask_close"></div>
       <div class="hc-dialog-window anchor">
-        <div class="hc-dialog-content ${multi ? '' : 'no-footer'}">
+        <div class="hc-dialog-content no-footer">
           <div class="selector-panel">
             ${search === 'absent' ? '' : `<div class="selector-search ${search === 'hidden' ? 'ng-hide' : ''}"><input type="search"></div>`}
             <div class="selector-list"></div>
@@ -67,7 +67,7 @@ async function fixture(t, { previous = '', choices = ['中共党员', wanted, '�
           <div class="selector-panel ng-hide" id="child-list">
             <div class="selector-search"><input type="search"></div><div class="selector-list"></div>
           </div>
-        </div>${multi ? '<footer><hc-list-btn>全选 确定</hc-list-btn></footer>' : ''}
+        </div>
       </div>`;
     doc.body.append(dialog);
     dialog.querySelector('.hc-dialog-mask').onclick = () => { events.push('mask'); dialog.remove(); };
@@ -82,6 +82,7 @@ async function fixture(t, { previous = '', choices = ['中共党员', wanted, '�
         item.firstChild.textContent = name;
         item.onclick = () => {
           events.push('pick:' + name);
+          if (multi) return;
           inner.textContent = writeBack.text ?? name;
           inner.classList.toggle('placeholder', Boolean(writeBack.placeholder));
           if (!writeBack.stayOpen) dialog.remove();
@@ -89,6 +90,14 @@ async function fixture(t, { previous = '', choices = ['中共党员', wanted, '�
       });
     }
     render(initial);
+    if (multi) {
+      const showFooter = () => {
+        dialog.querySelector('.hc-dialog-content').classList.remove('no-footer');
+        dialog.querySelector('.hc-dialog-window').insertAdjacentHTML('beforeend', '<footer><hc-list-btn>反选 全选 确定</hc-list-btn></footer>');
+      };
+      if (footerDelay) win.setTimeout(showFooter, footerDelay);
+      else showFooter();
+    }
     const input = dialog.querySelector('.selector-panel input');
     input.oninput = () => {
       events.push('search:' + input.value);
@@ -172,6 +181,14 @@ test('多选只在弹层露出操作栏时也不搜索、不点选', async t => 
   const p = await fixture(t, { multi: true });
   assert.equal((await p.operate()).reason, 'unsupported_control');
   assert.deepEqual(p.events, ['open', 'mask']);
+  p.closed();
+});
+
+test('多选操作栏比列表晚出现，搜索后不点选项并点遮罩关窗', async t => {
+  const p = await fixture(t, { multi: true, footerDelay: 100 });
+  const result = await p.operate();
+  assert.deepEqual(p.events, ['open', 'search:' + wanted, 'filtered', 'mask']);
+  assert.equal(result.reason, 'unsupported_control');
   p.closed();
 });
 
