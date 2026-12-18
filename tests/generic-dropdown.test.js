@@ -1652,7 +1652,9 @@ test("enabled rows with hidden decorative radio/checked marks still commit by cl
 
 test("native radio inside an explicitly disabled wrapper is still rejected without clicking", async () => {
   // 审查 A1：原生 radio 本身没设 disabled，但外层 label/包装带 disabled 类或 aria-disabled="true" 时，不能选。
-  for (const wrapper of ['<label class="custom-radio-disabled"><input type="radio" name="g"></label>', '<label aria-disabled="true"><input type="radio" name="g"></label>']) {
+  // 审查 A9：禁用写成单独的类名（class="custom-radio disabled"）时也算。
+  for (const wrapper of ['<label class="custom-radio-disabled"><input type="radio" name="g"></label>', '<label aria-disabled="true"><input type="radio" name="g"></label>',
+    '<label class="custom-radio disabled"><input type="radio" name="g"></label>', '<label class="disabled custom-radio"><input type="radio" name="g"></label>']) {
     const h = load(`<div class="item"><label class="title">性别</label>
       <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
     const { doc } = h;

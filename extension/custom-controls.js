@@ -514,7 +514,8 @@
   // 否则点文字所在的最里层，事件向外冒泡，网站把点击处理挂在哪一层都收得到。
   const MARK_CLASS = /radio|checkbox|check-?box|checked|unchecked/i;
   const MARK_INPUTS = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
-  const DISABLED_CLASS = /(?:^|[-_])disabled(?:$|[-_])/i;
+  // 单独一个 disabled 类（class="radio disabled"）和带前后缀的（is-disabled、radio--disabled）都算。
+  const DISABLED_CLASS = /(?:^|[\s_-])disabled(?:$|[\s_-])/i;
   // items、popup：通用路径弹层里的全部条目和弹层，给了才在条目旁边找（见 markBeside）。
   function optionMark(node, hasText, items, popup) {
     const marks = Array.from(node.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class]'))
