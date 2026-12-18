@@ -180,6 +180,38 @@ test('只操作点击后新出现的弹窗，保留表单所在的对话框', as
   p.closed();
 });
 
+test('同时打开两个弹窗时报 ambiguous_popup，等两个弹窗都关闭并保留原值', async t => {
+  const p = await fixture(t, { previous: '原专业' });
+  const other = p.win.document.createElement('div');
+  other.setAttribute('role', 'dialog');
+  other.innerHTML = '<button>关 闭</button>';
+  other.firstChild.onclick = () => {
+    p.events.push('close');
+    p.win.setTimeout(() => other.remove(), 60);
+  };
+  p.field.addEventListener('click', () => p.win.document.body.append(other));
+  assert.equal((await p.operate()).reason, 'ambiguous_popup');
+  assert.deepEqual(p.events.filter(e => e !== 'write').sort(), ['cancel', 'close', 'open']);
+  assert.equal(other.isConnected, false);
+  p.closed();
+  assert.equal(p.field.value, '原专业');
+  assert.equal(p.code.value, 'old');
+});
+
+test('同时打开多个弹窗时停止仍会清理，找不到唯一取消或关闭按钮的弹窗不动', async t => {
+  const p = await fixture(t);
+  const other = p.win.document.createElement('div');
+  other.setAttribute('role', 'dialog');
+  other.innerHTML = '<button>取消</button><button>取 消</button><button>确定</button>';
+  other.onclick = () => p.events.push('unexpected');
+  let current = true;
+  p.field.addEventListener('click', () => { p.win.document.body.append(other); current = false; });
+  assert.equal((await p.operate({ isCurrent: () => current })).reason, 'cancelled');
+  assert.equal(p.events.includes('unexpected'), false);
+  assert.equal(other.isConnected, true);
+  p.closed();
+});
+
 test('一键填允许覆盖后保存带说明的名称，结束复核仍通过', async t => {
   const p = await fixture(t, { previous: '原专业', rows: [major + '(本科)'] });
   let prompts = 0;
@@ -204,6 +236,35 @@ test('已有同名值不写、不点开，拒绝覆盖时也不写', async t => 
   assert.deepEqual(other.events, []);
   assert.equal(other.field.value, '原专业');
 });
+
+test('一键填遇到同名带一段括号说明的专业，不问覆盖也不打开弹窗', async t => {
+  const p = await fixture(t, { wanted: '计算机科学与技术', previous: '计算机科学与技术（本科）' });
+  p.win.confirm = () => { p.events.push('prompt'); return true; };
+  await p.fill();
+  assert.deepEqual(p.events, []);
+  assert.equal(p.field.value, '计算机科学与技术（本科）');
+  assert.equal(p.code.value, 'old');
+});
+
+test('直接操作同名带一段括号说明的专业，按原显示值核对且不写入', async t => {
+  const p = await fixture(t, { wanted: '计算机科学与技术', previous: '计算机科学与技术 (本科)' });
+  const result = await p.operate();
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(p.events, []);
+  assert.equal(p.field.value, '计算机科学与技术 (本科)');
+  assert.equal(p.code.value, 'old');
+});
+
+for (const previous of ['软件工程（本科）', '计算机科学与技术（本科）(海外)']) {
+  test('一键填遇到' + previous + '仍须确认覆盖，拒绝后保留原值', async t => {
+    const p = await fixture(t, { wanted: '计算机科学与技术', previous });
+    p.win.confirm = () => { p.events.push('prompt'); return false; };
+    await p.fill();
+    assert.deepEqual(p.events, ['prompt']);
+    assert.equal(p.field.value, previous);
+    assert.equal(p.code.value, 'old');
+  });
+}
 
 test('普通文本框正常收字和拒收都不点击，没弹窗时保留原诊断', async t => {
   const p = await fixture(t, { noDialog: true });

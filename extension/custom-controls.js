@@ -2538,13 +2538,17 @@
       .map(node => ({ node, text: node.textContent.trim() }))
       .filter(item => item.text && !GENERIC_EMPTY.test(item.text));
   }
+  function dialogValueMatches(text, wanted) {
+    const name = String(wanted ?? '').trim();
+    const shown = text.trim();
+    if (!name || !shown.startsWith(name)) return false;
+    if (shown === name) return true;
+    const suffix = shown.slice(name.length).trim();
+    return Boolean(suffix.slice(1, -1).trim()) && /^(?:\([^()（）]+\)|（[^()（）]+）)$/.test(suffix);
+  }
   function dialogMatch(rows, wanted) {
     const exact = rows.filter(row => row.text === wanted);
-    const matches = exact.length ? exact : rows.filter(row => {
-      const suffix = row.text.slice(wanted.length).trim();
-      return row.text.startsWith(wanted) && suffix.slice(1, -1).trim()
-        && /^(?:\([^()（）]+\)|（[^()（）]+）)$/.test(suffix);
-    });
+    const matches = exact.length ? exact : rows.filter(row => dialogValueMatches(row.text, wanted));
     return matches.length === 1 ? matches[0] : { reason: matches.length ? 'ambiguous_option' : 'no_option_match' };
   }
   async function pickDialog(ctx, raw, h) {
@@ -2563,13 +2567,13 @@
     const opening = await h.waitUntil(cleanup, doc.documentElement, opened, list => list.length || reason, POPUP_LEAVE_MS);
     if (reason && !opening.value?.length) return { reason };
     if (opening.reason) return opening.reason === 'verification_timeout' ? null : opening;
-    if (opening.value.length !== 1) return { reason: 'ambiguous_popup' };
     const dialog = opening.value[0];
-    const gone = () => !dialog.isConnected || !h.visible(dialog);
+    const gone = (layer = dialog) => !layer.isConnected || !h.visible(layer);
     const button = action => dialogButton(dialog, action, h);
     const until = (read, limit, failure) => h.waitUntil(ctx, dialog, read, Boolean, limit)
       .then(answer => answer.reason === 'verification_timeout' ? { reason: failure } : answer);
     try {
+      if (opening.value.length !== 1) return { reason: 'ambiguous_popup' };
       if (reason) return { reason };
       const ready = await until(() => {
         const inputs = Array.from(dialog.querySelectorAll('input')).filter(input => ['text', 'search'].includes(input.type)
@@ -2627,11 +2631,13 @@
       const saved = await until(() => gone() && el.value === match.text, POPUP_LEAVE_MS, 'selection_not_committed');
       return saved.reason ? saved : { text: match.text };
     } finally {
-      if (!gone()) ctx.options.beforeDismiss?.();
-      for (const action of ['cancel', 'close']) {
-        if (gone()) break;
-        const dismiss = button(action);
-        if (dismiss && !h.click(dismiss, cleanup)) await h.waitUntil(cleanup, doc.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+      if (opening.value.some(layer => !gone(layer))) ctx.options.beforeDismiss?.();
+      for (const layer of opening.value) {
+        for (const action of ['cancel', 'close']) {
+          if (gone(layer)) break;
+          const dismiss = dialogButton(layer, action, h);
+          if (dismiss && !h.click(dismiss, cleanup)) await h.waitUntil(cleanup, doc.documentElement, () => gone(layer), Boolean, POPUP_LEAVE_MS);
+        }
       }
     }
   }
@@ -2774,6 +2780,6 @@
       || String(el.getAttribute('class') || '').split(/\s+/).some(token => CHECKED_TOKEN.test(token)));
   }
   scope.ResumeProCustomControls = { describe, acceptsFreeText, snapshot, hasExistingValue, pickPeriod, periodShown, readSelection, visiblePopups, optionTarget, isChecked, run, suggest, libraryVersion,
-    openLayers, dismissOpened, dialogTrigger, pickDialog, pickRange, leaveRange, pickBossDate,
+    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, pickDialog, pickRange, leaveRange, pickBossDate,
     matchOption: match, sameOption, dismissLayer: leaveCalendar, shownDate, dateTarget, yearOf, monthOf, yearMonthOf };
 })(typeof self !== 'undefined' ? self : globalThis);

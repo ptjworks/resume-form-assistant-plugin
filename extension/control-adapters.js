@@ -370,7 +370,10 @@
       const layersBefore = readonly ? scope.ResumeProCustomControls?.openLayers?.(ctx.el.ownerDocument, visible) || null : null;
       const dialogCandidate = !shown && ctx.kind === 'text' && expected.trim()
         && scope.ResumeProCustomControls?.dialogTrigger?.(ctx.el);
-      if (dialogCandidate && previous === expected) shown = true;
+      if (dialogCandidate && scope.ResumeProCustomControls.dialogValueMatches(previous, expected)) {
+        shown = true;
+        expected = previous;
+      }
       if (!shown && !await deps.runTextLifecycle(ctx.el, typed, false, guard, didWrite, {
         beforeBlur: ctx.options.beforeDismiss
       })) return result(false, stop(ctx) || 'value_changed', ctx);
