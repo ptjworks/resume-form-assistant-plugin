@@ -2032,7 +2032,8 @@
         const next = await h.waitUntil(ctx, doc.documentElement, fresh, list => list === null || (!loading() && list.length > 0 && Date.now() - steadySince >= DRILL_STEADY_MS),
           Math.max(h.timeoutMs ?? 2000, DRILL_STEADY_MS * 3));
         if (next.reason && next.reason !== 'verification_timeout') return { reason: next.reason };
-        if (next.reason || next.value === null) {
+        if (next.value === null) return {};
+        if (next.reason) {
           return markOff ? { reason: loading() ? 'cascade_timeout' : 'no_option_match' } : {};
         }
         const placeholder = { name: '市辖区', placeholder: true };
@@ -2040,10 +2041,12 @@
           && [item.text, item.value].some(text => text != null && (regions.matches(String(text), municipalityOnly) || regions.placeholderLike(String(text), placeholder))));
         if (hits.length !== 1) return { reason: hits.length > 1 ? 'ambiguous_option' : 'no_option_match' };
         const leaf = hits[0];
-        shownBefore = new Set(layerList().map(optionKey));
-        state.activated = true; info.lastChoice = leaf.node;
-        const clicked = h.click(activationTarget(leaf, ctx.popup), ctx, true);
-        if (clicked) return { reason: clicked };
+        if (!markChecked(activeMark(leaf, ctx.popup), leaf.node)) {
+          shownBefore = new Set(layerList().map(optionKey));
+          state.activated = true; info.lastChoice = leaf.node;
+          const clicked = h.click(activationTarget(leaf, ctx.popup), ctx, true);
+          if (clicked) return { reason: clicked };
+        }
         chosenLabels.push(leaf.text); chosenValues.push(String(leaf.value));
         regionAt = region.path.length;
         return {};

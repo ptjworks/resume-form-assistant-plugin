@@ -1101,3 +1101,80 @@ test("flat province picker that keeps rows mounted and appends a selected summar
     assert.deepEqual(clicks, [expected, "ok"], `${label}:${value}`);
   }
 });
+
+test("municipality with a disabled level-1 mark whose name commits and closes the popup still succeeds", async () => {
+  // 直辖市一级单选圈带显式禁用类名，但点名字后页面直接收起并提交（平铺列表）：应交给常规提交核对，不能误报 no_option_match。
+  const h = load(`<div class="item"><label class="title">籍贯</label>
+    <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+  const { doc } = h;
+  const input = doc.querySelector("input");
+  const clicks = [];
+  input.addEventListener("click", () => {
+    if (doc.querySelector(".flat-disabled-mark-popup")) return;
+    const popup = doc.createElement("div");
+    popup.className = "flat-disabled-mark-popup";
+    popup.innerHTML = `<ul class="opts">${["北京市", "上海市", "广东省"].map((name) =>
+      `<li class="row"><i class="radio-disabled"></i><span class="lbl">${name}</span></li>`).join("")}</ul>`;
+    for (const li of popup.querySelectorAll("li.row")) {
+      li.querySelector(".lbl").addEventListener("click", () => {
+        const name = li.querySelector(".lbl").textContent;
+        clicks.push(name);
+        input.value = name;
+        popup.remove();
+      });
+    }
+    doc.body.append(popup);
+  });
+  const res = await h.api.operate(scanned(doc, "籍贯"), "北京市");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(input.value, "北京市");
+  assert.deepEqual(clicks, ["北京市"]);
+});
+
+test("drilled second-level municipality that is already checked is not clicked again", async () => {
+  // 下钻到二级同名直辖市时若这一项已是选中态（如重填），不再重复点勾选（免得把已选值点掉），直接点「确定」提交。
+  const h = load(selectItem("f1", "籍贯", 100));
+  const { doc } = h;
+  const root = doc.querySelector(".phoenix-select"), shown = root.querySelector(".phoenix-select__selected");
+  const events = [];
+  root.addEventListener("click", () => {
+    if (doc.querySelector(".checked-muni-dialog")) return;
+    let level = 1;
+    let picked = "北京市/北京市";
+    const layer = doc.createElement("div");
+    layer.className = "checked-muni-dialog";
+    layer.innerHTML = `<div class="left"></div><div class="foot"><button type="button" class="ok">确定</button></div>`;
+    const left = layer.querySelector(".left");
+    const render = () => {
+      left.innerHTML = level === 1
+        ? `<div class="row"><i class="radio-disabled"></i><span class="lbl">北京市</span></div><div class="row"><i class="radio-disabled"></i><span class="lbl">安徽省</span></div>`
+        : `<div class="row"><i class="radio${picked ? " radio-checked" : ""}" aria-checked="${picked ? "true" : "false"}"></i><span class="lbl">北京市</span></div>`;
+    };
+    left.addEventListener("click", (event) => {
+      const radio = event.target.closest?.(".radio");
+      if (radio) {
+        events.push("toggle-radio");
+        picked = picked ? "" : "北京市/北京市";
+        render();
+        return;
+      }
+      const lbl = event.target.closest?.(".lbl");
+      if (lbl && level === 1 && lbl.textContent === "北京市") {
+        events.push("drill:北京市");
+        level = 2;
+        render();
+      }
+    });
+    layer.querySelector(".ok").addEventListener("click", () => {
+      events.push("ok");
+      shown.textContent = picked;
+      layer.remove();
+    });
+    render();
+    doc.body.append(layer);
+  });
+  const res = await h.api.operate(scanned(doc, "籍贯"), "北京市");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(shown.textContent, "北京市/北京市");
+  assert.deepEqual(events, ["drill:北京市", "ok"]);
+});
