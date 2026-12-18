@@ -5171,6 +5171,9 @@
           if (entry && !match.blocked && !pageFilled.has(entry) && hasExistingValue(entry)) {
             // #674 自动接着的深度分析只填空着的题：等 AI 时用户刚填上的保留，不问要不要覆盖。
             if (deep?.onlyEmpty) { keep(match); continue; }
+            // #693 选择框已经显示同名项，保留页面配套的编码，不问覆盖也不再写入。
+            if (entry.controlKind === "text" && entry.element.value === match.value
+              && self.ResumeProCustomControls?.dialogTrigger?.(entry.element)) continue;
             if (!parsedBySite(entry)) occupied.add(entry);
           }
           later.push(match);
