@@ -38,7 +38,7 @@
   // #269 自制单选组（北森 phoenix-radio-group）：选项是 div，组里没有 input。容器带 radio-group 类名或 role=radiogroup 才算。
   const RADIO_GROUP_TOKEN = /(?:^|[-_])radio-?group(?:$|[-_])/i;
   const MAX_RADIO_OPTION_CHARS = 40;
-  const LIBRARY_SELECT_TOKENS = new Set(["ant-select", "ant-cascader", "el-select", "el-cascader", "arco-select", "arco-cascader",
+  const LIBRARY_SELECT_TOKENS = new Set(["ant-select", "ant-cascader", "ant-cascader-picker", "el-select", "el-cascader", "arco-select", "arco-cascader",
     "ivu-select", "ivu-cascader", "n-select", "n-cascader", "t-select", "t-cascader", "v-select", "select2-container", "chosen-container"]);
   const NOISE_TOKEN = /^(?:error|err|invalid|explain|help|helper|tip|tips|hint|extra|count|counter|wordcount|limit|message|msg|feedback|warning|validate|validation|suffix|prefix|placeholder|unit|desc|description)$/i;
   const LABEL_TOKEN = /^(?:label|title|question|caption|subject|stem|tit|head|heading)$/i;
@@ -492,7 +492,7 @@
     }
 
     customByRoot.forEach((inputs, root) => {
-      const cascader = antdCss(root, ".ant-cascader, .el-cascader, .arco-cascader");
+      const cascader = antdCss(root, ".ant-cascader, .ant-cascader-picker, .el-cascader, .arco-cascader");
       const cascade = (ctx.bossCampus && root.matches(".ui-cascader2")) || root.matches(cascader) || Boolean(root.querySelector(cascader))
         || root.getAttribute('aria-haspopup') === 'tree' || primaryInput(inputs).getAttribute('aria-haspopup') === 'tree';
       controls.push({ kind: "element", controlKind: cascade ? "cascader" : "custom-select", element: primaryInput(inputs), elements: inputs, root, merged: inputs.length - 1 });
@@ -964,7 +964,7 @@
   // 控件自己的表单项里没有题目，因为同一格里还有别的控件，往上一层就碰到了「别的控件」。
   // 这样的几个控件自己没有任何题目文字（带字的只有控件组件里面显示的已选值、占位文字），
   // 就把它们当成一个整体，从整体往上找题目。整体里只有一个文字框：题目属于它；
-  // 其余的下拉是它的前缀或后缀（区号、证件类型、单位），不单独填，也不重复用同一个题目。
+  // 其余的下拉是它的前缀或后缀（区号、单位），不单独填，也不重复用同一个题目；证件类型下拉另外成题，见 asksIdType。
   // 整体里有两个以上文字框（手机号 + 验证码）、有单选勾选上传、超过 4 个控件、或者自己带着文字的，不在这里处理。
   function controlCluster(control, ctx) {
     if (control.kind !== "element" || !["text", "custom-select", "select"].includes(control.controlKind)) return null;
@@ -1018,17 +1018,56 @@
     return text && text.length <= MAX_PART_CHARS ? text : "";
   }
 
+  // #718 「证件号码」一题里的证件种类下拉问的是另一件事，不是号码的前缀：当成前缀跳过，证件种类就一直空着，也没有提示。
+  // 认法和填写时是同一套（ai-helpers.js 的 inferFieldSemantic）：下拉自己的占位、name、id 提到证件类型，或者题目是证件号码、
+  // 原生下拉的选项里有证件名称。占位不只看 placeholder 属性：Element Plus、antd 把提示字画在框里，原生下拉写在空值的选项里。
+  // 组件下拉框里已经显示着别的字（飞书默认的「中国 - 居民身份证」、签发国家），是选好的值或别的题：照旧跟着文字框走。
+  // 题目自己写着证件类型（「证件类型及号码」）时，只有一个下拉才算数；有几个就分不清说的是哪一个，只看下拉自己。
+  const ID_TYPE_PART = "证件类型";
+  function asksIdType(control, title, cluster, ctx) {
+    const helpers = globalScope.ResumeProAIHelpers || (typeof require === "function" ? require("./ai-helpers.js") : null);
+    if (!helpers) return false;
+    // 独立表单项只补充「证件号码」下拉的提示，别的下拉不读框内文字。
+    if (!cluster && helpers.inferFieldSemantic({ inputType: "select", label: title }) !== "id_number") return false;
+    const isIdType = (field) => helpers.inferFieldSemantic({ inputType: "select", ...field }) === "id_type";
+    const textsOf = (nodes) => nodes.map((node) => squash(node.textContent)).filter((text) => /[\p{L}\p{N}]/u.test(text));
+    const el = control.element;
+    const options = el.tagName === "SELECT" ? Array.from(el.options || []) : null;
+    const hints = textsOf(options ? options.filter((option) => !String(option.value ?? "").trim())
+      : [control.root, ...control.root.querySelectorAll("*")].filter((node) => !node.children.length && ctx.isVisible(node)));
+    // 独立下拉只有「请选择」时按证件种类试选；推断只给填写用，不改扫描到的占位文字。
+    if (!cluster && !el.value && title.includes("证件号")) {
+      const prompts = [attr(el, "placeholder"), ...hints].filter(Boolean);
+      if (prompts.length && prompts.every(text => /^(?:请?(?:点击)?选择|please select|select|choose)[.。…\s]*$/i.test(text))) {
+        control.inferredPlaceholder = ID_TYPE_PART;
+      }
+    }
+    if (!options && hints.some((text) => !isNoiseText(text) && !isIdType({ label: text }))) return false;
+    if (!cluster) return hints.some(text => isIdType({ label: text }));
+    const label = cluster.members.length > 2 && isIdType({ label: title }) ? "证件号码" : title;
+    return isIdType({ label, placeholder: [attr(el, "placeholder"), ...hints].join(" "), name: attr(el, "name"), idAttr: attr(el, "id"),
+      options: textsOf(options || []) });
+  }
+
   function clusterLabel(control, ctx) {
     const cluster = controlCluster(control, ctx);
     if (!cluster) return null;
     if (!cluster.members.some((el) => control.elements.includes(el))) return null;
-    // 前缀、后缀下拉：认出来、不填，也不算「对不上题目」。
-    if (cluster.main && !control.elements.includes(cluster.main)) return { text: "", source: "affix", labelEl: null, affix: true };
     let item = cluster.box;
     while (item.parentElement && item.parentElement !== ctx.body && item.parentElement.tagName !== "HTML"
       && !hasForeignControl(item.parentElement, cluster.box, ctx)) item = item.parentElement;
     const whole = { kind: "element", controlKind: "text", element: cluster.main || cluster.members[0], elements: cluster.members, root: cluster.box };
     const found = itemLabel(whole, item, ctx) || siblingLabel(whole, item, ctx);
+    if (cluster.main && !control.elements.includes(cluster.main)) {
+      // 选好以后提示字会换成已选的值，所以扫描时认出来的记在控件上（clusterPart），填写前后核对时不重认。
+      if (control.clusterPart === ID_TYPE_PART || asksIdType(control, found?.text || "", cluster, ctx)) {
+        // 整道题没有题目：和号码框一样只有占位可依，来源按占位算。
+        return found ? { ...found, text: `${found.text} - ${ID_TYPE_PART}`, question: item, part: ID_TYPE_PART }
+          : { text: ID_TYPE_PART, source: "placeholder", labelEl: null, part: ID_TYPE_PART };
+      }
+      // 前缀、后缀下拉：认出来、不填，也不算「对不上题目」。
+      return { text: "", source: "affix", labelEl: null, affix: true };
+    }
     if (!found) return null;
     if (cluster.main) return { ...found, question: item };
     const index = cluster.members.findIndex((el) => control.elements.includes(el));
@@ -1273,32 +1312,41 @@
 
   // 题目问的是一段时间（「起止时间」「在校时间」「实习时间」「项目时间」），不是某一天（「出生日期」「到岗时间」「可面试日期」）。
   const SPAN_QUESTION = /起止|起讫|始末|期间|时段|时间段|区间|(?:在校|在读|就读|学习|实习|工作|任职|在职|项目|服役|培训|活动|经历)(?:时间|日期|年月)|\b(?:period|duration)\b/i;
+  const SHORT_DATE_QUESTION = /^(?:时间|日期|年月)$/;
+  const EXPERIENCE_SECTION = /^(?:添加|新增|编辑|修改)?(?:工作|任职|实习|教育|在校|校园|项目|培训|社会实践)(?:经历|经验|背景)?(?:[-－_]?\d+)?$/;
   // 日期框是哪一种：Element 的 el-date-editor--month、--date、--time 这类修饰类名。
   const PICKER_MODE = /--(?:dates?|datetime|time|time-select|months?|years?|week|quarter)$/i;
   function pickerMode(root) {
     return classTokens(root).filter((token) => PICKER_MODE.test(token)).sort().join(" ");
   }
 
-  // 按位置认出哪一头的起止两个日期框（#698）：填写前核对时照样按 pairedByPosition 重新认，不拿记下的哪一头兜底。
+  // 按位置认出哪一头的起止两个日期框（#698）：填写前核对时照样按位置重新认，不拿记下的哪一头兜底。
   // 和 DATE_QUESTIONS 一样按交出去的控件对象记，不放在控件对象上。
   const POSITIONAL_PAIRS = new WeakSet();
 
   // #698 两个框的占位都不说哪一头（Element 默认的「选择日期」）时，下面几条都成立才按位置认第一个是开始、第二个是结束：
-  //  · 题目问的是一段时间、又不说哪一头；
+  //  · 题目问的是一段时间、又不说哪一头，或是经历区块里的「时间」「日期」「年月」（#709）；
   //  · 两个框是同一种：同一种输入、同一种日期框，占位一样（选好值后占位没了的那个不比）。日期框配时间框的「活动时间」不算；
   //  · 中间只有「至」「-」这类连接字。「出生日期 [框] 入学日期 [框]」是挨在一起的两道题，不这样配；
   //  · 框自己的占位、aria-label、name、id 不说另一头：填写时这几样和题目一起读（ai-helpers.js 的 questionHint），
   //    两个框占位都是「入学日期」时，第二个就成了「起止时间（结束） 入学日期」，两头都有，取不出值。
-  function pairedByPosition(found, roots, skip, question, ctx) {
+  function positionalPairScope(control, found, roots, skip, question, ctx) {
+    if (!question || namesEnd(question.text)) return null;
     const [first, second] = found.members;
-    if (pickerSide(first) || pickerSide(second)) return false;
+    if (pickerSide(first) || pickerSide(second)) return null;
     const hint = (el) => ["placeholder", "aria-label", "name", "id"].map((name) => attr(el, name)).join(" ");
-    if (END_WORDS.test(hint(first)) || START_WORDS.test(hint(second))) return false;
+    if (END_WORDS.test(hint(first)) || START_WORDS.test(hint(second))) return null;
     const [one, two] = [attr(first, "placeholder"), attr(second, "placeholder")];
-    if (inputType(first) !== inputType(second) || pickerMode(roots[0]) !== pickerMode(roots[1]) || (one && two && one !== two)) return false;
-    if (!question || !SPAN_QUESTION.test(question.text) || namesEnd(question.text)) return false;
-    return !usefulSegments(textSegments(found.node, ctx, new Set(skip)), []).some((segment) => isBefore(roots[0], segment.node)
-      && isBefore(segment.node, roots[1]) && !RANGE_SEPARATOR.test(segment.text));
+    if (inputType(first) !== inputType(second) || pickerMode(roots[0]) !== pickerMode(roots[1]) || (one && two && one !== two)) return null;
+    if (usefulSegments(textSegments(found.node, ctx, new Set(skip)), []).some((segment) => isBefore(roots[0], segment.node)
+      && isBefore(segment.node, roots[1]) && !RANGE_SEPARATOR.test(segment.text))) return null;
+    if (SPAN_QUESTION.test(question.text)) return found.node;
+
+    // #709 短题目本身看不出起止。初次配对要求占位相同或都没有，核对时允许选好值的一头丢了占位。
+    if (!SHORT_DATE_QUESTION.test(question.text) || (one !== two && !POSITIONAL_PAIRS.has(control))) return null;
+    // 只有这两格时 dateScope 可能连区块标题也包进去了。两格都从第一格往外找区块，跳过它们共用的题目。
+    const section = findSection({ question: roots[0] }, ctx, new Set([question.labelEl])).text;
+    return EXPERIENCE_SECTION.test(recordSection({ section })) ? roots[0] : null;
   }
 
   // 开始、结束两个单独的日期框。填写前核对时（控件上已经记着是哪一头）占位文字没了的那一个按位置算。
@@ -1313,8 +1361,8 @@
     const skip = [...roots, ...found.toggles];
     const question = dateQuestion(scopeLead(found.node, skip, roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
     const sides = found.members.map(pickerSide);
-    const byPosition = pairedByPosition(found, roots, skip, question, ctx);
-    if (byPosition) {
+    const pairScope = positionalPairScope(control, found, roots, skip, question, ctx);
+    if (pairScope) {
       sides[0] = "开始";
       sides[1] = "结束";
     } else if (control.rangePart && !POSITIONAL_PAIRS.has(control)) {
@@ -1324,8 +1372,8 @@
     if (sides[0] !== "开始" || sides[1] !== "结束" || (control.rangePart && control.rangePart !== sides[index])) return null;
     // 只有「项目时间」「起止时间」这类不说哪一头的才两格共用，题目后面加「（开始）」「（结束）」。
     if (question && !namesEnd(question.text)) {
-      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: found.node,
-        rangePart: sides[index], byPosition };
+      return { text: question.text, source: dateSource("date-range", question.labelEl), labelEl: question.labelEl, question: pairScope || found.node,
+        rangePart: sides[index], byPosition: Boolean(pairScope) };
     }
     // 题目说了开始或结束：再加「（结束）」，题目里两头都有，填写时（spanSide）取不出哪一头。题目元素照样认领（labelEl），
     // 不让它被当成后面字段的区块标题；原来的题目另外记下（questionText），填写前核对时题目换了就不认。
@@ -1666,11 +1714,15 @@
         if (!itemByRoot.has(control.root)) itemByRoot.set(control.root, findItem(control.root, ctx));
         control.item = itemByRoot.get(control.root);
         const resolved = applyResolved(control, resolveLabel(control, control.item, ctx));
+        // 只记扫描时认出的种类，选好后提示会消失，核对仍用原题目。
+        if (control.controlKind === "custom-select" && !control.clusterPart && !resolved.affix) {
+          control.idTypeHint = asksIdType(control, control.label, null, ctx);
+        }
         control.searchLike = control.controlKind === "text" && control.elements.some(looksSearchLike);
         control.chrome = isPageChrome(control.root);
         // 禁用的控件和文件框只用来划分表单项边界，不填写。
         const disabled = isDisabledControl(control, ctx);
-        // #301 前缀、后缀下拉（区号、证件类型）跟着旁边的文字框走，不单独填，也不算对不上题目。
+        // #301 前缀、后缀下拉（区号、单位）跟着旁边的文字框走，不单独填，也不算对不上题目。
         const affix = Boolean(resolved.affix);
         control.fillable = control.controlKind !== "file" && !disabled && !affix && control.labelSource !== "none";
         control.skipReason = control.controlKind === "file" ? "file" : disabled ? "disabled" : affix ? "affix" : control.labelSource === "none" ? "noLabel" : "";
@@ -1854,7 +1906,8 @@
       clusterPart: control.clusterPart || "",
       rangeInLabel: Boolean(control.rangeInLabel),
       mixed: Boolean(control.mixed),
-      placeholder: attr(control.element, "placeholder"),
+      placeholder: control.idTypeHint ? ID_TYPE_PART : attr(control.element, "placeholder"),
+      ...(control.inferredPlaceholder ? { inferredPlaceholder: control.inferredPlaceholder } : {}),
       // Local-only anchors: field descriptors and reports do not include these.
       anchorId: anchorIdOf(control.element, idCounts), anchorName: attr(control.element, "name")
     };
@@ -1879,6 +1932,8 @@
     const ctx = makeContext(doc || control.item.ownerDocument, options);
     if (hasForeignControl(control.item, control.root, ctx)) return false;
     const resolved = resolveLabel(control, control.item, ctx);
+    // 不能把单独读到的同名题目（如区块改名后第一格旁的「时间」）和旧的哪一头拼回去。
+    if (POSITIONAL_PAIRS.has(control) && !resolved.rangePart) return false;
     // 只靠占位文字的下拉选好值后占位文字会消失（#301 Moka 年 / 月）：没冒出别的题目就还是同一个。文本框不放宽。
     if (control.labelSource === "placeholder") return resolved.source === "placeholder"
       || (["custom-select", "cascader"].includes(control.controlKind) && resolved.source === "none");

@@ -10,6 +10,7 @@ const views = vi.hoisted(() => ({
   refreshView: vi.fn(async () => {}),
   inboxRefresh: vi.fn(async () => true),
   resumeRefresh: vi.fn(),
+  resumeConfirmLeave: vi.fn(async () => true),
   localBackup: vi.fn(async () => {}),
   invoke: vi.fn<Invoke>(),
   localBackupInvoke: null as Invoke | null,
@@ -17,10 +18,15 @@ const views = vi.hoisted(() => ({
   cloudBackup: vi.fn(async () => {}),
   onLocalRestored: null as null | (() => void),
   onCloudRestored: null as null | (() => void | Promise<void>),
+  onOpenFeedbackSettings: null as null | (() => void),
 }));
 
 vi.mock("./feedback.ts", () => ({ installFrontendErrors: vi.fn() }));
-vi.mock("./react/feedback-mount.tsx", () => ({ mountFeedbackSettings: vi.fn() }));
+vi.mock("./react/feedback-mount.tsx", () => ({
+  mountFeedbackSettings: (_container: Element, _consent: Element, _invoke: Invoke | null, onOpenSettings?: () => void) => {
+    views.onOpenFeedbackSettings = onOpenSettings ?? null;
+  },
+}));
 vi.mock("./react/usage-mount.tsx", () => ({ mountUsageSettings: vi.fn() }));
 vi.mock("./usage-metrics.ts", () => ({ installUsageSignals: vi.fn() }));
 vi.mock("./ai/mount.tsx", () => ({ mountAiSettings: vi.fn(), mountAiReview: vi.fn() }));
@@ -30,7 +36,7 @@ vi.mock("./applications-ui.ts", () => ({
 vi.mock("./inbox-ui.ts", () => ({ mountInbox: () => ({ refresh: views.inboxRefresh }) }));
 vi.mock("./todos-ui.ts", () => ({ mountTodos: () => async () => {} }));
 vi.mock("./resume/mount.tsx", () => ({
-  mountResume: () => ({ refresh: views.resumeRefresh, confirmLeave: async () => true }),
+  mountResume: () => ({ refresh: views.resumeRefresh, confirmLeave: () => views.resumeConfirmLeave() }),
 }));
 vi.mock("./backup-ui.ts", () => ({
   mountBackup: (invoke: Invoke, _pickers: unknown, _now: unknown, onRestored: () => void) => {
@@ -53,6 +59,8 @@ beforeEach(async () => {
   document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
   views.invoke.mockReset();
   views.invoke.mockRejectedValue(new Error("未模拟的命令"));
+  views.resumeConfirmLeave.mockReset();
+  views.resumeConfirmLeave.mockResolvedValue(true);
   window.__TAURI__ = { core: { invoke: views.invoke as Invoke } };
   await import("./main.ts");
   for (let i = 0; i < 12; i++) await Promise.resolve();
@@ -166,4 +174,48 @@ test("an unsaved note keeps the draft in the editor when the user tries to open 
   }
   expect(notes.contains(title)).toBe(true);
   expect(title.value).toBe("尚未保存的复盘");
+});
+
+test("opening feedback settings selects 隐私与关于 and focuses the toggle both from other views and when already in settings, unless leave confirmation blocks it", async () => {
+  const toggle = document.createElement("input");
+  toggle.id = "feedback-auto";
+  toggle.type = "checkbox";
+  document.getElementById("desktop-feedback")!.append(toggle);
+  const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click();
+  const aboutTab = () => document.querySelector<HTMLButtonElement>('[data-settings-tab="about"]')!;
+  const aboutPanel = () => document.getElementById("settings-about")!;
+
+  // 已经在设置页（通用与提醒）时点「前往设置」，仍切到「隐私与关于」并聚焦开关。
+  click('.topbar button[data-route="settings"]');
+  await Promise.resolve();
+  click('[data-settings-tab="general"]');
+  expect(aboutPanel().hidden).toBe(true);
+  views.onOpenFeedbackSettings!();
+  expect(document.getElementById("view-settings")!.classList.contains("hidden")).toBe(false);
+  expect(aboutPanel().hidden).toBe(false);
+  expect(aboutTab().getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(toggle);
+
+  // 从其他主视图点击也能切入设置页的「隐私与关于」并聚焦开关。
+  click('[data-settings-tab="ai"]');
+  click('.nav button[data-route="applications"]');
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  expect(document.getElementById("view-settings")!.classList.contains("hidden")).toBe(true);
+  views.onOpenFeedbackSettings!();
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  expect(document.getElementById("view-settings")!.classList.contains("hidden")).toBe(false);
+  expect(aboutPanel().hidden).toBe(false);
+  expect(aboutTab().getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(toggle);
+
+  // 离开当前页被 confirmLeave 拦下时，不切页也不改设置分类。
+  click('[data-settings-tab="general"]');
+  click('.nav button[data-route="resume"]');
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  views.resumeConfirmLeave.mockResolvedValueOnce(false);
+  views.onOpenFeedbackSettings!();
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  expect(document.getElementById("view-resume")!.classList.contains("hidden")).toBe(false);
+  expect(document.getElementById("view-settings")!.classList.contains("hidden")).toBe(true);
+  expect(aboutPanel().hidden).toBe(true);
 });

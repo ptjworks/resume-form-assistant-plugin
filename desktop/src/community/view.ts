@@ -1639,8 +1639,14 @@ export function mountCommunity(root: HTMLElement, options: {
       } else if (user) {
         bottom.append(button("加载更多", () => void loadFeed(frame, true), "community-load-more"));
       } else {
-        bottom.append(button("登录后继续浏览", () => void requireUser(frame),
-          "primary community-load-more"));
+        const guestBar = element("div", "", "community-guest-bar");
+        const copy = element("div", "", "community-guest-copy");
+        copy.append(
+          element("strong", "未登录也可正常使用本机简历、投递与心得"),
+          element("span", "登录账号不会上传你的本地简历与投递记录，仅用于查看完整帖子、搜索面经并参与互动。"),
+        );
+        guestBar.append(copy, button("登录后继续浏览", () => void requireUser(frame), "primary community-load-more"));
+        bottom.append(guestBar);
       }
     }
     if (bottom.children.length) box.append(bottom);

@@ -95,6 +95,7 @@
     cascade_unsupported: "两级选择暂不支持",
     control_disabled: "字段不可操作",
     invalid_date: "日期格式或范围不符",
+    invalid_id_number: "证件号码格式不符",
     ai_conflict: "AI 对同一题给了不同的值",
     too_many_items: "AI 给的资料项太多",
     region_unavailable: "地区数据没加载",
@@ -114,7 +115,7 @@
     operation_failed: "控件操作失败",
     probe_restore_failed: "没能撤回插件写进去的内容",
     cancelled: "填写已停止",
-    // #429 本地规则特意不填的（ai-helpers.js 的 blocked）。
+    // #429 本地规则特意不填的（ai-helpers.js 的 blocked）；#727 网页按证件号码改了生日、和资料里的不一样。
     id_type_mismatch: "和证件号码对不上"
   };
   let shadowRoot = null;
@@ -130,15 +131,23 @@
   // #497 最近一次填写的私有诊断：题目原文、分组、选项列表和出错字段附近的页面大纲（都已脱敏），
   // 只发到我们的中转，不进公开报告。手动反馈预览时一起显示。{ input, text }：text 用到时才拼（privateText）。
   let lastPrivate = null;
-  // #497 有没有同意自动错误报告（后台存的 feedbackStateV1，只读）：没同意时后台不发，填完也就不做私有诊断。
-  // 页面打开时读一次，每次一键填写开始时再读一次（填完之前早就读到了）。读不到当没同意。
+  // #497 自动错误报告是否开启（后台存的 feedbackStateV1，只读）：默认开启，只有明确关闭（consent === false）或读失败时关闭。
+  // 页面打开时读一次，每次一键填写开始时再读一次（填完之前早就读到了）。关闭时不生成私有诊断。
   let feedbackAgreed = false;
   function readFeedbackAgreed() {
     try {
       Promise.resolve(chrome.storage?.local?.get?.("feedbackStateV1"))
-        // 后台只认当前版本的同意（link/feedback.mjs 的 CONSENT_VERSION，现在是 4）；读失败当没同意。
-        .then(found => { feedbackAgreed = found?.feedbackStateV1?.consent === true && found.feedbackStateV1.consentVersion >= 4; },
-          () => { feedbackAgreed = false; });
+        // 存储异常、非对象值或 consent 字段类型异常均按关闭处理；未写过、未选择或旧版开启视为开启。
+        .then(found => {
+          if (!found || typeof found !== "object") { feedbackAgreed = false; return; }
+          const stored = found.feedbackStateV1;
+          if (stored !== undefined && (typeof stored !== "object" || stored === null || Array.isArray(stored))) {
+            feedbackAgreed = false;
+            return;
+          }
+          const consent = stored?.consent;
+          feedbackAgreed = consent === true || consent === undefined || consent === null;
+        }, () => { feedbackAgreed = false; });
     } catch {
       feedbackAgreed = false;
     }
@@ -2576,6 +2585,7 @@
       const scanGroup = String(descriptor?.group ?? "").trim();
       const base = text => String(text ?? "").replace(/\s*\d+$/, "").replace(/\s+/g, "");
       if (scanGroup && scanGroup !== field.group && (!field.group || base(scanGroup) === base(field.group))) field.group = scanGroup;
+      if (descriptor?.gpaPair && !field.gpaPair) field.gpaPair = descriptor.gpaPair;
       // 深度分析的文字推测不能覆盖 BOSS 已识别的级联或日历。
       if (isBossScanField(descriptor, known)) {
         Object.assign(entry, { root: known.root, controlKind: known.controlKind, pickerType: known.pickerType, pickerInputType: known.pickerInputType });
@@ -4389,9 +4399,11 @@
       if (!assisted) closeProfileOffer();
       // 模板字段在前并且优先；「我的信息」只补模板里没有的字段名。
       const templateFields = activeTemplate ? flattenTemplateFields(activeTemplate) : [];
-      const resumeFields = self.ResumeProProfile
+      const mergedFields = self.ResumeProProfile
         ? self.ResumeProProfile.mergeResumeFields(templateFields, profileFields)
         : templateFields;
+      const ownBirth = self.ResumeProAIHelpers?.completeBirthDay?.(mergedFields) || { fields: mergedFields, date: "", month: "" };
+      const resumeFields = ownBirth.fields;
       // #429：页面上有问到对方公司的题，才去读这个网站记住的回答，并进资料（本网站回答组，只按题目原样比）。
       // 辅助新增不收起上一轮的保存候选，候选按的那份网站回答也留着用。
       if (!assisted) state.siteAnswers = null;
@@ -4399,7 +4411,8 @@
         resumeFields.push(...siteAnswerResumeFields(currentSiteAnswers() || await loadSiteAnswers()));
       }
       // 诊断里要藏起来的简历内容（一个字的值太容易撞上普通字段名，不参与比较）。
-      const resumeValues = resumeFields.map(field => normalizeForOverlap(field?.value)).filter(value => value.length >= 2);
+      // 生日补了日的（#727），资料里原来的写法也要藏。
+      const resumeValues = [...resumeFields, ...mergedFields].map(field => normalizeForOverlap(field?.value)).filter(value => value.length >= 2);
       privateValues = resumeValues;
       try {
         resumeKindSet = self.ResumeProFeedback?.resumeKinds?.(resumeFields) || new Set();
@@ -4624,18 +4637,46 @@
             nodes: fieldNodes(entry), ...privateOptions(entry, meta, label, kind, null) });
         }
       };
+      // #727 页面带出的值是不是 value。原生下拉按「包含」认选项，「2001-05-1」也算「2001-05-12」：选项写着日期的再按日期比。
+      const showsCarried = (entry, value) => {
+        const el = entry.element;
+        const option = isSelectElement(el) ? el.options[el.selectedIndex]?.text || "" : "";
+        return showsFilledValue(entry, value) && (!/\d{4}\D+\d/.test(option) || sameDateAsPage(option, value));
+      };
+      // #727 生日题显示的是身份证号里的生日（网页按证件号码改的）：和资料要填的一致是 "same"（资料只到年月的比年月），
+      // 不一致是 "other"；显示的不是号码里的生日，是空的。
+      const idBirthShown = (entry, meta, value) => {
+        if (!ownBirth.date || self.ResumeProAIHelpers.inferFieldSemantic(meta) !== "birth_date" || !showsCarried(entry, ownBirth.date)) return "";
+        return sameDateAsPage(value, ownBirth.date) || showsCarried(entry, value) ? "same" : "other";
+      };
+      // 内容已经核对过的，再看一眼页面有没有报错。单选的报错可能挂在任何一项上，每一项都看。
+      const pageVerdict = (entry) => {
+        const verdicts = (entry.kind === "radio" ? entry.elements : [entry.element])
+          .map((control) => inspectTextCommit(control, String(control.value ?? ""), true));
+        return verdicts.find((verdict) => !verdict.ok) || verdicts[0];
+      };
+      // 结束前只读复核。页面带出、插件没写的（#727）没有控件层的记录，按页面现在显示的比；生日被页面按证件号码改过的，
+      // 和资料一致算填上，不一致报「和证件号码对不上」。这两种都不是插件写的内容，再看一眼页面有没有报错。
+      const recheckControl = (item) => {
+        const checked = item.carried ? { ok: false, reason: 'value_reverted' } : controlOperator?.check(item.element);
+        if (checked?.reason !== 'value_reverted') return checked;
+        const idBirth = idBirthShown(item.element, item.fieldMeta, item.value);
+        if (idBirth === "other") return { ...checked, reason: 'id_type_mismatch' };
+        if (idBirth !== "same" && !(item.carried && showsCarried(item.element, item.value))) return checked;
+        return pageVerdict(item.element);
+      };
       let controlsRechecked = false;
       recheckVerifiedControls = () => {
         if (controlsRechecked) return;
         controlsRechecked = true;
         for (const item of verifiedControls) {
           let checked;
-          if (isFieldBindingCurrent(item.element)) checked = controlOperator?.check(item.element);
+          if (isFieldBindingCurrent(item.element)) checked = recheckControl(item);
           else {
-            // 页面重画过：找回的新字段显示的内容和填完那一刻一样，仍算填上。
+            // 页面重画过：找回的新字段显示的内容和填完那一刻一样、页面没有报错，仍算填上。
             const fresh = rebindFieldEntry(item.element);
             checked = fresh && item.after != null && fillValueSnapshot(fresh) === item.after
-              ? { ok: true } : { ok: false, reason: 'element_disconnected' };
+              ? pageVerdict(fresh) : { ok: false, reason: 'element_disconnected' };
           }
           if (checked && !checked.ok) {
             item.recheckFailed = true;
@@ -4645,6 +4686,7 @@
               fallbackFilled = Math.max(0, fallbackFilled - 1);
               fallbackGaveUp.verify_failed = (fallbackGaveUp.verify_failed || 0) + 1;
             }
+            if (item.element.kind === 'element' && dayDefaultedControls.has(item.element.element)) dayDefaulted -= 1;
             rememberLeftover(item.element, checked);
             noteControlFailure(item.element, item.fieldMeta, item.value, checked.reason);
           }
@@ -4654,7 +4696,7 @@
         // 只读：不写值、不聚焦，也不滚动页面。
         for (const item of invalidControls) {
           const current = isFieldBindingCurrent(item.element);
-          const checked = current ? controlOperator?.check(item.element) : null;
+          const checked = current ? recheckControl(item) : null;
           if (!checked?.ok) {
             rememberLeftover(item.element, checked);
             noteControlFailure(item.element, item.fieldMeta, item.value, current ? checked?.reason || 'validation_not_cleared' : 'element_disconnected');
@@ -4805,9 +4847,17 @@
         for (const field of added) {
           if (field.bossEducation || field.educationRange || field.bossWork) continue;
           if (local.some(match => match.fieldId === field.fieldId)) continue;
+          // 证件号码已经按人和证件种类核对过，不能只凭同名补填。
+          if (helpers?.inferFieldSemantic?.(field) === "id_number") continue;
           const same = resumeFields.filter(item => item?.value && (!customGroup || item.group !== customGroup) && (!siteGroup || item.group !== siteGroup)
             && normalize(item.key) === normalize(field.label));
-          if (same.length === 1) local.push(...(helpers?.filterValidMatches ? helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }]) : []));
+          if (same.length === 1 && helpers?.filterValidMatches) {
+            local.push(...helpers.filterValidMatches([field], [{ fieldId: field.fieldId, value: same[0].value }], resumeFields));
+          }
+        }
+        if (helpers?.completeGpaMatches && local.length) {
+          const completed = helpers.completeGpaMatches(added, local, new Set(local.map(match => match.fieldId)));
+          local.splice(0, local.length, ...completed.matches, ...completed.added);
         }
         noteMatchedKinds(local);
         const localIds = new Set(local.map(match => match.fieldId));
@@ -4871,7 +4921,8 @@
             const meta = fieldMetaMap.get(match.fieldId);
             if (meta?.bossEducation || meta?.bossWork || meta?.bossCet) return false;
             // #429 第 4 项：传完简历后网站解析填上的不算已有内容，照样先填。
-            return entry && isFieldBindingCurrent(entry) && (!hasExistingValue(entry) || parsedBySite(entry))
+            // #717 #718 补出的满分绩点框已经有值时不动。
+            return entry && isFieldBindingCurrent(entry) && (!hasExistingValue(entry) || (!match.gpaScaleFrom && parsedBySite(entry)))
               && !(entry.kind === "element" && isSelectElement(entry.element) && !hasRealSelectOptions(entry.element));
           }).map(match => match.fieldId));
           // 联动下拉从上往下：上一级没先填，下面几级也不先填。
@@ -5101,7 +5152,7 @@
               continue;
             }
             if (now !== approvedValues.get(entry)) {
-              keep(match);
+              if (!match.gpaScaleFrom) keep(match);
               continue;
             }
             approvedValues.set(fresh, approvedValues.get(entry));
@@ -5109,16 +5160,21 @@
             fieldMap.set(match.fieldId, fresh);
             entry = fresh;
           } else if (entry && fillValueSnapshot(entry) !== approvedValues.get(entry)) {
-            keep(match);
+            if (!match.gpaScaleFrom) keep(match);
             continue;
           }
+          // #717 #718 补出的满分绩点框已经有值（网页默认、用户填写或简历解析）时不动，也不弹覆盖确认。
+          if (match.gpaScaleFrom && entry && hasExistingValue(entry)) continue;
           // 先填时页面跟着带出值的另一半（Moka 的月份）不算已有内容。
           // 不填的（blocked）不用问要不要覆盖。
           // 网站解析简历填上的（#429 第 4 项）不是用户手动改的，有资料就填，不问。
           if (entry && !match.blocked && !pageFilled.has(entry) && hasExistingValue(entry)) {
             // #674 自动接着的深度分析只填空着的题：等 AI 时用户刚填上的保留，不问要不要覆盖。
             if (deep?.onlyEmpty) { keep(match); continue; }
-            if (!parsedBySite(entry)) occupied.add(entry);
+            // #693 同名项不用问覆盖，仍要交给控件层核对显示值和页面校验结果。
+            const alreadySelected = entry.controlKind === "text" && self.ResumeProCustomControls?.dialogTrigger?.(entry.element)
+              && self.ResumeProCustomControls.dialogValueMatches(entry.element.value, match.value);
+            if (!alreadySelected && !parsedBySite(entry)) occupied.add(entry);
           }
           later.push(match);
         }
@@ -5299,6 +5355,14 @@
           noteControlFailure(element, fieldMeta, match.value, mismatch);
           continue;
         }
+        // 只问年月、没写格式的文本框照资料填年月，不带按身份证号补的日（#727）。「出生年月日」「出生年月（精确到日）」问的是整日。
+        if (ownBirth.month && match.value === ownBirth.date && /年月(?!.*日)/.test(fieldMeta?.label || "") && element.kind === "element"
+          && !element.pickerType && !["custom-select", "cascader", "date", "date-picker"].includes(element.controlKind)
+          && isTextControl(element.element) && !datePlaceholderFormat(element.element)) match.value = ownBirth.month;
+        // #717 #718 满分框在排队期间已被用户修改或页面带出值时不动，也不中止后续字段填写。
+        if (match.gpaScaleFrom && (hasExistingValue(element) || (!assisted && fillValueSnapshot(element) !== approvedValues.get(element)))) {
+          continue;
+        }
         // 控件内部也会异步等待；实际写入及重试前复查，不能仅在进入控件时检查。
         const beforeWrite = assisted ? undefined : (userEdited = false) => {
           if (overwriteDeclined || !isCurrent()) return false;
@@ -5346,6 +5410,10 @@
         // #429 区间日期：另一头这次也要填的，把它的值一起交给控件层，一次点开填完两头（见 control-adapters.js 的 operateRange）。
         const rangeId = rangePartnerId(fieldMap, element);
         const writeField = async () => {
+          // 点开才有选项的下拉也要核对证件，控件只需要判断结果。
+          if (element.binding && self.ResumeProAIHelpers?.isChinaChoice?.(fieldMeta, match.value)) {
+            element.binding.mainlandChina = self.ResumeProAIHelpers.hasMainlandId(mergedFields);
+          }
           let other = rangeId ? fieldMap.get(rangeId) : null;
           // 页面重画过（下面找回新字段重试时）：另一头也按新页面找回，和这一头一样，内容和批准时一样才换成新的。
           if (other && !isFieldBindingCurrent(other)) {
@@ -5366,7 +5434,17 @@
           }
           return done;
         };
-        let filled = await writeField();
+        // #727 北森填了证件号码，会按号码改生日和性别。只有这两样可能是页面带出的：带出的正是要填的，算填上，不再写；
+        // 带出的生日和资料不一样，记下对不上。别的字段变了、变成别的内容，照旧当成用户改过，停下。
+        const linked = !assisted && !element.element?.multiple && fillValueSnapshot(element) !== approvedValues.get(element)
+          && ["birth_date", "gender"].includes(self.ResumeProAIHelpers?.inferFieldSemantic(fieldMeta));
+        const idBirth = linked ? idBirthShown(element, fieldMeta, match.value) : "";
+        if (idBirth === "other") {
+          noteControlFailure(element, fieldMeta, match.value, "id_type_mismatch");
+          continue;
+        }
+        const carried = idBirth === "same" || (linked && showsCarried(element, match.value));
+        let filled = carried || await writeField();
         stopInterruptedControl();
         // 展开或选完时网页重画（北森、智联）：旧字段已经不在了，看找回的新字段——
         // 内容和填写前一样就在新字段上重做一次；已经尝试写入且显示的是这次的值，才算填上；
@@ -5416,9 +5494,9 @@
           if (newFieldIds.has(match.fieldId)) supplemented += 1;
           if (element.kind === "element" && dayDefaultedControls.has(element.element)) dayDefaulted += 1;
           verifiedControls.push({ element, fieldMeta, value: match.value, after: fillValueSnapshot(element), isNew: newFieldIds.has(match.fieldId),
-            fieldId: match.fieldId });
+            fieldId: match.fieldId, carried });
           highlightFilledField(element, match.value);
-          if (element.kind === "element" && !element.pickerType && !["custom-select", "cascader"].includes(element.controlKind)) {
+          if (!carried && element.kind === "element" && !element.pickerType && !["custom-select", "cascader"].includes(element.controlKind)) {
             recordFilledTextControl(session, element.element);
           }
         } else {
@@ -5518,7 +5596,7 @@
             fallbackBudgetSkipped = true;
             for (const item of fallbackQueue) markFallbackGiveUp(item, "budget_short");
           } else {
-            const resumeVals = deepResumeValues(resumeFields);
+            const resumeVals = deepResumeValues([...resumeFields, ...mergedFields]);
             const outlineRedact = self.ResumeProPageOutline.createRedactor(resumeVals, { labelWords: true, cookieWording: true });
             const strictRedact = self.ResumeProPageOutline.createRedactor(resumeVals);
             const exclude = el => Boolean(el?.closest?.(`#${SIDEBAR_ID}`));
@@ -6112,8 +6190,8 @@
       upload.reportForFill = false;
       writeFillDiagnostics(reportInput, session.diagnosticsBefore);
       // #497 私有诊断的材料：有没写上的、AI 没匹配上的字段、扫描丢弃的字段（本次填写存在故障时），或扫描出错时才留。
-      // 拼成文字（要遍历整页做大纲）留到用得上时：同意了自动报告、这次要发的时候（放开忙碌状态之后），或手动反馈预览的时候。
-      // 没同意自动报告的人，自动报告和手动反馈都不带私有层：页面元素和资料值不留到下一次填写。
+      // 拼成文字（要遍历整页做大纲）留到用得上时：开启了自动报告、这次要发的时候（放开忙碌状态之后），或手动反馈预览的时候。
+      // 关闭自动报告时，自动报告和手动反馈都不带私有层：页面元素和资料值不留到下一次填写。
       const includeDropped = Boolean(scanDroppedNodes.length && (verdict.category !== "none" || hinted || fieldCount === 0));
       lastPrivate = feedbackAgreed && (privateUnfilled.length || aiMisses.length || includeDropped || scanFault?.message)
         ? { input: { unfilled: privateUnfilled, missed: aiMisses, dropped: includeDropped ? scanDroppedNodes : [], fault: scanFault,
@@ -6135,12 +6213,12 @@
       button.disabled = state.desktopMode !== "ready" || !hasResumeData();
       if (repeatButton) repeatButton.disabled = state.desktopMode !== "ready" || !getActiveTemplate(state.currentStore);
       button.textContent = "一键 AI 填写";
-      // 没同意自动报告时后台什么都不发，私有诊断也就不做。
+      // 关闭自动报告时后台什么都不发，私有诊断也就不做。
       // #301 一键填写（reportControl）先把报告留在内存里，由 runOneClickFill / continueWithDeep 决定马上发还是等接着深度分析做完再补节发。
       if (autoReportKind) {
         try {
           const hidden = feedbackAgreed ? privateText(privateHolder) : "";
-          // 未同意自动报告时不把报告留到接着深度分析结束，照旧立刻交给后台按未同意丢弃，避免等待期间用户点同意后补发。
+          // 关闭自动报告时不把报告留到接着深度分析结束，照旧立刻交给后台按关闭丢弃，避免等待期间重新开启后补发旧错。
           if (reportControl && feedbackAgreed) {
             reportControl.report = holdPendingAutoReport({ kind: autoReportKind, reportInput, hidden, session, href: fillUrl });
           } else {
@@ -6696,7 +6774,95 @@
     return { root, selected, otherSelected: Boolean(labels.length && !selected) };
   }
 
+  // #717 #718 同一区块同一张经历卡片内相邻的「绩点 + 满分绩点」配对，只给本地拆写和补值用，不发给 AI。
+  function attachGpaPairs(controls, addedFields, prefix) {
+    const helpers = self.ResumeProAIHelpers;
+    if (!helpers?.gpaFieldRole || controls.length !== addedFields.length || !controls.length) return;
+    const normalize = (value) => (helpers.normalizeText ? helpers.normalizeText(value) : String(value ?? "").trim().toLowerCase());
+    const roles = addedFields.map((field) => helpers.gpaFieldRole(field));
+    const canBeGpa = (index) => roles[index] === "gpa" && helpers.isGpaValueField(addedFields[index]);
+    const canBeMax = (index, allowBare) => (roles[index] === "max" || (allowBare && roles[index] === "bare-max"))
+      && helpers.isGpaMaxField(addedFields[index]);
+    const lcaOf = (a, b) => {
+      if (!a || !b) return null;
+      for (let node = a; node; node = node.parentElement) {
+        if (node.contains(b)) return node;
+      }
+      return null;
+    };
+    const childContaining = (parent, node) => {
+      for (let current = node; current && current !== parent; current = current.parentElement) {
+        if (current.parentElement === parent) return current;
+      }
+      return null;
+    };
+    const labelsIn = (container, section) => {
+      const found = new Set();
+      for (const control of controls) {
+        if (normalize(control.section) !== section) continue;
+        if (control.root && container.contains(control.root) && control.label) found.add(normalize(control.label));
+      }
+      return found;
+    };
+    const sameDomCard = (indexA, indexB) => {
+      const a = controls[indexA];
+      const b = controls[indexB];
+      const section = normalize(a.section);
+      if (section !== normalize(b.section)) return false;
+      if ((a.recordIndex || b.recordIndex) && a.recordIndex !== b.recordIndex) return false;
+      if (a.repeatIndex && b.repeatIndex && a.repeatIndex !== b.repeatIndex) return false;
+      const lca = lcaOf(a.root, b.root);
+      if (!lca) return false;
+      const branchA = childContaining(lca, a.root);
+      const branchB = childContaining(lca, b.root);
+      if (branchA && branchB && branchA !== branchB) {
+        // 两个同级容器含有同名题（如两张教育经历卡片各有「学校」），说明跨了卡片，不配对。
+        const labelsA = labelsIn(branchA, section);
+        const labelsB = labelsIn(branchB, section);
+        for (const label of labelsA) {
+          if (labelsB.has(label)) return false;
+        }
+      }
+      return true;
+    };
+    const used = new Set();
+    let pairSeq = 0;
+    const markPair = (gpaIndex, maxIndex) => {
+      const id = `${prefix}${pairSeq}`;
+      pairSeq += 1;
+      addedFields[gpaIndex].gpaPair = { id, role: "gpa" };
+      addedFields[maxIndex].gpaPair = { id, role: "max" };
+      used.add(gpaIndex);
+      used.add(maxIndex);
+    };
+    for (let i = 0; i < controls.length; i += 1) {
+      if (!canBeGpa(i) || used.has(i)) continue;
+      const neighbors = [i + 1, i - 1].filter((j) => j >= 0 && j < controls.length && !used.has(j) && canBeMax(j, true) && sameDomCard(i, j));
+      if (!neighbors.length) continue;
+      const picked = neighbors.length === 2 && roles[neighbors[1]] === "max" && roles[neighbors[0]] !== "max" ? neighbors[1] : neighbors[0];
+      markPair(i, picked);
+    }
+    for (let i = 0; i < controls.length; i += 1) {
+      if (!canBeGpa(i) || used.has(i) || !normalize(controls[i].section)) continue;
+      const sameGpa = [];
+      const sameMax = [];
+      for (let j = 0; j < controls.length; j += 1) {
+        if (used.has(j) || !sameDomCard(i, j)) continue;
+        if (canBeGpa(j)) sameGpa.push(j);
+        else if (canBeMax(j, false)) sameMax.push(j);
+      }
+      if (sameGpa.length === 1 && sameMax.length === 1) markPair(sameGpa[0], sameMax[0]);
+    }
+    // 已经按 DOM 卡片核对过但没配成对的绩点/满分框记空标记，防止 worker 回退按 group 跨卡误配。
+    for (let i = 0; i < controls.length; i += 1) {
+      if (!used.has(i) && (canBeGpa(i) || canBeMax(i, true))) {
+        addedFields[i].gpaPair = { id: "", role: "" };
+      }
+    }
+  }
+
   function addScannedControls(scan, fields, fieldMap, prefix) {
+    const start = fields.length;
     const educationPairs = new Map();
     const educationRows = new Map();
     const educationRow = el => self.ResumeProIsBossCampus(el.ownerDocument?.location?.hostname)
@@ -6752,7 +6918,7 @@
       const base = {
         controlKind,
         label: control.label,
-        placeholder: control.placeholder,
+        placeholder: control.inferredPlaceholder || control.placeholder,
         ariaLabel: element.getAttribute("aria-label") || "",
         group: control.group,
         ...(control.recordIndex ? { recordIndex: control.recordIndex } : {}),
@@ -6799,9 +6965,12 @@
       fieldMap.set(fieldId, { kind: "element", element, ...common });
       // #429 多选（原生 select multiple、antd 和 Element 的多选下拉）告诉 AI 可以给几项；Element Plus 没选东西时看不出，不写。
       let multiple = false;
+      let genericSelect = false;
       try {
-        multiple = isSelectElement(element) ? element.multiple === true
-          : control.controlKind === "custom-select" && Boolean(self.ResumeProCustomControls?.describe?.({ element, root: control.root })?.multiple);
+        const described = control.controlKind === "custom-select"
+          ? self.ResumeProCustomControls?.describe?.({ element, root: control.root }) : null;
+        multiple = isSelectElement(element) ? element.multiple === true : Boolean(described?.multiple);
+        genericSelect = Boolean(described && described.library === "generic" && !described.multiple);
       } catch {
         // 认不出就当单选：只是少告诉 AI 一句，照常填写。
       }
@@ -6810,6 +6979,7 @@
         ...(multiple ? { multiple: true } : {}),
         // #429 级联（省 → 市 → 区县这类逐级选的）：要的是从上到下的整条路径，本地匹配会把省、市、县拼起来，AI 提示词第 12 条。
         ...(control.controlKind === "cascader" ? { cascade: true } : {}),
+        ...(genericSelect ? { genericSelect: true } : {}),
         // #429 字数上限（框的 maxlength 或组件的字数统计）告诉 AI，回答不超过它；按字节算的站点写明，提示词第 13 条。
         ...(["text", "textarea"].includes(control.controlKind) ? lengthHint(element) : {}),
         dynamicOptions: ["custom-select", "cascader"].includes(control.controlKind),
@@ -6823,6 +6993,7 @@
           : []
       });
     });
+    attachGpaPairs(scan.controls, fields.slice(start), prefix);
   }
 
   // 诊断漏斗（#215 / #228）：页面上全部输入框按「为什么没进入匹配」分开数。只数数，不读值。
@@ -8035,12 +8206,38 @@
     return wantsEleven(hint) || digitsPattern.includes(pattern) ? digits : "";
   }
 
+  const PLAIN_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+  // #717 #718 按十进制文本归一小数末尾 0，避免超长整数用浮点数比较丢失精度。
+  function canonicalDecimalText(text) {
+    const raw = String(text ?? "");
+    if (!PLAIN_NUMBER.test(raw)) {
+      return "";
+    }
+    const neg = raw.startsWith("-");
+    const unsigned = neg ? raw.slice(1) : raw;
+    const dot = unsigned.indexOf(".");
+    const normalized = dot < 0 ? unsigned : unsigned.slice(0, dot) + unsigned.slice(dot).replace(/0+$/, "").replace(/\.$/, "");
+    return neg && normalized !== "0" ? `-${normalized}` : normalized;
+  }
+
+  function sameNumericText(element, current, expected) {
+    // 先比数字，不是数字时不去读题目（sameTextValue 每次核对都会走到这里）。
+    const left = canonicalDecimalText(current);
+    if (!left || left !== canonicalDecimalText(expected)) {
+      return false;
+    }
+    return numericInputKind(element) === "number" || Boolean(gpaRoleForElement(element));
+  }
+
   function sameTextValue(element, current, expected) {
     if (current === expected) {
       return true;
     }
     const digits = phoneDigits(current);
     if (digits && digits === phoneDigits(expected) && isPhoneInput(element)) {
+      return true;
+    }
+    if (sameNumericText(element, current, expected)) {
       return true;
     }
     return sameDateText(current, expected) && isDateLikeText(element);
@@ -8241,6 +8438,37 @@
       .filter(([, pattern]) => pattern.test(text)).map(([period]) => period);
   }
 
+  // #717 #718 只看题目、aria-label、占位文字认绩点框，不看 name / id。
+  function visibleGpaField(element) {
+    let label = String(getFieldLabel(element) || "").trim();
+    if (!label) {
+      const parts = [];
+      try {
+        for (const item of Array.from(element.labels || [])) parts.push(item?.textContent);
+      } catch (_) {
+        // 忽略非标准 labels getter。
+      }
+      const labelledBy = String(element.getAttribute?.("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+      for (const id of labelledBy) parts.push(docOf(element).getElementById?.(id)?.textContent);
+      label = parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+    }
+    return {
+      label,
+      ariaLabel: element.getAttribute?.("aria-label") || "",
+      placeholder: element.getAttribute?.("placeholder") || ""
+    };
+  }
+
+  function gpaRoleForElement(element) {
+    if (!isInputElement(element) || !self.ResumeProAIHelpers?.gpaFieldRole) return "";
+    return self.ResumeProAIHelpers.gpaFieldRole(visibleGpaField(element));
+  }
+
+  function gpaSplitValue(element, text) {
+    if (gpaRoleForElement(element) !== "gpa") return "";
+    return self.ResumeProAIHelpers?.parseGpaScale?.(text)?.gpa || "";
+  }
+
   // 能放心写进数字框的数字；取不出返回 null。
   function numericText(element, text) {
     const raw = String(text ?? "").normalize("NFKC").trim();
@@ -8249,6 +8477,10 @@
     }
     if (isPhoneInput(element) && phoneDigits(raw)) {
       return phoneDigits(raw);
+    }
+    const gpa = gpaSplitValue(element, raw);
+    if (gpa) {
+      return gpa;
     }
     const hit = /^(¥\s*)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*([^\d\s.,][^\d]*)?$/.exec(raw);
     if (!hit) {
@@ -8299,6 +8531,13 @@
     const limit = textLimit(element);
     const written = normalizeExpectedTextValue(element, prepared.value);
     if (!limit || self.ResumeProSiteKnowledge.measure(written, limit.bytes) <= limit.max) return prepared;
+    // #717 #718 绩点文本框有字数上限放不下「a/b」、只写 a 放得下时直接写 a。
+    if (typeof prepared.gpaRetry === "string" && prepared.gpaRetry) {
+      const shortWritten = normalizeExpectedTextValue(element, prepared.gpaRetry);
+      if (self.ResumeProSiteKnowledge.measure(shortWritten, limit.bytes) <= limit.max) {
+        return { value: prepared.gpaRetry };
+      }
+    }
     textLimits.set(element, limit);
     return { reason: "too_long" };
   }
@@ -8313,22 +8552,25 @@
     const format = datePlaceholderFormat(element);
     const prepared = (format && formatDateText(text, format)) || { value: text };
     const numeric = numericInputKind(element);
+    const gpaRetry = gpaSplitValue(element, prepared.value);
     if (!numeric) {
-      return prepared;
+      return gpaRetry ? { ...prepared, gpaRetry } : prepared;
     }
     const number = numericText(element, prepared.value);
     if (numeric === "number") {
       return number === null ? { reason: "format_mismatch" } : { ...prepared, value: number };
     }
-    return number === prepared.value.normalize("NFKC").trim() ? prepared : { ...prepared, numeric: number };
+    const base = number === prepared.value.normalize("NFKC").trim() ? prepared : { ...prepared, numeric: number };
+    return gpaRetry ? { ...base, gpaRetry } : base;
   }
 
-  // 框里显示的是不是一键填写写进去的字：按 prepareTextValue 整理过的，或 inputmode 数字框改写过的数字。
+  // 框里显示的是不是一键填写写进去的字：按 prepareTextValue 整理过的，或 inputmode 数字框、绩点框改写过的数字。
   function showsPreparedText(element, shown, value) {
     const prepared = prepareTextValue(element, value);
     const typed = prepared.reason ? String(value ?? "") : prepared.value;
     return sameTextValue(element, shown, normalizeExpectedTextValue(element, typed))
-      || (typeof prepared.numeric === "string" && sameTextValue(element, shown, prepared.numeric));
+      || (typeof prepared.numeric === "string" && sameTextValue(element, shown, prepared.numeric))
+      || (typeof prepared.gpaRetry === "string" && sameTextValue(element, shown, prepared.gpaRetry));
   }
 
   function inspectTextCommit(element, expected, committedBeforeWait) {
@@ -9333,6 +9575,16 @@
     // 简道云日期框的类名都带 datetime（x-datetime），说明不了格式，只看占位文字。
     const cls = container.matches?.(".fx-form-datetime .x-datetime") ? "" : container.className || "";
     const placeholder = (inner.getAttribute("placeholder") || "").toLowerCase();
+    // #717、#718 Element 先看日期框自己的类型。「时间」也常用在日期题里，精度不明时保留资料的写法。
+    const editor = inner.closest?.(".el-date-editor")?.className || cls;
+    if (/(?:^|\s)el-date-editor(?:--|\s|$)/.test(editor)) {
+      const mode = /(?:^|\s)el-date-editor--(date|month|year|datetime|time|time-select|week)(?:range)?(?:\s|$)/.exec(editor)?.[1];
+      if (mode) return mode === "datetime" ? "datetime-local" : mode === "time-select" ? "time" : mode;
+      if (/hh:mm/.test(placeholder)) return /yyyy/.test(placeholder) ? "datetime-local" : "time";
+      const precision = datePlaceholderFormat(inner)?.precision;
+      if (precision) return precision === "day" ? "date" : precision;
+      return /年月|月份|month/.test(placeholder) ? "month" : "";
+    }
     if (/time/i.test(cls) || /时间|hh:mm/.test(placeholder)) return "time";
     if (/month/i.test(cls) || /年月|月份|month/.test(placeholder)) return "month";
     if (/datetime/i.test(cls) || /日期.*时间|datetime/.test(placeholder)) return "datetime-local";

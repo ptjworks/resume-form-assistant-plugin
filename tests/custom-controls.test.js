@@ -29,6 +29,34 @@ function addOptions(h, choices = ['本科', '硕士']) {
 }
 const button = '<label id="question">学历</label><button type="button" role="combobox" aria-labelledby="question" aria-controls="choices" aria-expanded="false">请选择</button>';
 
+for (const [title, values, regions, expected] of [
+  ['resident ID', { idType: '居民身份证' }, [], '中国大陆'],
+  ['resident ID with +0086', { idType: '居民身份证', phone: '+0086 13800138000' }, [], '中国大陆'],
+  ['resident ID with +00852', { idType: '居民身份证', phone: '+00852 51234567' }, [], ''],
+  ['resident ID with separate regions', { idType: '居民身份证' }, ['中国香港', '中国澳门', '中国台湾'], '中国大陆'],
+  ['no ID', {}, [], ''],
+  ['no ID with separate regions', {}, ['中国香港', '中国澳门', '中国台湾'], ''],
+  ['conflicting phone', { idType: '居民身份证', phone: '+852 51234567' }, [], ''],
+  ['standalone China', { idType: '居民身份证' }, ['中国'], '中国']
+]) {
+  test(`saved nationality in a native select: ${title}`, async (t) => {
+    const profile = require('../extension/profile-fields.js');
+    const resume = profile.profileToResumeFields({ values, custom: [{ key: '国籍', value: '中国' }] });
+    const options = ['中国大陆', ...regions, '美国'];
+    const field = { fieldId: 'nation', label: '国籍', group: '基本信息', inputType: 'select', options };
+    const h = harness('<select role="combobox"><option value="">请选择</option>'
+      + options.map((text, i) => `<option value="v${i}">${text}</option>`).join('') + '</select>');
+    t.after(() => h.w.close());
+    const matches = h.w.ResumeProAIHelpers.localRuleMatches([field], resume, profile);
+    assert.equal(matches.length, expected ? 1 : 0);
+    if (expected) {
+      assert.equal(matches[0].value, expected);
+      assert.equal((await h.api.operate(h.el, matches[0].value)).ok, true);
+    }
+    assert.equal(h.el.selectedOptions[0].text, expected || '请选择');
+  });
+}
+
 test('scanner keeps a button ARIA combobox as one logical titled field', () => {
   const h = harness(button);
   const result = scanner.scanPage(h.w.document, { isVisible: () => true });
@@ -307,6 +335,25 @@ test('Element committed display is read independently of its empty search input'
   h.target.root = h.el.parentElement;
   assert.deepEqual(JSON.parse(h.w.ResumeProCustomControls.snapshot(h.target)).selection, ['硕士']);
   h.el.value = 'search'; assert.deepEqual(JSON.parse(h.w.ResumeProCustomControls.snapshot(h.target)).selection, ['硕士']);
+});
+
+test('an open Element Plus select distinguishes its current option from an empty prompt or a hovered option', (t) => {
+  const h = harness('<div class="el-select"><div class="el-select__wrapper"><input role="combobox" readonly aria-controls="choices" aria-expanded="true">'
+    + '<div class="el-select__selected-item el-select__placeholder is-transparent">请选择学历</div></div></div>');
+  t.after(() => h.w.close());
+  const selection = () => JSON.parse(h.w.ResumeProCustomControls.snapshot(h.target)).selection;
+  const list = addOptions(h);
+  const option = list.lastElementChild;
+  option.className = 'el-select-dropdown__item is-hovering';
+  assert.deepEqual(selection(), []);
+  const label = h.w.document.querySelector('.el-select__placeholder');
+  label.textContent = '硕士';
+  assert.deepEqual(selection(), []);
+  option.classList.add('is-selected');
+  option.setAttribute('aria-selected', 'true');
+  assert.deepEqual(selection(), ['硕士']);
+  label.textContent = '本科';
+  assert.deepEqual(selection(), []);
 });
 
 test('Element filterable remote options are searched without a model hint', async () => {

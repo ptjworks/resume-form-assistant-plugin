@@ -19,9 +19,6 @@ const ENDPOINT: &str = "https://feedback.19991107.xyz/feedback";
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
 const SAVE_ERROR: &str = "反馈设置未能保存，请重试。";
-/// The explanation the user agreed to. Raise it when automatic reports start carrying something
-/// the notice does not describe: earlier grants then count as undecided and the user is asked again.
-const CONSENT_VERSION: u32 = 1;
 
 pub fn acceptance_disabled() -> bool {
     cfg!(feature = "usage-metrics-acceptance") && !cfg!(test)
@@ -30,10 +27,10 @@ pub fn acceptance_disabled() -> bool {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Stored {
-    /// `None` until the user chooses; nothing automatic is sent or kept before that.
+    /// 默认开启；只有明确为 `Some(false)`（或状态文件损坏兜底）时关闭。
     consent: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    consent_version: Option<u32>,
+    /// 首次说明是否已收起；仅控制提示展示，不拦自动上报。
+    notice_seen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     anonymous_id: Option<String>,
     recent: BTreeMap<String, u64>,
@@ -43,7 +40,8 @@ struct Stored {
 }
 #[derive(Serialize)]
 pub struct Status {
-    consent: Option<bool>,
+    consent: bool,
+    notice_seen: bool,
 }
 #[derive(Clone, Serialize, Debug, PartialEq)]
 pub struct Payload {
@@ -225,33 +223,22 @@ impl Reporter {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Stored::default()),
             _ => None,
         };
-        // A missing file is a new installation: undecided, and nothing is written until the user
-        // chooses. Corrupt/unreadable files fail closed as declined, so a lost opt-out stays off.
+        // 文件不存在视为新安装（默认开启，不提前写盘）；文件损坏或不可读按关闭处理，避免覆盖已有退出选择。
         let mut state = loaded.unwrap_or_else(|| Stored {
             consent: Some(false),
+            notice_seen: true,
             ..Stored::default()
         });
-        // Builds before #247 wrote `consent: true` by default and their notice only folded, so a
-        // grant without the current version is no grant: ask again. An opt-out is always kept.
-        if state.consent == Some(true) && state.consent_version != Some(CONSENT_VERSION) {
-            state.consent = None;
-            state.consent_version = None;
+        if state.consent == Some(false) {
             state.anonymous_id = None;
-            // Undecided in memory either way; the next choice rewrites the file.
-            let _ = Self::save_to(&path, &state);
+        } else if let Some(ref id) = state.anonymous_id {
+            if uuid::Uuid::parse_str(id).is_err() {
+                state.anonymous_id = None;
+                state.consent = Some(false);
+                state.notice_seen = true;
+            }
         }
-        if state.consent != Some(true) {
-            state.anonymous_id = None;
-        } else if state
-            .anonymous_id
-            .as_deref()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            .is_none()
-        {
-            state.anonymous_id = None;
-            state.consent = Some(false);
-        }
-        let enabled = Arc::new(AtomicBool::new(state.consent == Some(true)));
+        let enabled = Arc::new(AtomicBool::new(state.consent != Some(false)));
         let (changes, _) = tokio::sync::watch::channel(0);
         Arc::new(Self {
             path,
@@ -287,15 +274,36 @@ impl Reporter {
     }
     pub fn status(&self) -> Result<Status, &'static str> {
         let state = self.state.lock().map_err(|_| SAVE_ERROR)?;
+        let enabled = state.consent != Some(false);
         Ok(Status {
-            consent: state.consent,
+            consent: enabled,
+            notice_seen: state.notice_seen || !enabled,
+        })
+    }
+    pub fn dismiss_notice(&self) -> Result<Status, &'static str> {
+        let mut state = self.state.lock().map_err(|_| SAVE_ERROR)?;
+        let enabled = state.consent != Some(false);
+        if !enabled || state.notice_seen {
+            return Ok(Status {
+                consent: enabled,
+                notice_seen: true,
+            });
+        }
+        let mut next = state.clone();
+        next.consent = Some(true);
+        next.notice_seen = true;
+        self.save(&next)?;
+        *state = next;
+        Ok(Status {
+            consent: true,
+            notice_seen: true,
         })
     }
     pub fn consent(&self, enabled: bool) -> Result<Status, &'static str> {
         let mut state = self.state.lock().map_err(|_| SAVE_ERROR)?;
         let mut next = state.clone();
         next.consent = Some(enabled);
-        next.consent_version = enabled.then_some(CONSENT_VERSION);
+        next.notice_seen = true;
         next.anonymous_id = if enabled {
             next.anonymous_id
                 .or_else(|| Some(uuid::Uuid::new_v4().to_string()))
@@ -312,8 +320,7 @@ impl Reporter {
             if enabled {
                 return Err(error);
             }
-            // Never delete the state file: absence means undecided, and the user would be asked
-            // again. A disabled tombstone is safe even if interrupted (invalid JSON fails closed).
+            // 不删除状态文件：缺文件视为默认开启，直接写关闭标记，即使写残也会按损坏关闭兜底。
             use std::io::Write;
             let revoke = || -> std::io::Result<()> {
                 let mut options = std::fs::OpenOptions::new();
@@ -324,7 +331,7 @@ impl Reporter {
                     options.mode(0o600);
                 }
                 let mut file = options.open(&self.path)?;
-                file.write_all(b"{\"consent\":false}")?;
+                file.write_all(b"{\"consent\":false,\"notice_seen\":true}")?;
                 file.sync_all()
             };
             if revoke().is_err() {
@@ -336,15 +343,15 @@ impl Reporter {
         *state = next;
         self.enabled.store(enabled, Ordering::Release);
         Ok(Status {
-            consent: state.consent,
+            consent: enabled,
+            notice_seen: true,
         })
     }
     fn reserve(&self, error: FrontendError, panic_location: bool, time: u64) -> Option<Payload> {
         let mut state = self.state.lock().ok()?;
-        if state.consent != Some(true) || time < state.backoff {
+        if state.consent == Some(false) || time < state.backoff {
             return None;
         }
-        let id = state.anonymous_id.clone()?;
         let name = error_name(&error.name);
         let stack = if panic_location {
             error.stack
@@ -366,6 +373,12 @@ impl Reporter {
         if next.hourly.len() >= 5 || next.recent.contains_key(&hash) {
             return None;
         }
+        let id = next
+            .anonymous_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        next.consent = Some(true);
+        next.anonymous_id = Some(id.clone());
         next.hourly.push(time);
         next.recent.insert(hash, time);
         self.save(&next).ok()?;
@@ -552,6 +565,12 @@ pub async fn feedback_status(state: State<'_, Arc<Reporter>>) -> Result<Status, 
     state.status()
 }
 #[tauri::command]
+pub async fn feedback_dismiss_notice(
+    state: State<'_, Arc<Reporter>>,
+) -> Result<Status, &'static str> {
+    state.dismiss_notice()
+}
+#[tauri::command]
 pub async fn feedback_consent(
     state: State<'_, Arc<Reporter>>,
     enabled: bool,
@@ -643,18 +662,15 @@ mod tests {
         assert_eq!(reporter.endpoint, ENDPOINT);
     }
     #[test]
-    fn consent_identity_and_persistent_concurrent_dedup() {
+    fn default_on_identity_notice_and_persistent_concurrent_dedup() {
         let (dir, reporter) = reporter();
-        // New installation: undecided, nothing enabled, nothing kept, nothing written.
-        assert_eq!(reporter.status().unwrap().consent, None);
-        assert!(!reporter.enabled.load(Ordering::Acquire));
-        assert!(reporter.reserve(error(1), false, now()).is_none());
+        // 新安装默认开启且说明未收起，首次读取不提前写盘。
+        let initial = reporter.status().unwrap();
+        assert!(initial.consent);
+        assert!(!initial.notice_seen);
+        assert!(reporter.enabled.load(Ordering::Acquire));
         assert!(!reporter.path.exists());
-        reporter.consent(false).unwrap();
-        assert!(reporter.reserve(error(1), false, now()).is_none());
-        reporter.consent(true).unwrap();
-        let id = reporter.state.lock().unwrap().anonymous_id.clone().unwrap();
-        assert!(uuid::Uuid::parse_str(&id).is_ok());
+        // 并发上报去重只发一条，同时按需生成随机安装编号并保留说明未读状态。
         let handles: Vec<_> = (0..50)
             .map(|_| {
                 let reporter = reporter.clone();
@@ -668,7 +684,14 @@ mod tests {
                 .sum::<usize>(),
             1
         );
+        let id = reporter.state.lock().unwrap().anonymous_id.clone().unwrap();
+        assert!(uuid::Uuid::parse_str(&id).is_ok());
+        assert!(!reporter.status().unwrap().notice_seen);
+        let dismissed = reporter.dismiss_notice().unwrap();
+        assert!(dismissed.consent && dismissed.notice_seen);
         let restart = Reporter::new(dir.path().into());
+        assert!(restart.status().unwrap().consent);
+        assert!(restart.status().unwrap().notice_seen);
         assert!(restart.reserve(error(1), false, now()).is_none());
         for i in 2..6 {
             assert!(reporter.reserve(error(i), false, now()).is_some());
@@ -679,6 +702,7 @@ mod tests {
             .is_some());
         assert!(reporter.reserve(error(1), false, now() + DAY + 1).is_some());
         reporter.consent(false).unwrap();
+        assert!(reporter.reserve(error(7), false, now()).is_none());
         assert!(!std::fs::read_to_string(&reporter.path)
             .unwrap()
             .contains(&id));
@@ -689,16 +713,15 @@ mod tests {
         );
     }
     #[test]
-    fn choices_survive_restarts_and_old_default_grants_are_not_consent() {
+    fn choices_and_upgrades_keep_optout_and_enable_undecided_or_earlier_grants() {
         let (dir, reporter) = reporter();
-        assert_eq!(
-            Reporter::new(dir.path().into()).status().unwrap().consent,
-            None
-        );
+        let fresh = Reporter::new(dir.path().into()).status().unwrap();
+        assert!(fresh.consent && !fresh.notice_seen);
         reporter.consent(true).unwrap();
         let id = reporter.state.lock().unwrap().anonymous_id.clone().unwrap();
         let granted = Reporter::new(dir.path().into());
-        assert_eq!(granted.status().unwrap().consent, Some(true));
+        assert!(granted.status().unwrap().consent);
+        assert!(granted.status().unwrap().notice_seen);
         assert!(granted.enabled.load(Ordering::Acquire));
         assert_eq!(
             granted.state.lock().unwrap().anonymous_id.as_deref(),
@@ -706,58 +729,77 @@ mod tests {
         );
         reporter.consent(false).unwrap();
         let declined = Reporter::new(dir.path().into());
-        assert_eq!(declined.status().unwrap().consent, Some(false));
+        assert!(!declined.status().unwrap().consent);
+        assert!(declined.status().unwrap().notice_seen);
         assert!(declined.state.lock().unwrap().anonymous_id.is_none());
-        // Files written by the default-on builds: never shown, folded with 「知道了」, or switched
-        // on by hand. The last two look the same, so none of them proves a choice.
-        let undecided = [
-            format!(r#"{{"consent":true,"notice_seen":false,"anonymous_id":"{id}"}}"#),
-            format!(r#"{{"consent":true,"notice_seen":true,"anonymous_id":"{id}"}}"#),
-            format!(r#"{{"consent":true,"anonymous_id":"{id}"}}"#),
-            format!(
-                r#"{{"consent":true,"consent_version":{},"anonymous_id":"{id}"}}"#,
-                CONSENT_VERSION + 1
+        // 各类旧版已开启状态（含任意 consent_version 或未写版本号）升级后保持开启并保留原安装编号。
+        let enabled_with_id = [
+            (
+                format!(r#"{{"consent":true,"notice_seen":false,"anonymous_id":"{id}"}}"#),
+                false,
             ),
-            r#"{"consent":null,"notice_seen":false}"#.into(),
-            "{}".into(),
+            (
+                format!(r#"{{"consent":true,"notice_seen":true,"anonymous_id":"{id}"}}"#),
+                true,
+            ),
+            (format!(r#"{{"consent":true,"anonymous_id":"{id}"}}"#), false),
+            (
+                format!(r#"{{"consent":true,"consent_version":1,"anonymous_id":"{id}"}}"#),
+                false,
+            ),
+            (
+                format!(r#"{{"consent":true,"consent_version":99,"anonymous_id":"{id}"}}"#),
+                false,
+            ),
         ];
-        for old in undecided {
+        for (old, expected_seen) in enabled_with_id {
             std::fs::write(&reporter.path, &old).unwrap();
             let migrated = Reporter::new(dir.path().into());
-            assert_eq!(migrated.status().unwrap().consent, None, "{old}");
-            assert!(!migrated.enabled.load(Ordering::Acquire), "{old}");
-            assert!(migrated.reserve(error(1), false, now()).is_none(), "{old}");
-            assert!(
-                !std::fs::read_to_string(&reporter.path)
-                    .unwrap()
-                    .contains(&id),
+            let status = migrated.status().unwrap();
+            assert!(status.consent, "{old}");
+            assert_eq!(status.notice_seen, expected_seen, "{old}");
+            assert!(migrated.enabled.load(Ordering::Acquire), "{old}");
+            assert_eq!(
+                migrated.state.lock().unwrap().anonymous_id.as_deref(),
+                Some(id.as_str()),
                 "{old}"
             );
+            assert!(migrated.reserve(error(1), false, now()).is_some(), "{old}");
         }
+        // 旧版未选择：升级后默认开启并显示一次说明。
+        for old in [r#"{"consent":null,"notice_seen":false}"#, "{}"] {
+            std::fs::write(&reporter.path, old).unwrap();
+            let migrated = Reporter::new(dir.path().into());
+            let status = migrated.status().unwrap();
+            assert!(status.consent, "{old}");
+            assert!(!status.notice_seen, "{old}");
+            assert!(migrated.enabled.load(Ordering::Acquire), "{old}");
+            assert!(migrated.reserve(error(1), false, now()).is_some(), "{old}");
+        }
+        // 明确关闭的选择升级后保持关闭，不发报告、不弹说明。
         for old in [
             r#"{"consent":false,"notice_seen":true}"#,
+            r#"{"consent":false,"consent_version":1}"#,
             r#"{"consent":false}"#,
         ] {
             std::fs::write(&reporter.path, old).unwrap();
-            assert_eq!(
-                Reporter::new(dir.path().into()).status().unwrap().consent,
-                Some(false),
-                "{old}"
-            );
+            let migrated = Reporter::new(dir.path().into());
+            let status = migrated.status().unwrap();
+            assert!(!status.consent, "{old}");
+            assert!(status.notice_seen, "{old}");
+            assert!(!migrated.enabled.load(Ordering::Acquire), "{old}");
+            assert!(migrated.reserve(error(1), false, now()).is_none(), "{old}");
         }
+        // 损坏的安装编号按关闭兜底。
         std::fs::write(
             &reporter.path,
-            format!(
-                r#"{{"consent":true,"consent_version":{CONSENT_VERSION},"anonymous_id":"{id}"}}"#
-            ),
+            r#"{"consent":true,"anonymous_id":"not-a-uuid"}"#,
         )
         .unwrap();
-        let current = Reporter::new(dir.path().into());
-        assert_eq!(current.status().unwrap().consent, Some(true));
-        assert_eq!(
-            current.state.lock().unwrap().anonymous_id.as_deref(),
-            Some(id.as_str())
-        );
+        let corrupt_id = Reporter::new(dir.path().into());
+        assert!(!corrupt_id.status().unwrap().consent);
+        assert!(corrupt_id.status().unwrap().notice_seen);
+        assert!(corrupt_id.reserve(error(1), false, now()).is_none());
     }
     #[test]
     fn invalid_or_unwritable_preferences_fail_closed() {
@@ -765,38 +807,39 @@ mod tests {
         let path = dir.path().join("feedback-state.json");
         std::fs::write(&path, b"invalid JSON").unwrap();
         let invalid = Reporter::new(dir.path().into());
-        assert_eq!(invalid.status().unwrap().consent, Some(false));
+        assert!(!invalid.status().unwrap().consent);
+        assert!(invalid.status().unwrap().notice_seen);
         assert!(invalid.reserve(error(1), false, now()).is_none());
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
         let unwritable = Reporter::new(dir.path().into());
-        assert_eq!(unwritable.status().unwrap().consent, None);
-        assert!(unwritable.consent(true).is_err());
-        assert_eq!(unwritable.status().unwrap().consent, None);
-        assert!(!unwritable.enabled.load(Ordering::Acquire));
+        // 磁盘不可写时，写入去重/编号失败，不自动发送。
         assert!(unwritable.reserve(error(1), false, now()).is_none());
+        assert!(unwritable.consent(true).is_err());
+        assert!(unwritable.dismiss_notice().is_err());
     }
     #[tokio::test]
-    async fn fresh_install_sends_nothing_until_consent() {
+    async fn fresh_install_sends_by_default_and_respects_optout() {
         let (_dir, mut reporter) = reporter();
         let (url, received) = server(
             200,
-            r#"{"ok":true,"id":"consent-test"}"#.into(),
+            r#"{"ok":true,"id":"default-on-test"}"#.into(),
             Duration::ZERO,
         );
         Arc::get_mut(&mut reporter).unwrap().endpoint = url;
-        assert_eq!(
-            reporter.automatic(error(1), false).await.reason,
-            Some("suppressed")
-        );
-        assert!(received.try_recv().is_err());
-        reporter.consent(true).unwrap();
-        // The error from before the choice was not kept, so the same error now is a first report.
         assert!(reporter.automatic(error(1), false).await.ok);
         assert!(received
             .recv()
             .unwrap()
             .contains("resume-form-assistant-desktop"));
+        assert!(!reporter.status().unwrap().notice_seen);
+        reporter.dismiss_notice().unwrap();
+        assert!(reporter.status().unwrap().notice_seen);
+        reporter.consent(false).unwrap();
+        assert_eq!(
+            reporter.automatic(error(2), false).await.reason,
+            Some("suppressed")
+        );
     }
     #[test]
     fn sensitive_text_and_foreign_frames_are_removed() {
@@ -1007,7 +1050,7 @@ mod tests {
             .unwrap()
             .contains("anonymous_id"));
         let restarted = Reporter::new(dir.path().into());
-        assert_ne!(restarted.status().unwrap().consent, Some(true));
+        assert!(!restarted.status().unwrap().consent);
         assert!(restarted.state.lock().unwrap().anonymous_id.is_none());
     }
 

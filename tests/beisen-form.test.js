@@ -202,3 +202,85 @@ for (const [label, choices, value, option] of [["最高学历", ["博士研究�
     assert.equal(run.result.filledCount, 1);
   });
 }
+
+test("Beisen native place filled by local rules from 我的信息 (nativeProvince + nativeCity) without AI", async (t) => {
+  // 无 AI 配置时，仅靠本地规则把「我的信息」里分开存的籍贯省/市拼成路径，填进禁选省一级的北森地区弹层；
+  // 同一张表上的其他下拉（性别）照常填写。
+  const dom = new JSDOM(`<!doctype html><html><body>${selectItem("native", "籍贯", 100)}${selectItem("gender", "性别", 200)}</body></html>`,
+    { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.zhiye.example/form" });
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  Object.defineProperty(w.document, "readyState", { get: () => "loading", configurable: true });
+  const listen = w.document.addEventListener.bind(w.document);
+  w.document.addEventListener = (type, ...rest) => (type === "DOMContentLoaded" ? undefined : listen(type, ...rest));
+  w.__RESUME_PRO_TEST__ = true;
+  w.confirm = () => true;
+  const data = {
+    templates: [{ id: "t", name: "虚构模板", fieldCount: 1 }],
+    activeTemplate: { id: "t", name: "虚构模板", groups: [{ name: "基本信息", fields: [{ key: "性别", value: "男" }] }] },
+    profile: { values: { nativeProvince: "安徽省", nativeCity: "合肥市" }, family: [], custom: [] },
+    profileRevision: 1
+  };
+  w.chrome = {
+    runtime: {
+      id: "test-extension", getURL: (file) => `chrome-extension://test-extension/${file}`, getManifest: () => ({ version: "0.5.3" }),
+      onMessage: { addListener() {} },
+      sendMessage: async (message) => {
+        if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data };
+        if (["ENSURE_AI_HOST", "AI_HOST_READY"].includes(message.type)) return { ready: true };
+        if (message.type === "AI_FILL") {
+          const matches = w.ResumeProAIHelpers.localRuleMatches(message.formFields, message.resumeFields, w.ResumeProProfile);
+          return { success: true, matches, diagnostics: { ruleMatches: matches.length, aiFields: 0, aiMatches: 0, errorCode: "not_configured" } };
+        }
+        return {};
+      }
+    },
+    storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } }
+  };
+  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  // 省一级单选圈带 -disabled（点它无效），点省名下钻到市一级后单选圈可用。
+  const root = w.document.getElementById("native").querySelector(".phoenix-select");
+  const shown = root.querySelector(".phoenix-select__selected");
+  const tree = { 北京市: { 北京市: null }, 安徽省: { 合肥市: null, 芜湖市: null } };
+  root.addEventListener("click", () => {
+    if (w.document.querySelector(".area-layer")) return;
+    let stack = [], picked = null;
+    const layer = w.document.createElement("div");
+    layer.className = "area-layer";
+    layer.setAttribute("data-rect", "160,20,560,320");
+    layer.innerHTML = `<div class="search-wrap"><input type="text"></div>
+      <div class="body"><div class="left" data-rect="200,20,280,220"></div>
+      <div class="right" data-rect="200,300,260,220"><span class="count">已选地区 0 /1</span><div class="empty">请在左侧选择地区</div></div></div>
+      <div class="footer"><button type="button" class="ok">确定</button></div>`;
+    const left = layer.querySelector(".left");
+    const render = () => {
+      const branch = stack.reduce((at, name) => at[name], tree);
+      left.innerHTML = Object.keys(branch).map((name) => {
+        const path = [...stack, name].join("/");
+        const selectable = stack.length >= 1;
+        return `<div class="area-row" data-path="${path}"><span class="icon-wrap"><svg class="area-icon-RadioUnchecked${selectable ? "" : "-disabled"}" data-path="${path}" data-ok="${selectable ? "1" : "0"}"></svg></span><span class="area-name">${name}</span></div>`;
+      }).join("");
+    };
+    left.addEventListener("click", (event) => {
+      const svg = event.target.closest?.("svg[data-path]");
+      if (svg) { if (svg.getAttribute("data-ok") === "1") picked = svg.getAttribute("data-path"); return; }
+      const label = event.target.closest?.(".area-name");
+      if (!label) return;
+      const next = label.textContent;
+      if (stack.reduce((at, name) => at[name], tree)[next]) { stack = [...stack, next]; render(); }
+    });
+    layer.querySelector(".ok").addEventListener("click", () => { shown.textContent = picked || ""; layer.remove(); });
+    render();
+    w.document.body.append(layer);
+  });
+  const gender = wireSelect(w.document, "gender", { choices: ["男", "女"] });
+  const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null }, fill: { disabled: false, textContent: "" } };
+  const parts = { "#resume-pro-status": ui.status, "#resume-pro-diagnostics": { hidden: true, open: false }, "#resume-pro-diagnostics-text": ui.diag, "#resume-pro-cancel-fill": ui.cancel, "#resume-pro-ai-fill": ui.fill };
+  const helpers = w.ResumeProHighlightTest;
+  helpers.setShadowRoot({ querySelectorAll: () => [], querySelector: (selector) => parts[selector] || null });
+  const result = await helpers.handleAiFillClick({ currentTarget: ui.fill });
+  assert.equal(shown.textContent, "安徽省/合肥市", ui.diag.value);
+  assert.equal(gender.shown(), "男", ui.diag.value);
+  assert.equal(result.filledCount, 2, ui.diag.value);
+});

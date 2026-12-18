@@ -33,8 +33,10 @@
           <button type="button" id="review-extension" class="topbar-review" title="在 Chrome 应用商店评价插件">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg>评价插件
           </button>
-          <button type="button" id="platform-account-open" class="topbar-gear platform-account-trigger" aria-label="账号" title="账号" data-platform="auth" data-platform-off>
-            <span id="platform-account-top-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
+          <button type="button" id="platform-account-open" class="platform-account-trigger" data-state="guest" aria-label="账号" title="账号" data-platform="auth" data-platform-off>
+            <span id="platform-account-top-avatar" class="platform-account-top-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
+            <span id="platform-account-top-label" class="platform-account-top-label">登录</span>
+            <svg class="icon platform-account-top-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <button type="button" class="topbar-gear" data-route="settings" aria-label="设置" title="设置">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
@@ -42,13 +44,18 @@
           </button>
         </div>
       </header>
+      <div id="platform-account-popover" class="platform-account-popover" role="dialog" aria-label="账号快捷菜单" data-platform="auth" data-platform-off hidden></div>
       <dialog id="platform-account-drawer" class="platform-account-drawer" aria-labelledby="platform-account-title" data-platform="auth" data-platform-off>
+        <button id="platform-account-close" class="platform-account-close" type="button" aria-label="关闭账号">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
         <header class="platform-account-head">
-          <h2 id="platform-account-title">账号</h2>
-          <button id="platform-account-close" type="button" aria-label="关闭账号">×</button>
+          <div id="platform-account-emblem" class="platform-account-emblem" aria-hidden="true"></div>
+          <h2 id="platform-account-title">登录网申快填</h2>
+          <p id="platform-account-subtitle" class="platform-account-subtitle"></p>
         </header>
-        <div id="platform-account-content"></div>
         <p id="platform-account-message" class="platform-account-message" role="status" aria-live="polite"></p>
+        <div id="platform-account-content"></div>
       </dialog>
       <div id="update-notice" class="update-notice" role="status" hidden>
         <div class="update-notice-body">
@@ -468,11 +475,11 @@
                 <div id="ai-settings"></div>
               </section>
               <section id="settings-account" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-account" tabindex="0" data-settings-panel="account" data-platform="auth" data-platform-off hidden>
-                <div class="settings-card">
+                <div id="platform-account-settings-panel" class="settings-card platform-account-settings">
                   <header class="settings-card-head"><h2>账号</h2></header>
                   <div class="setting-row">
                     <p id="platform-account-settings-state" class="setting-label">本机离线模式</p>
-                    <button id="platform-account-settings-open" type="button">管理账号</button>
+                    <button id="platform-account-settings-open" type="button" class="primary">登录账号</button>
                   </div>
                 </div>
               </section>

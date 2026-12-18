@@ -34,9 +34,12 @@
   // 「联系方式」是泛称，可能要电话也可能要邮箱：只靠它认成电话的不作数，往后看（inferFieldSemantic）。
   const CONTACT_WORD = normalizeText("联系方式");
   const PHONE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "phone").keywords.filter((word) => word !== CONTACT_WORD);
+  const ID_TYPE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "id_type").keywords;
   // 表里没有、但看得出是别的号码的简历字段名：不是手机也不是证件号，不按值去猜。
   const OTHER_NUMBER_KEY = /微信|wechat|qq|学号|学生证|工号|准考证|考生号|报名号|学籍|证书|编号|卡号|账号|帐号|邮编|邮政编码/;
-  // 字段名认不出、只能按值猜手机和证件号时用（isResumeFieldMatch）；核对手机和证件号的值时也拿来互相排除（isValueValidForField）。
+  // 「护照有效期」也可能是八位数字，不能拿来猜号码。
+  const ID_DETAIL_KEY = /(?:证件|身份证|护照|通行证|回乡证|台胞证)(?:有效|失效|到期|过期|签发|发证|地址|住址|照|相片|正面|反面|复印件|扫描件|图片)/;
+  // 字段名认不出时按值猜，核对手机和证件号的值时也拿来互相排除。
   const MOBILE_VALUE = /^(\+?86)?1[3-9]\d{9}$/;
   const CN_ID_VALUE = /^[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dxX]$/;
   // #429 18 位身份证号（GB 11643）：6 位地址码、8 位出生日期、3 位顺序码、1 位校验码（ISO 7064 MOD 11-2）。
@@ -53,11 +56,13 @@
   };
   // 选项里没有分开写的居住证、只有合写的一项时选合写的（findSelectOptionIndex）。
   const JOINT_RESIDENCE = "港澳台居民居住证";
+  const OTHER_ID_TYPE = /^其[他它]$/;
   // 资料里写的证件类型认得出是哪一种（连同 OPTION_SYNONYMS 里的写法），才拿来和号码比；认不出的不算对不上。
   const STATED_ID_TYPES = [
     ["居民身份证", ["resident"]], ["港澳居民居住证", ["hkmo"]], ["台湾居民居住证", ["tw"]], [JOINT_RESIDENCE, ["hkmo", "tw"]],
     ["外国人永久居留身份证", ["foreign"]], ["护照", []], ["港澳居民来往内地通行证", []], ["台湾居民来往大陆通行证", []]
   ];
+  const ID_TYPE_OPTION_NAMES = [...new Set([...Object.values(ID_TYPE_NAMES).flat(), ...STATED_ID_TYPES.map(([name]) => name)])];
 
   // #429 下拉、单选的选项和资料是同一个意思的不同写法，又不是包含关系（「汉族」对「汉」、「共青团员」对「中国共产主义青年团团员」）。
   // 每组是同一个意思的几种写法，选项里正好一项是同组的另一种写法才用它（findSelectOptionIndex）。只收确定同义的：
@@ -130,7 +135,8 @@
     ["文学学士", "B.A.", "Bachelor of Arts"],
     ["文学硕士", "M.A.", "Master of Arts"],
     ["工商管理硕士", "MBA", "Master of Business Administration"]
-    // 「中国」不当成「中国大陆」：港澳台居民的国籍也是中国，选项把港澳台分开列时照旧不选。
+    // 港澳台居民的国籍也是中国，不能把「中国」和「中国大陆」列为同义词。只有国家/地区、国籍题没有单列中国，
+    // 本人有大陆居民身份证佐证、手机号也不冲突时，才选大陆（chinaOption）。
   ];
   // 英文表单的学历层次下拉（#649）：选项这一边是英文层次时，中文的学历、学位按层次对上（chineseLevel）。
   // 只认这一个方向，中文选项里「本科」和「学士」照旧是两回事。
@@ -245,12 +251,15 @@
     normalizeText,
     inferFieldSemantic,
     idNumberInfo,
+    isChinaChoice,
+    hasMainlandId,
     buildRuleBasedMatches,
     isSecretFormField,
     isSafeResumeField,
     localRuleMatches,
     isFamilySection,
     familyRecordFields,
+    completeBirthDay,
     hasNamedPersonScope,
     personReferenceFits,
     writeCheck,
@@ -296,7 +305,14 @@
     datePart,
     catalogKeys,
     maskResumeValues,
-    looseText
+    looseText,
+    parseGpaScale,
+    gpaFieldRole,
+    isGpaValueField,
+    isGpaMaxField,
+    gpaMaxChoiceValue,
+    findGpaPairs,
+    completeGpaMatches
   };
 
   globalScope.ResumeProAIHelpers = helpers;
@@ -348,6 +364,28 @@
       || /\d{5,}/.test(text.replace(URL_TOKEN, "#").replace(DATE_TOKEN, "#").replace(/[\s\-—–().·+/,_:;|、]/g, ""));
   }
 
+  // #718 选项里有证件名称（括号里的补充说明去掉也算），或占位选项写着证件类型（inferFieldSemantic）。
+  function hasIdTypeOption(field) {
+    if (!Array.isArray(field?.options)) return false;
+    return field.options.some((option) => {
+      const isObject = typeof option === "object" && option !== null;
+      const text = String(isObject ? option.text ?? "" : option ?? "").trim();
+      if (isPlaceholderOption(option)) {
+        const haystack = normalizeText(questionText(text));
+        return Boolean(haystack && ID_TYPE_WORDS.some((word) => haystack.includes(word)));
+      }
+      return [text, isObject ? String(option.value ?? "").trim() : ""].some((raw) => {
+        if (!raw) return false;
+        const bare = raw.replace(/[（(][^）)]*[）)]/g, "");
+        return ID_TYPE_OPTION_NAMES.some((name) => isSameOptionText(raw, name) || (bare !== raw && isSameOptionText(bare, name)));
+      });
+    });
+  }
+
+  function inferFieldSemantic(field) {
+    return fieldMeaning(field).type;
+  }
+
   // 只看字段自己的文字：group 是所属区块（「联系方式」「家庭成员」），会把「地址」「QQ」也带成电话。
   // 区块只用来分清是谁的字段（personScope）。
   // 以题目为准：先只看 label，认不出再依次看 aria-label、placeholder、name、id，哪一样认得出就用哪一样。
@@ -355,7 +393,7 @@
   // 只靠「联系方式」认成电话的（CONTACT_WORD），后面几样认得出是电话还是邮箱就照那样认，都认不出才按电话；
   // 后面认出别的类不算，「联系方式」的框 name 是 contactName 也不是姓名。同一样文字里写了邮箱的（「联系方式（邮箱）」），
   // 表里邮箱排在电话前面，先认成邮箱，轮不到这一步。
-  function inferFieldSemantic(field) {
+  function fieldMeaning(field) {
     const choice = field?.inputType === "select" || field?.inputType === "radio";
     let contact = false;
     // name、id 是程序用的标识（「ai:email」），不按指令截断。
@@ -363,18 +401,39 @@
       ...[field?.name, field?.idAttr].map((text) => String(text ?? "").normalize("NFKC"))];
     for (const [at, part] of parts.entries()) {
       const haystack = normalizeText(part);
+      // 只认号码题，不把「护照有效期」「是否有护照」当成号码。
+      const travel = /(?:护照|通行证|回乡证|台胞证)编?号/.test(haystack)
+        || (at < 3 ? /passport[\s_-]*(?:number|no)\b/i.test(part) : /passport(?:number|no(?![a-z]))/.test(haystack));
       // 英文的「sex」按整词认，只看题目、aria-label、占位文字：Middlesex、Essex 这类校名、地名里也有这几个字母。
       const type = (haystack && SEMANTIC_KEYWORDS.find((item) => (item.type !== "id_type" || choice)
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
-        || (at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
+        || (travel ? "id_number" : at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
+      if ((!type || type === "id_number") && ID_DETAIL_KEY.test(haystack) && !travel && !/身份证号|证件号|idnumber/.test(haystack)) return { type: "", idDetail: true };
+      if (type === "id_number" && /号码?(?:有效期[至限]?|到期日|(?:签发|发证)(?:日期|机关))$/.test(haystack)) return { type: "", idDetail: true };
       if (!type || (contact && type !== "phone" && type !== "email")) continue;
       if (type === "phone" && !PHONE_WORDS.some((word) => haystack.includes(word))) {
         contact = true;
         continue;
       }
-      return type;
+      // #718 共用「证件号码」题目的证件种类下拉：其余文字提到证件类型或选项里有证件名称时改判成 id_type。
+      if (type === "id_number" && choice && (parts.slice(at + 1).some((rest) => {
+        const text = normalizeText(rest);
+        return Boolean(text && ID_TYPE_WORDS.some((word) => text.includes(word)));
+      }) || hasIdTypeOption(field))) {
+        return { type: "id_type" };
+      }
+      if (type === "id_number") {
+        // 全称和简称算一种。出现泛称时不限种类，只列旅行证件时沿用通行证整类匹配。
+        const names = haystack.match(/身份证[件明]?|证件号|idnumber|护照|passport|(?:港澳居民来往内地|台湾居民来往大陆)?通行证|回乡证|台胞证/g) || [];
+        const kinds = new Set(names.map(documentKind));
+        if (kinds.has("")) kinds.clear();
+        if (kinds.has("resident") && haystack.includes("外国人永久居留身份证")) kinds.add("foreign");
+        if (kinds.size > 1 && !kinds.has("resident")) kinds.add("permit");
+        return { type, idKinds: [...kinds] };
+      }
+      return { type };
     }
-    return contact ? "phone" : "";
+    return { type: contact ? "phone" : "" };
   }
 
   // 18 位的号码返回 { valid, kind }：校验码、出生日期和开头都对才 valid，kind 是 ID_TYPE_NAMES 里的一种，不 valid 时为空。
@@ -401,8 +460,7 @@
 
   // 简历字段名是哪一类：先查 FIELD_SEMANTICS，再认 DOB 这类缩写（整个名字才算，Adobe 不算）和别的号码。
   // 认不出返回空串。只看字段名不看分组，和 inferFieldSemantic 一样：分组「联系方式」会把整组都认成电话。
-  function resumeKeyType(key) {
-    const type = inferFieldSemantic({ label: key });
+  function resumeKeyType(key, type = inferFieldSemantic({ label: key })) {
     if (type) return type;
     const text = normalizeText(key);
     if (/^(dob|born)$/.test(text)) return "birth_date";
@@ -428,20 +486,66 @@
     };
 
     formFields.forEach((field) => {
-      const semantic = inferFieldSemantic(field);
+      const { type: semantic, idKinds = [] } = fieldMeaning(field);
 
       if (!strongTypes.has(semantic)) {
         return;
       }
 
       const formScope = personScope(fieldContextText(field));
-      if (semantic === "id_type") {
-        const match = idTypeMatch(field, resumeFields, formScope, keyTypeOf);
-        if (match) matches.push(match);
+      if (semantic === "id_type" || semantic === "id_number") {
+        const stated = statedIdType(resumeFields, formScope, idKinds);
+        const preferredKind = stated.applies && stated.kind;
+        // 核对种类时和通用号码框取同一条，号码框先填过也要拿它来比。
+        const numberField = semantic === "id_number" ? field : null;
+        let invalid = false;
+        let usedValid = false;
+        let alternate = -1;
+        const preferred = resumeFields.findIndex((item, i) => {
+          if (!isSamePersonScope(item, formScope)) return false;
+          const source = idNumberSource(item);
+          const problem = idNumberProblem(numberField, idKinds, source, stated, item.value);
+          if (problem === "invalid_id_number") invalid = true;
+          if (problem) return false;
+          // 合格的号码已经填过另一题，这一题交给 AI，不报格式错误。
+          if (numberField && usedResumeIndexes.has(i)) {
+            usedValid = true;
+            return false;
+          }
+          if (idKinds.length === 1 || (idKinds.length && !idKinds.includes("resident"))) return true;
+          // 所写种类不在题目范围内时，优先填身份证号。
+          const kind = idNumberInfo(item.value)?.kind || (source.travel ? preferredKind : source.idKinds[0]);
+          const defer = preferredKind ? kind && kind !== preferredKind
+            : source.travel || (idKinds.length && !LEGACY_ID.test(String(item.value).replace(/\s/g, "")));
+          if (!defer) return true;
+          if (alternate < 0) alternate = i;
+          return false;
+        });
+        const index = preferred < 0 && !usedValid ? alternate : preferred;
+        const number = resumeFields[index];
+        if (semantic === "id_type") {
+          const match = idTypeMatch(field, stated, number);
+          if (match) matches.push(match);
+        } else if (number) {
+          matches.push({ fieldId: field.fieldId, value: number.value, sources: [number] });
+          usedResumeIndexes.add(index);
+        } else if (invalid && !usedValid) {
+          matches.push({ fieldId: field.fieldId, value: "", blocked: "invalid_id_number" });
+        }
         return;
       }
       // #429 级联的地区题（一个「籍贯」框从省选到区县）：同一个问题下简历里分开存的省、市、县拼成一条路径（「河南省/南阳市/南召县」）。
-      const composed = semantic === "hometown" && field?.cascade === true
+      // 自研通用单选下拉（北森地区弹层等，带 genericSelect、不在联动组里、页面上同主题只有这一题）点开后也能逐级选，同样拼成路径。
+      const topicOf = (item) => {
+        const own = normalizeText([item?.label, item?.placeholder, item?.name, item?.idAttr, item?.ariaLabel].filter(Boolean).join(" "));
+        return /性质|类型|类别/.test(own) ? "" : regionTopic(own) || regionTopic(normalizeText(item?.group));
+      };
+      const topic = semantic === "hometown" ? topicOf(field) : "";
+      const scopeKey = formScope.join(",");
+      const singleTopic = Boolean(topic) && !formFields.some((other) => other !== field
+        && personScope(fieldContextText(other)).join(",") === scopeKey && topicOf(other) === topic);
+      const composed = semantic === "hometown"
+        && (field?.cascade === true || (field?.genericSelect === true && field?.cascadeGroup === undefined && !hasRealOptions(field) && singleTopic))
         ? composeRegionPath(field, resumeFields, usedResumeIndexes, formScope) : null;
       if (composed && isValueValidForField(field, composed.value)) {
         matches.push({ fieldId: field.fieldId, value: composed.value, sources: composed.indexes.map((index) => resumeFields[index]) });
@@ -450,12 +554,12 @@
       }
       const dateControl = ["date", "datetime-local", "month", "date-picker"].includes(field?.inputType);
       const matchIndex = resumeFields.findIndex((resumeField, index) => {
-        return !usedResumeIndexes.has(index) && fitsResumeField(semantic, field, resumeField, formScope, () => keyTypeOf(index))
+        return !usedResumeIndexes.has(index) && fitsResumeField(semantic, field, resumeField, formScope, () => keyTypeOf(index), resumeFields)
           && (!dateControl || Boolean(pickerDate(field, choiceValue(field, resumeField.value))));
       });
 
       if (matchIndex >= 0) {
-        const chosen = choiceValue(field, resumeFields[matchIndex].value);
+        const chosen = choiceValue(field, resumeFields[matchIndex].value, resumeFields);
         matches.push({
           fieldId: field.fieldId,
           value: dateControl ? pickerDate(field, chosen) : chosen,
@@ -480,23 +584,87 @@
 
   // 一条简历资料能不能填进这个网页字段：同一个人、语义对得上、值这个字段收得下。
   // 语义对得上、但值收不下的（下拉里没有这个选项），不能占住位置，调用方接着往后找。
-  function fitsResumeField(semantic, field, resumeField, formScope, keyType) {
+  function fitsResumeField(semantic, field, resumeField, formScope, keyType, resumeFields) {
     return isSamePersonScope(resumeField, formScope) && isResumeFieldMatch(semantic, resumeField, field, keyType)
-      && isValueValidForField(field, resumeField.value);
+      && isValueValidForField(field, resumeField.value, resumeFields);
   }
 
-  // 证件类型拿来比的号码按普通的证件号码框取（idTypeMatch）。
-  const ID_NUMBER_FIELD = { label: "证件号码", inputType: "text", options: [] };
+  function documentKind(name) {
+    if (isSameOptionText(name, "居民身份证")) return "resident";
+    if (/^passport$/i.test(name) || (name.endsWith("护照") && !/^(?:非|并非|不|无|没|未)/.test(name))) return "passport";
+    if (isSameOptionText(name, "回乡证")) return "hkPermit";
+    if (isSameOptionText(name, "台胞证")) return "twPermit";
+    return /^(?:港澳|台湾)?通行证$/.test(name) ? "permit" : "";
+  }
+
+  function statedIdType(resumeFields, formScope, asked) {
+    for (const item of resumeFields) {
+      if (!/证件(类型|种类)/.test(normalizeText(item.key)) || !String(item.value ?? "").trim() || !isSamePersonScope(item, formScope)) continue;
+      const name = normalizeText(String(item.value).replace(/[（(][^）)]*[）)]/g, ""));
+      const kind = documentKind(name);
+      // 题目限定种类时，只有列出的种类才能决定优先级、排除冲突来源。
+      const applies = !asked.length || acceptsIdKind(asked, kind);
+      return { item, name, kind, applies };
+    }
+    return { kind: "" };
+  }
+
+  const LEGACY_ID = /^[0-9xX]{8,18}$/;
+  function validIdNumber(text, asked, sourceKinds) {
+    if (MOBILE_VALUE.test(text)) return false;
+    // 通用框里能认出的 18 位证件号照旧填，和「护照」的冲突由种类框报告。
+    if (!asked.length && LEGACY_ID.test(text) && (sourceKinds?.length !== 1 || sourceKinds[0] !== "passport" || idNumberInfo(text)?.valid)) return true;
+    const kinds = sourceKinds?.length ? sourceKinds : asked;
+    // 资料未注明种类时只认常见写法。最后复核只剩值（undefined），来源已经查过。
+    const passport = sourceKinds?.length === 0 ? /^(?:[EG]\d{8}|(?:E[A-Z]|A)\d{7})$/i.test(text) : /^(?=.*\d)[A-Z0-9]{6,9}$/i.test(text);
+    const permit = /^[HM]\d{8}(?:\d{2})?$/i.test(text);
+    const taiwan = /^\d{8}(?:\d{2})?$/.test(text);
+    // 旧版外国人永久居留证是三位字母加十二位数字。
+    if (/^[A-Z]{3}\d{12}$/i.test(text)) return !kinds.length || kinds.includes("foreign");
+    if (!kinds.length) return passport || permit;
+    return (kinds.includes("resident") && LEGACY_ID.test(text)) || (kinds.includes("passport") && passport)
+      || (acceptsIdKind(kinds, "hkPermit") && permit) || (acceptsIdKind(kinds, "twPermit") && taiwan);
+  }
+
+  function idNumberSource(item) {
+    const { type, idKinds = [], idDetail } = fieldMeaning({ label: item.key, inputType: "select" });
+    return { type, idKinds, idDetail, key: normalizeText(item.key), travel: idKinds.length && !idKinds.includes("resident") };
+  }
+
+  function acceptsIdKind(asked, kind) {
+    return asked.includes(kind) || (asked.includes("permit") && (kind === "hkPermit" || kind === "twPermit"));
+  }
+
+  // 先对证件种类，再看格式。别的证件、学号等不算「有号码但格式不符」。
+  function idNumberProblem(field, asked, source, stated, value) {
+    // 只有共用的题目、没认出种类的下拉不能占掉旁边的号码。
+    if (field?.inputType === "select" && !hasRealOptions(field)) return "sensitive_field";
+    const text = String(value ?? "").replace(/\s/g, "");
+    if (!text) return "sensitive_field";
+    const key = source.key;
+    if (source.idDetail) return "sensitive_field";
+    // 「通行证号」能按资料细分为回乡证或台胞证，不能改成护照号。
+    const useStated = stated.kind && (!source.idKinds.length || acceptsIdKind(source.idKinds, stated.kind));
+    if (stated.applies && !OTHER_ID_TYPE.test(stated.name) && source.travel && !useStated
+      && !source.idKinds.some(kind => acceptsIdKind([stated.kind], kind))) return "sensitive_field";
+    const named = source.type === "id_number" || /证件(?:编号|账号|卡号)/.test(key);
+    // 八位数字也可能是日期，只问旅行证件时不按值猜。
+    if (!named && ((asked.length && !asked.includes("resident")) || resumeKeyType(key, source.type) || !LEGACY_ID.test(text))) return "sensitive_field";
+    const kinds = useStated ? [stated.kind] : source.idKinds;
+    // 新版永居证仍按身份证号码处理，只有旧版需要题目明确接受永居证。
+    const same = !asked.length || (kinds.length && kinds.every(kind => acceptsIdKind(asked, kind)
+      || (kind === "foreign" && LEGACY_ID.test(text))));
+    if (!same && !(asked.includes("resident") && !kinds.length)) return "sensitive_field";
+    // 合写的来源和所写种类矛盾时，不能断定是同一种证件的格式错误。
+    if (!validIdNumber(text, asked, kinds)) return named && same && (!stated.kind || kinds.length <= 1) ? "invalid_id_number" : "sensitive_field";
+    if (hasRealOptions(field) && !isValueValidForField(field, value)) return "sensitive_field";
+    return "";
+  }
 
   // #429 证件类型：号码看不出类型的照资料填。看得出的，资料没写就按号码选；资料写的和号码对不上不填，
   // 带上 blocked，填写时记作没填上（「和证件号码对不上」），也不再交给 AI。
-  function idTypeMatch(field, resumeFields, formScope, keyTypeOf) {
-    const own = resumeFields.filter((item) => String(item?.value ?? "").trim() && isSamePersonScope(item, formScope));
-    const statedItem = own.find((item) => /证件(类型|种类)/.test(normalizeText(item.key)));
+  function idTypeMatch(field, { item: statedItem, name }, numberItem) {
     const stated = String(statedItem?.value ?? "").trim();
-    // 和证件号码框取同一条：同一个判断（fitsResumeField），按顺序取第一条。不跳过已经用掉的资料：
-    // 号码框排在证件类型前面时，它用掉的正是要比的这条。
-    const numberItem = resumeFields.find((item, index) => fitsResumeField("id_number", ID_NUMBER_FIELD, item, formScope, () => keyTypeOf(index)));
     const info = numberItem ? idNumberInfo(numberItem.value) : null;
     const number = info?.valid ? info : null;
     // 来源：照资料写的是「证件类型」那一项；按号码推出来的类型不是号码本身，不算取自号码。
@@ -507,10 +675,9 @@
     if (!stated) return inferred ? match(inferred) : null;
     const blocked = { ...match(stated), blocked: "id_type_mismatch" };
     // 「我的信息」的证件类型里没有居住证和永久居留证，持这几种证的只能选「其他」。
-    if (/^其[他它]$/.test(stated)) return number.kind === "resident" ? blocked : match(inferred || stated);
+    if (OTHER_ID_TYPE.test(stated)) return number.kind === "resident" ? blocked : match(inferred || stated);
     // 括号里的补充（「居民身份证（二代）」）不看。认不出的写法照资料填，选项里没有就交给 AI。
-    const bare = stated.replace(/[（(][^）)]*[）)]/g, "");
-    const kinds = STATED_ID_TYPES.find(([name]) => isSameOptionText(name, bare))?.[1];
+    const kinds = STATED_ID_TYPES.find(([label]) => isSameOptionText(label, name))?.[1];
     if (kinds && !kinds.includes(number.kind)) return blocked;
     // 资料写合写的「港澳台居民居住证」、选项分开写的：号码分得清是哪一种，按号码选。
     const fits = !hasRealOptions(field) || findSelectOptionIndex(field.options, stated) >= 0;
@@ -1006,10 +1173,10 @@
       ...educationRangeMatches(safe, resume), ...bossEducationMatches(safe, resume), ...bossWorkMatches(safe, resume),
       ...cet]);
     const taken = new Set(rules.map((match) => match.fieldId));
-    const profileRules = filterValidMatches(forms, exactProfileMatches(forms, resume, profile, taken, pageFields));
+    const profileRules = filterValidMatches(forms, exactProfileMatches(forms, resume, profile, taken, pageFields), resume);
     profileRules.forEach(match => taken.add(match.fieldId));
     const saved = typeof profile.savedAnswerMatches === "function"
-      ? dateChecked(filterValidMatches(forms, profile.savedAnswerMatches(forms, resume, taken, pageFields))) : [];
+      ? dateChecked(filterValidMatches(forms, profile.savedAnswerMatches(forms, resume, taken, pageFields), resume)) : [];
     const occupied = new Set([...taken, ...saved.map((match) => match.fieldId)]);
     const english = englishResultMatches(forms, resume, pageFields, occupied);
     english.forEach((match) => occupied.add(match.fieldId));
@@ -1019,7 +1186,7 @@
     // 也照样数条数，别的资料项碰巧是同一个值也不替真正的来源放行。按号码推出来的证件类型这类不取自哪一项的，来源是空的，只看题目和值本身。
     // 用户保存过、题目原样对得上的回答（saved）照填。拦下的题不算本地填了，照常交给 AI，AI 的结果在 refMatches 里再核对一遍。
     let records = null;
-    const context = { pageSections: experienceSectionsOf(pageFields) };
+    const context = { pageSections: experienceSectionsOf(pageFields), resumeFields: resume };
     const checked = (list) => list.filter((match) => {
       if (match.blocked) return true;
       const sources = (match.sources || []).filter(Boolean);
@@ -1033,7 +1200,9 @@
       // 学校名取自这一段的每一项，学校名下存的联系电话不该替学校那项拦下学校。
       return sources.some((source) => !writeCheck(field, [{ ...source, record: records.records.get(source) || null }], match.value, context));
     });
-    return [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
+    const combined = [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
+    const completed = completeGpaMatches(safe, combined, new Set(combined.map((match) => match.fieldId)), context);
+    return [...completed.matches, ...completed.added];
   }
 
   // #581 这些基础题的「我的信息」字段已有明确含义：按完整题目比，资料有两个不同答案或题目属于重复条目时交给 AI。
@@ -1068,10 +1237,10 @@
     });
   }
 
-  function filterValidMatches(formFields, matches) {
+  function filterValidMatches(formFields, matches, resumeFields) {
     const formFieldMap = new Map(formFields.map((field) => [field.fieldId, field]));
 
-    return matches.filter((match) => {
+    const valid = matches.filter((match) => {
       const formField = formFieldMap.get(match.fieldId);
 
       if (!formField) {
@@ -1079,7 +1248,14 @@
       }
 
       // 本地规则特意不填的（blocked）照样留着：填写时要报出来，也不能让 AI 再填。
-      return Boolean(match.blocked) || isValueValidForField(formField, match.value);
+      return Boolean(match.blocked) || isValueValidForField(formField, match.value, resumeFields);
+    });
+    if (!resumeFields) return valid;
+    // 已保存的「中国」通过核对后，原生下拉还需要具体选项文字才能区分大陆和港澳台。
+    return valid.map((match) => {
+      const field = formFieldMap.get(match.fieldId);
+      if (match.blocked || !isChinaChoice(field, match.value)) return match;
+      return { ...match, value: choiceValue(field, match.value, resumeFields) };
     });
   }
 
@@ -1144,6 +1320,26 @@
       const row = index ? numbered.get(index) : indexes.get(role[1] + role[2]);
       return row ? [[field, { index: row, label }]] : [];
     }));
+  }
+
+  // #727 「我的信息」里的生日只到年月。资料里本人的 18 位身份证号有效、又是同一个月的，按号码补上日，
+  // 要到日的框不用按 1 日填：北森填了证件号码，会把生日改成号码里的那天。
+  // 返回 { fields, date, month }：date 是号码里的生日（没有，或几个号码不一样时是空的），month 是补日之前的原文（没补时是空的）。
+  // 补了日的那项在 written 里留着原文，发给 AI 的字段名、分组名照样要遮住它（maskResumeValues）。
+  function completeBirthDay(resumeFields) {
+    const own = (item) => !personScope(normalizeText([item?.group, item?.key].filter(Boolean).join(" "))).length;
+    const dates = new Set(resumeFields.filter((item) => idNumberInfo(item?.value)?.valid && own(item))
+      .map((item) => String(item.value).replace(/\s/g, "").replace(/^\d{6}(\d{4})(\d{2})(\d{2}).*$/, "$1-$2-$3")));
+    const date = dates.size === 1 ? [...dates][0] : "";
+    let month = "";
+    const fields = !date ? resumeFields : resumeFields.map((item) => {
+      if (resumeKeyType(item?.key) !== "birth_date" || !own(item)) return item;
+      const parsed = parseDateParts(String(item.value ?? ""));
+      if (!parsed || parsed.day || `${parsed.year}-${pad2(parsed.month)}` !== date.slice(0, 7)) return item;
+      month ||= String(item.value).trim();
+      return { ...item, value: date, written: item.value };
+    });
+    return { fields, date, month };
   }
 
   function hasNamedPersonScope(field) {
@@ -1365,7 +1561,11 @@
     // 题目说别填的，什么都不填。
     if (leavesBlank(field)) return "leave_blank";
     // 证件号、手机号只进认得出是同一类的框（题目里写给 AI 的指令不算，见 inferFieldSemantic）。
-    const semantic = inferFieldSemantic(field);
+    const { type: semantic, idKinds } = fieldMeaning(field);
+    if (semantic === "id_number") {
+      const stated = statedIdType(context.resumeFields || [], personScope(fieldContextText(field)), idKinds);
+      if (list.some(item => idNumberProblem(field, idKinds, idNumberSource(item), stated, value))) return "sensitive_field";
+    }
     for (const kind of sensitiveKinds(list, value, field)) {
       if (semantic !== kind) return "sensitive_field";
     }
@@ -1575,8 +1775,9 @@
       if (index >= 0) return index;
     }
 
-    // 「全日制」不能落到「非全日制」，反过来也一样。
-    const negatedBefore = (text, at) => /(非|不|无|未)$/.test(text.slice(0, at));
+    // 「全日制」不能落到「非全日制」，反过来也一样；male 也不能落到 female。
+    const negatedBefore = (text, at, word) => /(非|不|无|未)$/.test(text.slice(0, at))
+      || (word.startsWith("male") && at >= 2 && text.startsWith("female", at - 2));
     const targetEducation = isEducationValue(normalizedTarget);
     const targetQualified = targetEducation && isQualifiedEducationValue(normalizedTarget);
     const candidates = usable.flatMap(({ option, index: optionIndex }) => {
@@ -1591,12 +1792,12 @@
 
       const inOption = text.indexOf(normalizedTarget);
       if (inOption >= 0) {
-        return negatedBefore(text, inOption) ? [] : [optionIndex];
+        return negatedBefore(text, inOption, normalizedTarget) ? [] : [optionIndex];
       }
 
       const inTarget = normalizedTarget.indexOf(text);
       if (inTarget >= 0) {
-        return negatedBefore(normalizedTarget, inTarget) ? [] : [optionIndex];
+        return negatedBefore(normalizedTarget, inTarget, text) ? [] : [optionIndex];
       }
 
       return [];
@@ -1869,16 +2070,15 @@
     const keyText = normalizeText([resumeField?.group, resumeField?.key].filter(Boolean).join(" "));
     const value = String(resumeField?.value ?? "").trim();
     const ownKey = normalizeText(resumeField?.key);
-    // 字段名自己带着「手机」「证件」这类词就算，哪怕它归到了别的类（「证件编号」算别的号码，「手机/邮箱」算邮箱）。
+    // 字段名自己带着「手机」这类词就算，哪怕它归到了别的类（「手机/邮箱」算邮箱）。
     // 不带的，字段名认得出是哪一类（微信、准考证号、姓名）就只按名字算，认不出的（自定义的「号码1」）才看分组名和值：
-    // 手机号也是 8 到 18 位数字，纯数字的身份证号也像电话，按值算会让排在前面的那项填进另一个框；
-    // 分组名同理，「证件信息」下的准考证号、「手机与微信」下的微信不是证件号码和手机。
+    // 例如「手机与微信」下的微信不是手机。
     const byKeyName = (words, valueFits) => {
       if (words.some((word) => ownKey.includes(word))) return true;
       const type = keyType();
       return type ? type === semantic : words.some((word) => keyText.includes(word)) || valueFits();
     };
-    // 按值猜时，明确是大陆手机号的不当证件号，明确是 18 位身份证号的不当电话：「号码1」「号码2」谁排前面都不互相顶替。
+    // 按值猜时，明确是 18 位身份证号的不当电话。
     const compact = value.replace(/[\s-]/g, "");
 
     switch (semantic) {
@@ -1895,8 +2095,6 @@
       case "birth_date":
         // 日期看不出是谁的：毕业时间、实习起止时间也是这个样子，出生日期只按名字认。
         return /出生|生日|birth/.test(ownKey) || keyType() === "birth_date";
-      case "id_number":
-        return byKeyName(["身份证", "证件"], () => /^[0-9xX]{8,18}$/.test(value.replace(/\s/g, "")) && !MOBILE_VALUE.test(compact));
       case "hometown":
         return isSameRegionTopic(resumeField, formField);
       case "region":
@@ -1999,7 +2197,72 @@
     return EDUCATION_SEARCH_TERMS[kind] || null;
   }
 
-  function choiceValue(field, value) {
+  const CHINA = /^(?:中国|中华人民共和国|china|prc|people'?srepublicofchina)$/;
+  const MAINLAND = /^(?:(?:中国)?(?:大陆|内地)|中国不含港澳台)(?:地区)?$/;
+  const MAINLAND_EN = /(?:mainlandchina|chinesemainland|chinamainland)$/;
+  const countryName = text => normalizeText(String(text ?? "").normalize("NFKC"));
+
+  function mainlandOption(label) {
+    // 「中国（大陆）」的括号是名称的一部分，「中国大陆（不含港澳台）」的括号才是附注。
+    const text = String(label ?? "").normalize("NFKC");
+    return [text, text.replace(/\([^()]*\)\s*$/, "")].some(part => {
+      const name = countryName(part);
+      const chinese = name.replace(MAINLAND_EN, "");
+      return name && (!chinese || MAINLAND.test(chinese));
+    });
+  }
+
+  function isChinaChoice(field, value) {
+    if (!["select", "radio"].includes(field?.inputType) || field.multiple || field.cascade || field.cascadeGroup !== undefined
+      || !CHINA.test(countryName(value)) || personScope(fieldContextText(field)).length) return false;
+    // 「地区」还可能问籍贯、户口或现居地，不能只看 region 这个大类。
+    const label = questionText(field.label || field.ariaLabel || field.placeholder || field.name || field.idAttr);
+    return /^(?:请?选择)?(?:国家(?:或?地区)?|国籍(?:地区)?|country(?:(?:or)?region)?|nationality)$/.test(countryName(label));
+  }
+
+  function hasMainlandId(resumeFields) {
+    const stated = statedIdType(resumeFields, [], []);
+    if (stated.item && stated.kind !== "resident") return false;
+    let resident = stated.kind === "resident";
+    for (const item of resumeFields) {
+      if (!isSamePersonScope(item, [])) continue;
+      const type = resumeKeyType(item.key);
+      if (type !== "phone" && type !== "id_number") continue;
+      const text = String(item.value ?? "").normalize("NFKC").replace(/[\s()-]/g, "");
+      if (type === "phone") {
+        if (/固定电话|座机|办公电话|传真/.test(item.key)) continue;
+        const phone = text.replace(/^\+00/, "00");
+        // 单个 0 也可能是国内座机区号或 086，不能仅凭位数排除大陆居民。
+        if (/^(?:\+|00)(?!86)\d/.test(phone) || /^(?:85[23]\d{8}|8860?9\d{8})$/.test(phone)) return false;
+        continue;
+      }
+      if (/^8[123]\d{15}[\dxX]$/.test(text)) return false;
+      const kind = idNumberInfo(text)?.kind;
+      if (kind && kind !== "resident") return false;
+      if (kind === "resident") resident = true;
+    }
+    return resident;
+  }
+
+  function chinaOption(options, value, mainland, control = false) {
+    const labelOf = option => typeof option === "object" ? option?.text : option;
+    const labels = options.filter(option => !isPlaceholderOption(option)).map(labelOf);
+    const china = labels.filter(label => CHINA.test(countryName(label)));
+    const exact = china.find(label => countryName(label) === countryName(value));
+    if (exact) return exact;
+    const choices = china.length || !mainland ? china : labels.filter(mainlandOption);
+    if (choices.length) return choices.length === 1 ? choices[0] : "";
+    // 「中国 China」「中国（含港澳台）」仍可按包含关系选，只有落到大陆专用项时才需要证件。
+    const index = findSelectOptionIndex(options, value);
+    if (index < 0) return value;
+    const label = labelOf(options[index]);
+    if (!mainland && mainlandOption(label)) return null;
+    // 搜索、滚动后的控件还会按完整选项文字复核。
+    return control && label ? label : value;
+  }
+
+  function choiceValue(field, value, resumeFields) {
+    if (resumeFields && isChinaChoice(field, value) && hasRealOptions(field)) return chinaOption(field.options, value, hasMainlandId(resumeFields));
     if (isEnglishLevelLabel(field?.label) || isEnglishScoreLabel(field?.label)) {
       const result = cetResult(value);
       if (result) return isEnglishScoreLabel(field.label) ? result.score : result.level;
@@ -2017,7 +2280,14 @@
       const mode = text.includes("非全日制") ? "非全日制" : text.includes("全日制") ? "全日制" : "";
       if (mode && mode !== text && findSelectOptionIndex(field.options, value) < 0 && findSelectOptionIndex(field.options, mode) >= 0) return mode;
     }
-    if (inferFieldSemantic(field) !== "gender" || !hasRealOptions(field) || findSelectOptionIndex(field.options, value) >= 0) return value;
+    if (inferFieldSemantic(field) !== "gender" || !hasRealOptions(field) || findSelectOptionIndex(field.options, value) >= 0) {
+      // #717 #718 满分绩点下拉按数值精确对上（4 = 4.0 = 4.00、百分制 = 100），避免按包含关系误选「4.5分制」。
+      if (hasRealOptions(field) && ["max", "bare-max"].includes(gpaFieldRole(field))
+        && canonicalDecimal(String(value ?? "").normalize("NFKC").trim())) {
+        return gpaMaxChoiceValue({ ...field, inputType: field.inputType || "select" }, value);
+      }
+      return value;
+    }
     const text = normalizeText(value);
     const letter = GENDER_LETTERS.find(([, words]) => words.includes(text))?.[0];
     return letter && findSelectOptionIndex(field.options, letter) >= 0 ? letter : value;
@@ -2027,14 +2297,15 @@
   // 上下文和 content.js 发给 worker 的字段一样：字段名、占位文字，加上控件自己的 name、id、aria-label（英文表的题目可能只写在这些上）。
   function controlChoiceValue(binding, options, value) {
     if (!binding) return value;
+    if (binding.mainlandChina !== undefined && CHINA.test(countryName(value))) return chinaOption(options, value, binding.mainlandChina, true);
     const attr = (name) => binding.element?.getAttribute?.(name) || "";
     return choiceValue({ label: binding.label, placeholder: binding.placeholder, name: attr("name"), idAttr: binding.element?.id || "",
       ariaLabel: attr("aria-label"), inputType: "select", options }, value);
   }
 
-  function isValueValidForField(field, value) {
-    const text = String(choiceValue(field, value) ?? "").trim();
-    const semantic = inferFieldSemantic(field);
+  function isValueValidForField(field, value, resumeFields = []) {
+    const text = String(choiceValue(field, value, resumeFields) ?? "").trim();
+    const { type: semantic, idKinds } = fieldMeaning(field);
 
     if (!text) {
       return false;
@@ -2076,7 +2347,7 @@
         return /(男|女|male|female)/i.test(text)
           || (/^[mf]$/i.test(text) && hasRealOptions(field) && findSelectOptionIndex(field.options, text) >= 0);
       case "id_number":
-        return /^[0-9xX]{8,18}$/.test(unspaced) && !MOBILE_VALUE.test(unspaced);
+        return validIdNumber(unspaced, idKinds);
       case "name":
         return text.length <= 20 && !/@/.test(text) && !/\d{5,}/.test(text);
       case "hometown":
@@ -2546,10 +2817,10 @@
   // labels[i] 是第 i 项资料在目录里的字段名，做占位用。
   function maskResumeValues(texts, resumeFields, { labels = [], groups = [], prefixes = [] } = {}) {
     const values = resumeFields.flatMap((field, owner) => {
-      const value = String(field?.value ?? "");
       const key = String(field?.key ?? "");
       const named = NAME_KEY.test(key) || IDENTIFYING_KEY.test(key);
-      return [...new Set([looseText(value), looseText(sanitizeAnchor(value)), looseText(value.replace(/\s+/g, " ").trim().slice(0, 80))])]
+      return [...new Set([field?.value, field?.written].map((value) => String(value ?? ""))
+        .flatMap((value) => [looseText(value), looseText(sanitizeAnchor(value)), looseText(value.replace(/\s+/g, " ").trim().slice(0, 80))]))]
         .filter((text) => text.length >= 2 && (named || /\d/.test(text) || text.length >= 4))
         .map((text) => ({ text, owner, group: field?.group, number: /^\d{2,4}$/.test(text) }));
     });
@@ -2600,5 +2871,271 @@
       }
       return done.get(slot);
     });
+  }
+
+  // #717 #718 绩点与满分拆写：识别「绩点 + 满分」合写（如 3.8/4.0、3.8／4、3.8（满分 4.0）、88.5/100），
+  // 排除排名写法（3/120、前 10%、低数字/100）和日期写法（03/04、2024/09）。
+  const GPA_WORD = /绩点|(?<![a-z])c?gpa(?![a-z])/i;
+  const GPA_RANK_WORD = /排名|名次|(?<![a-z])rank(?:ing)?(?![a-z])/i;
+  // 括号里带具体分制数字的说明（「绩点（满分4.0，如3.8）」「GPA (out of 4.0, e.g. 3.8)」「平均绩点（4分制）」）是在说明本框分制，不是在问满分。
+  const GPA_SCALE_CONTENT = /(?:满分(?:绩点|值)?|满)\s*(?:为|是)?\s*[:：]?\s*\d|(?<![a-z])(?:out\s+of|max(?:imum)?|scale)\s*[:：]?\s*\d|\d(?:\.\d+)?\s*(?:分?制|scale\b)|百分制/i;
+  // 同时问绩点和满分的单框（「绩点/满分」「GPA/满分」）不当成满分框，也不在配对层主动拆。
+  const GPA_COMBINED_LABEL = /(?:绩点|(?<![a-z])c?gpa)\s*[/、]\s*(?:满分|满绩|总绩点|分制|scale|max)|(?:满分|满绩|分制)\s*[/、]\s*(?:绩点|(?<![a-z])c?gpa)/i;
+  const GPA_MAX_WORD = /满分(?!\s*(?:绩点|值)?\s*(?:为|是)?\s*[:：]?\s*\d)|满绩|(?<!\d\s*)分制|绩点制|(?<![a-z])c?gpa\s*制|最高绩点|最大绩点|绩点上限|(?<![a-z])c?gpa\s*上限|绩点总分|(?<![a-z])c?gpa\s*总分|(?<![a-z])(?:max(?:imum)?|full)\s*c?gpa(?![a-z])(?!\s*[:：]?\s*\d)|(?<![a-z])c?gpa\s*(?:scale(?!\s*[:：]?\s*\d)|max(?:imum)?(?!\s*[:：]?\s*\d)|full|base|out\s*of(?!\s*\d))(?![a-z])/i;
+  const BARE_MAX_LABEL = /^(?:满分(?:值|标准)?|满绩点?|分制|(?<![a-z])(?:max(?:imum)?|scale|out\s*of|full\s*(?:mark|score)s?)(?![a-z]))$/i;
+  const PLACEHOLDER_ASKS_MAX = /^(?:请)?(?:输入|填写|选择|填)? ?(?:(?:c?gpa|绩点) ?)?(?:满分(?:绩点|值)?(?! ?(?:为|是)? ?:? ?\d)|满绩点?|(?<!\d ?)分制|绩点制|(?<![a-z])c?gpa ?制|最高绩点|max(?:imum)?(?: ?c?gpa)?(?! ?:? ?\d)|full ?c?gpa|(?:c?gpa ?)?scale|out of(?! \d))/i;
+  const GPA_VALUE_NUM = "(?:0|[1-9]\\d*)(?:\\.\\d{1,4})?";
+  const GPA_VALUE_RANK = /排名|名次|前|第|人|%|(?<![a-z])(?:top|rank)(?![a-z])/i;
+  const GPA_VALUE_PREFIX = /^(?:(?:平均(?:学分)?|累计|总)?绩点|c?gpa)(?: ?:)? ?/i;
+  // parseGpaScale 先把连续空白压成单个空格，以下正则只用单个可选空格，避免重叠重复回溯。
+  const GPA_SLASH_RE = new RegExp(`^(${GPA_VALUE_NUM})(?: ?分)? ?\\/ ?(?:(?:满分(?:绩点)?|总分|满)(?: ?[为是])?(?: ?:)? ?)?(${GPA_VALUE_NUM})(?: ?(?:分?制|分|scale))?$`, "i");
+  const GPA_PAREN_MAX_RE = new RegExp(`^(${GPA_VALUE_NUM})(?: ?分)? ?\\( ?(?:(?:满分(?:绩点)?|总分|总绩点|max(?:imum)?|full(?: c?gpa)?|scale)(?: ?[为是])?(?: ?:)? ?(${GPA_VALUE_NUM})(?: ?(?:分?制|分))?|(${GPA_VALUE_NUM})(?: ?(?:分?制|scale))|out of (${GPA_VALUE_NUM})|(百分制)) ?\\)$`, "i");
+  const GPA_INLINE_MAX_RE = new RegExp(`^(${GPA_VALUE_NUM})(?: ?分)?(?: ?[,;、] ?| )(?:(?:满分(?:绩点)?|总分|总绩点|max(?:imum)?|full(?: c?gpa)?)(?: ?[为是])?(?: ?:)? ?(${GPA_VALUE_NUM})(?: ?(?:分?制|分))?|out of (${GPA_VALUE_NUM})|(${GPA_VALUE_NUM})(?: ?(?:分制|scale)))$`, "i");
+  const GPA_VALUE_INPUT_TYPES = new Set(["text", "number", "search"]);
+  const GPA_MAX_INPUT_TYPES = new Set(["text", "number", "search", "select", "radio"]);
+  const GPA_MAX_CONTROL_KINDS = new Set(["text", "native-select", "custom-select", "select", "radio"]);
+  const GPA_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+  const GPA_OPTION_RANGE_RE = /以上|以下|大于|小于|超过|不足|[<>≥≤~～\-—–]/;
+
+  function canonicalDecimal(text) {
+    const raw = String(text ?? "").trim();
+    if (!GPA_DECIMAL_RE.test(raw)) return "";
+    const neg = raw.startsWith("-");
+    const unsigned = neg ? raw.slice(1) : raw;
+    const dot = unsigned.indexOf(".");
+    const normalized = dot < 0 ? unsigned : unsigned.slice(0, dot) + unsigned.slice(dot).replace(/0+$/, "").replace(/\.$/, "");
+    return neg && normalized !== "0" ? `-${normalized}` : normalized;
+  }
+
+  function parseGpaScale(value) {
+    const raw = String(value ?? "").normalize("NFKC").replace(/\s+/g, " ").trim();
+    if (!raw || GPA_VALUE_RANK.test(raw)) return null;
+    const body = raw.replace(GPA_VALUE_PREFIX, "").trim();
+    if (!body) return null;
+    let gpa = "";
+    let max = "";
+    let explicitMax = false;
+    let hit = GPA_SLASH_RE.exec(body);
+    if (hit) {
+      gpa = hit[1];
+      max = hit[2];
+      explicitMax = /满分|总分|满|制|scale/i.test(body);
+    } else if ((hit = GPA_PAREN_MAX_RE.exec(body))) {
+      gpa = hit[1];
+      max = hit[5] ? "100" : (hit[2] || hit[3] || hit[4]);
+      explicitMax = true;
+    } else if ((hit = GPA_INLINE_MAX_RE.exec(body))) {
+      gpa = hit[1];
+      max = hit[2] || hit[3] || hit[4];
+      explicitMax = true;
+    } else {
+      return null;
+    }
+    const gpaNum = Number(gpa);
+    const maxNum = Number(max);
+    if (!Number.isFinite(gpaNum) || !Number.isFinite(maxNum) || gpaNum <= 0 || gpaNum > maxNum) return null;
+    const smallScale = maxNum <= 10 && (explicitMax ? maxNum > 0 : maxNum >= 3);
+    // 百分制（满分 100）：未写明「满分」时排除「3/100」这类低数字排名写法。
+    const hundredScale = maxNum === 100 && (explicitMax || gpaNum >= 40);
+    if (!smallScale && !hundredScale) return null;
+    return { gpa, max };
+  }
+
+  function cleanGpaHint(text) {
+    return questionText(text).normalize("NFKC").replace(/\s+/g, " ").trim();
+  }
+
+  function stripGpaScaleNotes(text) {
+    return text.replace(/\([^()]*\)/g, (part) => (GPA_SCALE_CONTENT.test(part) ? " " : part));
+  }
+
+  function stripGpaLabelNoise(text) {
+    return text.replace(/\([^()]*\)/g, " ").replace(/[\s:：*＊,，.。;；()（）\[\]【】\-—–_]+/g, " ").trim();
+  }
+
+  // 返回 "gpa"（问绩点值）、"max"（明确问满分绩点/分制）、"bare-max"（只写「满分」「分制」等，仅在同组紧邻绩点框时算满分框）或 ""。
+  // 只看题目、aria-label、占位文字，不看 name / id。
+  function gpaFieldRole(field) {
+    const label = cleanGpaHint(field?.label);
+    const aria = cleanGpaHint(field?.ariaLabel);
+    const placeholder = cleanGpaHint(field?.placeholder);
+    const classify = (text, isPlaceholder = false) => {
+      if (!text || GPA_RANK_WORD.test(text) || GPA_COMBINED_LABEL.test(text)) return "";
+      const withoutNote = stripGpaScaleNotes(text);
+      if (isPlaceholder) {
+        const main = withoutNote.replace(/\([^()]*\)/g, " ").trim();
+        if (PLACEHOLDER_ASKS_MAX.test(main)) return GPA_WORD.test(text) ? "max" : "bare-max";
+        return GPA_WORD.test(text) ? "gpa" : "";
+      }
+      if (GPA_MAX_WORD.test(withoutNote)) {
+        if (GPA_WORD.test(withoutNote) || /满绩|绩点制|最高绩点|最大绩点|绩点上限|绩点总分/i.test(withoutNote)) return "max";
+        return BARE_MAX_LABEL.test(stripGpaLabelNoise(withoutNote)) ? "bare-max" : "";
+      }
+      if (GPA_WORD.test(withoutNote)) return "gpa";
+      return BARE_MAX_LABEL.test(stripGpaLabelNoise(withoutNote)) ? "bare-max" : "";
+    };
+    const labelFromPlaceholder = Boolean(label && placeholder && label === placeholder);
+    let fromLabel = classify(label, labelFromPlaceholder);
+    if (!fromLabel && labelFromPlaceholder && BARE_MAX_LABEL.test(stripGpaLabelNoise(label))) {
+      fromLabel = "bare-max";
+    }
+    if (fromLabel === "max") return "max";
+    if (fromLabel === "bare-max") return GPA_WORD.test(aria) || GPA_WORD.test(placeholder) ? "max" : "bare-max";
+    if (fromLabel === "gpa") {
+      // 题目是泛称「绩点」但 aria-label / 占位明确要填满分时，按满分框认。
+      const ariaRole = classify(aria, false);
+      if (ariaRole === "max" || ariaRole === "bare-max") return "max";
+      const phRole = classify(placeholder, true);
+      if (phRole === "max" || phRole === "bare-max") return "max";
+      return "gpa";
+    }
+    if (label && (GPA_RANK_WORD.test(label) || GPA_COMBINED_LABEL.test(label))) return "";
+    const fromAria = classify(aria, false);
+    if (fromAria) return fromAria === "bare-max" && label ? "" : fromAria;
+    const fromPlaceholder = classify(placeholder, true);
+    return fromPlaceholder === "bare-max" && label ? "" : fromPlaceholder;
+  }
+
+  function isGpaValueField(field) {
+    if (!field || field.multiple === true || field.cascade === true || field.cascadeGroup !== undefined) return false;
+    if (field.controlKind && field.controlKind !== "text") return false;
+    return GPA_VALUE_INPUT_TYPES.has(String(field.inputType || "text").toLowerCase());
+  }
+
+  function isGpaMaxField(field) {
+    if (!field || field.multiple === true || field.cascade === true || field.cascadeGroup !== undefined) return false;
+    if (field.controlKind && !GPA_MAX_CONTROL_KINDS.has(field.controlKind)) return false;
+    return GPA_MAX_INPUT_TYPES.has(String(field.inputType || "text").toLowerCase());
+  }
+
+  function optionGpaScale(text) {
+    const raw = String(text ?? "").normalize("NFKC").trim();
+    if (!raw || GPA_OPTION_RANGE_RE.test(raw)) return "";
+    const nums = raw.match(/(?:0|[1-9]\d*)(?:\.\d+)?/g) || [];
+    if (!nums.length) return /百分制/.test(raw) ? "100" : "";
+    const unique = new Set(nums.map(canonicalDecimal).filter(Boolean));
+    return unique.size === 1 ? [...unique][0] : "";
+  }
+
+  function gpaMaxChoiceValue(field, max) {
+    if (!["select", "radio"].includes(field?.inputType) || !hasRealOptions(field)) return max;
+    const raw = String(max ?? "").normalize("NFKC").trim();
+    const target = canonicalDecimal(raw);
+    if (!target) return "";
+    const usable = [];
+    for (const option of field.options) {
+      if (isPlaceholderOption(option)) continue;
+      const text = String(typeof option === "object" && option !== null ? (option.text ?? "") : option ?? "").trim();
+      const value = String(typeof option === "object" && option !== null ? (option.value ?? "") : option ?? "").trim();
+      if (!text && !value) continue;
+      usable.push({ text, value, normText: text.normalize("NFKC"), normValue: value.normalize("NFKC"), scale: optionGpaScale(text || value) });
+    }
+    // 值与选项文字或 value 完全相同时优先采用（如同时存在「4」和「4.0」）；排除枚举 value 撞号但文字是别的分制或「其他」的项。
+    const exactText = usable.filter((item) => item.normText && item.normText === raw);
+    if (exactText.length === 1) return exactText[0].text;
+    if (exactText.length > 1) return "";
+    const exactValue = usable.filter((item) => item.normValue && item.normValue === raw
+      && (!item.text || item.scale === target
+        || (!item.scale && !/^(?:其他|其它|无|other|none)$/i.test(item.normText)
+          && !usable.some((other) => other !== item && other.scale === target))));
+    if (exactValue.length === 1) return exactValue[0].value;
+    if (exactValue.length > 1) return "";
+    const hits = usable.filter((item) => item.scale === target);
+    return hits.length === 1 ? (hits[0].text || hits[0].value) : "";
+  }
+
+  function findGpaPairs(formFields) {
+    const list = Array.isArray(formFields) ? formFields : [];
+    const pairs = [];
+    const byPairId = new Map();
+    const domChecked = new Set();
+    for (const field of list) {
+      if (!field?.fieldId || !field.gpaPair) continue;
+      domChecked.add(field.fieldId);
+      const { id, role } = field.gpaPair;
+      if (!id || (role !== "gpa" && role !== "max")) continue;
+      if (!byPairId.has(id)) byPairId.set(id, { gpa: [], max: [] });
+      byPairId.get(id)[role].push(field);
+    }
+    const pairedIds = new Set();
+    for (const group of byPairId.values()) {
+      if (group.gpa.length === 1 && group.max.length === 1
+        && isGpaValueField(group.gpa[0]) && isGpaMaxField(group.max[0])) {
+        pairs.push({ gpa: group.gpa[0], max: group.max[0] });
+        pairedIds.add(group.gpa[0].fieldId);
+        pairedIds.add(group.max[0].fieldId);
+      }
+    }
+    // 未带 DOM 配对信息的字段（如直接传入字段描述）：按同分组、同条目和相邻位置配对。
+    const roles = list.map((field) => (field?.fieldId && !domChecked.has(field.fieldId) ? gpaFieldRole(field) : ""));
+    const sameGroup = (a, b) => {
+      if (normalizeText(a?.group) !== normalizeText(b?.group)) return false;
+      if ((a?.recordIndex || b?.recordIndex) && a?.recordIndex !== b?.recordIndex) return false;
+      if (a?.repeatIndex && b?.repeatIndex && a.repeatIndex !== b.repeatIndex) return false;
+      return true;
+    };
+    const isGpaAt = (idx) => roles[idx] === "gpa" && !pairedIds.has(list[idx].fieldId) && isGpaValueField(list[idx]);
+    const isMaxAt = (idx, allowBare) => (roles[idx] === "max" || (allowBare && roles[idx] === "bare-max"))
+      && !pairedIds.has(list[idx].fieldId) && isGpaMaxField(list[idx]);
+    for (let i = 0; i < list.length; i += 1) {
+      if (!isGpaAt(i)) continue;
+      const neighbors = [i + 1, i - 1].filter((j) => j >= 0 && j < list.length && isMaxAt(j, true) && sameGroup(list[i], list[j]));
+      if (!neighbors.length) continue;
+      const picked = neighbors.length === 2 && roles[neighbors[1]] === "max" && roles[neighbors[0]] !== "max" ? neighbors[1] : neighbors[0];
+      pairs.push({ gpa: list[i], max: list[picked] });
+      pairedIds.add(list[i].fieldId);
+      pairedIds.add(list[picked].fieldId);
+    }
+    for (let i = 0; i < list.length; i += 1) {
+      if (!isGpaAt(i) || !normalizeText(list[i]?.group)) continue;
+      const sameGpa = list.filter((f, idx) => isGpaAt(idx) && sameGroup(list[i], f));
+      const sameMax = list.filter((f, idx) => isMaxAt(idx, false) && sameGroup(list[i], f));
+      if (sameGpa.length === 1 && sameMax.length === 1) {
+        pairs.push({ gpa: sameGpa[0], max: sameMax[0] });
+        pairedIds.add(sameGpa[0].fieldId);
+        pairedIds.add(sameMax[0].fieldId);
+      }
+    }
+    return pairs;
+  }
+
+  // #717 #718 同组有满分绩点框时：把绩点框的「a/b」拆成 a；满分框未填时补 b（标出 gpaScaleFrom，写前复查已有值不动）。
+  // 同组满分框若也被配成了「a/b」合写，一并只留 b。
+  function completeGpaMatches(formFields, matches, excludedIds = new Set(), context = {}) {
+    const fields = Array.isArray(formFields) ? formFields : [];
+    const list = Array.isArray(matches) ? matches : [];
+    if (!fields.length || !list.length) return { matches: list, added: [] };
+    const byId = new Map(fields.map((field) => [field.fieldId, field]));
+    const pairs = findGpaPairs(fields);
+    const maxByGpa = new Map(pairs.map((pair) => [pair.gpa.fieldId, pair.max]));
+    const pairedMaxIds = new Set(pairs.map((pair) => pair.max.fieldId));
+    const added = [];
+    const addedIds = new Set();
+    const updated = list.map((match) => {
+      if (!match || match.blocked) return match;
+      const field = byId.get(match.fieldId);
+      if (!field) return match;
+      const parsed = parseGpaScale(match.value);
+      if (!parsed) return match;
+      const maxField = maxByGpa.get(field.fieldId);
+      if (maxField) {
+        if (!excludedIds.has(maxField.fieldId) && !addedIds.has(maxField.fieldId)) {
+          const maxValue = gpaMaxChoiceValue(maxField, parsed.max);
+          if (maxValue && isValueValidForField(maxField, maxValue) && !writeCheck(maxField, [], maxValue, context)) {
+            added.push({ fieldId: maxField.fieldId, value: maxValue, gpaScaleFrom: field.fieldId });
+            addedIds.add(maxField.fieldId);
+          }
+        }
+        return { ...match, value: parsed.gpa };
+      }
+      if ((pairedMaxIds.has(field.fieldId) || gpaFieldRole(field) === "max") && isGpaMaxField(field)) {
+        const maxValue = gpaMaxChoiceValue(field, parsed.max);
+        if (maxValue && isValueValidForField(field, maxValue)) {
+          return { ...match, value: maxValue };
+        }
+      }
+      return match;
+    });
+    return { matches: updated, added };
   }
 })(typeof self !== "undefined" ? self : globalThis);

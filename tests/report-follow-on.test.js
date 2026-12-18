@@ -292,7 +292,7 @@ function createFollowOnPage({
   const storageData = {
     ...(consent === true ? { deepAnalysisConsent: { version: 2, auto: true } }
       : consent && typeof consent === "object" ? { deepAnalysisConsent: consent } : {}),
-    ...(feedbackConsent ? { feedbackStateV1: { consent: true, consentVersion: 4 } } : {})
+    ...(feedbackConsent ? {} : { feedbackStateV1: { consent: false } })
   };
   const diagnostics = { hidden: true, open: false };
   const diagnosticsText = { value: "" };
@@ -744,23 +744,23 @@ test("3b. finishPendingAutoReport 只处理 started 为真的目标；同步结�
   assert.match(syncFinish.autoReports()[0].report.diagnostics, /\[接着深度分析\]\nstatus: ran\noutcome: success\ncalls: 2\nanalysis_calls: 1\nfilled_more: 0/);
 });
 
-test("3c. 未同意自动报告时不把报告留到深度分析结束：立刻按原路交给后台，等待期间同意也不会补发", async () => {
+test("3c. 关闭自动报告时不把报告留到深度分析结束：立刻按原路交给后台，等待期间重新开启也不会补发", async () => {
   const analyzeGate = deferred();
-  const unconsented = createFollowOnPage({
+  const optedOut = createFollowOnPage({
     feedbackConsent: false,
     labels: ["姓名", "现居城市"],
     failInputIndices: [1],
     deepAnalyze: () => analyzeGate.promise
   });
   await tick();
-  await unconsented.helpers.runOneClickFill({ currentTarget: unconsented.fillButton });
+  await optedOut.helpers.runOneClickFill({ currentTarget: optedOut.fillButton });
   await tick();
-  // 未同意时不会 hold，常规填写结束后立刻走 sendAutoFeedback（不带 [接着深度分析]，后台按未同意丢弃）。
-  assert.equal(unconsented.autoReports().length, 1, "未同意时不留到深度分析结束");
-  assert.ok(!unconsented.autoReports()[0].report.diagnostics.includes("[接着深度分析]"), "未同意时直接发常规报告给后台处理，不进暂留流程");
-  // 模拟用户在等待深度分析期间开启同意，深度分析结束后绝不能把刚才的旧错补发出来。
-  unconsented.storageData.feedbackStateV1 = { consent: true, consentVersion: 4 };
-  unconsented.inputs[1].setRejectWrites(false);
+  // 关闭时不会 hold，常规填写结束后立刻走 sendAutoFeedback（不带 [接着深度分析]，后台按关闭丢弃）。
+  assert.equal(optedOut.autoReports().length, 1, "关闭时不留到深度分析结束");
+  assert.ok(!optedOut.autoReports()[0].report.diagnostics.includes("[接着深度分析]"), "关闭时直接发常规报告给后台处理，不进暂留流程");
+  // 模拟用户在等待深度分析期间重新开启，深度分析结束后绝不能把刚才的旧错补发出来。
+  optedOut.storageData.feedbackStateV1 = { consent: true, noticeSeen: true };
+  optedOut.inputs[1].setRejectWrites(false);
   analyzeGate.resolve({
     success: true, tierUsed: "strong",
     spec: {
@@ -771,9 +771,9 @@ test("3c. 未同意自动报告时不把报告留到深度分析结束：立刻�
       ]
     }
   });
-  const end = await unconsented.settle(finished);
+  const end = await optedOut.settle(finished);
   assert.equal(end.phase, "completed");
-  assert.equal(unconsented.autoReports().length, 1, "深度分析结束后绝不补发同意前留下的报告");
+  assert.equal(optedOut.autoReports().length, 1, "深度分析结束后绝不补发关闭期间留下的报告");
 });
 
 test("4. 手动「重新识别」深度分析照旧不发自动报告", async () => {

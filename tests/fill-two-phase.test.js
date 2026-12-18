@@ -684,10 +684,10 @@ test("after 30 seconds the wait hint says how many fields are already filled, an
 // AI 回来时选项已经有了。原来所有字段都等 AI 回来才填，这一项能填上；先填没填上的要在 AI 回来后再试一次。
 const SLOW_GENDER = `<div class="form-item" id="gender-item"><label class="title">性别</label>`
   + `<label class="sd-Input-container-3Fx sd-Select-container-9Qa select"><input id="gender" class="sd-Input-input-7Kd" readonly placeholder="请选择"></label></div>`;
-function slowOptions(p, choices = ["男", "女"]) {
+function slowOptions(p, choices = ["男", "女"], id = "gender") {
   const state = { loaded: false, opened: 0 };
   const doc = p.w.document;
-  const gender = doc.getElementById("gender");
+  const gender = doc.getElementById(id);
   gender.addEventListener("click", () => {
     state.opened += 1;
     if (!state.loaded) return;
@@ -787,6 +787,51 @@ test("an early select whose list is there but has no matching option is not trie
 // 期望薪资这类不这样复用，照旧交给 AI。
 const radios = (id, label, options) => `<fieldset class="form-item" id="${id}-item"><legend>${label}</legend>${options.map((option) =>
   `<label><input type="radio" name="${id}" value="${option}">${option}</label>`).join("")}</fieldset>`;
+
+const countries = ["中国大陆", "中国香港", "中国澳门", "中国台湾", "其他"];
+const englishCountries = ["Mainland China", "Hong Kong", "Macau", "Taiwan", "Other"];
+for (const [title, label, control, value, evidence, expected, choices = countries] of [
+  ["resident ID and +86", "国家/地区", "popup", "中国", { 证件类型: "居民身份证", 手机号码: "+86 13800138000" }, "中国大陆"],
+  ["nationality via AI ref without a phone", "国籍", "popup", "中国", { 证件种类: "二代身份证" }, "中国大陆"],
+  ["ID number alone", "国家/地区", "select", "中华人民共和国", { 证件号码: "11010519491231002X" }, "中国大陆"],
+  ["nationality radio via AI fits", "国籍", "radio", "PRC", { 证件类型: "身份证" }, "中国大陆"],
+  ["English options", "国家/地区", "popup", "中国", { 证件类型: "身份证" }, "Mainland China", englishCountries],
+  ["a phone alone", "国家/地区", "popup", "中国", { 手机号码: "+8613800138000" }, ""],
+  ["no ID even with one substring hit", "国籍", "popup", "China", {}, "", englishCountries],
+  ["travel permit", "国籍", "select", "中国", { 证件类型: "港澳居民来往内地通行证" }, ""],
+  ["HK residence card", "国家/地区", "select", "中国", { 证件号码: "810000199408230021" }, ""],
+  ["non-mainland mobile", "国家/地区", "popup", "中国", { 证件类型: "身份证", 手机号码: "+852 51234567" }, ""],
+  ["explicit Hong Kong", "国家/地区", "popup", "中国香港", { 证件类型: "身份证" }, "中国香港"],
+  ["standalone China wins", "国家/地区", "popup", "中国", { 证件类型: "身份证" }, "中国", [...countries, "中国"]],
+  ...[true, false].flatMap(id => {
+    const evidence = id ? { 证件类型: "身份证" } : {};
+    const suffix = id ? "with ID" : "without ID";
+    return [
+      [`country fallback bilingual ${suffix}`, "国家/地区", "popup", "中国", evidence, "中国 China", ["中国 China", "美国 United States", "日本 Japan"]],
+      [`country fallback inclusive ${suffix}`, "国籍", "select", "中国", evidence, "中国（含港澳台）", ["中国（含港澳台）", "外国"]],
+      [`country fallback region ${suffix}`, "国籍", "popup", "中国", evidence, id ? "中国大陆地区" : "", ["中国大陆地区", "港澳台地区", "海外"]]
+    ];
+  }),
+  ...["籍贯", "户口所在地", "现居住地"].map(label => [label, label, "popup", "中国", { 证件类型: "身份证" }, ""])
+]) {
+  test(`mainland choice: ${title}`, async (t) => {
+    const resume = [RESUME[0], ["教育经历", "毕业院校", "示例大学"],
+      ...Object.entries({ [label]: value, ...evidence }).map(([key, text]) => ["基本信息", key, text])];
+    const choice = control === "popup" ? SLOW_GENDER.replaceAll("gender", "nation").replace("性别", label)
+      : control === "radio" ? radios("nation", label, choices)
+      : item("nation", label, `<select id="nation"><option value="">请选择</option>${choices.map(c => `<option>${c}</option>`).join("")}</select>`);
+    const p = page(t, input("name", "姓名") + choice + input("school", "毕业院校"), { resume });
+    if (control === "popup") slowOptions(p, choices, "nation").loaded = true;
+    const running = p.run();
+    assert.ok(await p.until(() => p.worker.calls.length === 1));
+    p.worker.calls[0].reply();
+    await running;
+    const actual = control === "radio" ? p.w.document.querySelector("[name=nation]:checked")?.value || "" : p.value("nation");
+    assert.equal(actual, expected, p.ui.diag.value);
+    assert.equal(p.value("school"), "示例大学");
+  });
+}
+
 const SAVED = [{ key: "是否服从调剂", value: "是" }, { key: "每周可实习天数", value: "5天" }, { key: "期望薪资", value: "面议" }];
 
 test("a saved answer to the same question is filled with the local matches; a salary question still goes to the AI", async (t) => {
@@ -1031,6 +1076,139 @@ const ID_PAGE = (selected = "") => input("name", "姓名") + item("idType", "证
   + [["1", "居民身份证"], ["2", "港澳台居民居住证"], ["3", "护照"]].map(([value, text]) => `<option value="${value}"${value === selected ? " selected" : ""}>${text}</option>`).join("")
   + `</select>`) + input("idNo", "证件号码") + input("school", "毕业院校");
 
+test("document follow-up 5: a separate 请选择 select picks the inferred type or reports no matching option", async (t) => {
+  const id = "11010519491231002X";
+  for (const [plus, choices] of [[false, ["居民身份证", "护照"]], [true, ["居民身份证", "护照"]], [true, ["甲", "乙"]]]) {
+    const picker = plus
+      ? '<div class="el-select__wrapper"><input id="kind" class="el-select__input" role="combobox" readonly aria-haspopup="listbox">'
+        + '<div class="el-select__selected-item el-select__placeholder is-transparent"><span>请选择</span></div></div>'
+      : '<div class="el-input"><input id="kind" class="el-input__inner" readonly placeholder="请选择"></div>';
+    const body = item("kind", "证件号码", `<div class="el-select">${picker}</div>`) + input("no", "证件号码") + input("school", "毕业院校");
+    const p = page(t, body, { resume: [["基本信息", "证件号码", id], ...RESUME] });
+    const doc = p.w.document;
+    const shown = doc.querySelector(".el-select__placeholder");
+    const menu = doc.createElement("div");
+    menu.className = plus ? "el-select__popper" : "el-select-dropdown el-popper";
+    for (const text of choices) {
+      const li = doc.createElement("li");
+      li.className = "el-select-dropdown__item";
+      li.textContent = text;
+      li.onclick = () => {
+        if (plus) {
+          shown.classList.remove("is-transparent");
+          shown.textContent = text;
+        } else doc.getElementById("kind").value = text;
+        menu.remove();
+      };
+      menu.append(li);
+    }
+    doc.querySelector(".el-select").onclick = () => doc.body.append(menu);
+    const running = p.run();
+    assert.ok(await p.until(() => p.worker.calls.length === 1));
+    p.worker.calls[0].replyFields([]);
+    await running;
+    assert.equal(p.value("no"), id);
+    if (choices.includes("居民身份证")) assert.equal(plus ? shown.textContent : p.value("kind"), "居民身份证");
+    else assert.match(p.ui.status.textContent, /证件号码（没有匹配的选项）/);
+  }
+});
+
+for (const scenario of ["same", "replace", "decline", "edit"]) {
+  test(`Element Plus preset select during two-phase fill: ${scenario}`, async (t) => {
+    const same = scenario === "same", edited = scenario === "edit", declined = scenario === "decline";
+    const number = same ? "11010519491231002X" : "E12345678";
+    const resume = [["基本信息", "证件号码", number], ["求职意向", "期望薪资", "15000"]];
+    if (!same) resume.push(["基本信息", "证件类型", "护照"]);
+    const picker = '<div class="el-select"><div class="el-select__wrapper">'
+      + '<input id="kind" class="el-select__input" role="combobox" readonly aria-haspopup="listbox" aria-expanded="false" aria-controls="choices">'
+      + '<div class="el-select__selected-item el-select__placeholder"><span>身份证</span></div></div></div>';
+    const p = page(t, item("kind", "证件类型", picker) + input("no", "证件号码") + input("pay", "期望薪资"),
+      { resume, confirm: () => !declined });
+    const doc = p.w.document, combo = doc.getElementById("kind"), shown = doc.querySelector(".el-select__placeholder");
+    const permit = "港澳居民来往内地通行证";
+    doc.querySelector(".el-select__wrapper").onclick = () => {
+      combo.setAttribute("aria-expanded", "true");
+      shown.classList.add("is-transparent");
+      if (edited) shown.textContent = permit;
+      const menu = doc.createElement("ul");
+      menu.id = "choices";
+      menu.setAttribute("role", "listbox");
+      for (const text of ["身份证", "护照", permit]) {
+        const li = doc.createElement("li");
+        li.textContent = text;
+        const selected = text === shown.textContent;
+        li.className = "el-select-dropdown__item" + (selected ? " is-selected" : "");
+        li.setAttribute("aria-selected", String(selected));
+        li.onclick = () => {
+          shown.textContent = text;
+          shown.classList.remove("is-transparent");
+          combo.setAttribute("aria-expanded", "false");
+          menu.remove();
+        };
+        menu.append(li);
+      }
+      doc.body.append(menu);
+    };
+    const running = p.run();
+    assert.ok(await p.until(() => p.value("no") === number && p.worker.calls.length === 1));
+    assert.equal(p.confirms.length, 0);
+    p.worker.calls[0].reply();
+    const result = await running;
+    assert.equal(p.confirms.length, 1);
+    assert.match(p.confirms[0], /重新填写 1 个已有内容的字段/);
+    assert.equal(p.value("no"), number);
+    assert.equal(p.value("pay"), edited || declined ? "" : "15000", p.ui.status.textContent);
+    if (edited) {
+      assert.equal(shown.textContent, permit);
+      assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
+    } else if (declined) {
+      assert.equal(shown.textContent, "身份证");
+      assert.match(p.ui.status.textContent, /已取消后续填写/);
+    } else {
+      assert.equal(shown.textContent, same ? "身份证" : "护照");
+      assert.equal(result.filledCount, 3);
+      assert.equal(result.unfilledCount, 0);
+    }
+  });
+}
+
+test("ID numbers F: a newly revealed emergency contact field cannot reuse the applicant's identically named passport", async (t) => {
+  const gender = item("gender", "性别", '<select id="gender"><option value="">请选择</option><option value="m">男</option></select>');
+  const p = page(t, input("name", "姓名") + gender + input("school", "毕业院校"), {
+    resume: [...RESUME, ["基本信息", "护照号", "E12345678"]],
+    onGender(doc) {
+      if (!doc.getElementById("passport")) doc.getElementById("apply").insertAdjacentHTML("beforeend",
+        "<h2>紧急联系人</h2>" + input("passport", "护照号") + input("relation", "与本人关系"));
+    }
+  });
+  const running = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  p.worker.calls[0].reply();
+  assert.ok(await p.until(() => p.worker.calls.length === 2));
+  p.worker.calls[1].reply();
+  await running;
+  assert.equal(p.value("passport"), "");
+});
+
+test("ID numbers H: a malformed passport is counted without exposing the number or retrying it with AI", async (t) => {
+  const bad = "E-98765432";
+  const resume = [["基本信息", "证件类型", "护照"], ["基本信息", "证件号码", bad], ...RESUME];
+  const p = page(t, input("name", "姓名") + input("passport", "护照号码") + input("school", "毕业院校"), { resume });
+  const running = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  const call = p.worker.calls[0];
+  call.reply();
+  const result = await running;
+  assert.deepEqual(call.labels, ["毕业院校"]);
+  assert.equal(p.value("passport"), "");
+  assert.equal(result.unfilledCount, 1);
+  assert.match(p.ui.status.textContent, /1 项没填上：护照号码（证件号码格式不符）/);
+  const report = await p.report();
+  assert.match(report.diagnosticsReport, /^reasons: invalid_id_number=1$/m);
+  assert.match(report.diagnosticsReport, /reason=invalid_id_number$/m);
+  assert.ok(!JSON.stringify([p.ui.status.textContent, p.ui.diag.value, report, call.prompt]).includes(bad));
+});
+
 test("the ID number picks the ID type before the AI answers when the profile states none", async (t) => {
   const p = page(t, ID_PAGE(), { resume: [["基本信息", "证件号码", "810000199408230021"], ...RESUME] });
   const running = p.run();
@@ -1057,6 +1235,225 @@ test("an ID type the number contradicts is left empty and reported, not sent to 
   assert.equal(p.ui.status.textContent, "已填写 3 个字段。1 项没填上：证件类型（和证件号码对不上），请手动补上。");
   const report = (await p.report()).diagnosticsReport;
   assert.match(report, /^- 证件类型: select form=select reason=id_type_mismatch$/m);
+});
+
+// #727 北森的表单：填了证件号码，页面按号码改生日（不补零）和性别，不管原来有没有内容。号码是按规则算出来的虚构号码。
+const BIRTH = input("birth", "出生日期").replace("<input", '<input placeholder="YYYY-MM-DD"');
+const GENDER = item("sex", "性别", '<select id="sex" name="sex"><option value="">请选择</option><option value="1">男</option><option value="2">女</option></select>');
+function linkedPage(t, body, birth, number = "110101200105120011") {
+  const p = page(t, body, { resume: [["基本信息", "出生年月", birth], ["基本信息", "证件号码", number], ...RESUME] });
+  const at = (id) => p.w.document.getElementById(id);
+  at("idNo").addEventListener("input", () => {
+    const [, y, m, d] = /^\d{6}(\d{4})(\d{2})(\d{2})/.exec(at("idNo").value);
+    at("birth").value = `${y}/${Number(m)}/${Number(d)}`;
+    if (at("sex")) at("sex").value = Number(at("idNo").value[16]) % 2 ? "1" : "2";
+  });
+  return p;
+}
+async function runLinked(p) {
+  const running = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1));
+  p.worker.calls[0].reply();
+  return running;
+}
+
+for (const [order, body] of [["after", BIRTH + input("idNo", "证件号码") + GENDER], ["before", input("idNo", "证件号码") + BIRTH + GENDER]]) {
+  test(`#727 a page that rewrites the birthday from an ID number ${order} it keeps the fill going`, async (t) => {
+    const p = linkedPage(t, body + input("school", "毕业院校"), "2001.05");
+    const result = await runLinked(p);
+    assert.deepEqual(["sex", "idNo", "school"].map(p.value), ["1", "110101200105120011", "示例大学"]);
+    assert.match(p.value("birth"), /^2001[-/]0?5[-/]12$/, "the day comes from the ID number, not day 1");
+    assert.equal(result.outcome, "success", p.ui.diag.value);
+    assert.equal(p.ui.status.textContent, "已填写 4 个字段。");
+  });
+
+  test(`#727 a birthday the ID number ${order} it contradicts is reported as such`, async (t) => {
+    const p = linkedPage(t, body + input("school", "毕业院校"), "2001.04");
+    const result = await runLinked(p);
+    assert.equal(p.value("birth"), "2001/5/12", "what the page derived stays");
+    assert.equal(p.value("school"), "示例大学", "the rest is still filled");
+    assert.equal(result.filledCount, 3);
+    assert.equal(p.ui.status.textContent, "已填写 3 个字段。1 项没填上：出生日期（和证件号码对不上），请手动补上。");
+    assert.match((await p.report()).diagnosticsReport, /^- 出生日期: input\[text\].* reason=id_type_mismatch$/m);
+  });
+}
+
+test("#727 a user's own edit during the fill still stops it", async (t) => {
+  const p = page(t, input("idNo", "证件号码") + BIRTH + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("birth").value = "1999-09-09"; });
+  await runLinked(p);
+  assert.equal(p.value("birth"), "1999-09-09");
+  assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
+});
+
+test("#727 the day from the ID number reaches a native date input, and a year-month question keeps the year and month", async (t) => {
+  const p = page(t, input("birth", "生日", { type: "date" }) + input("ym", "出生年月") + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "生日", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  await runLinked(p);
+  assert.deepEqual(["birth", "ym"].map(p.value), ["2001-05-12", "2001.05"]);
+});
+
+// 题目里有「年月」、但问到日的，要写整日。
+for (const label of ["出生年月日", "出生年月（精确到日）"]) {
+  test(`#727 a plain text box labelled ${label} gets the day from the ID number`, async (t) => {
+    const p = page(t, input("ymd", label) + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    await runLinked(p);
+    assert.deepEqual(["ymd", "school"].map(p.value), ["2001-05-12", "示例大学"]);
+  });
+}
+
+test("#727 a year-month box that states its format gets the year and month in that format", async (t) => {
+  const p = page(t, input("ym", "出生年月").replace("<input", '<input placeholder="YYYY-MM"') + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  await runLinked(p);
+  assert.equal(p.value("ym"), "2001-05");
+});
+
+// 只到年月的框，页面按号码带出的是年月（month 控件）或整天（文本框），都和资料一致，算填上。
+for (const [kind, birth, shown] of [["month input", input("birth", "出生年月", { type: "month" }), "2001-05"], ["text box", input("birth", "出生年月"), "2001/5/12"]]) {
+  for (const order of ["after", "before"]) {
+    test(`#727 a year-month ${kind} the page sets from an ID number ${order} it agrees with the resume`, async (t) => {
+      const number = input("idNo", "证件号码");
+      const p = page(t, (order === "after" ? birth + number : number + birth) + input("school", "毕业院校"),
+        { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+      p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("birth").value = shown; });
+      await runLinked(p);
+      assert.equal(p.value("birth"), shown);
+      assert.equal(p.ui.status.textContent, "已填写 3 个字段。");
+    });
+  }
+}
+
+test("#727 a birthday the page carried in and changed again later no longer counts as filled", async (t) => {
+  const p = linkedPage(t, input("idNo", "证件号码") + BIRTH + input("school", "毕业院校"), "2001.05");
+  p.w.document.getElementById("school").addEventListener("input", () => { p.w.document.getElementById("birth").value = "2000/1/1"; });
+  await runLinked(p);
+  assert.equal(p.ui.status.textContent, "已填写 2 个字段。1 项没填上：出生日期（值被页面退回），请手动补上。");
+});
+
+test("#727 a multiple select the page changed with one extra option is not taken as filled", async (t) => {
+  const p = page(t, input("idNo", "证件号码") + GENDER.replace("<select", "<select multiple") + input("school", "毕业院校"),
+    { resume: [["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  p.w.document.getElementById("idNo").addEventListener("input", () => {
+    for (const option of p.w.document.getElementById("sex").options) option.selected = option.value !== "";
+  });
+  await runLinked(p);
+  assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
+});
+
+// 身份证号只定得了生日和性别：别的字段变了，哪怕正好是要填的，也照旧停下。
+test("#727 only the birthday and the gender may be carried in from an ID number", async (t) => {
+  const p = page(t, input("idNo", "证件号码") + input("email", "邮箱") + input("school", "毕业院校"),
+    { resume: [["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("email").value = "tester@example.com"; });
+  await runLinked(p);
+  assert.match(p.ui.status.textContent, /字段内容已变化，已停止后续填写/);
+});
+
+test("#727 an English gender the page carried in is not taken for the other one", async (t) => {
+  const english = GENDER.replace(">男<", ">Male<").replace(">女<", ">Female<");
+  const resume = [...RESUME.filter(([, key]) => key !== "性别"), ["基本信息", "性别", "Male"]];
+  for (const [number, outcome] of [["110101200105120011", /^已填写 2 个字段。$/], ["11010120010512002X", /字段内容已变化，已停止后续填写/]]) {
+    const p = page(t, input("idNo", "证件号码") + english, { resume: [["基本信息", "证件号码", number], ...resume] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("sex").value = number === "110101200105120011" ? "1" : "2"; });
+    const running = p.run();
+    if (await p.until(() => p.worker.calls.length === 1, 1500)) p.worker.calls[0].reply();
+    await running;
+    assert.match(p.ui.status.textContent, outcome, number);
+  }
+});
+
+// 页面带出的值、按号码改过的值，页面还在报错就不算填上。
+for (const order of ["after", "before"]) {
+  test(`#727 a birthday the page set from an ID number ${order} it and still marks invalid is not counted as filled`, async (t) => {
+    const number = input("idNo", "证件号码"), birth = input("birth", "出生年月");
+    const p = page(t, (order === "after" ? birth + number : number + birth) + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => {
+      p.w.document.getElementById("birth").value = "2001/5/12";
+      p.w.document.getElementById("birth").setAttribute("aria-invalid", "true");
+    });
+    await runLinked(p);
+    assert.equal(p.ui.status.textContent, "已填写 2 个字段。1 项没填上：出生年月（页面仍提示无效），请手动补上。");
+  });
+}
+
+// 填的时候页面还报错、填完证件号码才消的，结束时和别的生日一样核对。
+for (const [birth, said] of [["2001.05", /^已填写 3 个字段。$/], ["2001.04", /1 项没填上：出生年月（和证件号码对不上）/]]) {
+  test(`#727 a birthday (${birth}) that stays invalid until the ID number is entered is checked against that number`, async (t) => {
+    const p = page(t, input("birth", "出生年月") + input("idNo", "证件号码") + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", birth], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    const box = p.w.document.getElementById("birth");
+    box.addEventListener("input", () => box.setAttribute("aria-invalid", "true"));
+    p.w.document.getElementById("idNo").addEventListener("input", () => { box.value = "2001/5/12"; box.removeAttribute("aria-invalid"); });
+    await runLinked(p);
+    assert.match(p.ui.status.textContent, said);
+  });
+}
+
+// 填完以后页面把这一格重画了：内容没变仍算填上，新的框还在报错就不算。
+for (const [invalid, said] of [[false, /^已填写 3 个字段。$/], [true, /^已填写 2 个字段。1 项没填上：出生日期（页面仍提示无效），请手动补上。$/]]) {
+  test(`#727 a birthday box redrawn with the same value ${invalid ? "but marked invalid is not" : "still is"} counted as filled`, async (t) => {
+    const p = page(t, input("birth", "出生日期") + input("idNo", "证件号码") + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    const old = p.w.document.getElementById("birth");
+    p.w.document.getElementById("idNo").addEventListener("input", () => {
+      const fresh = old.cloneNode(true);
+      fresh.value = old.value;
+      if (invalid) fresh.setAttribute("aria-invalid", "true");
+      old.replaceWith(fresh);
+    }, { once: true });
+    await runLinked(p);
+    assert.equal(old.isConnected, false);
+    assert.equal(p.value("birth"), old.value);
+    assert.match(p.ui.status.textContent, said);
+  });
+}
+
+// 原生下拉按「包含」认选项：「2001-05-1」也在「2001-05-12」里，带出的生日要按日期比。
+for (const [order, said] of [["before", /字段内容已变化，已停止后续填写/], ["after", /1 项没填上：出生日期（值被页面退回）/]]) {
+  test(`#727 a birthday dropdown the page moved to another day ${order === "before" ? "before its turn" : "after it was filled"} is not counted as filled`, async (t) => {
+    const days = item("day", "出生日期", '<select id="day" name="day"><option value="">请选择</option><option value="a">2001-05-1</option><option value="b">2001-05-12</option></select>');
+    const number = input("idNo", "证件号码");
+    const p = page(t, (order === "before" ? number + days : days + number) + input("school", "毕业院校"),
+      { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => { p.w.document.getElementById("day").value = "a"; });
+    await runLinked(p);
+    assert.match(p.ui.status.textContent, said);
+  });
+}
+
+test("#727 a gender radio the page picked and still marks invalid is not counted as filled", async (t) => {
+  const radios = '<fieldset id="sex-item"><legend>性别</legend><label><input type="radio" name="sex" id="sex-f" value="f">女</label><label><input type="radio" name="sex" id="sex-m" value="m">男</label></fieldset>';
+  for (const [invalid, said] of [[false, /^已填写 3 个字段。$/], [true, /^已填写 2 个字段。1 项没填上：性别（页面仍提示无效），请手动补上。$/]]) {
+    const p = page(t, input("idNo", "证件号码") + radios + input("school", "毕业院校"), { resume: [["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+    p.w.document.getElementById("idNo").addEventListener("input", () => {
+      const male = p.w.document.getElementById("sex-m");
+      male.checked = true;
+      if (invalid) male.setAttribute("aria-invalid", "true");
+    });
+    await runLinked(p);
+    assert.match(p.ui.status.textContent, said);
+  }
+});
+
+test("#727 the birthday as the resume wrote it stays out of the names sent to AI after the day is added", async (t) => {
+  const p = page(t, input("birth", "出生日期") + input("idNo", "证件号码") + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001年5月"], ["基本信息", "证件号码", "110101200105120011"], ["2001年5月的资料", "备注", "无"], ...RESUME] });
+  await runLinked(p);
+  const { prompt } = p.worker.calls[0];
+  assert.match(prompt, /〔出生年月〕的资料/);
+  assert.doesNotMatch(prompt, /2001年5月|2001-05-12/);
+});
+
+test("#727 a dropdown of months still finds the month after the day is added", async (t) => {
+  const months = item("ym", "出生年月", '<select id="ym" name="ym"><option value="">请选择</option><option value="a">2001-04</option><option value="b">2001-05</option></select>');
+  const p = page(t, months + input("idNo", "证件号码") + input("school", "毕业院校"),
+    { resume: [["基本信息", "出生年月", "2001.05"], ["基本信息", "证件号码", "110101200105120011"], ...RESUME] });
+  await runLinked(p);
+  assert.equal(p.value("ym"), "b");
 });
 
 test("a contradicted ID type that already has a value asks no overwrite question and stays as it is", async (t) => {
