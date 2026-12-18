@@ -535,7 +535,17 @@
         return;
       }
       // #429 级联的地区题（一个「籍贯」框从省选到区县）：同一个问题下简历里分开存的省、市、县拼成一条路径（「河南省/南阳市/南召县」）。
-      const composed = semantic === "hometown" && field?.cascade === true
+      // 自研通用单选下拉（北森地区弹层等，带 genericSelect、不在联动组里、页面上同主题只有这一题）点开后也能逐级选，同样拼成路径。
+      const topicOf = (item) => {
+        const own = normalizeText([item?.label, item?.placeholder, item?.name, item?.idAttr, item?.ariaLabel].filter(Boolean).join(" "));
+        return /性质|类型|类别/.test(own) ? "" : regionTopic(own) || regionTopic(normalizeText(item?.group));
+      };
+      const topic = semantic === "hometown" ? topicOf(field) : "";
+      const scopeKey = formScope.join(",");
+      const singleTopic = Boolean(topic) && !formFields.some((other) => other !== field
+        && personScope(fieldContextText(other)).join(",") === scopeKey && topicOf(other) === topic);
+      const composed = semantic === "hometown"
+        && (field?.cascade === true || (field?.genericSelect === true && field?.cascadeGroup === undefined && !hasRealOptions(field) && singleTopic))
         ? composeRegionPath(field, resumeFields, usedResumeIndexes, formScope) : null;
       if (composed && isValueValidForField(field, composed.value)) {
         matches.push({ fieldId: field.fieldId, value: composed.value, sources: composed.indexes.map((index) => resumeFields[index]) });

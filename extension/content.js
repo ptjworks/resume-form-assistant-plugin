@@ -6962,9 +6962,12 @@
       fieldMap.set(fieldId, { kind: "element", element, ...common });
       // #429 多选（原生 select multiple、antd 和 Element 的多选下拉）告诉 AI 可以给几项；Element Plus 没选东西时看不出，不写。
       let multiple = false;
+      let genericSelect = false;
       try {
-        multiple = isSelectElement(element) ? element.multiple === true
-          : control.controlKind === "custom-select" && Boolean(self.ResumeProCustomControls?.describe?.({ element, root: control.root })?.multiple);
+        const described = control.controlKind === "custom-select"
+          ? self.ResumeProCustomControls?.describe?.({ element, root: control.root }) : null;
+        multiple = isSelectElement(element) ? element.multiple === true : Boolean(described?.multiple);
+        genericSelect = Boolean(described && described.library === "generic" && !described.multiple);
       } catch {
         // 认不出就当单选：只是少告诉 AI 一句，照常填写。
       }
@@ -6973,6 +6976,7 @@
         ...(multiple ? { multiple: true } : {}),
         // #429 级联（省 → 市 → 区县这类逐级选的）：要的是从上到下的整条路径，本地匹配会把省、市、县拼起来，AI 提示词第 12 条。
         ...(control.controlKind === "cascader" ? { cascade: true } : {}),
+        ...(genericSelect ? { genericSelect: true } : {}),
         // #429 字数上限（框的 maxlength 或组件的字数统计）告诉 AI，回答不超过它；按字节算的站点写明，提示词第 13 条。
         ...(["text", "textarea"].includes(control.controlKind) ? lengthHint(element) : {}),
         dynamicOptions: ["custom-select", "cascader"].includes(control.controlKind),

@@ -618,3 +618,563 @@ test("a column dropdown whose last wanted level still opens another column stops
   assert.equal(h.input.value, "");
   assert.equal(h.doc.querySelector(".sd-Cascader-menus"), null);
 });
+
+// ---- 通用路径：禁选上级单选圈、隐藏单选圈或上级不画单选圈的地区弹层 ----
+// minLevel：从第几级开始允许选中（1 开始，2 表示省一级禁选/不画圈，3 表示省市都禁选）。
+// mode："disabled" 用带 -disabled 的单选图标（点它无效，点名字可下钻），"hidden" 把上级图标设成 visibility:hidden，
+// "none" 上级不画单选图标，只画名字和下钻。counter：右侧计数标题（「已选地区 0 /1」）。
+function restrictedAreaPicker(tree, { minLevel = 2, mode = "disabled", display = "path", loadMs = 0, counter = "已选地区" } = {}) {
+  const h = load(selectItem("f1", "籍贯", 100));
+  const { doc } = h;
+  const root = doc.querySelector(".phoenix-select"), shown = root.querySelector(".phoenix-select__selected");
+  const events = [];
+  const all = [];
+  const walk = (branch, path) => {
+    for (const [name, below] of Object.entries(branch)) {
+      all.push({ name, path: [...path, name], below });
+      if (below) walk(below, [...path, name]);
+    }
+  };
+  walk(tree, []);
+  let loaded = !loadMs;
+  root.addEventListener("click", () => {
+    if (doc.querySelector(".region-dialog")) return;
+    let stack = [], picked = null;
+    const layer = doc.createElement("div");
+    layer.className = "region-dialog";
+    layer.innerHTML = `<div class="region-search"><input type="text"></div>
+      <div class="region-body">
+        <div class="region-left"></div>
+        <div class="region-right">
+          <div class="region-header"><span class="region-count"><span>${counter}</span><span class="count-num">0</span><span>/1</span></span><span class="clear-btn">清空已选</span></div>
+          <div class="region-selected"><div class="region-empty">请在左侧选择地区</div></div>
+        </div>
+      </div>
+      <div class="region-footer"><button type="button" class="cancel">取消</button><button type="button" class="ok">确定</button></div>`;
+    const left = layer.querySelector(".region-left"), right = layer.querySelector(".region-selected");
+    const key = (path) => path.join("/");
+    const renderLeft = () => {
+      if (!loaded) {
+        left.innerHTML = `<div class="demo-loading"><svg class="spin-icon"></svg></div>`;
+        return;
+      }
+      const branch = stack.reduce((at, name) => at[name], tree);
+      const list = Object.entries(branch).map(([name, below]) => ({ name, path: [...stack, name], below }));
+      const crumb = `<div class="region-breadcrumb"><span>全部省市</span>${stack.map((name) => `<span>${name}</span>`).join("")}</div>`;
+      left.innerHTML = `${crumb}<div class="region-list">${list.map((node) => {
+        const selectable = node.path.length >= minLevel;
+        const checked = picked && key(picked) === key(node.path);
+        const icon = !selectable && mode === "none" ? ""
+          : `<span class="mark-wrap"${!selectable && mode === "hidden" ? ' style="visibility: hidden"' : ""}>`
+            + `<svg class="radio-icon-${checked ? "checked" : "unchecked"}${!selectable && mode === "disabled" ? "-disabled" : ""}" data-path="${key(node.path)}" data-selectable="${selectable ? "1" : "0"}"></svg></span>`;
+        return `<div class="region-item" data-path="${key(node.path)}">${icon}<span class="region-label">${node.name}</span>${node.below ? `<svg class="arrow-right"></svg>` : ""}</div>`;
+      }).join("")}</div>`;
+    };
+    const renderRight = () => {
+      layer.querySelector(".count-num").textContent = picked ? "1" : "0";
+      right.innerHTML = picked ? `<div class="picked-item"><span>${display === "path" ? key(picked) : picked[picked.length - 1]}</span></div>`
+        : `<div class="region-empty">请在左侧选择地区</div>`;
+    };
+    left.addEventListener("click", (event) => {
+      const radio = event.target.closest?.("svg[data-path]");
+      if (radio) {
+        events.push(`radio-click:${radio.getAttribute("data-path")}:${radio.getAttribute("data-selectable")}`);
+        if (radio.getAttribute("data-selectable") !== "1") return;
+        picked = radio.getAttribute("data-path").split("/");
+        renderLeft(); renderRight();
+        return;
+      }
+      const label = event.target.closest?.(".region-label");
+      const node = label && all.find((one) => key(one.path) === label.closest(".region-item").getAttribute("data-path"));
+      if (!node?.below) return;
+      events.push(`drill:${node.name}`);
+      stack = node.path;
+      renderLeft();
+    });
+    layer.querySelector(".ok").addEventListener("click", () => {
+      events.push("ok");
+      shown.textContent = picked ? (display === "path" ? key(picked) : picked[picked.length - 1]) : "";
+      close();
+    });
+    layer.querySelector(".cancel").addEventListener("click", () => { events.push("cancel"); close(); });
+    const outside = (event) => { if (!layer.contains(event.target) && !root.contains(event.target)) close(); };
+    const close = () => { layer.remove(); doc.removeEventListener("mousedown", outside, true); };
+    doc.addEventListener("mousedown", outside, true);
+    renderLeft(); renderRight();
+    doc.body.append(layer);
+    if (!loaded) doc.defaultView.setTimeout(() => { loaded = true; if (layer.isConnected) renderLeft(); }, loadMs);
+  });
+  return { ...h, events, shown: () => shown.textContent, target: scanned(doc, "籍贯") };
+}
+
+const RESTRICTED_AREAS = {
+  北京市: { 北京市: { 东城区: null, 海淀区: null } },
+  上海市: { 市辖区: { 浦东新区: null } },
+  天津市: { 和平区: null, 河西区: null },
+  安徽省: { 合肥市: { 蜀山区: null }, 芜湖市: null },
+  广东省: { 广州市: null, 深圳市: { 南山区: null } }
+};
+
+test("region picker with disabled level-1 radios: municipality, province+city, city-only succeed and unselectable levels stop cleanly", async () => {
+  for (const [value, expectedShown, expectedEvents] of [
+    ["北京市", "北京市/北京市", ["drill:北京市", "radio-click:北京市/北京市:1", "ok"]],
+    ["北京市/北京市", "北京市/北京市", ["drill:北京市", "radio-click:北京市/北京市:1", "ok"]],
+    ["上海市", "上海市/市辖区", ["drill:上海市", "radio-click:上海市/市辖区:1", "ok"]],
+    ["上海市/市辖区", "上海市/市辖区", ["drill:上海市", "radio-click:上海市/市辖区:1", "ok"]],
+    ["安徽省合肥市", "安徽省/合肥市", ["drill:安徽省", "radio-click:安徽省/合肥市:1", "ok"]],
+    ["安徽省/合肥市", "安徽省/合肥市", ["drill:安徽省", "radio-click:安徽省/合肥市:1", "ok"]],
+    ["合肥市", "安徽省/合肥市", ["drill:安徽省", "radio-click:安徽省/合肥市:1", "ok"]]
+  ]) {
+    const h = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 2, mode: "disabled", display: "path" });
+    const result = await h.api.operate(h.target, value);
+    assert.equal(result.ok, true, `${value} ${JSON.stringify(result)}`);
+    assert.equal(h.shown(), expectedShown, value);
+    assert.deepEqual(h.events, expectedEvents, value);
+  }
+  // 只有省、省一级又禁选：不点禁用单选圈，也不点确定。
+  const provOnly = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 2, mode: "disabled" });
+  const provRes = await provOnly.api.operate(provOnly.target, "安徽省");
+  assert.equal(provRes.ok, false);
+  assert.equal(provRes.reason, "no_option_match");
+  assert.equal(provOnly.shown(), "");
+  assert.deepEqual(provOnly.events, []);
+  // 直辖市下一级直接是区县、没有同名或市辖区节点：不猜区县。
+  const tj = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 2, mode: "disabled" });
+  const tjRes = await tj.api.operate(tj.target, "天津市");
+  assert.equal(tjRes.ok, false);
+  assert.equal(tjRes.reason, "no_option_match");
+  assert.equal(tj.shown(), "");
+  assert.deepEqual(tj.events, ["drill:天津市"]);
+  // 仅允许选区县（minLevel=3），简历只到市：不点市一级的禁用单选圈。
+  const distOnly = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 3, mode: "disabled" });
+  const distRes = await distOnly.api.operate(distOnly.target, "广东省深圳市");
+  assert.equal(distRes.ok, false);
+  assert.equal(distRes.reason, "no_option_match");
+  assert.equal(distOnly.shown(), "");
+  assert.deepEqual(distOnly.events, ["drill:广东省"]);
+});
+
+test("region picker with hidden or omitted level-1 radios drills municipalities to level 2", async () => {
+  for (const [mode, value, display, expectedShown] of [
+    ["hidden", "北京市", "path", "北京市/北京市"],
+    ["hidden", "上海市", "path", "上海市/市辖区"],
+    ["none", "北京市", "leaf", "北京市"],
+    ["none", "上海市", "leaf", "市辖区"],
+    ["none", "合肥市", "leaf", "合肥市"]
+  ]) {
+    const h = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 2, mode, display });
+    const result = await h.api.operate(h.target, value);
+    assert.equal(result.ok, true, `${mode}:${value} ${JSON.stringify(result)}`);
+    assert.equal(h.shown(), expectedShown, `${mode}:${value}`);
+  }
+  const hiddenProv = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 2, mode: "hidden" });
+  const hiddenRes = await hiddenProv.api.operate(hiddenProv.target, "安徽省");
+  assert.equal(hiddenRes.ok, false);
+  assert.equal(hiddenRes.reason, "cascade_unsupported");
+  assert.equal(hiddenProv.shown(), "");
+  assert.deepEqual(hiddenProv.events, ["drill:安徽省"]);
+});
+
+test("flat province list that remounts rows on click still commits the province for a composed province/city value", async () => {
+  // 回归 1：只列省的平铺弹层带单选圈和「确定」，点行或圈后重画整张列表（换成新节点、文字不变并移动选中态）。
+  for (const [label, choices, value, expected, withSummary] of [
+    ["籍贯", ["北京市", "广东省", "浙江省", "江苏省"], "广东省/深圳市", "广东省", false],
+    ["户口所在地", ["北京市", "广东省", "浙江省", "江苏省"], "浙江省/杭州市", "浙江省", false],
+    ["籍贯", ["北京市", "广东省", "浙江省", "江苏省"], "广东省/深圳市", "广东省", true]
+  ]) {
+    const h = load(`<div class="item"><label class="title">${label}</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".flat-redraw-popup")) return;
+      let picked = "";
+      const popup = doc.createElement("div");
+      popup.className = "flat-redraw-popup";
+      popup.innerHTML = `<ul class="opts"></ul>${withSummary ? '<div class="picked-box"></div>' : ""}<div class="foot"><button type="button" class="ok">确定</button></div>`;
+      const ul = popup.querySelector(".opts");
+      const summary = popup.querySelector(".picked-box");
+      const render = () => {
+        ul.innerHTML = choices.map((name) => `<li class="row"><i class="radio${picked === name ? " checked" : ""}"></i><span>${name}</span></li>`).join("");
+        if (summary) summary.innerHTML = picked ? `<span class="picked-tag">${picked}</span>` : "";
+      };
+      ul.addEventListener("click", (event) => {
+        const li = event.target.closest("li.row");
+        if (!li) return;
+        const name = li.querySelector("span").textContent;
+        clicks.push(name);
+        picked = name;
+        render();
+      });
+      popup.querySelector(".ok").addEventListener("click", () => {
+        clicks.push("ok");
+        input.value = picked;
+        popup.remove();
+      });
+      render();
+      doc.body.append(popup);
+    });
+    const result = await h.api.operate(scanned(doc, label), value);
+    assert.equal(result.ok, true, `${label}:${value} ${JSON.stringify(result)}`);
+    assert.equal(input.value, expected, `${label}:${value}`);
+    assert.deepEqual(clicks, [expected, "ok"], `${label}:${value}`);
+  }
+});
+
+test("flat region lists with hidden decorative checked marks commit normally, including remounting municipalities", async () => {
+  // 回归 2（地区项）：行里带平时隐藏、选中后才显示的装饰勾，不能把行当成禁用。
+  for (const [label, choices, value, expected, hideAttr, withConfirm, remount] of [
+    ["现居住地", ["北京市", "上海市", "南京市", "杭州市"], "南京市", "南京市", 'style="display:none"', false, false],
+    ["籍贯", ["广州市", "深圳市", "杭州市", "南京市"], "深圳市", "深圳市", 'style="visibility:hidden"', false, false],
+    ["现居住地", ["北京市", "上海市", "南京市"], "北京市", "北京市", "hidden", true, true]
+  ]) {
+    const h = load(`<div class="item"><label class="title">${label}</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".hidden-mark-popup")) return;
+      let picked = "";
+      const popup = doc.createElement("div");
+      popup.className = "hidden-mark-popup";
+      popup.innerHTML = `<ul class="opts"></ul>${withConfirm ? '<div class="foot"><button type="button" class="ok">确定</button></div>' : ""}`;
+      const ul = popup.querySelector(".opts");
+      const render = () => {
+        ul.innerHTML = choices.map((name) => `<li class="row"><i class="checked" ${picked === name ? "" : hideAttr}></i><span>${name}</span></li>`).join("");
+      };
+      ul.addEventListener("click", (event) => {
+        const li = event.target.closest("li.row");
+        if (!li) return;
+        const name = li.querySelector("span").textContent;
+        clicks.push(name);
+        picked = name;
+        if (withConfirm) {
+          if (remount) render();
+        } else {
+          input.value = name;
+          popup.remove();
+        }
+      });
+      popup.querySelector(".ok")?.addEventListener("click", () => {
+        clicks.push("ok");
+        input.value = picked;
+        popup.remove();
+      });
+      render();
+      doc.body.append(popup);
+    });
+    const result = await h.api.operate(scanned(doc, label), value);
+    assert.equal(result.ok, true, `${label}:${value} ${JSON.stringify(result)}`);
+    assert.equal(input.value, expected, `${label}:${value}`);
+    assert.deepEqual(clicks, withConfirm ? [expected, "ok"] : [expected], `${label}:${value}`);
+  }
+});
+
+test("region picker with native radio inside a disabled wrapper drills municipalities and blocks unselectable provinces", async () => {
+  // 审查 A1：原生 input[type=radio] 自身没写 disabled、但外层包装带 -disabled 或 aria-disabled="true" 时，仍按禁选处理。
+  const makePicker = (wrapperMode) => {
+    const h = load(selectItem("f1", "籍贯", 100));
+    const { doc } = h;
+    const root = doc.querySelector(".phoenix-select"), shown = root.querySelector(".phoenix-select__selected");
+    const events = [];
+    root.addEventListener("click", () => {
+      if (doc.querySelector(".native-wrap-dialog")) return;
+      let stack = [], picked = null;
+      const layer = doc.createElement("div");
+      layer.className = "native-wrap-dialog";
+      layer.style.position = "absolute";
+      layer.innerHTML = `<div class="left"></div><div class="foot"><button type="button" class="ok">确定</button></div>`;
+      const left = layer.querySelector(".left");
+      const render = () => {
+        const branch = stack.reduce((at, name) => at[name], RESTRICTED_AREAS);
+        left.innerHTML = Object.entries(branch).map(([name, below]) => {
+          const path = [...stack, name].join("/");
+          const selectable = stack.length >= 1;
+          const wrapAttr = selectable ? 'class="item-radio"'
+            : wrapperMode === "aria" ? 'class="item-radio" aria-disabled="true"' : 'class="item-radio-disabled"';
+          return `<div class="row" role="option" data-path="${path}"><label ${wrapAttr}><input type="radio" name="r" data-path="${path}" data-ok="${selectable ? "1" : "0"}"></label><span class="label">${name}</span>${below ? '<i class="arrow-icon"></i>' : ""}</div>`;
+        }).join("");
+      };
+      left.addEventListener("click", (event) => {
+        const input = event.target.closest?.("input[type=radio]");
+        if (input) {
+          events.push(`radio:${input.getAttribute("data-path")}:${input.getAttribute("data-ok")}`);
+          if (input.getAttribute("data-ok") === "1") picked = input.getAttribute("data-path");
+          return;
+        }
+        const label = event.target.closest?.(".label");
+        if (!label) return;
+        const name = label.textContent;
+        const branch = stack.reduce((at, part) => at[part], RESTRICTED_AREAS);
+        if (branch[name]) { events.push(`drill:${name}`); stack = [...stack, name]; render(); }
+      });
+      layer.querySelector(".ok").addEventListener("click", () => { events.push("ok"); shown.textContent = picked || ""; layer.remove(); });
+      render();
+      doc.body.append(layer);
+    });
+    return { ...h, events, shown: () => shown.textContent, target: scanned(doc, "籍贯") };
+  };
+  for (const mode of ["class", "aria"]) {
+    const bj = makePicker(mode);
+    const bjRes = await bj.api.operate(bj.target, "北京市");
+    assert.equal(bjRes.ok, true, `${mode}:北京市 ${JSON.stringify(bjRes)}`);
+    assert.equal(bj.shown(), "北京市/北京市");
+    assert.deepEqual(bj.events, ["drill:北京市", "radio:北京市/北京市:1", "ok"]);
+
+    const ah = makePicker(mode);
+    const ahRes = await ah.api.operate(ah.target, "安徽省");
+    assert.equal(ahRes.ok, false, `${mode}:安徽省`);
+    assert.equal(ahRes.reason, "no_option_match");
+    assert.deepEqual(ah.events, []);
+  }
+});
+
+test("region picker with 已选地区 0 /1 header waits for async left list and excludes counter from options", async () => {
+  const h = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 2, mode: "disabled", loadMs: 80 });
+  const result = await h.api.operate(h.target, "安徽省合肥市");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.shown(), "安徽省/合肥市");
+  assert.equal(result.observed.shape.remote, true);
+  assert.ok(!result.observed.shape.options.some((text) => text.includes("已选地区")), JSON.stringify(result.observed.shape.options));
+});
+
+test("region picker with enabled level-1 radios and flat generic dropdown keep single-step municipality and province selection", async () => {
+  for (const value of ["北京市", "安徽省"]) {
+    const h = restrictedAreaPicker(RESTRICTED_AREAS, { minLevel: 1, mode: "disabled", display: "path" });
+    const result = await h.api.operate(h.target, value);
+    assert.equal(result.ok, true, `${value} ${JSON.stringify(result)}`);
+    assert.equal(h.shown(), value, value);
+    assert.deepEqual(h.events, [`radio-click:${value}:1`, "ok"], value);
+  }
+  // 普通平铺自研下拉：没有单选圈，点一项立刻提交收起。
+  const flat = load(`<div class="item"><label class="title">籍贯</label>
+    <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+  const input = flat.doc.querySelector("input");
+  const clicks = [];
+  input.addEventListener("click", () => {
+    if (flat.doc.querySelector(".plain-menu")) return;
+    const menu = flat.doc.createElement("div"); menu.className = "plain-menu";
+    for (const name of ["北京市", "上海市", "安徽省", "广东省"]) {
+      const opt = flat.doc.createElement("div"); opt.className = "plain-opt"; opt.textContent = name;
+      opt.addEventListener("click", () => { clicks.push(name); input.value = name; menu.remove(); });
+      menu.append(opt);
+    }
+    flat.doc.body.append(menu);
+  });
+  const target = scanned(flat.doc, "籍贯");
+  const res = await flat.api.operate(target, "北京市");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(input.value, "北京市");
+  assert.deepEqual(clicks, ["北京市"]);
+});
+
+test("column-style generic region picker that keeps earlier columns drills appended same-name municipality and city columns", async () => {
+  // 分列自研地区选择器：点省份后保留省份列并在右侧追加新列；直辖市第二列与省同名（「北京市」→「北京市」→「海淀区」），不能误判成原地重绘。
+  const tree = {
+    北京市: { 北京市: { 东城区: null, 海淀区: null } },
+    上海市: { 市辖区: { 浦东新区: null } },
+    安徽省: { 合肥市: null, 芜湖市: null }
+  };
+  for (const [value, expected, expectedClicks] of [
+    ["北京市/海淀区", "北京市/北京市/海淀区", ["0:北京市", "1:北京市", "2:海淀区"]],
+    ["安徽省/合肥市", "安徽省/合肥市", ["0:安徽省", "1:合肥市"]]
+  ]) {
+    const h = load(`<div class="item"><label class="title">籍贯</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".col-picker")) return;
+      const popup = doc.createElement("div");
+      popup.className = "col-picker";
+      const path = [];
+      const appendCol = (depth, branch) => {
+        while (popup.children.length > depth) popup.lastElementChild.remove();
+        const col = doc.createElement("ul");
+        col.className = "col";
+        for (const [name, below] of Object.entries(branch)) {
+          const li = doc.createElement("li");
+          li.className = "col-item";
+          if (below) li.setAttribute("aria-expanded", "false");
+          li.textContent = name;
+          li.addEventListener("click", () => {
+            clicks.push(`${depth}:${name}`);
+            path.length = depth;
+            path.push(name);
+            if (below) {
+              li.setAttribute("aria-expanded", "true");
+              appendCol(depth + 1, below);
+            } else {
+              input.value = path.join("/");
+              popup.remove();
+            }
+          });
+          col.append(li);
+        }
+        popup.append(col);
+      };
+      appendCol(0, tree);
+      doc.body.append(popup);
+    });
+    const result = await h.api.operate(scanned(doc, "籍贯"), value);
+    assert.equal(result.ok, true, `${value} ${JSON.stringify(result)}`);
+    assert.equal(input.value, expected, value);
+    assert.deepEqual(clicks, expectedClicks, value);
+  }
+  // 顺便核对不重画整列、保持原节点挂载并切换隐藏勾 + 「确定」的平铺省份列表也能照常提交。
+  const h = load(`<div class="item"><label class="title">籍贯</label>
+    <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+  const { doc } = h;
+  const input = doc.querySelector("input");
+  const clicks = [];
+  input.addEventListener("click", () => {
+    if (doc.querySelector(".flat-keep-popup")) return;
+    let picked = "";
+    const popup = doc.createElement("div");
+    popup.className = "flat-keep-popup";
+    popup.innerHTML = `<ul class="opts">${["北京市", "广东省", "浙江省"].map((name) => `<li class="row"><i class="checked" style="display:none"></i><span>${name}</span></li>`).join("")}</ul><div class="foot"><button type="button" class="ok">确定</button></div>`;
+    for (const li of popup.querySelectorAll("li.row")) {
+      li.addEventListener("click", () => {
+        const name = li.querySelector("span").textContent;
+        clicks.push(name);
+        picked = name;
+        for (const row of popup.querySelectorAll("li.row")) row.querySelector("i").style.display = row === li ? "inline-block" : "none";
+      });
+    }
+    popup.querySelector(".ok").addEventListener("click", () => {
+      clicks.push("ok");
+      input.value = picked;
+      popup.remove();
+    });
+    doc.body.append(popup);
+  });
+  const keepRes = await h.api.operate(scanned(doc, "籍贯"), "广东省/深圳市");
+  assert.equal(keepRes.ok, true, JSON.stringify(keepRes));
+  assert.equal(input.value, "广东省");
+  assert.deepEqual(clicks, ["广东省", "ok"]);
+});
+
+test("flat province picker that keeps rows mounted and appends a selected summary still commits via 确定", async () => {
+  // 保持原有选项节点不重画，只在已选区追加与刚点选项同名的汇总标签 + 「确定」：非直辖市不能把同名汇总当成下一级。
+  for (const [label, value, expected] of [
+    ["籍贯", "广东省/深圳市", "广东省"],
+    ["户口所在地", "浙江省/杭州市", "浙江省"]
+  ]) {
+    const h = load(`<div class="item"><label class="title">${label}</label>
+      <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+    const { doc } = h;
+    const input = doc.querySelector("input");
+    const clicks = [];
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".keep-summary-popup")) return;
+      let picked = "";
+      const popup = doc.createElement("div");
+      popup.className = "keep-summary-popup";
+      popup.innerHTML = `<ul class="opts">${["北京市", "广东省", "浙江省", "江苏省"].map((name) =>
+        `<li class="row"><i class="radio"></i><span>${name}</span></li>`).join("")}</ul>`
+        + `<div class="picked-box"></div><div class="foot"><button type="button" class="ok">确定</button></div>`;
+      const summary = popup.querySelector(".picked-box");
+      for (const li of popup.querySelectorAll("li.row")) {
+        li.addEventListener("click", () => {
+          const name = li.querySelector("span").textContent;
+          clicks.push(name);
+          picked = name;
+          for (const row of popup.querySelectorAll("li.row")) {
+            row.querySelector("i").classList.toggle("checked", row === li);
+          }
+          summary.innerHTML = `<span class="picked-tag">${name}</span>`;
+        });
+      }
+      popup.querySelector(".ok").addEventListener("click", () => {
+        clicks.push("ok");
+        input.value = picked;
+        popup.remove();
+      });
+      doc.body.append(popup);
+    });
+    const res = await h.api.operate(scanned(doc, label), value);
+    assert.equal(res.ok, true, `${label}:${value} ${JSON.stringify(res)}`);
+    assert.equal(input.value, expected, `${label}:${value}`);
+    assert.deepEqual(clicks, [expected, "ok"], `${label}:${value}`);
+  }
+});
+
+test("municipality with a disabled level-1 mark whose name commits and closes the popup still succeeds", async () => {
+  // 直辖市一级单选圈带显式禁用类名，但点名字后页面直接收起并提交（平铺列表）：应交给常规提交核对，不能误报 no_option_match。
+  const h = load(`<div class="item"><label class="title">籍贯</label>
+    <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div>`);
+  const { doc } = h;
+  const input = doc.querySelector("input");
+  const clicks = [];
+  input.addEventListener("click", () => {
+    if (doc.querySelector(".flat-disabled-mark-popup")) return;
+    const popup = doc.createElement("div");
+    popup.className = "flat-disabled-mark-popup";
+    popup.innerHTML = `<ul class="opts">${["北京市", "上海市", "广东省"].map((name) =>
+      `<li class="row"><i class="radio-disabled"></i><span class="lbl">${name}</span></li>`).join("")}</ul>`;
+    for (const li of popup.querySelectorAll("li.row")) {
+      li.querySelector(".lbl").addEventListener("click", () => {
+        const name = li.querySelector(".lbl").textContent;
+        clicks.push(name);
+        input.value = name;
+        popup.remove();
+      });
+    }
+    doc.body.append(popup);
+  });
+  const res = await h.api.operate(scanned(doc, "籍贯"), "北京市");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(input.value, "北京市");
+  assert.deepEqual(clicks, ["北京市"]);
+});
+
+test("drilled second-level municipality that is already checked is not clicked again", async () => {
+  // 下钻到二级同名直辖市时若这一项已是选中态（如重填），不再重复点勾选（免得把已选值点掉），直接点「确定」提交。
+  const h = load(selectItem("f1", "籍贯", 100));
+  const { doc } = h;
+  const root = doc.querySelector(".phoenix-select"), shown = root.querySelector(".phoenix-select__selected");
+  const events = [];
+  root.addEventListener("click", () => {
+    if (doc.querySelector(".checked-muni-dialog")) return;
+    let level = 1;
+    let picked = "北京市/北京市";
+    const layer = doc.createElement("div");
+    layer.className = "checked-muni-dialog";
+    layer.innerHTML = `<div class="left"></div><div class="foot"><button type="button" class="ok">确定</button></div>`;
+    const left = layer.querySelector(".left");
+    const render = () => {
+      left.innerHTML = level === 1
+        ? `<div class="row"><i class="radio-disabled"></i><span class="lbl">北京市</span></div><div class="row"><i class="radio-disabled"></i><span class="lbl">安徽省</span></div>`
+        : `<div class="row"><i class="radio${picked ? " radio-checked" : ""}" aria-checked="${picked ? "true" : "false"}"></i><span class="lbl">北京市</span></div>`;
+    };
+    left.addEventListener("click", (event) => {
+      const radio = event.target.closest?.(".radio");
+      if (radio) {
+        events.push("toggle-radio");
+        picked = picked ? "" : "北京市/北京市";
+        render();
+        return;
+      }
+      const lbl = event.target.closest?.(".lbl");
+      if (lbl && level === 1 && lbl.textContent === "北京市") {
+        events.push("drill:北京市");
+        level = 2;
+        render();
+      }
+    });
+    layer.querySelector(".ok").addEventListener("click", () => {
+      events.push("ok");
+      shown.textContent = picked;
+      layer.remove();
+    });
+    render();
+    doc.body.append(layer);
+  });
+  const res = await h.api.operate(scanned(doc, "籍贯"), "北京市");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(shown.textContent, "北京市/北京市");
+  assert.deepEqual(events, ["drill:北京市", "ok"]);
+});

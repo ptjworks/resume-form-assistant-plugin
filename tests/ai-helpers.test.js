@@ -513,6 +513,37 @@ test("region: a cascader that names its own level, or a plain select, still take
     [{ fieldId: "a", label: "籍贯", inputType: "select", options: ["河南省"] }], resume), [{ fieldId: "a", value: "河南省" }]);
 });
 
+test("region: a single generic custom-select for 籍贯/户口 composes province/city/county, while paired fields keep one level", () => {
+  const resume = [
+    { group: "户籍与地区", key: "籍贯省", value: "安徽省" },
+    { group: "户籍与地区", key: "籍贯市", value: "合肥市" },
+    { group: "户籍与地区", key: "户口所在地省", value: "广东省" },
+    { group: "户籍与地区", key: "户口所在地市", value: "深圳市" },
+    { group: "户籍与地区", key: "户口所在地区县", value: "南山区" },
+    { group: "户籍与地区", key: "户口性质", value: "城镇" }
+  ];
+  const single = helpers.buildRuleBasedMatches([
+    { fieldId: "native", label: "籍贯", inputType: "select", options: [], dynamicOptions: true, genericSelect: true },
+    { fieldId: "hukou", label: "户口所在地", inputType: "select", options: [], dynamicOptions: true, genericSelect: true },
+    { fieldId: "hukouType", label: "户口性质", inputType: "select", options: ["城镇", "农村"] }
+  ], resume);
+  const byId = new Map(single.map((m) => [m.fieldId, m.value]));
+  assert.equal(byId.get("native"), "安徽省/合肥市");
+  assert.equal(byId.get("hukou"), "广东省/深圳市/南山区");
+  assert.equal(byId.get("hukouType"), "城镇");
+  // 同主题拆成两框（省 + 市）或属于联动组时，不能拼成整条路径吞掉市。
+  const paired = helpers.buildRuleBasedMatches([
+    { fieldId: "p", label: "籍贯", inputType: "select", options: [], dynamicOptions: true, genericSelect: true },
+    { fieldId: "c", label: "籍贯（市）", inputType: "select", options: [], dynamicOptions: true, genericSelect: true }
+  ], resume);
+  assert.deepEqual(paired, [{ fieldId: "p", value: "安徽省" }, { fieldId: "c", value: "合肥市" }]);
+  // 非通用自定义下拉（如只列省的组件库下拉，没有 genericSelect）照旧只取省。
+  const libSelect = helpers.buildRuleBasedMatches(
+    [{ fieldId: "a", label: "籍贯", inputType: "select", options: [], dynamicOptions: true }], resume
+  );
+  assert.deepEqual(libSelect, [{ fieldId: "a", value: "安徽省" }]);
+});
+
 test("region: a 户籍 group name does not turn 籍贯 into hukou", () => {
   const matches = helpers.buildRuleBasedMatches(
     [{ fieldId: "a", label: "籍贯", inputType: "select", options: ["河南省"] }],
