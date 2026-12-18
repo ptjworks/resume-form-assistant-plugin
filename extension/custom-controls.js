@@ -159,16 +159,17 @@
   // #377 YUI 2 AutoComplete（SuccessFactors 的 juic.SFLegacyAutoComplete 改自它）：输入框带 yui-ac-input，
   // 外层 div.yui-ac 里的 .yui-ac-container 是建议框，正好一个才认。
   // 原版 YUI 不带 ARIA，扫描时仍是文本框（默认允许直接输入）；开了 forceSelection 写不进的，由 suggest 从建议里选。
-  function yuiBox(el) {
-    if (el?.tagName !== 'INPUT' || !el.classList?.contains('yui-ac-input')) return null;
+  function yuiBox(el, tag = el?.tagName) {
+    if (tag !== 'INPUT' || !el.classList?.contains('yui-ac-input')) return null;
     const boxes = el.closest('.yui-ac')?.querySelectorAll('.yui-ac-container') || [];
     return boxes.length === 1 ? boxes[0] : null;
   }
   function describe(target) {
     const el = target?.element || target;
+    const tag = el?.tagName;
     // #710 中建有值时右侧图标会变成删除按钮，只点显示文字。
-    if (el?.tagName === 'HC-SUPER-SELECTOR') return { el, root: el, combo: el.querySelector(HC_INNER), library: 'hc', cascade: false, multiple: false };
-    if (yuiBox(el)) return { el, root: target?.root || el, combo: el, library: 'yui', cascade: false, multiple: false };
+    if (tag === 'HC-SUPER-SELECTOR') return { el, root: el, combo: el.querySelector(HC_INNER), library: 'hc', cascade: false, multiple: false };
+    if (yuiBox(el, tag)) return { el, root: target?.root || el, combo: el, library: 'yui', cascade: false, multiple: false };
     const cascadeRoot = isBossCampus(el?.ownerDocument?.location?.hostname) ? el.closest?.('form.ui-form .form-item .ui-cascader2') : null;
     if (cascadeRoot) return { el, root: cascadeRoot, combo: el, library: 'boss', cascade: true,
       multiple: Boolean(cascadeRoot.querySelector('.ui-cascader2__tags')) };
@@ -2692,10 +2693,8 @@
   function hcValue(root) {
     return root.querySelector(HC_INNER + ':not(.placeholder)')?.textContent.trim() || '';
   }
-  function dialogAlreadySelected(entry, wanted) {
-    const el = entry.element;
-    if (el?.tagName === 'HC-SUPER-SELECTOR') return dialogValueMatches(hcValue(el), wanted);
-    return entry.controlKind === 'text' && dialogTrigger(el) && dialogValueMatches(el.value, wanted);
+  function hcAlreadySelected(el, wanted) {
+    return el?.tagName === 'HC-SUPER-SELECTOR' && dialogValueMatches(hcValue(el), wanted);
   }
   function hcDialogVisible(dialog, visible) {
     return dialog.isConnected && !dialog.classList.contains('ng-hide') && visible(dialog.querySelector('.hc-dialog-window') || dialog);
@@ -2999,6 +2998,6 @@
       || String(el.getAttribute('class') || '').split(/\s+/).some(token => CHECKED_TOKEN.test(token)));
   }
   scope.ResumeProCustomControls = { describe, acceptsFreeText, snapshot, hasExistingValue, pickPeriod, periodShown, readSelection, visiblePopups, optionTarget, isChecked, run, suggest, libraryVersion,
-    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, dialogAlreadySelected, pickDialog, pickRange, leaveRange, pickBossDate,
+    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, hcAlreadySelected, pickDialog, pickRange, leaveRange, pickBossDate,
     matchOption: match, sameOption, dismissLayer: leaveCalendar, shownDate, dateTarget, yearOf, monthOf, yearMonthOf };
 })(typeof self !== 'undefined' ? self : globalThis);

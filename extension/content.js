@@ -5172,7 +5172,9 @@
             // #674 自动接着的深度分析只填空着的题：等 AI 时用户刚填上的保留，不问要不要覆盖。
             if (deep?.onlyEmpty) { keep(match); continue; }
             // #693 大易、#710 中建同名项不用问覆盖，仍要交给控件层核对显示值和页面校验结果。
-            const alreadySelected = self.ResumeProCustomControls?.dialogAlreadySelected?.(entry, match.value);
+            const alreadySelected = entry.controlKind === "text" && self.ResumeProCustomControls?.dialogTrigger?.(entry.element)
+              && self.ResumeProCustomControls.dialogValueMatches(entry.element.value, match.value)
+              || entry.controlKind === "custom-select" && self.ResumeProCustomControls?.hcAlreadySelected?.(entry.element, match.value);
             if (!alreadySelected && !parsedBySite(entry)) occupied.add(entry);
           }
           later.push(match);
@@ -7003,7 +7005,10 @@
   // 页头页脚的不算）。都只给侧栏诊断、零字段提示和深度分析入口用，不进上报。
   function scanStats(scans, fields) {
     const list = scans || fillDocuments().map(({ doc }) => ({ doc, scan: null, before: 0 }));
-    const all = list.flatMap(({ doc, scan }) => [...doc.querySelectorAll("input, select, textarea"), ...(scan?.bossRoots || []), ...(scan?.hcRoots || [])])
+    // #710 中建只检查扫描认出的根节点，扫描出错后补统计时不能再读普通输入框的 tagName。
+    const hcRoots = new Set(list.flatMap(({ scan }) => scan?.hcRoots || []));
+    const all = list.flatMap(({ doc, scan }) => [...doc.querySelectorAll("input, select, textarea"), ...(scan?.bossRoots || [])])
+      .concat([...hcRoots])
       .filter((element) => !element.closest?.(`#${SIDEBAR_ID}`));
     let typeHidden = 0;
     let nonFillable = 0;
@@ -7013,7 +7018,7 @@
       const type = isInputElement(element) ? String(element.type || "").toLowerCase() : "";
       if (type === "hidden") typeHidden += 1;
       else if (["file", "button", "submit", "reset", "image"].includes(type)) nonFillable += 1;
-      else if (element.disabled || self.ResumeProFieldScan?.hcSelectorBlockReason?.(element)
+      else if (element.disabled || (hcRoots.has(element) && self.ResumeProFieldScan.hcSelectorBlockReason(element))
         || (self.ResumeProIsBossCampus(element.ownerDocument?.location?.hostname)
         && (element.closest?.("form.ui-form .form-item.lock") || element.matches?.(".ui-select.ui-select-disabled, .ui-select[aria-disabled='true']")))) disabled += 1;
       else if (isVisible(element)) visible += 1;
