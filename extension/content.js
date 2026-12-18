@@ -5171,10 +5171,10 @@
           if (entry && !match.blocked && !pageFilled.has(entry) && hasExistingValue(entry)) {
             // #674 自动接着的深度分析只填空着的题：等 AI 时用户刚填上的保留，不问要不要覆盖。
             if (deep?.onlyEmpty) { keep(match); continue; }
-            // #693 选择框已经显示同名项，保留页面配套的编码，不问覆盖也不再写入。
-            if (entry.controlKind === "text" && self.ResumeProCustomControls?.dialogTrigger?.(entry.element)
-              && self.ResumeProCustomControls.dialogValueMatches(entry.element.value, match.value)) continue;
-            if (!parsedBySite(entry)) occupied.add(entry);
+            // #693 同名项不用问覆盖，仍要交给控件层核对显示值和页面校验结果。
+            const alreadySelected = entry.controlKind === "text" && self.ResumeProCustomControls?.dialogTrigger?.(entry.element)
+              && self.ResumeProCustomControls.dialogValueMatches(entry.element.value, match.value);
+            if (!alreadySelected && !parsedBySite(entry)) occupied.add(entry);
           }
           later.push(match);
         }

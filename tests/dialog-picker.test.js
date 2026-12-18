@@ -246,6 +246,38 @@ test('一键填遇到同名带一段括号说明的专业，不问覆盖也不�
   assert.equal(p.code.value, 'old');
 });
 
+for (const [title, invalid] of [
+  ['校验通过时计入已填', ''],
+  ['已有校验错误时计入未填', 'initial'],
+  ['结束同步时才报错也能复核出来', 'blur']
+]) {
+  test('同名专业保留显示值和编码，' + title, async t => {
+    const previous = '计算机科学与技术（本科）';
+    const p = await fixture(t, { wanted: '计算机科学与技术', previous });
+    p.win.confirm = () => { p.events.push('prompt'); return true; };
+    const markInvalid = () => p.field.setAttribute('aria-invalid', 'true');
+    if (invalid === 'initial') markInvalid();
+    if (invalid === 'blur') p.field.addEventListener('blur', markInvalid);
+    // 连不派发 input、写后又恢复的赋值也要能发现。
+    const proto = p.win.HTMLInputElement.prototype;
+    const value = Object.getOwnPropertyDescriptor(proto, 'value');
+    Object.defineProperty(proto, 'value', { ...value, set(next) {
+      if (this === p.field || this === p.code) p.events.push('set:' + this.id);
+      value.set.call(this, next);
+    } });
+
+    const result = await p.fill();
+    assert.deepEqual(p.events, []);
+    assert.equal(p.field.value, previous);
+    assert.equal(p.code.value, 'old');
+    assert.equal(result.outcome, invalid ? 'partial' : 'success');
+    assert.equal(result.filledCount, invalid ? 0 : 1);
+    assert.equal(result.unfilledCount, invalid ? 1 : 0);
+    assert.equal(p.hooks.textFillFailureReason(p.field), invalid ? 'validation_not_cleared' : '');
+    if (invalid) assert.match(p.reports.at(-1)?.diagnostics || '', /专业: .*reason=validation_not_cleared/);
+  });
+}
+
 test('直接操作同名带一段括号说明的专业，按原显示值核对且不写入', async t => {
   const p = await fixture(t, { wanted: '计算机科学与技术', previous: '计算机科学与技术 (本科)' });
   const result = await p.operate();
