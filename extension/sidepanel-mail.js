@@ -299,8 +299,17 @@
     tabMail?.click();
   });
   tabMail?.addEventListener('click', dismissMailHint);
+  if (typeof self !== 'undefined') {
+    self.ResumeProSidepanelMailHint = {
+      onTabSelected(tab) {
+        if (tab === 'mail') dismissMailHint();
+        else renderMailHint();
+      },
+    };
+  }
   if (!mailHintLoaded) {
-    Promise.resolve(chrome.storage.local.get(MAIL_HINT_KEY))
+    Promise.resolve()
+      .then(() => chrome.storage.local.get(MAIL_HINT_KEY))
       .then((stored) => {
         if (stored?.[MAIL_HINT_KEY] === true) mailHintDismissed = true;
       })

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AiProviderView, AiSettingsView, ModelListView, ResumeOverview, RuntimeStatus, SaveProviderResult, TemplateSummary } from "../api.ts";
 import {
   describeCommandError,
   describeModelsResult,
   matchModels,
   PRESETS,
+  sameOrigin,
 } from "../ai/ai-settings.ts";
 import type { Message, Preset } from "../ai/ai-settings.ts";
 import { useInvoke } from "../react/invoke.tsx";
@@ -34,16 +35,22 @@ function shortPresetLabel(preset?: Preset): string {
   return preset.id === "doubao" ? "豆包" : preset.name;
 }
 
-function pickVisibleModels(models: string[] | null, current: string): string[] {
+function pickAllModels(models: string[] | null, current: string): string[] {
   if (!models || models.length === 0) return [];
   const trimmed = current.trim();
-  if (models.length <= 16) return models;
   if (!trimmed || models.includes(trimmed)) {
-    const rest = models.filter((item) => item !== trimmed);
-    return trimmed && models.includes(trimmed) ? [trimmed, ...rest.slice(0, 15)] : models.slice(0, 16);
+    if (!trimmed) return models;
+    return [trimmed, ...models.filter((item) => item !== trimmed)];
   }
   const matched = matchModels(models, trimmed);
-  return (matched.length > 0 ? matched : models).slice(0, 16);
+  return matched.length > 0 ? matched : models;
+}
+
+function findMatchingWizardPreset(provider: AiProviderView): Preset | null {
+  return WIZARD_PRESETS.find((preset) => (
+    (provider.preset && preset.id === provider.preset)
+    || (provider.apiUrl ? sameOrigin(provider.apiUrl, preset.apiUrl) : false)
+  )) ?? null;
 }
 
 const STEP_LABELS: Record<Exclude<OnboardingStep, 0>, string> = {
@@ -122,6 +129,7 @@ function OnboardingWizardBody({
   const [step, setStep] = useState<OnboardingStep>(initialStep);
   const [configuredAi, setConfiguredAi] = useState<AiProviderView | null>(null);
   const [editingAi, setEditingAi] = useState(false);
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const [presetId, setPresetId] = useState(WIZARD_PRESETS[0]?.id ?? "deepseek");
   const [key, setKey] = useState("");
   const [model, setModel] = useState(WIZARD_PRESETS[0]?.modelHint ?? "");
@@ -130,15 +138,24 @@ function OnboardingWizardBody({
   const [models, setModels] = useState<string[] | null>(null);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [modelsNote, setModelsNote] = useState<Message | null>(null);
+  const [showAllModels, setShowAllModels] = useState(false);
   const [copiedKeyPage, setCopiedKeyPage] = useState(false);
+  const modelsReqRef = useRef(0);
 
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
-  const [pluginReady, setPluginReady] = useState(false);
+  const [hostRegistered, setHostRegistered] = useState(false);
   const [storeMsg, setStoreMsg] = useState<string | null>(null);
   const [activeMod, setActiveMod] = useState<ModKey>("jobs");
 
   const activePreset = WIZARD_PRESETS.find((item) => item.id === presetId) ?? WIZARD_PRESETS[0];
+  const keepingExistingKey = Boolean(
+    configuredAi
+    && editingProviderId === configuredAi.id
+    && configuredAi.apiUrl
+    && activePreset
+    && sameOrigin(configuredAi.apiUrl, activePreset.apiUrl),
+  );
 
   const loadAiAndTemplates = useCallback(async () => {
     if (!invoke) return;
@@ -164,7 +181,7 @@ function OnboardingWizardBody({
     try {
       const status = await invoke<RuntimeStatus>("get_runtime_status");
       const ok = Boolean(status?.nativeMessaging?.some((browser) => browser.registered));
-      setPluginReady(ok);
+      setHostRegistered(ok);
     } catch {
       // 忽略轮询失败。
     }
@@ -177,12 +194,14 @@ function OnboardingWizardBody({
   }, [initialStep, loadAiAndTemplates, checkPluginStatus]);
 
   useEffect(() => {
-    if (step !== 3 || pluginReady || !invoke) return undefined;
+    if (step !== 3 || !invoke) return undefined;
+    void checkPluginStatus();
+    if (hostRegistered) return undefined;
     const timer = window.setInterval(() => {
       void checkPluginStatus();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [step, pluginReady, invoke, checkPluginStatus]);
+  }, [step, hostRegistered, invoke, checkPluginStatus]);
 
   const parse = useResumeParse({
     onCreated: (templateId) => {
@@ -195,51 +214,85 @@ function OnboardingWizardBody({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !parse.active) {
-        onCompleted();
-        onClose();
-      }
+      if (event.key !== "Escape" || event.defaultPrevented || parse.active) return;
+      if (document.querySelectorAll('[role="dialog"], [role="alertdialog"]').length > 1) return;
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [parse.active, onCompleted, onClose]);
+  }, [parse.active, onClose]);
 
   const selectPreset = (nextId: string) => {
     const found = WIZARD_PRESETS.find((item) => item.id === nextId) ?? WIZARD_PRESETS[0];
+    modelsReqRef.current += 1;
+    setModelsBusy(false);
     setPresetId(found.id);
     setModel(found.modelHint);
     setModels(null);
     setModelsNote(null);
+    setShowAllModels(false);
     setAiMsg(null);
     setCopiedKeyPage(false);
   };
 
+  const startEditAi = () => {
+    if (!configuredAi) return;
+    const matched = findMatchingWizardPreset(configuredAi);
+    if (!matched) {
+      finishWizard("settings", { settingsTab: "ai" });
+      return;
+    }
+    modelsReqRef.current += 1;
+    setModelsBusy(false);
+    setEditingProviderId(configuredAi.id);
+    setPresetId(matched.id);
+    setModel(configuredAi.model);
+    setKey("");
+    setModels(null);
+    setModelsNote(null);
+    setShowAllModels(false);
+    setAiMsg(null);
+    setCopiedKeyPage(false);
+    setEditingAi(true);
+  };
+
   const copyKeyPage = async () => {
     if (!activePreset?.keyPage) return;
+    if (typeof navigator.clipboard?.writeText !== "function") {
+      setCopiedKeyPage(false);
+      setAiMsg({ tone: "warn", text: `请手动打开申请页：${activePreset.keyPage}` });
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(activePreset.keyPage);
+      await navigator.clipboard.writeText(activePreset.keyPage);
       setCopiedKeyPage(true);
     } catch {
+      setCopiedKeyPage(false);
       setAiMsg({ tone: "warn", text: `请手动打开申请页：${activePreset.keyPage}` });
     }
   };
 
   const fetchModels = async () => {
     if (!invoke || modelsBusy || !activePreset) return;
+    const mine = ++modelsReqRef.current;
     setModelsBusy(true);
     setModelsNote(null);
     try {
       const result = await invoke<ModelListView>("list_ai_models_cmd", {
-        providerId: null,
+        providerId: keepingExistingKey ? configuredAi?.id ?? null : null,
         apiUrl: activePreset.apiUrl,
         key: key.trim() === "" ? null : key.trim(),
+        preset: activePreset.id,
       });
+      if (modelsReqRef.current !== mine) return;
       setModels(result.models);
+      setShowAllModels(false);
       setModelsNote(describeModelsResult(result));
     } catch (error) {
+      if (modelsReqRef.current !== mine) return;
       setModelsNote(describeCommandError(error));
     } finally {
-      setModelsBusy(false);
+      if (modelsReqRef.current === mine) setModelsBusy(false);
     }
   };
 
@@ -249,7 +302,7 @@ function OnboardingWizardBody({
       return;
     }
     if (!invoke || !activePreset || aiBusy) return;
-    if (!key.trim()) {
+    if (!key.trim() && !keepingExistingKey) {
       setAiMsg({ tone: "error", text: "请先粘贴 API Key，没有的话可点左下角「暂时跳过」。" });
       return;
     }
@@ -262,19 +315,26 @@ function OnboardingWizardBody({
     try {
       const result = await invoke<SaveProviderResult>("save_ai_provider_cmd", {
         provider: {
-          id: null,
+          id: editingProviderId,
           name: activePreset.name,
           apiUrl: activePreset.apiUrl,
           model: model.trim(),
+          preset: activePreset.id,
         },
-        key: key.trim(),
+        key: key.trim() === "" ? null : key.trim(),
       });
       if (result.keyError) {
+        setEditingProviderId(result.providerId);
         setAiMsg({ tone: "error", text: result.keyError });
         return;
       }
-      const saved = activeConfiguredProvider(result.view);
+      let finalView = result.view;
+      if (finalView.activeProviderId !== result.providerId) {
+        finalView = await invoke<AiSettingsView>("set_active_ai_provider_cmd", { id: result.providerId });
+      }
+      const saved = activeConfiguredProvider(finalView);
       setConfiguredAi(saved);
+      setEditingProviderId(null);
       setEditingAi(false);
       setKey("");
       onAiSaved();
@@ -312,13 +372,14 @@ function OnboardingWizardBody({
   };
 
   const currentTemplate = templates.find((item) => item.id === activeTemplateId) ?? templates[0] ?? null;
-  const candidateModels = pickVisibleModels(models, model);
+  const allCandidateModels = pickAllModels(models, model);
+  const candidateModels = showAllModels ? allCandidateModels : allCandidateModels.slice(0, 16);
   const mod = MOD_DATA[activeMod];
 
   const doneMap: Record<Exclude<OnboardingStep, 0>, boolean> = {
     1: Boolean(configuredAi),
     2: Boolean(currentTemplate),
-    3: pluginReady,
+    3: false,
     4: false,
   };
 
@@ -403,7 +464,9 @@ function OnboardingWizardBody({
                     <div className="ob-s0-note">模型：{configuredAi.model} · 已保存 Key</div>
                   </div>
                 </div>
-                <button type="button" onClick={() => setEditingAi(true)}>修改</button>
+                <button type="button" onClick={startEditAi}>
+                  {configuredAi && !findMatchingWizardPreset(configuredAi) ? "去设置修改" : "修改"}
+                </button>
               </div>
             ) : (
               <div>
@@ -431,10 +494,12 @@ function OnboardingWizardBody({
                       type="password"
                       value={key}
                       onChange={(event) => {
+                        modelsReqRef.current += 1;
+                        setModelsBusy(false);
                         setKey(event.target.value);
                         setAiMsg(null);
                       }}
-                      placeholder="sk-..."
+                      placeholder={keepingExistingKey ? "留空则保留原 Key，也可粘贴新 Key 替换" : "sk-..."}
                     />
                     {activePreset?.keyPage ? (
                       <div className="ob-key-inline">
@@ -484,6 +549,15 @@ function OnboardingWizardBody({
                             </button>
                           );
                         })}
+                        {!showAllModels && allCandidateModels.length > 16 ? (
+                          <button
+                            type="button"
+                            className="ob-model-chip"
+                            onClick={() => setShowAllModels(true)}
+                          >
+                            展开全部（共 {allCandidateModels.length} 个）
+                          </button>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -526,7 +600,7 @@ function OnboardingWizardBody({
             </div>
             <p className="ob-sub">
               {configuredAi
-                ? "拖入或选择 PDF / Word，一次拆解成标准填写模板。"
+                ? "选择 PDF / Word / TXT 简历文件，一次拆解成标准填写模板。"
                 : "刚才跳过了 AI 配置，选一种方式继续（不配 AI 无法自动解析 PDF）："}
             </p>
 
@@ -590,27 +664,25 @@ function OnboardingWizardBody({
             <h2 className="ob-title">连上浏览器插件</h2>
             <p className="ob-sub">安装后在招聘官网点开侧边栏，就能把桌面简历填进网页。</p>
 
-            <div className={`ob-plugin-card${pluginReady ? " is-ok" : ""}`}>
+            <div className={`ob-plugin-card${hostRegistered ? " is-ok" : ""}`}>
               <img className="ob-mascot" src={planeMascot} alt="青绿领带打工豚发射纸飞机" width={86} height={86} />
               <div className="ob-plugin-status">
-                <span className={`ob-dot${pluginReady ? " is-ok" : ""}`} />
-                <strong>{pluginReady ? "已检测到浏览器插件就绪" : "等待浏览器插件安装连接…"}</strong>
+                <span className={`ob-dot${hostRegistered ? " is-ok" : ""}`} />
+                <strong>{hostRegistered ? "桌面端浏览器通道已就绪" : "桌面端通信通道尚未登记到浏览器"}</strong>
               </div>
               <p className="ob-plugin-desc">
-                {pluginReady
-                  ? "太好了！以后打开招聘官网侧边栏，就能直接读取桌面简历。"
-                  : "在 Chrome 安装「网申快填」扩展并固定到右上角工具栏，点开侧边栏即可自动连上。"}
+                {hostRegistered
+                  ? "在 Chrome 装好「网申快填」扩展并固定到右上角工具栏，打开招聘官网点开侧边栏即可自动连上。"
+                  : "先在 Chrome 安装「网申快填」扩展并固定到工具栏；若装好后仍连不上，可到「设置 → 浏览器连接」检查或重新登记。"}
               </p>
-              {!pluginReady ? (
-                <div className="ob-store-links">
-                  <button type="button" className="primary" onClick={() => void openStore()}>
-                    前往 Chrome 商店安装
-                  </button>
-                  <button type="button" className="ob-subtle-link" onClick={() => void openOfflineRelease()}>
-                    打不开商店？去下载离线插件包
-                  </button>
-                </div>
-              ) : null}
+              <div className="ob-store-links">
+                <button type="button" className="primary" onClick={() => void openStore()}>
+                  前往 Chrome 商店安装
+                </button>
+                <button type="button" className="ob-subtle-link" onClick={() => void openOfflineRelease()}>
+                  打不开商店？去下载离线插件包
+                </button>
+              </div>
               {storeMsg ? <p className="note warn">{storeMsg}</p> : null}
             </div>
 

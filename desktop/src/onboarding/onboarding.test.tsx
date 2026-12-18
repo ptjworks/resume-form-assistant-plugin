@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { AiSettingsView, Invoke, ResumeOverview, RuntimeStatus } from "../api.ts";
+import type { AiSettingsView, Invoke, ModelListView, ResumeOverview, RuntimeStatus } from "../api.ts";
 import { InvokeProvider } from "../react/invoke.tsx";
+import { mountOnboarding } from "./mount.tsx";
 import { OnboardingWizard } from "./OnboardingWizard.tsx";
 import { UserGuideModal } from "./UserGuideModal.tsx";
 import {
+  activeConfiguredProvider,
   clearOnboardingCompleted,
   markOnboardingCompleted,
   shouldAutoStartOnboarding,
@@ -52,6 +54,17 @@ test("首次启动判定：仅当未完成且无 AI、无模板时返回 true", 
 
   markOnboardingCompleted();
   expect(await shouldAutoStartOnboarding(emptyInvoke)).toBe(false);
+
+  // activeProviderId 对应的服务商无 Key 时，不拿未启用的有 Key 服务商充数。
+  expect(activeConfiguredProvider({
+    providers: [
+      { id: "p1", name: "DeepSeek", apiUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", host: "api.deepseek.com", keyConfigured: false },
+      { id: "p2", name: "通义千问", apiUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", host: "dashscope.aliyuncs.com", keyConfigured: true },
+    ],
+    activeProviderId: "p1",
+    strongProviderId: null,
+    credentialError: null,
+  })).toBeNull();
 });
 
 test("Step 1 保存 AI 调用 save_ai_provider_cmd 并派发 ai-settings-changed，且 Step 1 跳过进 Step 2 无 AI 分支", async () => {
@@ -216,4 +229,146 @@ test("使用指南 4 分类切换与重看首次向导", async () => {
   await user.click(screen.getByRole("button", { name: "重看首次向导" }));
   expect(onClose).toHaveBeenCalledOnce();
   expect(onReplayWizard).toHaveBeenCalledOnce();
+});
+
+test("Step 1 keyError 重试复用 providerId、切换预设丢弃过期模型结果，且 Step 3 通道就绪仍保留安装入口", async () => {
+  const user = userEvent.setup();
+  const savedProviders: Array<Record<string, unknown>> = [];
+  let resolveSlowModels: ((v: ModelListView) => void) | null = null;
+  let saveAttempts = 0;
+
+  const invoke = (async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "get_ai_settings_cmd") return { providers: [], activeProviderId: null, strongProviderId: null, credentialError: null };
+    if (cmd === "resume_overview_cmd") return { templates: [], activeTemplateId: null };
+    if (cmd === "get_runtime_status") return { nativeMessaging: [{ label: "Chrome", registered: true }] };
+    if (cmd === "list_ai_models_cmd") {
+      return new Promise<ModelListView>((resolve) => {
+        resolveSlowModels = resolve;
+      });
+    }
+    if (cmd === "save_ai_provider_cmd") {
+      saveAttempts += 1;
+      savedProviders.push(args?.provider as Record<string, unknown>);
+      if (saveAttempts === 1) {
+        return {
+          view: { providers: [], activeProviderId: null, strongProviderId: null, credentialError: null },
+          providerId: "created-p1",
+          keyCleared: false,
+          keyError: "钥匙串写入被取消",
+        };
+      }
+      return {
+        view: {
+          providers: [{ id: "created-p1", name: "通义千问", apiUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", host: "dashscope.aliyuncs.com", keyConfigured: true }],
+          activeProviderId: "created-p1",
+          strongProviderId: null,
+          credentialError: null,
+        },
+        providerId: "created-p1",
+        keyCleared: false,
+        keyError: null,
+      };
+    }
+    return null;
+  }) as Invoke;
+
+  render(
+    <InvokeProvider invoke={invoke}>
+      <OnboardingWizard
+        open
+        initialStep={1}
+        onClose={vi.fn()}
+        onCompleted={vi.fn()}
+        onAiSaved={vi.fn()}
+        onResumeCreated={vi.fn()}
+      />
+    </InvokeProvider>,
+  );
+
+  // DeepSeek 拉取未返回时切到通义千问，过期结果应被丢弃。
+  await user.type(await screen.findByLabelText(/API Key/), "sk-qwen-1");
+  await user.click(screen.getByRole("button", { name: "拉取模型" }));
+  await user.click(screen.getByRole("button", { name: "通义千问" }));
+  await act(async () => {
+    resolveSlowModels?.({ models: ["deepseek-chat"], hiddenCount: 0, unsupportedCount: 0, host: "api.deepseek.com" });
+  });
+  expect(screen.queryByRole("button", { name: "deepseek-chat" })).toBeNull();
+
+  // keyError 重试必须复用首次返回的 created-p1。
+  await user.type(screen.getByLabelText(/API Key/), "sk-qwen-retry");
+  await user.click(screen.getByRole("button", { name: "保存并继续" }));
+  expect(await screen.findByText("钥匙串写入被取消")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "保存并继续" }));
+  await waitFor(() => expect(savedProviders).toHaveLength(2));
+  expect(savedProviders[0].id).toBeNull();
+  expect(savedProviders[1].id).toBe("created-p1");
+
+  // 跳过 Step 2 进 Step 3：即使通道已登记，商店和离线下载按钮也保持可见。
+  await user.click(await screen.findByRole("button", { name: "先跳过" }));
+  expect(await screen.findByText("桌面端浏览器通道已就绪")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "前往 Chrome 商店安装" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "打不开商店？去下载离线插件包" })).toBeTruthy();
+});
+
+test("按 Esc 不永久标记完成；mountOnboarding 支持叠开指南并在手动操作后取消延迟自动弹出", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  const onCompleted = vi.fn();
+
+  render(
+    <InvokeProvider invoke={null}>
+      <OnboardingWizard
+        open
+        initialStep={1}
+        onClose={onClose}
+        onCompleted={onCompleted}
+        onAiSaved={vi.fn()}
+        onResumeCreated={vi.fn()}
+      />
+    </InvokeProvider>,
+  );
+
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(onCompleted).not.toHaveBeenCalled();
+
+  cleanup();
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const resolveSettingsList: Array<(v: AiSettingsView) => void> = [];
+  const slowInvoke = (async (cmd: string) => {
+    if (cmd === "get_ai_settings_cmd") return new Promise<AiSettingsView>((r) => { resolveSettingsList.push(r); });
+    if (cmd === "resume_overview_cmd") return { templates: [], activeTemplateId: null };
+    return null;
+  }) as Invoke;
+
+  const mounted = mountOnboarding(host, slowInvoke, {
+    navigate: async () => true,
+    selectSettingsTab: vi.fn(),
+    refreshResume: vi.fn(),
+  });
+
+  const pendingAuto = mounted.maybeAutoStart();
+  mounted.openWizard(1);
+  await user.type(await screen.findByLabelText(/API Key/), "sk-draft");
+
+  // 打开再关闭指南，保留正在填写的第 1 步和输入草稿。
+  mounted.openGuide();
+  expect(await screen.findByText("网申快填 · 使用指南")).toBeTruthy();
+  mounted.closeGuide();
+  await waitFor(() => expect(screen.queryByText("网申快填 · 使用指南")).toBeNull());
+  expect((screen.getByLabelText(/API Key/) as HTMLInputElement).value).toBe("sk-draft");
+
+  // 迟到的 autoStart 检查完成后不应把当前向导重置回第 0 步。
+  await act(async () => {
+    for (const resolve of resolveSettingsList) {
+      resolve({ providers: [], activeProviderId: null, strongProviderId: null, credentialError: null });
+    }
+    await pendingAuto;
+  });
+  expect(screen.queryByText("嗨，我是你的网申打工豚")).toBeNull();
+  expect((screen.getByLabelText(/API Key/) as HTMLInputElement).value).toBe("sk-draft");
+
+  mounted.unmount();
+  host.remove();
 });

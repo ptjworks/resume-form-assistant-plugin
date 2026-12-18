@@ -28,9 +28,7 @@ export function clearOnboardingCompleted(): void {
 
 export function activeConfiguredProvider(settings: AiSettingsView | null | undefined): AiProviderView | null {
   if (!settings || !Array.isArray(settings.providers)) return null;
-  const active = settings.providers.find((p) => p.id === settings.activeProviderId && p.keyConfigured);
-  if (active) return active;
-  return settings.providers.find((p) => p.keyConfigured) ?? null;
+  return settings.providers.find((p) => p.id === settings.activeProviderId && p.keyConfigured) ?? null;
 }
 
 /**

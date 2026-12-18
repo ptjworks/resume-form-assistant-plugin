@@ -2779,6 +2779,7 @@
       item.tabIndex = item.dataset.tab === tab ? 0 : -1;
     });
     document.querySelectorAll(".dock-view").forEach((view) => { view.hidden = view.dataset.view !== tab; });
+    self.ResumeProSidepanelMailHint?.onTabSelected?.(tab);
     // Coming to 简历字段 shows the groups folded, unless a search is narrowing them.
     if (tab === "fields" && !elements.fieldSearch.value.trim()) {
       elements.fieldGroups.querySelectorAll?.(".field-group").forEach((group) => { group.open = false; });

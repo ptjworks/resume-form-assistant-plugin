@@ -12,11 +12,13 @@
 .ob-card {
   width: 100%;
   max-width: 640px;
+  max-height: calc(100vh - 48px);
   border: 1px solid var(--ui-line);
   border-radius: 18px;
   background: var(--ui-surface);
   box-shadow: 0 24px 56px rgba(24, 24, 27, 0.18);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   font-family: var(--ui-font);
   animation: ob-card-pop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -328,6 +330,8 @@
   gap: 6px;
   flex-wrap: wrap;
   margin-top: 8px;
+  max-height: 168px;
+  overflow-y: auto;
 }
 
 .ob-model-chip {

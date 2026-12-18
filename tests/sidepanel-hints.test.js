@@ -146,3 +146,56 @@ test("填表返回 deepOffer=prominent 时显示深度补填冒头轻气泡，�
   assert.equal(deepHint.hidden, true);
   dom.window.close();
 });
+
+test("键盘按 End 切到存邮件 Tab 时同步关闭存邮件提示气泡与 Tab 提示点", async () => {
+  const dom = new JSDOM(fs.readFileSync(path.join(__dirname, "..", "extension", "sidepanel.html"), "utf8"), {
+    url: "https://own.invalid/sidepanel.html",
+    runScripts: "outside-only",
+  });
+  const stored = {};
+  const ctx = dom.getInternalVMContext();
+  ctx.chrome = {
+    runtime: {
+      id: "diagjmploldedipjdenmecmjokckelkl",
+      getURL: (p) => `chrome-extension://own/${p}`,
+      onMessage: { addListener() {} },
+      sendMessage: async () => ({ status: "ok" }),
+    },
+    storage: {
+      local: {
+        get: async (key) => (typeof key === "string" ? { [key]: stored[key] } : {}),
+        set: async (obj) => { Object.assign(stored, obj); },
+      },
+      onChanged: { addListener() {} },
+    },
+    tabs: {
+      query: async () => [{ id: 1, url: "https://mail.qq.com/cgi-bin/frame_html?sid=kbd" }],
+      sendMessage: async () => ({ ready: false }),
+      create: async () => {},
+      onActivated: { addListener() {} },
+      onUpdated: { addListener() {} },
+    },
+  };
+  ctx.setInterval = () => 1;
+  ctx.clearInterval = () => {};
+
+  for (const file of ["webmail.js", "profile-fields.js", "resume-data.js", "sidepanel-compose.js", "sidepanel-mail.js", "sidepanel.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "extension", file), "utf8"), ctx);
+  }
+  await flush();
+
+  const pop = dom.window.document.getElementById("mail-hint-pop");
+  const tabMail = dom.window.document.getElementById("tab-mail");
+  const tabFill = dom.window.document.getElementById("tab-fill");
+  assert.equal(pop.hidden, false);
+  assert.equal(tabMail.dataset.hintDot, "true");
+
+  tabFill.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+  await flush();
+
+  assert.equal(dom.window.document.getElementById("mail-view").hidden, false);
+  assert.equal(pop.hidden, true);
+  assert.equal(tabMail.dataset.hintDot, undefined);
+  assert.equal(stored.sidepanelMailHintDismissed, true);
+  dom.window.close();
+});

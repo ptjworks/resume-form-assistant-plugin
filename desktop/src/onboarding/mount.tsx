@@ -19,6 +19,7 @@ export interface MountedOnboarding {
   closeGuide(): void;
   openWizard(step?: OnboardingStep): void;
   maybeAutoStart(): Promise<void>;
+  isOpen(): boolean;
   unmount(): void;
 }
 
@@ -33,6 +34,7 @@ export function mountOnboarding(
     wizardStep: 0 as OnboardingStep,
     wizardSession: 0,
   };
+  let interactionGen = 0;
 
   function OnboardingRoot() {
     const [, setTick] = useState(0);
@@ -40,22 +42,18 @@ export function mountOnboarding(
     void setTick;
     return (
       <>
-        <UserGuideModal
-          open={state.guideOpen}
-          onClose={closeGuide}
-          onReplayWizard={() => openWizard(0)}
-          onOpenStore={() => {
-            if (invoke) void invoke("open_extension_store_cmd").catch(() => {});
-          }}
-        />
         <OnboardingWizard
           key={state.wizardSession}
           open={state.wizardOpen}
           initialStep={state.wizardStep}
-          onCompleted={() => markOnboardingCompleted()}
+          onCompleted={() => {
+            interactionGen += 1;
+            markOnboardingCompleted();
+          }}
           onAiSaved={() => window.dispatchEvent(new Event("ai-settings-changed"))}
           onResumeCreated={() => callbacks.refreshResume()}
           onClose={(route, options) => {
+            interactionGen += 1;
             state = { ...state, wizardOpen: false };
             render();
             if (route) {
@@ -65,6 +63,14 @@ export function mountOnboarding(
                 }
               });
             }
+          }}
+        />
+        <UserGuideModal
+          open={state.guideOpen}
+          onClose={closeGuide}
+          onReplayWizard={() => openWizard(0)}
+          onOpenStore={() => {
+            if (invoke) void invoke("open_extension_store_cmd").catch(() => {});
           }}
         />
       </>
@@ -79,17 +85,21 @@ export function mountOnboarding(
   }
 
   function openGuide() {
-    state = { ...state, wizardOpen: false, guideOpen: true };
+    interactionGen += 1;
+    // 允许在首次向导打开时叠开使用指南，不丢弃用户进行到一半的向导输入。
+    state = { ...state, guideOpen: true };
     render();
   }
 
   function closeGuide() {
     if (!state.guideOpen) return;
+    interactionGen += 1;
     state = { ...state, guideOpen: false };
     render();
   }
 
   function openWizard(step: OnboardingStep = 0) {
+    interactionGen += 1;
     state = {
       ...state,
       guideOpen: false,
@@ -101,8 +111,11 @@ export function mountOnboarding(
   }
 
   async function maybeAutoStart() {
+    const gen = interactionGen;
     if (await shouldAutoStartOnboarding(invoke)) {
-      openWizard(0);
+      if (gen === interactionGen && !state.guideOpen && !state.wizardOpen) {
+        openWizard(0);
+      }
     }
   }
 
@@ -111,6 +124,7 @@ export function mountOnboarding(
     closeGuide,
     openWizard,
     maybeAutoStart,
+    isOpen: () => state.wizardOpen || state.guideOpen,
     unmount: () => mounted.unmount(),
   };
 }
