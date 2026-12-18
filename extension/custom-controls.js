@@ -2718,13 +2718,14 @@
       const dialog = opening.value[0];
       ctx.popup = dialog;
       ctx.observed = { library: info.library, popupRole: 'component' };
+      // #710 中建先画列表，等多选挂上操作栏或单选标出 no-footer，避免无搜索框时误点。
+      const hasFooter = () => dialog.querySelector('.hc-dialog-window > footer');
       const ready = await until(() => {
         const panel = dialog.querySelector('.selector-panel:not(.ng-hide):not(#child-list)');
-        return panel?.querySelector('.selector-list') && h.visible(panel) && !panel.querySelector('.wait') && panel;
+        if (!panel?.querySelector('.selector-list') || !h.visible(panel) || panel.querySelector('.wait')) return null;
+        return (hasFooter() || dialog.querySelector('.hc-dialog-content.no-footer')) && panel;
       }, POPUP_LEAVE_MS);
       if (ready.reason) return ready;
-      // #710 中建的多选和单选外观相同，多选弹层另有全选、确定操作栏。
-      const hasFooter = () => dialog.querySelector('.hc-dialog-window > footer');
       if (hasFooter()) return { reason: 'unsupported_control' };
       const panel = ready.value;
       const rows = () => Array.from(panel.querySelectorAll('.selector-list > .selector-item:not(.is_disabled)'))
@@ -2750,10 +2751,9 @@
           return changed ? current : null;
         }, 2000);
         if (results.reason) return results;
-        // #710 中建用 ng-if 挂载多选操作栏，可能比列表晚出现，搜索后点选前再查一次。
-        if (hasFooter()) return { reason: 'unsupported_control' };
         options = results.value;
       }
+      if (hasFooter()) return { reason: 'unsupported_control' };
       const match = dialogMatch(options, wanted);
       if (match.reason) return match;
       if (hcValue(root) !== previous) return { reason: 'value_changed' };

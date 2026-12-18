@@ -47,7 +47,7 @@ test('中建按标签和直属容器识别下拉，普通输入和日期仍只�
 });
 
 async function fixture(t, { previous = '', choices = ['中共党员', wanted, '群众'], initial = choices,
-  search = 'shown', multi = false, footerDelay = 0, onSearch, writeBack = {} } = {}) {
+  search = 'shown', multi = false, settle = true, onSearch, writeBack = {} } = {}) {
   const page = await form(t, field('政治面貌', selector('政治面貌', previous, 'options="options"')));
   const { win, hooks } = page, doc = win.document;
   const root = doc.querySelector('hc-super-selector'), inner = root.querySelector('.component-input-inner');
@@ -59,7 +59,7 @@ async function fixture(t, { previous = '', choices = ['中共党员', wanted, '�
     dialog.setAttribute('name', 'hc-super-selector');
     dialog.innerHTML = `<div class="hc-dialog-mask mask_close"></div>
       <div class="hc-dialog-window anchor">
-        <div class="hc-dialog-content no-footer">
+        <div class="hc-dialog-content">
           <div class="selector-panel">
             ${search === 'absent' ? '' : `<div class="selector-search ${search === 'hidden' ? 'ng-hide' : ''}"><input type="search"></div>`}
             <div class="selector-list"></div>
@@ -90,18 +90,21 @@ async function fixture(t, { previous = '', choices = ['中共党员', wanted, '�
       });
     }
     render(initial);
-    if (multi) {
-      const showFooter = () => {
-        dialog.querySelector('.hc-dialog-content').classList.remove('no-footer');
-        dialog.querySelector('.hc-dialog-window').insertAdjacentHTML('beforeend', '<footer><hc-list-btn>反选 全选 确定</hc-list-btn></footer>');
-      };
-      if (footerDelay) win.setTimeout(showFooter, footerDelay);
-      else showFooter();
-    }
+    // #710 中建先画列表，单选的 no-footer 和多选的操作栏都稍后才出现。
+    const content = dialog.querySelector('.hc-dialog-content');
+    const showFooter = () => {
+      multi = true;
+      content.classList.remove('no-footer');
+      dialog.querySelector('.hc-dialog-window').insertAdjacentHTML('beforeend', '<footer><hc-list-btn>反选 全选 确定</hc-list-btn></footer>');
+    };
+    if (settle) win.setTimeout(() => {
+      if (multi) showFooter();
+      else content.classList.add('no-footer');
+    }, 20);
     const input = dialog.querySelector('.selector-panel input');
     input.oninput = () => {
       events.push('search:' + input.value);
-      onSearch?.(win, root);
+      onSearch?.(win, root, showFooter);
       win.setTimeout(() => {
         events.push('filtered');
         render(choices.filter(name => name.includes(input.value)));
@@ -185,10 +188,28 @@ test('多选只在弹层露出操作栏时也不搜索、不点选', async t => 
 });
 
 test('多选操作栏比列表晚出现，搜索后不点选项并点遮罩关窗', async t => {
-  const p = await fixture(t, { multi: true, footerDelay: 100 });
+  // #710 模拟搜索期间才转为多选，覆盖点选前的复查。
+  const p = await fixture(t, { onSearch: (win, _, showFooter) => win.setTimeout(showFooter, 100) });
   const result = await p.operate();
   assert.deepEqual(p.events, ['open', 'search:' + wanted, 'filtered', 'mask']);
   assert.equal(result.reason, 'unsupported_control');
+  p.closed();
+});
+
+for (const search of ['absent', 'hidden']) {
+  test('多选操作栏晚出现，搜索框' + (search === 'absent' ? '不存在' : '隐藏') + '时也不点选项', async t => {
+    const p = await fixture(t, { search, multi: true });
+    const result = await p.operate();
+    assert.deepEqual(p.events, ['open', 'mask']);
+    assert.equal(result.reason, 'unsupported_control');
+    p.closed();
+  });
+}
+
+test('列表出现后一直没有操作栏或 no-footer，超时关窗', async t => {
+  const p = await fixture(t, { search: 'absent', settle: false });
+  assert.equal((await p.operate()).reason, 'options_not_rendered');
+  assert.deepEqual(p.events, ['open', 'mask']);
   p.closed();
 });
 
