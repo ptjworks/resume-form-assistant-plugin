@@ -93,7 +93,6 @@ test("投递公司搜索接续账号抽屉，逐级返回时保留投递和搜�
   fireEvent.click(companySearch());
   const account = within(drawer);
   await waitFor(() => expect(drawer.open).toBe(true));
-  fireEvent.click(account.getByRole("button", { name: "登录" }));
   const email = account.getByRole("textbox", { name: "邮箱" });
   fireEvent.input(email, { target: { value: profile.email } });
   fireEvent.submit(email.closest("form")!);
@@ -170,7 +169,7 @@ test.each([
   expect(row().querySelector('[data-act="snapshots"]')?.getAttribute("aria-expanded")).toBe("true");
 });
 
-test("首次搜索等待期间打开账号抽屉，后到的会话失效响应不会触发返回投递", async () => {
+test("首次搜索等待期间打开账号浮层，后到的会话失效响应不会触发返回投递", async () => {
   const { host } = await start({ signedIn: true });
   const invoke = host.getMockImplementation()!;
   let rejectSearch!: (reason: unknown) => void;
@@ -183,12 +182,13 @@ test("首次搜索等待期间打开账号抽屉，后到的会话失效响应�
   const community = view("view-community");
   await within(community).findByRole("heading", { name: `“${company}”的搜索结果` });
   fireEvent.click(view("platform-account-open"));
-  const drawer = view("platform-account-drawer") as HTMLDialogElement;
-  expect(drawer.open).toBe(true);
+  const popover = view("platform-account-popover");
+  expect(popover.hidden).toBe(false);
 
   rejectSearch({ code: "login_required" });
   await within(community).findByRole("button", { name: "重试" });
-  fireEvent.click(view("platform-account-close"));
+  fireEvent.click(view("platform-account-open"));
+  expect(popover.hidden).toBe(true);
   expect(community.classList.contains("hidden")).toBe(false);
   expect(view("view-applications").classList.contains("hidden")).toBe(true);
 });

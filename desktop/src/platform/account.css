@@ -1,50 +1,904 @@
-.platform-account-drawer {
-  inset: 0 0 0 auto;
-  margin: 0;
-  width: min(420px, 100%);
-  max-width: 100%;
-  height: 100%;
-  max-height: 100%;
-  overflow-y: auto;
-  padding: 24px;
-  border: 0;
-  border-left: 1px solid var(--border, #ddd);
-  border-radius: 0;
-  color: var(--text, #222);
-  background: var(--surface, #fff);
+/* 平台账号与登录界面（方案 B）：遵循 #545 极简设计令牌，无外部字体或 :has() 依赖。 */
+
+.platform-account-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-height: 0;
+  font-family: var(--ui-font);
+  white-space: nowrap;
+  transition: background-color 140ms, border-color 140ms, color 140ms;
 }
-.platform-account-drawer::backdrop { background: rgb(0 0 0 / 22%); }
-.platform-account-head, .platform-account-profile { display: flex; align-items: center; gap: 12px; }
-.platform-account-head { justify-content: space-between; margin-bottom: 20px; }
-.platform-account-head h2 { margin: 0; font-size: 20px; }
-.platform-account-head button { min-width: 36px; font-size: 20px; }
-#platform-account-content > p { line-height: 1.55; }
-.platform-account-profile { margin-bottom: 16px; min-width: 0; overflow-wrap: anywhere; }
-.platform-account-profile p { margin: 2px 0; }
-.platform-account-profile [data-profile-nickname] { font-weight: 650; }
-.platform-account-avatar, #platform-account-top-avatar {
+.platform-account-trigger[data-state="guest"] {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--ui-brand-line);
+  border-radius: 999px;
+  background: var(--ui-brand-pale);
+  color: var(--ui-brand-hover);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.topbar .platform-account-trigger[data-state="guest"]:hover:not(:disabled) {
+  background: var(--ui-brand-pale-hover);
+  border-color: var(--ui-brand-edge);
+}
+.platform-account-trigger[data-state="guest"] .platform-account-top-avatar {
+  width: 15px;
+  height: 15px;
+  background: transparent;
+  border: 0;
+  color: currentColor;
+}
+.platform-account-trigger[data-state="guest"] .platform-account-top-avatar .icon {
+  width: 14px;
+  height: 14px;
+}
+.platform-account-trigger[data-state="guest"] .platform-account-top-caret {
+  display: none;
+}
+
+.platform-account-trigger[data-state="authenticated"] {
+  height: 32px;
+  padding: 2px 8px 2px 3px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ui-ink);
+}
+.topbar .platform-account-trigger[data-state="authenticated"]:hover:not(:disabled),
+.topbar .platform-account-trigger[data-state="authenticated"][aria-expanded="true"] {
+  background: var(--ui-line-soft);
+  border-color: var(--ui-line);
+}
+.platform-account-top-label {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.platform-account-top-caret {
+  width: 12px;
+  height: 12px;
+  color: var(--ui-muted);
+}
+
+.platform-account-avatar,
+.platform-account-top-avatar {
   display: grid;
   place-items: center;
   flex: none;
   overflow: hidden;
-}
-.platform-account-avatar {
-  width: 48px;
-  height: 48px;
   border-radius: 50%;
-  color: #213e66;
-  background: #e6eef9;
-  font-size: 22px;
+  background: var(--ui-brand-pale);
+  color: var(--ui-brand-hover);
+  border: 1px solid var(--ui-brand-line);
+  font-weight: 650;
+  user-select: none;
 }
-#platform-account-top-avatar { width: 22px; height: 22px; border-radius: 50%; }
-.platform-account-avatar img, #platform-account-top-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.platform-account-form { display: grid; gap: 12px; }
-.platform-account-form label { display: grid; gap: 6px; }
-.platform-account-form input { width: 100%; }
-.platform-account-form p { margin: 0; }
-.platform-account-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-.platform-account-message:empty { display: none; }
-.platform-account-message { margin: 16px 0 0; }
-.platform-account-avatars { margin: 16px 0 0; padding: 10px; border: 1px solid var(--border, #ddd); }
-.platform-account-avatars button { margin: 3px; }
-.platform-account-version { margin: 16px 0 0; }
+.platform-account-top-avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 11.5px;
+}
+.platform-account-avatar.is-md {
+  width: 40px;
+  height: 40px;
+  font-size: 16px;
+}
+.platform-account-avatar.is-lg {
+  width: 56px;
+  height: 56px;
+  font-size: 21px;
+}
+.platform-account-avatar img,
+.platform-account-top-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.platform-preset-svg {
+  width: 56%;
+  height: 56%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 顶栏已登录快捷浮层 */
+.platform-account-popover {
+  position: fixed;
+  top: calc(var(--ui-topbar-h, 52px) + 6px);
+  right: 16px;
+  z-index: 40;
+  width: 276px;
+  max-width: calc(100vw - 24px);
+  padding: 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 13px;
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+  font-family: var(--ui-font);
+  box-shadow: 0 14px 36px -6px rgb(24 24 27 / 14%), 0 0 0 1px rgb(24 24 27 / 6%);
+  transform-origin: top right;
+  animation: platformPopIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.platform-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ui-line);
+}
+.platform-popover-meta {
+  min-width: 0;
+  flex: 1;
+}
+.platform-popover-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.platform-popover-name {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ui-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.platform-popover-email {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ui-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.platform-status-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--ui-brand-pale);
+  color: var(--ui-brand-hover);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.platform-status-badge.is-warn {
+  background: var(--ui-danger-pale);
+  color: var(--ui-danger);
+}
+.platform-popover-menu {
+  display: grid;
+  gap: 3px;
+  padding-top: 8px;
+}
+.platform-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+}
+.platform-popover-item .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--ui-muted);
+}
+.platform-popover-item:hover:not(:disabled) {
+  background: var(--ui-line-soft);
+  border-color: transparent;
+}
+.platform-popover-item.is-logout,
+.platform-popover-item.is-danger {
+  color: var(--ui-sub);
+}
+.platform-popover-item.is-logout:hover:not(:disabled),
+.platform-popover-item.is-danger:hover:not(:disabled) {
+  background: var(--ui-danger-pale);
+  color: var(--ui-danger);
+}
+.platform-popover-item.is-logout:hover:not(:disabled) .icon,
+.platform-popover-item.is-danger:hover:not(:disabled) .icon {
+  color: var(--ui-danger);
+}
+.platform-popover-message {
+  margin: 8px 0 0;
+}
+
+/* 居中极简认证与注销确认弹窗 */
+dialog.platform-account-drawer {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(420px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  padding: 24px 26px 22px;
+  border: 1px solid var(--ui-line);
+  border-radius: 16px;
+  color: var(--ui-ink);
+  background: var(--ui-surface);
+  font-family: var(--ui-font);
+  box-shadow: 0 24px 64px -12px rgb(24 24 27 / 22%), 0 0 0 1px rgb(24 24 27 / 6%);
+}
+dialog.platform-account-drawer[open] {
+  animation: platformModalPop 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+dialog.platform-account-drawer[data-tone="danger"] {
+  width: min(444px, calc(100vw - 32px));
+}
+dialog.platform-account-drawer::backdrop {
+  background: rgb(24 24 27 / 34%);
+  backdrop-filter: blur(3px);
+}
+
+.platform-account-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-muted);
+}
+.platform-account-close:hover:not(:disabled) {
+  background: var(--ui-line-soft);
+  border-color: transparent;
+  color: var(--ui-ink);
+}
+
+.platform-account-head {
+  text-align: center;
+  margin-bottom: 16px;
+}
+.platform-account-emblem {
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 10px;
+  border-radius: 11px;
+  background: var(--ui-brand-pale);
+  border: 1px solid var(--ui-brand-line);
+  color: var(--ui-brand);
+  display: grid;
+  place-items: center;
+}
+.platform-account-emblem.is-danger {
+  background: var(--ui-danger-pale);
+  border-color: var(--ui-danger-line);
+  color: var(--ui-danger);
+}
+.platform-account-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+.platform-account-subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ui-muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.platform-account-subtitle:empty {
+  display: none;
+}
+
+.platform-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: var(--ui-line-soft);
+}
+.platform-segmented button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ui-sub);
+  font-size: 13px;
+  font-weight: 500;
+}
+.platform-segmented button:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ui-ink);
+}
+.platform-segmented button[aria-selected="true"] {
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgb(24 24 27 / 8%);
+}
+
+.platform-step-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.platform-step-bar li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.platform-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 650;
+  background: var(--ui-line-soft);
+  color: var(--ui-muted);
+}
+.platform-step-bar li.is-current {
+  color: var(--ui-ink);
+  font-weight: 600;
+}
+.platform-step-bar li.is-current .platform-step-num {
+  background: var(--ui-brand);
+  color: #fff;
+}
+.platform-step-bar li.is-done {
+  color: var(--ui-brand-hover);
+}
+.platform-step-bar li.is-done .platform-step-num {
+  background: var(--ui-brand-pale);
+  color: var(--ui-brand-hover);
+}
+.platform-step-sep {
+  width: 14px;
+  height: 1px;
+  background: #d4d4d8;
+}
+
+.platform-account-message {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border: 1px solid var(--ui-danger-line);
+  background: var(--ui-danger-pale);
+  color: #991b1b;
+}
+.platform-account-message[data-tone="info"] {
+  border-color: var(--ui-brand-line);
+  background: var(--ui-brand-pale);
+  color: var(--ui-brand-hover);
+}
+.platform-account-message:empty {
+  display: none;
+}
+
+.platform-account-form {
+  display: grid;
+  gap: 13px;
+}
+.platform-account-form p {
+  margin: 0;
+}
+.platform-field {
+  display: grid;
+  gap: 6px;
+}
+.platform-field > span,
+.platform-field-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ui-ink);
+}
+.platform-account-form input:not([type="checkbox"]) {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid #d4d4d8;
+  border-radius: 9px;
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+}
+.platform-account-form input:not([type="checkbox"]):focus {
+  outline: none;
+  border-color: var(--ui-brand);
+  box-shadow: 0 0 0 3px rgb(47 122 108 / 14%);
+}
+.platform-field-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.platform-field-hint.is-valid {
+  color: var(--ok);
+}
+.platform-field-hint.is-invalid {
+  color: var(--ui-danger);
+}
+
+/* 6 格验证码输入 */
+.platform-otp-field {
+  display: grid;
+  gap: 6px;
+}
+.platform-otp-wrap {
+  position: relative;
+}
+.platform-otp-cells {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.platform-otp-cell {
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #d4d4d8;
+  border-radius: 10px;
+  background: var(--ui-canvas);
+  color: var(--ui-ink);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 140ms, box-shadow 140ms, background-color 140ms;
+}
+.platform-otp-cell.is-filled {
+  background: var(--ui-surface);
+  border-color: #a1a1aa;
+}
+.platform-otp-cell.is-active {
+  background: var(--ui-surface);
+  border-color: var(--ui-brand);
+  box-shadow: 0 0 0 3px rgb(47 122 108 / 15%);
+}
+.platform-account-form .platform-otp-wrap .platform-otp-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: text;
+  z-index: 2;
+}
+.platform-otp-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.platform-text-link {
+  min-height: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-brand);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.platform-text-link:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ui-brand-hover);
+  text-decoration: underline;
+}
+.platform-text-link:disabled {
+  color: var(--ui-faint);
+  opacity: 1;
+}
+
+/* 数据存储对照卡 & 同意勾选 */
+.platform-account-facts {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-canvas);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.platform-facts-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.platform-facts-key {
+  font-weight: 650;
+  color: var(--ui-sub);
+}
+.platform-facts-key.is-local {
+  color: var(--ui-brand-hover);
+}
+.platform-facts-val {
+  color: var(--ui-muted);
+}
+.platform-account-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ui-sub);
+  cursor: pointer;
+}
+.platform-account-consent input {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  flex: none;
+}
+
+/* 注册第 3 步初始头像小圆圈 */
+.platform-mini-avatars {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.platform-mini-avatar {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  padding: 3px;
+  border: 1.5px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+}
+.platform-mini-avatar:hover:not(:disabled) {
+  background: transparent;
+  border-color: var(--ui-brand-line);
+}
+.platform-mini-avatar.is-active {
+  border-color: var(--ui-brand);
+}
+
+/* 弹窗动作按钮 */
+.platform-account-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+.platform-account-actions button {
+  flex: 1;
+  min-height: 40px;
+  border-radius: 9px;
+}
+.platform-account-footnote {
+  text-align: center;
+  font-size: 12px;
+  color: var(--ui-faint);
+}
+
+/* 注销对照与实心红按钮 */
+.platform-delete-facts {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.platform-delete-box {
+  padding: 10px 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-canvas);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ui-sub);
+}
+.platform-delete-box.is-warn {
+  border-color: var(--ui-danger-line);
+  background: var(--ui-danger-pale);
+  color: #7f1d1d;
+}
+.platform-delete-box strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 12.5px;
+}
+.platform-delete-box p {
+  margin: 0;
+}
+button.danger-solid {
+  background: var(--ui-danger);
+  border-color: var(--ui-danger);
+  color: #fff;
+  font-weight: 600;
+}
+button.danger-solid:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+/* 设置 → 账号一体化页面 */
+.platform-account-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.platform-settings-guest {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 24px;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #ffffff 0%, var(--ui-canvas) 100%);
+}
+.platform-settings-guest h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 650;
+}
+.platform-settings-guest-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--ui-brand-pale);
+  color: var(--ui-brand);
+  display: grid;
+  place-items: center;
+}
+.platform-settings-guest-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.platform-settings-group {
+  padding: 24px 0;
+  border-top: 1px solid var(--ui-line);
+}
+.platform-settings-group:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+.platform-settings-group-head {
+  margin-bottom: 14px;
+}
+.platform-settings-group-head h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 650;
+}
+.platform-settings-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ui-muted);
+  line-height: 1.55;
+}
+
+.platform-profile-banner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+  background: var(--ui-canvas);
+  min-width: 0;
+}
+.platform-profile-info {
+  flex: 1;
+  min-width: 0;
+}
+.platform-profile-name-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.platform-profile-name-line [data-profile-nickname] {
+  font-size: 16px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.platform-profile-email-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
+}
+.platform-btn-sm {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.platform-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ui-muted);
+  font-size: 12.5px;
+}
+
+.platform-inline-edit {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--ui-brand-line);
+  border-radius: 10px;
+  background: var(--ui-brand-wash);
+  display: grid;
+  gap: 8px;
+}
+.platform-inline-edit-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.platform-inline-edit-row input {
+  flex: 1 1 200px;
+  min-height: 36px;
+}
+
+.platform-avatar-picker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.platform-avatar-choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 68px;
+  min-height: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-surface);
+  color: var(--ui-sub);
+  font-size: 12px;
+}
+.platform-avatar-choice:hover:not(:disabled) {
+  border-color: var(--ui-brand-line);
+  background: var(--ui-canvas);
+}
+.platform-avatar-choice.is-active {
+  border-color: var(--ui-brand);
+  background: var(--ui-brand-wash);
+  color: var(--ui-brand-hover);
+  font-weight: 600;
+  box-shadow: 0 0 0 2px rgb(47 122 108 / 14%);
+}
+.platform-avatar-check {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--ui-brand);
+  display: grid;
+  place-items: center;
+}
+.platform-avatar-check svg {
+  width: 10px;
+  height: 10px;
+  stroke: #fff;
+  stroke-width: 2.5;
+  fill: none;
+}
+.platform-avatar-upload {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+}
+
+.platform-setting-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+  background: var(--ui-surface);
+}
+.platform-setting-row-card strong,
+.platform-danger-zone strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+.platform-setting-row-card span,
+.platform-danger-zone span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--ui-muted);
+}
+
+.platform-danger-zone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 15px 16px;
+  border: 1px solid var(--ui-danger-line);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fffafa 0%, var(--ui-danger-pale) 100%);
+}
+.platform-danger-zone strong {
+  color: #991b1b;
+}
+.platform-danger-zone span {
+  color: #b91c1c;
+  opacity: 0.85;
+}
+
+@keyframes platformPopIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes platformModalPop {
+  from { opacity: 0; transform: translateY(8px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 560px) {
+  .platform-account-trigger[data-state="authenticated"] .platform-account-top-label {
+    display: none;
+  }
+  dialog.platform-account-drawer {
+    padding: 20px 18px 18px;
+  }
+  .platform-otp-cell {
+    height: 42px;
+    font-size: 18px;
+  }
+  .platform-facts-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .platform-account-popover,
+  dialog.platform-account-drawer[open] {
+    animation: none;
+  }
+}
