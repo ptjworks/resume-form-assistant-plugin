@@ -11,6 +11,7 @@
   const BOSS_POPUP = '.ui-select-dropdown';
   const BOSS_CALENDAR = '.ui-picker-panel.ui-date-picker.ui-popper';
   const BOSS_CASCADE = '.ui-cascader2__dropdown';
+  const HC_INNER = ':scope > .component-container > .component-input-inner';
   const IVIEW_DATE_PICKER = '.ivu-date-picker';
   const IVIEW_DATE_TRANSFER = '.ivu-date-picker-transfer[data-transfer="true"]';
   const MOKA_MENU = '.sd-Dropdown-dropdown, [class*="sd-Dropdown-dropdown-"]';
@@ -158,14 +159,17 @@
   // #377 YUI 2 AutoComplete（SuccessFactors 的 juic.SFLegacyAutoComplete 改自它）：输入框带 yui-ac-input，
   // 外层 div.yui-ac 里的 .yui-ac-container 是建议框，正好一个才认。
   // 原版 YUI 不带 ARIA，扫描时仍是文本框（默认允许直接输入）；开了 forceSelection 写不进的，由 suggest 从建议里选。
-  function yuiBox(el) {
-    if (el?.tagName !== 'INPUT' || !el.classList?.contains('yui-ac-input')) return null;
+  function yuiBox(el, tag = el?.tagName) {
+    if (tag !== 'INPUT' || !el.classList?.contains('yui-ac-input')) return null;
     const boxes = el.closest('.yui-ac')?.querySelectorAll('.yui-ac-container') || [];
     return boxes.length === 1 ? boxes[0] : null;
   }
   function describe(target) {
     const el = target?.element || target;
-    if (yuiBox(el)) return { el, root: target?.root || el, combo: el, library: 'yui', cascade: false, multiple: false };
+    const tag = el?.tagName;
+    // #710 中建有值时右侧图标会变成删除按钮，只点显示文字。
+    if (tag === 'HC-SUPER-SELECTOR') return { el, root: el, combo: el.querySelector(HC_INNER), library: 'hc', cascade: false, multiple: false };
+    if (yuiBox(el, tag)) return { el, root: target?.root || el, combo: el, library: 'yui', cascade: false, multiple: false };
     const cascadeRoot = isBossCampus(el?.ownerDocument?.location?.hostname) ? el.closest?.('form.ui-form .form-item .ui-cascader2') : null;
     if (cascadeRoot) return { el, root: cascadeRoot, combo: el, library: 'boss', cascade: true,
       multiple: Boolean(cascadeRoot.querySelector('.ui-cascader2__tags')) };
@@ -262,6 +266,7 @@
   function selectedTexts(info) {
     const { root, el, library, cascade } = info;
     if (!root?.isConnected) return null;
+    if (library === 'hc') return [hcValue(root)].filter(Boolean);
     if (library === 'boss') {
       if (cascade) return trim(el.value).split(/\s*[/／>→]\s*/).filter(Boolean);
       const labels = Array.from(info.combo.querySelectorAll('.ui-select-selected-value')).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
@@ -1528,6 +1533,7 @@
     const safeSearch = input => input?.tagName === 'INPUT' && !input.readOnly && !input.disabled
       && ['text', 'search', 'email', 'tel', 'url'].includes(input.type);
     state.safeSearch = safeSearch;
+    if (info.library === 'hc') return pickHcSelector(ctx, desired[0], h, info, state);
     if (info.library === 'yui') return await pickYui(ctx, desired[0], h, info, state);
     // 日期（带月份的值、「至今」，或宿主按日期控件交来的）：只在点开的是日历时操作，见 pickDate。
     const dateWanted = info.library === 'generic' && !info.cascade
@@ -2674,6 +2680,99 @@
     const matches = exact.length ? exact : rows.filter(row => dialogValueMatches(row.text, wanted));
     return matches.length === 1 ? matches[0] : { reason: matches.length ? 'ambiguous_option' : 'no_option_match' };
   }
+  // #693 大易和 #710 中建都只回收本次点击打开的弹窗。按下时就开窗、随后停止或原控件卸载也能收尾。
+  async function openPickerDialog(ctx, h, trigger, opened) {
+    const page = trigger.ownerDocument.documentElement;
+    const cleanup = { el: page, nodes: [page], options: {} };
+    const reason = h.click(trigger, ctx);
+    const opening = await h.waitUntil(cleanup, page, opened, list => list.length || reason, POPUP_LEAVE_MS);
+    const until = (read, limit, failure = 'options_not_rendered') => h.waitUntil(ctx, opening.value[0], read, Boolean, limit)
+      .then(answer => answer.reason === 'verification_timeout' ? { reason: failure } : answer);
+    return { cleanup, reason, opening, until };
+  }
+  function hcValue(root) {
+    return root.querySelector(HC_INNER + ':not(.placeholder)')?.textContent.trim() || '';
+  }
+  function hcAlreadySelected(el, wanted) {
+    return el?.tagName === 'HC-SUPER-SELECTOR' && dialogValueMatches(hcValue(el), wanted);
+  }
+  function hcDialogVisible(dialog, visible) {
+    return dialog.isConnected && !dialog.classList.contains('ng-hide') && visible(dialog.querySelector('.hc-dialog-window') || dialog);
+  }
+  function hcDialogs(doc, visible) {
+    return Array.from(doc.querySelectorAll('hc-dialog[name="hc-super-selector"]')).filter(dialog => hcDialogVisible(dialog, visible));
+  }
+  // #710 中建单选点选即提交。只操作这次点开的弹层，失败或停止时用它自己的遮罩关闭。
+  async function pickHcSelector(ctx, wanted, h, info, state) {
+    const { root, combo } = info, doc = root.ownerDocument;
+    if (!combo) return { reason: 'unsupported_control' };
+    const previous = hcValue(root);
+    if (dialogValueMatches(previous, wanted)) return { accepted: () => hcValue(root) === previous };
+    const opened = () => hcDialogs(doc, h.visible).filter(dialog => !ctx.popupsBeforeFocus.has(dialog));
+    const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, combo, opened);
+    if (opening.reason) return { reason: opening.reason === 'verification_timeout' ? 'options_not_rendered' : opening.reason };
+    const gone = layer => !hcDialogVisible(layer, h.visible);
+    try {
+      if (reason) return { reason };
+      if (opening.value.length !== 1) return { reason: 'ambiguous_popup' };
+      const dialog = opening.value[0];
+      ctx.popup = dialog;
+      ctx.observed = { library: info.library, popupRole: 'component' };
+      // #710 中建先画列表，等多选挂上操作栏或单选标出 no-footer，避免无搜索框时误点。
+      const hasFooter = () => dialog.querySelector('.hc-dialog-window > footer');
+      const ready = await until(() => {
+        const panel = dialog.querySelector('.selector-panel:not(.ng-hide):not(#child-list)');
+        if (!panel?.querySelector('.selector-list') || !h.visible(panel) || panel.querySelector('.wait')) return null;
+        return (hasFooter() || dialog.querySelector('.hc-dialog-content.no-footer')) && panel;
+      }, POPUP_LEAVE_MS);
+      if (ready.reason) return ready;
+      if (hasFooter()) return { reason: 'unsupported_control' };
+      const panel = ready.value;
+      const rows = () => Array.from(panel.querySelectorAll('.selector-list > .selector-item:not(.is_disabled)'))
+        .filter(h.visible).map(node => ({ node, text: node.querySelector('span.ellipsis-text')?.textContent.trim() }))
+        .filter(row => row.text);
+      const inputs = Array.from(panel.querySelectorAll('.selector-search:not(.ng-hide) input[type="search"]')).filter(h.visible);
+      if (inputs.length > 1) return { reason: 'ambiguous_popup' };
+      const search = inputs[0];
+      let options = rows();
+      if (search) {
+        if (!state.safeSearch(search)) return { reason: 'control_disabled' };
+        state.searchable = true;
+        h.focus(search);
+        const stopped = h.stop(ctx, true);
+        if (stopped) return { reason: stopped };
+        h.type(search, wanted);
+        // #710 中建搜索防抖 500ms，按下标复用节点。只删掉列表末尾的选项也算过滤完成。
+        const typedAt = Date.now();
+        const results = await until(() => {
+          if (Date.now() - typedAt < 500 || search.value !== wanted || panel.querySelector('.wait')) return null;
+          const current = rows();
+          const changed = current.length !== options.length || current.some(({ node, text }, i) => node !== options[i].node || text !== options[i].text);
+          return changed ? current : null;
+        }, 2000);
+        if (results.reason) return results;
+        options = results.value;
+      }
+      if (hasFooter()) return { reason: 'unsupported_control' };
+      const match = dialogMatch(options, wanted);
+      if (match.reason) return match;
+      if (hcValue(root) !== previous) return { reason: 'value_changed' };
+      const pick = h.click(match.node, ctx, true, () => {
+        const current = dialogMatch(rows(), wanted);
+        return !gone(dialog) && hcValue(root) === previous && current.node === match.node && current.text === match.text;
+      });
+      if (pick) return { reason: pick };
+      const accepted = () => gone(dialog) && hcValue(root) === match.text;
+      const saved = await until(accepted, POPUP_LEAVE_MS, 'selection_not_committed');
+      return saved.reason ? saved : { accepted };
+    } finally {
+      for (const layer of opening.value) {
+        if (gone(layer)) continue;
+        const mask = layer.querySelector('.hc-dialog-mask.mask_close');
+        if (mask && !h.click(mask, cleanup)) await h.waitUntil(cleanup, doc.documentElement, () => gone(layer), Boolean, POPUP_LEAVE_MS);
+      }
+    }
+  }
   async function pickDialog(ctx, raw, h) {
     const el = ctx.el, doc = el.ownerDocument, previous = el.value, wanted = raw.trim();
     const selector = antd(doc, 'dialog[open], [role="dialog"], [aria-modal="true"], .ant-modal-wrap, .el-dialog, .modal');
@@ -2683,18 +2782,12 @@
       const fresh = dialogs().filter(node => !before.has(node) && !node.contains(el));
       return fresh.filter(node => !fresh.some(other => other !== node && other.contains(node)));
     };
-    // 只用于回收这次点击打开的弹窗。即使用户停止或原输入框已卸载，也要能点取消、等退场。
-    const cleanup = { el: doc.documentElement, nodes: [doc.documentElement], options: {} };
-    // 有的控件在 mousedown 就展开；即使 click 被停止，也要查刚刚打开的弹窗。
-    const reason = h.click(el, ctx);
-    const opening = await h.waitUntil(cleanup, doc.documentElement, opened, list => list.length || reason, POPUP_LEAVE_MS);
+    const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, el, opened);
     if (reason && !opening.value?.length) return { reason };
     if (opening.reason) return opening.reason === 'verification_timeout' ? null : opening;
     const dialog = opening.value[0];
     const gone = (layer = dialog) => !layer.isConnected || !h.visible(layer);
     const button = action => dialogButton(dialog, action, h);
-    const until = (read, limit, failure) => h.waitUntil(ctx, dialog, read, Boolean, limit)
-      .then(answer => answer.reason === 'verification_timeout' ? { reason: failure } : answer);
     try {
       if (opening.value.length !== 1) return { reason: 'ambiguous_popup' };
       if (reason) return { reason };
@@ -2892,6 +2985,7 @@
   function visiblePopups(target, visible) {
     const info = describe(target);
     const doc = info.el?.ownerDocument;
+    if (info.library === 'hc') return new Set(hcDialogs(doc, visible));
     return doc?.querySelectorAll ? shownLayers(doc, visible, info.library === 'boss') : null;
   }
   // 自制单选（#269 北森 phoenix-radio）和通用路线共用：选项怎么点、选中了没有。
@@ -2904,6 +2998,6 @@
       || String(el.getAttribute('class') || '').split(/\s+/).some(token => CHECKED_TOKEN.test(token)));
   }
   scope.ResumeProCustomControls = { describe, acceptsFreeText, snapshot, hasExistingValue, pickPeriod, periodShown, readSelection, visiblePopups, optionTarget, isChecked, run, suggest, libraryVersion,
-    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, pickDialog, pickRange, leaveRange, pickBossDate,
+    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, hcAlreadySelected, pickDialog, pickRange, leaveRange, pickBossDate,
     matchOption: match, sameOption, dismissLayer: leaveCalendar, shownDate, dateTarget, yearOf, monthOf, yearMonthOf };
 })(typeof self !== 'undefined' ? self : globalThis);
