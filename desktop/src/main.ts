@@ -64,7 +64,21 @@ import { describeDialogError, factList, fragment, openSettingsDialog, paragraph 
 
 const invoke: Invoke | undefined = window.__TAURI__?.core?.invoke;
 installFrontendErrors(invoke ?? null);
-mountFeedbackSettings(must("desktop-feedback"), must("feedback-consent"), invoke ?? null);
+mountFeedbackSettings(must("desktop-feedback"), must("feedback-consent"), invoke ?? null, () => {
+  const selectAbout = () => {
+    settingsNavigation.select("about");
+    const toggle = document.getElementById("feedback-auto");
+    toggle?.scrollIntoView?.({ block: "center" });
+    toggle?.focus?.({ preventScroll: true });
+  };
+  if (!views.settings.classList.contains("hidden")) {
+    selectAbout();
+    return;
+  }
+  void navigate("settings").then((moved) => {
+    if (moved) selectAbout();
+  });
+});
 const usageListen = window.__TAURI__?.event?.listen;
 const usageSubscribe = usageListen
   ? (changed: () => void) => usageListen("usage-metrics-changed", changed)
@@ -777,9 +791,16 @@ isOnboardingOpen = () => onboarding.isOpen();
 /** 启动：先过平台步骤（显示开关、启动闸门），再走原有的启动流程。不用顶层 await。 */
 async function boot() {
   const accountListen = events?.listen;
-  const account = await mountPlatformAccount(document, invoke, accountListen
-    ? (dismiss) => { void accountListen("platform-account-dismiss", dismiss).catch(() => {}); }
-    : undefined).catch(() => {});
+  const account = await mountPlatformAccount(
+    document,
+    invoke,
+    accountListen
+      ? (dismiss) => { void accountListen("platform-account-dismiss", dismiss).catch(() => {}); }
+      : undefined,
+    async () => {
+      if (await navigate("settings")) settingsNavigation.select("account");
+    },
+  ).catch(() => {});
   const services = getPlatformServices();
   if (account && invoke && services.capabilities.communityRemoteEnabled) {
     const { mountCommunity } = await import("./community/view.ts");

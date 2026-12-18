@@ -23,7 +23,7 @@ function layout(w) {
 }
 
 // resume：模板里的 { 字段名: 值 }；groups：显式多分组模板 [{ name, fields }]。ai(message, ids)：AI 替身的回复，ids 是题目 → fieldId。
-function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true }) {
+function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true, feedbackState }) {
   const dom = new JSDOM(`<!doctype html><html><head><title>投递简历</title></head><body>${body}</body></html>`,
     { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/apply" });
   const w = dom.window;
@@ -52,7 +52,9 @@ function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true })
         const ids = Object.fromEntries(message.formFields.map((field) => [field.label, field.fieldId]));
         return ai(message, ids);
       } },
-    storage: { local: { get: async (key) => (key === "feedbackStateV1" && agreed ? { feedbackStateV1: { consent: true, consentVersion: 4 } } : {}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
+    storage: { local: { get: async (key) => (key === "feedbackStateV1"
+      ? (feedbackState !== undefined ? { feedbackStateV1: feedbackState } : (!agreed ? { feedbackStateV1: { consent: false } } : {}))
+      : {}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
   const context = dom.getInternalVMContext();
@@ -66,14 +68,13 @@ function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true })
   return { w, doc: w.document, ui, reports, run: () => helpers.handleAiFillClick({ currentTarget: ui.fill }) };
 }
 
-// The report as the worker sends it, with the user's agreement to the current notice (version 4).
+// The report as the worker sends it on a default-on installation.
 async function send(report) {
   const { createFeedback } = await import("../extension/link/feedback.mjs");
   const data = {}; const bodies = [];
   const worker = createFeedback({ storage: { get: async () => structuredClone(data), set: async value => Object.assign(data, structuredClone(value)) },
     version: "0.5.0", os: "Windows / Chrome 140", install: () => "development",
     fetchImpl: async (url, request) => { bodies.push({ url, ...JSON.parse(request.body) }); return new Response('{"ok":true,"id":"x"}'); } });
-  await worker.setConsent(true);
   const result = await worker.automatic(report, "demo.jobs.example.test");
   assert.equal(result.ok, true, JSON.stringify(result));
   return bodies[0];
@@ -327,13 +328,15 @@ test("一个下拉的列表是在插件这次已经选过别的下拉之后才�
   assert.match(own?.private || "", /^kind: 专业\nreason: no_option_match\noptions: 计算机科学 \| 数学$/m);
 });
 
-test("没同意自动报告：填完不做私有诊断，自动报告也不带它", async (t) => {
+test("关闭自动报告：填完不做私有诊断，自动报告也不带它", async (t) => {
   const after = twoSelects([["major", "所学专业", ["计算机科学", "数学"]]]);
-  const p = page(t, { ...after, agreed: false, resume: { 专业: "历史学" }, ai: answer });
-  await p.run();
-  const report = p.reports.find((entry) => entry.kind === "fill_failed" || entry.kind === "fill_partial");
-  assert.ok(report, JSON.stringify(p.reports));
-  assert.equal(report.private, undefined);
+  for (const feedbackState of [{ consent: false }, { consent: "false" }, { consent: 0 }, { consent: {} }]) {
+    const p = page(t, { ...after, feedbackState, resume: { 专业: "历史学" }, ai: answer });
+    await p.run();
+    const report = p.reports.find((entry) => entry.kind === "fill_failed" || entry.kind === "fill_partial");
+    assert.ok(report, JSON.stringify(p.reports));
+    assert.equal(report.private, undefined, JSON.stringify(feedbackState));
+  }
 });
 
 test("代码异常的原文只留代码本身的英文报错：引号里不是标识符的、中文和长数字都换掉，后台再做一遍结果不变", async () => {
@@ -372,6 +375,16 @@ test("手动反馈的描述很长时，诊断从末尾按整行截掉，[来源]
   assert.ok(block.split("\n").includes(last), `cut inside a line: ${last}`);
 });
 
+test("#727 生日按身份证号补了日以后，资料里原来的几种写法都不进私有部分", async (t) => {
+  const after = twoSelects([["degree", "学历层次", ["本科", "硕士"]], ["major", "所学专业", ["计算机科学", "数学"]]]);
+  const p = page(t, { ...after, body: after.body.replace("教育信息", "教育信息（2001年5月出生）"), ai: answer,
+    resume: { 学历: "硕士", 专业: "历史学", 出生年月: "2001.05", 生日: "2001年5月", 证件号码: "110101200105120011" } });
+  await p.run();
+  const hidden = p.reports.find((entry) => entry.private)?.private || "";
+  assert.match(hidden, /^label: 所学专业$/m, hidden);
+  assert.doesNotMatch(hidden, /2001年5月/);
+});
+
 test("地区类的下拉（就叫「现居住地」、看不出是哪一级）不收选项；出错字段在后面的区块里也有大纲", async (t) => {
   const body = `<form><h3>基本信息</h3>${item("姓名", '<input id="name">')}
     <h3>联系方式</h3>${item("邮箱", '<input id="email">')}
@@ -393,11 +406,11 @@ test("地区类的下拉（就叫「现居住地」、看不出是哪一级）�
   assert.match(hidden, /^> {1}e\d+ select ← 现居住地$/m);
 });
 
-test("只同意过旧版说明的人（版本 2 / 3）：手动反馈预览按旧内容，不带私有层；旧版本里 ai_missed 读作 unknown，write_rejected 并回 ai_unmatched；伪造的首行去掉", async () => {
+test("旧版已开启（版本 2 / 3）升级后照常带完整诊断和私有层；明确关闭自动报告时手动反馈只带基础诊断，不带私有层；伪造的首行去掉", async () => {
   const { installFeedback, STORAGE_KEY } = await import("../extension/link/feedback.mjs");
   const origin = "chrome-extension://test/";
-  for (const oldVersion of [2, 3]) {
-    const data = { [STORAGE_KEY]: { consent: true, consentVersion: oldVersion, anonymousId: "11111111-2222-4333-8444-555555555555", recent: {}, hourly: [], fillHourly: [], backoff: 0, manualAt: 0 } };
+  const previewFor = async (stored) => {
+    const data = { [STORAGE_KEY]: stored };
     let listener;
     const api = {
       runtime: { id: "test", getURL: p => origin + p, getManifest: () => ({ version: "0.5.0" }), onMessage: { addListener: fn => { listener = fn; } } },
@@ -412,14 +425,22 @@ test("只同意过旧版说明的人（版本 2 / 3）：手动反馈预览按�
       aiMissed: [{ kind: "学校", inResume: true }],
       followOn: { status: "ran", outcome: "success", calls: 2, analysisCalls: 1, filledMore: 1 }
     });
-    const preview = await new Promise(resolve => listener({ type: "FEEDBACK_PREVIEW", description: "", diagnostics: block, tabId: 1,
+    return new Promise(resolve => listener({ type: "FEEDBACK_PREVIEW", description: "", diagnostics: block, tabId: 1,
       private: core.privateReport({ unfilled: [{ label: "最高学历", kind: "学历" }] }) }, page, resolve));
+  };
+  for (const oldVersion of [2, 3]) {
+    const preview = await previewFor({ consent: true, consentVersion: oldVersion, anonymousId: "11111111-2222-4333-8444-555555555555", recent: {}, hourly: [], fillHourly: [], backoff: 0, manualAt: 0 });
     assert.equal(preview.ok, true, `oldVersion=${oldVersion}`);
-    assert.equal(preview.payload.private_diagnostics, undefined, `oldVersion=${oldVersion}`);
-    assert.doesNotMatch(preview.payload.user_description, /build:|\[AI未匹配\]|\[接着深度分析\]|ai_missed|write_rejected/);
-    assert.match(preview.payload.user_description, /^drop_reasons: ai_unmatched=3$/m, `oldVersion=${oldVersion}`);
-    assert.match(preview.payload.user_description, /^\[错误\]\nerror_category: unknown$/m, `oldVersion=${oldVersion}`);
+    assert.match(preview.payload.private_diagnostics, /label: 最高学历/, `oldVersion=${oldVersion}`);
+    assert.match(preview.payload.user_description, /^build: dev$/m, `oldVersion=${oldVersion}`);
+    assert.match(preview.payload.user_description, /\[接着深度分析\]/, `oldVersion=${oldVersion}`);
   }
+  const optedOut = await previewFor({ consent: false, anonymousId: null, recent: {}, hourly: [], fillHourly: [], backoff: 0, manualAt: 0 });
+  assert.equal(optedOut.ok, true);
+  assert.equal(optedOut.payload.private_diagnostics, undefined);
+  assert.doesNotMatch(optedOut.payload.user_description, /build:|\[AI未匹配\]|\[接着深度分析\]|ai_missed|write_rejected/);
+  assert.match(optedOut.payload.user_description, /^drop_reasons: ai_unmatched=3$/m);
+  assert.match(optedOut.payload.user_description, /^\[错误\]\nerror_category: unknown$/m);
   // A header a page put in front, of any version, is replaced by the worker's own.
   const layer = core.privateLayer("--- 私有诊断 v9 ---\nlabel: 最高学历");
   assert.equal(layer, "--- 私有诊断 v1 ---\nlabel: 最高学历");

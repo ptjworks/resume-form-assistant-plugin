@@ -215,7 +215,9 @@ function OnboardingWizardBody({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || parse.active) return;
-      if (document.querySelectorAll('[role="dialog"], [role="alertdialog"]').length > 1) return;
+      const visibleDialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'))
+        .filter((el) => !el.hasAttribute("hidden") && !el.closest("[hidden]"));
+      if (visibleDialogs.length > 1) return;
       onClose();
     };
     window.addEventListener("keydown", onKeyDown);

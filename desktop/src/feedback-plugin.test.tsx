@@ -6,29 +6,31 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/dom';
 type Reply = Record<string, unknown>;
 // Mounts the real plugin feedback-ui.js (Chrome and Edge load the same file) with the same
 // mount points as sidepanel.html or popup.html, against a scripted service worker.
-function setup(failure = '', pathname = '/sidepanel.html', initial: { consent?: boolean; decided?: boolean; panel?: boolean } = {}) {
+function setup(failure = '', pathname = '/sidepanel.html', initial: { consent?: boolean; noticeSeen?: boolean; panel?: boolean } = {}) {
   const manual = '<button id="fill-button">一键 AI 填写</button><div id="feedback-notice-root" hidden></div><details id="fill-diagnostics"></details><div id="feedback-manual-root"></div><div id="feedback-auto-root" data-variant="compact"></div>';
   document.body.innerHTML = pathname !== '/sidepanel.html' ? '<div id="feedback-auto-root"></div>'
     // The side panel as it ships (#261): the preview gets its own panel over the 填写 page.
     : initial.panel ? `<div id="fill-home">${manual}</div><section id="task-panel" hidden><h2 id="task-title" tabindex="-1">保存岗位到桌面端</h2></section><div id="feedback-preview-root"></div>` : manual;
   const calls: Record<string, unknown>[] = [];
-  // A new installation: nothing chosen, nothing sent.
-  let consent = initial.consent ?? false;
-  let decided = initial.decided ?? false;
+  // 新安装默认开启，首次打开显示一次简短说明。
+  let consent = initial.consent ?? true;
+  let noticeSeen = initial.noticeSeen ?? false;
   let now = 100000;
   let previews = 0;
   let updated: (id: number, change: { status: string }) => void = () => {};
   let held: ((value: Reply) => void) | null = null;
   const state = { hold: false, sendReply: null as Reply | null };
   const timers: (() => void)[] = [];
+  const openOptionsPage = vi.fn();
   class Clock extends Date { static override now() { return now; } }
   const api = {
-    runtime: { sendMessage: vi.fn(async (message: Record<string, unknown>) => {
+    runtime: { openOptionsPage, sendMessage: vi.fn(async (message: Record<string, unknown>) => {
       calls.push(message);
-      if (message.type === 'FEEDBACK_STATUS') return failure === 'settings' ? { ok: false } : { consent, decided };
+      if (message.type === 'FEEDBACK_STATUS') return failure === 'settings' ? { ok: false } : { consent, noticeSeen: noticeSeen || !consent };
+      if (message.type === 'FEEDBACK_NOTICE_SEEN') { noticeSeen = true; return { consent, noticeSeen: true }; }
       if (message.type === 'FEEDBACK_CONSENT') {
         if (failure === 'consent') return { ok: false, reason: 'unavailable' };
-        consent = message.enabled === true; decided = true; return { consent, decided };
+        consent = message.enabled === true; noticeSeen = true; return { consent, noticeSeen: true };
       }
       if (message.type === 'FEEDBACK_PREVIEW') { previews++; return { ok: true, token: `draft-${previews}`, payload: { user_description: message.description, diagnostics: message.diagnostics, anonymous_id: 'test-id' } }; }
       const reply = state.sendReply || (failure ? { ok: false, reason: failure } : { ok: true, id: 'receipt-123' });
@@ -43,7 +45,7 @@ function setup(failure = '', pathname = '/sidepanel.html', initial: { consent?: 
   vm.runInContext(readFileSync('../extension/feedback-core.js', 'utf8'), context);
   vm.runInContext(readFileSync('../extension/feedback-ui.js', 'utf8'), context);
   return {
-    calls, state,
+    calls, state, openOptionsPage,
     sends: () => calls.filter(c => c.type === 'FEEDBACK_SEND'),
     release: (value: Reply) => { held?.(value); held = null; },
     updated: (id: number) => updated(id, { status: 'loading' }),
@@ -64,67 +66,49 @@ async function previewDraft(text = '按钮没反应') {
   await waitFor(() => expect(button('确认发送').disabled).toBe(false));
 }
 
-// ---- the choice and the automatic preference ----
+// ---- the one-time notice and the automatic preference ----
 
 const buttons = (root: HTMLElement) => within(root).queryAllByRole('button').map(b => b.textContent);
-const NOTICE = '帮我们改进网申快填';
-// What the explanation has to tell before anyone can agree (#247).
-const DISCLOSURES = ['只有一句「填不上」', '随机生成的安装编号', '网站域名', '页面路径', '不包含你的简历', '90 天', '可能会公开在网申快填的 GitHub 项目里', '公开的内容会长期保留', '安装编号不会公开', '同意前出的错不会补发', '删除安装编号'];
+const NOTICE = '自动错误报告已开启';
+const FULL_DISCLOSURES = ['随机生成的安装编号', '网站域名', '页面路径', '不包含你的简历', '90 天', '可能会公开在网申快填的 GitHub 项目里', '公开的内容会长期保留', '安装编号不会公开', '删除安装编号'];
 
-test('the side-panel choice says why and what is sent, sits after the fill button and offers two plain answers', async () => {
-  const { calls } = setup();
+test('side panel starts enabled by default, shows one-time brief notice after fill button, and links to status page', async () => {
+  const { calls, openOptionsPage } = setup();
   const notice = await screen.findByRole('region', { name: NOTICE });
   const fill = button('一键 AI 填写');
   expect(fill.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const text = notice.textContent || '';
-  for (const disclosure of DISCLOSURES) expect(text).toContain(disclosure);
-  expect(text).toContain('遇到问题也可以在「手动反馈问题」里自己写，预览确认后才会发送。');
-  expect(text).toContain('以后可以到「插件状态」更改。');
-  expect(buttons(notice)).toEqual(['同意并开启', '暂不开启']);
-  // The explanation comes before the buttons that answer it; showing it is not an answer.
-  const why = within(notice).getByText(/只有一句「填不上」/);
-  expect(why.compareDocumentPosition(button('同意并开启')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(screen.getByText('插件错误报告：未开启')).toBeTruthy();
+  for (const words of ['技术诊断', '出错网站域名', '随机安装编号', '不含简历和填写内容', '插件状态']) expect(text).toContain(words);
+  expect(buttons(notice)).toEqual(['打开插件状态', '知道了']);
+  expect(screen.getByText('插件错误报告：已开启')).toBeTruthy();
   expect(calls.some(c => c.type === 'FEEDBACK_CONSENT')).toBe(false);
+  fireEvent.click(within(notice).getByRole('button', { name: '打开插件状态' }));
+  expect(openOptionsPage).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(notice).getByRole('button', { name: '知道了' }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: NOTICE })).toBeNull());
+  expect(calls.some(c => c.type === 'FEEDBACK_NOTICE_SEEN')).toBe(true);
+  expect(calls.some(c => c.type === 'FEEDBACK_CONSENT')).toBe(false);
+  expect(screen.getByText('插件错误报告：已开启')).toBeTruthy();
 });
 
-test('同意并开启 is the only way the side panel turns reports on', async () => {
-  const { calls } = setup();
-  fireEvent.click(await screen.findByRole('button', { name: '同意并开启' }));
+test('a dismissed notice or opted-out preference shows no notice in side panel, and manual feedback still works while off', async () => {
+  setup('', '/sidepanel.html', { consent: true, noticeSeen: true });
   await screen.findByText('插件错误报告：已开启');
   expect(screen.queryByRole('region', { name: NOTICE })).toBeNull();
-  expect(calls.filter(c => c.type === 'FEEDBACK_CONSENT')).toEqual([{ type: 'FEEDBACK_CONSENT', enabled: true }]);
-  await screen.findByText('已开启自动错误报告，谢谢。');
-  expect(screen.queryByRole('button', { name: /查看完整说明|收起说明/ })).toBeNull();
-});
 
-test('暂不开启 records the answer and leaves manual feedback working', async () => {
-  const { calls, sends } = setup();
-  fireEvent.click(await screen.findByRole('button', { name: '暂不开启' }));
+  const { calls, sends } = setup('', '/sidepanel.html', { consent: false, noticeSeen: true });
   await screen.findByText('插件错误报告：已关闭');
   expect(screen.queryByRole('region', { name: NOTICE })).toBeNull();
-  expect(calls.filter(c => c.type === 'FEEDBACK_CONSENT')).toEqual([{ type: 'FEEDBACK_CONSENT', enabled: false }]);
-  await screen.findByText(/手动反馈问题不受影响/);
+  expect(screen.queryByRole('checkbox', { name: /自动错误报告/ })).toBeNull();
   await previewDraft();
   fireEvent.click(button('确认发送'));
   await screen.findByText('发送成功，编号：receipt-123');
   expect(sends()).toEqual([{ type: 'FEEDBACK_SEND', token: 'draft-1' }]);
-  expect(calls.filter(c => c.type === 'FEEDBACK_CONSENT')).toHaveLength(1);
-});
-
-test('a failed save keeps the choice on screen; an unanswered choice comes back with the next side panel', async () => {
-  setup('consent');
-  fireEvent.click(await screen.findByRole('button', { name: '同意并开启' }));
-  await screen.findByText('设置未保存，请重试。');
-  expect(screen.getByRole('region', { name: NOTICE })).toBeTruthy();
-  expect(button('同意并开启').disabled).toBe(false);
-  expect(screen.getByText('插件错误报告：未开启')).toBeTruthy();
-  setup();
-  expect(await screen.findByRole('region', { name: NOTICE })).toBeTruthy();
+  expect(calls.some(c => c.type === 'FEEDBACK_CONSENT')).toBe(false);
 });
 
 test('a failed save on the status page puts the switch back', async () => {
-  setup('consent', '/popup.html', { consent: true, decided: true });
+  setup('consent', '/popup.html', { consent: true, noticeSeen: true });
   const toggle = await screen.findByRole('checkbox', { name: '开启插件自动错误报告' }) as HTMLInputElement;
   await waitFor(() => expect(toggle.checked).toBe(true));
   fireEvent.click(toggle);
@@ -133,50 +117,37 @@ test('a failed save on the status page puts the switch back', async () => {
   expect(toggle.disabled).toBe(false);
 });
 
-test('a side panel opened after the choice was made shows only the state line', async () => {
-  setup('', '/sidepanel.html', { consent: false, decided: true });
-  await screen.findByText('插件错误报告：已关闭');
-  expect(screen.queryByRole('region', { name: NOTICE })).toBeNull();
-  expect(screen.queryByRole('checkbox', { name: /自动错误报告/ })).toBeNull();
-  expect(screen.queryByRole('button', { name: /说明/ })).toBeNull();
-  // Changing it is on the status page; the side panel only links there (#261).
-  expect(screen.queryByRole('button', { name: /插件状态/ })).toBeNull();
-});
-
-test('while undecided the status page keeps the explanation open with the same two answers', async () => {
+test('on first open the status page starts enabled with the brief notice and folded full explanation', async () => {
   const { calls } = setup('', '/popup.html');
   const auto = screen.getByRole('region', { name: '插件自动错误报告' });
-  const details = await within(auto).findByRole('region', { name: '完整说明' });
-  expect(screen.queryByRole('region', { name: NOTICE })).toBeNull();
-  expect(auto.contains(details)).toBe(true);
-  const text = details.textContent || '';
-  for (const disclosure of DISCLOSURES) expect(text).toContain(disclosure);
-  expect(text).toContain('遇到问题也可以在侧栏的「手动反馈问题」里自己写，预览确认后才会发送。');
-  await within(auto).findByText('未开启：你选择之前不会自动发送任何报告。');
-  const toggle = within(auto).getByRole('checkbox', { name: '开启插件自动错误报告' }) as HTMLInputElement;
-  expect(toggle.checked).toBe(false);
-  expect(buttons(auto)).toEqual(['同意并开启', '暂不开启']);
-  fireEvent.click(within(auto).getByRole('button', { name: '同意并开启' }));
+  const notice = await within(auto).findByRole('region', { name: NOTICE });
+  expect(notice.textContent).toContain('不含简历和填写内容');
+  expect(notice.textContent).toContain('取消勾选上方开关即可');
   await within(auto).findByText('已开启：插件出错、字段没填上或 AI 请求失败时，会自动发送脱敏诊断。');
-  await waitFor(() => expect(within(auto).queryByRole('region', { name: '完整说明' })).toBeNull());
+  const toggle = within(auto).getByRole('checkbox', { name: '开启插件自动错误报告' }) as HTMLInputElement;
   expect(toggle.checked).toBe(true);
-  expect(calls.filter(c => c.type === 'FEEDBACK_CONSENT')).toEqual([{ type: 'FEEDBACK_CONSENT', enabled: true }]);
+  expect(within(auto).queryByRole('region', { name: '完整说明' })).toBeNull();
+  fireEvent.click(within(notice).getByRole('button', { name: '知道了' }));
+  await waitFor(() => expect(within(auto).queryByRole('region', { name: NOTICE })).toBeNull());
+  expect(calls.some(c => c.type === 'FEEDBACK_NOTICE_SEEN')).toBe(true);
+  expect(toggle.checked).toBe(true);
   expect(buttons(auto)).toEqual(['查看完整说明']);
 });
 
-test('choosing with the switch while undecided keeps the explanation open', async () => {
+test('toggling off on the status page dismisses the notice and updates state', async () => {
   const { calls } = setup('', '/popup.html');
   const auto = screen.getByRole('region', { name: '插件自动错误报告' });
-  await within(auto).findByRole('button', { name: '同意并开启' });
-  fireEvent.click(within(auto).getByRole('checkbox', { name: '开启插件自动错误报告' }));
-  await within(auto).findByText('已开启：插件出错、字段没填上或 AI 请求失败时，会自动发送脱敏诊断。');
-  expect(within(auto).getByRole('region', { name: '完整说明' })).toBeTruthy();
-  expect(buttons(auto)).toEqual(['收起说明']);
-  expect(calls.filter(c => c.type === 'FEEDBACK_CONSENT')).toEqual([{ type: 'FEEDBACK_CONSENT', enabled: true }]);
+  await within(auto).findByRole('region', { name: NOTICE });
+  const toggle = within(auto).getByRole('checkbox', { name: '开启插件自动错误报告' }) as HTMLInputElement;
+  fireEvent.click(toggle);
+  await within(auto).findByText('已关闭：不会自动发送任何报告。');
+  expect(within(auto).queryByRole('region', { name: NOTICE })).toBeNull();
+  expect(toggle.checked).toBe(false);
+  expect(calls.filter(c => c.type === 'FEEDBACK_CONSENT')).toEqual([{ type: 'FEEDBACK_CONSENT', enabled: false }]);
 });
 
-test('查看完整说明 expands the same card and 收起说明 folds it, with no second switch', async () => {
-  const { calls } = setup('', '/popup.html', { consent: true, decided: true });
+test('查看完整说明 expands the full disclosure and 收起说明 folds it, with no second switch', async () => {
+  const { calls } = setup('', '/popup.html', { consent: true, noticeSeen: true });
   const auto = screen.getByRole('region', { name: '插件自动错误报告' });
   const about = await within(auto).findByRole('button', { name: '查看完整说明' });
   expect(about.getAttribute('aria-expanded')).toBe('false');
@@ -184,7 +155,9 @@ test('查看完整说明 expands the same card and 收起说明 folds it, with n
   const details = within(auto).getByRole('region', { name: '完整说明' });
   expect(about.textContent).toBe('收起说明');
   expect(about.getAttribute('aria-expanded')).toBe('true');
-  expect(details.textContent).toContain('如需开启或关闭，勾选或取消勾选上方「开启插件自动错误报告」即可。');
+  const text = details.textContent || '';
+  for (const disclosure of FULL_DISCLOSURES) expect(text).toContain(disclosure);
+  expect(text).toContain('如需开启或关闭，勾选或取消勾选上方「开启插件自动错误报告」即可。');
   expect(buttons(auto)).toEqual(['收起说明']);
   expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['收起说明']);
   // Changing the switch while reading keeps the explanation open.
@@ -200,7 +173,7 @@ test('查看完整说明 expands the same card and 收起说明 folds it, with n
 });
 
 test('the status page has the automatic switch only, with no manual feedback', async () => {
-  const { calls } = setup('', '/popup.html', { consent: true, decided: true });
+  const { calls } = setup('', '/popup.html', { consent: true, noticeSeen: true });
   const auto = screen.getByRole('region', { name: '插件自动错误报告' });
   expect(screen.queryByRole('region', { name: '反馈问题' })).toBeNull();
   expect(screen.queryByRole('region', { name: NOTICE })).toBeNull();
@@ -326,7 +299,7 @@ test('only navigation of the attached tab invalidates a preview', async () => {
 // ---- the side panel's preview panel (#261) ----
 
 test('in the side panel the preview opens as its own panel, and 返回修改 keeps the draft but not the preview', async () => {
-  const { sends } = setup('', '/sidepanel.html', { consent: false, decided: true, panel: true });
+  const { sends } = setup('', '/sidepanel.html', { consent: false, noticeSeen: true, panel: true });
   const panel = document.getElementById('feedback-preview-panel') as HTMLElement;
   const home = document.getElementById('fill-home') as HTMLElement & { inert: boolean };
   expect(panel.hidden).toBe(true);
@@ -353,7 +326,7 @@ test('in the side panel the preview opens as its own panel, and 返回修改 kee
 });
 
 test('a side-panel preview that the page invalidates closes and says why', async () => {
-  const { updated, sends } = setup('', '/sidepanel.html', { consent: false, decided: true, panel: true });
+  const { updated, sends } = setup('', '/sidepanel.html', { consent: false, noticeSeen: true, panel: true });
   const panel = document.getElementById('feedback-preview-panel') as HTMLElement;
   await previewDraft();
   updated(1);
@@ -364,7 +337,7 @@ test('a side-panel preview that the page invalidates closes and says why', async
 });
 
 test('a side-panel preview stays covered by a sidebar flow: closing it keeps the page under that flow out of reach', async () => {
-  setup('', '/sidepanel.html', { consent: false, decided: true, panel: true });
+  setup('', '/sidepanel.html', { consent: false, noticeSeen: true, panel: true });
   const home = document.getElementById('fill-home') as HTMLElement & { inert: boolean };
   await previewDraft();
   (document.getElementById('task-panel') as HTMLElement).hidden = false;
@@ -375,7 +348,7 @@ test('a side-panel preview stays covered by a sidebar flow: closing it keeps the
 });
 
 test('a preview that closes on its own leaves the focus where the user put it', async () => {
-  const { updated } = setup('', '/sidepanel.html', { consent: false, decided: true, panel: true });
+  const { updated } = setup('', '/sidepanel.html', { consent: false, noticeSeen: true, panel: true });
   const panel = document.getElementById('feedback-preview-panel') as HTMLElement;
   await previewDraft();
   const elsewhere = document.getElementById('fill-button') as HTMLButtonElement;

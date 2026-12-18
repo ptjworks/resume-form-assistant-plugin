@@ -315,6 +315,33 @@ main[data-view="community"] { display: flex; flex-direction: column; overflow: h
 .community-end-cta:hover:not(:disabled) { color: #1f594d; background: transparent; text-decoration: underline; }
 .community-status:empty { display: none; }
 .community-load-more { min-width: 140px; border-radius: 999px; }
+.community-guest-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid #b8d9d1;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #ffffff 0%, #f4faf8 100%);
+  text-align: left;
+}
+.community-guest-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.community-guest-copy strong {
+  font-size: 13.5px;
+  color: var(--community-ink);
+}
+.community-guest-copy span {
+  font-size: 12.5px;
+  color: var(--community-muted);
+}
 .community-back { border-color: #d9e4db; border-radius: 8px; color: #34584a; font-weight: 600; background: #fff; }
 .community-back:hover:not(:disabled) { background: #f2f7f4; }
 .community-results-header, .community-mine-header, .community-reading {

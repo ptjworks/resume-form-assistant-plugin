@@ -588,12 +588,14 @@ async function handleAiFill(message, controller = new AbortController()) {
   const answeredFields = [];
   // 目录被裁剪的那几批里的题（trimmedUnanswered 数其中没答上的）。
   const trimmedFields = new Set();
+  const noFitIds = new Set();
   const rejectedReasons = new Map();
   const acceptedSources = new WeakMap();
   if (remainingFormFields.length) {
     const apiStart = performance.now();
     // 选项读得到、却没有一项资料填得进去的下拉不发，记作没有对应的资料，不算 AI 没匹配上。
     const prompt = promptFields(remainingFormFields, catalog, withValues);
+    prompt.noFitIds.forEach(fieldId => noFitIds.add(fieldId));
     const entries = withValues ? catalog.entries.map(entry => ({ ...entry, value: catalog.values.get(entry.ref) })) : catalog.entries;
     const { batches, skippedOversized, skippedNoContext, trimmed, trimmedOut } = makePromptBatches(prompt.fields, entries, withValues,
       daily ? DAILY_BATCH_FIELDS : Infinity);
@@ -755,6 +757,28 @@ async function handleAiFill(message, controller = new AbortController()) {
     // 公司可能由模型找到，职位是本地按同一条经历补上的。
     matchedFieldIds.add(match.fieldId);
     diagnostics.ruleMatches += 1;
+  }
+  // #717 #718 同组有满分绩点框时拆写绩点并为未填满分框补值；已填或被卡片核对拦下的满分框不动。
+  if (ResumeProAIHelpers.completeGpaMatches) {
+    const gpaCompleted = ResumeProAIHelpers.completeGpaMatches(
+      formFields,
+      matches,
+      new Set([...seenMatchIds, ...mixed, ...pageFilled]),
+      { pageSections, counts: catalog.recordCounts }
+    );
+    matches.splice(0, matches.length, ...gpaCompleted.matches);
+    for (const match of gpaCompleted.added) {
+      matches.push(match);
+      seenMatchIds.add(match.fieldId);
+      matchedFieldIds.add(match.fieldId);
+      diagnostics.ruleMatches += 1;
+      if (noFitIds.has(match.fieldId) && diagnostics.skippedNoContext > 0) diagnostics.skippedNoContext -= 1;
+    }
+    if (gpaCompleted.added.length) {
+      const addedIds = new Set(gpaCompleted.added.map(match => match.fieldId));
+      diagnostics.failedIds = diagnostics.failedIds.filter(id => !addedIds.has(id));
+      diagnostics.unsentIds = diagnostics.unsentIds.filter(id => !addedIds.has(id));
+    }
   }
   // 拦下不填、只报原因的（blocked：日期不对、同一个回复里给了不同的值）不算 AI 填上的，另记 aiBlocked：网页把它们记作没写上。
   const aiAnswered = matches.filter(match => !matchedFieldIds.has(match.fieldId));
@@ -1090,11 +1114,13 @@ const SPAN_SIDES = ["start", "end"];
 // withValues（发资料原文）时一项都填不进去的照发，不带 fits：AI 看得到值，可以回「编号 + 选项」。填得进去的照样带 fits，只认 fits 里的编号。
 function promptFields(fields, catalog, withValues = false) {
   const helpers = ResumeProAIHelpers;
+  const resumeFields = [...catalog.items.values()];
   const sent = [];
   let noFit = 0;
-  for (const { workTitleRow, ...field } of fields) {
+  const noFitIds = new Set();
+  for (const { workTitleRow, gpaPair, genericSelect, ...field } of fields) {
     // #466 无法唯一确认同一条教育记录时，两端都留空，不能分别让模型挑两条资料。
-    if (field.educationRange || field.bossEducation || field.bossWork || field.bossCet?.role === "score") { noFit += 1; continue; }
+    if (field.educationRange || field.bossEducation || field.bossWork || field.bossCet?.role === "score") { noFit += 1; noFitIds.add(field.fieldId); continue; }
     const choice = (field.inputType === "select" || field.inputType === "radio") && field.cascadeGroup === undefined
       && field.cascade !== true && helpers.hasRealOptions(field);
     if (!choice) { sent.push(field); continue; }
@@ -1113,7 +1139,7 @@ function promptFields(fields, catalog, withValues = false) {
     const fits = catalog.entries.flatMap(({ ref }) => {
       const value = catalog.values.get(ref);
       if (shortOptions && field.multiple !== true && value.length > 100) return [];
-      const whole = (!numbers || numbers.has(bare(helpers.normalizeText(value)))) && helpers.isValueValidForField(field, value);
+      const whole = (!numbers || numbers.has(bare(helpers.normalizeText(value)))) && helpers.isValueValidForField(field, value, resumeFields);
       const list = whole ? [ref] : [];
       for (const part of parts) {
         const piece = helpers.datePart(value, part, field);
@@ -1123,9 +1149,9 @@ function promptFields(fields, catalog, withValues = false) {
     });
     if (fits.length) sent.push({ ...field, fits });
     else if (withValues) sent.push(field);
-    else noFit += 1;
+    else { noFit += 1; noFitIds.add(field.fieldId); }
   }
-  return { fields: sent, noFit };
+  return { fields: sent, noFit, noFitIds };
 }
 
 // AI 回的「字段 → 资料编号」换成资料原文。编号不在这一批发出去的目录里（allowed）、字段不在这一批、带 fits 却挑了 fits 以外的、
@@ -1137,6 +1163,7 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
   const source = Array.isArray(payload) ? payload : payload?.matches;
   if (!Array.isArray(source)) throw new Error("结果不是 JSON 数组。");
   const byId = new Map(fields.map(field => [field.fieldId, field]));
+  const checkContext = { counts: catalog.recordCounts, pageSections, resumeFields: [...catalog.items.values()] };
   const noteReject = (fieldId, reason) => {
     if (rejectedReasons && fieldId && !rejectedReasons.has(fieldId)) rejectedReasons.set(fieldId, reason);
   };
@@ -1225,7 +1252,6 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
       const aka = aliasesOf(source?.key);
       return { ...source, ...(aka ? { aka } : {}), record: catalog.records?.get(ref) || null };
     });
-    const checkContext = { counts: catalog.recordCounts, pageSections };
     const accept = (value, extra = {}) => {
       const reason = helpers.writeCheck(field, checkSources, value, checkContext);
       if (reason) {
@@ -1274,7 +1300,7 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
       const { value, coarse } = regionPrefix(joined, field);
       return coarse ? [{ fieldId: field.fieldId, value: "", blocked: "region_too_coarse" }] : accept(value);
     }
-    const value = ResumeProAIHelpers.choiceValue(field, joined);
+    const value = ResumeProAIHelpers.choiceValue(field, joined, checkContext.resumeFields);
     if (!value) {
       noteReject(field.fieldId, "invalid_value");
       return [];
@@ -1293,6 +1319,8 @@ function optionMatch(item, field, refs, catalog, allowed) {
   if (!choice || !helpers.hasRealOptions(field)) return null;
   // 有附加说明的学历按原资料走本地匹配，不能让模型直接改成一个不含说明的选项。
   if (refs.some(ref => helpers.hasQualifiedEducationValue(field, catalog.values.get(REF_TOKEN.exec(String(ref).trim())?.[1])))) return null;
+  // 泛称中国时也要按本人的证件判断，不能由模型指定大陆。
+  if (refs.some(ref => helpers.isChinaChoice(field, catalog.values.get(REF_TOKEN.exec(String(ref).trim())?.[1])))) return null;
   const picked = field.multiple === true && Array.isArray(item.options) ? item.options : item.option === undefined ? [] : [item.option];
   if (!picked.length || (field.multiple !== true && picked.length !== 1)) return null;
   const offered = new Set(field.options.filter(option => !helpers.isPlaceholderOption(option))

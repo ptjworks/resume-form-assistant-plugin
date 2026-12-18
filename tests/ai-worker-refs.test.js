@@ -42,6 +42,110 @@ function worker(respond = () => [], { withRegions = true } = {}) {
 const fieldsOf = (call) => JSON.parse(call.user.split("\n")[1]);
 const valueOf = (result, fieldId) => result.matches.find((match) => match.fieldId === fieldId)?.value;
 
+test("ID numbers A-C/F: AI references respect the document, source key and person even when the value looks right", () => {
+  const ref = { fieldId: "no", ref: "r1" };
+  const item = (key, value) => ({ group: "基本信息", key, value });
+  // 直接走按编号取值和随后的过滤，免得本地先填完，根本没测到 AI 回答。
+  const { context } = worker();
+  const answer = (label, key, value, type = "", group = "") => {
+    const fields = [{ fieldId: "no", inputType: "text", label, group }];
+    const catalog = context.buildCatalog([item(key, value), ...(type ? [item("证件类型", type)] : [])]);
+    const matches = context.refMatches([ref], fields, catalog);
+    return Array.from(helpers.filterValidMatches(fields, matches), match => match.value);
+  };
+  for (const value of ["e12345678", "EA1234567", "H12345678", "ABC110180010101", "A2345678"]) {
+    assert.deepEqual(answer("证件号码", "证件号码", value), [value]);
+    assert.deepEqual(answer("身份证号", "证件号码", value), []);
+  }
+  for (const key of ["微信号", "学号", "工号", "准考证号", "学生证号", "报名号", "证书编号", "账号", "邮编"]) {
+    assert.deepEqual(answer("证件号", key, "E12345678", "护照"), [], key);
+  }
+  for (const value of ["wxid_xxx", "010-12345678", "2001-05-07", "13812345678", "demo@example.test"]) {
+    assert.deepEqual(answer("证件号码", "证件号码", value, "护照"), []);
+  }
+  assert.deepEqual(answer("Passport No.", "证件号码", "C01X00T47", "护照"), ["C01X00T47"]);
+  assert.deepEqual(answer("护照号", "护照号码", "E12345678"), ["E12345678"]);
+  assert.deepEqual(answer("通行证号码", "证件号码", "H12345678", "回乡证"), ["H12345678"]);
+  for (const label of ["护照号", "通行证号"]) {
+    assert.deepEqual(answer(label, "证件号码", "12345678"), []);
+    assert.deepEqual(answer(label, "身份证号", "110101199003071233"), []);
+    assert.deepEqual(answer(label, "证件号码", "110101199003071233", "护照"), []);
+    for (const group of ["紧急联系人", "家庭成员"]) assert.deepEqual(answer(label, label, "12345678", "", group), []);
+  }
+  assert.deepEqual(answer("身份证号", "证件号码", "123456789", "护照"), []);
+  assert.deepEqual(answer("证件号码", "工号", "A2345678"), []);
+  assert.deepEqual(answer("护照号码", "证件号码", "12345678", "台胞证"), []);
+  assert.deepEqual(answer("通行证号", "护照号", "12345678"), []);
+  assert.deepEqual(answer("护照签发地", "护照号", "E12345678"), []);
+});
+
+test("#728 a passport reference survives English qualifiers but not unrelated passport questions", () => {
+  const { context } = worker();
+  const catalog = context.buildCatalog([{ group: "基本信息", key: "证件类型", value: "护照" },
+    { group: "基本信息", key: "证件号码", value: "E12345678" }]);
+  const answer = label => context.refMatches([{ fieldId: "no", ref: "r2" }], [{ fieldId: "no", label, inputType: "text" }], catalog);
+  for (const label of ["Passport No. (Required)", "Passport No (if any)", "Passport Number (Required)"]) {
+    assert.equal(answer(label)[0]?.value, "E12345678", label);
+  }
+  for (const label of ["Passport Notes", "Passport not available", "Passport Nationality", "Do you have a passport? No"]) {
+    assert.equal(answer(label).length, 0, label);
+  }
+});
+
+test("#728 AI cannot put a conflicting travel document into a generic number field", () => {
+  const { context } = worker();
+  const field = { fieldId: "no", label: "证件号码", inputType: "text" };
+  for (const [type, key, value] of [["居民身份证", "护照号", "E12345678"], ["居民身份证", "回乡证号", "H12345678"],
+    ["居民身份证", "台胞证号", "12345678"], ["居民身份证", "通行证号码", "H12345678"], ["护照", "回乡证号", "H12345678"],
+    ["回乡证", "台胞证号码", "12345678"], ["台胞证", "护照号码", "格式错误"]]) {
+    const source = { group: "基本信息", key, value };
+    const resumeFields = [{ group: "基本信息", key: "证件类型", value: type }, source];
+    const reasons = new Map();
+    const matches = context.refMatches([{ fieldId: "no", ref: "r2" }], [field], context.buildCatalog(resumeFields), null, false, reasons);
+    assert.equal(helpers.writeCheck(field, [source], value, { resumeFields }), "sensitive_field", key);
+    assert.equal(matches.length, 0, key);
+    assert.equal(reasons.get("no"), "sensitive_field", key);
+  }
+});
+
+test("document follow-up: the worker can check the same passport source twice", () => {
+  const { context } = worker();
+  const field = { fieldId: "no", inputType: "text", label: "护照号码" };
+  const catalog = context.buildCatalog([{ group: "基本信息", key: "证件类型", value: "护照" },
+    { group: "基本信息", key: "证件号码", value: "E12345678" }]);
+  let checks = 0;
+  context.ResumeProAIHelpers = { ...helpers, writeCheck(...args) {
+    const first = helpers.writeCheck(...args);
+    assert.equal(first, "");
+    assert.equal(helpers.writeCheck(...args), first);
+    checks++;
+    return first;
+  } };
+  context.refMatches([{ fieldId: "no", ref: "r2" }], [field], catalog);
+  assert.equal(checks, 1);
+});
+
+test("document follow-up 1/2/4: AI references require the right document source and reject other numbers and dates", () => {
+  const { context } = worker();
+  const answer = (label, key, value, type) => {
+    const fields = [{ fieldId: "no", inputType: "text", label }];
+    const catalog = context.buildCatalog([{ group: "基本信息", key, value }, { group: "基本信息", key: "证件种类", value: type }]);
+    const found = context.refMatches([{ fieldId: "no", ref: "r1" }], fields, catalog);
+    return Array.from(helpers.filterValidMatches(fields, found), match => match.value);
+  };
+  assert.deepEqual(answer("身份证号码", "证件号码", "810000199408230021", "其他"), ["810000199408230021"]);
+  for (const label of ["证件号", "护照号码"]) {
+    for (const value of ["TR1234567", "A12345678", "12AB34567", "AB123456", "1ABCDE", "E1234567", "S20210001"]) {
+      assert.deepEqual(answer(label, "证件号码", value, "护照"), [value]);
+      assert.deepEqual(answer(label, "护照号", value, ""), [value]);
+      assert.deepEqual(answer(label, "证件号码", value, ""), []);
+    }
+    for (const key of ["学号", "工号", "微信号"]) assert.deepEqual(answer(label, key, "S20210001", "护照"), []);
+    assert.deepEqual(answer(label, "护照有效期", "20300101", "护照"), []);
+  }
+  assert.deepEqual(answer("通行证号码", "证件号码", "H1234567801", "回乡证"), ["H1234567801"]);
+});
+
 test("CET grades and scores stay paired across explicit score fields and the BOSS language row", async () => {
   const env = worker(() => { throw new Error("CET fields should be handled locally"); });
   const field = (fieldId, label, inputType, bossCet) => ({ fieldId, label, inputType, bossCet });
@@ -1111,6 +1215,16 @@ test("with resume values sent, an open question still takes only a resume item o
   assert.equal(valueOf(result, "self"), "踏实认真");
   assert.equal(valueOf(result, "city"), "虚构城");
   assert.equal(result.diagnostics.openUnanswered, 2);
+});
+
+test("mainland choice: an AI-proposed option cannot replace a missing resident ID", async () => {
+  const env = worker(() => [{ fieldId: "nation", ref: "r1", option: "中国大陆" }]);
+  const result = await env.run({
+    formFields: [{ fieldId: "nation", label: "国籍", inputType: "select", options: ["中国大陆", "中国香港", "其他"] }],
+    resumeFields: [{ group: "基本信息", key: "国籍", value: "中国" }],
+    sendValues: true
+  });
+  assert.equal(valueOf(result, "nation"), undefined);
 });
 
 test("#481 a model-proposed education option cannot discard the resume's unfinished status", async () => {
