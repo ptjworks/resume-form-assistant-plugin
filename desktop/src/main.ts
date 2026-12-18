@@ -47,6 +47,7 @@ import { BACKUP_LEAVE } from "./backup.ts";
 import { mountCloudBackup } from "./cloud-backup-ui.ts";
 import { mountSettingsNavigation } from "./settings-navigation.ts";
 import { mountAiReview, mountAiSettings } from "./ai/mount.tsx";
+import { mountOnboarding } from "./onboarding/mount.tsx";
 import { mountResume } from "./resume/mount.tsx";
 import { followRequestedViews } from "./open-view.ts";
 import type { ReminderCapability } from "./api.ts";
@@ -654,6 +655,8 @@ if (events?.listen) {
   });
 }
 
+let isOnboardingOpen = () => false;
+
 const inbox = mountInbox(command, {
   mountAi: (container, evidenceId, onConfirmed, options) =>
     mountAiReview(container, invoke ?? null, evidenceId, onConfirmed, options),
@@ -673,6 +676,7 @@ const inbox = mountInbox(command, {
           const payload = event?.payload;
           if (typeof payload !== "object" || payload === null) return;
           const paths = payload.paths ?? [];
+          if (isOnboardingOpen()) return;
           if (views.notes.classList.contains("hidden")) handle(paths);
           else if (paths.length) notes.nativeDrop();
         });
@@ -770,6 +774,20 @@ const refreshCloudBackup = mountCloudBackup(backupCommand, async () => {
 const showBackup = async () => { await Promise.all([refreshLocalBackup(), refreshCloudBackup()]); };
 void renderReminderSettings().catch(() => {});
 
+const helpGuideButton = document.getElementById("btn-help-guide");
+const onboarding = mountOnboarding(must("onboarding-root"), invoke ?? null, {
+  navigate: (route) => navigate(route),
+  selectSettingsTab: (tab) => settingsNavigation.select(tab),
+  refreshResume: () => resumeView.refresh(),
+  onGuideOpenChange: (open) => {
+    helpGuideButton?.classList.toggle("active", open);
+    helpGuideButton?.setAttribute("aria-expanded", String(open));
+  },
+});
+helpGuideButton?.addEventListener("click", () => onboarding.openGuide());
+document.getElementById("btn-replay-onboarding")?.addEventListener("click", () => onboarding.openWizard(0));
+isOnboardingOpen = () => onboarding.isOpen();
+
 /** 启动：先过平台步骤（显示开关、启动闸门），再走原有的启动流程。不用顶层 await。 */
 async function boot() {
   const accountListen = events?.listen;
@@ -821,6 +839,7 @@ async function boot() {
   setInterval(() => {
     refreshStatus().catch(() => {});
   }, 4000);
+  void onboarding.maybeAutoStart();
 }
 void boot();
 

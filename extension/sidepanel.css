@@ -64,6 +64,22 @@ button:disabled { cursor: not-allowed; }
 .dock-tabs button:hover { color: var(--ink); }
 .dock-tabs button[aria-selected="true"] { color: var(--ink); font-weight: 650; }
 .dock-tabs button[aria-selected="true"]::after { content: ""; position: absolute; right: 12px; bottom: -1px; left: 12px; height: 2px; border-radius: 2px; background: var(--accent); }
+#tab-mail[data-hint-dot="true"]::after { content: ""; position: absolute; top: 8px; right: 14px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-pale); }
+
+/* 侧边栏冒头轻气泡（纯色细边，无渐变、不挡页） */
+.hint-pop { position: relative; padding: 10px 11px; border: 1px solid var(--accent-line); border-radius: 10px; background: #f4faf8; color: var(--ink); font-size: 12px; line-height: 1.5; }
+.hint-pop--mail { flex: none; margin: 10px 14px 0; }
+.hint-pop--mail::before { content: ""; position: absolute; top: -6px; right: 34px; width: 10px; height: 10px; background: #f4faf8; border-top: 1px solid var(--accent-line); border-left: 1px solid var(--accent-line); transform: rotate(45deg); }
+.hint-pop--deep { margin-top: 2px; }
+.hint-pop__row { display: flex; align-items: flex-start; gap: 9px; }
+.hint-pop__mascot { flex: none; object-fit: contain; }
+.hint-pop__text { margin: 0; color: var(--ink); }
+.hint-pop__text strong { color: var(--accent-strong); }
+.hint-pop__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.hint-pop__actions button { min-height: 26px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--subtle); font-size: 11.5px; font-weight: 500; }
+.hint-pop__actions button:hover { border-color: var(--accent-line); color: var(--ink); }
+.hint-pop__actions .hint-pop__primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+.hint-pop__actions .hint-pop__primary:hover { border-color: var(--accent-hover); background: var(--accent-hover); color: #fff; }
 
 /* 同一位置的状态条：原因 + 可执行的下一步 */
 .status-strip { display: flex; align-items: flex-start; gap: 9px; flex: none; margin: 10px 14px 0; padding: 8px 10px; border: 1px solid; border-radius: 8px; font-size: 12px; line-height: 1.5; }

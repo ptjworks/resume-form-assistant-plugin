@@ -13,6 +13,10 @@
         <div class="brand">
           <img class="brand-mark" src="./src-tauri/icons/64x64.png" alt="" width="32" height="32" />
           <span class="brand-name">网申快填</span>
+          <a id="support-link" class="support-link" href="#support-payment-title">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>
+            支持开发
+          </a>
         </div>
         <nav class="nav" aria-label="主导航">
           <button type="button" data-route="applications" class="active" aria-current="page">投递</button>
@@ -26,12 +30,12 @@
           <span class="nav-indicator" aria-hidden="true"></span>
         </nav>
         <div class="topbar-actions">
-          <a id="support-link" class="support-link" href="#support-payment-title">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>
-            支持开发
-          </a>
           <button type="button" id="review-extension" class="topbar-review" title="在 Chrome 应用商店评价插件">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg>评价插件
+          </button>
+          <span class="topbar-actions-sep" aria-hidden="true"></span>
+          <button type="button" id="btn-help-guide" class="topbar-gear" aria-label="使用指南" title="使用指南">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.5a2.7 2.7 0 0 1 5.1.9c0 1.8-2.5 2.4-2.5 3.9"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none"/></svg>
           </button>
           <button type="button" id="platform-account-open" class="platform-account-trigger" data-state="guest" aria-label="账号" title="账号" data-platform="auth" data-platform-off>
             <span id="platform-account-top-avatar" class="platform-account-top-avatar" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
@@ -807,6 +811,7 @@
           </div>
         </section>
       </main>
+      <div id="onboarding-root"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
