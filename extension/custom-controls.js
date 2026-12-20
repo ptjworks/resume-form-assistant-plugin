@@ -974,7 +974,8 @@
       return { days, months: [], years: [], mode };
     }
     if (mode === 'month' && new Set(months.map(el => monthOf(el.textContent))).size === 12) return { days: [], months, years: [], mode };
-    if (mode === 'year' && years.length >= nodes.length * 0.6 && years.every(el => /^(?:19|20|21)/.test(trim(el.textContent)))) {
+    if (mode === 'year' && years.length >= nodes.length * 0.6 && new Set(years.map(el => yearOf(el.textContent))).size >= 6
+      && years.every(el => /^(?:19|20|21)/.test(trim(el.textContent)))) {
       return { days: [], months: [], years, mode };
     }
     return null;
@@ -1005,8 +1006,7 @@
     const marked = calendarGrid(inside);
     const candidates = marked.mode ? outside : outside.filter(el => !inTimeColumn(el));
     const inferred = !marked.mode && calendarGrid(candidates, true);
-    const grid = inferred || marked;
-    const inferredCells = inferred ? [...grid.days, ...grid.months, ...grid.years] : [];
+    const inferredCells = inferred ? [...inferred.days, ...inferred.months, ...inferred.years] : [];
     const headings = candidates.filter(el => !inferredCells.includes(el));
     const headYear = headings.find(el => yearOf(el.textContent));
     const headMonth = headings.find(el => monthOf(el.textContent));
@@ -1035,6 +1035,11 @@
       if (!dir || !level || inferredCells.some(cell => el.contains(cell))) return null;
       return { el, dir, level };
     }).filter(Boolean);
+    // 普通年份下拉也可能带日历类名。格子之外还要有年份标题或翻年按钮，才按年份面板选。
+    const plainYears = inferred?.mode === 'year' && !headYear
+      && !headings.some(el => /^\d{4}\s*-\s*\d{4}$/.test(trim(el.textContent)))
+      && !buttons.some(button => button.level === 'year');
+    const grid = inferred && !plainYears ? inferred : marked;
     const input = Array.from(layer.querySelectorAll('input')).find(el => h.visible(el) && !el.readOnly && !el.disabled
       && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || '')) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
     const days = cells(grid.days.filter(el => !otherMonth(el)), Number);

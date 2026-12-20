@@ -88,18 +88,52 @@ test("#744 a prev-month day is not a navigation button when switching months", a
   assert.deepEqual(h.clicks, ["10月", "9月", "5"]);
 });
 
-test("#744 a single year heading does not compete with the same year in the grid", async (t) => {
+function yearPanel(t, header, cells = divCells(10, i => 2019 + i)) {
   const h = genericDate(t);
   h.input.addEventListener("click", () => {
-    const layer = h.show(`<span>2026年</span><div class="years">${divCells(10, i => 2019 + i)}</div>`);
+    const layer = h.show(`${header}<div class="years">${cells}</div>`);
     layer.querySelector(".years").addEventListener("click", (event) => {
       h.input.value = event.target.textContent;
       layer.remove();
     });
   });
+  return h;
+}
+
+test("#744 a single year heading does not compete with the same year in the grid", async (t) => {
+  const h = yearPanel(t, "<span>2026年</span>");
   const result = await h.api.operate(h.target, "2026");
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(h.input.value, "2026");
+});
+
+test("#744 six copies of the same year do not make a year grid even with a range heading", async (t) => {
+  const h = yearPanel(t, "<span>2020-2029</span>", divCells(6, () => 2024));
+  const result = await h.api.operate(h.target, "2024");
+  assert.equal(result.reason, "unsupported_control");
+});
+
+test("#744 a plain list of years cannot commit just the year of a full date", async (t) => {
+  const h = yearPanel(t, "");
+  const result = await h.api.operate(h.target, "2024-02-29");
+  assert.equal(h.input.value, "");
+  assert.equal(result.reason, "unsupported_control");
+});
+
+test("#744 a spaced year range or a year navigation button identifies a div year grid", async (t) => {
+  for (const header of ['<span>2020 - 2029</span>', '<button type="button" class="prev-decade"></button>']) {
+    const h = yearPanel(t, header);
+    const result = await h.api.operate(h.target, "2024");
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(h.input.value, "2024");
+  }
+});
+
+test("#744 marked year cells need no heading or navigation button", async (t) => {
+  const h = yearPanel(t, "", Array.from({ length: 6 }, (_, i) => `<span role="gridcell">${2020 + i}</span>`).join(""));
+  const result = await h.api.operate(h.target, "2024");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2024");
 });
 
 test("#744 time columns do not compete with the same day inside a datetime panel", async (t) => {
