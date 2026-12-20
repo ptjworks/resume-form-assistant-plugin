@@ -108,7 +108,7 @@ test("#744 the focus fallback finds a nested div calendar without scanning a dis
   const result = await h.api.operate(h.target, "2026");
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(h.input.value, "2026");
-  assert.equal(queries.mock.calls.filter(call => call.arguments[0] === "*").length, 0);
+  assert.equal(queries.mock.calls.length, 0);
 });
 
 function yearPanel(t, header, cells = divCells(10, i => 2019 + i)) {
@@ -128,6 +128,14 @@ test("#744 a single year heading does not compete with the same year in the grid
   const result = await h.api.operate(h.target, "2026");
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(h.input.value, "2026");
+});
+
+test("#744 a separately grouped year before the displayed decade remains selectable", async (t) => {
+  const cells = `<div><span>2019</span></div><div>${divCells(10, i => 2019 + i)}</div>`;
+  const h = yearPanel(t, "<span>2020-2029</span>", cells);
+  const result = await h.api.operate(h.target, "2019");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2019");
 });
 
 for (const [name, cells] of [
