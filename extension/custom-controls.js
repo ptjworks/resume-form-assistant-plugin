@@ -917,6 +917,7 @@
   // 资料只有年月、日历要选到日时选 1 号，并告诉宿主（dayDefaulted），结果里写明。
   const PRESENT = /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i;
   const CN_MONTHS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
+  const YEAR_RANGE = /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/;
   const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
   // iView 的日期格是 span > em。周数的格子和日期用同一个基类，不能当成具体某天。
   const CALENDAR_CELL = 'td, [role="gridcell"], .ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)';
@@ -966,6 +967,13 @@
     if (infer && years.length >= 6) {
       const numbers = years.filter(el => !trim(el.textContent).endsWith('年'));
       if (numbers.length === years.length - 1) years = numbers;
+      else if (years.length > 6) {
+        // 同一容器的年份在文档顺序里连续，唯一的组外标题只能在首尾。用第二个年份定位格子组，跳过单格包装。
+        const parent = years[1].parentElement;
+        const group = parent.childElementCount === 1 ? parent.parentElement : parent;
+        const cells = years.filter(el => group.contains(el));
+        if (cells.length === years.length - 1) years = cells;
+      }
     }
     const mode = days.length >= 28 ? 'date' : months.length >= 12 ? 'month' : years.length >= 6 ? 'year' : '';
     if (!infer) return { days, months, years, mode };
@@ -1039,9 +1047,9 @@
     }).filter(Boolean);
     // 年、月下拉也可能带日历类名。推断面板还要有年份标题或翻年按钮，只有年份表接受范围标题。
     const noYear = !headYear && !headBoth?.y && !buttons.some(button => button.level === 'year');
+    const hasYearRange = headings.some(el => YEAR_RANGE.test(trim(el.textContent)));
     const plainMonths = inferred?.mode === 'month' && noYear;
-    const plainYears = inferred?.mode === 'year' && noYear
-      && !headings.some(el => /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/.test(trim(el.textContent)));
+    const plainYears = inferred?.mode === 'year' && noYear && !hasYearRange;
     const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
     const input = Array.from(layer.querySelectorAll('input')).find(el => h.visible(el) && !el.readOnly && !el.disabled
       && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || '')) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
@@ -1055,6 +1063,7 @@
       // 本月标成选中的日子。
       picked: days.filter(cell => pickedCell(cell.node)).map(cell => cell.value),
       headYear: headYear ? yearOf(headYear.textContent) : headBoth?.y || 0, headYearNode: headYear || null,
+      hasYearRange,
       headMonth: headMonth ? monthOf(headMonth.textContent) : headBoth?.m || 0, headMonthNode: headMonth || null,
       // 格子以外的字（标题、按钮）：年月认不出时，拿它看日历有没有动。
       head: headings.map(el => trim(el.textContent)).join('|'),
@@ -1094,15 +1103,13 @@
     const found = Array.from(doc.querySelectorAll('[class]')).filter(el => CALENDAR_CLASS.test(String(el.getAttribute('class')))
       && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el))
       && !staleLayer(el, info));
-    const nearbyPanels = panels => {
-      const outer = panels.filter(el => !panels.some(other => other !== el && other.contains(el)));
-      return outer.filter(el => near(el.getBoundingClientRect()));
-    };
+    const outermost = panels => panels.filter(el => !panels.some(other => other !== el && other.contains(el)));
+    const isNear = el => near(el.getBoundingClientRect());
     // 附近没有带标记格子的面板时才推断，避免页面上的日期筛选表干扰已识别的日历。
     const marked = [], unmarked = [];
     for (const el of found) (el.querySelector(CALENDAR_CELL) ? marked : unmarked).push(el);
-    const known = nearbyPanels(marked);
-    const nearby = known.length ? known : nearbyPanels(unmarked.filter(el => calendarView(el, h).mode));
+    const known = outermost(marked).filter(isNear);
+    const nearby = known.length ? known : outermost(unmarked.filter(el => isNear(el) && calendarView(el, h).mode));
     return nearby.length === 1 ? nearby[0] : null;
   }
   async function pickIviewDate(ctx, raw, h, info, state) {
@@ -1318,7 +1325,7 @@
         emptySince = undefined;
         return false;
       }
-      if (view.headYear || view.headMonth || view.dayCells || view.months.length || view.years.length) {
+      if (view.headYear || view.headMonth || view.hasYearRange || view.dayCells || view.months.length || view.years.length) {
         sawContent = true;
         return false;
       }
