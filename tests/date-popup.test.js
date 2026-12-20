@@ -28,6 +28,114 @@ function scanned(doc, label) {
 }
 const pad = (n) => String(n).padStart(2, "0");
 
+function genericDate(t) {
+  const h = load('<label>出生日期<span class="custom-date-picker"><input readonly placeholder="请选择日期"></span></label>');
+  t.after(() => h.w.close());
+  const target = scanner.scanPage(h.doc, { isVisible: visible }).controls[0];
+  assert.equal(target.pickerType, "generic");
+  const input = target.element;
+  let layer;
+  const show = (html, className = "custom-calendar") => {
+    layer?.remove();
+    layer = h.doc.createElement("div");
+    layer.className = className;
+    layer.innerHTML = html;
+    h.doc.body.append(layer);
+    return layer;
+  };
+  input.addEventListener("keydown", (event) => { if (event.key === "Escape") layer?.remove(); });
+  return { ...h, input, target: { ...target, controlKind: "date" }, show };
+}
+
+const divCells = (count, label) => Array.from({ length: count }, (_, i) => `<div><span>${label(i + 1)}</span></div>`).join("");
+
+function divCalendar(t) {
+  const h = genericDate(t), clicks = [];
+  let y = 2026, m = 10;
+  const render = (mode) => {
+    const html = mode === "year" ? `<span>2020-2029</span>${divCells(10, i => 2019 + i)}`
+      : mode === "month" ? `<span>${y}年</span>${divCells(12, i => i + "月")}`
+      : `<span>${y}年</span><span>${m}月</span><div class="prev-month"><span>29</span></div>${divCells(new Date(y, m, 0).getDate(), String)}`;
+    const layer = h.show(html);
+    layer.addEventListener("click", (event) => {
+      const text = event.target.textContent;
+      clicks.push(text);
+      if (text.endsWith("年")) return render("year");
+      if (mode === "day" && text.endsWith("月")) return render("month");
+      if (mode === "year") { y = Number(text); return render("month"); }
+      if (mode === "month") { m = parseInt(text, 10); return render("day"); }
+      if (event.target.closest(".prev-month")) return;
+      h.input.value = `${y}-${pad(m)}-${pad(text)}`;
+      layer.remove();
+    });
+  };
+  h.input.addEventListener("focus", () => render("day"));
+  return { ...h, clicks };
+}
+
+test("#744 a read-only calendar with div/span cells can replace the whole panel between year, month and day", async (t) => {
+  const h = divCalendar(t);
+  const result = await h.api.operate(h.target, "2024-02-29");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.clicks, ["2026年", "2024", "2月", "29"]);
+  assert.equal(h.input.value, "2024-02-29");
+});
+
+test("#744 a prev-month day is not a navigation button when switching months", async (t) => {
+  const h = divCalendar(t);
+  const result = await h.api.operate(h.target, "2026-09-05");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.clicks, ["10月", "9月", "5"]);
+});
+
+test("#744 a numeric dropdown without a calendar title is never used to pick a date", async (t) => {
+  const h = genericDate(t), clicks = [];
+  h.input.addEventListener("click", () => {
+    h.show(divCells(31, String), "rank-dropdown").addEventListener("click", (event) => clicks.push(event.target.textContent));
+  });
+  const result = await h.api.operate(h.target, "2024-02-12");
+  assert.equal(result.reason, "unsupported_control");
+  assert.equal(result.observed.popupRole, "component");
+  assert.deepEqual(clicks, []);
+});
+
+test("#744 a calendar recognized by content still respects a disabled day wrapper", async (t) => {
+  const h = genericDate(t), clicks = [];
+  h.input.addEventListener("click", () => {
+    const layer = h.show(`<span>2024年2月</span>${divCells(28, String)}<div aria-disabled="true"><span>29</span></div>`, "popup");
+    layer.addEventListener("click", (event) => clicks.push(event.target.textContent));
+  });
+  const result = await h.api.operate(h.target, "2024-02-29");
+  assert.equal(result.reason, "no_option_match");
+  assert.deepEqual(clicks, []);
+});
+
+test("#744 a calendar class alone does not spend the full mode wait on an unrecognizable popup", async (t) => {
+  const h = genericDate(t);
+  h.input.addEventListener("click", () => h.show(divCells(31, String)));
+  const result = await h.api.operate(h.target, "2024-02-12");
+  assert.equal(result.reason, "unsupported_control");
+  assert.equal(result.observed.popupRole, "calendar");
+  const { waitMs, openMs } = result.observed.shape;
+  assert.ok(waitMs - openMs < 1000, `waited ${waitMs - openMs}ms for the mode`);
+});
+
+test("#744 the opening animation can reveal the title first and the cells later", async (t) => {
+  const h = genericDate(t);
+  h.input.addEventListener("click", () => {
+    const layer = h.show("<span>一</span><span>二</span>");
+    h.w.setTimeout(() => { layer.innerHTML = "<span>2024 年 2 月</span>"; }, 200);
+    h.w.setTimeout(() => { layer.insertAdjacentHTML("beforeend", divCells(29, String)); }, 800);
+    layer.addEventListener("click", (event) => {
+      h.input.value = `2024-02-${pad(event.target.textContent)}`;
+      layer.remove();
+    });
+  });
+  const result = await h.api.operate(h.target, "2024-02-12");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2024-02-12");
+});
+
 // ant-design-vue 1.x / antd 3 的 DatePicker（span.ant-calendar-picker，扫描时是通用下拉）：点框打开挂在 body 下的日历，
 // 日历上面有能打字的日期框。今天固定为 2026-10-22。
 // lag：打的字过多久才交给日历（Vue 2 要过一拍，antd 3 的 React 是同步的，给 null）。
