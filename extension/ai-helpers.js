@@ -793,17 +793,25 @@
 
   function educationRecords(resume, recordKeys = null) {
     const records = new Map();
+    const expected = new Set();
     for (const [i, field] of resume.entries()) {
-      const group = EDUCATION_GROUP.exec(String(field.group ?? "").normalize("NFKC").trim());
-      if (!group || !String(field.value ?? "").trim()) continue;
+      if (!String(field.value ?? "").trim()) continue;
+      const groupName = String(field.group ?? "").normalize("NFKC").trim();
+      const group = EDUCATION_GROUP.exec(groupName);
       const key = String(field.key ?? "").normalize("NFKC").trim();
-      const named = /^(.{2,60}(?:大学|学院|学校|中学|研究院|研究所))(?:教育经历|教育背景|学习经历)\s*[-_:：]\s*(.+)$/.exec(key);
       // 多行按资料目录的编号配对，同校的两段（字段名带「 (2)」）也各有自己的编号。
       const numbered = EDUCATION_NUMBERED.exec(recordKeys ? recordKeys[i].normalize("NFKC").trim() : key);
-      if (group[2] && numbered && group[2] !== numbered[1]) continue;
+      if (!group || group[2] && numbered && group[2] !== numbered[1]) {
+        // 「教育」等分组认不出段号或编号冲突时，不能断定后面的卡片是多余的。
+        if (recordKeys && (numbered || groupName !== "教育补充" && sectionLabels(groupName).includes("教育经历"))) return [];
+        continue;
+      }
+      const named = /^(.{2,60}(?:大学|学院|学校|中学|研究院|研究所))(?:教育经历|教育背景|学习经历)\s*[-_:：]\s*(.+)$/.exec(key);
       const ordinal = group[2] || numbered?.[1] || "";
       const bySchool = named && !(recordKeys && numbered);
       const id = bySchool ? `school:${group[2]}:${normalizeText(named[1])}` : `${group[1]}:${ordinal}`;
+      // 先按分组或字段名记下这一段，哪怕里面只有「专业方向」这类不认识的题。
+      if (recordKeys) expected.add(id);
       const add = (role, value) => {
         if (!value) return;
         if (!records.has(id)) records.set(id, { index: Number(ordinal) });
@@ -833,7 +841,7 @@
       } else if (EDUCATION_START.test(detail)) add("start", educationDate(date));
       else if (EDUCATION_END.test(detail)) add("end", educationDate(date, true));
     }
-    return [...records.values()];
+    return expected.size > records.size ? [] : [...records.values()];
   }
 
   const EDUCATION_RANKS = ["", "大专", "本科", "硕士", "博士"];
@@ -941,7 +949,7 @@
 
   function educationCardField(field) {
     if (!Number.isInteger(field.recordIndex) || field.recordIndex < 1) return false;
-    const group = /^教育(?:经历|背景|经验)\s*(\d*)$/.exec(String(field.group ?? "").trim());
+    const group = /^教育(?:经历|背景|经验)\s*(\d*)$/.exec(String(field.group ?? "").normalize("NFKC").trim());
     return group && (!group[1] || Number(group[1]) === field.recordIndex);
   }
 
@@ -961,7 +969,7 @@
   }
 
   // #746 只认扫描器按整条经历给的行号。同名题各自的 repeatIndex 遇到缺题会错位。
-  function repeatedEducationMatches(fields, resume, catalog, extraIds) {
+  function repeatedEducationMatches(fields, resume, catalog, extraIds, pageFields) {
     const records = educationRowsForFilling(resume, catalog.recordKeys);
     if (!records.length || catalog.counts.get("教育经历") > records.length) return [];
     // 单段旧模板可以没有编号。多段编号有重叠或缺口、同一段读到不同学校时不猜。
@@ -969,37 +977,36 @@
     if (records.length === 1 && !records[0].index) records[0].index = 1;
     if (records.some((record, i) => record.index !== i + 1 || !record.school && sourcesOf(record, "school").length)) return [];
 
-    const rows = new Map();
+    // 补填时「专业」和新出现的「专业名称」要在整张卡片里一起数。
+    // worker 只收到整页标签时，分不清重复题在哪一张卡片，留给 AI。
+    const pageCards = pageFields.filter(educationCardField);
+    const slot = (field, role) => pageCards.length ? `${field.recordIndex}:${role}` : role;
+    const counts = new Map();
+    for (const field of pageCards.length ? pageCards : pageFields) {
+      const key = slot(field, educationFieldRole(field));
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const matches = [];
     for (const field of fields) {
       if (field.recordIndex > records.length) {
         extraIds.add(field.fieldId);
         continue;
       }
-      const role = educationFieldRole(field);
-      if (!role) continue;
-      if (!rows.has(field.recordIndex)) rows.set(field.recordIndex, new Map());
-      const row = rows.get(field.recordIndex);
-      // 同一条里有两个「专业」时，不能确定要填哪一个。
-      row.set(role, row.has(role) ? null : field);
-    }
-    const matches = [];
-    for (const [index, row] of rows) {
-      const record = records[index - 1];
+      const question = educationFieldRole(field);
+      if (!question || counts.get(slot(field, question)) !== 1) continue;
+      const record = records[field.recordIndex - 1];
       const { start, end } = record;
-      for (const [question, field] of row) {
-        if (!field) continue;
-        // 毕业时间和区间的结束框可以同时出现，「至今」不是毕业日期。
-        if (question === "graduation" && end === "至今") continue;
-        const role = question === "graduation" ? "end" : question;
-        if (["start", "end", "range"].includes(role) && start && end && end !== "至今"
-          && start > end && !start.startsWith(`${end}-`)) continue;
-        const range = role === "range";
-        if (range && (!start || !end)) continue;
-        const value = range ? `${start} - ${end}` : record[role];
-        if (!value) continue;
-        const sources = range ? [...new Set([...sourcesOf(record, "start"), ...sourcesOf(record, "end")])] : sourcesOf(record, role);
-        matches.push({ fieldId: field.fieldId, value: choiceValue(field, value), sources });
-      }
+      // 毕业时间和区间的结束框可以同时出现，「至今」不是毕业日期。
+      if (question === "graduation" && end === "至今") continue;
+      const role = question === "graduation" ? "end" : question;
+      if (["start", "end", "range"].includes(role) && start && end && end !== "至今"
+        && start > end && !start.startsWith(`${end}-`)) continue;
+      const range = role === "range";
+      if (range && (!start || !end)) continue;
+      const value = range ? `${start} - ${end}` : record[role];
+      if (!value) continue;
+      const sources = range ? [...new Set([...sourcesOf(record, "start"), ...sourcesOf(record, "end")])] : sourcesOf(record, role);
+      matches.push({ fieldId: field.fieldId, value: choiceValue(field, value), sources });
     }
     return matches;
   }
@@ -1237,7 +1244,7 @@
       && !cetIds.has(field.fieldId));
     const cards = general.filter(educationCardField);
     let records = cards.length ? resumeRecords(resume) : null;
-    const cardMatches = cards.length ? filterValidMatches(cards, repeatedEducationMatches(cards, resume, records, extraIds)) : [];
+    const cardMatches = cards.length ? filterValidMatches(cards, repeatedEducationMatches(cards, resume, records, extraIds, pageFields)) : [];
     const reserved = new Set([...extraIds, ...cardMatches.map(match => match.fieldId)]);
     const forms = general.filter(field => !reserved.has(field.fieldId));
     const fieldById = new Map(safe.map((field) => [field.fieldId, field]));

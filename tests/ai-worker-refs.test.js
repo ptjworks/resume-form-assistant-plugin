@@ -385,6 +385,54 @@ test("#746 education numbering in resume group names also identifies the source 
   assert.equal(result.diagnostics.missReasons.other, "wrong_record");
 });
 
+for (const [group, key] of [
+  ["教育经历2", "专业方向"], ["教育背景", "教育背景2-专业方向"], ["教育", "专业方向"], ["教育经历", "专业方向"]
+]) {
+  test(`#746 an unparsed education entry (${group} / ${key}) must not exclude the second card from AI`, async () => {
+    const formFields = [
+      { fieldId: "school", group: "教育经历 1", recordIndex: 1, label: "学校", inputType: "text" },
+      { fieldId: "focus", group: "教育经历 2", recordIndex: 2, label: "专业方向", inputType: "text" }
+    ];
+    const resumeFields = [
+      { group: "教育经历1", key: "学校", value: "清河大学" },
+      { group, key, value: "人工智能" }
+    ];
+    const env = worker();
+    const result = await env.run({ formFields, resumeFields });
+    assert.deepEqual(env.calls.flatMap(fieldsOf).map(field => field.fieldId), ["school", "focus"]);
+    assert.equal(result.diagnostics.ruleMatches, 0);
+  });
+}
+
+test("#746 a full-width card number uses the correct record despite extra details in an identified row", async () => {
+  const formFields = [{ fieldId: "major", group: "教育经历２", recordIndex: 2, label: "专业", inputType: "text" }];
+  const resumeFields = [...educationResume,
+    { group: "教育经历", key: "教育经历2-专业方向", value: "金融学" },
+    { group: "教育补充", key: "最高学历", value: "硕士" }
+  ];
+  const result = await worker().run({ formFields, resumeFields });
+  assert.deepEqual(result.matches, [{ fieldId: "major", value: "经济学" }]);
+  assert.equal(result.diagnostics.aiFields, 0);
+});
+
+test("#746 catch-up counts equivalent education questions on the whole card, independently per row", () => {
+  const profile = require("../extension/profile-fields.js");
+  const old = { fieldId: "old", group: "教育经历 1", recordIndex: 1, label: "专业", inputType: "text" };
+  const added = [
+    { ...old, fieldId: "again", label: "专业名称" },
+    { ...old, fieldId: "other", group: "教育经历 2", recordIndex: 2, label: "专业名称" }
+  ];
+  assert.deepEqual(helpers.localRuleMatches(added, educationResume, profile, [old, ...added]),
+    [{ fieldId: "other", value: "经济学" }]);
+});
+
+test("#746 a catch-up worker with only page labels cannot rematch a duplicate major", async () => {
+  const formFields = [{ fieldId: "again", group: "教育经历 1", recordIndex: 1, label: "专业名称", inputType: "text" }];
+  const env = worker();
+  await env.run({ formFields, resumeFields: educationResume, pageLabels: ["专业", "专业名称"] });
+  assert.deepEqual(env.calls.flatMap(fieldsOf).map(field => field.fieldId), ["again"]);
+});
+
 test("#746 duplicate roles, ambiguous choices, conflicting dates and unrelated groups are not filled locally", async () => {
   const formFields = ["专业", "专业名称", "学历", "起止时间", "毕业时间", "学校"].map(label => ({
     fieldId: label, label, group: label === "学校" ? "家庭成员 1" : "教育经历 1", recordIndex: 1,
