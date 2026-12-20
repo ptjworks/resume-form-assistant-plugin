@@ -785,25 +785,34 @@
     return [...(RECORD_SOURCES.get(record)?.get(role) || [])];
   }
 
-  function educationRecords(resume) {
+  const EDUCATION_PERIOD = /^(?:时间|时间段|起止(?:日期|时间)|在校时间|就读时间|教育时间|学习时间)$/;
+  const EDUCATION_START = /^(?:开始|入学|入读)(?:时间|日期|年月)$/;
+  const EDUCATION_END = /^(?:结束|毕业|离校)(?:时间|日期|年月)$/;
+  const EDUCATION_GROUP = /^(教育经历|教育背景|学习经历)\s*(\d*)$/;
+  const EDUCATION_NUMBERED = /^(?:教育经历|教育背景|学习经历|教育)\s*(\d+)\s*[-_:：]?\s*(.+)$/;
+
+  function educationRecords(resume, recordKeys = null) {
     const records = new Map();
-    for (const field of resume) {
-      const group = /^(教育经历|教育背景|学习经历)\s*(\d*)$/.exec(String(field.group ?? "").normalize("NFKC").trim());
+    for (const [i, field] of resume.entries()) {
+      const group = EDUCATION_GROUP.exec(String(field.group ?? "").normalize("NFKC").trim());
       if (!group || !String(field.value ?? "").trim()) continue;
       const key = String(field.key ?? "").normalize("NFKC").trim();
       const named = /^(.{2,60}(?:大学|学院|学校|中学|研究院|研究所))(?:教育经历|教育背景|学习经历)\s*[-_:：]\s*(.+)$/.exec(key);
-      const numbered = /^(?:教育经历|教育背景|学习经历|教育)\s*(\d+)\s*[-_:：]?\s*(.+)$/.exec(key);
+      // 多行按资料目录的编号配对，同校的两段（字段名带「 (2)」）也各有自己的编号。
+      const numbered = EDUCATION_NUMBERED.exec(recordKeys ? recordKeys[i].normalize("NFKC").trim() : key);
       if (group[2] && numbered && group[2] !== numbered[1]) continue;
-      const id = named ? `school:${group[2]}:${normalizeText(named[1])}` : `${group[1]}:${group[2] || numbered?.[1] || ""}`;
+      const ordinal = group[2] || numbered?.[1] || "";
+      const bySchool = named && !(recordKeys && numbered);
+      const id = bySchool ? `school:${group[2]}:${normalizeText(named[1])}` : `${group[1]}:${ordinal}`;
       const add = (role, value) => {
         if (!value) return;
-        if (!records.has(id)) records.set(id, {});
+        if (!records.has(id)) records.set(id, { index: Number(ordinal) });
         const record = records.get(id);
         if (!record[role]) record[role] = new Set();
         record[role].add(value);
         addSource(record, role, field);
       };
-      const detail = named?.[2] || numbered?.[2] || key;
+      const detail = bySchool ? named[2] : numbered?.[2] || key;
       const raw = String(field.value).normalize("NFKC").trim();
       const date = toHalfWidth(field.value).trim().replace(/\s*\((?:全日制|非全日制)\)$/, "");
       if (named) add("school", named[1]);
@@ -814,15 +823,15 @@
         if (degree && (degree[1] || degree[2] === "学士" || degree[3])) add("degreeInLevel", raw);
         else add("level", raw);
       } else if (role) add(role, raw);
-      else if (/^(?:时间|时间段|起止(?:日期|时间)|在校时间|就读时间|教育时间|学习时间)$/.test(detail)) {
+      else if (EDUCATION_PERIOD.test(detail)) {
         const parts = rangeDateParts(date);
         if (parts) {
           const start = educationDate(parts[0]);
           const end = educationDate(parts[1], true);
           if (start && end) { add("start", start); add("end", end); }
         }
-      } else if (/^(?:开始|入学|入读)(?:时间|日期|年月)$/.test(detail)) add("start", educationDate(date));
-      else if (/^(?:结束|毕业|离校)(?:时间|日期|年月)$/.test(detail)) add("end", educationDate(date, true));
+      } else if (EDUCATION_START.test(detail)) add("start", educationDate(date));
+      else if (EDUCATION_END.test(detail)) add("end", educationDate(date, true));
     }
     return [...records.values()];
   }
@@ -831,9 +840,9 @@
   const degreeLevel = degree => degree === "学士" ? "本科" : degree;
   const onlyValue = values => values?.size === 1 ? [...values][0] : undefined;
 
-  function educationRowsForFilling(resume) {
-    const records = educationRecords(resume).map(parts => {
-      const { degreeInLevel, ...local } = parts;
+  function educationRowsForFilling(resume, recordKeys = null) {
+    const records = educationRecords(resume, recordKeys).map(parts => {
+      const { index, degreeInLevel, ...local } = parts;
       const record = Object.fromEntries(Object.entries(local).map(([role, values]) => [role, onlyValue(values)]));
       const legacyDegree = onlyValue(degreeInLevel);
       const degree = educationDegree(legacyDegree);
@@ -849,7 +858,7 @@
         if (!sameDegree) record.degree = undefined;
         else if (!explicit[1] && usableLegacyDegree) record.degree = legacyDegree;
       }
-      const row = { ...record, hasDegree: Boolean(parts.degree || degreeInLevel) };
+      const row = { ...record, index, hasDegree: Boolean(parts.degree || degreeInLevel) };
       // 来源跟着值走：学历、学位取自学历栏里存的学位时，来源是那一项。
       for (const role of Object.keys(local)) addSource(row, role, ...sourcesOf(parts, role));
       if (!parts.level && degree?.[2] === "学士") addSource(row, "level", ...sourcesOf(parts, "degreeInLevel"));
@@ -928,6 +937,71 @@
     if (!from || !to || (to !== "至今" && from > to && !from.startsWith(`${to}-`))) return [];
     return [{ fieldId: start.fieldId, value: from, sources: sourcesOf(records[0], "start") },
       { fieldId: end.fieldId, value: to, sources: sourcesOf(records[0], "end") }];
+  }
+
+  function educationCardField(field) {
+    if (!Number.isInteger(field.recordIndex) || field.recordIndex < 1) return false;
+    const group = /^教育(?:经历|背景|经验)\s*(\d*)$/.exec(String(field.group ?? "").trim());
+    return group && (!group[1] || Number(group[1]) === field.recordIndex);
+  }
+
+  function educationFieldRole(field) {
+    const label = normalizeText(field.label);
+    if (Object.hasOwn(EDUCATION_KEYS, label) && EDUCATION_KEYS[label] !== "degree") return EDUCATION_KEYS[label];
+    if (/^(?:毕业|就读)院校$/.test(label)) return "school";
+    if (label === "所学专业") return "major";
+    if (EDUCATION_START.test(label)) return "start";
+    if (EDUCATION_END.test(label)) return label.startsWith("毕业") ? "graduation" : "end";
+    // 扫描器把共用题目的两个框标成「起止时间（开始）」「起止时间（结束）」。
+    const period = label.replace(/(?:开始|结束)$/, "");
+    if (!EDUCATION_PERIOD.test(period)) return "";
+    if (period !== label) return label.endsWith("开始") ? "start" : "end";
+    return /^起止/.test(label) && (!field.inputType || ["text", "textarea"].includes(field.inputType)
+      || field.pickerType === "iview") ? "range" : "";
+  }
+
+  // #746 只认扫描器按整条经历给的行号。同名题各自的 repeatIndex 遇到缺题会错位。
+  function repeatedEducationMatches(fields, resume, catalog, extraIds) {
+    const records = educationRowsForFilling(resume, catalog.recordKeys);
+    if (!records.length || catalog.counts.get("教育经历") > records.length) return [];
+    // 单段旧模板可以没有编号。多段编号有重叠或缺口、同一段读到不同学校时不猜。
+    records.sort((a, b) => a.index - b.index);
+    if (records.length === 1 && !records[0].index) records[0].index = 1;
+    if (records.some((record, i) => record.index !== i + 1 || !record.school && sourcesOf(record, "school").length)) return [];
+
+    const rows = new Map();
+    for (const field of fields) {
+      if (field.recordIndex > records.length) {
+        extraIds.add(field.fieldId);
+        continue;
+      }
+      const role = educationFieldRole(field);
+      if (!role) continue;
+      if (!rows.has(field.recordIndex)) rows.set(field.recordIndex, new Map());
+      const row = rows.get(field.recordIndex);
+      // 同一条里有两个「专业」时，不能确定要填哪一个。
+      row.set(role, row.has(role) ? null : field);
+    }
+    const matches = [];
+    for (const [index, row] of rows) {
+      const record = records[index - 1];
+      const { start, end } = record;
+      for (const [question, field] of row) {
+        if (!field) continue;
+        // 毕业时间和区间的结束框可以同时出现，「至今」不是毕业日期。
+        if (question === "graduation" && end === "至今") continue;
+        const role = question === "graduation" ? "end" : question;
+        if (["start", "end", "range"].includes(role) && start && end && end !== "至今"
+          && start > end && !start.startsWith(`${end}-`)) continue;
+        const range = role === "range";
+        if (range && (!start || !end)) continue;
+        const value = range ? `${start} - ${end}` : record[role];
+        if (!value) continue;
+        const sources = range ? [...new Set([...sourcesOf(record, "start"), ...sourcesOf(record, "end")])] : sourcesOf(record, role);
+        matches.push({ fieldId: field.fieldId, value: choiceValue(field, value), sources });
+      }
+    }
+    return matches;
   }
 
   function educationDate(value, allowPresent = false) {
@@ -1154,13 +1228,18 @@
     });
   }
 
-  function localRuleMatches(formFields, resumeFields, profile, pageFields = formFields) {
+  function localRuleMatches(formFields, resumeFields, profile, pageFields = formFields, { extraIds = new Set(), local } = {}) {
     const safe = formFields.filter((field) => !isSecretFormField(field, profile));
     const resume = resumeFields.filter((field) => isSafeResumeField(field, profile));
     const cet = filterValidMatches(safe, cetMatches(safe, resume));
     const cetIds = new Set(cet.map(match => match.fieldId));
-    const forms = safe.filter(field => !field.educationRange && !field.bossEducation && !field.bossWork
+    const general = safe.filter(field => !field.educationRange && !field.bossEducation && !field.bossWork
       && !cetIds.has(field.fieldId));
+    const cards = general.filter(educationCardField);
+    let records = cards.length ? resumeRecords(resume) : null;
+    const cardMatches = cards.length ? filterValidMatches(cards, repeatedEducationMatches(cards, resume, records, extraIds)) : [];
+    const reserved = new Set([...extraIds, ...cardMatches.map(match => match.fieldId)]);
+    const forms = general.filter(field => !reserved.has(field.fieldId));
     const fieldById = new Map(safe.map((field) => [field.fieldId, field]));
     const dateChecked = (list) => list.map((match) => {
       if (match.blocked) return match;
@@ -1171,7 +1250,7 @@
     });
     const rules = dateChecked([...filterValidMatches(forms, ruleBasedMatches(forms, resume)),
       ...educationRangeMatches(safe, resume), ...bossEducationMatches(safe, resume), ...bossWorkMatches(safe, resume),
-      ...cet]);
+      ...cet, ...cardMatches]);
     const taken = new Set(rules.map((match) => match.fieldId));
     const profileRules = filterValidMatches(forms, exactProfileMatches(forms, resume, profile, taken, pageFields), resume);
     profileRules.forEach(match => taken.add(match.fieldId));
@@ -1185,8 +1264,7 @@
     // #649 第 2 批、#670：本地规则的结果也过 writeCheck。来源是规则自己带的资料项（sources），不按值反查：值换了写法（日期、选项）
     // 也照样数条数，别的资料项碰巧是同一个值也不替真正的来源放行。按号码推出来的证件类型这类不取自哪一项的，来源是空的，只看题目和值本身。
     // 用户保存过、题目原样对得上的回答（saved）照填。拦下的题不算本地填了，照常交给 AI，AI 的结果在 refMatches 里再核对一遍。
-    let records = null;
-    const context = { pageSections: experienceSectionsOf(pageFields), resumeFields: resume };
+    const context = { pageSections: experienceSectionsOf(pageFields), resumeFields: resume, counts: records?.counts };
     const checked = (list) => list.filter((match) => {
       if (match.blocked) return true;
       const sources = (match.sources || []).filter(Boolean);
@@ -1198,7 +1276,13 @@
       if (!sources.length) return !writeCheck(field, [], match.value, context);
       // 来源有几项时和原来一样，有一项过得了就放行：几项常是替代关系（同键同值的两条、证书和语言能力里各一份成绩），
       // 学校名取自这一段的每一项，学校名下存的联系电话不该替学校那项拦下学校。
-      return sources.some((source) => !writeCheck(field, [{ ...source, record: records.records.get(source) || null }], match.value, context));
+      return sources.some(source => {
+        const item = { ...source, record: records.records.get(source) || null };
+        if (writeCheck(field, [item], match.value, context)) return false;
+        // 网页先填的答案已按行确定。worker 核对同卡的 AI 答案时也要知道它们取自哪一段。
+        if (local && reserved.has(match.fieldId)) local.push({ fieldId: match.fieldId, local: true, sources: [item] });
+        return true;
+      });
     });
     const combined = [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
     const completed = completeGpaMatches(safe, combined, new Set(combined.map((match) => match.fieldId)), context);
@@ -1458,7 +1542,7 @@
       if (!seen.has(record.label)) seen.set(record.label, new Set());
       seen.get(record.label).add(JSON.stringify([String(field?.group ?? ""), record.index]));
     });
-    return { records, counts: new Map([...seen].map(([label, indexes]) => [label, indexes.size])) };
+    return { records, recordKeys: keys, counts: new Map([...seen].map(([label, indexes]) => [label, indexes.size])) };
   }
 
   // 网页上分开设了实习、工作两栏中的哪几栏（和 ai-worker 的 pageSections 同一口径）。
@@ -1636,37 +1720,52 @@
   const CARD_ANCHOR = /公司|单位|雇主|学校|院校|大学|项目名|(?:奖项|获奖|奖励|荣誉|证书|竞赛|比赛|论文|专利|课题|活动)名称?\s*$|^\s*名称\s*$|\bemployer\b|\bcompany\b|\bschool\b|\buniversity\b|\binstitution\b|\b(?:project|award|honou?r|prize|certificate|certification)\s*(?:name|title)\b/i;
   function mixedRecordFields(fields, entries, context = {}) {
     const byId = new Map((fields || []).map((field) => [field?.fieldId, field]));
+    // 旧模板也会把行号写在分组（教育经历2 / 专业）。只在核对卡片时补上，不改原有规则的条数判断。
+    const hasLocal = entries?.some(entry => entry.local);
+    const withRecord = source => {
+      if (!hasLocal || source?.record) return source;
+      const group = EDUCATION_GROUP.exec(String(source?.group ?? "").normalize("NFKC").trim());
+      const index = group && (group[2] || EDUCATION_NUMBERED.exec(source.key)?.[1]);
+      return index ? { ...source, record: { label: "教育经历", index: Number(index) } } : source;
+    };
     const recordId = (source) => JSON.stringify([String(source.group ?? ""), source.record.label, source.record.index]);
     // 两段的值一样才算同一个值：只去掉空白、不分大小写，符号留着（「C++开发工程师」和「C#开发工程师」不是同一个值）。
     const sameText = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
     // 每段记录里有哪些值。
     const records = new Map();
-    for (const source of context.sources || []) {
+    for (const source of (context.sources || []).map(withRecord)) {
       if (!source?.record) continue;
       const id = recordId(source);
       if (!records.has(id)) records.set(id, { label: source.record.label, values: new Set() });
       records.get(id).values.add(sameText(source.value));
     }
     const cards = new Map();
-    for (const { fieldId, sources } of entries || []) {
+    const fixed = new Map();
+    for (const { fieldId, sources, local } of entries || []) {
       const field = byId.get(fieldId);
       const row = recordRow(field);
       if (!row) continue;
       const labels = cardLabels(field, context);
-      const used = (sources || []).filter((source) => source?.record && labels.has(source.record.label));
+      const used = (sources || []).map(withRecord).filter((source) => source?.record && labels.has(source.record.label));
       if (!used.length) continue;
       // 这一项算得上哪几段：每个来源的值，在它自己那段和别的有同一个值的段里都算。
       const fits = used.map((source) => new Set([recordId(source), ...[...records]
         .filter(([, record]) => labels.has(record.label) && record.values.has(sameText(source.value))).map(([id]) => id)]));
       const ids = fits.reduce((both, next) => new Set([...both].filter((id) => next.has(id))));
       const card = JSON.stringify([String(field.group ?? "").normalize("NFKC").replace(/\s+\d+\s*$/, "").trim(), row]);
+      if (local) fixed.set(card, recordId(used[0]));
       if (!cards.has(card)) cards.set(card, new Map());
       // 同一道题写出来一样的几份回答（worker 已去掉不一样的）只算一票：哪一份算得上的段都算。
       const earlier = cards.get(card).get(fieldId);
       cards.get(card).set(fieldId, { fieldId, ids: earlier ? new Set([...earlier.ids, ...ids]) : ids, anchor: CARD_ANCHOR.test(ownQuestion(field)) });
     }
     const mixed = new Set();
-    for (const answers of cards.values()) {
+    for (const [card, answers] of cards) {
+      // 本地按整行取的记录已经确定，不能让几道 AI 答案投票换一段。
+      if (fixed.has(card)) {
+        for (const entry of answers.values()) if (!entry.ids.has(fixed.get(card))) mixed.add(entry.fieldId);
+        continue;
+      }
       // 一道题拼了几段的值、没有一段同时有这几个值的（工作单位及职务取 A 段公司、B 段职位），本身就是取错段，不参加投票。
       const list = [];
       for (const entry of answers.values()) {

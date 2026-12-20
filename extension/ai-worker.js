@@ -547,12 +547,14 @@ async function handleAiFill(message, controller = new AbortController()) {
   // #301 网页上有哪几种经历栏：网页带来的（还没有输入框的空栏也算，小米的实习经历），加上这次字段自己所在的栏。
   const pageSections = new Set([...(Array.isArray(message.pageSections) ? message.pageSections : []),
     ...formFields.map(field => experienceSection(String(field.group ?? "").replace(/\s*\d+$/, "")))].filter(type => type === "internship" || type === "employment"));
-  const ruleMatches = ResumeProAIHelpers.localRuleMatches(formFields, resumeFields, ResumeProProfile, pageFields);
+  const education = { extraIds: new Set(), local: [] };
+  const ruleMatches = ResumeProAIHelpers.localRuleMatches(formFields, resumeFields, ResumeProProfile, pageFields, education);
   const matchedFieldIds = new Set(ruleMatches.map(match => match.fieldId));
   // #649 B：网页上已经有内容的字段（filledIds，网页按当时的样子算）照旧走本地规则，不交给 AI。
   // 一次没填完、用户再点一次一键填写时，AI 只收到还空着的题。
   const pageFilled = new Set(Array.isArray(message.filledIds) ? message.filledIds.filter(id => typeof id === "string") : []);
-  const remainingFormFields = formFields.filter(field => !matchedFieldIds.has(field.fieldId) && !pageFilled.has(field.fieldId));
+  const remainingFormFields = formFields.filter(field => !matchedFieldIds.has(field.fieldId) && !pageFilled.has(field.fieldId)
+    && !education.extraIds.has(field.fieldId));
   const filledSkipped = formFields.filter(field => !matchedFieldIds.has(field.fieldId) && pageFilled.has(field.fieldId)).length;
   // 每批题数、请求次数和时间的上限只管日常档；深度分析（带 maxCalls）只按它自己的调用次数。
   const daily = maxCalls === undefined;
@@ -731,7 +733,7 @@ async function handleAiFill(message, controller = new AbortController()) {
   }
   const mixed = ResumeProAIHelpers.mixedRecordFields(formFields, aiMatches
     .filter(match => !match.blocked && !unsettled.has(match.fieldId) && acceptedSources.has(match))
-    .map(match => ({ fieldId: match.fieldId, sources: acceptedSources.get(match) })),
+    .map(match => ({ fieldId: match.fieldId, sources: acceptedSources.get(match) })).concat(education.local),
   { pageSections, sources: [...catalog.items].map(([ref, item]) => ({ ...item, record: catalog.records?.get(ref) || null })) });
   mixed.forEach(fieldId => rejectedReasons.set(fieldId, "wrong_record"));
   const settled = settleAnswers(aiMatches.filter(match => !mixed.has(match.fieldId)));
