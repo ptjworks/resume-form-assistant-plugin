@@ -6156,7 +6156,8 @@
         path: scanPath, pageType, readyAtScan, stats, matched: totalMatched, requested, unconfirmedCount, ...verdict, grown,
         entry, pageFocused, genericCustom, genericLocked, scanFault, earlyFilled, keptCount: kept.length, missingWorkRows,
         // #497 公开报告只用类别和「资料里有没有」，题目留在私有诊断（writeCheck 拦下的题已在 write_rejected 计数）。
-        aiMissed: publicAiMisses.map(item => ({ kind: item.kind, inResume: item.inResume })),
+        // #746 公开报告一并汇总未匹配原因计数（仅固定词表原因名，不含题目原文）。
+        aiMissed: publicAiMisses.map(item => ({ kind: item.kind, inResume: item.inResume, ...(item.missReason ? { missReason: item.missReason } : {}) })),
         // 是否接着深度分析的判断用（#224、#674）；只有计数和标记。
         scannedCustom, cancelled: cancelRequested, overwriteDeclined, assisted: Boolean(assisted),
         // #226 本站配方：命中 / 过期 / 未使用及计数（深度分析保存的结果稍后补上）。
