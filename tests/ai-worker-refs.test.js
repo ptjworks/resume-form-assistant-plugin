@@ -279,6 +279,188 @@ test("a combined BOSS work section keeps work and internship records with the sa
   assert.equal(env.calls.length, 0);
 });
 
+// #746 51job 近似结构：题目来自每一项里的标签，卡片和标题都不带序号。
+function educationCards(t, grouped = true) {
+  const { JSDOM } = require("jsdom");
+  const scanner = require("../extension/field-scan.js");
+  const item = (label, html = "<input>") => `<div class="form-item"><label>${label}</label>${html}</div>`;
+  const cards = ["a", "b", "c"].map(name => {
+    const radios = ["全日制", "非全日制"].map(text => `<label><input type="radio" name="${name}">${text}</label>`).join("");
+    const fields = item("学校") + item("专业")
+      + item("学历", "<select><option>请选择</option><option>本科</option><option>硕士</option></select>")
+      + item("学习形式", `<div>${radios}</div>`) + item("起止时间") + item("毕业时间", '<input type="month">');
+    return grouped ? `<div class="education-card">${fields}</div>` : fields;
+  }).join("");
+  const { window } = new JSDOM(`<form><h2>教育经历</h2>${cards}</form>`, { url: "https://xyz.51job.com/MyResume" });
+  t.after(() => window.close());
+  const { controls } = scanner.scanPage(window.document, { isVisible: () => true });
+  assert.equal(controls.length, 18);
+  assert.ok(controls.every(control => control.labelSource === "item"));
+  return controls.map(({ label, group, recordIndex, repeatIndex, element, elements, controlKind }, i) => ({
+    fieldId: `f${i}`, label, group, recordIndex, repeatIndex,
+    inputType: controlKind === "select" ? "select" : element.type,
+    options: element.options ? Array.from(element.options, option => option.text)
+      : element.type === "radio" ? elements.map(radio => radio.parentElement.textContent) : []
+  }));
+}
+
+const educationResume = [
+  ["清河大学", "软件工程", "大学本科", "全日制", "2016.09-2020.06"],
+  ["白沙学院", "经济学", "硕士研究生", "非全日制", "2020.09-2023.07"]
+].flatMap((row, i) => ["学校", "专业", "学历", "学习形式", "时间"].map((key, j) =>
+  ({ group: "教育经历", key: `教育经历${i + 1}-${key}`, value: row[j] })));
+
+test("#746 repeated education cards take their own resume row locally and leave extra cards empty", async t => {
+  const formFields = educationCards(t);
+  assert.deepEqual(formFields.map(field => field.recordIndex), [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3]);
+  const env = worker();
+  const result = await env.run({ formFields, resumeFields: educationResume });
+  assert.deepEqual(formFields.map(field => valueOf(result, field.fieldId)), [
+    "清河大学", "软件工程", "本科", "全日制", "2016-09 - 2020-06", "2020-06",
+    "白沙学院", "经济学", "硕士", "非全日制", "2020-09 - 2023-07", "2023-07",
+    undefined, undefined, undefined, undefined, undefined, undefined
+  ]);
+  assert.equal(result.diagnostics.ruleMatches, 12);
+  assert.equal(result.diagnostics.aiFields, 0);
+  assert.equal(env.calls.length, 0);
+  assert.ok(result.matches.every(match => !("sources" in match)));
+});
+
+test("#746 repeated labels without a record container stay with AI", async t => {
+  const formFields = educationCards(t, false);
+  assert.ok(formFields.every(field => !field.recordIndex && field.repeatIndex));
+  const env = worker();
+  const result = await env.run({ formFields, resumeFields: educationResume });
+  assert.equal(result.diagnostics.ruleMatches, 0);
+  assert.equal(result.diagnostics.aiFields, 18);
+  assert.equal(env.calls.flatMap(fieldsOf).length, 18);
+});
+
+test("#746 missing fields do not shift the next card, including two records at the same school", async () => {
+  const resumeFields = educationResume.map(({ group, key, value }) => ({
+    group, key: `清河大学教育经历-${key.split("-")[1]}${key.includes("2") ? " (2)" : ""}`,
+    value: key.endsWith("学校") ? "清河大学" : value
+  }));
+  const formFields = [1, 2].flatMap(recordIndex => [
+    "学校名称", ...(recordIndex === 2 ? ["专业名称"] : []), "起止时间（开始）", "起止时间（结束）", "毕业时间"
+  ].map(label => ({
+    fieldId: `${recordIndex}-${label}`, label, group: `教育背景 ${recordIndex}`, recordIndex,
+    repeatIndex: label === "专业名称" ? 1 : recordIndex, inputType: label.includes("时间") ? "month" : "text"
+  })));
+  const result = await worker().run({ formFields, resumeFields });
+  assert.deepEqual(formFields.map(field => valueOf(result, field.fieldId)), [
+    "清河大学", "2016-09", "2020-06", "2020-06", "清河大学", "经济学", "2020-09", "2023-07", "2023-07"
+  ]);
+  assert.equal(result.diagnostics.aiFields, 0);
+});
+
+test("#746 AI answers on a locally matched education card must use that record even when outnumbering local answers", async () => {
+  const formFields = ["学校", "专业方向", "学历说明", "培养方式", "学制说明"].map(label => ({
+    fieldId: label, label, group: "教育经历 2", recordIndex: 2, inputType: "text"
+  }));
+  const env = worker((_, catalog) => [
+    { fieldId: "专业方向", ref: catalog.find(entry => entry.key === "教育经历1-专业").ref },
+    { fieldId: "学历说明", ref: catalog.find(entry => entry.key === "教育经历1-学历").ref },
+    { fieldId: "培养方式", ref: catalog.find(entry => entry.key === "教育经历1-学习形式").ref },
+    { fieldId: "学制说明", ref: catalog.find(entry => entry.key === "教育经历2-学习形式").ref }
+  ]);
+  const result = await env.run({ formFields, resumeFields: [...educationResume].reverse() });
+  assert.deepEqual(fieldsOf(env.calls[0]).map(field => field.fieldId), ["专业方向", "学历说明", "培养方式", "学制说明"]);
+  assert.deepEqual(result.matches, [{ fieldId: "学校", value: "白沙学院" }, { fieldId: "学制说明", value: "非全日制" }]);
+  assert.deepEqual(result.diagnostics.missReasons, { 专业方向: "wrong_record", 学历说明: "wrong_record", 培养方式: "wrong_record" });
+});
+
+test("#746 education numbering in resume group names also identifies the source after a choice is shortened", async () => {
+  const resumeFields = educationResume.map(({ key, value }) => {
+    const [group, detail] = key.split("-");
+    return { group, key: detail, value };
+  });
+  const formFields = [
+    { fieldId: "level", group: "教育经历 2", recordIndex: 2, label: "学历", inputType: "radio", options: ["本科", "硕士"] },
+    { fieldId: "other", group: "教育经历 2", recordIndex: 2, label: "专业方向", inputType: "text" }
+  ];
+  const env = worker((_, catalog) => [{ fieldId: "other", ref: catalog.find(entry => entry.group === "教育经历1" && entry.key === "专业").ref }]);
+  const result = await env.run({ formFields, resumeFields });
+  assert.deepEqual(result.matches, [{ fieldId: "level", value: "硕士" }]);
+  assert.equal(result.diagnostics.missReasons.other, "wrong_record");
+});
+
+for (const [group, key] of [
+  ["教育经历2", "专业方向"], ["教育背景", "教育背景2-专业方向"], ["教育", "专业方向"], ["教育经历", "专业方向"]
+]) {
+  test(`#746 an unparsed education entry (${group} / ${key}) must not exclude the second card from AI`, async () => {
+    const formFields = [
+      { fieldId: "school", group: "教育经历 1", recordIndex: 1, label: "学校", inputType: "text" },
+      { fieldId: "focus", group: "教育经历 2", recordIndex: 2, label: "专业方向", inputType: "text" }
+    ];
+    const resumeFields = [
+      { group: "教育经历1", key: "学校", value: "清河大学" },
+      { group, key, value: "人工智能" }
+    ];
+    const env = worker();
+    const result = await env.run({ formFields, resumeFields });
+    assert.deepEqual(env.calls.flatMap(fieldsOf).map(field => field.fieldId), ["school", "focus"]);
+    assert.equal(result.diagnostics.ruleMatches, 0);
+  });
+}
+
+test("#746 a full-width card number uses the correct record despite extra details in an identified row", async () => {
+  const formFields = [{ fieldId: "major", group: "教育经历２", recordIndex: 2, label: "专业", inputType: "text" }];
+  const resumeFields = [...educationResume,
+    { group: "教育经历", key: "教育经历2-专业方向", value: "金融学" },
+    { group: "教育补充", key: "最高学历", value: "硕士" }
+  ];
+  const result = await worker().run({ formFields, resumeFields });
+  assert.deepEqual(result.matches, [{ fieldId: "major", value: "经济学" }]);
+  assert.equal(result.diagnostics.aiFields, 0);
+});
+
+test("#746 catch-up counts equivalent education questions on the whole card, independently per row", () => {
+  const profile = require("../extension/profile-fields.js");
+  const old = { fieldId: "old", group: "教育经历 1", recordIndex: 1, label: "专业", inputType: "text" };
+  const added = [
+    { ...old, fieldId: "again", label: "专业名称" },
+    { ...old, fieldId: "other", group: "教育经历 2", recordIndex: 2, label: "专业名称" }
+  ];
+  assert.deepEqual(helpers.localRuleMatches(added, educationResume, profile, [old, ...added]),
+    [{ fieldId: "other", value: "经济学" }]);
+});
+
+test("#746 a catch-up worker with only page labels cannot rematch a duplicate major", async () => {
+  const formFields = [{ fieldId: "again", group: "教育经历 1", recordIndex: 1, label: "专业名称", inputType: "text" }];
+  const env = worker();
+  await env.run({ formFields, resumeFields: educationResume, pageLabels: ["专业", "专业名称"] });
+  assert.deepEqual(env.calls.flatMap(fieldsOf).map(field => field.fieldId), ["again"]);
+});
+
+test("#746 duplicate roles, ambiguous choices, conflicting dates and unrelated groups are not filled locally", async () => {
+  const formFields = ["专业", "专业名称", "学历", "起止时间", "毕业时间", "学校"].map(label => ({
+    fieldId: label, label, group: label === "学校" ? "家庭成员 1" : "教育经历 1", recordIndex: 1,
+    ...(label === "学历" ? { inputType: "select", options: ["本科", "大学本科"] } : { inputType: "text" })
+  }));
+  const resumeFields = [
+    { group: "教育经历", key: "教育1学校", value: "清河大学" },
+    { group: "教育经历", key: "教育1专业", value: "计算机" },
+    { group: "教育经历", key: "教育1学历", value: "本科（全日制）" },
+    { group: "教育经历", key: "教育1时间", value: "2023.07-2020.09" }
+  ];
+  const result = await worker().run({ formFields, resumeFields });
+  assert.equal(result.diagnostics.ruleMatches, 0);
+  assert.equal(result.diagnostics.aiFields, formFields.length);
+});
+
+test("#746 a single unnumbered education record fills only the first card and still goes through writeCheck", async () => {
+  const formFields = [1, 2].flatMap(recordIndex => ["学校", "专业", "起止时间"].map(label => ({
+    fieldId: `${recordIndex}-${label}`, label, group: `教育经历 ${recordIndex}`, recordIndex, inputType: "text"
+  })));
+  const resumeFields = Object.entries({ 学校: "清河大学", 专业: "13812345678", 入学时间: "2019年9月", 毕业时间: "2023年6月" })
+    .map(([key, value]) => ({ group: "教育背景", key, value }));
+  const env = worker();
+  const result = await env.run({ formFields, resumeFields });
+  assert.deepEqual(result.matches, [{ fieldId: "1-学校", value: "清河大学" }, { fieldId: "1-起止时间", value: "2019-09 - 2023-06" }]);
+  assert.deepEqual(fieldsOf(env.calls[0]).map(field => field.fieldId), ["1-专业"]);
+});
+
 test("BOSS pairs reversed template entries to the site's highest-first education rows without sending the school anchor to AI", async () => {
   const resumeFields = [
     { group: "教育背景", key: "虚构师范大学教育经历-学历", value: "本科" },
