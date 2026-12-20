@@ -920,6 +920,7 @@
   const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
   // iView 的日期格是 span > em。周数的格子和日期用同一个基类，不能当成具体某天。
   const CALENDAR_CELL = 'td, [role="gridcell"], .ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)';
+  const TIME_COLUMN_TOKEN = /(?:^|[\s_-])(?:time|hour|minute|second)(?:$|[\s_-])/i;
   // 标成选中的日子（ant-calendar-selected-day、is-selected、aria-selected）。unselected 不算。
   const SELECTED_TOKEN = /(?:^|[-_])selected(?:$|[-_])/i;
   // 日历自带的日期框打了字以后，等日历跟上的上限（见 pickDate）。
@@ -959,7 +960,12 @@
   function calendarGrid(nodes, infer = false) {
     const days = nodes.filter(el => /^(?:0?[1-9]|[12]\d|3[01])$/.test(trim(el.textContent)));
     const months = nodes.filter(el => monthOf(el.textContent));
-    const years = nodes.filter(el => yearOf(el.textContent));
+    let years = nodes.filter(el => yearOf(el.textContent));
+    // 年份表里只有标题带「年」时，保留下面的纯数字格，避免同一年命中两次。
+    if (infer && years.length >= 6) {
+      const numbers = years.filter(el => !trim(el.textContent).endsWith('年'));
+      if (numbers.length === years.length - 1) years = numbers;
+    }
     const mode = days.length >= 28 ? 'date' : months.length >= 12 ? 'month' : years.length >= 6 ? 'year' : '';
     if (!infer) return { days, months, years, mode };
     // #744 自绘日历只有 div/span。只取成组的同类数字，日期还要有年月标题，避免误点排名下拉。
@@ -980,6 +986,13 @@
       const cell = el.closest(CALENDAR_CELL);
       return cell !== layer && layer.contains(cell);
     };
+    // 只排除弹层内部的时间列，外壳上的 time 和 datetime 不影响日期格。
+    const inTimeColumn = el => {
+      for (let node = el.parentElement; node && node !== layer; node = node.parentElement) {
+        if (TIME_COLUMN_TOKEN.test(node.getAttribute('class') || '')) return true;
+      }
+      return false;
+    };
     const otherMonth = el => {
       for (let node = el; node && node !== layer; node = node.parentElement) {
         if (OTHER_MONTH.test(String(node.getAttribute?.('class') || ''))) return true;
@@ -990,10 +1003,11 @@
     const inside = [], outside = [];
     for (const el of leaves) (inCell(el) ? inside : outside).push(el);
     const marked = calendarGrid(inside);
-    const inferred = !marked.mode && calendarGrid(outside, true);
+    const candidates = marked.mode ? outside : outside.filter(el => !inTimeColumn(el));
+    const inferred = !marked.mode && calendarGrid(candidates, true);
     const grid = inferred || marked;
     const inferredCells = inferred ? [...grid.days, ...grid.months, ...grid.years] : [];
-    const headings = outside.filter(el => !inferredCells.includes(el));
+    const headings = candidates.filter(el => !inferredCells.includes(el));
     const headYear = headings.find(el => yearOf(el.textContent));
     const headMonth = headings.find(el => monthOf(el.textContent));
     const headBoth = headYear || headMonth ? null : yearMonthOf(headings.find(el => yearMonthOf(el.textContent))?.textContent);

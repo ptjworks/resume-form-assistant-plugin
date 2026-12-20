@@ -88,6 +88,38 @@ test("#744 a prev-month day is not a navigation button when switching months", a
   assert.deepEqual(h.clicks, ["10月", "9月", "5"]);
 });
 
+test("#744 a single year heading does not compete with the same year in the grid", async (t) => {
+  const h = genericDate(t);
+  h.input.addEventListener("click", () => {
+    const layer = h.show(`<span>2026年</span><div class="years">${divCells(10, i => 2019 + i)}</div>`);
+    layer.querySelector(".years").addEventListener("click", (event) => {
+      h.input.value = event.target.textContent;
+      layer.remove();
+    });
+  });
+  const result = await h.api.operate(h.target, "2026");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2026");
+});
+
+test("#744 time columns do not compete with the same day inside a datetime panel", async (t) => {
+  const h = genericDate(t);
+  h.input.addEventListener("click", () => {
+    const layer = h.show(`<div class="datetime">
+      <div class="days"><span>2026年3月</span>${divCells(31, String)}</div>
+      <div class="ant-picker-time-panel">${divCells(24, i => pad(i - 1))}</div>
+      <div class="spinner minute">${divCells(60, i => pad(i - 1))}</div>
+    </div>`, "custom-calendar-time");
+    layer.querySelector(".days").addEventListener("click", (event) => {
+      h.input.value = `2026-03-${pad(event.target.textContent)}`;
+      layer.remove();
+    });
+  });
+  const result = await h.api.operate(h.target, "2026-03-12");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2026-03-12");
+});
+
 test("#744 a numeric dropdown without a calendar title is never used to pick a date", async (t) => {
   const h = genericDate(t), clicks = [];
   h.input.addEventListener("click", () => {
