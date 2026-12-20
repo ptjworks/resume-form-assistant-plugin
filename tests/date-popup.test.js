@@ -138,6 +138,15 @@ test("#744 a separately grouped year before the displayed decade remains selecta
   assert.equal(h.input.value, "2019");
 });
 
+test("#744 a separately grouped year inside the decade remains selectable when absent from the grid", async (t) => {
+  const others = divCells(5, i => 2019 + i) + divCells(4, i => 2025 + i);
+  const cells = `<div><span>2025</span></div><div>${others}</div>`;
+  const h = yearPanel(t, "<span>2020-2029</span>", cells);
+  const result = await h.api.operate(h.target, "2025");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2025");
+});
+
 for (const [name, cells] of [
   ["sibling", Array.from({ length: 10 }, (_, i) => `<div>${2020 + i}</div>`).join("")],
   ["wrapped", divCells(10, i => 2019 + i)],

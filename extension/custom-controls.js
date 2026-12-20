@@ -968,14 +968,14 @@
       const numbers = years.filter(el => !trim(el.textContent).endsWith('年'));
       if (numbers.length === years.length - 1) years = numbers;
       else if (years.length > 6) {
-        // 只从首尾找标题，用第二个年份定位格子组。范围外单独成组的边缘年份仍可选。
+        // 用第二个年份定位格子组。首尾的组外年份只有与格子重复才算标题，避免漏选单独渲染的年份。
         const parent = years[1].parentElement;
         const group = parent.childElementCount === 1 ? parent.parentElement : parent;
         const cells = years.filter(el => group.contains(el));
         const edge = [years[0], years.at(-1)].find(el => !group.contains(el));
         if (edge && cells.length === years.length - 1) {
-          const year = yearOf(edge.textContent), values = cells.map(el => yearOf(el.textContent));
-          if (year >= Math.min(...values) && year <= Math.max(...values)) years = cells;
+          const year = yearOf(edge.textContent);
+          if (cells.some(el => yearOf(el.textContent) === year)) years = cells;
         }
       }
     }
