@@ -136,6 +136,40 @@ test("#744 marked year cells need no heading or navigation button", async (t) =>
   assert.equal(h.input.value, "2024");
 });
 
+function monthPanel(t, header, cells = divCells(12, i => i + "月")) {
+  const h = genericDate(t);
+  h.input.addEventListener("click", () => {
+    const layer = h.show(`${header}<div class="months">${cells}</div>`);
+    layer.querySelector(".months").addEventListener("click", (event) => {
+      h.input.value = `2026-${pad(parseInt(event.target.textContent, 10))}`;
+      layer.remove();
+    });
+  });
+  return h;
+}
+
+test("#744 a calendar class alone does not make a list of months a month picker", async (t) => {
+  const h = monthPanel(t, "");
+  const result = await h.api.operate(h.target, "2026-07");
+  assert.equal(h.input.value, "");
+  assert.equal(result.reason, "unsupported_control");
+});
+
+test("#744 a year heading or year navigation identifies a div month picker", async (t) => {
+  for (const header of ["<span>2026年</span>", "<span>2026</span>", '<button type="button" class="prev-year"></button>']) {
+    const h = monthPanel(t, header);
+    const result = await h.api.operate(h.target, "2026-07");
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(h.input.value, "2026-07");
+  }
+});
+
+test("#744 marked month cells need no year heading or navigation button", async (t) => {
+  const h = monthPanel(t, "", Array.from({ length: 12 }, (_, i) => `<span role="gridcell">${i + 1}月</span>`).join(""));
+  const result = await h.api.operate(h.target, "2026-07");
+  assert.equal(result.ok, true, JSON.stringify(result));
+});
+
 test("#744 time columns do not compete with the same day inside a datetime panel", async (t) => {
   const h = genericDate(t);
   h.input.addEventListener("click", () => {
@@ -153,6 +187,25 @@ test("#744 time columns do not compete with the same day inside a datetime panel
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(h.input.value, "2026-03-12");
 });
+
+for (const [name, wrapper, time] of [
+  ["time classes on the leaves", "days", '<span class="minute">12</span><span class="hour">12</span>'],
+  ["a date-time wrapper", "date-time-body", '<div class="time"><span class="day-time">12</span></div>'],
+]) {
+  test(`#744 the day remains selectable with ${name}`, async (t) => {
+    const h = genericDate(t);
+    h.input.addEventListener("click", () => {
+      const layer = h.show(`<div class="${wrapper}"><span>2026年3月</span>${divCells(31, String)}</div>${time}`);
+      layer.firstElementChild.addEventListener("click", (event) => {
+        h.input.value = `2026-03-${pad(event.target.textContent)}`;
+        layer.remove();
+      });
+    });
+    const result = await h.api.operate(h.target, "2026-03-12");
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(h.input.value, "2026-03-12");
+  });
+}
 
 test("#744 a numeric dropdown without a calendar title is never used to pick a date", async (t) => {
   const h = genericDate(t), clicks = [];
@@ -183,6 +236,7 @@ test("#744 a calendar class alone does not spend the full mode wait on an unreco
   assert.equal(result.reason, "unsupported_control");
   assert.equal(result.observed.popupRole, "calendar");
   const { waitMs, openMs } = result.observed.shape;
+  assert.ok(waitMs - openMs >= 400, `waited ${waitMs - openMs}ms for the mode`);
   assert.ok(waitMs - openMs < 1000, `waited ${waitMs - openMs}ms for the mode`);
 });
 

@@ -921,6 +921,7 @@
   // iView 的日期格是 span > em。周数的格子和日期用同一个基类，不能当成具体某天。
   const CALENDAR_CELL = 'td, [role="gridcell"], .ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)';
   const TIME_COLUMN_TOKEN = /(?:^|[\s_-])(?:time|hour|minute|second)(?:$|[\s_-])/i;
+  const DATE_TOKEN = /(?:^|[\s_-])(?:date|calendar|day)(?:$|[\s_-])/i;
   // 标成选中的日子（ant-calendar-selected-day、is-selected、aria-selected）。unselected 不算。
   const SELECTED_TOKEN = /(?:^|[-_])selected(?:$|[-_])/i;
   // 日历自带的日期框打了字以后，等日历跟上的上限（见 pickDate）。
@@ -987,10 +988,11 @@
       const cell = el.closest(CALENDAR_CELL);
       return cell !== layer && layer.contains(cell);
     };
-    // 只排除弹层内部的时间列，外壳上的 time 和 datetime 不影响日期格。
+    // 时间标记可能就在数字上。跳过 date-time-body 这类外壳，继续往上找时间列。
     const inTimeColumn = el => {
-      for (let node = el.parentElement; node && node !== layer; node = node.parentElement) {
-        if (TIME_COLUMN_TOKEN.test(node.getAttribute('class') || '')) return true;
+      for (let node = el; node && node !== layer; node = node.parentElement) {
+        const cls = node.getAttribute('class') || '';
+        if (TIME_COLUMN_TOKEN.test(cls) && !DATE_TOKEN.test(cls)) return true;
       }
       return false;
     };
@@ -1035,11 +1037,12 @@
       if (!dir || !level || inferredCells.some(cell => el.contains(cell))) return null;
       return { el, dir, level };
     }).filter(Boolean);
-    // 普通年份下拉也可能带日历类名。格子之外还要有年份标题或翻年按钮，才按年份面板选。
-    const plainYears = inferred?.mode === 'year' && !headYear
-      && !headings.some(el => /^\d{4}\s*-\s*\d{4}$/.test(trim(el.textContent)))
-      && !buttons.some(button => button.level === 'year');
-    const grid = inferred && !plainYears ? inferred : marked;
+    // 年、月下拉也可能带日历类名。推断面板还要有年份标题或翻年按钮，只有年份表接受范围标题。
+    const noYear = !headYear && !buttons.some(button => button.level === 'year');
+    const plainMonths = inferred?.mode === 'month' && noYear;
+    const plainYears = inferred?.mode === 'year' && noYear
+      && !headings.some(el => /^\d{4}\s*-\s*\d{4}$/.test(trim(el.textContent)));
+    const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
     const input = Array.from(layer.querySelectorAll('input')).find(el => h.visible(el) && !el.readOnly && !el.disabled
       && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || '')) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
     const days = cells(grid.days.filter(el => !otherMonth(el)), Number);
