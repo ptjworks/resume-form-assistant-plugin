@@ -1230,3 +1230,196 @@ test("#301 可用性问题带「请选择日期」这类占位时，不改拿占
   assert.equal(lineOf(report.diagnostics, "ai_missed_in_resume"), "起止时间");
   assert.equal(lineOf(report.diagnostics, "ai_missed_with_data"), "3");
 });
+
+test("#746 公开层 [AI未匹配] 汇总 ai_miss_reasons：固定词表、unanswered/other 归约、排除 writeCheck、校验与旧格式兼容、不泄露原文", () => {
+  const base = {
+    path: "/apply/job",
+    pageType: { type: "application_form", reason: "url" },
+    readyAtScan: true,
+    fieldCount: 20,
+    matched: 2,
+    filledCount: 2,
+    unfilledCount: 0,
+    requested: true,
+    category: "ai_missed",
+    stage: "match",
+    entry: "panel",
+    pageFocused: true
+  };
+  const report = core.fillReport({
+    ...base,
+    aiMissed: [
+      { kind: "学校", inResume: true, missReason: "wrong_record" },
+      { kind: "专业", inResume: true, missReason: "wrong_record" },
+      { kind: "职位", inResume: true, missReason: "catalog_trimmed" },
+      { kind: "民族", inResume: true },
+      { kind: "婚姻状况", inResume: true, missReason: "" },
+      { kind: "求职状态", inResume: false, missReason: null },
+      { kind: "公司", inResume: true, missReason: "张三的自定义原因 13800138000" },
+      { kind: "邮箱", inResume: true, missReason: "future_unknown_reason" },
+      // writeCheck 原因全部排除出公开 [AI未匹配]
+      { kind: "手机", inResume: true, missReason: "wrong_category" },
+      { kind: "获奖", inResume: true, missReason: "past_count" },
+      { kind: "证件号码", inResume: true, missReason: "sensitive_field" },
+      { kind: "描述", inResume: false, missReason: "leave_blank" },
+      { kind: "起止时间", inResume: true, missReason: "range_in_one_side" },
+      { kind: "毕业时间", inResume: true, missReason: "current_end" }
+    ]
+  });
+  assert.equal(lineOf(report, "ai_miss_reasons"), "catalog_trimmed=1,wrong_record=2,unanswered=3,other=2");
+  assert.equal(core.diagnostics(report), report);
+  for (const leak of ["张三", "13800138000", "future_unknown_reason", "wrong_category", "past_count", "sensitive_field", "leave_blank", "range_in_one_side", "current_end"]) {
+    assert.ok(!report.includes(leak), `不应泄露 ${leak}`);
+  }
+
+  // 全量公开词表 6 位计数与空值 "-" 均可通过白名单校验。
+  const allPublic = [
+    "raw_value", "not_in_fits", "bad_ref", "bad_date_part", "off_topic", "join_failed",
+    "invalid_value", "catalog_trimmed", "wrong_section", "wrong_person", "wrong_record", "unanswered", "other"
+  ];
+  const maxLine = `ai_miss_reasons: ${allPublic.map((name) => `${name}=999999`).join(",")}`;
+  assert.equal(core.diagnostics(`[AI未匹配]\n${maxLine}`), `[AI未匹配]\n${maxLine}`);
+  assert.equal(core.diagnostics("[AI未匹配]\nai_miss_reasons: -"), "[AI未匹配]\nai_miss_reasons: -");
+
+  // 旧版本不含 ai_miss_reasons 行的 [AI未匹配] 块仍能完整解析通过。
+  const oldBlock = "[AI未匹配]\nai_missed: 民族=1,婚姻状况=1,求职状态=1\nai_missed_in_resume: 民族,婚姻状况,求职状态\nai_missed_with_data: 3";
+  assert.equal(core.diagnostics(oldBlock), oldBlock);
+
+  // 伪造/越界/writeCheck/含原文的 ai_miss_reasons 整行丢弃。
+  for (const bad of [
+    "ai_miss_reasons: wrong_record=2,张三=1",
+    "ai_miss_reasons: wrong_category=2",
+    "ai_miss_reasons: past_count=1",
+    "ai_miss_reasons: sensitive_field=1",
+    "ai_miss_reasons: leave_blank=1",
+    "ai_miss_reasons: range_in_one_side=1",
+    "ai_miss_reasons: current_end=1",
+    "ai_miss_reasons: not_a_reason=1",
+    "ai_miss_reasons: unanswered=abc",
+    "ai_miss_reasons: unanswered=-1",
+    "ai_miss_reasons: unanswered=1234567"
+  ]) {
+    const out = core.diagnostics(`[AI未匹配]\nai_missed: 邮箱=1\n${bad}`);
+    assert.equal(out, "[AI未匹配]\nai_missed: 邮箱=1", bad);
+  }
+
+  // legacy 模式剥离 [AI未匹配] 段及单独出现的 ai_miss_reasons 键。
+  const legacyBlock = core.diagnostics(`${report}\n[错误]\nerror_category: ai_missed\nai_miss_reasons: unanswered=3`, { manual: true, legacy: true });
+  assert.doesNotMatch(legacyBlock, /\[AI未匹配\]|ai_miss_reasons|ai_missed/);
+});
+
+test("#746 content.js 到 feedback.mjs 端到端：公开层输出 ai_miss_reasons，writeCheck 不计入，未知原因归 other 且不泄露原文", async (t) => {
+  const body = `<form><h3>基本信息</h3>
+    ${item("姓名", '<input id="name">')}
+    ${item("民族信息", '<input id="ethnic">')}
+    ${item("婚否", '<input id="marital">')}
+    ${item("目前求职状态", '<input id="status">')}
+    ${item("党派", '<input id="political">')}
+    ${item("意向地点", '<input id="expect">')}
+    ${item("荣誉奖励", '<input id="award">')}
+  </form>`;
+  const resume = { 姓名: "测试用户", 民族: "汉族", 婚姻状况: "未婚", 求职状态: "应届生", 政治面貌: "群众", 期望城市: "杭州", 获奖名称: "国家奖学金" };
+  const p = page(t, {
+    body,
+    resume,
+    ai: (message, ids) => ({
+      success: true,
+      matches: [],
+      diagnostics: {
+        ruleMatches: 0,
+        aiFields: message.formFields.length,
+        aiMatches: 0,
+        promptBytes: 900,
+        apiMs: 800,
+        errorCode: "none",
+        unansweredIds: [ids["民族信息"], ids["婚否"], ids["目前求职状态"], ids["党派"], ids["意向地点"], ids["荣誉奖励"]].filter(Boolean),
+        missReasons: {
+          [ids["民族信息"]]: "wrong_record",
+          [ids["婚否"]]: "catalog_trimmed",
+          [ids["党派"]]: "未登记原因 张三 13912345678",
+          [ids["意向地点"]]: "sensitive_field",
+          [ids["荣誉奖励"]]: "wrong_category"
+        }
+      }
+    })
+  });
+  await p.run();
+  const report = p.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(report, JSON.stringify(p.reports.map((entry) => entry.kind)));
+  assert.equal(lineOf(report.diagnostics, "error_category"), "ai_missed");
+  assert.equal(lineOf(report.diagnostics, "ai_missed_with_data"), "4");
+  assert.equal(lineOf(report.diagnostics, "ai_miss_reasons"), "catalog_trimmed=1,wrong_record=1,unanswered=1,other=1");
+
+  const sent = await send(report);
+  assert.match(sent.user_description, /^ai_miss_reasons: catalog_trimmed=1,wrong_record=1,unanswered=1,other=1$/m);
+  for (const leak of ["未登记原因", "张三", "13912345678", "sensitive_field", "wrong_category"]) {
+    assert.ok(!sent.user_description.includes(leak), `${leak} 不应出现在公开层`);
+  }
+  // 私有层照旧保留 writeCheck 拦下的题及其 miss_reason。
+  assert.match(sent.private_diagnostics, /label: 意向地点[\s\S]*miss_reason: sensitive_field/);
+  assert.match(sent.private_diagnostics, /label: 荣誉奖励[\s\S]*miss_reason: wrong_category/);
+});
+
+test("#746 去重键不变：relay dedupeKey（v3 / v2）和本地每日去重均不受 ai_miss_reasons 影响", async () => {
+  const { dedupeKey } = await import("../services/feedback-relay/src/relay.mjs");
+  const { createFeedback } = await import("../extension/link/feedback.mjs");
+
+  const makeDescription = (extraAiLine = "") => [
+    "--- 诊断信息 v1 ---",
+    "[来源]",
+    "app_version: 0.5.1",
+    "os: Windows / Chrome 140",
+    "build: d622c9d4",
+    "host: campus.example.com",
+    "",
+    "[错误]",
+    "error_category: ai_missed",
+    "first_failing_stage: match",
+    "error_code: none",
+    "",
+    "[AI未匹配]",
+    "ai_missed: 民族=1,婚姻状况=1,求职状态=1",
+    "ai_missed_in_resume: 民族,婚姻状况,求职状态",
+    "ai_missed_with_data: 3",
+    ...(extraAiLine ? [extraAiLine] : [])
+  ].join("\n");
+
+  for (const appVersion of ["0.5.1", "0.5.0"]) {
+    const baseItem = {
+      app: "resume-form-assistant-plugin",
+      app_version: appVersion,
+      error_type: "fill_partial",
+      error_stack: "",
+      anonymous_id: "11111111-1111-4111-8111-111111111111",
+      client_ts: "2026-12-20T00:00:00.000Z"
+    };
+    const oldKey = await dedupeKey({ ...baseItem, user_description: makeDescription() });
+    const newKeyA = await dedupeKey({ ...baseItem, user_description: makeDescription("ai_miss_reasons: unanswered=3") });
+    const newKeyB = await dedupeKey({ ...baseItem, user_description: makeDescription("ai_miss_reasons: wrong_record=2,catalog_trimmed=1") });
+    assert.match(oldKey, appVersion === "0.5.1" ? /^v3:[0-9a-f]{16}$/ : /^v2:[0-9a-f]{16}$/);
+    assert.equal(newKeyA, oldKey, `${appVersion}: 新增 ai_miss_reasons 不得改变去重键`);
+    assert.equal(newKeyB, oldKey, `${appVersion}: 不同 ai_miss_reasons 取值不得改变去重键`);
+  }
+
+  // 插件本地每日去重同样不受 ai_miss_reasons 影响。
+  const data = {};
+  const calls = [];
+  const worker = createFeedback({
+    storage: { get: async () => structuredClone(data), set: async value => Object.assign(data, structuredClone(value)) },
+    version: "0.5.1", os: "Windows / Chrome 140",
+    fetchImpl: async (_url, req) => { calls.push(JSON.parse(req.body)); return new Response(JSON.stringify({ ok: true, id: "ok-1" })); }
+  });
+  await worker.setConsent(true);
+  const first = await worker.automatic({
+    kind: "fill_partial",
+    diagnostics: "[错误]\nerror_category: ai_missed\n\n[AI未匹配]\nai_missed: 邮箱=3\nai_missed_in_resume: 邮箱\nai_missed_with_data: 3\nai_miss_reasons: unanswered=3"
+  }, "campus.example.com");
+  const second = await worker.automatic({
+    kind: "fill_partial",
+    diagnostics: "[错误]\nerror_category: ai_missed\n\n[AI未匹配]\nai_missed: 邮箱=3\nai_missed_in_resume: 邮箱\nai_missed_with_data: 3\nai_miss_reasons: wrong_record=2,catalog_trimmed=1"
+  }, "campus.example.com");
+  assert.equal(first.ok, true);
+  assert.equal(second.reason, "suppressed");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].user_description, /^ai_miss_reasons: unanswered=3$/m);
+});

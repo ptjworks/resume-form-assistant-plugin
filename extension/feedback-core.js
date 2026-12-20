@@ -283,7 +283,7 @@
   // page text, titles, full URLs and provider messages never cross the network boundary.
   // The worker writes the [来源] section (version, OS, install type, host) itself; a page cannot supply it.
   // [岗位] (#301) goes only into manual feedback, which the user previews; automatic reports drop it.
-  // [AI未匹配] (#497): fields the AI saw and did not match, by kind, and which kinds the resume has.
+  // [AI未匹配] (#497 / #746): fields the AI saw and did not match, by kind, which kinds the resume has, and why they missed.
   const SECTIONS = new Set(["页面", "填写", "字段漏斗", "页面结构", "错误", "匹配", "性能", "接着深度分析", "AI未匹配", "未填字段", "岗位"]);
   const LEGACY_CATEGORIES = ["no_fields_found", "page_not_supported", "iframe_same_origin", "iframe_cross_origin", "match_failed", "fill_rejected",
     "timeout", "service_error", "unknown", "none"];
@@ -306,6 +306,12 @@
     "unsynced"];
   // #649 第 2 批 writeCheck 拦下的原因：公开层单独算进 write_rejected，不计入 ai_unmatched 和 ai_missed 门槛。
   const WRITE_CHECK_REASONS = new Set(["wrong_category", "past_count", "sensitive_field", "leave_blank", "range_in_one_side", "current_end"]);
+  // AI 未匹配原因固定词表：私有层逐题记录全量，公开层 [AI未匹配] 聚合计数排除 writeCheck，另加 unanswered 与 other。
+  const MISS_REASONS = ["raw_value", "not_in_fits", "bad_ref", "bad_date_part", "off_topic", "join_failed", "invalid_value", "catalog_trimmed",
+    "wrong_section", "wrong_person", "wrong_record",
+    // #649 第 2 批 writeCheck 拦下的：类别对不上、条数越界、敏感值进了别的框、题目说别填、只问一头却给了整段、在职那段的结束日期。
+    "wrong_category", "past_count", "sensitive_field", "leave_blank", "range_in_one_side", "current_end"];
+  const PUBLIC_MISS_REASONS = [...MISS_REASONS.filter(reason => !WRITE_CHECK_REASONS.has(reason)), "unanswered", "other"];
   // Where each scanned field's title came from, and why a field was not offered for 我的信息 (#228).
   const LABEL_SOURCES = ["explicit", "item", "table", "sibling", "placeholder"];
   const OFFER_SKIPS = ["ambiguous", "entry"];
@@ -382,9 +388,9 @@
     calls: INT, analysis_calls: INT, filled_more: INT,
     fallback_tried: INT, fallback_filled: INT, fallback_gave_up: tally(FALLBACK_GIVE_UP_REASONS),
     reasons: tally(UNFILLED_REASONS), unlisted: INT,
-    // #497 The AI's misses by field kind, the kinds among them the resume has, and how many fields that is.
+    // #497 / #746 The AI's misses by field kind, the kinds among them the resume has, how many fields that is, and miss reasons.
     ai_missed: tally(KIND_NAMES), ai_missed_in_resume: new RegExp(`^(?:-|(?:${KIND_NAMES.join("|")})(?:,(?:${KIND_NAMES.join("|")}))*)$`),
-    ai_missed_with_data: INT,
+    ai_missed_with_data: INT, ai_miss_reasons: tally(PUBLIC_MISS_REASONS),
     // #497 A code error: its type, and for a TypeError the property it failed on (failedProperty).
     exception_type: oneOf([...TYPES]), error_property: PROPERTY,
     job_company_source: oneOf(JOB_SOURCES), job_title_source: oneOf(JOB_SOURCES),
@@ -406,7 +412,7 @@
   // What manual feedback leaves out when automatic error reporting is turned off:
   // everything added in #497 and #301, keeping to the pre-#497 legacy format.
   const NEW_SECTIONS = new Set(["AI未匹配", "接着深度分析"]);
-  const NEW_KEYS = new Set(["ai_missed", "ai_missed_in_resume", "ai_missed_with_data", "exception_type", "error_property",
+  const NEW_KEYS = new Set(["ai_missed", "ai_missed_in_resume", "ai_missed_with_data", "ai_miss_reasons", "exception_type", "error_property",
     "recipe_status", "ai_requests", "ai_stop_reason",
     "status", "outcome", "calls", "analysis_calls", "filled_more", "fallback_tried", "fallback_filled", "fallback_gave_up"]);
   const NEW_TOKEN = /^(?:form|search|remote|multi|spinner|ver|open_ms|wait_ms)=/;
@@ -702,15 +708,21 @@
       .filter(item => !isWriteRejectedReason(item?.missReason));
     if (missedFields.length) {
       const byKind = {};
+      const byReason = {};
       const inResume = new Set();
       let withData = 0;
       for (const item of missedFields) {
         const kind = KIND_NAMES.includes(item?.kind) ? item.kind : "unknown";
         byKind[kind] = (byKind[kind] || 0) + 1;
+        const rawReason = item?.missReason;
+        const reason = rawReason == null || rawReason === "" ? "unanswered"
+          : (typeof rawReason === "string" && PUBLIC_MISS_REASONS.includes(rawReason) ? rawReason : "other");
+        byReason[reason] = (byReason[reason] || 0) + 1;
         if (item?.inResume === true && kind !== "unknown") { inResume.add(kind); withData += 1; }
       }
       lines.push("", "[AI未匹配]", `ai_missed: ${listed(byKind, KIND_NAMES)}`,
-        `ai_missed_in_resume: ${KIND_NAMES.filter(kind => inResume.has(kind)).join(",") || "-"}`, `ai_missed_with_data: ${withData}`);
+        `ai_missed_in_resume: ${KIND_NAMES.filter(kind => inResume.has(kind)).join(",") || "-"}`, `ai_missed_with_data: ${withData}`,
+        `ai_miss_reasons: ${listed(byReason, PUBLIC_MISS_REASONS)}`);
     }
     const unfilled = Array.isArray(input.unfilledControls) ? input.unfilledControls : [];
     if (unfilled.length) {
@@ -854,10 +866,6 @@
     }
     return out;
   }
-  const MISS_REASONS = ["raw_value", "not_in_fits", "bad_ref", "bad_date_part", "off_topic", "join_failed", "invalid_value", "catalog_trimmed",
-    "wrong_section", "wrong_person", "wrong_record",
-    // #649 第 2 批 writeCheck 拦下的：类别对不上、条数越界、敏感值进了别的框、题目说别填、只问一头却给了整段、在职那段的结束日期。
-    "wrong_category", "past_count", "sensitive_field", "leave_blank", "range_in_one_side", "current_end"];
   function privateField(title, item) {
     const lines = [`[${title}]`, `label: ${oneLine(item?.label, 80) || "-"}`, `section: ${oneLine(item?.section, 40) || "-"}`,
       `kind: ${KIND_NAMES.includes(item?.kind) ? item.kind : "unknown"}`];
