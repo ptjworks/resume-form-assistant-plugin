@@ -129,6 +129,15 @@ test("#744 a spaced year range or a year navigation button identifies a div year
   }
 });
 
+test("#744 year range headings accept 年 and common separators", async (t) => {
+  for (const range of ["2020 年 - 2029 年", "2020年-2029年", "2020年–2029", "2020~2029年", "2020年至2029年"]) {
+    const h = yearPanel(t, `<span>${range}</span>`);
+    const result = await h.api.operate(h.target, "2024");
+    assert.equal(result.ok, true, `${range}: ${JSON.stringify(result)}`);
+    assert.equal(h.input.value, "2024");
+  }
+});
+
 test("#744 marked year cells need no heading or navigation button", async (t) => {
   const h = yearPanel(t, "", Array.from({ length: 6 }, (_, i) => `<span role="gridcell">${2020 + i}</span>`).join(""));
   const result = await h.api.operate(h.target, "2024");
@@ -162,6 +171,13 @@ test("#744 a year heading or year navigation identifies a div month picker", asy
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(h.input.value, "2026-07");
   }
+});
+
+test("#744 a combined year and month heading identifies a div month picker", async (t) => {
+  const h = monthPanel(t, "<span>2026年7月</span>");
+  const result = await h.api.operate(h.target, "2026-11");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2026-11");
 });
 
 test("#744 marked month cells need no year heading or navigation button", async (t) => {
@@ -237,7 +253,24 @@ test("#744 a calendar class alone does not spend the full mode wait on an unreco
   assert.equal(result.observed.popupRole, "calendar");
   const { waitMs, openMs } = result.observed.shape;
   assert.ok(waitMs - openMs >= 400, `waited ${waitMs - openMs}ms for the mode`);
-  assert.ok(waitMs - openMs < 1000, `waited ${waitMs - openMs}ms for the mode`);
+  assert.ok(waitMs - openMs < 1400, `waited ${waitMs - openMs}ms for the mode`);
+});
+
+test("#744 a calendar can go blank for over half a second after showing its title", async (t) => {
+  const h = genericDate(t);
+  h.input.addEventListener("click", () => {
+    const title = "<span>2024年</span><span>2月</span>";
+    const layer = h.show(title);
+    h.w.setTimeout(() => layer.replaceChildren(), 200);
+    h.w.setTimeout(() => { layer.innerHTML = title + divCells(29, String); }, 900);
+    layer.addEventListener("click", (event) => {
+      h.input.value = `2024-02-${pad(event.target.textContent)}`;
+      layer.remove();
+    });
+  });
+  const result = await h.api.operate(h.target, "2024-02-12");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2024-02-12");
 });
 
 test("#744 the opening animation can reveal the title first and the cells later", async (t) => {

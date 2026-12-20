@@ -1038,10 +1038,10 @@
       return { el, dir, level };
     }).filter(Boolean);
     // 年、月下拉也可能带日历类名。推断面板还要有年份标题或翻年按钮，只有年份表接受范围标题。
-    const noYear = !headYear && !buttons.some(button => button.level === 'year');
+    const noYear = !headYear && !headBoth?.y && !buttons.some(button => button.level === 'year');
     const plainMonths = inferred?.mode === 'month' && noYear;
     const plainYears = inferred?.mode === 'year' && noYear
-      && !headings.some(el => /^\d{4}\s*-\s*\d{4}$/.test(trim(el.textContent)));
+      && !headings.some(el => /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/.test(trim(el.textContent)));
     const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
     const input = Array.from(layer.querySelectorAll('input')).find(el => h.visible(el) && !el.readOnly && !el.disabled
       && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || '')) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
@@ -1309,12 +1309,17 @@
     const target = dateTarget(raw, h.helpers);
     if (!target || target.y < 1900 || target.y > 2100) return { reason: 'invalid_date' };
     // 日历打开有动画（Element 从 0 放大）：格子显示出来才看得出是选日、选月还是选年。
-    // 通用弹层连续半秒连标题和格子都没有就退出。按时间算，避免页面频繁重绘把几次检查挤在同一拍。
-    let emptySince;
+    // 只有从未显示标题或格子的通用弹层才半秒退出，避免日历重绘时短暂空白被误判。
+    let emptySince, sawContent = false;
     const ready = view => {
       if (view?.mode) return true;
-      if (!view || info.library !== 'generic' || view.headYear || view.headMonth || view.dayCells || view.months.length || view.years.length) {
+      if (info.library !== 'generic' || sawContent) return false;
+      if (!view) {
         emptySince = undefined;
+        return false;
+      }
+      if (view.headYear || view.headMonth || view.dayCells || view.months.length || view.years.length) {
+        sawContent = true;
         return false;
       }
       emptySince ??= Date.now();
