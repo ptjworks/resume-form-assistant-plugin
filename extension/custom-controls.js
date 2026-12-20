@@ -920,6 +920,8 @@
   const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
   // iView 的日期格是 span > em。周数的格子和日期用同一个基类，不能当成具体某天。
   const CALENDAR_CELL = 'td, [role="gridcell"], .ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)';
+  const TIME_COLUMN_TOKEN = /(?:^|[\s_-])(?:time|hour|minute|second)(?:$|[\s_-])/i;
+  const DATE_TOKEN = /(?:^|[\s_-])(?:date|calendar|day)(?:$|[\s_-])/i;
   // 标成选中的日子（ant-calendar-selected-day、is-selected、aria-selected）。unselected 不算。
   const SELECTED_TOKEN = /(?:^|[-_])selected(?:$|[-_])/i;
   // 日历自带的日期框打了字以后，等日历跟上的上限（见 pickDate）。
@@ -956,12 +958,43 @@
     const year = yearOf(raw);
     return year ? { y: year, m: null, d: null } : null;
   }
+  function calendarGrid(nodes, infer = false) {
+    const days = nodes.filter(el => /^(?:0?[1-9]|[12]\d|3[01])$/.test(trim(el.textContent)));
+    const months = nodes.filter(el => monthOf(el.textContent));
+    let years = nodes.filter(el => yearOf(el.textContent));
+    // 年份表里只有标题带「年」时，保留下面的纯数字格，避免同一年命中两次。
+    if (infer && years.length >= 6) {
+      const numbers = years.filter(el => !trim(el.textContent).endsWith('年'));
+      if (numbers.length === years.length - 1) years = numbers;
+    }
+    const mode = days.length >= 28 ? 'date' : months.length >= 12 ? 'month' : years.length >= 6 ? 'year' : '';
+    if (!infer) return { days, months, years, mode };
+    // #744 自绘日历只有 div/span。只取成组的同类数字，日期还要有年月标题，避免误点排名下拉。
+    if (mode === 'date' && days.length >= nodes.length * 0.6 && new Set(days.map(el => Number(el.textContent))).size >= 28
+      && ((years.length === 1 && months.length === 1) || nodes.some(el => yearMonthOf(el.textContent)))) {
+      return { days, months: [], years: [], mode };
+    }
+    if (mode === 'month' && new Set(months.map(el => monthOf(el.textContent))).size === 12) return { days: [], months, years: [], mode };
+    if (mode === 'year' && years.length >= nodes.length * 0.6 && new Set(years.map(el => yearOf(el.textContent))).size >= 6
+      && years.every(el => /^(?:19|20|21)/.test(trim(el.textContent)))) {
+      return { days: [], months: [], years, mode };
+    }
+    return null;
+  }
   function calendarView(layer, h) {
     const hasText = el => Boolean(trim(el.textContent));
     const leaves = Array.from(layer.querySelectorAll('*')).filter(el => h.visible(el) && hasText(el) && !Array.from(el.children).some(hasText));
     const inCell = el => {
       const cell = el.closest(CALENDAR_CELL);
       return cell !== layer && layer.contains(cell);
+    };
+    // 时间标记可能就在数字上。跳过 date-time-body 这类外壳，继续往上找时间列。
+    const inTimeColumn = el => {
+      for (let node = el; node && node !== layer; node = node.parentElement) {
+        const cls = node.getAttribute('class') || '';
+        if (TIME_COLUMN_TOKEN.test(cls) && !DATE_TOKEN.test(cls)) return true;
+      }
+      return false;
     };
     const otherMonth = el => {
       for (let node = el; node && node !== layer; node = node.parentElement) {
@@ -970,9 +1003,16 @@
       }
       return false;
     };
-    const headYear = leaves.find(el => !inCell(el) && yearOf(el.textContent));
-    const headMonth = leaves.find(el => !inCell(el) && monthOf(el.textContent));
-    const headBoth = headYear || headMonth ? null : yearMonthOf(leaves.find(el => !inCell(el) && yearMonthOf(el.textContent))?.textContent);
+    const inside = [], outside = [];
+    for (const el of leaves) (inCell(el) ? inside : outside).push(el);
+    const marked = calendarGrid(inside);
+    const candidates = marked.mode ? outside : outside.filter(el => !inTimeColumn(el));
+    const inferred = !marked.mode && calendarGrid(candidates, true);
+    const inferredCells = inferred ? [...inferred.days, ...inferred.months, ...inferred.years] : [];
+    const headings = candidates.filter(el => !inferredCells.includes(el));
+    const headYear = headings.find(el => yearOf(el.textContent));
+    const headMonth = headings.find(el => monthOf(el.textContent));
+    const headBoth = headYear || headMonth ? null : yearMonthOf(headings.find(el => yearMonthOf(el.textContent))?.textContent);
     const disabledCell = el => {
       for (let node = el; node && node !== layer; node = node.parentElement) {
         if (node.getAttribute?.('aria-disabled') === 'true' || node.hasAttribute?.('disabled')
@@ -981,8 +1021,7 @@
       }
       return false;
     };
-    const cells = (read, keep = () => true) => leaves.filter(el => inCell(el) && read(el.textContent) && keep(el))
-      .map(el => ({ value: read(el.textContent), node: el, disabled: disabledCell(el) }));
+    const cells = (nodes, read) => nodes.map(el => ({ value: read(el.textContent), node: el, disabled: disabledCell(el) }));
     const pickedCell = el => {
       for (let node = el; node && node !== layer; node = node.parentElement) {
         if (node.getAttribute?.('aria-selected') === 'true' || String(node.getAttribute?.('class') || '').split(/\s+/).some(token => SELECTED_TOKEN.test(token))) return true;
@@ -994,23 +1033,31 @@
       const cls = String(el.getAttribute('class')).toLowerCase();
       const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
       const level = /year|decade|super|d-arrow|double/.test(cls) ? 'year' : /month|arrow/.test(cls) ? 'month' : '';
-      return dir && level ? { el, dir, level } : null;
+      // 上下月的灰格也常叫 prev-month / next-month，不是翻页按钮。
+      if (!dir || !level || inferredCells.some(cell => el.contains(cell))) return null;
+      return { el, dir, level };
     }).filter(Boolean);
+    // 年、月下拉也可能带日历类名。推断面板还要有年份标题或翻年按钮，只有年份表接受范围标题。
+    const noYear = !headYear && !headBoth?.y && !buttons.some(button => button.level === 'year');
+    const plainMonths = inferred?.mode === 'month' && noYear;
+    const plainYears = inferred?.mode === 'year' && noYear
+      && !headings.some(el => /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/.test(trim(el.textContent)));
+    const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
     const input = Array.from(layer.querySelectorAll('input')).find(el => h.visible(el) && !el.readOnly && !el.disabled
       && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || '')) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
-    const dayOf = text => /^\d{1,2}$/.test(trim(text)) ? Number(trim(text)) : 0;
+    const days = cells(grid.days.filter(el => !otherMonth(el)), Number);
     return {
-      years: cells(yearOf), months: cells(monthOf),
+      mode: grid.mode, years: cells(grid.years, yearOf), months: cells(grid.months, monthOf),
       // 判断是不是日期表看全部格子（今天以后、上下月的灰格也算）；能点的只有本月可选的。
-      dayCells: cells(dayOf).length,
+      dayCells: grid.days.length,
       // 8. 用 aria-disabled / disabled 属性标出的不可选日期也不点。
-      days: cells(dayOf, el => !otherMonth(el) && !disabledCell(el)),
+      days: days.filter(cell => !cell.disabled),
       // 本月标成选中的日子。
-      picked: cells(dayOf, el => !otherMonth(el) && pickedCell(el)).map(cell => cell.value),
+      picked: days.filter(cell => pickedCell(cell.node)).map(cell => cell.value),
       headYear: headYear ? yearOf(headYear.textContent) : headBoth?.y || 0, headYearNode: headYear || null,
       headMonth: headMonth ? monthOf(headMonth.textContent) : headBoth?.m || 0, headMonthNode: headMonth || null,
       // 格子以外的字（标题、按钮）：年月认不出时，拿它看日历有没有动。
-      head: leaves.filter(el => !inCell(el)).map(el => trim(el.textContent)).join('|'),
+      head: headings.map(el => trim(el.textContent)).join('|'),
       button: (level, dir) => buttons.find(button => button.level === level && button.dir === dir)?.el || null,
       input
     };
@@ -1045,10 +1092,17 @@
       return transferred.length === 1 ? transferred[0] : null;
     }
     const found = Array.from(doc.querySelectorAll('[class]')).filter(el => CALENDAR_CLASS.test(String(el.getAttribute('class')))
-      && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el)) && el.querySelector('td, [role="gridcell"]')
+      && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el))
       && !staleLayer(el, info));
-    const outer = found.filter(el => !found.some(other => other !== el && other.contains(el)));
-    const nearby = outer.filter(el => near(el.getBoundingClientRect()));
+    const nearbyPanels = panels => {
+      const outer = panels.filter(el => !panels.some(other => other !== el && other.contains(el)));
+      return outer.filter(el => near(el.getBoundingClientRect()));
+    };
+    // 附近没有带标记格子的面板时才推断，避免页面上的日期筛选表干扰已识别的日历。
+    const marked = [], unmarked = [];
+    for (const el of found) (el.querySelector(CALENDAR_CELL) ? marked : unmarked).push(el);
+    const known = nearbyPanels(marked);
+    const nearby = known.length ? known : nearbyPanels(unmarked.filter(el => calendarView(el, h).mode));
     return nearby.length === 1 ? nearby[0] : null;
   }
   async function pickIviewDate(ctx, raw, h, info, state) {
@@ -1254,12 +1308,28 @@
     if (PRESENT.test(trim(raw))) return pickPresent(ctx, h, layer, info);
     const target = dateTarget(raw, h.helpers);
     if (!target || target.y < 1900 || target.y > 2100) return { reason: 'invalid_date' };
-    const modeOf = current => current.dayCells >= 28 ? 'date' : current.months.length >= 12 ? 'month' : current.years.length >= 6 ? 'year' : '';
     // 日历打开有动画（Element 从 0 放大）：格子显示出来才看得出是选日、选月还是选年。
-    const shown = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), view => Boolean(view && modeOf(view)), 1500);
+    // 只有从未显示标题或格子的通用弹层才半秒退出，避免日历重绘时短暂空白被误判。
+    let emptySince, sawContent = false;
+    const ready = view => {
+      if (view?.mode) return true;
+      if (info.library !== 'generic' || sawContent) return false;
+      if (!view) {
+        emptySince = undefined;
+        return false;
+      }
+      if (view.headYear || view.headMonth || view.dayCells || view.months.length || view.years.length) {
+        sawContent = true;
+        return false;
+      }
+      emptySince ??= Date.now();
+      return Date.now() - emptySince >= 500;
+    };
+    const shown = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), ready, 1500);
     if (shown.reason) return { reason: shown.reason === 'verification_timeout' ? 'unsupported_control' : shown.reason };
     let view = shown.value;
-    const mode = modeOf(view);
+    const mode = view.mode;
+    if (!mode) return { reason: 'unsupported_control' };
     if (mode !== 'year' && !target.m) return { reason: 'invalid_date' };
     const dayDefaulted = mode === 'date' && !target.d;
     const want = { ...target, d: target.d || 1 };
@@ -1328,7 +1398,7 @@
       if (!current()) return missed();
       view = calendarView(layer, h);
       let node = null, last = false;
-      if (view.dayCells >= 28) {
+      if (view.mode === 'date') {
         if (view.headYear === want.y && view.headMonth === want.m) {
           const hits = view.days.filter(cell => cell.value === want.d);
           node = hits.length === 1 ? hits[0].node : null; last = true;
@@ -1336,12 +1406,12 @@
         // 同年不同月：有「上/下一月」就点；没有就点月份标题进月份表，再没有就点年份标题从头走。
         else node = view.button('month', want.y * 12 + want.m < view.headYear * 12 + view.headMonth ? -1 : 1)
           || view.headMonthNode || view.headYearNode;
-      } else if (view.months.length >= 12) {
+      } else if (view.mode === 'month') {
         if (!view.headYear || view.headYear === want.y) {
           const hits = view.months.filter(cell => cell.value === want.m && (!preciseCells || !cell.disabled));
           node = hits.length === 1 ? hits[0].node : null; last = mode === 'month';
         } else node = view.button('year', want.y < view.headYear ? -1 : 1) || view.headYearNode;
-      } else if (view.years.length >= 6) {
+      } else if (view.mode === 'year') {
         const hits = view.years.filter(cell => cell.value === want.y);
         if (hits.length === 1 && (!preciseCells || !hits[0].disabled)) { node = hits[0].node; last = mode === 'year'; }
         else if (!hits.length) node = view.button('year', want.y < Math.min(...view.years.map(cell => cell.value)) ? -1 : 1);
