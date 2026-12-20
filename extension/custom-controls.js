@@ -1090,9 +1090,16 @@
     }
     const found = Array.from(doc.querySelectorAll('[class]')).filter(el => CALENDAR_CLASS.test(String(el.getAttribute('class')))
       && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el))
-      && !staleLayer(el, info) && (el.querySelector(CALENDAR_CELL) || calendarView(el, h).mode));
-    const outer = found.filter(el => !found.some(other => other !== el && other.contains(el)));
-    const nearby = outer.filter(el => near(el.getBoundingClientRect()));
+      && !staleLayer(el, info));
+    const nearbyPanels = panels => {
+      const outer = panels.filter(el => !panels.some(other => other !== el && other.contains(el)));
+      return outer.filter(el => near(el.getBoundingClientRect()));
+    };
+    // 附近没有带标记格子的面板时才推断，避免页面上的日期筛选表干扰已识别的日历。
+    const marked = [], unmarked = [];
+    for (const el of found) (el.querySelector(CALENDAR_CELL) ? marked : unmarked).push(el);
+    const known = nearbyPanels(marked);
+    const nearby = known.length ? known : nearbyPanels(unmarked.filter(el => calendarView(el, h).mode));
     return nearby.length === 1 ? nearby[0] : null;
   }
   async function pickIviewDate(ctx, raw, h, info, state) {

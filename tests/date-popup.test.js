@@ -448,6 +448,21 @@ test("a read-only Element date ignores a select dropdown the field before left o
   assert.equal(h.input.value, "2021-09-01");
 });
 
+test("#744 a nearby div calendar does not compete with the date picker's td grid", async (t) => {
+  const h = elementDate();
+  t.after(() => h.w.close());
+  const filter = h.doc.createElement("div");
+  filter.className = "filter-calendar";
+  filter.innerHTML = `<span>2026年</span><span>10月</span>${divCells(31, String)}`;
+  let filterClicks = 0;
+  filter.addEventListener("click", () => { filterClicks += 1; });
+  h.doc.body.append(filter);
+  const result = await h.api.operate(h.target, "2026-10-12");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2026-10-12");
+  assert.equal(filterClicks, 0);
+});
+
 test("a read-only Element date ignores another date's calendar still open next to it", async () => {
   const h = elementDate();
   const stale = h.doc.createElement("div");
