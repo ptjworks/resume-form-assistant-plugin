@@ -88,6 +88,29 @@ test("#744 a prev-month day is not a navigation button when switching months", a
   assert.deepEqual(h.clicks, ["10月", "9月", "5"]);
 });
 
+test("#744 the focus fallback finds a nested div calendar without scanning a distant date section", async (t) => {
+  const h = genericDate(t);
+  const far = h.doc.createElement("div");
+  far.className = "date-archive";
+  far.innerHTML = divCells(100, i => `记录${i}`);
+  far.getBoundingClientRect = () => new h.w.DOMRect(0, 800, 300, 600);
+  h.doc.body.append(far);
+  const queries = t.mock.method(far, "querySelectorAll");
+  // 聚焦就打开，点击时没有新节点，必须从附近的面板里找。外壳有日期类名但还有许多无关文字。
+  h.input.addEventListener("focus", () => {
+    const layer = h.show(`${divCells(10, i => `说明${i}`)}
+      <div class="inner-calendar"><span>2020-2029</span>${divCells(10, i => 2019 + i)}</div>`, "date-section");
+    layer.querySelector(".inner-calendar").addEventListener("click", (event) => {
+      h.input.value = event.target.textContent;
+      layer.remove();
+    });
+  });
+  const result = await h.api.operate(h.target, "2026");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2026");
+  assert.equal(queries.mock.calls.length, 0);
+});
+
 function yearPanel(t, header, cells = divCells(10, i => 2019 + i)) {
   const h = genericDate(t);
   h.input.addEventListener("click", () => {
@@ -105,6 +128,60 @@ test("#744 a single year heading does not compete with the same year in the grid
   const result = await h.api.operate(h.target, "2026");
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(h.input.value, "2026");
+});
+
+test("#744 a separately grouped year before the displayed decade remains selectable", async (t) => {
+  const cells = `<div><span>2019</span></div><div>${divCells(10, i => 2019 + i)}</div>`;
+  const h = yearPanel(t, "<span>2020-2029</span>", cells);
+  const result = await h.api.operate(h.target, "2019");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2019");
+});
+
+test("#744 a separately grouped year inside the decade remains selectable when absent from the grid", async (t) => {
+  const others = divCells(5, i => 2019 + i) + divCells(4, i => 2025 + i);
+  const cells = `<div><span>2025</span></div><div>${others}</div>`;
+  const h = yearPanel(t, "<span>2020-2029</span>", cells);
+  const result = await h.api.operate(h.target, "2025");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2025");
+});
+
+for (const [name, cells] of [
+  ["sibling", Array.from({ length: 10 }, (_, i) => `<div>${2020 + i}</div>`).join("")],
+  ["wrapped", divCells(10, i => 2019 + i)],
+]) {
+  test(`#744 a numeric year heading identifies a grid of ${name} cells without navigation`, async (t) => {
+    const h = yearPanel(t, "<span>2026</span>", cells);
+    const result = await h.api.operate(h.target, "2026");
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(h.input.value, "2026");
+  });
+}
+
+test("#744 with year navigation only the cell matching the numeric heading is clicked once", async (t) => {
+  const h = yearPanel(t, '<button type="button" class="prev-year"></button><span>2026</span>');
+  const clicks = [];
+  h.doc.addEventListener("click", (event) => {
+    if (event.target.closest(".custom-calendar")) clicks.push(event.target.closest(".years") ? event.target.textContent : "header");
+  }, true);
+  const result = await h.api.operate(h.target, "2026");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(clicks, ["2026"]);
+});
+
+test("#744 a list of ten years without a heading or navigation still rejects a year-only value", async (t) => {
+  const h = yearPanel(t, "");
+  const result = await h.api.operate(h.target, "2026");
+  assert.equal(result.reason, "unsupported_control");
+  assert.equal(h.input.value, "");
+});
+
+test("#744 a repeated year in the same group is not a numeric heading", async (t) => {
+  const h = yearPanel(t, "", divCells(11, i => i === 1 ? 2026 : 2018 + i));
+  const result = await h.api.operate(h.target, "2024");
+  assert.equal(result.reason, "unsupported_control");
+  assert.equal(h.input.value, "");
 });
 
 test("#744 six copies of the same year do not make a year grid even with a range heading", async (t) => {
@@ -271,6 +348,23 @@ test("#744 a calendar can go blank for over half a second after showing its titl
   const result = await h.api.operate(h.target, "2024-02-12");
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(h.input.value, "2024-02-12");
+});
+
+test("#744 a year range and arrows keep the calendar open for late year cells", async (t) => {
+  const h = genericDate(t);
+  h.input.addEventListener("click", () => {
+    const layer = h.show(`<span class="prev-year">‹</span><span>2020年–2029年</span>
+      <span class="next-year">›</span><div class="years"></div>`);
+    const years = layer.querySelector(".years");
+    h.w.setTimeout(() => { years.innerHTML = divCells(10, i => 2019 + i); }, 900);
+    years.addEventListener("click", (event) => {
+      h.input.value = event.target.textContent;
+      layer.remove();
+    });
+  });
+  const result = await h.api.operate(h.target, "2026");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.input.value, "2026");
 });
 
 test("#744 the opening animation can reveal the title first and the cells later", async (t) => {
