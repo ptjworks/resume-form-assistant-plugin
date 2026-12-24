@@ -1,0 +1,9 @@
+{
+  "name": "app-platform-switch-worker",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.0.0" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

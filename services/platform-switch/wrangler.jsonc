@@ -1,0 +1,22 @@
+// 社区远端开关 Worker。在本目录跑 `wrangler deploy` 就是部署生产，先看 README 的「部署」一节。
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "app-platform-switch",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-09-29",
+  // 桌面端只认自定义域名；*.workers.dev 在国内被 DNS 污染，也不需要它。
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    // 正式子域名已确认。以后改这里时要同步改
+    // desktop/src-tauri/src/platform_switch.rs 里的 SWITCH_URL（有测试对着这个值）。
+    { "pattern": "switch.19991107.xyz", "zone_name": "19991107.xyz", "custom_domain": true }
+  ],
+  // 不保存请求日志，我们不留访问者的 IP。
+  "observability": { "enabled": false },
+  // 开关内容。日常改这里再部署；紧急时可在 Cloudflare 控制台改同名变量（见 README）。
+  // 缺这个变量、内容不合法，Worker 一律回全关。
+  "vars": {
+    "PLATFORM_SWITCH": "{\"v\":1,\"account\":{\"stable\":false,\"beta\":false},\"community\":{\"stable\":false,\"beta\":false}}"
+  }
+}

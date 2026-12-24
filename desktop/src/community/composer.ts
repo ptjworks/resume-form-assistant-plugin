@@ -1,6 +1,7 @@
 import type { Invoke } from "../api.ts";
+import { platformPolicy, policyDisclosure, policyReviewMessage } from "../platform/policy-review.ts";
 import { openSettingsDialog } from "../settings-dialog.ts";
-import type { CommunityPollSubmission, CommunityService, CommunitySubmission, PublicImage } from "../platform/community.ts";
+import { communityRulesMatch, type CommunityPollSubmission, type CommunityRequestStatus, type CommunityRules, type CommunityService, type CommunitySubmission, type PublicImage } from "../platform/community.ts";
 import { loadFile, imageTypes } from "../notes/content.ts";
 import type { Draft, CommunityDrafts } from "./drafts.ts";
 import { button, codeOf, element, errorText, imageSource, row, showPicture, tagsOf } from "./elements.ts";
@@ -22,6 +23,8 @@ export interface ComposerState {
     version: string;
   };
   busy?: boolean;
+  pendingBlocked?: boolean;
+  pendingStatus?: CommunityRequestStatus;
   error?: string;
 }
 
@@ -33,15 +36,17 @@ interface ComposerOptions {
   onAbandon: () => void;
   onPublished: (id: string) => void;
   active: () => boolean;
+  ordinaryAllowed: () => boolean;
   render: () => void;
   authenticate: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
-const retryable = new Set(["", "platform_unavailable", "network_unavailable", "login_required", "local_write"]);
+const retryable = new Set(["", "platform_unavailable", "network_unavailable", "login_required", "local_write", "policy_confirmation_required", "registration_policy_required"]);
 
 export function paintComposer(state: ComposerState, options: ComposerOptions) {
   const { draft, review } = state;
   const { invoke, service, store } = options;
+  const policy = platformPolicy();
   const lock = element("fieldset", "", "community-composer-lock");
   lock.disabled = Boolean(state.busy);
   const content = element("div", "", "community-composer");
@@ -53,6 +58,15 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
   function tell(message: string) {
     state.error = message;
     error.textContent = message;
+  }
+
+  async function copyPendingDraft() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(draft));
+      tell("已复制完整草稿 JSON。本机原草稿仍保留。");
+    } catch {
+      tell("暂时无法复制完整草稿。本机原草稿仍保留，可返回后再次查看。");
+    }
   }
 
   async function write(snapshot = draft) {
@@ -78,13 +92,77 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       await operation();
     } catch (failure) {
       state.error = errorText(failure);
+      if (draft.pending && ["policy_review_pending", "policy_version_unavailable", "consent_required"].includes(codeOf(failure))) {
+        state.pendingBlocked = true;
+      }
     } finally {
       state.busy = false;
       if (options.active()) options.render();
     }
   }
 
-  async function submit(submission: CommunitySubmission) {
+  function assertRulesVersion(rules: CommunityRules) {
+    if (!policy.communityVersion) throw { code: "policy_review_pending" };
+    if (!communityRulesMatch(rules, policy.communityVersion, policy.communitySha256, policy.reviewMode)) {
+      throw { code: "policy_version_unavailable" };
+    }
+  }
+
+  function submissionMatchesPolicy(submission: CommunitySubmission) {
+    if (!policy.communityVersion) return false;
+    // v1 drafts created before the new wire shape remain test-only. A formal
+    // confirmation cannot be inferred from a version-only historical draft.
+    const legacyTest = policy.reviewMode && submission.rules_version === undefined && submission.rules_sha256 === undefined &&
+      submission.agreed_sha256 === undefined;
+    return (legacyTest || (submission.rules_version === policy.communityVersion && submission.rules_sha256 === policy.communitySha256)) &&
+      (submission.agreed_version === null
+        ? legacyTest || submission.agreed_sha256 === null
+        : submission.agreed_version === policy.communityVersion && (legacyTest || submission.agreed_sha256 === policy.communitySha256));
+  }
+
+  async function lookupPending() {
+    const pending = draft.pending;
+    if (!pending) return;
+    state.pendingStatus = { status: "unknown" };
+    state.pendingBlocked = true;
+    const result = await options.authenticate(() => service.requestStatus(draft.owner, pending.request_id));
+    if (result?.status === "committed" && typeof result.post_id === "string" && result.post_id) {
+      state.pendingStatus = result;
+    } else if (result?.status === "pending" || result?.status === "retired_before_commit") {
+      state.pendingStatus = result;
+      state.pendingBlocked = result.status !== "pending";
+    }
+    return state.pendingStatus;
+  }
+
+  async function retryPending() {
+    const pending = draft.pending;
+    if (!pending || (await lookupPending())?.status !== "pending") return;
+    await submit(pending);
+  }
+
+  async function reopenRetiredDraft() {
+    if (!draft.pending || state.pendingStatus?.status !== "retired_before_commit") return;
+    const next = { ...draft };
+    delete next.pending;
+    await write(next);
+    draft.updated = next.updated;
+    delete draft.pending;
+    state.pendingStatus = undefined;
+    state.pendingBlocked = false;
+    state.review = undefined;
+  }
+
+  async function submit(submission: CommunitySubmission, rulesChecked = false) {
+    if (!options.ordinaryAllowed()) throw { code: "policy_confirmation_required" };
+    if (!policy.communityVersion) throw { code: "policy_review_pending" };
+    if (!submissionMatchesPolicy(submission)) throw { code: "policy_version_unavailable" };
+    if (!rulesChecked) {
+      const rules = await options.authenticate(() => service.rules(draft.owner));
+      assertRulesVersion(rules);
+      if (!rules.agreed && submission.agreed_version !== rules.version) throw { code: "consent_required" };
+    }
+    const recovering = Boolean(draft.pending);
     if (!draft.pending) {
       const staged = { ...draft, pending: submission };
       try {
@@ -106,6 +184,13 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       if (options.active()) options.onPublished(result.id);
     } catch (failure) {
       if (!retryable.has(codeOf(failure))) {
+        // A rejected retry does not establish how an earlier attempt ended.
+        // Keep the original request, and require a fresh status lookup.
+        if (recovering) {
+          state.pendingStatus = undefined;
+          state.pendingBlocked = true;
+          throw failure;
+        }
         delete draft.pending;
         if (["consent_required", "invalid_poll"].includes(codeOf(failure))) state.review = undefined;
         if (state.review) state.review.submission = { ...state.review.submission, request_id: crypto.randomUUID() };
@@ -121,6 +206,14 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
   }
 
   async function prepare() {
+    if (!options.ordinaryAllowed()) {
+      tell(errorText({ code: "policy_confirmation_required" }));
+      return;
+    }
+    if (!policy.communityVersion) {
+      tell(policyReviewMessage);
+      return;
+    }
     if (!draft.body.trim()) {
       tell("请填写正文。");
       return;
@@ -173,9 +266,11 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       }
       const rules = await options.authenticate(() => service.rules(draft.owner));
       if (!options.active()) return;
+      assertRulesVersion(rules);
       const submission = {
         request_id: crypto.randomUUID(), post_id: draft.postId ?? null, previous_edit: draft.previousEdit,
-        title, body, tags, images, agreed_version: null,
+        title, body, tags, images, rules_version: rules.version, rules_sha256: rules.sha256,
+        agreed_version: null, agreed_sha256: null,
         ...(poll ? { poll } : {}),
       };
       const changed = title !== rawTitle || body !== rawBody || companyTags.length !== tags.length || pollChanged ||
@@ -183,7 +278,7 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       if (draft.noteId || draft.postId || draft.images.length || poll || changed || !rules.agreed) {
         state.review = { submission, localImages, changed, needsRules: !rules.agreed, version: rules.version };
       } else {
-        await submit(submission);
+        await submit(submission, true);
       }
     });
   }
@@ -220,17 +315,51 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
     content.append(section);
   }
 
+  function appendPublicationPolicy() {
+    if (!policy.communityVersion) {
+      content.append(element("p", policyReviewMessage, "platform-policy-notice"));
+      return;
+    }
+    const notice = element("section", "", "platform-policy-documents");
+    notice.append(element("p", "已发布的帖子、评论、配图和投票会在社区展示。注销账号后会解除账号关联并继续保留；请在发布前检查个人信息。", "community-status"),
+      policyDisclosure(document, "communityRules", policy.reviewMode));
+    if (policy.reviewMode) notice.append(element("p", "开发环境仅供合成内容演练。社区规范尚未批准，演练确认不作为正式法律同意。", "platform-policy-notice"));
+    content.append(notice);
+  }
+
   if (draft.pending) {
-    appendTitle(state.busy ? "正在提交" : "重试提交", options.onBack);
+    const versionMismatch = policy.communityVersion !== null && !submissionMatchesPolicy(draft.pending);
+    const status = state.pendingStatus;
+    const blocked = !options.ordinaryAllowed() || !policy.communityVersion || versionMismatch || state.pendingBlocked;
+    appendTitle(state.busy ? "正在提交" : status?.status === "committed" ? "已确认提交结果" : blocked ? "待核对提交结果" : "重试提交", options.onBack);
     content.append(element("h2", draft.pending.title || "帖子"), element("p", draft.pending.body, "community-copy"));
     appendPollPreview(draft.pending.poll);
-    if (!state.busy) content.append(element("p", "本机保留了确认过的公开版本，可以继续提交。"),
-      button("重试提交", () => void during(() => submit(draft.pending!)), "primary"));
+    appendPublicationPolicy();
+    if (!state.busy) {
+      if (versionMismatch) content.append(element("p", "该待提交请求使用的规范版本已不匹配，暂不能重试。", "community-status"));
+      if (status?.status === "committed") {
+        content.append(element("p", "已核实原请求曾成功提交。帖子可能已删除，原始本机草稿仍保留。", "community-status"),
+          ...(options.ordinaryAllowed() ? [button("查看原帖子", () => options.onPublished(status.post_id), "primary")] : []));
+      } else if (status?.status === "retired_before_commit") {
+        content.append(element("p", "已核实原请求在成功提交前永久退役，可以保留原始内容重新审阅。", "community-status"),
+          button("重新审阅草稿", () => void during(reopenRetiredDraft), "primary"));
+      } else if (status?.status === "unknown") {
+        content.append(element("p", "没有可核实的原提交回执，无法判断此前是否提交。请保留原草稿及请求编号。", "community-status"));
+      } else if (blocked) {
+        content.append(element("p", "此前的提交可能已经成功，原请求结果尚未核实。请先按原请求编号核对。", "community-status"));
+      } else {
+        content.append(element("p", "本机保留了确认过的公开版本，重试前会核对原请求编号。"),
+          button("重试提交", () => void during(retryPending), "primary"));
+      }
+      content.append(button("核对原提交结果", () => void during(async () => { await lookupPending(); })),
+        element("p", "原始正文、投票、本机图片或已发布图片引用和待提交请求均保留在草稿中。复制 JSON 会包含可能未经脱敏的原始内容，请妥善保存。", "community-status"),
+        row(button("保留草稿并返回", options.onBack), button("复制完整草稿 JSON", () => void copyPendingDraft())));
+    }
     content.append(error);
     return lock;
   }
 
-  if (review) {
+  if (review && options.ordinaryAllowed()) {
     appendTitle("发布前确认", () => {
       state.review = undefined;
       state.error = "";
@@ -249,8 +378,9 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       img.alt = label;
       const enlarge = button("放大", () => {
         if ("keep" in image) {
+          if (!options.ordinaryAllowed()) return;
           void service.image(image.keep, "full").then(bytes => {
-            if (bytes && options.active()) showPicture(bytes, label);
+            if (bytes && options.active() && options.ordinaryAllowed()) showPicture(bytes, label, "image/jpeg", true);
           }).catch(failure => tell(errorText(failure)));
         } else {
           showPicture(review.localImages.get(image.id)!.processed.image, label);
@@ -288,21 +418,23 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       pictures.append(panel);
     });
     content.append(pictures);
+    appendPublicationPolicy();
     const confirm = button(draft.postId ? "确认保存" : "确认发布", () => void during(() => submit(review.submission)), "primary");
-    if (review.needsRules) {
+    confirm.disabled = !policy.communityVersion || review.version !== policy.communityVersion;
+    if (review.needsRules && policy.communityVersion === review.version) {
       const check = element("input");
       check.type = "checkbox";
       const label = element("label");
-      label.append(check, document.createTextNode("我同意社区规范"));
-      check.checked = review.submission.agreed_version === review.version;
+      label.append(check, document.createTextNode(policy.reviewMode ? "演练确认：已阅读社区规范审阅稿" : "我已阅读并同意社区规范"));
+      check.checked = review.submission.agreed_version === review.version && review.submission.agreed_sha256 === policy.communitySha256;
       confirm.disabled = !check.checked;
       check.addEventListener("change", () => {
         review.submission.agreed_version = check.checked ? review.version : null;
+        review.submission.agreed_sha256 = check.checked ? policy.communitySha256 : null;
         confirm.disabled = !check.checked;
       });
       const rules = element("fieldset", "", "community-rules");
-      rules.append(element("legend", "社区规范"),
-        element("p", "不公开面试官真名、公司机密或笔试原题全文，不发布广告。"), label);
+      rules.append(element("legend", `社区规范版本 ${review.version}`), label);
       content.append(rules);
     }
     content.append(confirm, error);
@@ -355,10 +487,11 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
     const plate = element("div", "", "community-picture-item");
     const img = element("img");
     img.alt = "已选图片";
-    if ("keep" in image) void service.image(image.keep, "thumb").then(bytes => {
+    if ("keep" in image) {
+      if (options.ordinaryAllowed()) void service.image(image.keep, "thumb").then(bytes => {
       if (bytes) imageSource(img, bytes);
-    }).catch(() => {});
-    else imageSource(img, image.base64, image.mime);
+      }).catch(() => {});
+    } else imageSource(img, image.base64, image.mime);
     plate.append(img, button("移除图片", () => {
       draft.images.splice(index, 1);
       persist();
@@ -461,7 +594,11 @@ export function paintComposer(state: ComposerState, options: ComposerOptions) {
       content.append(fields);
     }
   }
-  content.append(row(button(draft.postId ? "预览修改" : "发布", () => void prepare(), "primary"),
+  appendPublicationPolicy();
+  const publish = button(draft.postId ? "预览修改" : "发布", () => void prepare(), "primary");
+  publish.disabled = !options.ordinaryAllowed();
+  if (publish.disabled) content.append(element("p", errorText({ code: "policy_confirmation_required" }), "community-status"));
+  content.append(row(publish,
     button("删除草稿", () => {
       void openSettingsDialog({ title: "删除这份本机草稿？", confirmLabel: "删除", tone: "danger" })
         .then(confirmed => { if (confirmed && options.active()) void removeDraft(); });

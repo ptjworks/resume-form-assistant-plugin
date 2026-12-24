@@ -1,6 +1,10 @@
-import { cleanupRetiredAvatars } from "./account.ts";
+import {
+  cleanupDeletionCompletions,
+  cleanupRetiredAvatars,
+} from "./account.ts";
 import { cleanupCommunityObjects, communityServer } from "./community.ts";
 import { type Dependencies, response } from "./supabase-http.ts";
+import { cleanupRightsJournal } from "./rights-journal.ts";
 
 const hexKey = /^[a-f0-9]{64}$/;
 const encoder = new TextEncoder();
@@ -18,6 +22,24 @@ async function matchesKey(supplied: string, expected: string) {
   const challenge = encoder.encode("platform-media-cleanup");
   const signature = await crypto.subtle.sign("HMAC", signer, challenge);
   return crypto.subtle.verify("HMAC", verifier, signature, challenge);
+}
+
+// One bounded batch per run: the job runs every minute, so an expired backlog drains in
+// short transactions. Each retention period is defined in the database.
+export const purgeBatchSize = 500;
+
+export async function purgeExpiredRecords(
+  { rpc }: ReturnType<typeof communityServer>,
+): Promise<boolean> {
+  try {
+    const removed = await rpc<number>("platform_purge_expired_records", {
+      batch: purgeBatchSize,
+    });
+    return Number.isInteger(removed);
+  } catch {
+    // The expired rows stay in place and the next run retries.
+    return false;
+  }
 }
 
 export function createCleanupHandler(
@@ -39,11 +61,15 @@ export function createCleanupHandler(
       return response(401, { error: "cleanup_unauthorized" });
     }
     try {
-      // Each run takes one batch from both queues. A future run retries any
-      // failure and continues draining the queues if more objects are eligible.
+      // Each run takes one batch from every queue. A future run retries any
+      // failure and continues draining the queues if more rows are eligible.
+      const server = communityServer(deps);
       const results = await Promise.all([
-        cleanupCommunityObjects(deps, communityServer(deps)),
+        cleanupCommunityObjects(deps, server),
         cleanupRetiredAvatars(deps),
+        cleanupDeletionCompletions(deps),
+        purgeExpiredRecords(server),
+        cleanupRightsJournal(deps, server),
       ]);
       if (results.every(Boolean)) return response(200, { ok: true });
     } catch {

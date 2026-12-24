@@ -125,13 +125,13 @@ declare
 begin
     perform public.platform_community_prepare(author, attempt, 'hash', array[image_id], 10);
     result := public.platform_community_commit(author, attempt, 'hash', null, null, '', '合成禁用词',
-        '{}', '[]', 'fixture', 'fixture', 2, 60, 60);
+        '{}', '[]', 'community-rules-v1', 'community-rules-v1', 2, 60, 60);
     if result ->> 'word' <> '合成禁用词' then raise exception 'Content filter failed: %', result; end if;
     result := public.platform_community_commit(author, attempt, 'hash', null, null, '', '合成发布',
-        '{}', clips, 'fixture', null, 2, 60, 60);
+        '{}', clips, 'community-rules-v1', null, 2, 60, 60);
     if result ->> 'error' <> 'consent_required' then raise exception 'Consent filter failed: %', result; end if;
     result := public.platform_community_commit(author, attempt, 'hash', null, null, '', '合成发布',
-        '{}', clips, 'fixture', 'fixture', 2, 60, 60);
+        '{}', clips, 'community-rules-v1', 'community-rules-v1', 2, 60, 60);
     post := (result ->> 'id')::uuid;
     select created_at into published_at from public.platform_posts where id = post;
     if post is null or (public.platform_community_prepare(author, attempt, 'hash', array[image_id], 10)->>'id')::uuid <> post
@@ -151,21 +151,21 @@ begin
 
     perform public.platform_community_prepare(author, second_attempt, 'hash2', '{}', 10);
     result := public.platform_community_commit_poll(author, second_attempt, 'hash2', null, null, '', '附带投票',
-        '{}', '[]', 'fixture', null, 2, 60, 60, '选哪个？', array['甲', '合成禁用词'], now() + interval '1 day');
+        '{}', '[]', 'community-rules-v1', null, 2, 60, 60, '选哪个？', array['甲', '合成禁用词'], now() + interval '1 day');
     if result ->> 'error' is distinct from 'blocked_word'
         or exists (select 1 from public.platform_posts where body = '附带投票') then
         raise exception 'Filtered poll published part of its draft: %', result;
     end if;
     result := public.platform_community_commit(author, second_attempt, 'hash2', null, null, '', '合成发布',
-        '{}', '[]', 'fixture', null, 2, 60, 60);
+        '{}', '[]', 'community-rules-v1', null, 2, 60, 60);
     if result ->> 'error' <> 'duplicate_post' then raise exception 'Duplicate guard failed: %', result; end if;
     result := public.platform_community_commit(author, second_attempt, 'hash2', post, published_at, '', '编辑过',
-        '{}', '[]', 'fixture', null, 2, 60, 60);
+        '{}', '[]', 'community-rules-v1', null, 2, 60, 60);
     if result ->> 'error' <> 'post_changed' then raise exception 'Stale edit was accepted: %', result; end if;
 
     insert into public.platform_comments (post_id, author_id, body) values (post, reader, '合成评论');
     result := public.platform_community_commit(author, second_attempt, 'hash2', post, null, '', '编辑过',
-        '{}', jsonb_build_array(jsonb_build_object('keep', image_id)), 'fixture', null, 2, 60, 60);
+        '{}', jsonb_build_array(jsonb_build_object('keep', image_id)), 'community-rules-v1', null, 2, 60, 60);
     if (result ->> 'id')::uuid <> post or not exists (
         select 1 from public.platform_posts where id = post and body = '编辑过' and created_at = published_at
             and edited_at is not null
@@ -175,7 +175,7 @@ begin
     attempt := '30000000-0000-4000-8000-000000000003';
     perform public.platform_community_prepare(author, attempt, 'hash3', '{}', 10);
     result := public.platform_community_commit(author, attempt, 'hash3', null, null, '', '另一篇合成帖子',
-        '{}', '[]', 'fixture', null, 2, 60, 60);
+        '{}', '[]', 'community-rules-v1', null, 2, 60, 60);
     if result ->> 'error' <> 'rate_limited' then raise exception 'Rate limit failed: %', result; end if;
 
     result := public.platform_community_delete(author, post);

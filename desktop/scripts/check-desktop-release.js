@@ -200,7 +200,7 @@ export function assertMacOsAdHocSigning(tauriConf) {
  * 上传前的最后一道：目录里只能有安装包、至多一份插件 zip，以及它们各自的校验和，
  * 而且一一配对。少一个校验和，用户就没法核对自己下到的东西。
  */
-export function assertReleaseAssets(names, { requirePluginZip = false } = {}) {
+export function assertReleaseAssets(names, { requirePluginZip = false, completeRelease } = {}) {
   if (names.length === 0) {
     throw new Error("一个资产都没有，构建多半失败了");
   }
@@ -226,6 +226,22 @@ export function assertReleaseAssets(names, { requirePluginZip = false } = {}) {
   }
   if (requirePluginZip && pluginZips.length === 0) {
     throw new Error("桌面 Release 必须带上 wangshen-kuaitian-plugin-*.zip，商店审核期间用户靠它装扩展");
+  }
+  if (completeRelease) {
+    const { desktopVersion, extensionVersion } = completeRelease;
+    if ((!isStableVersion(desktopVersion) && !isBetaVersion(desktopVersion)) || !isStableVersion(extensionVersion)) {
+      throw new Error("完整 Release 的桌面或插件版本号不合规");
+    }
+    const expected = [
+      `${INSTALLER_ASSET_PREFIX}_${desktopVersion}_x64-setup.exe`,
+      `${INSTALLER_ASSET_PREFIX}_${desktopVersion}_aarch64.dmg`,
+      `wangshen-kuaitian-plugin-${extensionVersion}.zip`,
+    ];
+    const absent = expected.filter(name => !binaries.includes(name));
+    const unexpected = binaries.filter(name => !expected.includes(name));
+    if (absent.length || unexpected.length) {
+      throw new Error(`完整 Release 资产不匹配：缺少 ${absent.join("、") || "无"}；多出 ${unexpected.join("、") || "无"}`);
+    }
   }
   const missing = binaries.filter((name) => !checksums.includes(`${name}${CHECKSUM_SUFFIX}`));
   if (missing.length > 0) {
@@ -318,6 +334,77 @@ export function writeChecksums(
   return written;
 }
 
+/**
+ * 打进安装包的正式项目配置（`src-tauri/platform-prod.json`，#606）。
+ * 要么三项都空（还没建正式项目，正式构建不挂载账号和社区），要么三项都合规：
+ * 托管项目的 https 地址、publishable key、认得的区域。别的一概不放行——
+ * 尤其是管理员密钥：这个文件会原样编进每个用户的安装包。
+ */
+export function assertPlatformConfig(text) {
+  let config;
+  try {
+    config = JSON.parse(text);
+  } catch {
+    throw new Error("platform-prod.json 不是合法的 JSON");
+  }
+  const keys = ["url", "publishable_key", "region"];
+  if (!config || typeof config !== "object" || Array.isArray(config)
+    || Object.keys(config).sort().join() !== [...keys].sort().join()
+    || keys.some((key) => typeof config[key] !== "string")) {
+    throw new Error("platform-prod.json 只能有 url、publishable_key、region 三个字符串字段");
+  }
+  if (keys.every((key) => config[key] === "")) return "empty";
+  if (!/^https:\/\/[a-z0-9]{20}\.supabase\.co\/$/.test(config.url)) {
+    throw new Error("platform-prod.json 的 url 必须是托管项目的 https 地址（https://<20 位项目编号>.supabase.co/）");
+  }
+  if (!/^sb_publishable_[A-Za-z0-9_-]{8,}$/.test(config.publishable_key)) {
+    throw new Error("platform-prod.json 的 publishable_key 必须是 sb_publishable_ 开头的公开密钥");
+  }
+  if (!["singapore", "tokyo", "seoul"].includes(config.region)) {
+    throw new Error("platform-prod.json 的 region 只能是 singapore、tokyo 或 seoul");
+  }
+  return "configured";
+}
+
+/** The maintainer confirms the exact text shipped with this release. The
+ * manifest records an editorial decision, not a legal certification. */
+export function assertPolicyApproval(manifestText, readPolicy) {
+  const manifest = JSON.parse(manifestText);
+  const files = {
+    userAgreement: "user-agreement.md",
+    privacyPolicy: "privacy-policy.md",
+    overseasNotice: "overseas-data-notice.md",
+    communityRules: "community-rules.md",
+  };
+  if (manifest?.confirmedBy !== "maintainer") {
+    throw new Error("账号与社区四份对外文案尚未由维护者确认");
+  }
+  for (const [key, file] of Object.entries(files)) {
+    const document = manifest?.documents?.[key];
+    if (document?.status !== "approved" || typeof document.version !== "string" || !document.version.trim()
+      || !/^[a-f0-9]{64}$/.test(document.sha256 ?? "")) {
+      throw new Error(`维护者尚未确认完整的文案版本与摘要：${file}`);
+    }
+    const contents = readPolicy(file);
+    if (!String(contents).trim()) throw new Error(`正式协议全文为空：${file}`);
+    if (/【(?:待填|待确认|草稿)|审阅稿|待法务确认|待合规确认|待维护者确认/.test(String(contents))) {
+      throw new Error(`正式协议仍有审阅标记：${file}`);
+    }
+    if (sha256(contents) !== document.sha256) {
+      throw new Error(`正式协议内容与已审阅版本的摘要不一致：${file}`);
+    }
+  }
+  if (manifest.registration?.status !== "ready" || typeof manifest.registration.consentVersion !== "string"
+    || !manifest.registration.consentVersion.trim()
+    || ["overseas-data-v1", manifest.testVersions?.registration].includes(manifest.registration.consentVersion)) {
+    throw new Error("正式注册同意记录契约仍待接入或沿用了演练版本");
+  }
+  if (manifest.community?.status !== "ready" || manifest.community.rulesVersion !== manifest.documents.communityRules.version
+    || ["community-rules-v1", manifest.testVersions?.community].includes(manifest.community.rulesVersion)) {
+    throw new Error("正式社区规范版本仍待接入或沿用了演练版本");
+  }
+}
+
 function main(argv) {
   const metricsAt = argv.indexOf("--metrics-ready");
   if (metricsAt >= 0) {
@@ -348,6 +435,12 @@ function main(argv) {
 
   const here = dirname(fileURLToPath(import.meta.url));
   const root = resolve(here, "..");
+  if (argv.includes("--require-policy-approval")) {
+    const docs = resolve(root, "..", "docs");
+    assertPolicyApproval(readFileSync(join(docs, "platform-policy-review.json"), "utf8"), file => readFileSync(join(docs, file)));
+    console.log("维护者文案确认、全文摘要及正式版本门禁通过。");
+    return;
+  }
   const tauriConf = readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8");
   const cargoToml = readFileSync(join(root, "src-tauri", "Cargo.toml"), "utf8");
 
@@ -366,7 +459,15 @@ function main(argv) {
     if (!dir || dir.startsWith("--")) {
       throw new Error("--assets 后面要跟目录");
     }
+    const complete = argv.includes("--require-complete-release");
     const assetOptions = { requirePluginZip: argv.includes("--require-plugin-zip") };
+    if (complete) {
+      if (argv.includes("--write-checksums")) {
+        throw new Error("--require-complete-release 必须复算现有校验和，不能与 --write-checksums 同时使用");
+      }
+      const manifest = JSON.parse(readFileSync(resolve(root, "..", "extension", "manifest.json"), "utf8"));
+      assetOptions.completeRelease = { desktopVersion: version, extensionVersion: manifest.version };
+    }
     if (argv.includes("--write-checksums")) {
       for (const { name, digest } of writeChecksums(dir, undefined, assetOptions)) {
         console.log(`${digest}  ${name}`);
@@ -392,6 +493,7 @@ function main(argv) {
     return;
   }
 
+  assertPlatformConfig(readFileSync(join(here, "..", "src-tauri", "platform-prod.json"), "utf8"));
   const tag = argv.slice(2).find((arg) => !arg.startsWith("--"));
   if (tag) {
     if (tagIsPluginShaped(tag)) {

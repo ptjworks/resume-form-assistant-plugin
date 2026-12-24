@@ -135,6 +135,9 @@ jobs:
           node --test services/platform/check-client-keys.test.mjs
           node services/platform/check-client-keys.mjs
 
+      - name: Test the platform switch Worker
+        run: node --test services/platform-switch/test/*.test.mjs
+
       - name: Verify manifest
         run: |
           node -e "JSON.parse(require('node:fs').readFileSync('extension/manifest.json', 'utf8'))"

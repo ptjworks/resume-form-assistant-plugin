@@ -36,18 +36,36 @@ jobs:
       - name: Check Edge Functions
         run: |
           npx --yes deno@2.9.6 check supabase/functions/*/index.ts
-          npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts
+          npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts supabase/functions/_shared/cleanup.test.ts supabase/functions/_shared/rights-journal.test.ts
       - name: Start isolated Supabase services
         run: npx --yes supabase@3.4.0 start -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+      - name: Verify default closed release gate in the database
+        run: |
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/release-gate.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/restricted-release.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/policy-registration.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/community-policy.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/account-policy.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/rights-journal.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/support-retention.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/interaction-hold-review.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/rights-journal-maintenance.sql
+          # Existing functional suites run only in this isolated stack with both local gates open.
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.release_state set registration_enabled=true, community_enabled=true'
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.policy_activation set test_enabled=true'
       - name: Verify database and storage access rules
         run: |
           docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/access.sql
           docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/community.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/operation-log.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/banned-email-retention.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/login-log.sql
       - name: Verify account registration, login and deletion
         run: |
           status_file="$RUNNER_TEMP/resume-platform-status.json"
           npx --yes supabase@3.4.0 status -o json > "$status_file"
           npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost tests/account-integration.ts "$status_file" --check-login-mail
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/login-log-integration.ts "$status_file" --docker
       - name: Verify community publishing against isolated Auth, REST and Storage
         run: |
           status_file="$RUNNER_TEMP/resume-platform-status.json"
@@ -60,7 +78,48 @@ jobs:
         run: |
           status_file="$RUNNER_TEMP/resume-platform-status.json"
           npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/moderation-integration.ts "$status_file" --docker
+      - name: Verify support cases and mailbox procedure
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/support-mail-integration.ts "$status_file" --docker
       - name: Verify moderation media cleanup
         run: |
           status_file="$RUNNER_TEMP/resume-platform-status.json"
           npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost tests/cleanup-integration.ts "$status_file"
+      - name: Verify closed release gate through the Data API and rights endpoints
+        run: |
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.release_state set registration_enabled=false, community_enabled=false'
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost tests/release-gate-integration.ts "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/restricted-release-integration.ts "$status_file" --docker
+      - name: Verify formal registration using only synthetic approval metadata
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/policy-registration-integration.ts "$status_file" --docker
+      - name: Verify community policy and submission status using synthetic approvals
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/community-policy-integration.ts "$status_file" --docker
+      - name: Verify reversible interaction holds and retained rights
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/interaction-hold-integration.ts "$status_file" --docker
+      - name: Verify current account authority, withdrawal, reconfirmation and recovery upload leases
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/account-policy-integration.ts "$status_file" --docker
+      - name: Verify durable independent rights journal pending events and signed acknowledgement
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/rights-journal-integration.ts "$status_file" --docker
+      - name: Verify support review, interaction hold deadlines and appeal serialization
+        run: |
+          status_file="$RUNNER_TEMP/resume-platform-status.json"
+          npx --yes supabase@3.4.0 status -o json > "$status_file"
+          npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/support-hold-review-integration.ts "$status_file" --docker

@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { policyFixture } from "./fixtures/policy-approval.mjs";
 import { nextBetaVersion } from "./release-beta.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,13 +50,14 @@ const CONF = '{\n  "productName": "X",\n  "version": "0.1.0"\n}\n';
 const TOML = '[package]\nname = "resume-pro-desktop"\nversion = "0.1.0"\n';
 const LOCK = '[[package]]\nname = "resume-pro-desktop"\nversion = "0.1.0"\n';
 
-/** 造一个远端 + 一份工作副本，里面只有改版本号会碰的三个文件。 */
-function makeRepos() {
+/** 造一个合成远端和工作副本，包含版本文件及政策门禁的虚构资料。 */
+function makeRepos({ approved = true } = {}) {
   const base = mkdtempSync(join(tmpdir(), "release-beta-"));
   const origin = join(base, "origin.git");
   git(base, "init", "--bare", "-b", "main", origin);
   const work = join(base, "work");
   git(base, "clone", origin, work);
+  git(work, "config", "core.autocrlf", "false");
   // 空仓库克隆下来，HEAD 停在哪个未出生的分支取决于 git 版本；-B 两种情况都成立。
   git(work, "checkout", "-B", "main");
   const dir = join(work, "desktop", "src-tauri");
@@ -63,6 +65,11 @@ function makeRepos() {
   writeFileSync(join(dir, "tauri.conf.json"), CONF);
   writeFileSync(join(dir, "Cargo.toml"), TOML);
   writeFileSync(join(dir, "Cargo.lock"), LOCK);
+  const docs = join(work, "docs");
+  mkdirSync(docs);
+  const fixture = policyFixture();
+  writeFileSync(join(docs, "platform-policy-review.json"), JSON.stringify(approved ? fixture.approved : fixture.draft));
+  for (const [file, content] of Object.entries(fixture.contents)) writeFileSync(join(docs, file), content);
   git(work, "add", "-A");
   git(work, "commit", "-m", "init");
   git(work, "push", "-u", "origin", "main");
@@ -84,6 +91,7 @@ function run(work, ...args) {
 }
 
 const remoteTags = (origin) => git(origin, "tag", "-l");
+const pushArgs = (sha, tag = "desktop-v0.1.0-beta.1") => ["--push", "--base-sha", sha, "--expected-tag", tag];
 
 test("默认只演示：说清楚要打什么，但不改任何东西", () => {
   const { origin, work } = makeRepos();
@@ -91,6 +99,7 @@ test("默认只演示：说清楚要打什么，但不改任何东西", () => {
   assert.equal(result.code, 0, result.out);
   assert.match(result.out, /desktop-v0\.1\.0-beta\.1/);
   assert.match(result.out, /--push/);
+  assert.ok(result.out.includes(`--base-sha ${git(origin, "rev-parse", "main")} --expected-tag desktop-v0.1.0-beta.1`));
   assert.equal(remoteTags(origin), "");
   assert.equal(git(work, "tag", "-l"), "");
   assert.equal(git(work, "status", "--porcelain"), "");
@@ -100,7 +109,7 @@ test("--push：tag 指向改过版本号的提交，main 原封不动，本地�
   const { origin, work } = makeRepos();
   const mainBefore = git(origin, "rev-parse", "main");
 
-  const first = run(work, "--push");
+  const first = run(work, ...pushArgs(mainBefore));
   assert.equal(first.code, 0, first.out);
   assert.equal(remoteTags(origin), "desktop-v0.1.0-beta.1");
   // tag 上的三个文件都是 beta 版本号，且这个提交就在 main 之上一步。
@@ -117,7 +126,11 @@ test("--push：tag 指向改过版本号的提交，main 原封不动，本地�
   assert.equal(git(work, "branch", "--list", "beta/*"), "");
   assert.match(readFileSync(join(work, "desktop", "src-tauri", "tauri.conf.json"), "utf8"), /"version": "0\.1\.0"/);
 
-  const second = run(work, "--push");
+  const staleTag = run(work, ...pushArgs(mainBefore));
+  assert.notEqual(staleTag.code, 0);
+  assert.match(staleTag.out, /下一枚 beta tag 已不是/);
+  assert.equal(remoteTags(origin), "desktop-v0.1.0-beta.1");
+  const second = run(work, ...pushArgs(mainBefore, "desktop-v0.1.0-beta.2"));
   assert.equal(second.code, 0, second.out);
   assert.equal(remoteTags(origin).split("\n").sort().join(","), "desktop-v0.1.0-beta.1,desktop-v0.1.0-beta.2");
 });
@@ -125,7 +138,7 @@ test("--push：tag 指向改过版本号的提交，main 原封不动，本地�
 test("工作区有没提交的改动时拒绝，而且什么都没打", () => {
   const { origin, work } = makeRepos();
   writeFileSync(join(work, "notes.txt"), "还没提交");
-  const result = run(work, "--push");
+  const result = run(work, ...pushArgs(git(origin, "rev-parse", "main")));
   assert.notEqual(result.code, 0);
   assert.match(result.out, /未提交/);
   assert.equal(remoteTags(origin), "");
@@ -135,13 +148,13 @@ test("这一版已经正式发布过就拒绝，并提示先升 main 的版本�
   const { origin, work } = makeRepos();
   git(work, "tag", "desktop-v0.1.0");
   git(work, "push", "origin", "desktop-v0.1.0");
-  const result = run(work, "--push");
+  const result = run(work, ...pushArgs(git(origin, "rev-parse", "main")));
   assert.notEqual(result.code, 0);
   assert.match(result.out, /已经正式发布/);
   assert.equal(remoteTags(origin), "desktop-v0.1.0");
 });
 
-test("以远端的 main 为准：本地 main 落后时，beta 仍然基于远端最新的提交", () => {
+test("本地 main 落后时，拒绝旧验收 SHA，只用明确验收的远端最新 SHA 出 beta", () => {
   const { base, origin, work } = makeRepos();
   // 另一个人往远端 main 推了一个新提交，本地这份没更新。
   const other = join(base, "other");
@@ -151,11 +164,76 @@ test("以远端的 main 为准：本地 main 落后时，beta 仍然基于远端
   git(other, "commit", "-m", "later");
   git(other, "push", "origin", "main");
   const latest = git(origin, "rev-parse", "main");
-  assert.notEqual(git(work, "rev-parse", "main"), latest);
+  const old = git(work, "rev-parse", "main");
+  assert.notEqual(old, latest);
 
-  const result = run(work, "--push");
+  const stale = run(work, ...pushArgs(old));
+  assert.notEqual(stale.code, 0);
+  assert.match(stale.out, /origin\/main 已不是/);
+  assert.equal(remoteTags(origin), "");
+  assert.equal(git(work, "branch", "--list", "beta/*"), "");
+
+  const result = run(work, ...pushArgs(latest));
   assert.equal(result.code, 0, result.out);
   assert.equal(git(origin, "rev-parse", "desktop-v0.1.0-beta.1^"), latest);
+});
+
+test("--push 必须显式写出完整 SHA 和预期 beta tag", () => {
+  const { origin, work } = makeRepos();
+  const sha = git(origin, "rev-parse", "main");
+  for (const args of [["--push"], ["--push", "--base-sha", sha], pushArgs(sha.slice(0, 7))]) {
+    const result = run(work, ...args);
+    assert.notEqual(result.code, 0);
+    assert.match(result.out, /必须提供已验收 CI/);
+  }
+  assert.equal(remoteTags(origin), "");
+  assert.equal(git(work, "branch", "--list", "beta/*"), "");
+});
+
+test("未批准的远端协议在打 tag 前拒绝，即使本地分支已批准", () => {
+  const { origin, work } = makeRepos({ approved: false });
+  const remoteSha = git(origin, "rev-parse", "main");
+  writeFileSync(join(work, "docs", "platform-policy-review.json"), JSON.stringify(policyFixture().approved));
+  git(work, "add", "docs/platform-policy-review.json");
+  git(work, "commit", "-m", "local approval fixture");
+  const localSha = git(work, "rev-parse", "HEAD");
+
+  const result = run(work, ...pushArgs(remoteSha));
+  assert.notEqual(result.code, 0);
+  assert.match(result.out, /尚未由维护者确认/);
+  assert.equal(remoteTags(origin), "");
+  assert.equal(git(work, "tag", "-l"), "");
+  assert.equal(git(work, "branch", "--list", "beta/*"), "");
+  assert.equal(git(work, "rev-parse", "HEAD"), localSha);
+});
+
+test("远端协议字节和批准摘要不匹配时拒绝出 beta", () => {
+  const { origin, work } = makeRepos();
+  writeFileSync(join(work, "docs", "privacy-policy.md"), "Altered policy fixture\n");
+  git(work, "add", "docs/privacy-policy.md");
+  git(work, "commit", "-m", "alter policy fixture");
+  git(work, "push", "origin", "main");
+
+  const result = run(work, ...pushArgs(git(origin, "rev-parse", "main")));
+  assert.notEqual(result.code, 0);
+  assert.match(result.out, /摘要不一致/);
+  assert.equal(remoteTags(origin), "");
+  assert.equal(git(work, "tag", "-l"), "");
+  assert.equal(git(work, "branch", "--list", "beta/*"), "");
+});
+
+test("提交钩子额外暂存文件时，beta 提交在打 tag 前拒绝", () => {
+  const { origin, work } = makeRepos();
+  const sha = git(origin, "rev-parse", "main");
+  git(work, "config", "core.hooksPath", ".git/hooks");
+  writeFileSync(join(work, ".git", "hooks", "pre-commit"), "#!/bin/sh\nprintf 'fixture' > extra.txt\ngit add extra.txt\n", { mode: 0o755 });
+  const result = run(work, ...pushArgs(sha));
+  assert.notEqual(result.code, 0);
+  assert.match(result.out, /只包含预期的三个版本文件改动/);
+  assert.equal(remoteTags(origin), "");
+  assert.equal(git(work, "tag", "-l"), "");
+  assert.equal(git(work, "branch", "--list", "beta/*"), "");
+  assert.equal(git(work, "status", "--porcelain"), "");
 });
 
 // ---------- 工作流里的「正式 tag 必须来自 main」：把那一步的脚本原样取出来，在临时仓库里真跑 ----------

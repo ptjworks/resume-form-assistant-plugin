@@ -41,3 +41,22 @@ test('scans UTF-8 text containing NUL bytes and accepts unrelated binary data', 
   assert.equal(hasPrivilegedKeyInFile(Buffer.from(`\0"${jwt('service_role')}"\0`)), true);
   assert.equal(hasPrivilegedKeyInFile(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff])), false);
 });
+
+test('with file arguments it scans exactly those files, including built binaries', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const script = new URL('./check-client-keys.mjs', import.meta.url).pathname;
+  const dir = mkdtempSync(join(tmpdir(), 'client-keys-'));
+  const clean = join(dir, 'clean.bin');
+  const dirty = join(dir, 'dirty.bin');
+  writeFileSync(clean, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 1]), Buffer.from('sb_publishable_' + 'x'.repeat(24))]));
+  writeFileSync(dirty, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 1]), Buffer.from('\0' + 'sb_secret_' + 'x'.repeat(24) + '\0')]));
+  execFileSync(process.execPath, [script, clean]);
+  const bad = spawnSync(process.execPath, [script, clean, dirty], { encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /dirty\.bin/);
+  const missing = spawnSync(process.execPath, [script, join(dir, 'gone.bin')], { encoding: 'utf8' });
+  assert.equal(missing.status, 1);
+});

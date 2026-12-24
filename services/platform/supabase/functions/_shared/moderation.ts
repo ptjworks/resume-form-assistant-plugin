@@ -1,4 +1,5 @@
 import { cleanupRetiredAvatars } from "./account.ts";
+import { sendSupportMail } from "./support-mail.ts";
 import {
   cleanupCommunityObjects,
   communityInput,
@@ -29,12 +30,167 @@ export async function moderate(
   request: Request,
   actor: string,
 ): Promise<Response> {
-  const body = await communityInput(request, 2048);
+  const body = await communityInput(request, 12_288);
   if (!body) return response(400, { error: "invalid_interaction" });
   const { operation, report_id } = body;
   if (operation === "session") return response(200, { authorized: true });
   const server = communityServer(deps);
   const { apiKey, auth, rpc } = server;
+
+  if (operation === "case_mail_send" || operation === "case_mail_resolve") {
+    return await sendSupportMail(deps, actor, body);
+  }
+  if (typeof operation === "string" && operation.startsWith("case_")) {
+    const {
+      id,
+      version,
+      to,
+      at,
+      kind,
+      message_hash,
+      outcome,
+      next_review_date,
+      retention,
+    } = body;
+    if (
+      id !== undefined && !isUuid(id) ||
+      to !== undefined && !isUuid(to) ||
+      version !== undefined &&
+        (typeof version !== "number" || !Number.isInteger(version) ||
+          version < 1 || version > 2_147_483_647) ||
+      at !== undefined && !isTimestamp(at) ||
+      kind !== undefined &&
+        !["appeal", "privacy_deletion", "closed", "review_due", "retention_due"]
+          .includes(String(kind)) ||
+      message_hash !== undefined &&
+        (typeof message_hash !== "string" ||
+          !/^[a-f0-9]{64}$/.test(message_hash)) ||
+      outcome !== undefined &&
+        ![
+          "original_upheld",
+          "change_proposed",
+          "processed",
+          "mailbox_checked",
+          "unable_to_process",
+          "in_progress",
+          "awaiting_materials",
+          "awaiting_response",
+          "awaiting_review",
+          "clearance_confirmed",
+          "uncertain",
+          "legal_requirement",
+          "dispute_or_appeal",
+        ].includes(String(outcome)) ||
+      next_review_date !== undefined &&
+        (typeof next_review_date !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(next_review_date)) ||
+      retention !== undefined && !["clear", "hold"].includes(String(retention))
+    ) return response(400, { error: "invalid_interaction" });
+    const item = await rpc<Record<string, unknown>>("platform_support_case", {
+      actor,
+      operation,
+      params: {
+        id,
+        version,
+        to,
+        at,
+        kind,
+        message_hash,
+        outcome,
+        next_review_date,
+        retention,
+      },
+    });
+    return communityReply(
+      operation === "case_detail" && !item.error
+        ? {
+          ...item,
+          mail_enabled: Boolean(deps.env("PLATFORM_SUPPORT_RESEND_KEY")),
+        }
+        : item,
+    );
+  }
+
+  if (operation === "interaction_hold_list") {
+    const { after_target = null, due_only = true } = body;
+    if (
+      (after_target !== null && !isUuid(after_target)) ||
+      typeof due_only !== "boolean"
+    ) {
+      return response(400, { error: "invalid_interaction" });
+    }
+    return communityReply(
+      await rpc("platform_moderation_interaction_hold_list", {
+        actor,
+        after_target,
+        due_only,
+      }),
+    );
+  }
+  if (
+    typeof operation === "string" &&
+    [
+      "interaction_hold_status",
+      "interaction_hold_pause",
+      "interaction_hold_review",
+      "interaction_hold_continue",
+      "interaction_hold_resume",
+    ].includes(operation)
+  ) {
+    const {
+      target_id,
+      expected_pause_id = null,
+      action_id = null,
+      expected_revision = null,
+      reason = null,
+      next_review_date = null,
+    } = body;
+    const action = operation.slice("interaction_hold_".length);
+    const decision = action === "review" || action === "continue" ||
+      action === "resume";
+    if (
+      !isUuid(target_id) ||
+      (action === "status" &&
+        (expected_pause_id !== null || action_id !== null ||
+          expected_revision !== null || reason !== null ||
+          next_review_date !== null)) ||
+      (action === "pause" &&
+        (!isUuid(action_id) || expected_pause_id !== null ||
+          !isUuid(expected_revision) || reason !== null ||
+          next_review_date !== null)) ||
+      (decision &&
+        (!isUuid(action_id) || !isUuid(expected_pause_id) ||
+          !isUuid(expected_revision))) ||
+      ((action === "review" || action === "continue") &&
+        (![
+          "pending_verification",
+          "awaiting_response",
+          "awaiting_review",
+          "conflicting_evidence",
+        ].includes(String(reason)) || typeof next_review_date !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(next_review_date))) ||
+      (action === "resume" &&
+        (![
+          "verification_resolved",
+          "signal_unsubstantiated",
+          "no_longer_needed",
+        ].includes(String(reason)) || next_review_date !== null))
+    ) {
+      return response(400, { error: "invalid_interaction" });
+    }
+    return communityReply(
+      await rpc("platform_moderation_interaction_hold", {
+        actor,
+        target: target_id,
+        operation: action,
+        expected_pause_id,
+        action_id,
+        expected_revision,
+        reason,
+        next_review_date,
+      }),
+    );
+  }
 
   if (operation === "queue") {
     const { after_time = null, after_id = null } = body;

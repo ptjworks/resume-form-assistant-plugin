@@ -39,19 +39,27 @@ export function hasPrivilegedKeyInFile(bytes) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL('../..', import.meta.url));
-  const files = execFileSync('git', [
+  // 带文件参数时只查这些文件（发布流程用它查打好的可执行文件，不管它在不在 git 里）。
+  const explicit = process.argv.slice(2);
+  const files = explicit.length ? explicit.join('\0') : execFileSync('git', [
     'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--',
     'desktop', 'extension', 'apps/admin', 'services/platform/admin',
   ], { cwd: root, encoding: 'utf8' });
 
   let failed = false;
   for (const file of new Set(files.split('\0').filter(Boolean))) {
-    const path = resolve(root, file);
+    const path = explicit.length ? resolve(file) : resolve(root, file);
     let bytes;
     try {
       bytes = readFileSync(path);
     } catch (error) {
-      if (error.code === 'ENOENT') continue;
+      if (error.code === 'ENOENT') {
+        if (explicit.length) {
+          console.error(`File to scan does not exist: ${file}`);
+          failed = true;
+        }
+        continue;
+      }
       throw error;
     }
     if (hasPrivilegedKeyInFile(bytes)) {

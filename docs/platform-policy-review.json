@@ -1,0 +1,37 @@
+{
+  "confirmedBy": "maintainer",
+  "documents": {
+    "userAgreement": {
+      "status": "approved",
+      "version": "user-agreement-2026-12-24-v1",
+      "sha256": "19fe094a538135f5b70606837e4e7e1629d43092ee8afb5a838b4ef665213fb7"
+    },
+    "privacyPolicy": {
+      "status": "approved",
+      "version": "privacy-policy-2026-12-24-v1",
+      "sha256": "1121506ca0fff1ecbd094744c4435c65946c04803f89205bb647d3143703278b"
+    },
+    "overseasNotice": {
+      "status": "approved",
+      "version": "overseas-data-notice-2026-12-24-v1",
+      "sha256": "d002b338283aafbf8c86bf99cef709c226780686d0533989e5f5cf8f29fde58d"
+    },
+    "communityRules": {
+      "status": "approved",
+      "version": "community-rules-2026-12-24-v1",
+      "sha256": "c45227587831014a36e27a0f01a4efad09bf90a9fe5230efaa4d2659588a693a"
+    }
+  },
+  "registration": {
+    "status": "ready",
+    "consentVersion": "registration-2026-12-24-v1"
+  },
+  "community": {
+    "status": "ready",
+    "rulesVersion": "community-rules-2026-12-24-v1"
+  },
+  "testVersions": {
+    "registration": "overseas-data-v1",
+    "community": "community-rules-v1"
+  }
+}

@@ -17,6 +17,7 @@ export interface CommunityProfile extends CommunityIdentity {
   follower_count: number;
   following: boolean;
   blocked: boolean;
+  interaction_paused?: boolean;
 }
 
 interface PostHeading extends CommunityAvatar {
@@ -69,7 +70,31 @@ export interface CommunityPoll {
   voted_option_id: string | null;
 }
 
-export interface CommunitySubmission {
+export interface CommunityRules {
+  mode: "test" | "formal";
+  version: string;
+  sha256: string | null;
+  agreed: boolean;
+}
+
+export type CommunityRequestStatus =
+  | { status: "committed"; post_id: string }
+  | { status: "pending" | "retired_before_commit" | "unknown" };
+
+export interface CommunityPolicyConfirmation {
+  // Older persisted drafts can lack the version/hash pair. They can be
+  // inspected but must not be silently upgraded to a formal confirmation.
+  rules_version?: string;
+  rules_sha256?: string | null;
+  agreed_version: string | null;
+  agreed_sha256?: string | null;
+}
+
+export function communityRulesMatch(rules: CommunityRules, version: string, sha256: string | null, reviewMode: boolean): boolean {
+  return rules.mode === (reviewMode ? "test" : "formal") && rules.version === version && rules.sha256 === sha256;
+}
+
+export interface CommunitySubmission extends CommunityPolicyConfirmation {
   request_id: string;
   post_id: string | null;
   previous_edit: string | null;
@@ -77,7 +102,6 @@ export interface CommunitySubmission {
   body: string;
   tags: string[];
   images: PublicImage[];
-  agreed_version: string | null;
   poll?: CommunityPollSubmission;
 }
 
@@ -113,7 +137,7 @@ export type CommunityInteraction =
   | { operation: "like"; post_id: string; active: boolean }
   | { operation: "notification_read"; notification_id: string }
   | { operation: "comment_delete"; post_id: string; comment_id: string }
-  | { operation: "vote"; post_id: string; option_id: string }
+  | ({ operation: "vote"; post_id: string; option_id: string } & Partial<CommunityPolicyConfirmation>)
   | { operation: "comment_create"; post_id: string; request_id: string; content: string; reply_to: string | null };
 
 export interface CommunityService {
@@ -135,7 +159,8 @@ export interface CommunityService {
   favorite(owner: string, id: string, active: boolean): Promise<{ active: boolean }>;
   detail(id: string): Promise<CommunityPost | null>;
   image(id: string, mode: "guest" | "thumb" | "full"): Promise<string | null>;
-  rules(owner: string): Promise<{ version: string; agreed: boolean }>;
+  rules(owner: string): Promise<CommunityRules>;
+  requestStatus(owner: string, requestId: string): Promise<CommunityRequestStatus>;
   save(owner: string, submission: CommunitySubmission): Promise<{ id: string }>;
   delete(owner: string, id: string): Promise<void>;
 }
@@ -164,7 +189,53 @@ export function createRemoteCommunity(invoke: Invoke): CommunityService {
       ? operate("preview_image", { id })
       : operate("image", { id, full: mode === "full" }),
     rules: owner => operate("rules", { owner }),
+    requestStatus: (owner, request_id) => operate("request_status", { owner, request_id }),
     save: (owner, submission) => operate("save", { owner, submission }),
     delete: (owner, id) => operate("delete", { owner, id }),
+  };
+}
+
+/** Retire ordinary responses when an authenticated user's policy access changes.
+ * Rights and prior request receipts continue to use the original owner-bound API. */
+export function guardCommunityRequests(service: CommunityService, gate: {
+  allowed: () => boolean;
+  rightsAllowed?: () => boolean;
+  rightsGeneration?: () => number;
+  generation: () => number;
+  denied: (error: unknown) => void;
+}): CommunityService {
+  const guarded = <Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) =>
+    async (...args: Args): Promise<Result> => {
+      const generation = gate.generation();
+      if (!gate.allowed()) throw { code: "policy_confirmation_required" };
+      try {
+        const result = await operation(...args);
+        if (!gate.allowed() || generation !== gate.generation()) throw { code: "policy_confirmation_required" };
+        return result;
+      } catch (error) {
+        if (generation === gate.generation()) gate.denied(error);
+        throw error;
+      }
+    };
+  const rights = <Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) =>
+    async (...args: Args): Promise<Result> => {
+      const generation = gate.rightsGeneration?.();
+      if (gate.rightsAllowed?.() === false) throw { code: "network_opt_in_required" };
+      const result = await operation(...args);
+      if (gate.rightsAllowed?.() === false || generation !== gate.rightsGeneration?.()) throw { code: "network_opt_in_required" };
+      return result;
+    };
+  const ordinaryInteraction = guarded(service.interact);
+  const rightsInteraction = rights(service.interact);
+  return {
+    ...service,
+    preview: guarded(service.preview), feed: guarded(service.feed), profile: guarded(service.profile),
+    connections: guarded(service.connections), comments: guarded(service.comments), commentAnchor: guarded(service.commentAnchor),
+    notifications: guarded(service.notifications), memberState: guarded(service.memberState), poll: guarded(service.poll),
+    bookmarks: guarded(service.bookmarks), postActions: guarded(service.postActions), favorite: guarded(service.favorite),
+    detail: guarded(service.detail), image: guarded(service.image), rules: guarded(service.rules), save: guarded(service.save),
+    interact: (owner, action) => action.operation === "report" || action.operation === "comment_delete"
+      ? rightsInteraction(owner, action) : ordinaryInteraction(owner, action),
+    requestStatus: rights(service.requestStatus), delete: rights(service.delete),
   };
 }

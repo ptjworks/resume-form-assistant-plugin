@@ -55,3 +55,20 @@ nav button[aria-pressed="true"], .case[aria-current="true"] { color: #104d45; bo
   #queue { grid-template-columns: 1fr; }
   .card { padding: 14px; }
 }
+
+#support { display: grid; gap: 1rem; }
+#support-register { display: grid; gap: .75rem; }
+#support select { max-width: 100%; font: inherit; }
+#support-items small { display: block; overflow-wrap: anywhere; }
+#support-detail { overflow-wrap: anywhere; }
+.support-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.support-reply { display: grid; gap: .65rem; margin: 14px 0; }
+.support-reply textarea { width: 100%; padding: 8px 10px; border: 1px solid #a6b8c5; border-radius: 6px; font: inherit; }
+.support-reply button { justify-self: start; }
+
+#holds { display: grid; gap: 1rem; }
+#hold-lookup { display: grid; gap: .75rem; }
+#hold-lookup button { justify-self: start; }
+#hold-detail { overflow-wrap: anywhere; }
+#hold-items small { display: block; overflow-wrap: anywhere; }
+#hold-filter { max-width: 100%; font: inherit; }

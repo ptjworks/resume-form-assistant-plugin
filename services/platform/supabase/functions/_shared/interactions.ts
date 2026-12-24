@@ -1,8 +1,10 @@
 import { cleanupRetiredAvatars } from "./account.ts";
 import {
+  activeCommunityRules,
   boundedInteger,
   cleanupCommunityObjects,
   communityInput,
+  communityPolicySubmission,
   communityReply,
   communityServer,
   hasPersonalInformation,
@@ -95,10 +97,28 @@ export async function interact(
       if (!validId(post_id) || !validId(body.option_id)) {
         return response(400, { error: "invalid_option" });
       }
-      action = {
-        rpc: "platform_community_vote",
-        args: { target: post_id, choice: body.option_id },
-      };
+      const policy = await activeCommunityRules(deps, actor);
+      if (policy.error) return communityReply(policy);
+      const legacy = body.rules_version === undefined &&
+        body.rules_sha256 === undefined && body.agreed_sha256 === undefined;
+      if (legacy) {
+        if (policy.mode !== "test") {
+          return communityReply({ error: "policy_version_unavailable" });
+        }
+        action = {
+          rpc: "platform_community_vote",
+          args: { target: post_id, choice: body.option_id },
+        };
+      } else {
+        const approval = communityPolicySubmission(body, policy);
+        if (!approval) {
+          return communityReply({ error: "policy_version_unavailable" });
+        }
+        action = {
+          rpc: "platform_community_vote_policy",
+          args: { target: post_id, choice: body.option_id, ...approval },
+        };
+      }
       break;
     case "follow":
     case "block":
@@ -128,6 +148,21 @@ export async function interact(
   }
 
   const server = communityServer(deps);
+  if (
+    operation === "comment_create" ||
+    ((operation === "like" || operation === "follow") && body.active === true)
+  ) {
+    const policy = await activeCommunityRules(deps, actor, server);
+    if (policy.error) return communityReply(policy);
+    action = {
+      rpc: action.rpc + "_policy",
+      args: {
+        ...action.args,
+        rules_version: policy.version,
+        rules_sha256: policy.sha256,
+      },
+    };
+  }
   const result = await server.rpc<Record<string, unknown>>(action.rpc, {
     actor,
     ...action.args,

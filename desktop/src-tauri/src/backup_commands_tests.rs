@@ -108,6 +108,29 @@ fn telemetry_state_is_not_exported_or_restored_over_a_local_opt_out() {
 }
 
 #[test]
+fn account_network_choice_and_switch_cache_are_device_local_across_backup_restore() {
+    let source = layout();
+    source.open().seed("合成公司");
+    let marker = "platform-network-choice.json";
+    let cache = "platform-switch.json";
+    std::fs::write(source.paths.data_root.join(marker), br#"{"version":1,"scope":"synthetic-source","choice":"online"}"#).unwrap();
+    std::fs::write(source.paths.data_root.join(cache), br#"{"synthetic":"source cache"}"#).unwrap();
+    let package = source.export_to("backup.zip");
+    assert!(backup::read_manifest(&package).unwrap().entries.iter().all(|entry| !entry.path.contains(marker) && !entry.path.contains(cache)));
+    source.slot().close().unwrap();
+
+    let target = layout();
+    target.open();
+    let local_marker = target.paths.data_root.join(marker);
+    let local_cache = target.paths.data_root.join(cache);
+    let denied = br#"{"version":1,"scope":"synthetic-target","choice":"off"}"#;
+    std::fs::write(&local_marker, denied).unwrap();
+    restore(&target.slot(), &target.paths, &package, NOW).unwrap();
+    assert_eq!(std::fs::read(&local_marker).unwrap(), denied);
+    assert!(!local_cache.exists());
+}
+
+#[test]
 fn a_preview_compares_the_package_with_what_is_here_and_writes_nothing() {
     let source = layout();
     source.open().seed("合成公司");

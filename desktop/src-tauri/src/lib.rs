@@ -6,6 +6,8 @@ mod ai_commands_tests;
 mod ai_credentials;
 mod cloud_credentials;
 mod platform_account;
+mod platform_switch;
+mod platform_network;
 mod cloud_backup;
 mod cloud_backup_commands;
 mod cloud_settings;
@@ -2292,6 +2294,8 @@ pub fn run() {
                 app.handle().exit(0);
                 return Ok(());
             }
+            // 账号与社区开关的后台任务先等待设备本地联网选择。没有明确选择时不发请求。
+            app.state::<platform_account::PlatformAccount>().start_switch(app.handle());
             match DataHost::initialize() {
                 Ok(host) => {
                     if let Ok(mut cache) = app.state::<AppState>().opened_attachments.lock() {
@@ -2438,6 +2442,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             platform_account::platform_account_config,
+            platform_account::platform_network_choice,
             platform_account::platform_account_action,
             platform_account::platform_community_action,
             platform_account::platform_prepare_community_image,

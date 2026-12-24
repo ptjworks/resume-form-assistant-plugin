@@ -5,10 +5,14 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { policyFixture } from "./fixtures/policy-approval.mjs";
 import {
   DESKTOP_TAG_PREFIX,
   metricsReadyForRelease,
   assertDistIsClean,
+  assertPlatformConfig,
+  assertPolicyApproval,
   assertMacOsAdHocSigning,
   verifyChecksums,
   assertNothingExtraBundled,
@@ -356,6 +360,44 @@ test("发布前复算校验和：名字对不代表内容没变", () => {
   assert.throws(() => verifyChecksums(dir), /校验和对不上/);
 });
 
+test("最终 Release 必须恰好包含匹配版本的两个平台安装包及一份插件 ZIP", () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-complete-assets-"));
+  const version = "0.5.3-beta.2";
+  const extensionVersion = "0.8.0";
+  const windows = `wangshen-kuaitian_${version}_x64-setup.exe`;
+  const macos = `wangshen-kuaitian_${version}_aarch64.dmg`;
+  const plugin = `wangshen-kuaitian-plugin-${extensionVersion}.zip`;
+  const options = { completeRelease: { desktopVersion: version, extensionVersion } };
+  const assets = (...binaries) => binaries.flatMap(name => [name, `${name}.sha256`]);
+  const expected = assets(windows, macos, plugin);
+  assert.doesNotThrow(() => assertReleaseAssets(expected, options));
+  assert.throws(() => assertReleaseAssets(assets(windows, plugin), options), /完整 Release 资产不匹配.*aarch64\.dmg/);
+  assert.throws(() => assertReleaseAssets(assets(macos, plugin), options), /完整 Release 资产不匹配.*x64-setup\.exe/);
+  assert.throws(() => assertReleaseAssets(assets(windows, macos, "wangshen-kuaitian-plugin-0.8.1.zip"), options), /完整 Release 资产不匹配/);
+  assert.throws(() => assertReleaseAssets(assets(windows, "wangshen-kuaitian_0.5.3_aarch64.dmg", plugin), options), /完整 Release 资产不匹配/);
+  assert.throws(() => assertReleaseAssets([...expected, ...assets("other.exe")], options), /完整 Release 资产不匹配.*other\.exe/);
+  assert.throws(() => assertReleaseAssets(expected.filter(name => name !== `${plugin}.sha256`), options), /没有配套的校验和/);
+  for (const name of [windows, macos, plugin]) writeFileSync(join(dir, name), `synthetic ${name}`);
+  writeChecksums(dir);
+  assert.equal(verifyChecksums(dir, undefined, options).length, 3);
+  writeFileSync(join(dir, macos), "tampered synthetic bytes");
+  assert.throws(() => verifyChecksums(dir, undefined, options), /校验和对不上/);
+});
+
+test("完整 Release CLI 从当前桌面版本和插件 manifest 取得文件名，只复算校验和", () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-complete-cli-"));
+  const desktopVersion = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"))).version;
+  const extensionVersion = JSON.parse(readFileSync(join(repo, "extension", "manifest.json"))).version;
+  const files = [`wangshen-kuaitian_${desktopVersion}_x64-setup.exe`, `wangshen-kuaitian_${desktopVersion}_aarch64.dmg`, `wangshen-kuaitian-plugin-${extensionVersion}.zip`];
+  for (const name of files) writeFileSync(join(dir, name), `synthetic ${name}`);
+  writeChecksums(dir);
+  const cli = (...args) => execFileSync(process.execPath, [script, "--assets", dir, "--require-complete-release", ...args], { encoding: "utf8", stdio: "pipe" });
+  assert.equal(cli().split("校验和对得上：").length - 1, 3);
+  assert.throws(() => cli("--write-checksums"), /Command failed/);
+  writeFileSync(join(dir, files[0]), "changed bytes");
+  assert.throws(() => cli(), /Command failed/);
+});
+
 test("校验和文件里记的文件名必须就是旁边的资产名", () => {
   const dir = mkdtempSync(join(tmpdir(), "d13-assets-"));
   writeFileSync(join(dir, "setup.exe"), "安装包");
@@ -453,4 +495,95 @@ test("beta 的 tag 建成预发布并带上风险说明，正式 tag 必须来�
   // 正式 tag 只能落在 main 的历史上：beta 提交在临时分支里，手滑打成正式 tag 就会发出去。
   assert.match(flow, /merge-base --is-ancestor/);
   assert.match(flow, /fetch-depth: 0/);
+});
+
+test("手动 dispatch（包括选中 tag）只能构建，完整资产复算在公开 Release 之前", () => {
+  const flow = readText(join(repo, ".github", "workflows", "desktop-release.yml"));
+  assert.match(flow, /workflow_dispatch:/);
+  const job = flow.slice(flow.indexOf("\n  release:\n"));
+  assert.match(job, /\n    if: github\.event_name == 'push' && github\.ref_type == 'tag'/);
+  const pack = job.indexOf("--write-checksums --require-plugin-zip");
+  const verify = job.indexOf("--assets dist-release --require-complete-release");
+  const publish = job.indexOf("gh release create");
+  assert.ok(pack >= 0 && verify > pack && publish > verify);
+});
+
+test("内置的正式项目配置：要么全空，要么三项都合规，别的不放行", () => {
+  const url = "https://abcdefghij0123456789.supabase.co/";
+  const key = "sb_publishable_" + "x".repeat(24);
+  const ok = { url, publishable_key: key, region: "singapore" };
+  const text = (value) => JSON.stringify(value);
+  assert.equal(assertPlatformConfig(text({ url: "", publishable_key: "", region: "" })), "empty");
+  assert.equal(assertPlatformConfig(text(ok)), "configured");
+  for (const bad of [
+    { ...ok, publishable_key: "sb_secret_" + "x".repeat(24) },
+    { ...ok, publishable_key: "" },
+    { ...ok, url: "" },
+    { ...ok, url: "http://abcdefghij0123456789.supabase.co/" },
+    { ...ok, url: "http://localhost:54321/" },
+    { ...ok, url: "https://evil.example/" },
+    { ...ok, url: url + "rest/v1/" },
+    { ...ok, region: "" },
+    { ...ok, region: "beijing" },
+    { ...ok, extra: "service_role" },
+    { url, publishable_key: key },
+    { url: 1, publishable_key: key, region: "tokyo" },
+    [],
+    null,
+  ]) {
+    assert.throws(() => assertPlatformConfig(text(bad)), undefined, text(bad));
+  }
+  assert.throws(() => assertPlatformConfig("not json"));
+  // 仓库里提交的那份必须过。
+  assertPlatformConfig(readFileSync(join(desktop, "src-tauri", "platform-prod.json"), "utf8"));
+});
+
+
+test("public desktop release requires exact approved policy texts and new server consent versions", () => {
+  assert.match(readFileSync(join(repo, ".github", "workflows", "desktop-release.yml"), "utf8"),
+    /Require approved platform agreements[\s\S]*?--require-policy-approval/);
+
+  const { approved, draft, contents } = policyFixture();
+  assert.throws(() => assertPolicyApproval(JSON.stringify(draft), file => contents[file]), /尚未由维护者确认/);
+  const checked = () => assertPolicyApproval(JSON.stringify(approved), file => contents[file]);
+  assert.doesNotThrow(checked);
+  delete approved.confirmedBy;
+  assert.throws(checked, /尚未由维护者确认/);
+  approved.confirmedBy = "maintainer";
+  assert.throws(() => assertPolicyApproval(JSON.stringify({ ...draft, confirmedBy: "maintainer" }),
+    file => contents[file]), /尚未确认完整的文案版本与摘要/);
+  approved.registration.status = "pending";
+  assert.throws(checked, /正式注册同意记录契约仍待接入/);
+  approved.registration.status = "ready";
+  approved.registration.consentVersion = "overseas-data-v1";
+  assert.throws(checked, /沿用了演练版本/);
+  approved.registration.consentVersion = "registration-2027-01";
+  approved.community.rulesVersion = "unmatched-rules-version";
+  assert.throws(checked, /正式社区规范版本仍待接入/);
+  approved.community.rulesVersion = approved.documents.communityRules.version;
+  const original = contents["privacy-policy.md"];
+  contents["privacy-policy.md"] = Buffer.from("Changed text");
+  assert.throws(checked, /摘要不一致/);
+  contents["privacy-policy.md"] = Buffer.from("");
+  approved.documents.privacyPolicy.sha256 = sha256(contents["privacy-policy.md"]);
+  assert.throws(checked, /正式协议全文为空/);
+  contents["privacy-policy.md"] = Buffer.from("【待确认：fixture】");
+  approved.documents.privacyPolicy.sha256 = sha256(contents["privacy-policy.md"]);
+  assert.throws(checked, /正式协议仍有审阅标记/);
+  contents["privacy-policy.md"] = original;
+});
+
+test("repository policy manifest is fully draft or passes the public release gate", () => {
+  const current = readFileSync(join(repo, "docs", "platform-policy-review.json"), "utf8");
+  const manifest = JSON.parse(current);
+  const { draft } = policyFixture();
+  const checked = () => assertPolicyApproval(current, file => readFileSync(join(repo, "docs", file)));
+  const cli = () => execFileSync(process.execPath, [script, "--require-policy-approval"], { encoding: "utf8", stdio: "pipe" });
+  if (["confirmedBy", "documents", "registration", "community"].every(key => isDeepStrictEqual(manifest[key], draft[key]))) {
+    assert.throws(checked, /尚未由维护者确认/);
+    assert.throws(cli, /Command failed/);
+  } else {
+    assert.doesNotThrow(checked);
+    assert.match(cli(), /门禁通过/);
+  }
 });

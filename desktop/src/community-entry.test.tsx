@@ -43,6 +43,7 @@ async function start({ enabled = true, offline = false, signedIn = false, compan
       case "platform_account_config": return { enabled: true, community_enabled: enabled, region: "本机测试" };
       case "platform_account_action":
         if (action?.kind === "restore") return account;
+        if (action?.kind === "policy_status") return { status: "current", revision: "b1111111-1111-4111-8111-111111111111", policy_epoch: null, registration: null };
         if (action?.kind === "login_verify") return account = profile;
         return null;
       case "platform_community_action":
