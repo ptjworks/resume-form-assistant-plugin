@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { act } from "@testing-library/react";
+import { act } from "@testing-library/react/pure";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Invoke } from "./api.ts";
+import { trackMainRoots } from "./main-test-roots.ts";
 
 const company = '星河 & "云杉"';
 const application = { id: "A", company, title: "工程师", current_stage: "interview", updated_at: "2026-12-07T08:00:00Z" };
@@ -18,8 +19,11 @@ const nav = (route: string) => document.querySelector<HTMLButtonElement>(`.nav [
 const row = () => document.querySelector<HTMLElement>(`li[data-id="${application.id}"]`)!;
 const companySearch = () => row().querySelector<HTMLButtonElement>('[data-go="community"]')!;
 
-beforeEach(() => {
+let unmountRoots: () => Promise<void>;
+
+beforeEach(async () => {
   vi.resetModules();
+  unmountRoots = await trackMainRoots();
   localStorage.clear();
   document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
   for (const dialog of document.querySelectorAll("dialog")) {
@@ -29,7 +33,8 @@ beforeEach(() => {
   vi.spyOn(window, "setInterval").mockImplementation(() => setTimeout(() => {}, 0));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountRoots();
   delete window.__TAURI__;
   document.body.replaceChildren();
 });

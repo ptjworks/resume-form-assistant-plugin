@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Invoke } from "./api.ts";
+import { trackMainRoots } from "./main-test-roots.ts";
 
 vi.mock("../../docs/platform-policy-review.json", async () => ({
   default: (await import("../scripts/fixtures/policy-draft.json")).default,
@@ -11,8 +12,11 @@ vi.mock("../../docs/platform-policy-review.json", async () => ({
 const view = (id: string) => document.getElementById(id)!;
 const nav = (route: string) => document.querySelector<HTMLButtonElement>(`.nav [data-route="${route}"]`)!;
 
-beforeEach(() => {
+let unmountRoots: () => Promise<void>;
+
+beforeEach(async () => {
   vi.resetModules();
+  unmountRoots = await trackMainRoots();
   localStorage.clear();
   document.body.innerHTML = readFileSync("index.html", "utf8").split("<body>")[1].split("</body>")[0];
   for (const dialog of document.querySelectorAll("dialog")) {
@@ -22,7 +26,8 @@ beforeEach(() => {
   vi.spyOn(window, "setInterval").mockImplementation(() => setTimeout(() => {}, 0));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountRoots();
   vi.unstubAllEnvs();
   delete window.__TAURI__;
   document.body.replaceChildren();
