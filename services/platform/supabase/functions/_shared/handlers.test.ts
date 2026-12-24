@@ -1,4 +1,5 @@
 import { createHandler, type Handler } from "./handlers.ts";
+import { sendSupportMail } from "./support-mail.ts";
 
 function equal(actual: unknown, expected: unknown) {
   if (!Object.is(actual, expected)) {
@@ -340,4 +341,47 @@ Deno.test("direct publish rejects private data before any privileged write", asy
     equal(attempt.status, 422);
     jsonEqual(await attempt.json(), { error: "personal_information" });
   }
+});
+
+Deno.test("support replies preserve the full registered Message-ID up to 512 ASCII characters", async () => {
+  const full = "x".repeat(510) + "@y";
+  const calls: string[] = [];
+  const perform: typeof fetch = (url, options) => {
+    const body = JSON.parse(String(options?.body));
+    if (url === "https://api.resend.com/emails") {
+      calls.push("send");
+      equal(body.headers["In-Reply-To"], "<" + full + ">");
+      equal(body.headers.References, "<" + full + ">");
+      return Promise.resolve(Response.json({ id }));
+    }
+    equal(url, project + "/rest/v1/rpc/platform_support_mail");
+    calls.push(body.stage);
+    return Promise.resolve(Response.json({ attempt_id: id }));
+  };
+  const send = (message_id: string) =>
+    sendSupportMail(
+      {
+        env: (name) =>
+          name === "PLATFORM_SUPPORT_RESEND_KEY"
+            ? "fixture"
+            : environment[name],
+        fetch: perform,
+      },
+      viewer,
+      {
+        id,
+        version: 1,
+        kind: "first",
+        message_id,
+        recipient: "user@example.test",
+        subject: "Test",
+        text: "Reply",
+      },
+    );
+  for (const bad of [full + "z", "a@b\r\nBcc: x", "非ASCII@y", "<a@b>"]) {
+    equal((await send(bad)).status, 400);
+  }
+  jsonEqual(calls, []);
+  equal((await send(full)).status, 200);
+  jsonEqual(calls, ["begin", "send", "finish"]);
 });

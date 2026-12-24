@@ -24,7 +24,7 @@ function setup(initial: SwitchConfig) {
     showCommunity: () => { log.push("show"); return state.showable; },
     retireCommunity: async () => { log.push("retire"); return state.retire; },
   };
-  return { state, log, account, control: createFeatureSwitch(root, host) };
+  return { state, log, account, host, control: createFeatureSwitch(root, host) };
 }
 const caps = () => getPlatformServices().capabilities;
 const on = { enabled: true, community_enabled: true };
@@ -78,6 +78,27 @@ test("account off hides the account entries and tells the drawer", async () => {
   await control.refresh();
   assert.deepEqual(account.enabled, [true, false]);
   assert.equal(caps().accountEnabled, false);
+});
+
+test("a failed editor exit still disables cloud access and schedules retirement again", async () => {
+  const { state, host, control } = setup(on);
+  await control.refresh();
+  let attempts = 0;
+  const changes: SwitchConfig[] = [];
+  host.configChanged = config => changes.push(config);
+  host.retireCommunity = async () => {
+    if (++attempts === 1) throw new Error("editor busy");
+    return true;
+  };
+  state.config = off;
+  await control.refresh();
+  assert.equal(caps().accountEnabled, false);
+  assert.equal(caps().communityRemoteEnabled, false);
+  assert.deepEqual(changes, [off]);
+  control.retryPending();
+  await control.refresh();
+  assert.equal(attempts, 2);
+  assert.equal(changes.length, 3);
 });
 
 test("if the user chooses to stay, nothing is torn down until the next try", async () => {

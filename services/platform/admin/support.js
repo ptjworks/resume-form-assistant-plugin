@@ -111,6 +111,17 @@ export function supportPanel({ moderate, work, announce }) {
 
   const adminName = (id) => admins.find((entry) => entry.id === id)?.label ?? id;
 
+  // Validate the complete pasted value. Input maxlength could silently truncate
+  // it before registration, binding the case to the wrong message hash.
+  function readMessageId(input) {
+    const id = input.value.trim().replace(/^<([^<>]+)>$/, "$1");
+    if (id.length > 512 || !/^[\x21-\x7e]+$/.test(id) || !/^[^<>@]+@[^<>@]+$/.test(id)) {
+      announce("请填写邮件原文中的完整 Message-ID（不含外层尖括号，最多 512 个可见 ASCII 字符）。", true);
+      return null;
+    }
+    return id;
+  }
+
   function replyForm(item, kind, outcome = () => undefined) {
     const reply = element("form");
     reply.className = "support-reply";
@@ -120,7 +131,6 @@ export function supportPanel({ moderate, work, announce }) {
     recipient.maxLength = 254;
     const messageId = element("input");
     messageId.name = "message_id";
-    messageId.maxLength = 256;
     const subject = element("input");
     subject.name = "subject";
     subject.maxLength = 180;
@@ -137,12 +147,14 @@ export function supportPanel({ moderate, work, announce }) {
       field("原邮件主题", subject), field("回复正文", text), send);
     reply.addEventListener("submit", (event) => {
       event.preventDefault();
+      const rawId = readMessageId(messageId);
+      if (!rawId) return;
       const to = recipient.value.trim();
       if (!window.confirm(`确认从 contact@19991107.xyz 回复给 ${to}？`)) return;
       void work(async () => {
         await moderate("case_mail_send", {
           id: item.id, version: item.version, kind, outcome: outcome(),
-          recipient: to, message_id: messageId.value.trim().replace(/^<([^<>]+)>$/, "$1"),
+          recipient: to, message_id: rawId,
           subject: subject.value.trim(), text: text.value.trim(),
         });
         await load();
@@ -314,11 +326,8 @@ export function supportPanel({ moderate, work, announce }) {
     event.preventDefault();
     void work(async () => {
       const kind = form.elements.kind.value;
-      const rawId = form.elements.message_id.value.trim().replace(/^<([^<>]+)>$/, "$1");
-      if (!/^[^\s<>@]+@[^\s<>@]+$/.test(rawId)) {
-        announce("请填写邮件原文中的 Message-ID。", true);
-        return;
-      }
+      const rawId = readMessageId(form.elements.message_id);
+      if (!rawId) return;
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawId));
       const messageHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
       const item = await moderate("case_register", {

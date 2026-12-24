@@ -56,7 +56,7 @@ export async function sendSupportMail(
   if (
     typeof recipient !== "string" || recipient.length > 254 ||
     !email.test(recipient) || recipient.toLowerCase() === from ||
-    typeof messageId !== "string" || messageId.length > 254 ||
+    typeof messageId !== "string" || messageId.length > 512 ||
     !/^[\x21-\x7e]+$/.test(messageId) ||
     !/^[^<>@]+@[^<>@]+$/.test(messageId) ||
     !validText(subject, 1, 180) || /[\r\n\t]/.test(subject) ||

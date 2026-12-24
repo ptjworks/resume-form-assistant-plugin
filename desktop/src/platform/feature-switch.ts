@@ -106,6 +106,7 @@ export function createFeatureSwitch<Account extends AccountHandle, Community>(
     if (!want.community && community !== undefined) host.pauseCommunity?.(community);
     account?.setEnabled(want.account, config.network_choice);
 
+    let retireFailed = false;
     let next: Flags = { account: want.account, community: shown.community };
     if (want.community && account) {
       try {
@@ -117,15 +118,20 @@ export function createFeatureSwitch<Account extends AccountHandle, Community>(
         next.community = false;
       }
     } else if (shown.community && community !== undefined) {
-      if (await host.retireCommunity(community)) next.community = false;
-      else pending = true;
+      try {
+        if (await host.retireCommunity(community)) next.community = false;
+        else pending = true;
+      } catch {
+        // Keep the editor mounted for a retry, but publish the disabled flags now.
+        retireFailed = pending = true;
+      }
     } else {
       next.community = false;
     }
     // 社区还没收起来时，账号入口也先留着：社区页里要用。
     if (next.community) next = { account: true, community: true };
     shown = next;
-    applyFlags(root, config.configured ? { account: want.account, community: want.community && shown.community } : shown, config);
+    applyFlags(root, config.configured || retireFailed ? { account: want.account, community: want.community && shown.community } : shown, config);
     host.configChanged?.(config);
   }
 

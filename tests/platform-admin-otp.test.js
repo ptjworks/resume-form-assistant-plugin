@@ -259,3 +259,52 @@ test('unpaused hold lookup sends the actual opaque state revision before startin
     assert.match(request.action_id,/^[a-f0-9-]{36}$/i);
   } finally {p.dom.window.close();}
 });
+
+test('registration and reply bind the same full Message-ID without truncating pasted input', async () => {
+  const item = { id: testCase, kind: 'privacy_deletion', state: 'open', owner_id: testAdmin, can_review: true,
+    version: 1, received_at: testTime, first_reply_due_at: testTime, mail_pending: 'first', mail_enabled: true, events: [] };
+  const p = await page([], [], body => {
+    if (body.operation === 'case_list') return reply(200, { actor: testAdmin, admins: [], items: [item] });
+    return reply(200, item);
+  });
+  try {
+    await signIn(p);
+    p.byId('support-tab').click();
+    await settle();
+    const id = 'x'.repeat(510) + '@y';
+    const form = p.byId('support-register');
+    const submit = node => node.dispatchEvent(new p.window.Event('submit', { cancelable: true }));
+    const calls = op => p.requests.filter(r => r.body.operation === op);
+    p.window.TextEncoder = TextEncoder;
+    const { createHash } = require('node:crypto');
+    Object.defineProperty(p.window.crypto, 'subtle', { value: {
+      digest: async (_, bytes) => createHash('sha256').update(bytes).digest(),
+    } });
+    form.elements.kind.value = item.kind;
+    form.elements.received.value = '2026-12-23T12:00';
+    for (const bad of [id + 'z', '非ASCII@y', 'a@b@c']) {
+      form.elements.message_id.value = bad;
+      submit(form);
+      await settle();
+    }
+    assert.equal(calls('case_register').length, 0);
+    form.elements.message_id.value = '<' + id + '>';
+    submit(form);
+    await settle();
+    assert.equal(calls('case_register')[0].body.message_hash, createHash('sha256').update(id).digest('hex'));
+    p.byId('support-items').querySelector('button').click();
+    await settle();
+    const send = p.byId('support-detail').querySelector('.support-reply');
+    send.elements.recipient.value = 'user@example.test';
+    send.elements.subject.value = 'test';
+    send.elements.text.value = 'reply';
+    send.elements.message_id.value = id + 'z';
+    submit(send);
+    await settle();
+    assert.equal(calls('case_mail_send').length, 0);
+    send.elements.message_id.value = '<' + id + '>';
+    submit(send);
+    await settle();
+    assert.equal(calls('case_mail_send')[0].body.message_id, id);
+  } finally { p.dom.window.close(); }
+});
