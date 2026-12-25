@@ -20,6 +20,7 @@ const reasonNames = {
 const kindNames = { post: "帖子", comment: "评论", profile: "账号" };
 const statusNames = { published: "可见", hidden: "已隐藏", deleted: "已删除" };
 const errors = {
+  case_recipient_mismatch: "回信地址与登记不符，已阻止发送。请核对首封来信的回信地址。",
   case_changed: "案件状态或负责人已更新，请刷新后查看。",
   case_retention_approval_required: "案件保留规则尚待专业审批，不能确认清理。",
   interaction_hold_review_conflict: "该处置会影响相关申诉的独立复核或在途邮件处理，请先按申诉流程安排。",

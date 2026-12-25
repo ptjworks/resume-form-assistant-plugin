@@ -406,6 +406,7 @@ try {
   const appeal = await expect(
     await moderate(original.session, {
       operation: "case_register",
+      reply_binding: "a".repeat(64),
       id: pauseId,
       kind: "appeal",
       at: new Date().toISOString(),
@@ -440,6 +441,7 @@ try {
   const olderAppeal = await expect(
     await moderate(original.session, {
       operation: "case_register",
+      reply_binding: "a".repeat(64),
       id: pauseId,
       kind: "appeal",
       at: new Date().toISOString(),
@@ -805,6 +807,7 @@ try {
   const departedCase = await expect(
     await moderate(reviewer.session, {
       operation: "case_register",
+      reply_binding: "a".repeat(64),
       id: activeHold.pause_id,
       kind: "appeal",
       at: new Date().toISOString(),

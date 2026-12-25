@@ -282,6 +282,7 @@ test('registration and reply bind the same full Message-ID without truncating pa
     } });
     form.elements.kind.value = item.kind;
     form.elements.received.value = '2026-12-23T12:00';
+    form.elements.recipient.value = 'user@EXAMPLE.TEST';
     for (const bad of [id + 'z', '非ASCII@y', 'a@b@c']) {
       form.elements.message_id.value = bad;
       submit(form);
@@ -292,6 +293,9 @@ test('registration and reply bind the same full Message-ID without truncating pa
     submit(form);
     await settle();
     assert.equal(calls('case_register')[0].body.message_hash, createHash('sha256').update(id).digest('hex'));
+    const registration = calls('case_register')[0].body;
+    assert.equal(registration.reply_binding, createHash('sha256').update('reply-v1\n' + id + '\nuser@example.test').digest('hex'));
+    assert.doesNotMatch(JSON.stringify(registration), /user@|example\.test/i);
     p.byId('support-items').querySelector('button').click();
     await settle();
     const send = p.byId('support-detail').querySelector('.support-reply');

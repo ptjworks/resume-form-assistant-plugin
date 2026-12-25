@@ -245,6 +245,7 @@ try {
   let item = await expect(
     await operation(original, {
       operation: "case_register",
+      reply_binding: "a".repeat(64),
       kind: "appeal",
       id: pauseId,
       at: new Date(Date.now() - 40 * day).toISOString(),
@@ -336,7 +337,7 @@ try {
   const registration = command(
     `begin; select public.platform_support_case(${
       q(reviewer.id)
-    },'case_register',jsonb_build_object('id',${
+    },'case_register',jsonb_build_object('reply_binding',repeat('a',64),'id',${
       q(originalAction)
     },'kind','appeal','at',clock_timestamp(),'message_hash',${
       q(hash)

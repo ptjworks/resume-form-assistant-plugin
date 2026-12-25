@@ -123,6 +123,7 @@ export function communityReply(result: Record<string, unknown>) {
       return response(404, result);
     case "case_original_unavailable":
     case "case_already_registered":
+    case "case_recipient_mismatch":
     case "case_changed":
     case "case_retention_approval_required":
     case "interaction_hold_review_conflict":

@@ -2,6 +2,7 @@ import { communityServer } from "../supabase/functions/_shared/community.ts";
 import { cleanupRightsJournal } from "../supabase/functions/_shared/rights-journal.ts";
 import {
   base,
+  call,
   cleanCommunityFixtures,
   createUser,
   ensure,
@@ -187,12 +188,70 @@ try {
     await cleanupRightsJournal(deps, server) && deliveryCount() === 2,
     "Acknowledged event sent after replay",
   );
+  // Isolate the final Auth cascade during a simulated provider outage.
+  // Account integration separately verifies the deletion-ledger prerequisite.
+  const removed = await createUser("journal-delete");
+  const current = await account(removed.session, { action: "policy_status" });
+  ensure(current.ok, "Deletion fixture could not read current consent");
+  const actionId = crypto.randomUUID();
+  const action = await account(removed.session, {
+    action: "policy_withdraw",
+    expected_revision: (await current.json()).revision,
+    request_id: actionId,
+  });
+  ensure(action.ok, "Synthetic withdrawal before deletion failed");
+  fail = true;
+  ensure(
+    !await cleanupRightsJournal(deps, server),
+    "Provider outage not simulated",
+  );
+  const pendingBody = () =>
+    sql(
+      `select public.platform_rights_journal_pending(${quote(ledger)},${
+        quote(generation)
+      },8)->'events'`,
+    );
+  const before = await pendingBody();
+  ensure(
+    before.includes(actionId),
+    "Withdrawal was not pending before Auth removal",
+  );
+  ensure(
+    (await call("/auth/v1/admin/users/" + removed.id, {
+      admin: true,
+      method: "DELETE",
+    })).ok,
+    "Auth deletion was delayed by journal outage",
+  );
+  ensure(
+    (await pendingBody()) === before &&
+      (await sql(
+          `select count(*) from platform_private.account_policy_events where account_id=${
+            quote(removed.id)
+          }`,
+        )) === "0",
+    "Auth cascade changed evidence or retained live history",
+  );
+  fail = false;
+  ensure(
+    await cleanupRightsJournal(deps, server) &&
+      (await pendingBody()) === "[]" &&
+      await sql(
+          `select count(*) from platform_private.rights_journal_delivery where account_id=${
+            quote(removed.id)
+          }`,
+        ) === "0",
+    "Signed retry failed to discard detached withdrawal",
+  );
+  ensure(
+    await cleanupRightsJournal(deps, server) && deliveryCount() === 4,
+    "Deleted-account proof was delivered a second time",
+  );
   console.log(
-    "Actual local account event, durable pending delivery, fake signed Worker retry, exact SQL acknowledgement, and continued withdrawal verified.",
+    "Actual local account event, durable pending delivery, fake signed Worker retry, exact SQL acknowledgement, and Auth deletion during outage and signed retry verified.",
   );
 } finally {
-  // Fixture users have no production identity or external messages. Their
-  // deletion follows the normal local Auth cascade and removes synthetic queue rows.
+  // Fixture identities and the simulated provider belong to this disposable stack.
   await cleanCommunityFixtures();
   await sql(
     "update platform_private.rights_journal_source set ledger_id=null,source_generation=null",

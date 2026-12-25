@@ -122,6 +122,12 @@ export function supportPanel({ moderate, work, announce }) {
     return id;
   }
 
+  const replyAddress = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i;
+  async function hash(value) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+
   function replyForm(item, kind, outcome = () => undefined) {
     const reply = element("form");
     reply.className = "support-reply";
@@ -208,6 +214,9 @@ export function supportPanel({ moderate, work, announce }) {
         announce("已记录。");
       }));
       controls.append(button);
+    }
+    if (item.reply_bound === false && item.state !== "closed" && !item.mail_pending) {
+      panel.append(element("p", "此案登记时未绑定回信地址。请在受控邮箱核对原线程并人工回复，在后台记录结果。"));
     }
     if (item.mail_pending) {
       panel.append(element("p", "发送结果待核对。若重试，请使用完全相同的收件地址、主题和正文。"));
@@ -328,12 +337,23 @@ export function supportPanel({ moderate, work, announce }) {
       const kind = form.elements.kind.value;
       const rawId = readMessageId(form.elements.message_id);
       if (!rawId) return;
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawId));
-      const messageHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const recipient = form.elements.recipient.value.trim();
+      const at = recipient.lastIndexOf("@");
+      if (at < 1 || recipient.length > 254 || !replyAddress.test(recipient) ||
+          recipient.toLowerCase() === "contact@19991107.xyz") {
+        announce("请核对原邮件中的单个完整回信地址。", true);
+        return;
+      }
+      const address = recipient.slice(0, at) + recipient.slice(at).toLowerCase();
+      const received = beijingTime(form.elements.received.value);
+      const original = kind === "appeal" ? form.elements.original.value.trim() : undefined;
+      if (!window.confirm(`已从首封邮件核对回信地址 ${address}？登记后后台只允许回复此地址。`)) return;
+      const [messageHash, replyBinding] = await Promise.all([
+        hash(rawId), hash("reply-v1\n" + rawId + "\n" + address),
+      ]);
       const item = await moderate("case_register", {
-        kind, message_hash: messageHash,
-        at: beijingTime(form.elements.received.value),
-        id: kind === "appeal" ? form.elements.original.value.trim() : undefined,
+        kind, message_hash: messageHash, reply_binding: replyBinding,
+        at: received, id: original,
       });
       form.reset();
       updateKind();

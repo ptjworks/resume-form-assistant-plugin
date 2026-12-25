@@ -94,9 +94,15 @@ const mailEnvironment: Record<string, string> = {
   PLATFORM_ACCOUNT_FROM: "local@example.test",
   PLATFORM_ACCOUNT_MAIL_PER_MINUTE: "100",
 };
+let rejectNextDelivery = false;
+let admissionLookups = 0;
 const deps = {
   env: (name: string) => mailEnvironment[name] ?? localDependencies.env(name),
   fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (
+      String(input).endsWith("/rpc/platform_registration_admission") &&
+      JSON.parse(String(init?.body)).recipient
+    ) admissionLookups++;
     if (input === "https://api.resend.com/emails") {
       const mail = JSON.parse(String(init?.body));
       ensure(
@@ -106,6 +112,10 @@ const deps = {
       );
       const code = mail.text.match(/\b[0-9]{6}\b/)?.[0];
       ensure(code && mail.to.length === 1, "Mocked OTP delivery malformed");
+      if (rejectNextDelivery) {
+        rejectNextDelivery = false;
+        return new Response("Synthetic failure", { status: 503 });
+      }
       codes.set(mail.to[0], code);
       sent++;
       if (withdrawDuringSend && mail.to[0] === raceEmail) {
@@ -124,7 +134,14 @@ const deps = {
     return fetch(input, init);
   },
 };
-const account = createAccountHandler("account", deps);
+// Hold the background task behind a deterministic barrier: no recipient
+// decision or SMTP mock can participate in producing the HTTP response.
+const queued: Array<() => Promise<void>> = [];
+const account = createAccountHandler(
+  "account",
+  deps,
+  (job) => queued.push(job),
+);
 const remove = createAccountHandler("delete", deps);
 const requestAccount = (
   handler: typeof account,
@@ -149,6 +166,8 @@ const error = async (response: Response, status: number, code: string) => {
   );
 };
 async function sendRegistration(email: string) {
+  const priorLookups = admissionLookups;
+  const sentBefore = mailCount();
   const response = await requestAccount(account, {
     action: "register_send",
     email,
@@ -167,6 +186,13 @@ async function sendRegistration(email: string) {
       payload.resend_after === 60,
     "Registration send response shape differs",
   );
+  ensure(
+    queued.length === 1 && priorLookups === admissionLookups &&
+      mailCount() === sentBefore,
+    "Restricted HTTP response waited for membership lookup or delivery",
+  );
+  await queued.shift()!();
+  ensure(admissionLookups > priorLookups, "Recipient admission never ran");
   return payload.challenge_id as string;
 }
 async function verifyRegistration(email: string, challenge_id: string) {
@@ -260,6 +286,64 @@ try {
     `insert into platform_private.sensitive_words values(${
       quoted(blockedNickname)
     })`,
+  );
+  const signup = {
+    action: "register_send",
+    email: deniedEmail,
+    consent_version: consentVersion,
+    registration_confirmation: testRegistrationConfirmation,
+  };
+  const noBackground = createAccountHandler("account", deps);
+  for (const email of [deniedEmail, allowedEmail]) {
+    const unavailable = await requestAccount(noBackground, {
+      ...signup,
+      email,
+    });
+    ensure(
+      unavailable.status === 503 && queued.length === 0 && mailCount() === 0,
+      "Missing background runtime attempted inline delivery",
+    );
+  }
+  // Switching the gate to open must not turn an older decoy into real mail.
+  const stale = await requestAccount(account, signup);
+  ensure(stale.ok && Number(queued.length) === 1, "Decoy was not scheduled");
+  await sql(
+    "update platform_private.release_state set registration_restricted=false",
+  );
+  try {
+    await queued.shift()!();
+    ensure(
+      mailCount() === 0,
+      "An old restricted request turned into open delivery",
+    );
+  } finally {
+    await sql(
+      "update platform_private.release_state set registration_restricted=true",
+    );
+  }
+  // Even a listed address whose provider rejects the OTP has already
+  // received an indistinguishable success envelope. The code stays inactive.
+  const failureEmail = "restricted-transient-" + crypto.randomUUID() +
+    "@example.test";
+  const failureKey = await recipientKey(failureEmail);
+  await sql(
+    "update platform_private.release_state set registration_recipient_keys=array_append(registration_recipient_keys," +
+      quoted(failureKey) + ")",
+  );
+  rejectNextDelivery = true;
+  const failedChallenge = await sendRegistration(failureEmail);
+  ensure(
+    !rejectNextDelivery && mailCount() === 0 &&
+      await sql(
+          "select count(*) from platform_private.account_challenges where id=" +
+            quoted(failedChallenge) +
+            " and not cancelled and code_hash is not null",
+        ) === "0",
+    "Failed provider delivery activated a restricted challenge",
+  );
+  await sql(
+    "update platform_private.release_state set registration_recipient_keys=array_remove(registration_recipient_keys," +
+      quoted(failureKey) + ")",
   );
   const deniedChallenge = await sendRegistration(deniedEmail);
   ensure(

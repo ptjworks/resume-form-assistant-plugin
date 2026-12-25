@@ -125,10 +125,13 @@ async function deleteCaptured(ids: string[]) {
   }
 }
 
-async function hashMessageId(value: string) {
+async function hashMessageId(value: string, address?: string) {
+  const raw = value.slice(1, -1);
   const hash = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(value.slice(1, -1)),
+    new TextEncoder().encode(
+      address ? "reply-v1\n" + raw + "\n" + address : raw,
+    ),
   );
   return Array.from(
     new Uint8Array(hash),
@@ -157,7 +160,8 @@ try {
   ensure(
     legacyList.admins.length === 2 &&
       legacyList.admins.some((entry: { id: string; label: string }) =>
-        entry.id === first.id && entry.label === `support-a-${first.id.slice(0, 8)}`
+        entry.id === first.id &&
+        entry.label === `support-a-${first.id.slice(0, 8)}`
       ),
     "An existing administrator's profile label was lost",
   );
@@ -174,23 +178,40 @@ try {
       ),
     "An active administrator without a profile or label was omitted",
   );
-  await sql(`update platform_private.admins set display_name = '管理员二' where user_id = '${second.id}'`);
+  await sql(
+    `update platform_private.admins set display_name = '管理员二' where user_id = '${second.id}'`,
+  );
   for (const operator of [first, second]) {
     const list = await api(operator, "case_list");
     ensure(
       list.actor === operator.id && list.admins.length === 2 &&
-        list.admins.some((entry: { id: string; label: string }) => entry.id === first.id && entry.label === "管理员一") &&
-        list.admins.some((entry: { id: string; label: string }) => entry.id === second.id && entry.label === "管理员二") &&
-        list.admins.filter((entry: { id: string }) => entry.id !== operator.id).length === 1,
+        list.admins.some((entry: { id: string; label: string }) =>
+          entry.id === first.id && entry.label === "管理员一"
+        ) &&
+        list.admins.some((entry: { id: string; label: string }) =>
+          entry.id === second.id && entry.label === "管理员二"
+        ) &&
+        list.admins.filter((entry: { id: string }) => entry.id !== operator.id)
+            .length === 1,
       "The private administrator labels did not enable handoff for both accounts",
     );
   }
-  await sql(`update public.platform_account_details set banned_at = clock_timestamp() where user_id = '${second.id}'`);
+  await sql(
+    `update public.platform_account_details set banned_at = clock_timestamp() where user_id = '${second.id}'`,
+  );
   const enabled = await api(first, "case_list");
-  ensure(enabled.admins.length === 1 && enabled.admins[0].id === first.id, "A disabled administrator is still a handoff candidate");
+  ensure(
+    enabled.admins.length === 1 && enabled.admins[0].id === first.id,
+    "A disabled administrator is still a handoff candidate",
+  );
   const rejected = await api(second, "case_list", {}, 403);
-  ensure(!rejected.admins, "A disabled administrator could read the private names");
-  await sql(`update public.platform_account_details set banned_at = null where user_id = '${second.id}'`);
+  ensure(
+    !rejected.admins,
+    "A disabled administrator could read the private names",
+  );
+  await sql(
+    `update public.platform_account_details set banned_at = null where user_id = '${second.id}'`,
+  );
   const denied = await api(observer, "case_list", {}, 403);
   ensure(!denied.admins, "A non-administrator could read private names");
   const direct = await call("/rest/v1/rpc/platform_support_case", {
@@ -214,8 +235,19 @@ try {
     id: originalId,
     at: "2026-12-04T09:00:00.000Z",
     message_hash: await hashMessageId(incoming.msgId),
+    reply_binding: await hashMessageId(incoming.msgId, applicant.Email),
   };
+  await api(
+    first,
+    "case_register",
+    { ...intake, reply_binding: undefined },
+    400,
+  );
   let appeal = await api(first, "case_register", intake);
+  ensure(
+    appeal.reply_bound && !("reply_binding" in appeal),
+    "Binding missing or leaked at registration",
+  );
   itemIds.push(appeal.id);
   await api(second, "case_register", intake, 409);
   ensure(
@@ -302,6 +334,7 @@ try {
     kind: "privacy_deletion",
     at: new Date(Date.now() - 1500).toISOString(),
     message_hash: await hashMessageId(deletion.msgId),
+    reply_binding: await hashMessageId(deletion.msgId, applicant.Email),
   });
   itemIds.push(privacy.id);
   const current = () => ({ id: privacy.id, version: privacy.version });
@@ -386,7 +419,7 @@ try {
     "Case audit missing actions or retention confirmation",
   );
   ensure(
-    !/message_hash|@example|synthetic proof|fixture-only/.test(
+    !/reply_binding|message_hash|@example|synthetic proof|fixture-only/.test(
       JSON.stringify(audited),
     ),
     "Message data escaped the mailbox",
@@ -397,6 +430,7 @@ try {
     kind: "privacy_deletion",
     at: new Date(Date.now() - 1500).toISOString(),
     message_hash: await hashMessageId(routed.msgId),
+    reply_binding: await hashMessageId(routed.msgId, applicant.Email),
   });
   itemIds.push(routedCase.id);
   const routedSelection = () => ({
@@ -510,7 +544,10 @@ try {
 
   const reply = {
     kind: "first",
-    recipient: applicant.Email,
+    recipient: applicant.Email.replace(
+      /@.+$/,
+      (domain) => domain.toUpperCase(),
+    ),
     message_id: routed.msgId.slice(1, -1),
     subject: suffix + " resend",
     text: "Synthetic first reply",
@@ -526,7 +563,47 @@ try {
     accepted.size === 0,
     "An unauthorized or unrelated reply reached the provider",
   );
+  // Simulate a case that predates the migration. It must never learn
+  // the binding from the first reply.
+  const originalBinding = await hashMessageId(routed.msgId, applicant.Email);
+  await sql(
+    "update platform_private.support_cases set reply_binding=null where id='" +
+      routedCase.id + "'",
+  );
+  try {
+    const legacy = await api(second, "case_detail", { id: routedCase.id });
+    ensure(
+      legacy.reply_bound === false && legacy.mail_enabled === false,
+      "An unbound historical case offered automatic replies",
+    );
+    await outbound(second, reply, 409);
+  } finally {
+    await sql(
+      "update platform_private.support_cases set reply_binding='" +
+        originalBinding + "' where id='" + routedCase.id + "'",
+    );
+  }
+
+  await outbound(
+    second,
+    { ...reply, recipient: "different@example.test" },
+    409,
+  );
+  await outbound(second, {
+    ...reply,
+    recipient: "Applicant+copy@example.invalid",
+  }, 409);
+  ensure(
+    Number(accepted.size) === 0 &&
+      !(await api(second, "case_detail", { id: routedCase.id })).mail_pending,
+    "Wrong address reserved a send or reached the provider",
+  );
   await outbound(second, reply, 502);
+  await outbound(
+    second,
+    { ...reply, recipient: "different@example.test" },
+    409,
+  );
   const awaiting = await api(first, "case_detail", { id: routedCase.id });
   ensure(
     awaiting.mail_pending === "first" && !awaiting.first_replied_at,
@@ -560,6 +637,15 @@ try {
   };
   await outbound(second, closure, 409);
   routedCase = await api(second, "case_materials_cleared", routedSelection());
+  await outbound(
+    second,
+    { ...closure, recipient: "other@example.invalid" },
+    409,
+  );
+  ensure(
+    Number(accepted.size) === 1,
+    "Wrong closure recipient reached provider",
+  );
   routedCase = await outbound(second, closure, 200);
   ensure(
     routedCase.state === "closed" && routedCase.outcome === "processed" &&

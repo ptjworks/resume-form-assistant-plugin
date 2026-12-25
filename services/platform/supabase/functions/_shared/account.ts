@@ -362,7 +362,12 @@ function challengeResponse(challengeId: string = crypto.randomUUID()) {
   return response(200, { challenge_id: challengeId, resend_after: 60 });
 }
 
-async function sendCode(api: Client, address: string, challenge: Challenge) {
+async function sendCode(
+  api: Client,
+  address: string,
+  challenge: Challenge,
+  queuedRegistrationId?: string,
+) {
   const admission = challenge.purpose === "register"
     ? await registrationAdmission(api, challenge.recipient)
     : null;
@@ -375,11 +380,14 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
   if (!Number.isSafeInteger(budget) || budget < 2) {
     throw new Error("Invalid mail budget");
   }
-  // A syntactically valid but unlisted signup must look like a successful send.
-  // This random ID is never stored or sent to a mail provider.
-  if (admission === "restricted_denied") return challengeResponse();
+  // Never persist the random response ID or contact a mail provider for
+  // an unlisted address. A queued restricted request cannot become an open one.
+  if (
+    admission === "restricted_denied" ||
+    (queuedRegistrationId !== undefined && admission !== "restricted_allowed")
+  ) return challengeResponse(queuedRegistrationId);
 
-  const challengeId = crypto.randomUUID();
+  const challengeId = queuedRegistrationId ?? crypto.randomUUID();
   const code = randomCode();
   const digest = await api.digest("otp", challengeId + ":" + code);
   const accepted = challenge.purpose === "register"
@@ -999,6 +1007,7 @@ export function createAccountDeletionReplay(deps: Dependencies) {
 export function createAccountHandler(
   endpoint: "account" | "delete",
   deps: Dependencies = { env: (name) => Deno.env.get(name), fetch },
+  scheduleSignup?: (work: () => Promise<void>) => void,
 ) {
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") {
@@ -1055,7 +1064,7 @@ export function createAccountHandler(
       ) {
         // Check maintenance closure before recipient-specific admission. Input
         // validation is identical for both listed and unlisted recipients.
-        await registrationAdmission(api);
+        const mode = await registrationAdmission(api);
         const policy = await requireRegistrationPolicy(api);
         const address = email(body.email);
         const challenge: Challenge = {
@@ -1069,6 +1078,24 @@ export function createAccountHandler(
             body.consent_version,
             body.registration_confirmation,
           );
+          // Only the global gate, address syntax and policy are checked in
+          // the response path. Neither eligibility, OTP reservation, provider
+          // latency nor an individual delivery failure may influence it.
+          if (mode !== "open") {
+            if (!scheduleSignup) {
+              throw new AccountError(503, "mail_unavailable");
+            }
+            const challengeId = crypto.randomUUID();
+            scheduleSignup(async () => {
+              try {
+                await sendCode(api, address, challenge, challengeId);
+              } catch {
+                // Never log the address/OTP or expose an individual failure.
+                console.warn("Restricted registration delivery incomplete");
+              }
+            });
+            return challengeResponse(challengeId);
+          }
           return await sendCode(api, address, challenge);
         }
         if (body.action === "register_verify") {

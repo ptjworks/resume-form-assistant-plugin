@@ -355,6 +355,14 @@ Deno.test("support replies preserve the full registered Message-ID up to 512 ASC
       return Promise.resolve(Response.json({ id }));
     }
     equal(url, project + "/rest/v1/rpc/platform_support_mail");
+    if (body.stage === "begin_bound") {
+      equal(
+        Object.keys(body.params).sort().join(","),
+        "id,kind,message_hash,payload_hash,reply_binding,version",
+      );
+      equal(/^[a-f0-9]{64}$/.test(body.params.reply_binding), true);
+      equal(JSON.stringify(body).includes("@"), false);
+    }
     calls.push(body.stage);
     return Promise.resolve(Response.json({ attempt_id: id }));
   };
@@ -383,5 +391,5 @@ Deno.test("support replies preserve the full registered Message-ID up to 512 ASC
   }
   jsonEqual(calls, []);
   equal((await send(full)).status, 200);
-  jsonEqual(calls, ["begin", "send", "finish"]);
+  jsonEqual(calls, ["begin_bound", "send", "finish"]);
 });

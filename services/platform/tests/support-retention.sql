@@ -42,7 +42,7 @@ declare actor uuid:='e2800000-0000-4000-8000-000000000001'; other uuid:='e280000
  date_bad text:=((clock_timestamp() at time zone 'Asia/Shanghai')::date+31)::text;
  old_generation uuid; action_id uuid:=gen_random_uuid();
 begin
-    status:=public.platform_support_case(actor,'case_register',jsonb_build_object('kind','privacy_deletion','message_hash',repeat('1',64),'at',clock_timestamp()-interval '40 days'));
+    status:=public.platform_support_case(actor,'case_register',jsonb_build_object('reply_binding',repeat('a',64),'kind','privacy_deletion','message_hash',repeat('1',64),'at',clock_timestamp()-interval '40 days'));
     open_id:=(status->>'id')::uuid;
     if status->>'reviewed_at' is not null or not (status->>'review_task')::boolean then raise exception 'Unreviewed open case lacks reminder';end if;
     status:=public.platform_support_case(actor,'case_claim',jsonb_build_object('id',open_id,'version',1));

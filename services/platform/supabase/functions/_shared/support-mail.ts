@@ -17,6 +17,13 @@ async function digest(value: string) {
   ).join("");
 }
 
+// Bind the exact local part (including +tags) and case-insensitive domain
+// to one intake. The browser never sends the plaintext address at intake.
+function replyAddress(recipient: string) {
+  const at = recipient.lastIndexOf("@");
+  return recipient.slice(0, at) + recipient.slice(at).toLowerCase();
+}
+
 export async function sendSupportMail(
   deps: Dependencies,
   actor: string,
@@ -66,17 +73,21 @@ export async function sendSupportMail(
         .includes(outcome))
   ) return response(400, { error: "invalid_interaction" });
 
+  const address = replyAddress(recipient);
   const reference = `<${messageId}>`;
   const outbound = JSON.stringify({
     from,
-    to: [recipient],
+    to: [address],
     reply_to: from,
     subject: /^re:\s/i.test(subject) ? subject : "Re: " + subject,
     text,
     headers: { "In-Reply-To": reference, "References": reference },
   });
-  const reserved = await mailCase("begin", {
+  // Older SQL ignores unknown parameters. Use a new stage so a mixed
+  // deployment cannot reserve a send until the database enforces the binding.
+  const reserved = await mailCase("begin_bound", {
     message_hash: await digest(messageId),
+    reply_binding: await digest("reply-v1\n" + messageId + "\n" + address),
     payload_hash: await digest(outbound),
     outcome,
   });

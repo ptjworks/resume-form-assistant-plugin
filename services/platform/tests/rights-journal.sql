@@ -82,6 +82,17 @@ begin
     if item->>'result_revision'<>withdrawal_revision::text or item->>'expected_revision'<>confirmation_revision::text
         or item->>'policy_epoch' is not null or item->>'authority_epoch' is not null or item->>'confirmation' is not null then
         raise exception 'Withdrawal body misstated its evidence'; end if;
+    -- A batch can contain both the four signed actions and a later
+    -- withdrawal. Preserve order, the complete proof and exact timestamps.
+    begin
+        delete from auth.users where id=actor;
+        if public.platform_rights_journal_pending(ledger,gen,8) is distinct from pending
+            or (select count(*) from platform_private.rights_journal_delivery
+                where account_id=actor and pending_after_deletion is not null)<>2 then
+            raise exception 'Cascade changed confirmation or withdrawal in transit';
+        end if;
+        raise sqlstate 'PT758' using message='Roll back synthetic deletion';
+    exception when sqlstate 'PT758' then null; end;
     if public.platform_rights_journal_ack(ledger,next_gen,actor,confirm_request,confirmation_revision,repeat('1',64),repeat('2',128))
         or public.platform_rights_journal_ack(ledger,gen,actor,confirm_request,withdrawal_revision,repeat('1',64),repeat('2',128))
         or not public.platform_rights_journal_ack(ledger,gen,actor,confirm_request,confirmation_revision,repeat('1',64),repeat('2',128))
@@ -136,6 +147,84 @@ begin
     if public.platform_account_policy(actor,'status',null,null,null,null,false)->>'revision'<>state->>'revision' then
         raise exception 'Failed event queued a partial state mutation'; end if;
 end $$;
+
+-- Simulate withdrawal followed immediately by Auth deletion during a provider
+-- outage. The normal deletion ledger remains a prerequisite for recovery.
+create temporary table pending_before_delete as
+    select public.platform_rights_journal_pending(repeat('a',32),source_generation,8) as batch
+    from platform_private.rights_journal_source;
+savepoint before_delete;
+delete from auth.users where id = (select account_id from platform_private.rights_journal_delivery where delivered_at is null limit 1);
+rollback to before_delete;
+do $$ begin
+    if exists(select 1 from platform_private.rights_journal_delivery where pending_after_deletion is not null)
+        or not exists(select 1 from platform_private.account_policy_events) then
+        raise exception 'Rollback did not restore the linked action';
+    end if;
+end $$;
+delete from auth.users where id = (select account_id from platform_private.rights_journal_delivery where delivered_at is null limit 1);
+do $$
+declare
+    ledger text := repeat('a',32);
+    gen uuid := (select source_generation from platform_private.rights_journal_source);
+    batch jsonb := (select batch from pending_before_delete);
+    item jsonb := batch->'events'->0;
+    actor uuid := (item->>'account_id')::uuid;
+    request uuid := (item->>'request_id')::uuid;
+    revision uuid := (item->>'result_revision')::uuid;
+begin
+    if actor is null or item->>'operation' is distinct from 'withdraw'
+        or exists(select 1 from auth.users where id=actor)
+        or exists(select 1 from platform_private.account_policy_events where account_id=actor)
+        or exists(select 1 from platform_private.account_policy_authority where account_id=actor)
+        or (select count(*) from platform_private.rights_journal_delivery where account_id=actor)<>1
+        or public.platform_rights_journal_pending(ledger,gen,8) is distinct from batch then
+        raise exception 'Deleting the account lost or changed the pending withdrawal, or retained account data';
+    end if;
+    begin
+        update platform_private.rights_journal_source set source_generation=gen_random_uuid();
+        raise exception 'Detached live withdrawal did not block rotation';
+    exception when raise_exception then
+        if sqlerrm <> 'Rights journal source has undelivered live events' then raise; end if;
+    end;
+    if public.platform_rights_journal_ack(ledger,gen,actor,request,gen_random_uuid(),repeat('1',64),repeat('2',128))
+        or public.platform_rights_journal_ack(ledger,gen_random_uuid(),actor,request,revision,repeat('1',64),repeat('2',128))
+        or public.platform_rights_journal_pending(ledger,gen,8) is distinct from batch then
+        raise exception 'Mismatched acknowledgement consumed an orphan event';
+    end if;
+end $$;
+
+savepoint before_ack;
+do $$
+declare event jsonb := (select batch->'events'->0 from pending_before_delete);
+begin
+    if not public.platform_rights_journal_ack(event->>'ledger_id',(event->>'source_generation')::uuid,
+        (event->>'account_id')::uuid,(event->>'request_id')::uuid,(event->>'result_revision')::uuid,repeat('1',64),repeat('2',128))
+    then raise exception 'Valid receipt for detached event rejected'; end if;
+    if exists(select 1 from platform_private.rights_journal_delivery where account_id=(event->>'account_id')::uuid) then
+        raise exception 'Independent receipt failed to erase detached proof';
+    end if;
+end $$;
+rollback to before_ack;
+
+-- A replica snapshot containing a detached action is never a new sender.
+-- Even restoring the matching source and the detached row cannot replay it.
+create temporary table deleted_snapshot as select * from platform_private.rights_journal_delivery;
+set local session_replication_role=replica;
+truncate platform_private.rights_journal_delivery;
+insert into platform_private.rights_journal_delivery select * from deleted_snapshot;
+set local session_replication_role=origin;
+do $$
+declare event jsonb := (select batch->'events'->0 from pending_before_delete);
+begin
+    if exists(select 1 from platform_private.rights_journal_delivery where not recovery_disabled)
+       or public.platform_rights_journal_pending(event->>'ledger_id',(event->>'source_generation')::uuid,8)->'events' <> '[]'::jsonb
+       or public.platform_rights_journal_ack(event->>'ledger_id',(event->>'source_generation')::uuid,
+          (event->>'account_id')::uuid,(event->>'request_id')::uuid,(event->>'result_revision')::uuid,repeat('1',64),repeat('2',128)) then
+        raise exception 'Restored detached event was acknowledged or replayed';
+    end if;
+end $$;
+rollback to before_delete;
 
 -- Data-only restore clears the source and prevents both acknowledged and
 -- unacknowledged snapshot deliveries from ever re-entering the live queue.

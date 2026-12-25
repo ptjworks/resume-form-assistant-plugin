@@ -48,6 +48,7 @@ export async function moderate(
       at,
       kind,
       message_hash,
+      reply_binding,
       outcome,
       next_review_date,
       retention,
@@ -62,6 +63,9 @@ export async function moderate(
       kind !== undefined &&
         !["appeal", "privacy_deletion", "closed", "review_due", "retention_due"]
           .includes(String(kind)) ||
+      operation === "case_register" &&
+        (typeof reply_binding !== "string" ||
+          !/^[a-f0-9]{64}$/.test(reply_binding)) ||
       message_hash !== undefined &&
         (typeof message_hash !== "string" ||
           !/^[a-f0-9]{64}$/.test(message_hash)) ||
@@ -96,6 +100,7 @@ export async function moderate(
         at,
         kind,
         message_hash,
+        reply_binding,
         outcome,
         next_review_date,
         retention,
@@ -105,7 +110,8 @@ export async function moderate(
       operation === "case_detail" && !item.error
         ? {
           ...item,
-          mail_enabled: Boolean(deps.env("PLATFORM_SUPPORT_RESEND_KEY")),
+          mail_enabled: item.reply_bound === true &&
+            Boolean(deps.env("PLATFORM_SUPPORT_RESEND_KEY")),
         }
         : item,
     );

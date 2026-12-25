@@ -52,7 +52,7 @@ begin
         or public.platform_moderation_interaction_hold(a,target,'review',pause,review_id,prior_rev,'awaiting_response',date_ok)->>'error'<>'interaction_hold_changed'
         or public.platform_moderation_interaction_hold(a,target,'resume',pause,gen_random_uuid(),prior_rev,'no_longer_needed',null)->>'error'<>'interaction_hold_changed' then raise exception 'Retry conflicted or stale revision accepted';end if;
     revision:=(continued->>'revision')::uuid;
-    appeal:=public.platform_support_case(a,'case_register',jsonb_build_object('id',pause,'kind','appeal','at',clock_timestamp(),'message_hash',repeat('1',64)));
+    appeal:=public.platform_support_case(a,'case_register',jsonb_build_object('reply_binding',repeat('a',64),'id',pause,'kind','appeal','at',clock_timestamp(),'message_hash',repeat('1',64)));
     aid:=(appeal->>'id')::uuid;
     appeal:=public.platform_support_case(b,'case_claim',jsonb_build_object('id',aid,'version',appeal->>'version'));
     if appeal->>'owner_id' is distinct from b::text then raise exception 'Independent reviewer could not claim';end if;
@@ -68,7 +68,7 @@ begin
 
     state:=public.platform_moderation_interaction_hold(a,second,'status',null,null,null,null,null);
     state:=public.platform_moderation_interaction_hold(a,second,'pause',null,second_pause,(state->>'revision')::uuid,null,null);
-    unclaimed:=public.platform_support_case(a,'case_register',jsonb_build_object('id',second_pause,'kind','appeal','at',clock_timestamp(),'message_hash',repeat('2',64)));
+    unclaimed:=public.platform_support_case(a,'case_register',jsonb_build_object('reply_binding',repeat('a',64),'id',second_pause,'kind','appeal','at',clock_timestamp(),'message_hash',repeat('2',64)));
     if public.platform_moderation_interaction_hold(b,second,'continue',second_pause,gen_random_uuid(),(state->>'revision')::uuid,'conflicting_evidence',date_ok)->>'error'<>'interaction_hold_review_conflict'
         or not (public.platform_support_case(a,'case_detail',jsonb_build_object('id',unclaimed->>'id'))->>'independent_reviewer_available')::boolean then raise exception 'Continuation eliminated the last independent reviewer of an existing appeal';end if;
     -- A third synthetic independent administrator demonstrates the general
@@ -81,7 +81,7 @@ begin
         or public.platform_support_case(b,'case_claim',jsonb_build_object('id',unclaimed->>'id','version',unclaimed->>'version'))->>'error'<>'case_changed'
         or public.platform_support_case(third_admin,'case_claim',jsonb_build_object('id',unclaimed->>'id','version',unclaimed->>'version'))->>'owner_id' is distinct from third_admin::text then raise exception 'Existing appeal recusal not updated';end if;
     delete from platform_private.admins where user_id=third_admin;
-    appeal:=public.platform_support_case(a,'case_register',jsonb_build_object('id',second_pause,'kind','appeal','at',clock_timestamp(),'message_hash',repeat('3',64)));
+    appeal:=public.platform_support_case(a,'case_register',jsonb_build_object('reply_binding',repeat('a',64),'id',second_pause,'kind','appeal','at',clock_timestamp(),'message_hash',repeat('3',64)));
     if public.platform_support_case(a,'case_claim',jsonb_build_object('id',appeal->>'id','version',appeal->>'version'))->>'error'<>'case_changed'
         or public.platform_support_case(b,'case_claim',jsonb_build_object('id',appeal->>'id','version',appeal->>'version'))->>'error'<>'case_changed'
         or (appeal->>'independent_reviewer_available')::boolean then raise exception 'Future appeal reviewer recusal incomplete';end if;

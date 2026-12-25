@@ -14,6 +14,13 @@ const account = localHandler("account");
 const moderate = localHandler("moderation");
 const media = localHandler("media");
 const unique = () => crypto.randomUUID();
+// The last group of a UUID can look like a phone number. Keep opaque IDs
+// intact, but avoid accidental personal information in synthetic public text.
+const textSuffix = () =>
+  unique().replace(
+    /[0-9]/g,
+    (digit) => String.fromCharCode("g".charCodeAt(0) + Number(digit)),
+  );
 
 async function expect(result: Response, status = 200, code?: string) {
   const body = await result.text();
@@ -73,7 +80,7 @@ async function publish(author: Member, pictures = false) {
         post_id: null,
         previous_edit: null,
         title: "",
-        body: `合成审核原文 ${unique()}`,
+        body: `合成审核原文 ${textSuffix()}`,
         tags: [],
         images: pictures ? [{ image: jpeg, thumbnail: jpeg }] : [],
         agreed_version: "community-rules-v1",
@@ -120,7 +127,7 @@ const addComment = (member: Member, post_id: string, reply_to?: string) =>
     operation: "comment_create",
     post_id,
     request_id: unique(),
-    content: `合成审核评论原文 ${unique()}`,
+    content: `合成审核评论原文 ${textSuffix()}`,
     reply_to,
   });
 
