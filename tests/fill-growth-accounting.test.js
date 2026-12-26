@@ -388,6 +388,39 @@ test("an empty resume stops the fill: no catch-up and no click-again note", asyn
   assert.equal(status, "当前模板没有可用字段。");
 });
 
+test("an HTTP 404 setup stop sends no catch-up, drops the click-again note, and keeps service_error/match diagnostics", async () => {
+  const message404 = "AI 服务商返回 HTTP 404，请去桌面设置核对接口地址和模型名。";
+  const h = grownForm({ first: [{ label: "籍贯" }, { label: "民族" }], generations: [],
+    firstReply: (message) => ({ success: false, matches: [], warning: message404, error: message404,
+      diagnostics: diag({ aiFields: 2, errorCode: "http_404", stopReason: "setup", requests: 1,
+        failedIds: [message.formFields[0].fieldId], unsentIds: [message.formFields[1].fieldId] }) }) });
+  const { result, report, auto, status, error } = await h.run();
+  assert.equal(h.requests.length, 1);
+  assert.equal(result.filledCount, 0);
+  assert.equal(error, true);
+  assert.equal(status, message404);
+  assert.doesNotMatch(status, /再点一次/);
+  assert.equal(lineOf(report, "error_category"), "service_error");
+  assert.equal(lineOf(report, "first_failing_stage"), "match");
+  assert.equal(lineOf(report, "error_code"), "http_404");
+  assert.equal(lineOf(report, "ai_stop_reason"), "setup");
+  assert.equal(auto.length, 1);
+  assert.equal(lineOf(auto[0].report.diagnostics, "error_category"), "service_error");
+  assert.equal(lineOf(auto[0].report.diagnostics, "first_failing_stage"), "match");
+  assert.equal(lineOf(auto[0].report.diagnostics, "error_code"), "http_404");
+
+  const withNew = grownForm({ first: [{ label: "学历", option: "本科" }, { label: "籍贯" }],
+    firstReply: (message) => ({ success: true, matches: [{ fieldId: message.formFields[0].fieldId, value: "本科" }],
+      warning: message404, error: message404,
+      diagnostics: diag({ ruleMatches: 1, aiFields: 1, errorCode: "http_404", stopReason: "setup", requests: 1,
+        failedIds: [message.formFields[1].fieldId], unsentIds: [] }) }),
+    catchUp: () => { throw new Error("no catch-up request expected"); } });
+  const grownResult = await withNew.run();
+  assert.equal(withNew.requests.length, 1);
+  assert.doesNotMatch(grownResult.status, /再点一次/);
+  assert.match(grownResult.status, /核对接口地址和模型名/);
+});
+
 test("a first round whose diagnostics were lost sends no catch-up: the requests it used are unknown", async () => {
   const h = grownForm({ firstReply: (message) => ({ ...answer({ 学历: "本科" })(message), diagnostics: undefined }) });
   const { result, status } = await h.run();
