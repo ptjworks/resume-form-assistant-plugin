@@ -24,15 +24,19 @@
       <label>账号邮箱<input name="email" type="email" required autocomplete="email"></label>
       <div id="verification" hidden>
         <label>六位验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" disabled></label>
+        <button id="resend-code" type="button" class="text-button">重新发送验证码</button>
         <button id="change-email" type="button" class="text-button">更换邮箱</button>
       </div>
       <button class="primary" type="submit">发送验证码</button>
+      <button id="use-code" type="button" class="text-button">已收到验证码</button>
     </form>
 
     <section id="workspace" hidden aria-label="审核工作区">
       <nav aria-label="审核页面">
         <button id="queue-tab" aria-pressed="true" type="button">待处理</button>
         <button id="history-tab" aria-pressed="false" type="button">操作记录</button>
+        <button id="holds-tab" aria-pressed="false" type="button">互动暂停</button>
+        <button id="support-tab" aria-pressed="false" type="button">申诉与个人信息请求</button>
         <button id="refresh" type="button">刷新</button>
       </nav>
       <div id="queue">
@@ -50,6 +54,40 @@
         <p id="history-empty" hidden>暂无操作记录。</p>
         <ol id="history-items"></ol>
       </section>
+      <div id="holds" hidden>
+        <form id="hold-lookup" class="card">
+          <h2>核对账号</h2>
+          <label>账号 ID<input name="target" required maxlength="36" autocomplete="off" spellcheck="false" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"></label>
+          <p class="muted">请先通过已核实的举报或受控邮箱确认账号。线索原文、年龄及核验材料留在受控邮箱。</p>
+          <button type="submit">查询互动状态</button>
+        </form>
+        <section class="card" aria-label="互动暂停复核列表">
+          <label>查看<select id="hold-filter"><option value="due">待复核或待初步决定</option><option value="all">全部互动暂停</option></select></label>
+          <p id="hold-empty" hidden>暂无对应的互动暂停。</p>
+          <ul id="hold-items"></ul>
+          <button id="hold-more" type="button" hidden>载入更多</button>
+        </section>
+        <section id="hold-detail" class="card" aria-label="账号互动状态" hidden></section>
+      </div>
+      <div id="support" hidden>
+        <form id="support-register" class="card">
+          <h2>登记来信</h2>
+          <label>请求类型<select name="kind"><option value="appeal">申诉</option><option value="privacy_deletion">个人信息删除</option></select></label>
+          <label>首封来信的 Message-ID<input name="message_id" required autocomplete="off" spellcheck="false" aria-describedby="support-mail-help"></label>
+          <label>原邮件的回信地址<input name="recipient" type="email" required maxlength="254" autocomplete="off" spellcheck="false" aria-describedby="support-mail-help"></label>
+          <p id="support-mail-help" class="muted">请从首封邮件原文核对 Message-ID 和回信地址。登记时只提交两项摘要，回复时必须与登记一致。</p>
+          <label>收到时间（北京时间）<input name="received" type="datetime-local" required></label>
+          <label id="support-original">原处置操作编号<input name="original" maxlength="36" required autocomplete="off" spellcheck="false"></label>
+          <button class="primary" type="submit">登记</button>
+        </form>
+        <section class="card" aria-label="来信案件列表">
+          <label>案件范围<select id="support-filter"><option value="open">处理中</option><option value="closed">已结案</option><option value="review_due">待复核的未结案请求</option><option value="retention_due">待清理或保留复核</option></select></label>
+          <p id="support-empty" hidden>暂无案件。</p>
+          <ul id="support-items"></ul>
+          <button id="support-more" type="button" hidden>载入更多</button>
+        </section>
+        <section id="support-detail" class="card" aria-label="来信案件详情" hidden></section>
+      </div>
     </section>
   </main>
 </body>

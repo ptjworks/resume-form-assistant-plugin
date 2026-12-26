@@ -18,6 +18,8 @@
 4. 首个「网申快填」版本还要按[改名升级说明](desktop-mvp/install-and-update.md#52-从-resume-pro-desktop-测试版升级到网申快填)验证旧测试版迁移：Windows 旧安装项、macOS 旧 `.app`、原档案与 AI Key、扩展 ID 和 Native Messaging 连接。
 5. 记录发布 commit、tag、工作流链接、产物哈希、验收结果和已知限制。桌面首个正式版依照 [T4/T5/T6/T7](desktop-mvp/acceptance/README.md) 完成具名签收；**目前 T6 尚未接入发版工作流，维护者必须在推送正式 tag 前自行把关**。
 
+6. 由维护者确认四份对外文案的准确版本，按[文案确认与上线检查](platform-policy-review.md)核对正文摘要、注册及社区服务端版本。公开桌面标签（含 Beta）必须通过文案检查。合入主线前核对 Chrome 商店隐私链接指向的内容。公开文案、实际部署和开放社区分别确认。
+
 ## A. 发浏览器插件正式版
 
 首次商店 API、服务账号、GitHub Secret 已配置。细节与故障处理见 [Chrome 商店发版说明](chrome-web-store-release.md)。
@@ -45,14 +47,17 @@ gh workflow run release.yml --ref vX.Y.Z -f dry_run=false -f release_staged=true
 
 ## B. 发桌面测试版（供验收）
 
-当 `main` 上的桌面版本已设为即将发布的正式 `X.Y.Z` 时，从仓库根目录运行：
+如需补充本轮中文更新说明，请在发版前将正文放进 `docs/release-notes/desktop-vX.Y.Z-beta.N.md`，随候选合入主线。工作流只读取与当前 Beta 标签同名的文件，并自动附上通用的安装风险提示、扩展安装方法、文件校验和及变更记录。
+
+当 `main` 上的桌面版本已设为即将发布的正式 `X.Y.Z` 时，在与远端 `main` 一致的工作区先通过协议门禁，再从仓库根目录运行：
 
 ```bash
-node desktop/scripts/release-beta.js          # 只预览下一枚 beta tag
-node desktop/scripts/release-beta.js --push   # 确认后推 tag，触发 Release Desktop
+node desktop/scripts/check-desktop-release.js --require-policy-approval
+node desktop/scripts/release-beta.js          # 预览完整 main SHA 和下一枚 beta tag
+node desktop/scripts/release-beta.js --push --base-sha "$FINAL_MAIN_SHA" --expected-tag "$BETA_TAG"
 ```
 
-脚本从远端 `main` 创建临时提交，把三处桌面版本改成 `X.Y.Z-beta.N`，推送 tag 后清理临时分支；`main` 不留 beta 版本提交。工作流生成 Windows EXE、macOS DMG、校验文件与备用插件 ZIP，并创建预发布。用**同一预发布**的文件做真实安装与 [D14 候选验收](desktop-mvp/acceptance/README.md)；不要把不同 beta 或临时 artifact 拼成一组候选。
+先把已通过 CI 和批准的完整 SHA 赋给 `FINAL_MAIN_SHA`，把明确批准的预览 tag（如 `desktop-vX.Y.Z-beta.N`）赋给 `BETA_TAG`。脚本会重新读取远端 `main` 和 tag，拒绝与预览或验收记录不一致的值，并严格校验该提交里的协议门禁。随后从这一固定提交创建临时提交，把三处桌面版本改成 `X.Y.Z-beta.N`，推送 tag 后清理临时分支；`main` 不留 beta 版本提交。工作流生成 Windows EXE、macOS DMG、校验文件与备用插件 ZIP，并创建预发布。用**同一预发布**的文件做真实安装与 [D14 候选验收](desktop-mvp/acceptance/README.md)；不要把不同 beta 或临时 artifact 拼成一组候选。
 
 ## C. 发桌面正式版
 
@@ -66,11 +71,12 @@ git switch main
 git pull --ff-only
 git status --short
 node desktop/scripts/check-desktop-release.js desktop-vX.Y.Z
+node desktop/scripts/check-desktop-release.js --require-policy-approval
 git tag desktop-vX.Y.Z "$(git rev-parse HEAD)"
 git push origin desktop-vX.Y.Z
 ```
 
-5. 查看 Actions → **Release Desktop**，确认两个平台构建成功。再到该 tag 的 Release 核对 EXE、DMG、每个文件的 `.sha256`、插件 ZIP 和发布说明；从 Release 重新下载并复算哈希，做正式包的安装/连接复验并完成发行记录。工作流目前直接发布 Release；若验收未完成，**不要先推正式 tag**。
+5. 查看 Actions → **Release Desktop**，确认两个平台构建成功。工作流发布前会以当前桌面和插件版本核对完整三件资产并复算各自的校验和。再到该 tag 的 Release 核对 EXE、DMG、每个文件的 `.sha256`、插件 ZIP 和发布说明；从 Release 重新下载并复算哈希，做正式包的安装/连接复验并完成发行记录。工作流目前直接发布 Release；若验收未完成，**不要先推正式 tag**。
 
 ## 插件 ZIP 保留规则
 

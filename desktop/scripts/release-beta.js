@@ -1,7 +1,7 @@
 // 出一个桌面测试版：一条命令，不往 main 上提交任何东西。
 //
 //   node desktop/scripts/release-beta.js           只演示：说清楚会打哪个 tag
-//   node desktop/scripts/release-beta.js --push    真的打 tag 并推送（会触发发布流水线）
+//   node desktop/scripts/release-beta.js --push --base-sha <完整 SHA> --expected-tag <beta tag>
 //
 // 做法：从远端 main 切一个临时分支，把版本号改成 <main 的版本>-beta.N，提交，
 // 打 tag 并推送，然后切回原来的地方、删掉临时分支。main 永远停在正式版本号上，
@@ -12,7 +12,7 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DESKTOP_TAG_PREFIX, desktopVersion, isStableVersion } from "./check-desktop-release.js";
+import { assertPolicyApproval, DESKTOP_TAG_PREFIX, desktopVersion, isStableVersion, releaseKind } from "./check-desktop-release.js";
 import { applyVersion } from "./set-version.js";
 
 /**
@@ -36,13 +36,17 @@ export function nextBetaVersion(baseVersion, tags) {
   return `${baseVersion}-beta.${highest + 1}`;
 }
 
-function git(cwd, ...args) {
+function gitOutput(cwd, ...args) {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     const detail = String(error.stderr ?? "").trim() || String(error.message);
     throw new Error(`git ${args.join(" ")} 失败：${detail}`);
   }
+}
+
+function git(cwd, ...args) {
+  return gitOutput(cwd, ...args).toString("utf8").trim();
 }
 
 /** ls-remote 的输出里取 tag 名；带 ^{} 的是同一个 tag 指向的提交，不是另一个 tag。 */
@@ -56,6 +60,16 @@ function tagNames(lsRemote) {
 
 function main(argv) {
   const push = argv.includes("--push");
+  let approvedSha;
+  let expectedTag;
+  if (push) {
+    approvedSha = argv[argv.indexOf("--base-sha") + 1];
+    expectedTag = argv[argv.indexOf("--expected-tag") + 1];
+    if (!argv.includes("--base-sha") || !/^[0-9a-f]{40}$/.test(approvedSha ?? "")
+      || !argv.includes("--expected-tag") || !expectedTag || releaseKind(expectedTag) !== "beta") {
+      throw new Error("--push 必须提供已验收 CI 的完整 --base-sha 和 --expected-tag desktop-vX.Y.Z-beta.N");
+    }
+  }
   const root = git(process.cwd(), "rev-parse", "--show-toplevel");
   const g = (...args) => git(root, ...args);
 
@@ -64,22 +78,37 @@ function main(argv) {
   }
 
   // 以远端为准：本地 main 落后或者没有，都不该影响 beta 基于哪个提交。
-  g("fetch", "origin", "main");
-  const baseSha = g("rev-parse", "origin/main");
+  g("fetch", "--no-tags", "origin", "main");
+  const baseSha = g("rev-parse", "FETCH_HEAD");
+  if (push && baseSha !== approvedSha) {
+    throw new Error(`origin/main 已不是已验收的 --base-sha ${approvedSha}，当前是 ${baseSha}`);
+  }
   const base = desktopVersion({
-    tauriConf: g("show", "origin/main:desktop/src-tauri/tauri.conf.json"),
-    cargoToml: g("show", "origin/main:desktop/src-tauri/Cargo.toml"),
+    tauriConf: g("show", `${baseSha}:desktop/src-tauri/tauri.conf.json`),
+    cargoToml: g("show", `${baseSha}:desktop/src-tauri/Cargo.toml`),
   });
   const tags = tagNames(g("ls-remote", "--tags", "origin", `${DESKTOP_TAG_PREFIX}*`));
   const version = nextBetaVersion(base, tags);
   const tag = `${DESKTOP_TAG_PREFIX}${version}`;
 
-  console.log(`基于 origin/main（${baseSha.slice(0, 7)}），正式版本号 ${base}`);
+  console.log(`基于 origin/main（${baseSha}），正式版本号 ${base}`);
   console.log(`将打 tag：${tag}（版本号 ${version}）`);
   if (!push) {
-    console.log("这只是演示，什么都没改。要真的打 tag 并推送，加 --push（会触发发布流水线，公开发布一个预发布）。");
+    console.log("这只是演示，未创建分支、提交或 tag。确认该 SHA 的 CI 和协议门禁后，才可执行：");
+    console.log(`node desktop/scripts/release-beta.js --push --base-sha ${baseSha} --expected-tag ${tag}`);
     return;
   }
+  if (tag !== expectedTag) {
+    throw new Error(`下一枚 beta tag 已不是 --expected-tag ${expectedTag}，当前是 ${tag}`);
+  }
+
+  // 校验明确验收过的提交里的原始协议字节，保留换行参与摘要。先拒绝未获审批的版本，避免消耗 beta tag。
+  const readPolicy = (commit, file) => gitOutput(root, "show", `${commit}:docs/${file}`);
+  const checkPolicy = (commit) => assertPolicyApproval(
+    readPolicy(commit, "platform-policy-review.json").toString("utf8"),
+    file => readPolicy(commit, file),
+  );
+  checkPolicy(baseSha);
 
   const branch = `beta/${version}`;
   if (g("branch", "--list", branch)) {
@@ -88,20 +117,29 @@ function main(argv) {
   const head = g("rev-parse", "--abbrev-ref", "HEAD");
   const back = head === "HEAD" ? ["switch", "--detach", g("rev-parse", "HEAD")] : ["switch", head];
 
-  g("switch", "-c", branch, "origin/main");
+  g("switch", "-c", branch, baseSha);
   let tagged = false;
   try {
-    applyVersion(root, version);
-    g(
-      "add",
+    const versionFiles = [
       "desktop/src-tauri/tauri.conf.json",
       "desktop/src-tauri/Cargo.toml",
       "desktop/src-tauri/Cargo.lock",
-    );
+    ];
+    applyVersion(root, version);
+    g("add", ...versionFiles);
+    const expectedBlobs = versionFiles.map(file => g("rev-parse", `:${file}`));
     g("commit", "-m", `chore(beta): ${version}`);
-    g("tag", tag);
+    const betaSha = g("rev-parse", "HEAD");
+    const changed = g("diff-tree", "--no-commit-id", "--name-only", "-r", baseSha, betaSha).split("\n");
+    if (g("rev-list", "--parents", "-n", "1", betaSha) !== `${betaSha} ${baseSha}`
+      || changed.length !== versionFiles.length || !versionFiles.every(file => changed.includes(file))
+      || versionFiles.some((file, index) => g("rev-parse", `${betaSha}:${file}`) !== expectedBlobs[index])) {
+      throw new Error("beta 提交必须以已验收 SHA 为唯一父提交，并且只包含预期的三个版本文件改动");
+    }
+    checkPolicy(betaSha);
+    g("tag", tag, betaSha);
     tagged = true;
-    g("push", "origin", tag);
+    g("push", "origin", `refs/tags/${tag}`);
   } catch (error) {
     // 推送没成功就别留着本地 tag，否则下一次会以为这个编号已经用掉了。
     if (tagged) {

@@ -2,9 +2,11 @@ import type { Invoke } from "../api.ts";
 import { avatarGlyph, avatarPresetSvg } from "./avatar.ts";
 import { createRemoteCommunity } from "./community.ts";
 import { configurePlatformServices, getPlatformServices } from "./registry.ts";
-import type { AuthSession } from "./types.ts";
+import { platformPolicy, policyDisclosure, policyReviewMessage, registrationPolicyMatches } from "./policy-review.ts";
+import type { AuthSession, NetworkChoice } from "./types.ts";
+import { banAppealText, canReconfirm, paintAccountPolicy, paintContentRights, readContentRights, readPolicySnapshot, type PolicySnapshot } from "./account-policy.ts";
 
-const CONSENT_VERSION = "overseas-data-v1";
+const registrationChecks = ["age", "agreement", "privacy", "overseas"] as const;
 const guest = (): AuthSession => ({ user: null, mode: "local_guest" });
 const offline = "本机离线模式";
 
@@ -24,8 +26,10 @@ type Profile = {
   avatar_preset: string | null;
   banned: boolean;
   deleting: boolean;
+  policy_confirmation_required?: boolean | null;
+  policy_status?: string | null;
 };
-type AccountConfig = { enabled: boolean; region: string | null; community_enabled?: boolean };
+type AccountConfig = { enabled: boolean; region: string | null; community_enabled?: boolean; network_choice?: NetworkChoice };
 type View = "login" | "register" | "code" | "nickname" | "delete-warning" | "delete-code";
 type Flow = "register" | "login" | "delete";
 type DeletionResult = { credential_cleanup_pending: boolean };
@@ -45,7 +49,19 @@ const errors: Record<string, string> = {
   rate_limited: "操作太频繁，请至少等 60 秒再重试。",
   mail_unavailable: "暂时无法发送验证码，请稍后重试。",
   network_unavailable: "暂时连不上账号服务。本机功能可以继续使用。",
+  network_opt_in_required: "本机账号与社区联网已关闭。请在设置 → 账号重新选择联网方式。",
+  network_rights_only: "本机仅允许处理已有账号权益。常规账号与社区操作暂不可用。",
   registration_blocked: "此邮箱暂时无法注册。",
+  registration_paused: "账号注册暂时停止，已有账号仍可登录。",
+  policy_review_pending: policyReviewMessage,
+  policy_confirmation_stale: "协议确认状态或版本已变化，请核对最新状态后重新选择。",
+  consent_required: "请分别确认当前版本的年龄自述、用户协议、隐私政策和独立境外数据告知。",
+  policy_confirmation_required: "请在账号设置核对当前协议确认状态。",
+  registration_policy_required: "请在账号设置核对当前协议确认状态。",
+  report_unavailable: "内容暂不可举报，请联系 contact@19991107.xyz。",
+  already_reported: "该举报已处理。",
+  post_not_found: "该帖子已删除或无法处理。",
+  comment_not_found: "该评论已删除或无法处理。",
   account_unavailable: "此账号暂时无法执行该操作。",
 };
 
@@ -124,17 +140,49 @@ export async function mountPlatformAccount(
   const settingsPanel = root.getElementById("platform-account-settings-panel");
   if (!dialog || !content || !title || !message || !topAvatar) return;
 
-  const operate = <T>(kind: string, params: Record<string, unknown> = {}) =>
-    invoke<T>("platform_account_action", { action: { kind, ...params } });
+  let enabled = true;
+  let rightsOnly = config.network_choice === "rights";
+  let switchGeneration = 0;
+  const operate = async <T>(kind: string, params: Record<string, unknown> = {}) => {
+    // Closing an unfinished flow still attempts cancellation. All other actions
+    // belong to this enabled period, including UI responses from in-flight calls.
+    if (!enabled) throw { code: "account_unavailable" };
+    // Recheck after the photo picker or a background session refresh.
+    const editProfile = kind === "avatar" || kind === "nickname";
+    if (profile?.banned && (editProfile || kind === "read_avatar" || kind === "policy_confirm")) {
+      throw { code: "account_unavailable" };
+    }
+    if (rightsOnly && (kind.startsWith("register") || kind === "registration_policy" || kind === "policy_confirm" || kind === "nickname" || kind === "read_avatar" ||
+      (kind === "avatar" && (params.preset || params.bytes)))) throw { code: "network_rights_only" };
+    const generation = switchGeneration;
+    const owner = profile?.id;
+    const result = await invoke<T>("platform_account_action", { action: { kind, ...params } });
+    if (generation !== switchGeneration) throw { code: "account_unavailable" };
+    if (editProfile && (profile?.id !== owner || profile?.banned || profile?.deleting)) {
+      throw { code: "account_unavailable" };
+    }
+    return result;
+  };
 
   let profile: Profile | null = null;
+  let accountGeneration = 0;
+  let policyGeneration = 0;
+  let policySnapshot: PolicySnapshot | null = null;
+  let policyRefresh: Promise<void> | null = null;
+  let policyMutating = false;
+  let askingWithdrawal = false;
   let session = guest();
   let avatarData: string | null = null;
+  let avatarGeneration = 0;
+  let avatarFetching: number | null = null;
   let view: View = "login";
   let method: Flow = "login";
   let flow: string | null = null;
   let email = "";
-  let consentChecked = false;
+  const policy = platformPolicy();
+  let registrationPolicyStatus: "unchecked" | "checking" | "ready" | "blocked" = "unchecked";
+  let registrationPolicyAttempt = 0;
+  const checkedRegistration = new Set<string>();
   let regPreset = "";
   let resendAt = 0;
   let busy = false;
@@ -168,6 +216,7 @@ export async function mountPlatformAccount(
       },
       async loginWithEmailOtp(emailValue, code) {
         setProfile(await operate<Profile>("login_verify", { email: emailValue, code }));
+        await refreshPolicy();
         return session;
       },
       async logout() {
@@ -190,7 +239,7 @@ export async function mountPlatformAccount(
   ) {
     target.replaceChildren();
     const allowPhoto = options?.allowPhoto !== false;
-    if (allowPhoto && avatarData) {
+    if (allowPhoto && !profile?.banned && !rightsOnly && policySnapshot?.status === "current" && avatarData) {
       const image = root.createElement("img");
       image.src = "data:image/png;base64," + avatarData;
       image.alt = "";
@@ -198,7 +247,7 @@ export async function mountPlatformAccount(
       return;
     }
     const activeNickname = options?.nickname ?? profile?.nickname;
-    const activePreset = options && "preset" in options ? options.preset : profile?.avatar_preset;
+    const activePreset = options && "preset" in options ? options.preset : (profile?.banned ? null : profile?.avatar_preset);
     if (activeNickname !== undefined) {
       const svg = avatarPresetSvg(activePreset);
       if (svg) {
@@ -217,7 +266,7 @@ export async function mountPlatformAccount(
 
   function setPopoverOpen(openNext: boolean, preserveBanner = false) {
     if (!popover) return;
-    const shouldOpen = Boolean(openNext && profile);
+    const shouldOpen = Boolean(enabled && openNext && profile);
     popover.hidden = !shouldOpen;
     if (topButton) topButton.setAttribute("aria-expanded", String(shouldOpen));
     if (shouldOpen) {
@@ -284,8 +333,8 @@ export async function mountPlatformAccount(
         <div class="platform-settings-guest">
           <div class="platform-settings-guest-icon" aria-hidden="true">${settingsIcon}</div>
           <div>
-            <h2>当前处于本机离线模式</h2>
-            <p id="platform-account-settings-state" class="platform-settings-desc">未登录也可正常使用简历、投递和本地心得功能；登录账号不会上传这些本地资料，仅用于社区讨论与面经发布。</p>
+            <h2>${rightsOnly ? "尚未登录已有账号" : "当前处于本机离线模式"}</h2>
+            <p id="platform-account-settings-state" class="platform-settings-desc">${rightsOnly ? "本机目前仅允许已有账号登录和处理权益。未登录也可正常使用简历、投递及本机心得。" : "未登录也可正常使用简历、投递和本地心得功能；登录账号不会上传这些本地资料，仅用于社区讨论与面经发布。"}</p>
           </div>
           <div class="platform-settings-guest-actions">
             <button id="platform-account-settings-open" type="button" class="primary">登录账号</button>
@@ -293,7 +342,7 @@ export async function mountPlatformAccount(
           </div>
         </div>`;
     } else {
-      const activePreset = profile.avatar_id ? "__photo__" : (profile.avatar_preset ?? "");
+      const activePreset = profile.banned ? "" : profile.avatar_id ? "__photo__" : (profile.avatar_preset ?? "");
       const presetButtons = PRESET_OPTIONS.map(({ value, label }) => {
         const active = activePreset === value;
         return `<button type="button" class="platform-avatar-choice${active ? " is-active" : ""}" data-settings-action="preset" data-preset="${value}">
@@ -341,12 +390,12 @@ export async function mountPlatformAccount(
         <div class="platform-settings-group">
           <div class="platform-settings-group-head">
             <h2>头像外观</h2>
-            <p class="platform-settings-desc">选择内置极简图形，或上传 10 MB 以内的 JPEG / PNG 图片。</p>
+            <p class="platform-settings-desc">${profile.banned ? "封号期间无法更改或移除头像。" : "选择内置极简图形，或上传 10 MB 以内的 JPEG / PNG 图片。"}</p>
           </div>
           <div class="platform-avatar-picker">
             ${presetButtons}
             <button type="button" class="platform-avatar-upload" data-settings-action="choose-avatar">${uploadIcon}<span>上传照片</span></button>
-            ${profile.avatar_id ? '<button type="button" class="platform-btn-ghost" data-settings-action="preset" data-preset="">恢复默认</button>' : ""}
+            ${profile.avatar_id || profile.avatar_preset ? '<button type="button" class="platform-btn-ghost" data-settings-action="preset" data-preset="" data-remove-avatar>恢复默认</button>' : ""}
             <input type="file" data-account-photo accept="image/png,image/jpeg" hidden>
           </div>
         </div>
@@ -361,6 +410,9 @@ export async function mountPlatformAccount(
             <button type="button" data-settings-action="logout">退出登录</button>
           </div>
         </div>
+
+        <div class="platform-settings-group" data-account-policy></div>
+        <div class="platform-settings-group" data-account-content-rights></div>
 
         <div class="platform-settings-group">
           <div class="platform-settings-group-head"><h2>危险操作</h2></div>
@@ -377,6 +429,13 @@ export async function mountPlatformAccount(
           </div>
         </div>`;
 
+      if (profile.banned) {
+        const notice = root.createElement("p");
+        notice.className = "platform-settings-desc";
+        notice.setAttribute("role", "status");
+        notice.textContent = banAppealText;
+        settingsPanel.querySelector(".platform-avatar-picker")!.before(notice);
+      }
       settingsPanel.querySelector("[data-profile-nickname]")!.textContent = profile.nickname;
       settingsPanel.querySelector("[data-profile-email]")!.textContent = profile.email;
       paintAvatar(settingsPanel.querySelector<HTMLElement>("[data-avatar-preview]")!);
@@ -387,6 +446,10 @@ export async function mountPlatformAccount(
           allowPhoto: false,
         });
       }
+      renderPolicyPanel();
+      const contentRights = settingsPanel.querySelector<HTMLElement>("[data-account-content-rights]")!;
+      if (profile.banned) contentRights.hidden = true;
+      else paintContentRights(root, contentRights);
       if (editingNickname) {
         const input = settingsPanel.querySelector<HTMLInputElement>('input[name="nickname"]');
         if (input) {
@@ -404,8 +467,20 @@ export async function mountPlatformAccount(
   function setProfile(next: Profile | null) {
     const avatarChanged = next?.avatar_id !== profile?.avatar_id;
     const accountChanged = next?.id !== profile?.id;
-    const changed = JSON.stringify(next) !== JSON.stringify(profile);
-    if (!changed && !avatarChanged) return;
+    const changed = accountChanged || next?.email !== profile?.email || next?.nickname !== profile?.nickname ||
+      next?.avatar_preset !== profile?.avatar_preset || next?.banned !== profile?.banned || next?.deleting !== profile?.deleting;
+    if (!changed && !avatarChanged) {
+      profile = next;
+      return;
+    }
+    if (accountChanged) {
+      accountGeneration++;
+      policyGeneration++;
+      policyRefresh = null;
+      policyMutating = false;
+      policySnapshot = null;
+      askingWithdrawal = false;
+    }
 
     const activeEl = root.activeElement;
     const nickWasFocused = Boolean(
@@ -417,9 +492,10 @@ export async function mountPlatformAccount(
     const selStart = nickWasFocused ? (activeEl as HTMLInputElement).selectionStart : null;
     const selEnd = nickWasFocused ? (activeEl as HTMLInputElement).selectionEnd : null;
 
+    const banChanged = profile?.banned !== next?.banned;
     profile = next;
-    if (avatarChanged) avatarData = null;
-    if (!next || accountChanged) {
+    if (avatarChanged || accountChanged || banChanged) invalidateAvatar();
+    if (!next || accountChanged || next.banned || next.deleting) {
       editingNickname = false;
       nicknameDraft = null;
     }
@@ -431,6 +507,8 @@ export async function mountPlatformAccount(
         displayName: next.nickname,
         avatarInitial: Array.from(next.nickname)[0] ?? "",
         careerStatus: "applying",
+        banned: next.banned,
+        policyStatus: policySnapshot?.status ?? "unavailable",
       },
     } : guest();
 
@@ -447,29 +525,144 @@ export async function mountPlatformAccount(
       }
     }
 
-    if (changed) for (const listener of listeners) listener(session);
+    if (changed || avatarChanged) for (const listener of listeners) listener(session);
+    if (accountChanged && next) void refreshPolicy();
 
-    if (next?.avatar_id && !avatarData) {
-      const id = next.avatar_id;
-      void operate<string>("read_avatar", { id }).then((data) => {
-        if (profile?.avatar_id !== id) return;
-        avatarData = data;
-        paintAvatar(topAvatar!);
-        if (isPopoverOpen()) {
-          const popPreview = popover?.querySelector<HTMLElement>("[data-popover-avatar]");
-          if (popPreview) paintAvatar(popPreview);
-        }
-        const preview = settingsPanel?.querySelector<HTMLElement>("[data-avatar-preview]");
-        if (preview) paintAvatar(preview);
-      }).catch(() => {});
+    loadAvatar();
+  }
+
+  function invalidateAvatar() {
+    avatarGeneration++;
+    avatarFetching = null;
+    avatarData = null;
+  }
+
+  function redrawAvatar() {
+    paintAvatar(topAvatar!);
+    if (isPopoverOpen()) {
+      const popPreview = popover?.querySelector<HTMLElement>("[data-popover-avatar]");
+      if (popPreview) paintAvatar(popPreview);
+    }
+    const preview = settingsPanel?.querySelector<HTMLElement>("[data-avatar-preview]");
+    if (preview) paintAvatar(preview);
+  }
+
+  function loadAvatar() {
+    const snapshot = policySnapshot;
+    const owner = profile?.id;
+    const id = profile?.avatar_id;
+    if (!enabled || profile?.banned || rightsOnly || snapshot?.status !== "current" || !owner || !id || avatarData || avatarFetching !== null) return;
+    const generation = avatarGeneration;
+    const account = accountGeneration;
+    avatarFetching = generation;
+    void operate<string>("read_avatar", { id }).then(data => {
+      if (generation !== avatarGeneration || account !== accountGeneration || profile?.id !== owner || profile.avatar_id !== id ||
+          policySnapshot?.status !== "current" || policySnapshot.revision !== snapshot.revision) return;
+      avatarData = data;
+      redrawAvatar();
+    }).catch(() => {}).finally(() => {
+      if (avatarFetching === generation) avatarFetching = null;
+    });
+  }
+
+  function renderPolicyPanel() {
+    const panel = settingsPanel?.querySelector<HTMLElement>("[data-account-policy]");
+    if (!panel) return;
+    paintAccountPolicy(root, panel, policySnapshot, rightsOnly ? null : policy.registrationConfirmation, askingWithdrawal, rightsOnly, profile?.banned);
+    updateControls();
+  }
+
+  function updatePolicy(next: PolicySnapshot | null, resetChecks = false) {
+    const previous = policySnapshot;
+    const changed = JSON.stringify(next) !== JSON.stringify(previous);
+    if (!changed && !resetChecks) {
+      loadAvatar();
+      return;
+    }
+    const avatarAccessChanged = previous?.status !== next?.status || previous?.revision !== next?.revision;
+    policySnapshot = next;
+    askingWithdrawal = false;
+    if (avatarAccessChanged) {
+      invalidateAvatar();
+      redrawAvatar();
+    }
+    if (session.user) {
+      const status = next?.status ?? "unavailable";
+      if (session.user.policyStatus !== status) {
+        session = { ...session, user: { ...session.user, policyStatus: status } };
+        for (const listener of listeners) listener(session);
+      }
+    }
+    renderPolicyPanel();
+    loadAvatar();
+  }
+
+  function refreshPolicy() {
+    if (!enabled || !profile || policyMutating) return Promise.resolve();
+    if (policyRefresh) return policyRefresh;
+    const owner = profile.id;
+    const account = accountGeneration;
+    const revision = ++policyGeneration;
+    const stillCurrent = () => account === accountGeneration && revision === policyGeneration && owner === profile?.id;
+    const pending = operate<unknown>("policy_status", { owner }).then(result => {
+      if (stillCurrent()) updatePolicy(readPolicySnapshot(result));
+    }).catch(() => {
+      if (stillCurrent()) updatePolicy(null);
+    }).finally(() => {
+      if (policyRefresh === pending) policyRefresh = null;
+    });
+    policyRefresh = pending;
+    return pending;
+  }
+
+  async function changePolicy(kind: "policy_withdraw" | "policy_confirm", expected: PolicySnapshot, owner: string, account: number) {
+    if (account !== accountGeneration || profile?.id !== owner || expected !== policySnapshot) {
+      throw { code: "policy_confirmation_stale" };
+    }
+    const confirming = kind === "policy_confirm";
+    if (confirming && (rightsOnly || !canReconfirm(expected, policy.registrationConfirmation))) throw { code: "policy_review_pending" };
+    const revision = ++policyGeneration;
+    policyRefresh = null;
+    policyMutating = true;
+    const stillCurrent = () => account === accountGeneration && revision === policyGeneration && owner === profile?.id;
+    try {
+      const result = await operate<unknown>(kind, { owner, expected_revision: expected.revision, request_id: crypto.randomUUID(),
+        ...(confirming ? { policy_epoch: expected.policy_epoch, registration_confirmation: policy.registrationConfirmation } : {}) });
+      if (!stillCurrent()) return;
+      const updated = readPolicySnapshot(result);
+      if (!updated) throw { code: "policy_confirmation_stale" };
+      updatePolicy(updated, true);
+      const achieved = confirming ? updated.status === "current" : updated.status === "withdrawn";
+      if (!achieved) throw { code: "policy_confirmation_stale" };
+      settingsBanner = { text: confirming ? "已重新确认当前协议。" : "已撤回单独境外数据同意。", tone: "info" };
+      setStatusMessage(settingsPanel?.querySelector("#platform-account-settings-message") ?? null, settingsBanner.text, "info");
+    } catch (error) {
+      if (!stillCurrent()) return;
+      policyMutating = false;
+      updatePolicy(null, true);
+      await refreshPolicy();
+      if (account !== accountGeneration || owner !== profile?.id) return;
+      throw error;
+    } finally {
+      if (account === accountGeneration && owner === profile?.id) policyMutating = false;
     }
   }
 
   function restore() {
+    if (!enabled) return Promise.resolve();
     if (!restoring) {
-      restoring = operate<Profile | null>("restore").then(setProfile).finally(() => {
-        restoring = null;
+      const account = accountGeneration;
+      const pending = operate<Profile | null>("restore").then(async next => {
+        if (account !== accountGeneration) return;
+        setProfile(next);
+        await refreshPolicy();
+      }).catch(error => {
+        if (account === accountGeneration && profile && !policyMutating) updatePolicy(null);
+        throw error;
+      }).finally(() => {
+        if (restoring === pending) restoring = null;
       });
+      restoring = pending;
     }
     return restoring;
   }
@@ -478,7 +671,7 @@ export async function mountPlatformAccount(
     const button = content!.querySelector<HTMLButtonElement>('[data-account-action="resend"]');
     if (!button) return;
     const seconds = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000));
-    button.disabled = seconds > 0 || busy;
+    button.disabled = !enabled || seconds > 0 || busy;
     button.textContent = seconds ? `重新发送（${seconds} 秒）` : "重新发送";
   }
 
@@ -555,7 +748,7 @@ export async function mountPlatformAccount(
     switch (next) {
       case "login": {
         title!.textContent = "登录网申快填";
-        if (subtitle) subtitle.textContent = "本机简历与投递免登录可用，登录后解锁社区浏览与互动";
+        if (subtitle) subtitle.textContent = rightsOnly ? "登录已有账号以处理已有内容和账号权益" : "本机简历与投递免登录可用，登录后解锁社区浏览与互动";
         content!.innerHTML = `${modeTabsHtml("login")}
           <form class="platform-account-form" autocomplete="off">
             <label class="platform-field"><span>邮箱</span>
@@ -564,14 +757,39 @@ export async function mountPlatformAccount(
             <div class="platform-account-actions">
               <button type="submit" class="primary">发送验证码</button>
             </div>
-            <p class="platform-account-footnote">免密邮箱验证登录，未注册邮箱请切换到「创建账号」</p>
+            <p class="platform-account-footnote">${rightsOnly ? "仅限已有账号通过邮箱验证码登录。当前联网用途暂不可注册新账号。" : "免密邮箱验证登录，未注册邮箱请切换到「创建账号」"}</p>
           </form>`;
         if (email) content!.querySelector<HTMLInputElement>('input[name="email"]')!.value = email;
         break;
       }
       case "register": {
         title!.textContent = "创建平台账号";
-        if (subtitle) subtitle.textContent = "邮箱仅用于验证身份，不会向社区其他用户公开";
+        if (subtitle) subtitle.textContent = "邮箱用于验证邮箱控制权，不会向社区其他用户公开";
+        if (rightsOnly) {
+          content!.innerHTML = `${modeTabsHtml("register")}<p class="platform-policy-notice" role="status">本机目前仅为已有账号权益联网，暂不可注册新账号。</p>`;
+          break;
+        }
+        if (!policy.registrationVersion || !policy.registrationConfirmation || registrationPolicyStatus !== "ready") {
+          content!.innerHTML = `${modeTabsHtml("register")}<p class="platform-policy-notice" role="status"></p>`;
+          const notice = content!.querySelector("p")!;
+          notice.textContent = "账号注册暂未开放，相关协议仍在审核。已有账号可登录，本机功能照常。";
+          if (policy.registrationConfirmation && registrationPolicyStatus === "unchecked") {
+            registrationPolicyStatus = "checking";
+            notice.textContent = "正在核对当前注册协议…";
+            const expected = epoch;
+            const attempt = ++registrationPolicyAttempt;
+            void operate<{ registration: unknown }>("registration_policy").then(result => {
+              if (expected !== epoch || attempt !== registrationPolicyAttempt || !dialog!.open || view !== "register") return;
+              registrationPolicyStatus = registrationPolicyMatches(policy.registrationConfirmation!, result.registration) ? "ready" : "blocked";
+              show("register", false);
+            }).catch(() => {
+              if (expected !== epoch || attempt !== registrationPolicyAttempt || !dialog!.open || view !== "register") return;
+              registrationPolicyStatus = "blocked";
+              show("register", false);
+            });
+          }
+          break;
+        }
         content!.innerHTML = `${modeTabsHtml("register")}
           ${stepBarHtml(1)}
           <form class="platform-account-form" autocomplete="off">
@@ -588,26 +806,39 @@ export async function mountPlatformAccount(
                 <span class="platform-facts-val">登录账号不会上传你的简历、投递记录和本地心得（除非你单独配置云备份）。</span>
               </div>
             </div>
-            <label class="platform-account-consent">
-              <input type="checkbox" name="consent">
-              <span>我已了解上述数据存储范围，并同意创建账号。</span>
-            </label>
+            <div class="platform-policy-documents" data-registration-documents></div>
+            ${policy.reviewMode ? '<p class="platform-policy-notice">开发环境仅供合成账号演练。协议尚未批准，以下确认不作为正式法律同意。</p>' : ""}
+            <div class="platform-policy-checks">
+              <label class="platform-account-consent"><input type="checkbox" name="age"><span>我已年满 18 周岁（本人自述）</span></label>
+              <label class="platform-account-consent"><input type="checkbox" name="agreement"><span>${policy.reviewMode ? "演练确认：已阅读用户协议审阅稿" : "我已阅读并同意用户协议"}</span></label>
+              <label class="platform-account-consent"><input type="checkbox" name="privacy"><span>${policy.reviewMode ? "演练确认：已阅读隐私政策审阅稿" : "我已阅读隐私政策"}</span></label>
+              <label class="platform-account-consent"><input type="checkbox" name="overseas"><span>${policy.reviewMode ? "演练确认：已阅读独立境外数据告知审阅稿" : "我已阅读并单独同意境外数据告知"}</span></label>
+            </div>
             <div class="platform-account-actions">
-              <button type="submit" class="primary">同意并发送验证码</button>
+              <button type="submit" class="primary">${policy.reviewMode ? "确认演练并发送验证码" : "确认并发送验证码"}</button>
             </div>
           </form>`;
         content!.querySelector("[data-account-region]")!.textContent = config.region === "本机测试"
           ? "当前连接本机的 Supabase 测试环境，保存邮箱、昵称、头像及主动发布的内容。"
           : `邮箱、昵称、头像及你主动发布的内容存放在境外的 Supabase（${config.region ?? ""}）。`;
         if (email) content!.querySelector<HTMLInputElement>('input[name="email"]')!.value = email;
-        const consentEl = content!.querySelector<HTMLInputElement>('input[name="consent"]');
-        if (consentEl) consentEl.checked = consentChecked;
+        content!.querySelector("[data-registration-documents]")!.append(
+          policyDisclosure(root, "userAgreement", policy.reviewMode),
+          policyDisclosure(root, "privacyPolicy", policy.reviewMode),
+          policyDisclosure(root, "overseasNotice", policy.reviewMode),
+        );
+        for (const name of registrationChecks) {
+          content!.querySelector<HTMLInputElement>(`input[name="${name}"]`)!.checked = checkedRegistration.has(name);
+        }
         break;
       }
       case "code": {
         const registering = method === "register";
+        const emailNotice = registering
+          ? `若此邮箱符合注册条件，验证码会发送至 ${email}，10 分钟内有效。请检查邮箱。`
+          : `验证码已发送到 ${email}，10 分钟内有效。`;
         title!.textContent = "验证邮箱";
-        if (subtitle) subtitle.textContent = `验证码已发送到 ${email}，10 分钟内有效。`;
+        if (subtitle) subtitle.textContent = emailNotice;
         content!.innerHTML = `${registering ? stepBarHtml(2) : ""}
           <form class="platform-account-form" autocomplete="off">
             ${subtitle ? "" : '<p class="muted" data-code-address></p>'}
@@ -617,7 +848,7 @@ export async function mountPlatformAccount(
             </div>
           </form>`;
         const addr = content!.querySelector("[data-code-address]");
-        if (addr) addr.textContent = `验证码已发送到 ${email}，10 分钟内有效。`;
+        if (addr) addr.textContent = emailNotice;
         wireOtpField();
         break;
       }
@@ -665,7 +896,7 @@ export async function mountPlatformAccount(
             </div>
             ${profile?.banned ? `<div class="platform-delete-box">
               <strong>受限账号说明</strong>
-              <p>被封账号注销后，相关内容继续隐藏。服务器会保留一份无法还原邮箱的带密钥摘要，用于拒绝同一邮箱重新注册。</p>
+              <p>被封账号注销后，相关内容继续隐藏。服务器会保留一份无法还原邮箱的带密钥摘要，限制同一邮箱重新注册，自注销完成之日起满一年后解除。</p>
             </div>` : ""}
           </div>
           <div class="platform-account-actions">
@@ -700,12 +931,13 @@ export async function mountPlatformAccount(
 
   function reset(preserveEmail = false) {
     epoch++;
+    registrationPolicyStatus = "unchecked";
     const previous = flow;
     busy = false;
     flow = null;
+    checkedRegistration.clear();
     if (!preserveEmail) {
       email = "";
-      consentChecked = false;
       regPreset = "";
     }
     resendAt = 0;
@@ -716,25 +948,32 @@ export async function mountPlatformAccount(
 
   function updateControls() {
     for (const button of content!.querySelectorAll<HTMLButtonElement>("button")) {
-      button.disabled = busy;
+      button.disabled = !enabled || busy;
     }
     if (settingsPanel) {
+      for (const input of settingsPanel.querySelectorAll<HTMLInputElement>("[data-settings-policy-form] input, [data-content-rights-form] input, [data-content-rights-form] select")) input.disabled = !enabled || busy;
+      const restricted = rightsOnly || policySnapshot?.status !== "current";
+      const frozen = Boolean(profile?.banned || profile?.deleting);
+      const upload = settingsPanel.querySelector<HTMLInputElement>("[data-account-photo]");
+      if (upload) upload.disabled = !enabled || busy || frozen || restricted;
       for (const button of settingsPanel.querySelectorAll<HTMLButtonElement>("button")) {
-        button.disabled = busy || Boolean((profile?.banned || profile?.deleting) && button.matches(
-          '[data-settings-action="toggle-nickname"], .platform-avatar-picker button',
-        ));
+        const profileAction = button.matches(
+          '[data-settings-action="toggle-nickname"], [data-settings-nickname-form] button[type="submit"], .platform-avatar-picker button',
+        );
+        const blockedByPolicy = restricted && !button.hasAttribute("data-remove-avatar");
+        button.disabled = !enabled || busy || (profileAction && (frozen || blockedByPolicy));
       }
     }
     if (popover) {
       for (const button of popover.querySelectorAll<HTMLButtonElement>("button")) {
-        button.disabled = busy;
+        button.disabled = !enabled || busy;
       }
     }
     updateResend();
   }
 
   async function during(operation: () => Promise<void>, source: "modal" | "settings" | "popover" = "modal") {
-    if (busy) return;
+    if (!enabled || busy) return;
     const current = epoch;
     busy = true;
     if (source === "modal") setStatusMessage(message, "");
@@ -749,6 +988,11 @@ export async function mountPlatformAccount(
     try {
       await operation();
     } catch (error) {
+      if (source === "settings" && error && typeof error === "object" && "code" in error &&
+          ["registration_policy_required", "policy_confirmation_required"].includes(String(error.code))) {
+        updatePolicy(null);
+        await refreshPolicy();
+      }
       const text = source === "modal" && view === "nickname" && errorMessage(error) === errors.invalid_code
         ? "邮箱验证已过期，请返回并重新开始注册。"
         : errorMessage(error);
@@ -825,7 +1069,11 @@ export async function mountPlatformAccount(
     else {
       const current = currentFlow();
       if (method === "register") {
-        await operate("register_send", { flow: current, email, consent_version: CONSENT_VERSION });
+        if (rightsOnly || !policy.registrationVersion || !policy.registrationConfirmation || registrationPolicyStatus !== "ready" || registrationChecks.some(name => !checkedRegistration.has(name))) {
+          throw { code: "policy_review_pending" };
+        }
+        await operate("register_send", { flow: current, email, consent_version: policy.registrationVersion,
+          registration_confirmation: policy.registrationConfirmation });
       } else {
         await operate("delete_send", { flow: current });
       }
@@ -837,7 +1085,7 @@ export async function mountPlatformAccount(
   }
 
   function openModal(initialView: "login" | "register" | "delete-warning" = "login", focus = true) {
-    if (dialog!.open) return;
+    if (!enabled || dialog!.open) return;
     setPopoverOpen(false);
     settingsBanner = null;
     reset();
@@ -847,6 +1095,7 @@ export async function mountPlatformAccount(
   }
 
   function openFromTrigger() {
+    if (!enabled) return;
     if (profile) {
       setPopoverOpen(!isPopoverOpen());
       return;
@@ -873,6 +1122,7 @@ export async function mountPlatformAccount(
     reset();
     view = "login";
     if (dialog!.open) dialog!.close();
+    updateControls();
   }
 
   function finishAuthentication(expected: number) {
@@ -890,7 +1140,7 @@ export async function mountPlatformAccount(
 
   function requestLogin(): Promise<AuthSession["user"] | undefined> {
     // 已打开的账号弹窗或快捷浮层没有发起这次登录。只有关闭为这次登录打开的弹窗才会返回 null。
-    if (dialog!.open || isPopoverOpen()) return Promise.resolve(undefined);
+    if (!enabled || dialog!.open || isPopoverOpen()) return Promise.resolve(undefined);
     openModal("login", false);
     return new Promise<AuthSession["user"]>((resolve) => {
       pendingLogin = resolve;
@@ -911,7 +1161,7 @@ export async function mountPlatformAccount(
 
   if (popover) {
     popover.addEventListener("click", (event) => {
-      if (!(event.target instanceof Element) || busy) return;
+      if (!enabled || !(event.target instanceof Element) || busy) return;
       const button = event.target.closest<HTMLButtonElement>("[data-popover-action]");
       if (!button) return;
       switch (button.dataset.popoverAction) {
@@ -965,11 +1215,15 @@ export async function mountPlatformAccount(
           break;
         case "register": {
           email = String(fields.get("email") ?? "").trim();
-          const consentInput = form.querySelector<HTMLInputElement>('input[name="consent"]');
-          consentChecked = Boolean(consentInput?.checked);
-          if (!consentChecked) {
-            setStatusMessage(message, "请先阅读并勾选同意境外数据存储说明。", "error");
-            consentInput?.focus();
+          if (!policy.registrationVersion) throw { code: "policy_review_pending" };
+          checkedRegistration.clear();
+          for (const name of registrationChecks) {
+            if (form.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.checked) checkedRegistration.add(name);
+          }
+          const missing = registrationChecks.find(name => !checkedRegistration.has(name));
+          if (missing) {
+            setStatusMessage(message, "请分别确认年龄自述、用户协议、隐私政策和独立境外数据告知。", "error");
+            form.querySelector<HTMLInputElement>(`input[name="${missing}"]`)?.focus();
             return;
           }
           method = "register";
@@ -984,6 +1238,7 @@ export async function mountPlatformAccount(
           } else {
             const next = await operate<Profile>("login_verify", { email, code });
             setProfile(next);
+            await refreshPolicy();
             finishAuthentication(expected);
           }
           break;
@@ -995,6 +1250,7 @@ export async function mountPlatformAccount(
           const next = await operate<Profile>("register_finish", { flow: currentFlow(), nickname });
           flow = null;
           setProfile(next);
+          await refreshPolicy();
           finishAuthentication(expected);
           if (chosenPreset) {
             void operate<Profile>("avatar", { preset: chosenPreset }).then((updated) => {
@@ -1016,18 +1272,20 @@ export async function mountPlatformAccount(
   });
 
   content.addEventListener("click", (event) => {
-    if (!(event.target instanceof Element) || busy) return;
+    if (!enabled || !(event.target instanceof Element) || busy) return;
     const button = event.target.closest<HTMLButtonElement>("[data-account-action]");
     if (!button) return;
     switch (button.dataset.accountAction) {
       case "tab-login": {
         const draftEmail = content.querySelector<HTMLInputElement>('input[name="email"]')?.value.trim();
         if (draftEmail !== undefined) email = draftEmail;
+        checkedRegistration.clear();
         method = "login";
         show("login");
         break;
       }
       case "tab-register": {
+        registrationPolicyStatus = "unchecked";
         const draftEmail = content.querySelector<HTMLInputElement>('input[name="email"]')?.value.trim();
         if (draftEmail !== undefined) email = draftEmail;
         method = "register";
@@ -1062,14 +1320,14 @@ export async function mountPlatformAccount(
 
   if (settingsPanel) {
     settingsPanel.addEventListener("click", (event) => {
-      if (!(event.target instanceof Element) || busy) return;
+      if (!enabled || !(event.target instanceof Element) || busy) return;
       const openBtn = event.target.closest<HTMLButtonElement>("#platform-account-settings-open");
       if (openBtn) {
         openModal("login");
         return;
       }
       const button = event.target.closest<HTMLButtonElement>("[data-settings-action]");
-      if (!button) return;
+      if (!button || button.disabled || !settingsPanel.contains(button)) return;
       switch (button.dataset.settingsAction) {
         case "open-register":
           openModal("register");
@@ -1110,6 +1368,24 @@ export async function mountPlatformAccount(
             setProfile(null);
           }, "settings");
           break;
+        case "policy-refresh":
+          void during(refreshPolicy, "settings");
+          break;
+        case "policy-withdraw-ask":
+          askingWithdrawal = true;
+          renderPolicyPanel();
+          break;
+        case "policy-withdraw-cancel":
+          askingWithdrawal = false;
+          renderPolicyPanel();
+          break;
+        case "policy-withdraw-confirm": {
+          const snapshot = policySnapshot;
+          const owner = profile?.id;
+          const account = accountGeneration;
+          if (askingWithdrawal && snapshot && owner) void during(() => changePolicy("policy_withdraw", snapshot, owner, account), "settings");
+          break;
+        }
         case "delete-warning":
           openModal("delete-warning");
           break;
@@ -1130,8 +1406,58 @@ export async function mountPlatformAccount(
 
     settingsPanel.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!(event.target instanceof HTMLFormElement) || !event.target.matches("[data-settings-nickname-form]")) return;
-      const fields = new FormData(event.target);
+      if (!(event.target instanceof HTMLFormElement)) return;
+      const form = event.target;
+      if (form.matches("[data-settings-policy-form]")) {
+        const snapshot = policySnapshot;
+        const owner = profile?.id;
+        const account = accountGeneration;
+        if (profile?.banned || rightsOnly || !settingsPanel.contains(form) || !snapshot || !owner || !canReconfirm(snapshot, policy.registrationConfirmation)) return;
+        const missing = registrationChecks.find(name => !form.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.checked);
+        if (missing) {
+          setStatusMessage(settingsPanel.querySelector("#platform-account-settings-message"), errors.consent_required);
+          form.querySelector<HTMLInputElement>(`input[name="${missing}"]`)?.focus();
+          return;
+        }
+        void during(() => changePolicy("policy_confirm", snapshot, owner, account), "settings");
+        return;
+      }
+      if (form.matches("[data-content-rights-form]")) {
+        if (profile?.banned) return;
+        const owner = profile?.id;
+        const account = accountGeneration;
+        if (!owner || !settingsPanel.contains(form)) return;
+        const request = readContentRights(form);
+        if (!request) {
+          setStatusMessage(settingsPanel.querySelector("#platform-account-settings-message"), "请填写完整编号，并确认删除或如实选择举报理由与已知版本。");
+          return;
+        }
+        const rights = createRemoteCommunity(invoke);
+        void during(async () => {
+          if (owner !== profile?.id || account !== accountGeneration) return;
+          let resultText = "已提交权益操作。";
+          switch (request.operation) {
+            case "request_status": {
+              const result = await rights.requestStatus(owner, request.requestId);
+              resultText = result.status === "committed" ? `已核实该原请求曾成功提交，帖子编号 ${result.post_id}。`
+                : result.status === "retired_before_commit" ? "已核实该原请求在成功提交前退役。"
+                : result.status === "pending" ? "该原请求待处理，请保留请求编号。" : "暂无可核实的原请求回执，请保留本机草稿及编号。";
+              break;
+            }
+            case "delete_post": await rights.delete(owner, request.postId); break;
+            case "delete_comment": await rights.interact(owner, { operation: "comment_delete", post_id: request.postId, comment_id: request.commentId }); break;
+            case "report_comment": await rights.interact(owner, { operation: "report", target_type: "comment", target_id: request.commentId, reason: request.reason }); break;
+            case "report_post": await rights.interact(owner, { operation: "report", target_type: "post", target_id: request.postId, reason: request.reason, expected_edit: request.expectedEdit }); break;
+          }
+          if (owner !== profile?.id || account !== accountGeneration) return;
+          form.reset();
+          form.querySelector("select[name='operation']")?.dispatchEvent(new Event("change"));
+          setStatusMessage(settingsPanel.querySelector("#platform-account-settings-message"), resultText, "info");
+        }, "settings");
+        return;
+      }
+      if (profile?.banned || profile?.deleting || rightsOnly || !form.matches("[data-settings-nickname-form]") || policySnapshot?.status !== "current") return;
+      const fields = new FormData(form);
       void during(async () => {
         const nickname = String(fields.get("nickname") ?? "");
         if (!validNickname(nickname)) throw { code: "invalid_nickname" };
@@ -1145,6 +1471,7 @@ export async function mountPlatformAccount(
 
     settingsPanel.addEventListener("change", (event) => {
       if (!(event.target instanceof HTMLInputElement) || !event.target.matches("[data-account-photo]")) return;
+      if (profile?.banned || profile?.deleting || rightsOnly || policySnapshot?.status !== "current") return;
       const file = event.target.files?.[0];
       event.target.value = "";
       if (!file) return;
@@ -1160,12 +1487,35 @@ export async function mountPlatformAccount(
     root.getElementById("platform-account-settings-open")?.addEventListener("click", () => openModal("login"));
   }
 
+  // When the remote switch closes, retire the presentation without signing out
+  // or removing the session from the system credential store. On reopening,
+  // read the current session instead of displaying a stale profile.
+  function setEnabled(next: boolean, choice?: NetworkChoice) {
+    const nextRights = choice === undefined ? rightsOnly : choice === "rights";
+    if (enabled === next && rightsOnly === nextRights) return;
+    // Even an immediately available rights-only/ordinary transition retires the
+    // old owner presentation, challenge flow and in-flight results.
+    enabled = false;
+    switchGeneration++;
+    restoring = null;
+    close();
+    setPopoverOpen(false);
+    settingsBanner = null;
+    setProfile(null);
+    rightsOnly = nextRights;
+    enabled = next;
+    topButton?.toggleAttribute("disabled", !next);
+    renderSettingsPanel();
+    updateControls();
+    if (next) void restore().catch(() => {});
+  }
+
   renderTopbar();
   renderSettingsPanel();
   setInterval(updateResend, 1000);
   setInterval(() => {
-    if (profile) void restore().catch(() => {});
+    if (enabled && profile) void restore().catch(() => {});
   }, 45_000);
   void restore().catch(() => {});
-  return { requestLogin };
+  return { requestLogin, setEnabled };
 }

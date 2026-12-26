@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { fireEvent, within, waitFor } from "@testing-library/dom";
 import { mountSettingsNavigation } from "./settings-navigation";
 import { mountBackup } from "./backup-ui";
+import { createLocalOnlyPlatform } from "./platform/local-only";
+import { applyPlatformVisibility } from "./platform/visibility";
 import type { Invoke } from "./api";
 
 beforeEach(() => {
@@ -52,6 +54,23 @@ test("general keeps its controls and the privacy-and-about panel keeps its contr
   expect(replay.hasAttribute("data-platform-off")).toBe(true);
   const ids = Array.from(root.querySelectorAll("[id]"), (node) => node.id);
   expect(new Set(ids).size).toBe(ids.length);
+});
+
+test("personal information requests remain reachable with every platform capability off", () => {
+  const { query, root, nav } = setup();
+  applyPlatformVisibility(root, createLocalOnlyPlatform().capabilities);
+  expect(root.querySelectorAll("[data-platform]:not([data-platform-off])")).toHaveLength(0);
+  nav.select("about");
+  expect(query.getByRole("tabpanel").id).toBe("settings-about");
+  const heading = query.getByRole("heading", { name: "账号与社区个人信息请求" });
+  const rights = heading.closest<HTMLElement>("#platform-rights-contact")!;
+  expect(rights.closest("[data-platform], [data-platform-off], [hidden]")).toBeNull();
+  for (const wording of [
+    "有账号、尚未注册或已注销账号", "即使社区暂停", "contact@19991107.xyz",
+    "查阅、复制、更正、补充或删除个人信息", "撤回相关同意", "要求说明个人信息处理规则",
+    "请求注销账号、举报内容或申诉", "只提供定位相关账号或内容所需的信息", "首次来信请勿附上身份证件或其他核验材料",
+  ]) expect(rights.textContent).toContain(wording);
+  expect(rights.querySelector("form, a, button, input")).toBeNull();
 });
 
 test("keyboard changes category with one focus stop, a single visible panel, and skips categories turned off by the platform", () => {

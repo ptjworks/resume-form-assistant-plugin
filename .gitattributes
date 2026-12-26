@@ -11,3 +11,8 @@ tests/fixtures/deep-hard/** text eol=lf
 tests/fixtures/resume-files/** text eol=lf
 tests/fixtures/resume-files/*.pdf binary
 tests/fixtures/resume-files/*.docx binary
+# Formal policy approval hashes the exact text displayed on every platform.
+docs/user-agreement.md text eol=lf
+docs/privacy-policy.md text eol=lf
+docs/overseas-data-notice.md text eol=lf
+docs/community-rules.md text eol=lf

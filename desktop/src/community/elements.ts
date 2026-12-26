@@ -26,6 +26,7 @@ const errors: Record<string, string> = {
   login_required: "登录状态已失效，请重新登录。",
   profile_not_found: "该用户的主页已不可见。",
   interaction_blocked: "当前无法与该用户互动。",
+  interaction_paused: "你的社区互动已暂停。仍可浏览、举报、删除内容和注销账号，可通过 contact@19991107.xyz 申诉或请求处理个人信息。",
   invalid_interaction: "无法执行这项社区操作。",
   report_reason_required: "请选择举报理由。",
   report_unavailable: "内容已不可举报，请刷新后查看。",
@@ -46,9 +47,16 @@ const errors: Record<string, string> = {
   invalid_image: "图片无法处理，请换一张或移除后重试。",
   personal_information: "公开版本仍含有手机号、身份证号、邮箱或会议链接，请返回检查。",
   consent_required: "请阅读并同意当前版本的社区规范。",
+  policy_review_pending: "账号和社区协议仍在审核，当前版本暂不能注册或发布。",
+  policy_version_unavailable: "当前社区规范版本与应用中的全文不一致，请更新应用后重试。",
+  network_opt_in_required: "本机账号与社区联网已关闭。可以在账号设置重新选择联网方式，本机功能照常。",
+  network_rights_only: "本机仅允许已有账号权益联网，社区浏览与新增互动暂不可用。",
+  registration_policy_required: "账号协议确认未生效，社区浏览和新增互动已暂停。可在设置 → 账号查看状态，举报、删除自己的内容、注销及权益申请仍可处理。",
+  policy_confirmation_required: "账号协议确认未生效，社区浏览和新增互动已暂停。可在设置 → 账号查看状态，举报、删除自己的内容、注销及权益申请仍可处理。",
   duplicate_post: "短时间内已提交过相同正文，请稍后再试。",
   rate_limited: "操作过于频繁，请稍后再试。",
   account_unavailable: "此账号暂时无法执行这项社区操作。",
+  community_paused: "社区暂时停止开放。已有账号、注销或个人信息请求仍可处理。",
   local_write: "保存本机草稿失败，请保留当前页面并重试。",
 };
 
@@ -70,8 +78,9 @@ export function imageSource(image: HTMLImageElement, bytes: string, mime = "imag
   if (/^[A-Za-z\d+/]+={0,2}$/.test(bytes)) image.src = `data:${mime};base64,${bytes}`;
 }
 
-export function showPicture(bytes: string, alt: string, mime = "image/jpeg") {
+export function showPicture(bytes: string, alt: string, mime = "image/jpeg", cloud = false) {
   const dialog = element("dialog", "", "community-picture-dialog");
+  if (cloud) dialog.dataset.cloudPicture = "";
   dialog.setAttribute("aria-label", alt);
   const img = element("img");
   img.alt = alt;

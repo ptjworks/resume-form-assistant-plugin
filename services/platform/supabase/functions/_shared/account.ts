@@ -82,8 +82,37 @@ function token(value: unknown): string {
 
 type AccountUser = { id: string; email: string };
 type Flow = "register" | "delete";
-type Challenge = { purpose: Flow; recipient: string; subject: string | null };
+type RegistrationAction = "age" | "agreement" | "privacy" | "overseas";
+type PolicyText = { version: string; sha256: string | null };
+type RegistrationPolicy = {
+  mode: "test" | "formal";
+  version: string;
+  actions: Record<RegistrationAction, PolicyText>;
+};
+type RegistrationConfirmation = {
+  mode: "test" | "formal";
+  version: string;
+  actions: Record<RegistrationAction, PolicyText & { confirmed: true }>;
+};
+type Challenge = {
+  purpose: Flow;
+  recipient: string;
+  subject: string | null;
+  registration?: RegistrationConfirmation;
+};
+const registrationActions: RegistrationAction[] = [
+  "age",
+  "agreement",
+  "privacy",
+  "overseas",
+];
 type Claim = { status: string; user_id?: string };
+type PolicyStatus = {
+  status: "current" | "needs_confirmation" | "withdrawn";
+  revision: string;
+  policy_epoch: string | null;
+  registration: RegistrationPolicy | null;
+};
 
 function hex(bytes: Uint8Array) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
@@ -209,7 +238,139 @@ function client(deps: Dependencies) {
 
 type Client = ReturnType<typeof client>;
 
-async function sendCode(api: Client, address: string, challenge: Challenge) {
+async function registrationAdmission(
+  api: Client,
+  recipient: string | null = null,
+) {
+  const result = await api.rpc<string>("registration_admission", { recipient });
+  if (result === "closed") throw new AccountError(503, "registration_paused");
+  if (
+    result !== "open" && result !== "restricted_allowed" &&
+    result !== "restricted_denied"
+  ) {
+    throw new Error("Registration admission unavailable");
+  }
+  return result;
+}
+
+async function currentRegistrationPolicy(
+  api: Client,
+): Promise<RegistrationPolicy | null> {
+  const policy = await api.rpc<RegistrationPolicy | null>(
+    "registration_policy",
+    {},
+  );
+  if (
+    !policy ||
+    (policy.mode === "test" &&
+      api.deps.env("PLATFORM_POLICY_TEST_MODE") !== "true")
+  ) return null;
+  if (policy.mode !== "test" && policy.mode !== "formal") {
+    throw new Error("Invalid registration policy");
+  }
+  return policy;
+}
+
+async function requireRegistrationPolicy(
+  api: Client,
+): Promise<RegistrationPolicy> {
+  const policy = await currentRegistrationPolicy(api);
+  if (!policy) throw new AccountError(503, "policy_review_pending");
+  return policy;
+}
+
+function confirmRegistration(
+  policy: RegistrationPolicy,
+  version: unknown,
+  value: unknown,
+): RegistrationConfirmation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return invalid("consent_required");
+  }
+  const input = value as RegistrationConfirmation;
+  if (
+    version !== policy.version || input.mode !== policy.mode ||
+    input.version !== policy.version ||
+    Object.keys(input).sort().join(",") !== "actions,mode,version" ||
+    !input.actions ||
+    typeof input.actions !== "object" ||
+    Object.keys(input.actions).sort().join(",") !==
+      "age,agreement,overseas,privacy" ||
+    registrationActions.some((name) => {
+      const action = input.actions[name];
+      return !action || typeof action !== "object" ||
+        Object.keys(action).sort().join(",") !== "confirmed,sha256,version" ||
+        action.confirmed !== true ||
+        action.version !== policy.actions[name].version ||
+        action.sha256 !== policy.actions[name].sha256;
+    })
+  ) return invalid("consent_required");
+  return input;
+}
+
+async function accountPolicy(
+  api: Client,
+  user: AccountUser,
+  operation: "status" | "withdraw" | "confirm",
+  body: Record<string, unknown> = {},
+): Promise<PolicyStatus> {
+  const mutation = operation !== "status";
+  const expectedRevision = mutation ? id(body.expected_revision) : null;
+  const requestId = mutation ? id(body.request_id) : null;
+  const policyEpoch = operation === "confirm" ? id(body.policy_epoch) : null;
+  const confirmation = operation === "confirm"
+    ? body.registration_confirmation
+    : null;
+  if (
+    operation === "confirm" && (!confirmation ||
+      typeof confirmation !== "object" || Array.isArray(confirmation))
+  ) {
+    return invalid("consent_required");
+  }
+  const result = await api.rpc<PolicyStatus | { error: string }>(
+    "account_policy",
+    {
+      actor: user.id,
+      operation,
+      expected_revision: expectedRevision,
+      policy_epoch: policyEpoch,
+      request_id: requestId,
+      confirmation,
+      allow_test: api.deps.env("PLATFORM_POLICY_TEST_MODE") === "true",
+    },
+  );
+  if ("error" in result) {
+    const status = result.error === "policy_confirmation_stale"
+      ? 409
+      : result.error === "policy_review_pending"
+      ? 503
+      : result.error === "account_unavailable"
+      ? 404
+      : 400;
+    throw new AccountError(status, result.error);
+  }
+  return result;
+}
+
+async function requireCurrentAccountPolicy(api: Client, user: AccountUser) {
+  if ((await accountPolicy(api, user, "status")).status !== "current") {
+    throw new AccountError(403, "registration_policy_required");
+  }
+}
+
+function challengeResponse(challengeId: string = crypto.randomUUID()) {
+  return response(200, { challenge_id: challengeId, resend_after: 60 });
+}
+
+async function sendCode(
+  api: Client,
+  address: string,
+  challenge: Challenge,
+  queuedRegistrationId?: string,
+) {
+  const admission = challenge.purpose === "register"
+    ? await registrationAdmission(api, challenge.recipient)
+    : null;
   const resendKey = api.deps.env("PLATFORM_RESEND_API_KEY");
   const sender = api.deps.env("PLATFORM_ACCOUNT_FROM");
   if (!resendKey || !sender) throw new Error("Mail not configured");
@@ -219,19 +380,74 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
   if (!Number.isSafeInteger(budget) || budget < 2) {
     throw new Error("Invalid mail budget");
   }
-  const challengeId = crypto.randomUUID();
+  // Never persist the random response ID or contact a mail provider for
+  // an unlisted address. A queued restricted request cannot become an open one.
+  if (
+    admission === "restricted_denied" ||
+    (queuedRegistrationId !== undefined && admission !== "restricted_allowed")
+  ) return challengeResponse(queuedRegistrationId);
+
+  const challengeId = queuedRegistrationId ?? crypto.randomUUID();
   const code = randomCode();
   const digest = await api.digest("otp", challengeId + ":" + code);
-  const accepted = await api.rpc<boolean>("issue_challenge", {
-    challenge_id: challengeId,
-    flow: challenge.purpose,
-    recipient: challenge.recipient,
-    subject: challenge.subject,
-    digest: null,
-    policy_version: challenge.purpose === "register" ? consentVersion : null,
-    per_minute: budget,
-  });
-  if (!accepted) throw new AccountError(429, "rate_limited");
+  const accepted = challenge.purpose === "register"
+    ? await api.rpc<boolean>("issue_registration_challenge", {
+      challenge_id: challengeId,
+      recipient: challenge.recipient,
+      digest: null,
+      policy_version: challenge.registration?.version,
+      registration_confirmation: challenge.registration,
+      per_minute: budget,
+    })
+    : await api.rpc<boolean>("issue_challenge", {
+      challenge_id: challengeId,
+      flow: challenge.purpose,
+      recipient: challenge.recipient,
+      subject: challenge.subject,
+      digest: null,
+      policy_version: null,
+      per_minute: budget,
+    });
+  if (!accepted) {
+    if (challenge.purpose === "register") {
+      const current = await requireRegistrationPolicy(api);
+      confirmRegistration(
+        current,
+        challenge.registration?.version,
+        challenge.registration,
+      );
+    }
+    if (
+      challenge.purpose === "register" &&
+      await registrationAdmission(api, challenge.recipient) !== "open"
+    ) {
+      // Restricted rate-limit and revocation responses cannot distinguish listed recipients.
+      return challengeResponse(challengeId);
+    }
+    throw new AccountError(429, "rate_limited");
+  }
+  const cancel = () =>
+    api.rpc("cancel_challenge", { challenge_id: challengeId }).catch(() => {});
+  if (challenge.purpose === "register") {
+    try {
+      const current = await requireRegistrationPolicy(api);
+      confirmRegistration(
+        current,
+        challenge.registration?.version,
+        challenge.registration,
+      );
+      if (
+        await registrationAdmission(api, challenge.recipient) ===
+          "restricted_denied"
+      ) {
+        await cancel();
+        return challengeResponse(challengeId);
+      }
+    } catch (error) {
+      await cancel();
+      throw error;
+    }
+  }
 
   try {
     const sent = await api.deps.fetch("https://api.resend.com/emails", {
@@ -245,19 +461,23 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
         from: sender,
         to: [address],
         subject: challenge.purpose === "register"
-          ? "ResumePro 注册验证码"
-          : "ResumePro 注销验证码",
-        text:
-          `你的验证码是 ${code}，10 分钟内有效。请在 ResumePro 输入验证码。`,
+          ? "网申快填 注册验证码"
+          : "网申快填 注销验证码",
+        text: `你的验证码是 ${code}，10 分钟内有效。请在网申快填输入验证码。`,
       }),
       redirect: "error",
       signal: AbortSignal.timeout(8000),
     });
     if (!sent.ok) throw new Error("Delivery unavailable");
   } catch {
-    await api.rpc("cancel_challenge", { challenge_id: challengeId }).catch(
-      () => {},
-    );
+    await cancel();
+    if (
+      challenge.purpose === "register" &&
+      await registrationAdmission(api, challenge.recipient) ===
+        "restricted_denied"
+    ) {
+      return challengeResponse(challengeId);
+    }
     throw new AccountError(503, "mail_unavailable");
   }
   const activate = () =>
@@ -266,9 +486,15 @@ async function sendCode(api: Client, address: string, challenge: Challenge) {
       digest,
     });
   if (!await activate().catch(() => activate()).catch(() => false)) {
+    if (
+      challenge.purpose === "register" &&
+      await registrationAdmission(api, challenge.recipient) !== "open"
+    ) {
+      return challengeResponse(challengeId);
+    }
     throw new AccountError(503, "mail_unavailable");
   }
-  return response(200, { challenge_id: challengeId, resend_after: 60 });
+  return challengeResponse(challengeId);
 }
 
 async function verifyCode(
@@ -289,7 +515,12 @@ async function verifyCode(
     digest: await api.digest("otp", challengeId + ":" + body.code),
     ticket: await api.digest("ticket", proof),
   });
-  if (!accepted) throw new AccountError(400, "invalid_code");
+  if (!accepted) {
+    if (challenge.purpose === "register") {
+      await registrationAdmission(api, challenge.recipient);
+    }
+    throw new AccountError(400, "invalid_code");
+  }
   return response(200, { proof });
 }
 
@@ -309,8 +540,19 @@ async function claim(
     operation,
   });
   if (result.status !== "claimed" && result.status !== "completed") {
+    if (
+      challenge.purpose === "register" &&
+      result.status === "registration_paused"
+    ) {
+      await registrationAdmission(api, challenge.recipient);
+      throw new AccountError(400, "invalid_code");
+    }
     throw new AccountError(
-      result.status === "account_pending" ? 409 : 400,
+      result.status === "registration_paused"
+        ? 503
+        : result.status === "account_pending"
+        ? 409
+        : 400,
       result.status,
     );
   }
@@ -324,13 +566,14 @@ async function register(
   challenge: Challenge,
 ) {
   const candidate = nickname(body.nickname);
-  if (await api.rpc<boolean>("nickname_blocked", { candidate })) {
-    throw new AccountError(422, "nickname_blocked");
-  }
   const challengeId = id(body.challenge_id);
   const operation = crypto.randomUUID();
   const claimed = await claim(api, body, challenge, challengeId, operation);
   try {
+    // A caller without a valid verified ticket must not reach nickname checks.
+    if (await api.rpc<boolean>("nickname_blocked", { candidate })) {
+      throw new AccountError(422, "nickname_blocked");
+    }
     if (claimed.status === "claimed") {
       const fingerprint = await api.digest("banned", address);
       const blocked = () =>
@@ -353,6 +596,12 @@ async function register(
         },
       });
       if (!created.ok) {
+        if (
+          await registrationAdmission(api, challenge.recipient) ===
+            "restricted_denied"
+        ) {
+          throw new AccountError(400, "invalid_code");
+        }
         if (await blocked()) {
           throw new AccountError(403, "registration_blocked");
         }
@@ -523,13 +772,22 @@ async function prepareAccountDeletion(
   user: AccountUser,
   recipient: string,
   resume: boolean,
+  replayRecordedAt?: string | null,
 ) {
-  const avatars = await api.rpc<string[] | null>("prepare_account_deletion", {
+  const params = {
     target: user.id,
     email_fingerprint: await api.digest("banned", user.email),
     recipient,
-    resume,
-  });
+  };
+  const avatars = replayRecordedAt === undefined
+    ? await api.rpc<string[] | null>("prepare_account_deletion", {
+      ...params,
+      resume,
+    })
+    : await api.rpc<string[] | null>("prepare_replayed_account_deletion", {
+      ...params,
+      recorded_at: replayRecordedAt,
+    });
   if (avatars === null) throw new AccountError(403, "account_unavailable");
   return avatars;
 }
@@ -558,7 +816,118 @@ async function deleteAccount(
     });
     throw error;
   }
-  return await finishDeletion(api, user, avatars);
+  return await finishVerifiedDeletion(api, user, avatars);
+}
+
+function deletionLedger(api: Client) {
+  const endpoint = new URL(api.deps.env("PLATFORM_DELETION_LEDGER_URL") ?? "");
+  const secret = api.deps.env("PLATFORM_DELETION_LEDGER_KEY") ?? "";
+  const lineage = api.deps.env("PLATFORM_DELETION_LEDGER_ID") ?? "";
+  if (
+    !/^[a-f0-9]{64}$/.test(secret) || !/^[a-f0-9]{32}$/.test(lineage) ||
+    endpoint.username || endpoint.password || endpoint.search ||
+    endpoint.hash ||
+    endpoint.pathname !== "/v1/account-deletions" ||
+    (endpoint.protocol !== "https:" &&
+      !(endpoint.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)))
+  ) throw new Error("Deletion ledger unavailable");
+
+  async function send(accountId: string, completedAt?: string) {
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const version = completedAt === undefined ? "1" : "2";
+    const body = completedAt === undefined
+      ? accountId
+      : accountId + "\n" + completedAt;
+    const data = completedAt === undefined
+      ? `v1:account-deletion:${lineage}:${accountId}`
+      : `v2:account-deletion-completed:${lineage}:${accountId}:${completedAt}`;
+    const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(data));
+    const receipt = await api.deps.fetch(
+      endpoint.href + (version === "2" ? "/completion" : ""),
+      {
+        method: "POST",
+        body,
+        headers: {
+          "content-type": "text/plain",
+          "x-deletion-signature": hex(new Uint8Array(mac)),
+        },
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (
+      receipt.status !== 204 ||
+      receipt.headers.get("x-deletion-ledger-version") !== version ||
+      receipt.headers.get("x-deletion-ledger-id") !== lineage
+    ) throw new Error("Deletion ledger did not acknowledge the event");
+  }
+  return { lineage, send };
+}
+
+async function publishDeletionCompletions(api: Client, target: string | null) {
+  const ledger = deletionLedger(api);
+  const batch = await api.rpc<{ user_id: string; completed_at: string }[]>(
+    "deletion_completion_batch",
+    { source_lineage: ledger.lineage, target },
+  );
+  const results = await Promise.allSettled(
+    batch.map(async ({ user_id, completed_at }) => {
+      const delivered = await ledger.send(user_id, completed_at).then(
+        () => true,
+        () => false,
+      );
+      await api.rpc("deletion_completion_receipt", {
+        source_lineage: ledger.lineage,
+        target: user_id,
+        completion_at: completed_at,
+        delivered,
+      });
+      return delivered;
+    }),
+  );
+  return results.every((item) => item.status === "fulfilled" && item.value);
+}
+
+export async function cleanupDeletionCompletions(deps: Dependencies) {
+  // Recovery stacks have no source writer. Do not publish restored outbox rows.
+  if (!deps.env("PLATFORM_DELETION_LEDGER_URL")) return true;
+  try {
+    return await publishDeletionCompletions(client(deps), null);
+  } catch {
+    return false;
+  }
+}
+
+async function finishVerifiedDeletion(
+  api: Client,
+  user: AccountUser,
+  avatars: string[],
+) {
+  try {
+    const ledger = deletionLedger(api);
+    await ledger.send(user.id);
+    if (
+      !await api.rpc<boolean>("mark_deletion_intent", {
+        target: user.id,
+        source_lineage: ledger.lineage,
+      })
+    ) throw new Error("Prepared deletion unavailable");
+  } catch {
+    // Keep the verified deletion pending so the same account can resume.
+    throw new AccountError(409, "account_pending");
+  }
+  const result = await finishDeletion(api, user, avatars);
+  // Auth deletion has already committed. The timed job owns retries from here.
+  await publishDeletionCompletions(api, user.id).catch(() => false);
+  return result;
 }
 
 async function finishDeletion(
@@ -595,9 +964,50 @@ async function finishDeletion(
   return response(200, { ok: true });
 }
 
+// Offline recovery only. The caller supplies UUIDs from the private ledger
+// and uses recovery-project admin credentials. No frontend endpoint exposes it.
+export function createAccountDeletionReplay(deps: Dependencies) {
+  const api = client(deps);
+  return async (
+    accountId: string,
+    recordedAt: string | null,
+  ): Promise<boolean> => {
+    if (!uuid.test(accountId)) throw new Error("Invalid ledger account ID");
+    const lookup = await api.request("/auth/v1/admin/users/" + accountId, {
+      headers: api.headers(true),
+    });
+    if (await isMissingAuthUser(lookup)) {
+      if (recordedAt !== null) {
+        await api.rpc("resolve_replayed_account_deletion", {
+          target: accountId,
+          completion_at: recordedAt,
+        });
+      }
+      return false;
+    }
+    if (!lookup.ok) throw new Error("Auth lookup failed");
+    const authUser = await lookup.json();
+    if (authUser?.id !== accountId || typeof authUser.email !== "string") {
+      throw new Error("Unexpected recovery Auth user");
+    }
+    const user = { id: accountId, email: email(authUser.email) };
+    const recipient = await api.digest("email", user.email);
+    const avatars = await prepareAccountDeletion(
+      api,
+      user,
+      recipient,
+      false,
+      recordedAt,
+    );
+    await finishDeletion(api, user, avatars);
+    return true;
+  };
+}
+
 export function createAccountHandler(
   endpoint: "account" | "delete",
   deps: Dependencies = { env: (name) => Deno.env.get(name), fetch },
+  scheduleSignup?: (work: () => Promise<void>) => void,
 ) {
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") {
@@ -620,7 +1030,7 @@ export function createAccountHandler(
             challenge.recipient,
             true,
           );
-          return await finishDeletion(api, user, avatars);
+          return await finishVerifiedDeletion(api, user, avatars);
         }
         if (body.action === "send") {
           return await sendCode(api, user.email, challenge);
@@ -632,6 +1042,12 @@ export function createAccountHandler(
           return await deleteAccount(api, body, user, challenge);
         }
         return invalid();
+      }
+
+      if (body.action === "registration_policy") {
+        return response(200, {
+          registration: await currentRegistrationPolicy(api),
+        });
       }
 
       if (body.action === "cancel") {
@@ -646,6 +1062,10 @@ export function createAccountHandler(
           String(body.action),
         )
       ) {
+        // Check maintenance closure before recipient-specific admission. Input
+        // validation is identical for both listed and unlisted recipients.
+        const mode = await registrationAdmission(api);
+        const policy = await requireRegistrationPolicy(api);
         const address = email(body.email);
         const challenge: Challenge = {
           purpose: "register",
@@ -653,8 +1073,28 @@ export function createAccountHandler(
           recipient: await api.digest("email", address),
         };
         if (body.action === "register_send") {
-          if (body.consent_version !== consentVersion) {
-            invalid("consent_required");
+          challenge.registration = confirmRegistration(
+            policy,
+            body.consent_version,
+            body.registration_confirmation,
+          );
+          // Only the global gate, address syntax and policy are checked in
+          // the response path. Neither eligibility, OTP reservation, provider
+          // latency nor an individual delivery failure may influence it.
+          if (mode !== "open") {
+            if (!scheduleSignup) {
+              throw new AccountError(503, "mail_unavailable");
+            }
+            const challengeId = crypto.randomUUID();
+            scheduleSignup(async () => {
+              try {
+                await sendCode(api, address, challenge, challengeId);
+              } catch {
+                // Never log the address/OTP or expose an individual failure.
+                console.warn("Restricted registration delivery incomplete");
+              }
+            });
+            return challengeResponse(challengeId);
           }
           return await sendCode(api, address, challenge);
         }
@@ -665,7 +1105,17 @@ export function createAccountHandler(
       }
 
       const user = await api.user(request);
+      if (body.action === "policy_status") {
+        return response(200, await accountPolicy(api, user, "status"));
+      }
+      if (body.action === "policy_withdraw") {
+        return response(200, await accountPolicy(api, user, "withdraw", body));
+      }
+      if (body.action === "policy_confirm") {
+        return response(200, await accountPolicy(api, user, "confirm", body));
+      }
       if (body.action === "nickname") {
+        await requireCurrentAccountPolicy(api, user);
         const candidate = nickname(body.nickname);
         if (await api.rpc<boolean>("nickname_blocked", { candidate })) {
           throw new AccountError(422, "nickname_blocked");
@@ -678,15 +1128,28 @@ export function createAccountHandler(
         ) {
           throw new AccountError(403, "account_unavailable");
         }
-      } else if (body.action === "avatar") await setAvatar(api, user, body);
-      else if (body.action !== "profile") invalid();
+      } else if (body.action === "avatar") {
+        if (body.png !== undefined || body.preset != null) {
+          await requireCurrentAccountPolicy(api, user);
+        }
+        await setAvatar(api, user, body);
+      } else if (body.action !== "profile") invalid();
 
       const profile = await api.rpc<Record<string, unknown> | null>(
         "account_profile",
         { target: user.id },
       );
       if (!profile) throw new AccountError(404, "account_unavailable");
-      return response(200, { ...profile, email: user.email });
+      const { policy_test_mode, ...visibleProfile } = profile;
+      if (
+        policy_test_mode === true &&
+        api.deps.env("PLATFORM_POLICY_TEST_MODE") !== "true" &&
+        visibleProfile.policy_status === "current"
+      ) {
+        visibleProfile.policy_status = "needs_confirmation";
+        visibleProfile.policy_confirmation_required = true;
+      }
+      return response(200, { ...visibleProfile, email: user.email });
     } catch (error) {
       if (error instanceof AccountError) {
         return response(error.status, { error: error.code });

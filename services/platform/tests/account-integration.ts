@@ -1,3 +1,4 @@
+import { testRegistrationConfirmation } from "./registration-policy-fixture.ts";
 import { png } from "./image-fixtures.ts";
 import {
   consentVersion,
@@ -29,6 +30,7 @@ function equal(actual: unknown, expected: unknown, message: string) {
 
 const env: Record<string, string> = {
   SUPABASE_URL: base,
+  PLATFORM_POLICY_TEST_MODE: "true",
   SUPABASE_SECRET_KEYS: JSON.stringify({ default: secret }),
   SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: publishable }),
   PLATFORM_MODERATION_REPORT_THRESHOLD: "2",
@@ -36,6 +38,10 @@ const env: Record<string, string> = {
   PLATFORM_RESEND_API_KEY: "unused-local-fixture",
   PLATFORM_ACCOUNT_FROM: "local@example.test",
   PLATFORM_ACCOUNT_MAIL_PER_MINUTE: "100",
+  PLATFORM_DELETION_LEDGER_URL:
+    "https://deletion-ledger.example.test/v1/account-deletions",
+  PLATFORM_DELETION_LEDGER_ID: "bc".repeat(16),
+  PLATFORM_DELETION_LEDGER_KEY: "abcd".repeat(16),
 };
 const messages = new Map<string, string>();
 const avatarPath = "/storage/v1/object/platform-avatars/";
@@ -55,6 +61,15 @@ const localFetch: typeof fetch = async (url, options) => {
     }
     messages.set(payload.to[0], payload.text.match(/\b[0-9]{6}\b/)[0]);
     return Response.json({ id: "fixture-message" });
+  }
+  if (url === env.PLATFORM_DELETION_LEDGER_URL) {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "x-deletion-ledger-version": "1",
+        "x-deletion-ledger-id": env.PLATFORM_DELETION_LEDGER_ID,
+      },
+    });
   }
   const destination = new URL(String(url));
   if (destination.origin !== new URL(base).origin) {
@@ -176,6 +191,7 @@ async function stage(address: string) {
     action: "register_send",
     email: address,
     consent_version: consentVersion,
+    registration_confirmation: testRegistrationConfirmation,
   });
   const { proof } = await call(account, {
     action: "register_verify",
@@ -191,6 +207,7 @@ const sendRegistration = {
   action: "register_send",
   email: resendAddress,
   consent_version: consentVersion,
+  registration_confirmation: testRegistrationConfirmation,
 };
 const original = await call(account, sendRegistration);
 const originalCode = messages.get(resendAddress);

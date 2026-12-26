@@ -2,15 +2,21 @@ import { afterEach, expect, test, vi } from "vitest";
 import { act, fireEvent, screen, within, waitFor } from "@testing-library/react";
 import type { Invoke } from "../api.ts";
 import { createLocalOnlyPlatform } from "../platform/local-only.ts";
-import type { CommunityPreview, CommunityService, CommunitySubmission } from "../platform/community.ts";
+import type { CommunityPreview, CommunityRules, CommunityService, CommunitySubmission } from "../platform/community.ts";
 import type { AuthSession } from "../platform/types.ts";
 import { communityDraftStore, type CommunityDrafts, type Draft } from "./drafts.ts";
 import { mountCommunity } from "./view.ts";
+import * as policyReview from "../platform/policy-review.ts";
+import communityRules from "../../../docs/community-rules.md?raw";
+
+vi.mock("../../../docs/platform-policy-review.json", async () => ({
+  default: (await import("../../scripts/fixtures/policy-draft.json")).default,
+}));
 
 const guest: AuthSession = { mode: "local_guest", user: null };
 const member: AuthSession = {
   mode: "authenticated", user: { id: "author-1", email: "synthetic@example.test",
-    avatarInitial: "合", displayName: "合成读者", careerStatus: "applying" },
+    avatarInitial: "合", displayName: "合成读者", careerStatus: "applying", policyStatus: "current" },
 };
 const rows: CommunityPreview[] = Array.from({ length: 10 }, (_, index) => ({
   id: String(12 - index), author_name: "合成作者", title: `合成帖子 ${12 - index}`,
@@ -47,7 +53,8 @@ function fixture(
     })),
     detail: vi.fn(async () => post),
     poll: vi.fn(async () => null),
-    rules: vi.fn(async () => ({ version: "community-rules-v1", agreed: false })),
+    rules: vi.fn(async () => ({ mode: "test" as const, version: "community-rules-v1", sha256: null, agreed: false })),
+    requestStatus: vi.fn(async () => ({ status: "pending" as const })),
     save: vi.fn(async (_owner: string, _submission: CommunitySubmission) => ({ id: post.id })),
     ...overrides,
   } satisfies CommunityService;
@@ -81,7 +88,7 @@ function fixture(
   return { app, root, resolve, service, requestLogin, inMemory, links, store };
 }
 
-afterEach(() => document.body.replaceChildren());
+afterEach(() => { document.body.replaceChildren(); vi.unstubAllEnvs(); });
 
 test("guest browsing leaves search and full content behind the login gate, then restores both scroll positions", async () => {
   const { app, root, resolve, service, requestLogin } = fixture();
@@ -137,6 +144,185 @@ test("finite guest feeds and zero search results use their own ending states", a
   expect(await screen.findByText("没有找到相关帖子，试试其他关键词。")).toBeDefined();
 });
 
+test("release mode keeps a local draft but never calls publish or offers review text", async () => {
+  vi.stubEnv("DEV", false);
+  const { app, service, inMemory } = fixture({}, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "写帖子" }));
+  fireEvent.input(await screen.findByRole("textbox", { name: "帖子正文" }), { target: { value: "保存在本机的草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+  expect(screen.getAllByText(/协议仍在审核/).length).toBeGreaterThan(0);
+  expect(document.querySelector(".platform-policy-text")).toBeNull();
+  expect(service.rules).not.toHaveBeenCalled();
+  expect(service.save).not.toHaveBeenCalled();
+  expect([...inMemory.values()][0].body).toBe("保存在本机的草稿");
+});
+
+test("release mode preserves and can copy the full original draft when a pending submission is blocked", async () => {
+  vi.stubEnv("DEV", false);
+  const { app, service, store, inMemory } = fixture({}, member);
+  const draft: Draft = {
+    kind: "draft", owner: member.user!.id, id: "old-pending", previousEdit: null,
+    title: "本机待重试", showTitle: true, body: "保留的合成原始正文", removedTags: [], publishedTags: [],
+    images: [{ id: "local-image", name: "fixture.png", mime: "image/png", base64: "aW1hZ2U=" }],
+    poll: { question: "原始投票", options: ["选择甲", "选择乙"], deadline: "2099-06-25T10:00" }, updated: Date.now(),
+    pending: { request_id: "old-request", post_id: null, previous_edit: null, title: "本机待重试", body: "合成公开文本", tags: [], images: [{ image: "processed", thumbnail: "thumbnail" }], agreed_version: "community-rules-v1",
+      poll: { question: "公开投票", options: ["选择甲", "选择乙"], closes_at: "2099-06-25T10:00:00Z" } },
+  };
+  await store.write(draft);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  expect(await screen.findByRole("heading", { name: "待核对提交结果" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "重试提交" })).toBeNull();
+  expect(screen.getByText(/协议仍在审核/)).toBeDefined();
+  expect(screen.getByText(/此前的提交可能已经成功/)).toBeDefined();
+  expect(service.rules).not.toHaveBeenCalled();
+  expect(service.save).not.toHaveBeenCalled();
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const copy = vi.fn<(_text: string) => Promise<void>>().mockRejectedValueOnce(new Error("clipboard unavailable")).mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: copy }, configurable: true });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "复制完整草稿 JSON" }));
+    await screen.findByText(/暂时无法复制完整草稿/);
+    expect(inMemory.get(draft.id)).toEqual(draft);
+    fireEvent.click(screen.getByRole("button", { name: "复制完整草稿 JSON" }));
+    await screen.findByText(/已复制完整草稿 JSON/);
+    expect(copy).toHaveBeenLastCalledWith(JSON.stringify(draft));
+    fireEvent.click(screen.getByRole("button", { name: "保留草稿并返回" }));
+    await screen.findByRole("button", { name: "继续编辑" });
+    expect(inMemory.get(draft.id)).toEqual(draft);
+    expect(service.save).not.toHaveBeenCalled();
+  } finally {
+    if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+test("a stored request with a mismatched rules version cannot be retried or silently edited", async () => {
+  const { app, service, store, inMemory } = fixture({}, member);
+  const draft: Draft = {
+    kind: "draft", owner: member.user!.id, id: "obsolete-pending", previousEdit: null,
+    title: "过期规范草稿", showTitle: true, body: "原始正文", removedTags: [], publishedTags: [], images: [], updated: Date.now(),
+    pending: { request_id: "obsolete-request", post_id: null, previous_edit: null, title: "过期规范草稿", body: "公开副本", tags: [], images: [], agreed_version: "obsolete-version" },
+  };
+  await store.write(draft);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  await screen.findByRole("heading", { name: "待核对提交结果" });
+  expect(screen.getByText(/规范版本已不匹配/)).toBeDefined();
+  expect(screen.queryByRole("button", { name: "重试提交" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "帖子正文" })).toBeNull();
+  expect(service.rules).not.toHaveBeenCalled();
+  expect(service.save).not.toHaveBeenCalled();
+  expect(inMemory.get(draft.id)).toEqual(draft);
+});
+
+test("a rejected retry keeps its original uncertain request and never silently reopens the post for submission", async () => {
+  const save = vi.fn<CommunityService["save"]>().mockRejectedValue({ code: "post_changed" });
+  const { app, store, inMemory } = fixture({ save }, member);
+  const draft: Draft = {
+    kind: "draft", owner: member.user!.id, id: "uncertain-request", previousEdit: null,
+    title: "未核对草稿", showTitle: true, body: "原始正文", removedTags: [], publishedTags: [], images: [], updated: Date.now(),
+    pending: { request_id: "original-request-id", post_id: null, previous_edit: null, title: "未核对草稿", body: "公开副本", tags: [], images: [], agreed_version: "community-rules-v1" },
+  };
+  await store.write(draft);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  fireEvent.click(await screen.findByRole("button", { name: "重试提交" }));
+  await screen.findByRole("heading", { name: "待核对提交结果" });
+  expect(save).toHaveBeenCalledExactlyOnceWith(draft.owner, draft.pending);
+  expect(screen.queryByRole("button", { name: "重试提交" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "帖子正文" })).toBeNull();
+  expect(inMemory.get(draft.id)).toEqual(draft);
+});
+
+test("only a verified retired receipt unlocks original content for explicit re-review", async () => {
+  const requestStatus = vi.fn<CommunityService["requestStatus"]>()
+    .mockResolvedValueOnce({ status: "unknown" })
+    .mockRejectedValueOnce({ code: "network_unavailable" })
+    .mockResolvedValue({ status: "retired_before_commit" });
+  const { app, service, store, inMemory } = fixture({ requestStatus }, member);
+  const draft: Draft = { kind: "draft", owner: member.user!.id, id: "receipt-draft", previousEdit: null,
+    title: "原始标题", showTitle: true, body: "原始正文", removedTags: [], publishedTags: [], images: [],
+    poll: { question: "原始投票", options: ["甲", "乙"], deadline: "2099-06-25T10:00" }, updated: Date.now(),
+    pending: { request_id: "old-verified-request", post_id: null, previous_edit: null, title: "公开标题", body: "公开正文", tags: [], images: [], agreed_version: "obsolete-version" } };
+  await store.write(draft);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    fireEvent.click(await screen.findByRole("button", { name: "核对原提交结果" }));
+    await screen.findByText(/没有可核实的原提交回执/);
+    await waitFor(() => expect(screen.getByRole("button", { name: "核对原提交结果" }).matches(":disabled")).toBe(false));
+    expect(screen.queryByRole("button", { name: "重新审阅草稿" })).toBeNull();
+    expect(inMemory.get(draft.id)).toEqual(draft);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "核对原提交结果" }));
+  const reopen = await screen.findByRole("button", { name: "重新审阅草稿" });
+  expect(inMemory.get(draft.id)).toEqual(draft);
+  fireEvent.click(reopen);
+  expect((await screen.findByRole<HTMLInputElement>("textbox", { name: "帖子标题" })).value).toBe(draft.title);
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "帖子正文" }).value).toBe(draft.body);
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "投票问题" }).value).toBe(draft.poll!.question);
+  expect(inMemory.get(draft.id)?.pending).toBeUndefined();
+  expect(inMemory.get(draft.id)?.poll).toEqual(draft.poll);
+  expect(service.save).not.toHaveBeenCalled();
+  expect(requestStatus.mock.calls).toEqual(Array.from({ length: 3 }, () => [draft.owner, draft.pending!.request_id]));
+});
+
+test("a committed receipt opens the original post ID without submitting or discarding the original draft", async () => {
+  const requestStatus = vi.fn<CommunityService["requestStatus"]>().mockResolvedValue({ status: "committed", post_id: post.id });
+  const { app, service, store, inMemory } = fixture({ requestStatus }, member);
+  const draft: Draft = { kind: "draft", owner: member.user!.id, id: "committed-draft", previousEdit: null, title: "已提交草稿", showTitle: true,
+    body: "保留的原始内容", removedTags: [], publishedTags: [], images: [], updated: Date.now(),
+    pending: { request_id: "committed-request", post_id: null, previous_edit: null, title: "公开标题", body: "公开正文", tags: [], images: [], agreed_version: "community-rules-v1" } };
+  await store.write(draft);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  fireEvent.click(await screen.findByRole("button", { name: "核对原提交结果" }));
+  await screen.findByRole("heading", { name: "已确认提交结果" });
+  expect(screen.queryByRole("button", { name: "重新审阅草稿" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看原帖子" }));
+  await waitFor(() => expect(service.detail).toHaveBeenCalledWith(post.id));
+  expect(service.save).not.toHaveBeenCalled();
+  expect(inMemory.get(draft.id)).toEqual(draft);
+});
+
+test("an unfamiliar server rules version blocks publishing even if the server says agreed", async () => {
+  const { app, service } = fixture({ rules: vi.fn<CommunityService["rules"]>(async () => ({ mode: "test", version: "unexpected-version", sha256: null, agreed: true })) }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "写帖子" }));
+  fireEvent.input(await screen.findByRole("textbox", { name: "帖子正文" }), { target: { value: "合成帖子" } });
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+  await screen.findByText(/当前社区规范版本与应用中的全文不一致/);
+  expect(service.save).not.toHaveBeenCalled();
+});
+
+test("rules changing after review prevent publishing the previously confirmed version", async () => {
+  const rules = vi.fn<CommunityService["rules"]>()
+    .mockResolvedValueOnce({ mode: "test", version: "community-rules-v1", sha256: null, agreed: false })
+    .mockResolvedValue({ mode: "test", version: "future-rules", sha256: null, agreed: true });
+  const { app, service } = fixture({ rules }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "写帖子" }));
+  fireEvent.input(await screen.findByRole("textbox", { name: "帖子正文" }), { target: { value: "合成帖子" } });
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+  await screen.findByRole("heading", { name: "发布前确认" });
+  fireEvent.click(screen.getByRole("checkbox", { name: "演练确认：已阅读社区规范审阅稿" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认发布" }));
+  await screen.findByText(/当前社区规范版本与应用中的全文不一致/);
+  expect(service.save).not.toHaveBeenCalled();
+});
+
 test("note publication confirms a sanitized copy, retries the identical request and keeps the local note", async () => {
   const save = vi.fn<CommunityService["save"]>()
     .mockRejectedValueOnce({ code: "network_unavailable" }).mockResolvedValue({ id: post.id });
@@ -153,13 +339,17 @@ test("note publication confirms a sanitized copy, retries the identical request 
   fireEvent.click(screen.getByRole("button", { name: "发布" }));
   await screen.findByRole("heading", { name: "发布前确认" });
   expect(root.textContent).toContain("请逐字检查公开副本，并核对选中的图片。");
+  const rulesText = screen.getByText("查看社区规范全文（审阅稿）").parentElement!.querySelector("pre")!.textContent;
+  expect(rulesText).toBe(communityRules);
+  expect(rulesText?.trim()).not.toBe("");
+  expect(root.textContent).toContain("注销账号后会解除账号关联并继续保留");
   expect(root.textContent).toContain("联系 ［已遮盖］");
   expect(root.textContent).not.toContain("正在检查文字和图片…");
   expect(root.textContent).not.toContain("sample@example.test");
   const confirm = screen.getByRole<HTMLButtonElement>("button", { name: "确认发布" });
   expect(confirm.disabled).toBe(true);
   expect(save).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("checkbox", { name: "我同意社区规范" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "演练确认：已阅读社区规范审阅稿" }));
   fireEvent.click(confirm);
   await screen.findByRole("heading", { name: "重试提交" });
   expect([...inMemory.values()][0].body).toBe(note.plainText);
@@ -194,7 +384,7 @@ test("opening a note's linked post loads comments and member actions without fet
 test("a first local publish write failure returns to an editable draft with removable images", async () => {
   const { app, service, store } = fixture({
     detail: async () => ({ ...post, images: ["picture-1"] }),
-    rules: async () => ({ version: "community-rules-v1", agreed: true }),
+    rules: async () => ({ mode: "test", version: "community-rules-v1", sha256: null, agreed: true }),
   }, member);
   const saveDraft = store.write;
   const write = vi.spyOn(store, "write").mockImplementation(async draft => {
@@ -220,7 +410,7 @@ test("a first local publish write failure returns to an editable draft with remo
 
 test("a cleanup write failure preserves the server's rejection and leaves the draft editable", async () => {
   const save = vi.fn<CommunityService["save"]>().mockRejectedValue({ code: "blocked_word", word: "测试词" });
-  const { app, store } = fixture({ save, rules: async () => ({ version: "community-rules-v1", agreed: true }) }, member);
+  const { app, store } = fixture({ save, rules: async () => ({ mode: "test", version: "community-rules-v1", sha256: null, agreed: true }) }, member);
   const saveDraft = store.write;
   vi.spyOn(store, "write").mockImplementation(async draft => {
     if (!draft.pending && save.mock.calls.length) throw new Error("本机空间不足");
@@ -260,8 +450,8 @@ test("the draft store can reopen IndexedDB after a failed open", async () => {
 });
 
 test("opening the bell during publish keeps the redrawn composer locked until the request settles", async () => {
-  let receiveRules!: (value: { version: string; agreed: boolean }) => void;
-  const rules = vi.fn(() => new Promise<{ version: string; agreed: boolean }>(resolve => { receiveRules = resolve; }));
+  let receiveRules!: (value: CommunityRules) => void;
+  const rules = vi.fn(() => new Promise<CommunityRules>(resolve => { receiveRules = resolve; }));
   let rejectSave!: (error: unknown) => void;
   const save = vi.fn<CommunityService["save"]>(() => new Promise((_resolve, reject) => { rejectSave = reject; }));
   const { app } = fixture({ rules, save }, member);
@@ -279,7 +469,7 @@ test("opening the bell during publish keeps the redrawn composer locked until th
   expect(redrawnBody.matches(":disabled")).toBe(true);
   expect(screen.getByRole("button", { name: "添加图片" }).matches(":disabled")).toBe(true);
 
-  receiveRules({ version: "community-rules-v1", agreed: true });
+  receiveRules({ mode: "test", version: "community-rules-v1", sha256: null, agreed: true });
   await waitFor(() => expect(save).toHaveBeenCalledWith(member.user!.id, expect.objectContaining({ body: "已经确认的面试记录" })));
   fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
   expect(await screen.findByRole("heading", { name: "正在提交" })).toBeDefined();
@@ -485,13 +675,44 @@ test("Offer polls require confirmation and publish the sanitized draft with the 
   fireEvent.click(screen.getByRole("button", { name: "发布" }));
   await screen.findByRole("heading", { name: "发布前确认" });
   expect(screen.getByText("乙公司 ［已遮盖］")).toBeDefined();
-  fireEvent.click(screen.getByRole("checkbox", { name: "我同意社区规范" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "演练确认：已阅读社区规范审阅稿" }));
   fireEvent.click(screen.getByRole("button", { name: "确认发布" }));
   await waitFor(() => expect(service.save).toHaveBeenCalledWith(member.user?.id, expect.objectContaining({
     poll: { question: "请帮忙选一份 Offer", options: ["甲公司", "乙公司 ［已遮盖］"],
       closes_at: new Date(deadline).toISOString() },
   })));
   app.leave();
+});
+
+test("formal voting requires exact policy text confirmation before sending version and digest", async () => {
+  const digest = "a".repeat(64);
+  const version = "fixture-formal-rules";
+  const originalPolicy = policyReview.platformPolicy();
+  vi.spyOn(policyReview, "platformPolicy").mockReturnValue({ ...originalPolicy, reviewMode: false, communityVersion: version, communitySha256: digest });
+  vi.spyOn(policyReview, "policyDisclosure").mockImplementation((root) => {
+    const details = root.createElement("details");
+    details.textContent = "合成正式规范全文";
+    return details;
+  });
+  const interact = vi.fn<CommunityService["interact"]>().mockResolvedValue(undefined);
+  const { app, service } = fixture({ interact,
+    rules: vi.fn<CommunityService["rules"]>().mockResolvedValue({ mode: "formal", version, sha256: digest, agreed: false }),
+    poll: vi.fn(async () => ({ question: "选择", options: [{ id: "formal-option", label: "选择甲" }], closes_at: "2099-06-25T10:00:00Z", closed: false, voted_option_id: null, vote_totals: null })),
+  }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: rows[0].title! }));
+  fireEvent.click(await screen.findByRole("button", { name: "选择甲" }));
+  await screen.findByText("合成正式规范全文");
+  expect(interact).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消投票" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "选择甲" }).matches(":disabled")).toBe(false));
+  expect(interact).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "选择甲" }));
+  fireEvent.click(await screen.findByRole("button", { name: "同意规范并投票" }));
+  await waitFor(() => expect(service.interact).toHaveBeenCalledExactlyOnceWith(member.user!.id, {
+    operation: "vote", post_id: post.id, option_id: "formal-option", rules_version: version, rules_sha256: digest,
+    agreed_version: version, agreed_sha256: digest,
+  }));
 });
 
 test("detail shows poll totals only when returned by the server and removes only the viewer's comment", async () => {
@@ -657,6 +878,7 @@ test("a guest can cancel opening a post author or continue to their profile afte
   });
   await app.activate();
 
+  await screen.findByRole("button", { name: rows[0].title! });
   fireEvent.click(within(root.querySelector(".post-card")!).getByRole("button", { name: "查看 合成作者 的主页" }));
   await waitFor(() => expect(requestLogin).toHaveBeenCalledTimes(1));
   resolve(guest);
@@ -1041,4 +1263,115 @@ test("members select a reason and can report another person's post and comment",
     operation: "report", target_type: "comment", target_id: "comment-target", reason: "profile",
   }));
   app.leave();
+});
+
+test("a same-account ban clears the active feed, keeps local work and reopens after review", async () => {
+  const { app, service, resolve } = fixture({}, member);
+  await app.activate();
+  await screen.findByRole("button", { name: rows[0].title! });
+  resolve({ ...member, user: { ...member.user!, banned: true } });
+  await screen.findByRole("heading", { name: "账号已封禁" });
+  expect(screen.queryByText(rows[0].title!)).toBeNull();
+  expect(screen.getByText(/申诉解封或申请移除头像/)).toBeDefined();
+  expect(screen.getByRole("button", { name: "查看本机草稿" })).toBeDefined();
+  expect(screen.queryByRole("textbox", { name: "搜索帖子" })).toBeNull();
+  expect(service.preview).not.toHaveBeenCalled();
+  expect(service.feed).toHaveBeenCalledTimes(1);
+  resolve(member);
+  await screen.findByRole("button", { name: rows[0].title! });
+  expect(service.feed).toHaveBeenCalledTimes(2);
+});
+
+test("same-account policy withdrawal clears displayed cloud content and ignores a late authenticated feed without switching to guest preview", async () => {
+  let resolveFeed!: (page: Awaited<ReturnType<CommunityService["feed"]>>) => void;
+  const feed = vi.fn<CommunityService["feed"]>().mockResolvedValueOnce({ items: rows, next_cursor: null })
+    .mockImplementationOnce(() => new Promise(resolve => { resolveFeed = resolve; }))
+    .mockResolvedValue({ items: [{ ...rows[0], title: "重新确认后的内容" }], next_cursor: null });
+  const { app, service, resolve, root } = fixture({ feed }, member);
+  await app.activate();
+  await screen.findByRole("button", { name: rows[0].title! });
+  fireEvent.input(screen.getByRole("textbox", { name: "搜索帖子" }), { target: { value: "旧请求" } });
+  fireEvent.submit(screen.getByRole("textbox", { name: "搜索帖子" }).closest("form")!);
+  await waitFor(() => expect(feed).toHaveBeenCalledTimes(2));
+  const withdrawn: AuthSession = { ...member, user: { ...member.user!, policyStatus: "withdrawn" } };
+  resolve(withdrawn);
+  await screen.findByRole("heading", { name: "已撤回境外数据同意" });
+  expect(root.querySelector("article")).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "搜索帖子" })).toBeNull();
+  await act(async () => { resolveFeed({ items: [{ ...rows[0], title: "迟到的旧内容" }], next_cursor: null }); });
+  expect(screen.queryByText("迟到的旧内容")).toBeNull();
+  expect(service.preview).not.toHaveBeenCalled();
+  resolve(member);
+  await screen.findByRole("button", { name: "重新确认后的内容" });
+  expect(screen.queryByText("迟到的旧内容")).toBeNull();
+});
+
+test("same-account re-confirmation need keeps the pending local draft and prior receipt lookup, with no ordinary retry", async () => {
+  const { app, resolve, service, inMemory } = fixture({}, member);
+  const draft: Draft = { kind: "draft", owner: member.user!.id, id: "pending-local", title: "本机待核对草稿", showTitle: true,
+    body: "保留本机原文", images: [], removedTags: [], publishedTags: [], previousEdit: null, updated: Date.now(),
+    pending: { request_id: "previous-request", post_id: null, previous_edit: null, title: "待提交的正文", body: "保留本机原文", tags: [], images: [],
+      agreed_version: "community-rules-v1", rules_version: "community-rules-v1", rules_sha256: null, agreed_sha256: null } };
+  inMemory.set(draft.id, structuredClone(draft));
+  await app.activate();
+  await screen.findByRole("button", { name: rows[0].title! });
+  fireEvent.click(screen.getByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  await screen.findByRole("button", { name: "核对原提交结果" });
+  resolve({ ...member, user: { ...member.user!, policyStatus: "needs_confirmation" } });
+  expect(screen.queryByRole("button", { name: "重试提交" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "核对原提交结果" }));
+  await waitFor(() => expect(service.requestStatus).toHaveBeenCalledWith(member.user!.id, "previous-request"));
+  expect(service.save).not.toHaveBeenCalled();
+  expect(inMemory.get(draft.id)).toEqual(draft);
+  expect(service.preview).not.toHaveBeenCalled();
+});
+
+test("unverifiable restored credentials never cause an automatic anonymous preview", async () => {
+  const { app, service } = fixture({}, guest, undefined, async () => { throw { code: "network_unavailable" }; });
+  await app.activate();
+  await screen.findByRole("heading", { name: "暂无法核实账号确认状态" });
+  expect(service.preview).not.toHaveBeenCalled();
+  expect(service.feed).not.toHaveBeenCalled();
+});
+
+test("device-network revoke fences late cloud data and guest fallback, then reconnect fetches a fresh session", async () => {
+  let resolveOld!: (page: Awaited<ReturnType<CommunityService["feed"]>>) => void;
+  const feed = vi.fn<CommunityService["feed"]>()
+    .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+    .mockResolvedValue({ items: [{ ...rows[0], title: "重新连接后的新内容" }], next_cursor: null });
+  const { app, service, resolve } = fixture({ feed }, member);
+  await app.activate();
+  await waitFor(() => expect(feed).toHaveBeenCalledTimes(1));
+  app.setConnectionEnabled(false);
+  resolve(guest); // account presentation retires its local session snapshot
+  await screen.findByRole("heading", { name: "本机社区联网已暂停" });
+  await act(async () => { resolveOld({ items: [{ ...rows[0], title: "已撤回的旧内容" }], next_cursor: null }); });
+  expect(screen.queryByText("已撤回的旧内容")).toBeNull();
+  expect(service.preview).not.toHaveBeenCalled();
+  expect(feed).toHaveBeenCalledTimes(1);
+  resolve(member);
+  app.setConnectionEnabled(true);
+  await screen.findByRole("button", { name: "重新连接后的新内容" });
+  expect(screen.queryByText("已撤回的旧内容")).toBeNull();
+  expect(service.preview).not.toHaveBeenCalled();
+});
+
+test("reconnecting to a different account retires old local draft presentation without discarding its content", async () => {
+  const { app, resolve, inMemory } = fixture({}, member);
+  const draft: Draft = { kind: "draft", owner: member.user!.id, id: "old-owner-draft", title: "旧账号本机草稿", showTitle: true,
+    body: "仍保留在原账号的本机正文", images: [], removedTags: [], publishedTags: [], previousEdit: null, updated: Date.now() };
+  inMemory.set(draft.id, structuredClone(draft));
+  await app.activate();
+  fireEvent.click(screen.getByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  await screen.findByDisplayValue(draft.body);
+  app.setConnectionEnabled(false);
+  resolve({ ...member, user: { ...member.user!, id: "new-synthetic-owner" } });
+  app.setConnectionEnabled(true);
+  await screen.findByRole("button", { name: rows[0].title! });
+  expect(screen.queryByDisplayValue(draft.body)).toBeNull();
+  expect(inMemory.get(draft.id)).toEqual(draft);
 });

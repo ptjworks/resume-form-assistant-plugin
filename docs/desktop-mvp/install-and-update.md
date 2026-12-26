@@ -47,7 +47,7 @@ node desktop/scripts/check-desktop-release.js desktop-v0.4.1
 node desktop/scripts/check-desktop-release.js --assets dist-release --write-checksums
 ```
 
-它要求目录里只有安装包、至多一份 `wangshen-kuaitian-plugin-*.zip`，以及**一一配套**的 `.sha256`，多一个 `.pdb`、少一份校验和都不放行。真正发布时会再加 `--require-plugin-zip`，没有插件包就发不出去。
+它要求目录里只有安装包、至多一份 `wangshen-kuaitian-plugin-*.zip`，以及**一一配套**的 `.sha256`，多一个 `.pdb`、少一份校验和都不放行。插件打包后，真正发布前会执行 `node desktop/scripts/check-desktop-release.js --assets dist-release --require-complete-release`，要求精确匹配当前桌面版本的 Windows x64 EXE、macOS ARM64 DMG 和当前插件版本的 ZIP，并重新计算三件资产的校验和。
 
 Windows 真安装/卸载验收要从**非提升权限**的 PowerShell 运行，而且机器上不能已有安装：
 
@@ -94,11 +94,11 @@ Windows 真安装/卸载验收要从**非提升权限**的 PowerShell 运行，�
 测试版是同一个仓库里的预发布，版本号写成 `0.4.0-beta.1`、`0.4.0-beta.2`……（`1.2.3-beta.N`，N 从 1 起），tag 是 `desktop-v0.4.0-beta.1`。别的后缀（rc、alpha）不认。
 
 ```bash
-node desktop/scripts/release-beta.js          # 只演示：说明会打哪个 tag，什么都不改
-node desktop/scripts/release-beta.js --push   # 真的打 tag 并推送
+node desktop/scripts/release-beta.js          # 只预览完整 main SHA 和下一枚 beta tag
+node desktop/scripts/release-beta.js --push --base-sha "$FINAL_MAIN_SHA" --expected-tag "$BETA_TAG"
 ```
 
-脚本从远端 main 切一个临时分支，把三处版本号（`tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 里本应用那一条）改成 beta 版本，提交、打 tag、推送，然后切回原来的地方、删掉临时分支。**main 上不留任何提交**：main 的版本号一直是即将发布的正式版本号，频繁出 beta 不会在 main 上留下一串改版本号的提交。编号按远端已有的 tag 顺延；这一版已经正式发布过的话，先把 main 的版本号升上去。
+确认预览里的完整 SHA 已经通过 CI 和协议门禁，把批准的 SHA 和预览 tag 分别赋给 `FINAL_MAIN_SHA` 与 `BETA_TAG`。脚本重新读取远端 main 和 tag，确认与指定的 SHA、tag 一致，并验证该提交中的协议全文和批准摘要。然后从固定 SHA 切一个临时分支，把三处版本号（`tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 里本应用那一条）改成 beta 版本，提交、打 tag、推送，然后切回原来的地方、删掉临时分支。**main 上不留任何提交**：main 的版本号一直是即将发布的正式版本号，频繁出 beta 不会在 main 上留下一串改版本号的提交。编号按远端已有的 tag 顺延；这一版已经正式发布过的话，先把 main 的版本号升上去。
 
 推送 tag 之后，`desktop-release.yml` 构建并把它建成**预发布**：不会成为 GitHub 的「最新版」，桌面自带的更新检查也不会提示它。发布说明开头会写明这是测试版和风险。
 

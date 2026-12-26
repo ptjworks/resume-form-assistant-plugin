@@ -20,6 +20,7 @@ if (
 export const base: string = parsedBase;
 const env: Record<string, string> = {
   SUPABASE_URL: base,
+  PLATFORM_POLICY_TEST_MODE: "true",
   SUPABASE_SECRET_KEYS: JSON.stringify({ default: secret }),
   SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: publishable }),
   PLATFORM_MODERATION_REPORT_THRESHOLD: "2",
@@ -108,6 +109,37 @@ export function localHandler(name: Handler | "account") {
         body: body ? JSON.stringify(body) : undefined,
       }),
     );
+}
+
+// Complete a real four-action confirmation for a disposable existing account.
+export async function confirmExistingAccount(session: string) {
+  const account = localHandler("account");
+  const statusResponse = await account(session, { action: "policy_status" });
+  ensure(statusResponse.ok, "Existing policy status unavailable");
+  const status = await statusResponse.json();
+  ensure(
+    status.registration?.mode === "formal" && status.policy_epoch,
+    "Synthetic approved registration not active",
+  );
+  const confirmation = {
+    ...status.registration,
+    actions: Object.fromEntries(
+      Object.entries(status.registration.actions).map(
+        ([name, action]) => [name, { ...(action as object), confirmed: true }],
+      ),
+    ),
+  };
+  const confirmed = await account(session, {
+    action: "policy_confirm",
+    expected_revision: status.revision,
+    policy_epoch: status.policy_epoch,
+    request_id: crypto.randomUUID(),
+    registration_confirmation: confirmation,
+  });
+  ensure(
+    confirmed.ok && (await confirmed.json()).status === "current",
+    "Synthetic four-action reconfirmation failed",
+  );
 }
 
 export async function cleanCommunityFixtures() {

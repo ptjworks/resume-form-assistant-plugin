@@ -3,9 +3,11 @@ import type { Invoke } from "../api.ts";
 import { safeBody } from "../notes/content.ts";
 import { openSettingsDialog } from "../settings-dialog.ts";
 import { avatarGlyph } from "../platform/avatar.ts";
-import type { CommunityAvatar, CommunityIdentity, CommunityProfile, CommunityComment, CommunityNotification, CommunityCursor, CommunityPoll, CommunityPost, CommunityPreview, CommunityReportReason, CommunitySort } from "../platform/community.ts";
+import { communityRulesMatch, guardCommunityRequests, type CommunityPolicyConfirmation, type CommunityAvatar, type CommunityIdentity, type CommunityProfile, type CommunityComment, type CommunityNotification, type CommunityCursor, type CommunityPoll, type CommunityPost, type CommunityPreview, type CommunityReportReason, type CommunitySort } from "../platform/community.ts";
+import { platformPolicy, policyDisclosure } from "../platform/policy-review.ts";
 import type { PlatformServices } from "../platform/registry.ts";
-import type { AuthSession } from "../platform/types.ts";
+import { ordinaryCommunityAllowed, type AuthSession } from "../platform/types.ts";
+import { banAppealText, policyRightsText } from "../platform/account-policy.ts";
 import { paintComposer, type ComposerState } from "./composer.ts";
 import { communityDraftStore, type CommunityDrafts, type Draft } from "./drafts.ts";
 import { avatarTint, button, codeOf, element, errorText, formatMoment, imageSource, row, showPicture, tagsOf } from "./elements.ts";
@@ -106,7 +108,6 @@ export function mountCommunity(root: HTMLElement, options: {
   store?: CommunityDrafts;
 }) {
   const { invoke, services } = options;
-  const service = services.community;
   const store = options.store ?? communityDraftStore();
   const localNotes = options.localNotes;
   const notesParent = localNotes?.root.parentElement;
@@ -136,22 +137,121 @@ export function mountCommunity(root: HTMLElement, options: {
   let gating = false;
   let returnToSource: (() => void) | undefined;
   let visit = 0;
+  let accessGeneration = 0;
+  let connectionEnabled = true;
+  let rightsGeneration = 0;
+  let connectionOwner: string | undefined;
+  let connectionRechecking = false;
+  let sessionUnverified = false;
+  const ordinaryAllowed = () => connectionEnabled && !sessionUnverified && ordinaryCommunityAllowed(user);
+  const service = guardCommunityRequests(services.community, {
+    allowed: ordinaryAllowed,
+    rightsAllowed: () => connectionEnabled,
+    rightsGeneration: () => rightsGeneration,
+    generation: () => accessGeneration,
+    denied: error => {
+      if (["policy_confirmation_required", "registration_policy_required"].includes(codeOf(error))) {
+        if (user && ordinaryAllowed()) setUser({ ...user, policyStatus: "unavailable" });
+        const owner = user?.id;
+        void services.auth.getSession().then(session => {
+          if (user?.id === owner && session.user?.id === owner) setUser(session.user);
+        }).catch(() => {});
+      }
+    },
+  });
 
   const current = () => stack.at(-1);
   const isCurrent = (frame: Frame) => active && current() === frame;
   const atEnd = (frame: Feed) => !frame.cursor && !frame.guestMore;
   const showingNotes = () => Boolean(localNotes && root.contains(localNotes.root));
 
+  function clearCloudCache() {
+    accessGeneration++;
+    images.clear();
+    favorites.clear();
+    counts.clear();
+    liked.clear();
+    favoriteRevision++;
+    unread = undefined;
+    unreadRevision++;
+    unreadError = undefined;
+    ownProfile = null;
+    ownProfileRequest++;
+    bellOpen = false;
+    window.clearTimeout(pollRefresh);
+    observer?.disconnect();
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>(".community-picture-dialog[data-cloud-picture]")) dialog.remove();
+  }
+
+  function setConnectionEnabled(next: boolean) {
+    if (connectionEnabled === next) return;
+    connectionEnabled = next;
+    rightsGeneration++;
+    if (!next) connectionOwner = user?.id;
+    connectionRechecking = next;
+    const expected = ++visit;
+    clearCloudCache();
+    sessionUnverified = true;
+    user = null;
+    if (!active) return;
+    const localFrames = stack.filter(frame => frame.kind === "mine" || frame.kind === "note" || frame.kind === "compose");
+    for (const frame of localFrames) if (frame.kind === "compose") frame.state.review = undefined;
+    const home = feed("home");
+    stack.splice(0, stack.length, home, ...localFrames);
+    render();
+    if (next) void services.auth.getSession().then(session => {
+      if (expected !== visit || !connectionEnabled) return;
+      setUser(session.user);
+      if (ordinaryAllowed() && stack.includes(home)) { void loadFeed(home); if (user) void loadUnread(home); }
+    }).catch(() => { if (expected === visit) render(); });
+  }
+
   function setUser(next: User | null) {
+    if (connectionRechecking) {
+      connectionRechecking = false;
+      if (connectionOwner !== next?.id) {
+        // Keep independent unsaved local drafts in their store, but do not
+        // display another account's draft frames after reconnecting.
+        const localNotesFrames = stack.filter(frame => frame.kind === "mine" && frame.manage);
+        const home = stack[0]?.kind === "home" ? stack[0] : feed("home");
+        stack.splice(0, stack.length, home, ...localNotesFrames);
+      }
+      connectionOwner = undefined;
+    }
     const changed = user?.id !== next?.id;
+    if (changed) rightsGeneration++;
+    const wasUnverified = sessionUnverified;
+    const priorAllowed = wasUnverified || ordinaryAllowed();
     const signingIn = !user && next;
+    const accessUpdated = user?.policyStatus !== next?.policyStatus || user?.banned !== next?.banned;
     user = next;
-    if (changed) {
-      ownProfile = null;
-      ownProfileRequest++;
+    sessionUnverified = false;
+    if (changed || accessUpdated) clearCloudCache();
+    const accessChanged = priorAllowed !== ordinaryAllowed();
+    if (accessChanged && active) {
+      // Local drafts, local notes, and existing request receipts remain available.
+      // Drop ordinary frames (including their prefetched body and metadata) instead
+      // of retaining cloud payloads behind the paused screen.
+      const localFrames = stack.filter(frame => changed
+        ? frame.kind === "mine" && frame.manage
+        : frame.kind === "mine" || frame.kind === "note" || frame.kind === "compose");
+      for (const frame of localFrames) if (frame.kind === "compose") frame.state.review = undefined;
+      stack.splice(0, stack.length, feed("home"), ...localFrames);
+      render();
+      const frame = current();
+      if (changed && showingNotes() && frame?.kind === "mine" && frame.manage) {
+        localNotes?.setCommunityNoteStates?.(new Map());
+        void setLocalStates(frame);
+      }
+      if (ordinaryAllowed()) {
+        const home = stack[0] as Feed;
+        void loadFeed(home);
+        if (user) void loadUnread(home);
+      }
+      return;
     }
     const home = stack[0];
-    if (active && signingIn && home?.kind === "home" && home.serial > 0) {
+    if (active && signingIn && ordinaryAllowed() && home?.kind === "home" && home.serial > 0) {
       home.rows = [];
       home.guestMore = false;
       home.loaded = false;
@@ -159,6 +259,7 @@ export function mountCommunity(root: HTMLElement, options: {
       void loadUnread(home);
     }
     const frame = current();
+    if (active && (wasUnverified || accessUpdated)) render();
     if (active && changed && showingNotes() && frame?.kind === "mine" && frame.manage) {
       localNotes?.setCommunityNoteStates?.(new Map());
       void setLocalStates(frame);
@@ -173,6 +274,8 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   function loadImage(id: string, mode: "guest" | "thumb" | "avatar") {
+    if (!ordinaryAllowed()) return Promise.resolve(null);
+    const generation = accessGeneration;
     const key = mode + ":" + id;
     const cached = images.get(key);
     if (cached) return cached;
@@ -181,7 +284,7 @@ export function mountCommunity(root: HTMLElement, options: {
       : service.image(id, mode);
     const request = read.catch(() => null).then(bytes => {
       if (!bytes && images.get(key) === request) images.delete(key);
-      return bytes;
+      return generation === accessGeneration && ordinaryAllowed() ? bytes : null;
     });
     const oldest = images.keys().next().value;
     if (oldest && images.size >= 90) images.delete(oldest);
@@ -266,7 +369,7 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   async function loadFeed(frame: Feed, append = false) {
-    if (append && frame.loading) return;
+    if (!ordinaryAllowed() || (append && frame.loading)) return;
     const serial = ++frame.serial;
     const viewingUser = user?.id;
     frame.loading = true;
@@ -397,6 +500,8 @@ export function mountCommunity(root: HTMLElement, options: {
     returnToSource = undefined;
     const expected = ++visit;
     user = null;
+    sessionUnverified = true;
+    accessGeneration++;
     images.clear();
     ownProfile = null;
     favorites.clear();
@@ -409,13 +514,15 @@ export function mountCommunity(root: HTMLElement, options: {
     home.loading = true;
     stack.splice(0, stack.length, home);
     render();
+    if (!connectionEnabled) return;
     try {
       const session = await services.auth.getSession();
       if (expected === visit) setUser(session.user);
     } catch {
-      // The anonymous feed has its own availability check.
+      // An unverifiable restored credential is never treated as a guest account.
+      if (expected === visit) render();
     }
-    if (expected === visit) {
+    if (expected === visit && ordinaryAllowed() && stack.includes(home)) {
       void loadFeed(home);
       if (user) void loadUnread(home);
     }
@@ -423,8 +530,10 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function leave() {
     active = false;
+    rightsGeneration++;
     returnToSource = undefined;
     visit++;
+    accessGeneration++;
     stack.length = 0;
     images.clear();
     favorites.clear();
@@ -443,17 +552,16 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   services.auth.subscribe(session => {
-    if (session.user?.id === user?.id) return;
+    if (!connectionEnabled) return;
+    if (!sessionUnverified && session.user?.id === user?.id && session.user?.policyStatus === user?.policyStatus &&
+        session.user?.banned === user?.banned) return;
+    // The interactive sign-in is still resolving its first policy read.
+    // Its own continuation applies the final status, including failures.
+    if (gating && !user && session.user?.policyStatus === "unavailable") return;
     const previous = user;
-    images.clear();
-    favorites.clear();
-    counts.clear();
-    liked.clear();
-    unread = undefined;
-    unreadRevision++;
-    unreadError = undefined;
+    const sameOwner = previous?.id === session.user?.id;
     setUser(session.user);
-    if (!active || gating || showingNotes() || (!previous && user)) return;
+    if (!active || sameOwner || gating || showingNotes() || (!previous && user)) return;
     returnToSource = undefined;
     visit++;
     resetHome();
@@ -475,8 +583,8 @@ export function mountCommunity(root: HTMLElement, options: {
     const term = searchTerm(company);
     if (!term) return;
     const expected = visit;
-    const session = await services.auth.getSession().catch(() => ({ user: null }));
-    if (expected !== visit || !source.isSourceCurrent()) return;
+    const session = await services.auth.getSession().catch(() => null);
+    if (!session || expected !== visit || !source.isSourceCurrent()) return;
     setUser(session.user);
     const account = await requireUser();
     if (!account || expected !== visit || !source.isSourceCurrent()) return;
@@ -586,7 +694,7 @@ export function mountCommunity(root: HTMLElement, options: {
 
   function enlarge(frame: Frame, id: string) {
     void withSession(frame, () => service.image(id, "full")).then(bytes => {
-      if (bytes && isCurrent(frame)) showPicture(bytes, "帖子图片");
+      if (bytes && isCurrent(frame) && ordinaryAllowed()) showPicture(bytes, "帖子图片", "image/jpeg", true);
     }).catch(error => {
       if (isCurrent(frame)) {
         frame.error = errorText(error);
@@ -866,8 +974,28 @@ export function mountCommunity(root: HTMLElement, options: {
     try {
       const owner = await requireUser(frame);
       if (!owner || !isCurrent(frame)) return;
+      const policy = platformPolicy();
+      if (!policy.communityVersion) throw { code: "policy_review_pending" };
+      let confirmation: Partial<CommunityPolicyConfirmation> = {};
+      // The old vote shape remains an isolated test fixture only. In formal
+      // mode the voter must read the exact active text, even without posting.
+      if (!policy.reviewMode) {
+        const rules = await withSession(frame, () => service.rules(owner.id));
+        if (!communityRulesMatch(rules, policy.communityVersion, policy.communitySha256, false)) {
+          throw { code: "policy_version_unavailable" };
+        }
+        if (!rules.agreed) {
+          const body = policyDisclosure(document, "communityRules", false);
+          body.open = true;
+          const agreed = await openSettingsDialog({ title: "阅读社区规范", intro: "参与投票前请确认当前版本的完整社区规范。",
+            body, confirmLabel: "同意规范并投票", cancelLabel: "取消投票", size: "lg" });
+          if (!agreed || !isCurrent(frame) || owner.id !== user?.id) return;
+        }
+        confirmation = { rules_version: rules.version, rules_sha256: rules.sha256,
+          agreed_version: rules.agreed ? null : rules.version, agreed_sha256: rules.agreed ? null : rules.sha256 };
+      }
       await withSession(frame, () => service.interact(owner.id, {
-        operation: "vote", post_id: frame.id, option_id: optionId,
+        operation: "vote", post_id: frame.id, option_id: optionId, ...confirmation,
       }));
       if (owner.id !== user?.id) return;
       state.poll.voted_option_id = optionId;
@@ -1061,6 +1189,12 @@ export function mountCommunity(root: HTMLElement, options: {
     navigation.setAttribute("aria-label", "社区栏目");
     const actions = row();
     actions.classList.add("subbar-actions");
+    if (!ordinaryAllowed()) {
+      navigation.querySelectorAll<HTMLButtonElement>("button")[1].disabled = true;
+      inner.append(navigation);
+      bar.append(inner);
+      return bar;
+    }
     const inputFrame = frame.kind === "search" || frame.kind === "home" ? frame : feed("home", searchValue);
     actions.append(searchForm(inputFrame, frame));
     const wrap = element("div", "", "notif-wrap");
@@ -1764,10 +1898,13 @@ export function mountCommunity(root: HTMLElement, options: {
   }
 
   function mineTabs(selected: Mine) {
-    const controls = row(...(["notes", "posts", "bookmarks", "drafts"] as const).map((key, index) =>
-      tab(["本机心得", "已发布帖子", "收藏帖子", "草稿箱"][index], selected === key, () => {
+    const controls = row(...(["notes", "posts", "bookmarks", "drafts"] as const).map((key, index) => {
+      const control = tab(["本机心得", "已发布帖子", "收藏帖子", "草稿箱"][index], selected === key, () => {
         if (selected !== key) void swapMine(key);
-      })));
+      });
+      if (!ordinaryAllowed() && (key === "posts" || key === "bookmarks")) control.disabled = true;
+      return control;
+    }));
     controls.classList.add("community-tabs", "community-mine-tabs");
     controls.setAttribute("aria-label", "我的社区");
     return controls;
@@ -1775,7 +1912,7 @@ export function mountCommunity(root: HTMLElement, options: {
 
   async function swapMine(tab: Mine) {
     const frame = current();
-    if (!frame) return;
+    if (!frame || (!ordinaryAllowed() && (tab === "posts" || tab === "bookmarks"))) return;
     if (tab !== "notes" && !(await requireUser(frame))) return;
     if (showingNotes() && !(await localNotes?.confirmLeave())) return;
     if (isCurrent(frame)) openMine(tab, true);
@@ -1790,7 +1927,7 @@ export function mountCommunity(root: HTMLElement, options: {
     } else push(frame);
     if (frame.kind === "posts" || frame.kind === "bookmarks") void loadFeed(frame);
     if (frame.kind === "mine" && !frame.manage) void loadMine(frame);
-    void loadOwnProfile();
+    if (ordinaryAllowed()) void loadOwnProfile();
   }
 
   function showLocalNotes(open?: () => void) {
@@ -1907,13 +2044,18 @@ export function mountCommunity(root: HTMLElement, options: {
     count.dataset.unreadIndicator = "";
     count.hidden = !unread?.length;
     historyButton.append(count);
-    const actions = row(historyButton);
+    const actions = ordinaryAllowed() ? row(historyButton) : row();
     const frame = current();
-    if (user && frame) actions.append(button("黑名单", () => openConnections(frame, "blocked")));
+    if (user && frame && ordinaryAllowed()) actions.append(button("黑名单", () => openConnections(frame, "blocked")));
     const head = row(identity, actions);
     head.classList.add("community-profile-top");
     header.append(head);
     if (profile && frame) header.append(profileCounts(frame, profile, true));
+    if (profile?.interaction_paused) {
+      const notice = element("p", errorText({ code: "interaction_paused" }), "community-status");
+      notice.setAttribute("role", "status");
+      header.append(notice);
+    }
     header.append(mineTabs(tab));
     box.append(header);
   }
@@ -1964,6 +2106,12 @@ export function mountCommunity(root: HTMLElement, options: {
       if (!account) return;
       const link = await store.link(account.id, source.note.id);
       if (!isCurrent(from)) return;
+      if (link && !ordinaryAllowed()) {
+        const draft = (await store.drafts(account.id)).find(item => item.noteId === source.note.id);
+        if (draft && isCurrent(from)) openComposer(draft, source);
+        else from.error = errorText({ code: "policy_confirmation_required" });
+        return;
+      }
       if (link) {
         const post = await withSession(from, () => service.detail(link));
         if (!isCurrent(from)) return;
@@ -1994,8 +2142,8 @@ export function mountCommunity(root: HTMLElement, options: {
     try {
       const expected = visit;
       const from = showingNotes() ? current() : undefined;
-      const session = await services.auth.getSession().catch(() => ({ user: null }));
-      if (expected !== visit) return;
+      const session = await services.auth.getSession().catch(() => null);
+      if (!session || expected !== visit) return;
       setUser(session.user);
       const account = await requireUser(from);
       if (!account) return;
@@ -2064,7 +2212,20 @@ export function mountCommunity(root: HTMLElement, options: {
     box.dataset.screen = embedded ? "local-notes" : frame.kind;
     root.classList.toggle("community-notes-active", Boolean(embedded));
     if (!embedded) parkNotes();
-    switch (frame.kind) {
+    const paused = !ordinaryAllowed();
+    const localFrame = frame.kind === "mine" || frame.kind === "note" || frame.kind === "compose";
+    if (paused && !localFrame) {
+      if (user?.banned) {
+        box.append(element("h1", "账号已封禁"), element("p", banAppealText, "community-status"));
+      } else {
+        const title = !connectionEnabled ? "本机社区联网已暂停" : user?.policyStatus === "withdrawn" ? "已撤回境外数据同意" : user?.policyStatus === "needs_confirmation" ? "需要重新确认当前协议" : "暂无法核实账号确认状态";
+        box.append(element("h1", title), element("p", "登录状态下的社区浏览及新增互动已暂停。可以在「设置 → 账号」查看确认状态与已有内容的权益处理方式。", "community-status"),
+          element("p", policyRightsText, "community-status"));
+      }
+      box.append(button("查看本机心得", () => openMine("notes")));
+      if (user) box.append(button("查看本机草稿", () => openMine("drafts")));
+      else if (connectionEnabled) box.append(button("重试读取账号状态", () => void activate()));
+    } else switch (frame.kind) {
       case "home":
       case "search":
       case "posts":
@@ -2078,6 +2239,7 @@ export function mountCommunity(root: HTMLElement, options: {
         box.append(paintComposer(frame.state, {
           invoke, service, store, onBack: back, onAbandon: back, onPublished: id => published(frame, id),
           active: () => isCurrent(frame), render: () => rerender(frame),
+          ordinaryAllowed,
           authenticate: operation => withSession(frame, operation),
         }));
         break;
@@ -2086,7 +2248,7 @@ export function mountCommunity(root: HTMLElement, options: {
     }
     const workspace = box.querySelector(".community-local-workspace");
     if (embedded && workspace) {
-      embedded.setCommunityWorkspace?.({ write: start => gated(frame, () => start()) });
+      embedded.setCommunityWorkspace?.({ write: start => { if (ordinaryAllowed()) gated(frame, () => start()); else start(); } });
       embedded.root.classList.remove("hidden");
       workspace.append(embedded.root);
     }
@@ -2142,5 +2304,5 @@ export function mountCommunity(root: HTMLElement, options: {
     bell?.focus();
   });
 
-  return { activate, leave, openCompanySearch, openFromNote, showLocalNotes };
+  return { activate, leave, openCompanySearch, openFromNote, showLocalNotes, setConnectionEnabled };
 }

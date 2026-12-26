@@ -34,6 +34,10 @@ insert into public.platform_media (id, profile_id, post_id, position) values
     ('20000000-0000-4000-8000-000000000001', null, '10000000-0000-4000-8000-000000000001', 1),
     ('20000000-0000-4000-8000-000000000002', null, '10000000-0000-4000-8000-000000000002', 1),
     ('20000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004', null, null);
+-- The test object must have the same real reservation as an ordinary upload.
+select public.platform_community_prepare('00000000-0000-4000-8000-000000000001',
+    '20000000-0000-4000-8000-000000000010','access-fixture',
+    array['20000000-0000-4000-8000-000000000001'::uuid],10);
 insert into storage.objects (bucket_id, name)
 values ('platform-post-images', '20000000-0000-4000-8000-000000000001');
 -- Deliberately broad rules to prove the platform storage guard wins and remains scoped to these buckets.
@@ -234,9 +238,9 @@ begin
     insert into public.platform_account_details (user_id) values (quota_user);
     for i in 1..8 loop
         if not public.platform_issue_challenge(gen_random_uuid(), 'register', 'fixture-' || i,
-            null, 'digest', 'test', 10) then raise exception 'Registration share too small'; end if;
+            null, 'digest', 'overseas-data-v1', 10) then raise exception 'Registration share too small'; end if;
     end loop;
-    if public.platform_issue_challenge(gen_random_uuid(), 'register', 'fixture-9', null, 'digest', 'test', 10)
+    if public.platform_issue_challenge(gen_random_uuid(), 'register', 'fixture-9', null, 'digest', 'overseas-data-v1', 10)
         then raise exception 'Registration used reserved deletion capacity'; end if;
     if not public.platform_issue_challenge(gen_random_uuid(), 'delete', 'fixture-alice', alice, 'digest', null, 10)
         then raise exception 'Deletion could not use reserved capacity'; end if;
@@ -275,14 +279,14 @@ declare
     stale constant uuid := gen_random_uuid();
     replacement constant uuid := gen_random_uuid();
 begin
-    if not public.platform_issue_challenge(original, 'register', recipient, null, 'old-code', 'test', 100)
+    if not public.platform_issue_challenge(original, 'register', recipient, null, 'old-code', 'overseas-data-v1', 100)
         then raise exception 'Original send was not reserved'; end if;
-    if public.platform_issue_challenge(gen_random_uuid(), 'register', recipient, null, 'extra-code', 'test', 100)
+    if public.platform_issue_challenge(gen_random_uuid(), 'register', recipient, null, 'extra-code', 'overseas-data-v1', 100)
         then raise exception 'Registration recipient cooldown failed'; end if;
     update platform_private.account_challenges set created_at = clock_timestamp() - interval '61 seconds'
     where id = original;
 
-    if not public.platform_issue_challenge(failed, 'register', recipient, null, null, 'test', 100)
+    if not public.platform_issue_challenge(failed, 'register', recipient, null, null, 'overseas-data-v1', 100)
         then raise exception 'Replacement send was not reserved'; end if;
     perform public.platform_cancel_challenge(failed);
     if not public.platform_verify_challenge(original, 'register', recipient, null, 'old-code', 'old-ticket')
@@ -290,11 +294,11 @@ begin
     update platform_private.account_challenges set created_at = clock_timestamp() - interval '61 seconds'
     where id = failed;
 
-    if not public.platform_issue_challenge(stale, 'register', recipient, null, null, 'test', 100)
+    if not public.platform_issue_challenge(stale, 'register', recipient, null, null, 'overseas-data-v1', 100)
         then raise exception 'Delayed send was not reserved'; end if;
     update platform_private.account_challenges set created_at = clock_timestamp() - interval '61 seconds'
     where id = stale;
-    if not public.platform_issue_challenge(replacement, 'register', recipient, null, null, 'test', 100)
+    if not public.platform_issue_challenge(replacement, 'register', recipient, null, null, 'overseas-data-v1', 100)
         then raise exception 'Latest send was not reserved'; end if;
     if public.platform_activate_challenge(stale, 'stale-code')
         then raise exception 'Delayed send replaced a newer reservation'; end if;
@@ -320,7 +324,7 @@ declare
 begin
     if public.platform_registration_blocked(fingerprint) then raise exception 'Unexpected prior ban'; end if;
     insert into platform_private.account_challenges (id, purpose, recipient_key, consent_version, ticket_hash, claim)
-    values (challenge, 'register', 'ban-fixture', 'test', 'ticket', operation);
+    values (challenge, 'register', 'ban-fixture', 'overseas-data-v1', 'ticket', operation);
     metadata := jsonb_build_object('resume_registration', jsonb_build_object('id', challenge,
         'operation', operation, 'recipient', 'ban-fixture', 'nickname', 'Restored', 'email_fingerprint', fingerprint));
 

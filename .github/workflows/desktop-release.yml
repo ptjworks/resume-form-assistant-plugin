@@ -96,6 +96,12 @@ jobs:
               || { echo "正式版 tag $TAG 指向的提交不在 main 上" >&2; exit 1; }
           fi
 
+      # Tagged builds can become public releases. Keep unapproved platform text
+      # and the unfinished consent-record contract out of those releases.
+      - name: Require approved platform agreements
+        if: github.ref_type == 'tag'
+        run: node desktop/scripts/check-desktop-release.js --require-policy-approval
+
       # Cargo.lock 过期时这一步会失败，而不是让构建悄悄改锁文件：
       # 「可复现构建」的前提是锁文件说了算。
       - name: Check Cargo.lock is current
@@ -118,6 +124,26 @@ jobs:
           RESUME_USAGE_METRICS_RELEASE_BUILD: ${{ steps.release-metadata.outputs.metrics_ready }}
           RESUME_USAGE_METRICS_ENDPOINT: ${{ steps.release-metadata.outputs.metrics_endpoint }}
         run: npm run tauri build -- --target ${{ matrix.rust-target }} --bundles ${{ matrix.bundles }}
+
+      # 源码里的密钥扫描（test.yml）扫不到别的渠道带进来的值（CI 变量、build.rs）。
+      # 这里对编译出来的可执行文件再扫一遍：安装包本身是压缩的，扫它没有意义。
+      - name: Reject privileged Supabase keys in the built executable
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="desktop/src-tauri/target/${{ matrix.rust-target }}/release"
+          found=0
+          for file in "$dir/resume-pro-desktop" "$dir/resume-pro-desktop.exe"; do
+            if [ -f "$file" ]; then
+              node services/platform/check-client-keys.mjs "$file"
+              found=$((found + 1))
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "找不到编译出来的可执行文件，没法扫描" >&2
+            exit 1
+          fi
 
       - name: Diagnostic install and launch Windows candidate (not acceptance)
         if: matrix.name == 'windows-x64'
@@ -171,7 +197,7 @@ jobs:
 
   release:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -217,22 +243,36 @@ jobs:
             if [ "$kind" = "beta" ]; then
               echo "## 这是测试版（beta）"
               echo
-              echo "测试版用来提前试用新功能，**可能有严重问题**。它和正式版共用同一份数据和同一个安装位置：装上就是覆盖升级。测试版可能会升级数据库结构，升级之后**无法回到正式版**——正式版会拒绝打开被更新过的数据库，只能从升级前自动做的备份里恢复。没有把握的话请用正式版。"
+              echo "请使用独立系统账号或虚拟机，只使用虚构资料。**测试版和正式版共用安装位置及数据目录**，直接安装会覆盖正式版。请先备份。数据库升级后可能无法回到正式版，需要在隔离环境恢复升级前的备份。"
+              echo
+              notes="docs/release-notes/$TAG.md"
+              if [ -f "$notes" ]; then
+                cat "$notes"
+                echo
+              fi
+              echo "## 安装提示"
+              echo
+              echo "Windows x64 请选择 EXE，Apple 芯片 Mac 请选择 DMG。Windows 包没有发布者签名，macOS 包使用临时签名，未经 Apple 公证。如果系统拦截安装或启动，请停止操作并记录提示，保留系统安全设置。"
+              echo
+              echo "配套扩展请用本页的 ZIP。解压后，在独立的 Chrome 或 Edge 测试配置中启用开发者模式，加载解压目录。请先查看所有网站访问、脚本注入和本机通信等权限提示。商店版本另行发布。"
+              echo
+              echo "后续测试版及从测试版回到正式版均需手动下载安装。反馈请附系统与浏览器版本、安装包文件名及复现步骤，隐去邮箱、验证码和简历内容。"
+              echo
+            else
+              echo "## macOS 使用 ad-hoc 签名"
+              echo
+              echo "我们还没有 Apple Developer ID 证书。macOS 安装包使用 ad-hoc 签名来保证 App 包结构完整，但 Gatekeeper 无法据此验证发布者身份，所以："
+              echo
+              echo "- **Windows**：SmartScreen 会弹蓝色拦截页，要点「更多信息 → 仍要运行」。"
+              echo "- **macOS**（仅 Apple Silicon）：右键点 DMG 选「打开」；把 App 拖进「应用程序」之后，**第一次启动还要再右键点 App 选一次「打开」**。较新的 macOS 会把这个入口放在「系统设置 → 隐私与安全性」里的「仍要打开」。"
+              echo
+              echo "这不是绕过系统保护的窍门，而是没有 Developer ID 时的正常表现。请不要去执行 \`xattr\` 之类降低整机安全性的命令；介意的话请等有 Developer ID 签名的版本。"
+              echo
+              echo "## 浏览器扩展"
+              echo
+              echo "浏览器扩展优先从 Chrome 商店安装。若商店不可用或需要手动安装，这个 Release 里也有一份 \`wangshen-kuaitian-plugin-*.zip\`：解压后，在 Chrome 或 Edge 的扩展页打开「开发者模式」，用「加载已解压的扩展程序」选中解压出来的文件夹。ZIP 文件名是插件版本，可能与桌面版本不同。桌面设置页的「连接浏览器」可以跳到商店页，也可以打开本页下载插件包。"
               echo
             fi
-            echo "## macOS 使用 ad-hoc 签名"
-            echo
-            echo "我们还没有 Apple Developer ID 证书。macOS 安装包使用 ad-hoc 签名来保证 App 包结构完整，但 Gatekeeper 无法据此验证发布者身份，所以："
-            echo
-            echo "- **Windows**：SmartScreen 会弹蓝色拦截页，要点「更多信息 → 仍要运行」。"
-            echo "- **macOS**（仅 Apple Silicon）：右键点 DMG 选「打开」；把 App 拖进「应用程序」之后，**第一次启动还要再右键点 App 选一次「打开」**。较新的 macOS 会把这个入口放在「系统设置 → 隐私与安全性」里的「仍要打开」。"
-            echo
-            echo "这不是绕过系统保护的窍门，而是没有 Developer ID 时的正常表现。请不要去执行 \`xattr\` 之类降低整机安全性的命令；介意的话请等有 Developer ID 签名的版本。"
-            echo
-            echo "## 浏览器扩展"
-            echo
-            echo "浏览器扩展优先从 Chrome 商店安装。若商店不可用或需要手动安装，这个 Release 里也有一份 \`wangshen-kuaitian-plugin-*.zip\`：解压后，在 Chrome 或 Edge 的扩展页打开「开发者模式」，用「加载已解压的扩展程序」选中解压出来的文件夹。ZIP 文件名是插件版本，可能与桌面版本不同。桌面设置页的「连接浏览器」可以跳到商店页，也可以打开本页下载插件包。"
-            echo
             echo "## 核对下载到的文件"
             echo
             echo "每个安装包和插件 zip 旁边都有一份 \`.sha256\`。Windows PowerShell：\`Get-FileHash 文件名\`；macOS：\`shasum -a 256 文件名\`。"
@@ -255,6 +295,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+
+      - name: Verify complete release assets and checksums
+        run: node desktop/scripts/check-desktop-release.js --assets dist-release --require-complete-release
 
       # 用 runner 自带的 gh，不再引入一个拿着 contents: write 的第三方 action。
       - name: Create release

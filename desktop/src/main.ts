@@ -2,7 +2,7 @@ import "./attachments.css";
 import "./discovery.css";
 import "./mailbox.css";
 import "./notes/notes.css";
-import { getPlatformServices } from "./platform/registry.ts";
+import { configurePlatformServices, getPlatformServices } from "./platform/registry.ts";
 import { mountNotes, type NotesApplication } from "./notes/view.ts";
 import { countCompanyNotes, type CompanyFolder, type CompanyNote } from "./notes/company.ts";
 import { installFrontendErrors } from "./feedback.ts";
@@ -59,6 +59,10 @@ import {
 } from "./todos.ts";
 import { bootPlatform } from "./platform/boot.ts";
 import { mountPlatformAccount } from "./platform/account-ui.ts";
+import { createRemoteCommunity } from "./platform/community.ts";
+import { configReader, createFeatureSwitch } from "./platform/feature-switch.ts";
+import { mountNetworkChoice } from "./platform/network-ui.ts";
+import type { NetworkChoice } from "./platform/types.ts";
 import "./platform/account.css";
 import { describeDialogError, factList, fragment, openSettingsDialog, paragraph } from "./settings-dialog.ts";
 
@@ -90,6 +94,7 @@ const chromeInput = input("chrome-id");
 mountAiSettings(must("ai-settings"), invoke ?? null);
 const edgeInput = input("edge-id");
 const settingsNavigation = mountSettingsNavigation(must("view-settings"), (name) => {
+  if (name === "account" && networkChoice.configured && !networkChoice.permitted) void networkChoice.choose();
   if (name === "data") void showBackup().catch(() => {});
   else leaveBackup();
 });
@@ -209,9 +214,17 @@ must("cloud-auto-open").addEventListener("click", async () => {
 
 routeButtons.forEach((btn) => {
   btn.addEventListener("click", async () => {
+    if (btn.dataset.route === "community" && !community && networkChoice.configured) {
+      if (networkChoice.needsCommunityChoice && !await networkChoice.choose()) return;
+      if (!community) {
+        if (networkChoice.permitted && await navigate("settings")) settingsNavigation.select("account");
+        return;
+      }
+    }
     const enteringCommunity = btn.dataset.route === "community" && views.community.classList.contains("hidden");
     const enteringNotes = btn.dataset.route === "notes" && views.notes.classList.contains("hidden");
     if (!(await navigate(btn.dataset.route))) return;
+    featureSwitch.retryPending();
     if (enteringNotes) void notes.activate();
     if (enteringCommunity) void community?.activate();
     // 待办的逾期汇总要在进入视图时算一次，不能在启动时就把它消费掉。
@@ -788,24 +801,51 @@ helpGuideButton?.addEventListener("click", () => onboarding.openGuide());
 document.getElementById("btn-replay-onboarding")?.addEventListener("click", () => onboarding.openWizard(0));
 isOnboardingOpen = () => onboarding.isOpen();
 
-/** 启动：先过平台步骤（显示开关、启动闸门），再走原有的启动流程。不用顶层 await。 */
-async function boot() {
-  const accountListen = events?.listen;
-  const account = await mountPlatformAccount(
-    document,
-    invoke,
-    accountListen
-      ? (dismiss) => { void accountListen("platform-account-dismiss", dismiss).catch(() => {}); }
-      : undefined,
-    async () => {
-      if (await navigate("settings")) settingsNavigation.select("account");
-    },
-  ).catch(() => {});
-  const services = getPlatformServices();
-  if (account && invoke && services.capabilities.communityRemoteEnabled) {
+type PlatformAccountHandle = NonNullable<Awaited<ReturnType<typeof mountPlatformAccount>>>;
+type CommunityHandle = ReturnType<typeof import("./community/view.ts").mountCommunity>;
+const notesTab = () => document.querySelector<HTMLButtonElement>('.nav [data-route="notes"]');
+const networkChoice = mountNetworkChoice(document, invoke, () => featureSwitch.refresh());
+
+/**
+ * 账号和社区由远端开关控制（#606）：启动时按缓存里的值挂载，之后开关变化时收到事件再切换。
+ * 两者各最多挂一次；关掉只是收起入口并把「心得」还回来，重新打开时再显示。
+ */
+const featureSwitch = createFeatureSwitch<PlatformAccountHandle, CommunityHandle>(document, {
+  readConfig: configReader(invoke),
+  mountAccount: async () => {
+    const accountListen = events?.listen;
+    let enabled = true;
+    const account = await mountPlatformAccount(
+      document,
+      invoke,
+      accountListen
+        ? (dismiss) => { void accountListen("platform-account-dismiss", dismiss).catch(() => {}); }
+        : undefined,
+      async () => {
+        if (!enabled || !(await navigate("settings"))) return;
+        if (enabled) settingsNavigation.select("account");
+      },
+    );
+    if (!account) return;
+    return {
+      ...account,
+      setEnabled(next: boolean, choice?: NetworkChoice) {
+        const focusSettings = !views.settings.classList.contains("hidden") && views.settings.contains(document.activeElement);
+        enabled = next;
+        account.setEnabled(next, choice);
+        if (!next && choice === undefined && must("settings-tab-account").getAttribute("aria-selected") === "true") {
+          settingsNavigation.select("ai", focusSettings);
+        }
+      },
+    };
+  },
+  mountCommunity: async (account) => {
+    if (!invoke) throw new Error("no host");
     const { mountCommunity } = await import("./community/view.ts");
-    community = mountCommunity(views.community, {
-      invoke, services, requestLogin: account.requestLogin,
+    // 账号界面是在社区还关着时挂上的话，社区服务还是本机的那份，这里换成连服务器的。
+    configurePlatformServices({ ...getPlatformServices(), community: createRemoteCommunity(invoke) });
+    return mountCommunity(views.community, {
+      invoke, services: getPlatformServices(), requestLogin: account.requestLogin,
       enterFromNotes: () => views.notes.classList.contains("hidden") ? Promise.resolve(false) : navigate("community"),
       returnToNotes: () => void navigate("notes"),
       localNotes: {
@@ -814,9 +854,58 @@ async function boot() {
       },
       editLocalNote: id => community?.showLocalNotes(() => notes.editFromCommunity(id)),
     });
-    const formerNotesTab = document.querySelector<HTMLButtonElement>('.nav [data-route="notes"]');
-    if (formerNotesTab) formerNotesTab.hidden = true;
-  }
+  },
+  pauseCommunity: handle => { handle.setConnectionEnabled(false); },
+  configChanged: config => networkChoice.update(config),
+  showCommunity: (handle) => {
+    handle.setConnectionEnabled(true);
+    // 用户正停在独立的「心得」页（社区关着时的样子）：不在他眼前把页面换掉，等他离开再显示。
+    if (!views.notes.classList.contains("hidden") && !views.community.contains(views.notes)) return false;
+    community = handle;
+    const tab = notesTab();
+    if (tab) tab.hidden = true;
+    return true;
+  },
+  retireCommunity: async (handle) => {
+    if (routeChange) return false;
+    const inCommunity = !views.community.classList.contains("hidden");
+    // 心得编辑器正嵌在社区页里：先走和切页一样的离开确认（草稿在本机草稿库里，不会丢）。
+    if (views.community.contains(views.notes)) {
+      routeChange = notes.confirmLeave();
+      try {
+        if (!(await routeChange)) return false;
+      } finally {
+        routeChange = null;
+      }
+    }
+    // leave() 会把心得页放回原来的位置。先清掉 community，showRoute 才不会再把「心得」算成「社区」。
+    handle.leave();
+    community = undefined;
+    const tab = notesTab();
+    if (tab) tab.hidden = false;
+    if (inCommunity) {
+      showRoute("notes");
+      void notes.activate();
+    }
+    return true;
+  },
+});
+
+must("platform-account-open").addEventListener("click", event => {
+  if (!networkChoice.configured || networkChoice.accountOpen) return;
+  event.stopImmediatePropagation();
+  void (async () => {
+    if (!networkChoice.permitted && !await networkChoice.choose()) return;
+    if (networkChoice.accountOpen) { must("platform-account-open").click(); return; }
+    if (await navigate("settings")) settingsNavigation.select("account");
+  })();
+}, true);
+
+/** 启动：先过平台步骤（显示开关、启动闸门），再走原有的启动流程。不用顶层 await。 */
+async function boot() {
+  // 先订阅再读，事件和读取都走同一个队列，读的永远是 Rust 里最新的值。
+  featureSwitch.watch(events?.listen ? (name, handler) => events.listen!(name, () => handler()) : undefined);
+  await featureSwitch.refresh();
   await bootPlatform(document);
   showRoute("applications");
   // 插件要打开的页面由桌面记着，这里取。冷启动时请求比页面先到，光靠事件会丢（#183）。

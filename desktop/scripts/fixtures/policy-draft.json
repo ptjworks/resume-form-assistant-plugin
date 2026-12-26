@@ -1,0 +1,12 @@
+{
+  "confirmedBy": null,
+  "documents": {
+    "userAgreement": { "status": "draft", "version": null, "sha256": null },
+    "privacyPolicy": { "status": "draft", "version": null, "sha256": null },
+    "overseasNotice": { "status": "draft", "version": null, "sha256": null },
+    "communityRules": { "status": "draft", "version": null, "sha256": null }
+  },
+  "registration": { "status": "pending", "consentVersion": null },
+  "community": { "status": "pending", "rulesVersion": null },
+  "testVersions": { "registration": "overseas-data-v1", "community": "community-rules-v1" }
+}

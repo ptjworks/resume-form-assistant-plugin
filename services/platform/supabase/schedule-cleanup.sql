@@ -1,4 +1,6 @@
 -- Run once in the target database after setting the Edge and Vault secrets.
+-- Each minute platform-cleanup recycles media files and purges operation records,
+-- moderator log entries and closed reports older than platform_private.record_retention().
 begin;
 create extension if not exists pg_cron;
 create extension if not exists pg_net with schema extensions;

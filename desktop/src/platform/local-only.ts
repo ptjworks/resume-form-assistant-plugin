@@ -57,6 +57,7 @@ function localCommunity(): CommunityService {
     detail: () => unavailable("帖子详情"),
     image: () => unavailable("查看图片"),
     rules: () => unavailable("社区规范"),
+    requestStatus: () => unavailable("核对提交结果"),
     save: () => unavailable("保存帖子"),
     delete: () => unavailable("删除帖子"),
   };

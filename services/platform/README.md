@@ -18,10 +18,119 @@
 | `POST platform-interactions` | 校验会话，提交或删除评论、标记提醒已读、投票和设置点赞 |
 | `GET platform-media` | 校验会话和图片可见性，签发临时路径 |
 | `POST platform-media` | 校验用户会话，其他上传能力暂未接入 |
-| `POST platform-moderation` | 校验管理员身份，提供举报列表、原文、图片及处置操作 |
-| `POST platform-delete-account` | 核验会话和注销验证码，删除账号与头像 |
+| `POST platform-moderation` | 校验管理员身份，提供举报处理、申诉和个人信息删除请求登记 |
+| `POST platform-delete-account` | 核验会话及注销验证码，持久记录已确认的注销，再清理头像和账号 |
 
 需要登录的入口通过 Supabase Auth 实时核验 Bearer token。业务操作尚未接入时统一返回 `501`。账号删除后保留帖子、评论、投票和点赞汇总，同时移除原账号关联。注销流程在 Auth 删除前通过 Storage API 清理头像文件。
+
+## 服务端发布门禁（#606）
+
+`platform_private.release_state` 的注册、社区两项独立，首次部署默认全关。缺行时也默认关闭。仅数据库维护者可操作，普通账号及 Edge Functions 的 `service_role` 都无权直接修改这张表。Cloudflare 远端开关负责桌面入口，服务端门禁负责真正的 API 权限。维护期间应保持桌面账号入口可用，以便已有账号登录、注销，及从已知内容 ID 请求删除或举报。社区浏览关闭后帖子界面会收起，用户仍可从「设置 → 隐私与关于」向 `contact@19991107.xyz` 提出请求。
+
+在正式项目确认身份和目标后，维护者可通过 SQL Editor 暂停社区或同时暂停注册。
+
+```sql
+update platform_private.release_state set community_enabled = false;
+-- 若同时暂停注册：
+update platform_private.release_state set registration_enabled = false, community_enabled = false;
+select registration_enabled, community_enabled from platform_private.release_state;
+```
+
+关闭后普通游客预览、登录用户的 Data API 读表/RPC 和媒体签名均关闭；所有普通发布和互动写入在最终数据库事务再次核对。已持有写锁的短事务在关闭生效前完成，已经返回或正在传输的数据无法撤回，既有媒体签名最多持续原定 60 秒。关闭注册会撤销尚未完成的验证码和验证票据；重开时还会撤销关闭期间从备份恢复的旧票据。已在途的邮件有可能送达，但不能完成新的注册。账号登录、注销、作者删除、举报、管理员与清理 API 保留。
+
+当前支持两项独立的关闭、限定测试名单、公开三种模式。正式受控验收只使用专用合成测试邮箱，不临时向公网打开普通社区或注册。本机 CI 在验收默认关闭之后只打开隔离堆栈供原功能测试，随后关闭两项并验收限定名单。
+
+#### 封号与客服申诉
+
+封号后，用户不能修改昵称和头像、恢复默认头像、浏览或操作在线社区。公开和限定模式均执行这项限制。互动暂停与封号分别处理。本机功能、退出登录、注销和撤回同意保留。管理员须核对原来信与申请人身份，按申诉或个人信息请求处理。提交移除头像请求不会自动解除封禁，重新确认同意也不会自动解封。
+
+## 限定正式预发布名单
+
+`registration_enabled` 和 `community_enabled` 为 `false` 时必定关闭。为 `true` 时，分别用 `registration_restricted`、`community_restricted` 决定是否限定；限定名单为空时默认拒绝，最多各 32 项。名单保存在非公开的 `platform_private.release_state`，普通客户端及 Edge 的 `service_role` 都不能读取或修改列表。管理员身份本身不具有普通社区资格。
+
+1. 维护者确认使用专用合成邮箱（不得使用真实用户或实际管理员邮箱），在自己的可信本机内存计算注册 recipient key。公式为 `email.trim().toLowerCase()`，以现有 `PLATFORM_ACCOUNT_OTP_KEY` 的 UTF-8 字节作 HMAC-SHA-256 密钥，以 `email:` 加规范化邮箱的 UTF-8 字节为消息，得到 64 字符小写十六进制摘要。维护者可对 ASCII 合成邮箱用以下无回显终端计算。原始邮箱和密钥不进入 SQL、聊天、仓库或测试日志；只把计算出的摘要录入私有 SQL 配置。
+
+   ```sh
+   python3 - <<'PY'
+   from getpass import getpass
+   import hashlib, hmac
+   address = getpass('专用合成邮箱: ').strip().lower()
+   if not address.isascii(): raise SystemExit('请使用 ASCII 合成邮箱')
+   key = getpass('现有 OTP 密钥: ')
+   if len(key) < 32: raise SystemExit('密钥长度不合规')
+   print(hmac.new(key.encode('utf-8'), ('email:' + address).encode('utf-8'), hashlib.sha256).hexdigest())
+   PY
+   ```
+
+2. 维护者通过目标项目的私有 SQL Editor 配置名单。占位符需替换为上一步的专用摘要，不能将实际值提交。本轮先只允许名单注册，社区保持限定模式且暂无批准账号。
+
+   ```sql
+   update platform_private.release_state set
+       registration_enabled = true, registration_restricted = true,
+       registration_recipient_keys = array['<测试摘要>']::text[],
+       community_enabled = true, community_restricted = true,
+       community_user_ids = '{}';
+   ```
+
+3. 专用测试邮箱走正常验证码注册流程。限定注册时，所有合法发码请求在核对全局开关、地址格式和四项确认后，统一返回随机挑战 ID 和重发等待时间。针对邮箱的资格判断、限流、投递和启用验证码由 Supabase 的 `EdgeRuntime.waitUntil` 托管，回执不表示已送达。若运行环境缺少后台任务能力，限定发码统一暂停。部署验收须确认请求返回后后台任务能执行完成，模拟邮件服务失败和撤销资格后仍无有效挑战。开放注册和注销的发码保留同步错误反馈。限定测试只使用专用合成邮箱维护名单，不应把该模式当作面向真实用户的完整抗枚举机制。注册本身不会给社区资格。维护者在注册完成后及时（验证码挑战原有的十分钟窗口内）由对应私有摘要查到完成登记的 Auth UUID，确认是刚完成验证的预定合成邮箱，随后显式批准。查询与审批均无需邮箱明文。已存在但未经过限定注册验证的账号、真实管理员、旧的或恢复来的登记均没有此批准资格；登记已过期时应使用新的专用合成邮箱重新完成受控登记，而不是手工直接追加 UUID。
+
+   ```sql
+   select completed_user from platform_private.account_challenges
+   where recipient_key = '<测试摘要>' and restricted_admission_eligible
+       and completed_user is not null and not cancelled and expires_at > clock_timestamp();
+   select platform_private.approve_restricted_community('<已核实的测试 UUID>'::uuid, '<测试摘要>');
+   ```
+
+4. 撤销注册名单或普通社区资格时分别使用 `array_remove`，不要改动原始邮箱/密钥。任何注册门禁状态或邮箱名单变化会取消全部未完成注册验证码、验证票据和认领。任何社区门禁状态或 UUID 名单变化会作废旧的未提交发布预留，请用新请求重新发布。实际 Auth 邮箱改绑、取消确认或注销会原子撤销该 UUID 的资格和旧注册批准证据，改回旧邮箱、删除后用同邮箱重建都不能继承资格。
+
+   ```sql
+   update platform_private.release_state set
+       registration_recipient_keys = array_remove(registration_recipient_keys, '<待撤销测试摘要>');
+   update platform_private.release_state set
+       community_user_ids = array_remove(community_user_ids, '<待撤销测试 UUID>'::uuid);
+   ```
+
+   结束受控验收时保持注册与社区均关闭，并清空两份名单。已经发出的验证码邮件无法撤回，但撤权后的验证、认领和 Auth 提交不能继续；既有签名图片地址最多继续原定 60 秒，正在签名的普通请求会在返回前再次核对资格。已经发出或正在传输的浏览响应无法撤回。
+
+### 备份恢复
+
+恢复必须在与公众隔离的项目完成。`release_state` 是迁移种子表，包含该表的备份按现有种子恢复流程处理（必要时按已批准的 `RESTORE_TRUNCATE=1` 流程）；即使备份源为全开，`COPY` 导入时也强制设为全关，包括恢复会话使用 `session_replication_role=replica` 的情况。旧备份未包含该表时，目标迁移的种子保持默认关闭。还原数据库后应查询两项均为 `false`、限定标志均为 `false`、两份名单为空，继续注销台账及图片恢复验收；不要在验收结束前开启门禁。旧列 COPY 和包含新列的 COPY 都清空名单与标志，恢复的已完成注册记录也失去受控批准证据。注册门禁重新开启的事务会撤销恢复来的未完成注册票据。
+
+## 注册政策登记及独立确认（#606）
+
+正式政策与发布门禁独立。`platform_private.policy_documents` 由数据库 owner 在维护者确认对外文案后登记文档版本、SHA-256、可追溯的文本来源和真实确认记录。用 `review_ref` 引用维护者确认记录，单独保留适用的法律依据和审核材料。相同文档版本不可覆盖哈希，也不能删除历史证据所用文本。`policy_registration_sets` 把批准的用户协议、隐私政策、独立境外数据告知绑定为不可变注册集合。年满 18 周岁是独立本人自我声明，其声明文本版本和摘要对应已批准的用户协议；它不是实际年龄核验，服务不收生日、身份证、人脸或第三方实名材料。当前尚没有实际专业批准元数据，不能把测试或审阅稿登记成正式批准数据。
+
+维护者在 `policy_activation` 上以已批准集合版本显式打开正式注册合同，社区规则也须有已批准版本且当前完整注册集合存在。仅暂停新注册时应关闭独立的发布 `registration_enabled` 门禁，保留已批准合同指针。默认两个合同指针都是空，正式正常注册不能由 v1 请求或仅客户端 manifest 绕过。
+
+注册发码前客户端明确提交四项独立 action 的自述值和对应版本、摘要；服务器比较当前批准集合的完全一致绑定，只有匹配才预留验证码发送额度。验证码挑战及验证、认领、最终 Auth 插入都复验有效集合。正式注册在同一 Auth 事务写入四条私有 `registration_policy_consents` 证据，保存账号 UUID、集合、行动、文档键及版本/摘要和服务器收到独立确认的时间（不是对实际年龄或每次客户端点击时刻的核验）。现有 v1 记录不回填为正式证据。最终证据按现有账号注销策略删除，未完成挑战的临时政策绑定随挑战清理，过期绑定由清理任务分批移除。政策切换取消旧注册票据并清理待办绑定。已有账号登录、退出、注销、删除和举报等权利入口仍可用。
+
+第 26 项迁移将历史确认与当前权限分别保存。`account_policy_authority` 保留当前账号权利状态、随机 revision、实际完成确认的历史注册集合和授权 epoch。`account_policy_events` 追加真实注册、重签及撤回事件，绑定请求编号、前后 revision、实际确认文本和服务器处理时间。旧账号及旧 v1 流程不自动生成正式当前权限。客户端通过已验证身份的 `platform-account` 请求 `policy_status`、`policy_withdraw` 或 `policy_confirm`，状态和请求编号仅对应当前本人。撤回立即保留历史证据但关闭普通认证浏览及新增互动，仍保留登录、举报、申诉、本人删除、注销及恢复默认头像等入口。已有内容可由其他仍具有相应权限的用户照常浏览；被封禁或暂停互动另按既有处理规则。再次确认须独立提交当前批准的四项动作和完整版本摘要，服务端在同一事务更新权限及证据。陈旧请求通过 revision 和表示当次批准文本的 registration epoch 拒绝，重复请求只读当前状态。正式确认也受账号注销状态保护。
+
+任何已激活注册集合切换都更换展示 epoch 并撤销旧的待完成票据。只有维护者在 `policy_nonmaterial_compatibility` 明确登记两份已批准集合的有方向兼容关系及真实专业审核引用，才能在不涉及实质变更的切换时保持原授权 epoch。其他切换、进入或退出隔离测试、清空激活指针及恢复均重新生成授权 epoch。兼容切换不改写旧用户的真实确认文本，也不给已撤回账号恢复权限。正式事后撤回和重签操作仍需独立权利记录与专业审核安排。
+
+仅独立合成测试环境允许维护者显式设置 `policy_activation.test_enabled=true`，且测试合同与正式合同互斥。Edge Functions 还必须设置 `PLATFORM_POLICY_TEST_MODE=true`；缺少该隔离标志时即使数据库 test_enabled 开启，公开 Edge 也不允许测试 v1。service-role 的 legacy 注册 RPC 仅供受信任维护者在显式隔离 test mode 执行旧 v1 测试夹具，在正式或默认状态不可用于注册。生产项目不设置这一环境标志。还原数据库时保留不可变审批历史与正式证据，但 `COPY` 即使使用 replica 模式也会将 activation 的测试标志和两个合同指针清空，恢复后需重新审核激活，不复用旧票据。恢复的账号权限一律重新生成 revision 并清空旧授权 epoch，历史事件及已知撤回保留。即使重新启用相同批准文本，也须逐一按独立可信记录核对，无法核实的账号明确重新确认。当前正式独立记录尚未启用，逐账号对账流程尚未获审阅，不能以恢复数据或历史同意自动放行。
+
+恢复图片使用已关闭所有普通及限定门禁、关闭测试模式且无激活协议的隔离目标。新发帖图片在上传之前和 Storage 实际保存元数据时都核对有效的未完成请求、现行权限及对象预约。普通请求被撤回、退役或已提交后不能重新上传。历史图片恢复通过仅数据库 owner 有权调用的 `resume_backup_restore.grant_post_image_lease` 和 `release_post_image_lease`，针对准确的对象路径取得两分钟租约并释放。任何发布或政策状态切换都撤销租约。恢复不会新增帖子、媒体关联或投稿回执。旧于第 26 项迁移的恢复继续按原版本流程。
+
+### 独立权利记录传递（第 27 项迁移）
+
+`rights_journal_source` 默认为未配置。仅数据库 owner 能在公开及限定发布门禁全部关闭、名单清空、隔离测试和正式策略指针关闭的隔离状态首次启用明确的 `ledger_id` 和新的 `source_generation`。第 30 项迁移允许在发布门禁全部关闭、名单清空和隔离测试关闭的维护状态，直接将既有活动台账轮换为同一台账的新代际，保留现行已批准正式策略指针及账号授权 epoch，避免维护导致无关重签。首次启用、清空、删除来源或变更既有台账标识仍须完全隔离。`rights_journal_source_history` 保留已使用的代际，不能重新激活旧代际。已有真实记录仍保存在 `account_policy_events`，不补造之前的独立传递记录。新来源启用后的真实注册、确认或撤回在原事务追加 `rights_journal_delivery`，用户权利在数据库立即生效，不等待独立对象写入或回执。
+
+已启用独立台账时，注销删除 Auth 身份、现行权限及历史确认行。已送达行按原规则级联移除。尚未送达的活动事件在同一事务内只保留待签收的原事件，沿用原代际和请求编号，独立端核验成功并由发布任务提交回执后清除。长时间失败须人工排查，未完成前不能轮换来源。恢复的快照一律禁止重新投递，注销台账补删和授权核对仍须单独执行。部署第 31、32 项新增迁移前，需先核对私有备份工具、目标表结构、保留安排和历史快照的处理。
+
+独立传递由现有 `platform-cleanup` 每次最多处理 8 条未确认事件。只有当前数据库来源同时与 Edge 的以下配置完全匹配时才可传递，默认未配置的来源不会进行外部请求。
+
+| 配置 | 用途 |
+| --- | --- |
+| `PLATFORM_RIGHTS_JOURNAL_URL` | 经批准的独立 Worker 完整 HTTPS 地址，路径 `/v1/account-policy-events` |
+| `PLATFORM_RIGHTS_JOURNAL_LEDGER_ID` | 对应 Worker 的 32 位小写十六进制独立台账标识 |
+| `PLATFORM_RIGHTS_JOURNAL_SOURCE_GENERATION` | owner 已在当前库激活的来源 UUID |
+| `PLATFORM_RIGHTS_JOURNAL_HMAC_KEY` | 与其他台账及环境独立的 64 位小写十六进制传输签名密钥 |
+| `PLATFORM_RIGHTS_JOURNAL_TRUSTED_PUBLIC_KEYS` | 允许验签的 Ed25519 公钥 JSON 映射，键为原始公钥的 SHA-256 小写十六进制摘要，值为 32 字节原始公钥的小写十六进制表示，轮换时保留尚需验签的旧公钥 |
+
+传递正文以独立 Worker 的固定字段顺序和原事件的六位小数 UTC 时间序列化，服务核对完整正文及 Ed25519 签名回执后才记录独立送达。未送达或来源不符表现为清理任务未完成，允许重试但不改变既有账号权利，日志不写事件正文或签名密钥。独立服务临时不可用时继续记录本库待传递事件，保留当前数据库来源以免遗漏新发起的权利请求。变更或关闭旧来源前须先将仍在该来源的实际待传递记录全部确认送达，否则数据库拒绝变更。维护时直接切换至新的独立来源并同步发布者配置，经读回核对后再恢复普通门禁。无需为普通轮换清空现行正式策略指针。独立清理限于非现行且已核对的封存历史代际。旧来源已恢复且标记不可重传的历史记录不阻止新来源启用。
+
+恢复时数据快照内的来源指针强制为空，原快照的传递行保留回执和历史但均标为不可重传。仍需先核对独立注销台账及实际注销，再取得独立权利记录的可信来源截止点和完整签名链，按每一账号的实际前后 revision 及审核结论核对，不能按时间戳或对象列表顺序猜测最终状态。同一批传递可并发，回执抵达顺序无权决定用户的当前审核状态。未核实或缺失的账号必须重新明确确认。尚未实现从该独立记录自动恢复账号权限，不得据送达回执独自解开门禁。外部台账的保留期限、独立账号删除及清理对账操作，以及正式密钥、Worker 和桶的配置仍须专业审阅与正式授权。
 
 ## 本地验证
 
@@ -30,10 +139,34 @@
 ```sh
 node --test check-client-keys.test.mjs
 node check-client-keys.mjs
-npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts
+npx --yes deno@2.9.6 test supabase/functions/_shared/handlers.test.ts supabase/functions/_shared/cleanup.test.ts supabase/functions/_shared/rights-journal.test.ts
 npx --yes supabase@3.4.0 start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/release-gate.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/restricted-release.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/policy-registration.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/community-policy.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/account-policy.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/rights-journal.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/support-retention.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/interaction-hold-review.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/rights-journal-maintenance.sql
+# 后续功能测试只在隔离本机堆栈打开两项。
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.release_state set registration_enabled=true, community_enabled=true'
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.policy_activation set test_enabled=true'
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/access.sql
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/community.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/operation-log.sql
+# 最后在本机关闭两项，验证直接 REST 和云函数权利入口，不干扰前面的空日志检查。
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.release_state set registration_enabled=false, community_enabled=false'
+status_file=$(mktemp)
+npx --yes supabase@3.4.0 status -o json > "$status_file"
+npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost tests/release-gate-integration.ts "$status_file"
+npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/restricted-release-integration.ts "$status_file" --docker
+npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/policy-registration-integration.ts "$status_file" --docker
+npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/account-policy-integration.ts "$status_file" --docker
+npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/rights-journal-integration.ts "$status_file" --docker
+npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=docker tests/support-hold-review-integration.ts "$status_file" --docker
+rm -f "$status_file"
 npx --yes supabase@3.4.0 stop
 ```
 
@@ -50,7 +183,7 @@ npx --yes supabase@3.4.0 stop
 | `RESUME_PLATFORM_TEST_REGION` | 托管测试项目的实际区域，`singapore`、`tokyo` 或 `seoul` |
 
 1. 在独立测试项目应用账号迁移，然后部署 `platform-account` 和 `platform-delete-account` 云函数。
-2. 在 Supabase Dashboard 的 **Authentication → Email Templates → Magic Link** 中，将主题设为「ResumePro 登录验证码」，将正文替换为 [magic_link.html](supabase/templates/magic_link.html) 的内容并保存。`{{ .Token }}` 会显示六位验证码。已有账号的登录邮件使用该项目的 Supabase Auth SMTP。保持邮件登录开启、关闭公开注册，并设置验证码为 6 位、10 分钟有效、60 秒发送间隔。
+2. 在 Supabase Dashboard 的 **Authentication → Email Templates → Magic Link** 中，将主题设为「网申快填 登录验证码」，将正文替换为 [magic_link.html](supabase/templates/magic_link.html) 的内容并保存。`{{ .Token }}` 会显示六位验证码。已有账号的登录邮件使用该项目的 Supabase Auth SMTP。保持邮件登录开启、关闭公开注册，并设置验证码为 6 位、10 分钟有效、60 秒发送间隔。
 3. 用受控的真实邮箱，在开发版完成注册、重开应用确认会话、退出后用收到的六位码重新登录，再确认注销并在测试项目检查邮箱和头像已删除。
 
 新账号和注销的验证码邮件由云函数发出，配置 `PLATFORM_RESEND_API_KEY`、`PLATFORM_ACCOUNT_FROM` 和至少 32 字符的随机 `PLATFORM_ACCOUNT_OTP_KEY`。用于封禁邮箱识别的摘要也依赖最后这个密钥，测试和正式项目分别管理。轮换密钥前要保留历史封禁检查能力。验证码每分钟总投递量由 `PLATFORM_ACCOUNT_MAIL_PER_MINUTE` 控制，默认 10，最小值为 2。至少 1 个名额保留给注销，默认保留 2 个。
@@ -59,6 +192,17 @@ npx --yes supabase@3.4.0 stop
 
 后端 CI 的账号测试使用隔离 Supabase 和 Mailpit。测试内替代 Resend 发信请求，检查取消注册、提交注册、重名、改名、上传头像、注销和真实 Supabase 邮箱验证码登录。
 
+
+
+### 注销台账
+
+部署账号服务前，在独立私有 R2 台账的追加 Worker 配置好环境标识和签名密钥，然后给 Edge Functions 设置 `PLATFORM_DELETION_LEDGER_URL`（完整 HTTPS 地址，路径为 `/v1/account-deletions`）、`PLATFORM_DELETION_LEDGER_ID`（与 Worker 相同的 32 位小写十六进制台账标识）和 `PLATFORM_DELETION_LEDGER_KEY`（与 Worker 相同的 64 位小写十六进制签名密钥）。测试和正式环境分别使用自己的台账桶与签名密钥。
+
+验证码核验和注销准备完成后，`platform-delete-account` 会先收取台账确认，再移除头像和 Auth 账号。台账不可达或回执丢失时，账号保留为待注销，桌面可以用原入口继续。台账先接收账号 UUID。Auth 删除事务同时写下一条含 UUID、台账标识和完成时间的待发布回执。云函数尽快发布，现有清理任务定期重试，收到同一时间的 R2 确认后清除待发布项。恢复管理员用备份仓库的 `restore.sh deletions` 调用本仓库的离线补删入口，按台账补删后再恢复图片。补删入口复用当前注销和封禁清理逻辑。
+
+被封账号从 Auth 删除时首次写入邮箱摘要，按 UTC 日历满一年解除注册限制，随后由现有清理任务分批删除摘要。账号仍存在时，封禁状态继续由 `banned_at` 管理。普通注销不留下摘要。
+
+恢复旧备份时，已有摘要沿用原记录时间。补建摘要使用原注销事务确认的完成时间。只有已核验意向的记录仍会补删账号，涉及封禁摘要时将进入待核实状态并阻止恢复项目切换流量。原始完成证据到达后重跑即可清除待核实状态。恢复项目关闭源台账写入配置。快照之后发生的封禁、解封和换邮箱须用独立记录核对。
 
 ## 桌面端社区开发版（#558）
 
@@ -148,6 +292,34 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 
 本地示例从平台后端目录运行 `python3 -m http.server 4174 --bind 127.0.0.1 --directory admin`，对应的云函数 Origin 为 `http://127.0.0.1:4174`。网页只在内存保存本次会话，云函数核验权限后才加载队列和原文。私有图片使用 60 秒签名路径。每个待处理举报记录对应的内容版本，管理页按需签发该版本的配图。举报头像或昵称时一并记录当时的资料。结案或目标物理删除后释放快照，已替换的配图和头像由现有清理流程删除。账号注销优先清理头像和昵称。手动隐藏保留待处理项，管理员可以恢复或删除。封号立即隐藏相关内容并阻止写入，注销后继续隐藏。普通账号注销不生成封禁摘要。
 
+管理员核对可信的未成年人线索时，可以从举报详情进入「核对账号互动状态」，或通过受控邮箱核对账号 UUID 后在「互动暂停」查询。第 29 项迁移增加人工复核记录和待处理列表。暂停当天按北京时间为第 0 天，7 个中国大陆工作日内须实际人工复核，自暂停日起 30 个自然日内作出明确初步决定。两个截止点均为相应日期的下一日北京时间零点。暂停前先查询私有未暂停状态的随机 revision，人工复核、继续暂停决定和解除则依据当前暂停 revision。每项操作使用独立编号，实际暂停或解除后更新状态标识，陈旧暂停请求不能在解除后重新生效。每次继续调查或维持暂停须登记最少理由代码并选择最迟 30 个自然日内的下一次复核日期。逾期显示提醒，仍须人工作出实际决定，不会自动解除或升级为封禁。线索原文、年龄信息及核验材料留在受控邮箱。
+
+暂停拒绝新增或编辑帖子、评论、投票、新增点赞、收藏和关注，并作废未完成的发布请求。浏览历史内容、撤销已有互动、拉黑、举报、自删、登录和注销仍按原有权限处理。暂停本身不隐藏内容、不修改永久封禁状态，也不产生注销后的封禁邮箱摘要。曾参与实际暂停、后续维持或解除决定的管理员须在相关申诉中回避。后续处置与已有申诉的独立负责人、在途邮件处理发生冲突，或会使已有申诉失去最后一名独立复核者时，后台拒绝该次决定，继续保持当前状态。后来收到的申诉若暂无未参与原处置的可用管理员，须另行安排独立人工复核并继续保留案件。已确认的删除请求仍走正常入口。
+
+备份恢复会保留快照当时的 `platform_private.interaction_holds` 和真实复核历史，活动暂停和私有 `interaction_hold_states` 的随机 revision 均重新生成。快照前的旧决定或旧暂停请求无法重放。第 29 项迁移之前的旧暂停保留真实暂停时间并计算待办，不自动填写人工复核时间或初步决定。恢复操作员须在门禁关闭时，用可信的独立运营记录核对快照之后发生的暂停、复核、解除及账号注销，再考虑开闸。注销台账只证明账号注销和已确认的完成时间，不能重建快照之后的互动暂停决定。
+
+
+### 申诉与个人信息删除请求
+
+两名管理员使用各自的平台账号和同一管理员权限。打开「申诉与个人信息请求」，从受控邮箱登记首封来信的 Message-ID 和实际收到时间。请先核对原邮件的回信地址。浏览器提交 Message-ID 摘要和该封来信与回信地址的联合摘要，邮箱域名统一小写，本地部分和加号标签保留。登记人须核实原信及回复对象，系统无法鉴别伪造的来信。申诉还要从「操作记录」选择原处置。原记录仍须可核对到一名管理员，曾参与该处置的管理员可登记或提交分歧，由另一名管理员认领复核。普通举报继续使用原操作。
+
+同一版本的案件只能由一个人认领。交接沿用原首复时间。首封来信当天为第 0 天，北京时间第 7 个中国大陆工作日结束前完成首复。默认周一至周五，维护者可在私有 `support_calendar` 按日期配置法定假日和补班。显示的截止时间是下一日零点，登记时固定。上线前和年度更新时应核对国务院公布的适用工作日历。
+
+维护者可在审核云函数设置仅限 `19991107.xyz` 发信权限的 `PLATFORM_SUPPORT_RESEND_KEY`。发送密钥只由云函数读取。登记案件后，负责人从原邮件复制回信地址、首封来信的 Message-ID 和主题，再在面板填写回复。服务端以 `contact@19991107.xyz` 发信，每次在发信前核对 Message-ID 和登记时绑定的回信地址，地址不符会拒绝发件且不会占用发送记录。迁移前没有地址摘要的案件只能在原线程人工回信，须先核对未决的发送记录。新后台、审核函数和迁移需一并升级。Resend 接收邮件后记录回复或结案；实际投递情况在 Resend 控制台核对。后台数据库只保存摘要、发送记录和服务商邮件 ID。
+
+如果发送结果不明，后台会暂时锁住交接和结案。刷新后，结案重试显示并锁定上次预留的处理结果；结果缺失或与案件类型不符时暂停重试，先核对服务商记录。首复和结案重试都需要重新填写相同的收件地址、首封来信 Message-ID、主题和正文。Resend 保证幂等的时限是 24 小时，后台在首次尝试 23 小时后停止重试。操作人应到 Resend 日志确认原请求是否已接收。确认已接收时填邮件 ID，确认未接收时解除本次锁定；只在能判定结果后处理，且需等两分钟让在途请求结束。受控邮箱里的邮件和 Resend 的发件记录各有自己的保留规则。
+
+1. 审核云函数未设置发件密钥时，负责人先在后台认领首复，再使用受控邮箱沿原线程发送。发送后登记真实发送时间。发送结果不明时先查已发件，确认未发送才释放首复。首复保留期间无法交接，避免两人各回一次。若负责人失去管理员权限，有资格复核的另一名管理员可接手。已有首复认领时，接手前须在邮箱核对实际发送情况。
+2. 申请人身份或材料的核验在已批准的邮箱流程中处理。正文、联系地址和核验材料留在邮箱，公开举报和案件审计仅保留各自所需的操作信息。核验后删除材料及其可控副本，再在案件页登记清理。
+3. 对申诉有分歧时记录分歧，保留原处置并等待补证。收到补证后由原复核人继续。案件结果仅记录处理决定，处置执行仍需走已授权的流程。
+4. 在原线程发送结案通知后登记结案。结案满 30 天，维护者在邮箱清理双方受控的收发件和可控副本，再在后台确认。页面显示清理日期并拒绝提前确认。Cloudflare 路由后的邮箱清理是人工流程，需要用实际目标邮箱完成上线验收。
+
+第 28 项迁移增加未结案周期人工复核和结案保留审核。未结案或有分歧的案件继续保留。负责人（申诉须独立复核者）每次记录最少进展代码及下一次复核日期，最迟 30 个自然日内再次复核，页面列出待跟进案件。邮件发送结果不明时仍可登记人工复核进展，保留原邮件尝试和核对流程。
+
+后台结案记录到期点为 `closed_at` 按北京时间加 6 个日历月的确切本地时间。邮件和材料清理确认、未决争议、关联活动暂停、法律保留和专业审批是独立清理条件。未完成项和保留依据未知显示待跟进，不能静默视为已经清理。专业审阅完成后可由数据库 owner 在 `platform_private.support_retention_approval` 登记真实批准引用及时间。活动批准代际随批准变化或撤回而轮换，私有 `support_retention_approval_history` 保存历史批准。管理员只可在当前批准有效时明确确认该案件无额外保留理由，且须完成邮件、材料及发送状态核对，无关联活动暂停。继续保留的案件选择必要理由代码和下一次最迟 30 天的复核日期。已有 `platform_purge_expired_records` 每批限定数量清理到期、当前批准代际已明确确认无额外保留理由并满足上述条件的结案及关联事件、发送记录。恢复强制关闭全局批准并撤销快照的正向清理确认，保留真实时间、审阅历史和已知保留状态。重新启用批准后仍须逐案重新确认。当前没有正式的专业批准记录。
+
+本地通过 Mailpit 验证原始线程、附件清理和 30 天确认。CI 用合成邮件和两个测试管理员运行 `tests/support-mail-integration.ts`。
+
 `tests/moderation-integration.ts` 在隔离本机栈验证举报、权限、并发隐藏、恢复、删除和日志。对本机函数设置阈值和发布参数后，加 `--edge-http` 可经网关执行。 `tests/account-integration.ts` 覆盖实际注销以及同一邮箱重新注册被拒绝。生产社区开关继续遵循 #561 的上线条件。
 
 ### 审核媒体的定时清理
@@ -159,3 +331,46 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 3. 在 Edge 日志或 `net._http_response` 验证调用成功，再核对待回收对象。Cron 任务执行记录用于确认请求已发出。函数一次处理两条队列各一批，后续调用继续处理剩余对象或重试暂时失败的删除。
 
 本机用本页的阈值、发布参数和测试清理凭证运行真实 Edge Runtime。CI 通过 `tests/cleanup-integration.ts` 验证删除评论、跨批回收、继续保留被引用的对象以及失败后重试。上线仍受 #561 和 #606 的条件约束。
+
+## 操作记录与到期清理（#606）
+
+登录、发帖、删帖、处理举报的操作记录保留 6 个月，到期自动删除。
+
+**记录了什么。** 私有表 `platform_private.operation_log`，每行只有：事件编号、账号编号、动作、对象类型（帖子或评论）、对象编号、发生时间。动作限于：发帖 `post_create`、编辑帖子 `post_edit`、作者删帖 `post_delete`、发评论 `comment_create`、删评论 `comment_delete`、提交举报 `report_submit`。
+
+**不记什么。** 帖子和评论内容、标题、邮箱、IP、昵称、验证码和会话令牌都不进这张表，表结构里也没有可存放它们的字段。失败、被拒绝（敏感词、限流、重复提交、无权限）和重试的请求不产生记录。已经是占位的评论再次删除不重复记录。
+
+**怎么写入。** 记录由 `platform_community_commit`、`platform_community_delete`、`platform_community_comment_create`、`platform_community_comment_delete`、`platform_community_report` 在同一个事务里调用 `platform_private.record_operation` 写入，没有用触发器。记录写失败时，原操作一并回滚。带投票的帖子经 `platform_community_commit_poll` 调用 `platform_community_commit`，同样只记一次发帖。
+
+**谁能读。** 表启用了行级安全，`public`、`anon`、`authenticated` 没有任何权限，只有服务角色（云函数）可读写。目前没有对外的读取接口。账号编号外键指向 `auth.users` 并设为 `on delete set null`，账号注销后这些记录保留，但与账号脱钩。
+
+**管理员动作。** 管理员处理举报（隐藏、恢复、删除、封号）和自动隐藏已经写在 `platform_moderation_log`，不在操作记录里重复。
+
+**登录记录。** `platform_private.login_log` 只存随机账号 UUID 和成功登录建立新 Auth 会话的时间。Auth 新建会话时在同一事务写入，刷新既有会话和登录失败均不产生新记录。普通客户端没有读取权限，账号注销后 UUID 置空，历史会话不补录。供应商认证日志另按其设置和套餐处理，见下文。
+
+**保留和清理。** 操作及举报记录的期限在 `platform_private.record_retention()` 定义，当前为 6 个月。`platform_purge_expired_records(batch)` 每次最多从每张表删除 `batch` 行（默认 500，范围 1–5000），返回删除的总行数。清理范围包括：
+
+- `platform_private.login_log`：从 `signed_in_at` 起按 UTC 日历月计算，满 6 个月后纳入分批清理。
+- `platform_private.operation_log`：`created_at` 早于 6 个月。
+- `platform_moderation_log`：`created_at` 早于 6 个月。仍被案件或活动暂停引用的原处置保留。
+- `platform_reports`：已结案（`resolved_at` 非空）且结案时间早于 6 个月。未结案的举报不删。
+- `platform_private.support_cases`：结案 6 个北京时间日历月届满，具有当前批准代际逐案清理确认，且必要清理和保留条件均满足时，分批移除案件及关联事件、发送记录。
+- `platform_private.interaction_hold_review_events`：自已结束暂停的最近一次真实审核操作起满 6 个北京时间日历月，且无仍保留的相关申诉案件时分批清理。
+- `platform_private.banned_email_fingerprints`：自注销完成的时间起满一个 UTC 日历年。到期摘要在清理前已不再限制注册。旧台账记录缺少完整确认时按恢复手册核对。
+
+现有的每分钟 `platform-cleanup` 任务在回收图片和头像之外调用这个函数，所以积压会分成多次短事务逐步清掉，无需另建定时任务，也不需要重新运行 [schedule-cleanup.sql](supabase/schedule-cleanup.sql)。只需部署新迁移和更新后的 `platform-cleanup`。
+
+**对现有功能的影响。** 已结案的举报只被 `platform_community_report` 的“已经举报过”判断读取（同一账号对同一帖子版本或同一条评论），其余路径（自动隐藏计数、待审队列、详情、版本计数）都只看 `resolved_at is null` 的举报。因此到期后，同一账号可以再次举报同一帖子版本或评论。`platform_moderation_log` 只被管理页的最近 50 条历史读取。
+
+### 查看 Auth 自带的登录记录保留期
+
+本次没有改动 Supabase Auth 自己的记录（`auth.audit_log_entries`、`auth.sessions`、`auth.refresh_tokens`）。在测试项目的 SQL Editor 里按以下步骤确认：
+
+```sql
+select count(*), min(created_at), max(created_at) from auth.audit_log_entries;
+select count(*), min(created_at) from auth.sessions;
+select jobname, schedule from cron.job; -- 是否已有清理任务
+select has_table_privilege('postgres', 'auth.audit_log_entries', 'delete'); -- 能否用 pg_cron 清理
+```
+
+`min(created_at)` 比当前时间早很多，说明表没有自动清理。`audit_log_entries` 的 payload 含登录邮箱和 IP。供应商数据库审计和平台日志的写入、导出与保留期应另行核实，并按合规审阅结论处理。正式 Free 项目控制台日志当前按供应商政策保留 24 小时。应用的最少字段登录记录和现有六个月清理由上述迁移处理，新旧备份恢复应按恢复手册核对。

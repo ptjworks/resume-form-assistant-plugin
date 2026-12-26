@@ -7,7 +7,6 @@ import {
   uuid,
 } from "./supabase-http.ts";
 
-const rulesVersion = "community-rules-v1";
 const bucket = "platform-post-images";
 const bytesLimit = 1_900_000;
 const textPatterns = [
@@ -105,10 +104,16 @@ export function communityReply(result: Record<string, unknown>) {
     case "invalid_option":
     case "invalid_interaction":
       return response(400, result);
+    case "community_paused":
+    case "policy_review_pending":
+      return response(503, result);
     case "admin_required":
+    case "interaction_paused":
     case "account_unavailable":
+    case "registration_policy_required":
     case "interaction_blocked":
       return response(403, result);
+    case "case_unavailable":
     case "report_unavailable":
     case "post_not_found":
     case "comment_not_found":
@@ -116,10 +121,20 @@ export function communityReply(result: Record<string, unknown>) {
     case "notification_not_found":
     case "poll_not_found":
       return response(404, result);
+    case "case_original_unavailable":
+    case "case_already_registered":
+    case "case_recipient_mismatch":
+    case "case_changed":
+    case "case_retention_approval_required":
+    case "interaction_hold_review_conflict":
+    case "interaction_hold_changed":
+    case "interaction_hold_disputed":
+    case "interaction_hold_unavailable":
     case "already_reported":
     case "ban_unavailable":
     case "restore_unavailable":
     case "post_changed":
+    case "policy_version_unavailable":
     case "duplicate_post":
     case "comment_changed":
     case "duplicate_comment":
@@ -284,6 +299,63 @@ export async function cleanupCommunityObjects(
   }
 }
 
+// The database is the authority for the current version/hash. The Edge also
+// requires an explicit environment flag before accepting isolated v1 test traffic.
+export async function activeCommunityRules(
+  deps: Dependencies,
+  actor: string,
+  server = communityServer(deps),
+) {
+  const policy = await server.rpc<Record<string, unknown>>(
+    "platform_community_rules",
+    { actor },
+  );
+  if (policy.error) return policy;
+  if (policy.mode === "test") {
+    if (deps.env("PLATFORM_POLICY_TEST_MODE") !== "true") {
+      return { error: "policy_review_pending" };
+    }
+    if (policy.version !== "community-rules-v1" || policy.sha256 !== null) {
+      throw new Error("Invalid test policy");
+    }
+  } else if (
+    policy.mode !== "formal" || typeof policy.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(policy.sha256)
+  ) {
+    throw new Error("Invalid community policy");
+  }
+  if (
+    typeof policy.version !== "string" || typeof policy.agreed !== "boolean"
+  ) throw new Error("Invalid community policy");
+  return policy;
+}
+
+export function communityPolicySubmission(
+  submission: Record<string, unknown>,
+  policy: Record<string, unknown>,
+) {
+  const legacy = submission.rules_version === undefined &&
+    submission.rules_sha256 === undefined &&
+    submission.agreed_sha256 === undefined;
+  if (legacy && policy.mode !== "test") return null;
+  const version = legacy ? policy.version : submission.rules_version;
+  const digest = legacy ? null : submission.rules_sha256;
+  const accepted = submission.agreed_version ?? null;
+  const acceptedDigest = legacy ? null : submission.agreed_sha256;
+  if (
+    version !== policy.version || digest !== policy.sha256 ||
+    (accepted === null
+      ? acceptedDigest !== null
+      : accepted !== version || acceptedDigest !== digest)
+  ) return null;
+  return {
+    rules_version: version,
+    rules_sha256: digest,
+    accepted_version: accepted,
+    accepted_sha256: acceptedDigest,
+  };
+}
+
 export async function publishCommunity(
   deps: Dependencies,
   request: Request,
@@ -301,23 +373,43 @@ export async function publishCommunity(
       typeof body.post_id !== "string" || !uuid.test(body.post_id) ||
       typeof body.active !== "boolean"
     ) return response(400, { error: "invalid_post" });
+    if (body.active) {
+      const policy = await activeCommunityRules(deps, actor, server);
+      if (policy.error) return communityReply(policy);
+      return communityReply(
+        await rpc<Record<string, unknown>>(
+          "platform_community_set_favorite_policy",
+          {
+            actor,
+            target: body.post_id,
+            active: true,
+            rules_version: policy.version,
+            rules_sha256: policy.sha256,
+          },
+        ),
+      );
+    }
     return communityReply(
       await rpc<Record<string, unknown>>(
         "platform_community_set_favorite",
-        { actor, target: body.post_id, active: body.active },
+        { actor, target: body.post_id, active: false },
       ),
     );
   }
   if (body.operation === "rules") {
-    const result = await call(
-      deps,
-      `/rest/v1/platform_consents?select=version&user_id=eq.${actor}&agreement=eq.community_rules&version=eq.${rulesVersion}`,
-      apiKey,
-      auth,
+    return communityReply(await activeCommunityRules(deps, actor, server));
+  }
+  if (body.operation === "request_status") {
+    if (typeof body.request_id !== "string" || !uuid.test(body.request_id)) {
+      return response(400, { error: "invalid_post" });
+    }
+    // Never accept an actor from the request body. `actor` came from Auth.
+    return communityReply(
+      await rpc<Record<string, unknown>>("platform_community_request_status", {
+        actor,
+        request_id: body.request_id,
+      }),
     );
-    if (!result.ok) throw new Error("Consent check failed");
-    const agreed = (await result.json()).length > 0;
-    return response(200, { version: rulesVersion, agreed });
   }
   if (
     body.operation === "delete" && typeof body.post_id === "string" &&
@@ -364,7 +456,7 @@ export async function publishCommunity(
     !tags.every((tag) => validText(tag, 1, 80)) ||
     new Set(tags.map((tag) => tag.toLowerCase())).size !== tags.length ||
     !Array.isArray(images) || images.length > 3 ||
-    (agreed_version !== null && agreed_version !== rulesVersion)
+    (agreed_version !== null && typeof agreed_version !== "string")
   ) {
     return response(400, { error: "invalid_post" });
   }
@@ -378,6 +470,13 @@ export async function publishCommunity(
   ) {
     return response(422, { error: "personal_information" });
   }
+  const current = await activeCommunityRules(deps, actor, server);
+  if (current.error) return communityReply(current);
+  const policy = communityPolicySubmission(
+    body.submission as Record<string, unknown>,
+    current,
+  );
+  if (!policy) return communityReply({ error: "policy_version_unavailable" });
   const assets: { id: string; bytes: Uint8Array<ArrayBuffer> }[] = [];
   const submitted: Array<{ keep: string } | { id: string; thumbnail: string }> =
     [];
@@ -390,7 +489,7 @@ export async function publishCommunity(
         content,
         tags,
         images,
-        agreed_version,
+        ...policy,
         ...(poll ? { poll } : {}),
       })),
     ),
@@ -442,13 +541,14 @@ export async function publishCommunity(
   };
   const deadline = poll ? Date.parse(poll.closes_at) : Number.POSITIVE_INFINITY;
   const prepared = await rpc<Record<string, unknown>>(
-    "platform_community_prepare",
+    "platform_community_prepare_policy",
     {
       actor,
       request_id,
       fingerprint,
       object_ids: deadline > Date.now() ? assets.map((item) => item.id) : [],
       max_pending: settings.max_saves * 3,
+      ...policy,
     },
   );
   if (prepared.error || prepared.id) return communityReply(prepared);
@@ -456,6 +556,15 @@ export async function publishCommunity(
     return communityReply({ error: "invalid_poll" });
   }
   for (const { id, bytes } of assets) {
+    if (
+      !await rpc<boolean>("platform_community_image_upload_allowed", {
+        actor,
+        request_id,
+        image: id,
+      })
+    ) {
+      return communityReply({ error: "post_changed" });
+    }
     const headers = storageHeaders(apiKey, auth);
     headers.set("content-type", "image/jpeg");
     const result = await deps.fetch(`${storage}/${id}`, {
@@ -478,7 +587,9 @@ export async function publishCommunity(
     }
   }
   const saved = await rpc<Record<string, unknown>>(
-    poll ? "platform_community_commit_poll" : "platform_community_commit",
+    poll
+      ? "platform_community_commit_poll_policy"
+      : "platform_community_commit_policy",
     {
       actor,
       request_id,
@@ -489,8 +600,7 @@ export async function publishCommunity(
       content,
       tags,
       images: submitted,
-      rules_version: rulesVersion,
-      accepted_version: agreed_version,
+      ...policy,
       ...settings,
       ...(poll
         ? {

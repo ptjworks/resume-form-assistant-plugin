@@ -16,9 +16,17 @@ export interface PlatformCapabilities {
   communityRemoteEnabled: boolean;
   /** 启动气泡新手引导（Phase 1/2 均可本地持久化运行） */
   spotlightOnboardingEnabled: boolean;
+  /** Local entry remains discoverable before any connection or when the server is closed. */
+  networkConfigured?: boolean;
+  networkChoice?: NetworkChoice;
+  networkOrdinaryAvailable?: boolean;
 }
 
+export type NetworkChoice = "off" | "rights" | "online";
+
 export type CareerStatusId = "interviewing" | "applying" | "waiting" | "offer";
+
+export type AccountPolicyStatus = "current" | "needs_confirmation" | "withdrawn" | "unavailable";
 
 export interface AuthUser {
   id: string;
@@ -26,6 +34,14 @@ export interface AuthUser {
   displayName: string;
   avatarInitial: string;
   careerStatus: CareerStatusId;
+  /** Current authenticated cloud policy state, independently of the local session. */
+  policyStatus: AccountPolicyStatus;
+  /** Account ban is independent of consent and a temporary interaction hold. */
+  banned?: boolean;
+}
+
+export function ordinaryCommunityAllowed(user: AuthUser | null): boolean {
+  return !user || (!user.banned && user.policyStatus === "current");
 }
 
 export interface AuthSession {

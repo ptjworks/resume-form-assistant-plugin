@@ -18,6 +18,9 @@ export function applyPlatformVisibility(root: ParentNode, capabilities: Platform
     const area = el.dataset.platform as PlatformArea | undefined;
     const key = area ? PLATFORM_AREA_CAPABILITY[area] : undefined;
     // 不认识的取值保持隐藏，免得写错名字的入口露出来。
-    el.toggleAttribute("data-platform-off", key ? !capabilities[key] : true);
+    const localEntry = capabilities.networkConfigured && (el.dataset.platformEntry === "account" ||
+      (el.dataset.platformEntry === "community" && (capabilities.networkChoice === "off" ||
+        (capabilities.networkChoice === "rights" && capabilities.networkOrdinaryAvailable))));
+    el.toggleAttribute("data-platform-off", key ? !capabilities[key] && !localEntry : true);
   }
 }

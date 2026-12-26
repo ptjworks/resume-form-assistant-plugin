@@ -19,7 +19,7 @@
       "max_frequency": "1m",
       "template": {
         "magic_link": {
-          "subject": "ResumePro 登录验证码",
+          "subject": "网申快填 登录验证码",
           "content_path": "./supabase/templates/magic_link.html"
         }
       }
