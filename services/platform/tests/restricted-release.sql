@@ -359,6 +359,9 @@ do $$ begin
         or jsonb_array_length(public.platform_community_preview()->'items')=0 then
         raise exception 'Open release bypassed a ban or changed genuine guest access';
     end if;
+    if platform_private.community_write_gate_error('b0000000-0000-4000-8000-000000000003') is distinct from 'account_unavailable' then
+        raise exception 'A banned writer was told the whole community was paused';
+    end if;
     update public.platform_account_details set banned_at=null where user_id='b0000000-0000-4000-8000-000000000003';
     if not public.platform_community_open('b0000000-0000-4000-8000-000000000003') then raise exception 'Lifted ban kept a stale access denial';end if;
 end $$;
