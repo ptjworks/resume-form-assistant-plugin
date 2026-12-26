@@ -349,6 +349,18 @@ do $$ begin
     if not public.platform_registration_open(repeat('9',64)) or not public.platform_community_open('b0000000-0000-4000-8000-000000000003')
         or jsonb_array_length(public.platform_community_preview()->'items')=0 then raise exception 'Open mode regressed'; end if;
     if public.platform_registration_admission(null) <> 'open' then raise exception 'Open admission status was inconsistent'; end if;
+    -- Even a valid, previously accepted session must lose ordinary community
+    -- access on a ban in open mode. Neither public guests nor other accounts
+    -- inherit it, and removing the ban restores the normal decision.
+    update public.platform_account_details set banned_at=clock_timestamp() where user_id='b0000000-0000-4000-8000-000000000003';
+    if not found or public.platform_community_open('b0000000-0000-4000-8000-000000000003')
+        or platform_private.lock_release('community', null, 'b0000000-0000-4000-8000-000000000003')
+        or not public.platform_community_open()
+        or jsonb_array_length(public.platform_community_preview()->'items')=0 then
+        raise exception 'Open release bypassed a ban or changed genuine guest access';
+    end if;
+    update public.platform_account_details set banned_at=null where user_id='b0000000-0000-4000-8000-000000000003';
+    if not public.platform_community_open('b0000000-0000-4000-8000-000000000003') then raise exception 'Lifted ban kept a stale access denial';end if;
 end $$;
 delete from platform_private.release_state;
 do $$ begin

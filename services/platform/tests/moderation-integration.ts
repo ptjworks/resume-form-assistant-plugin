@@ -537,6 +537,18 @@ try {
     "Expected active avatar in the block list",
   );
   await expect(await review(admin, "ban", banCase));
+  for (const edit of [
+    { action: "nickname", nickname: "RestrictedProfile" },
+    { action: "avatar", preset: "leaf" },
+    { action: "avatar", preset: null },
+    { action: "avatar", png },
+  ]) {
+    await expect(await account(author.session, edit), 403, "account_unavailable");
+  }
+  const contentAfterBan = await expect(await call("/rest/v1/platform_posts?select=id", {
+    session: author.session,
+  }));
+  ensure(contentAfterBan.length === 0, "Banned authenticated reader still accessed the public feed");
   const reviewedAvatar = await call(
     `/storage/v1/object/info/platform-avatars/${avatar}`,
     { admin: true },

@@ -128,7 +128,11 @@ export function supportPanel({ moderate, work, announce }) {
     return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  function replyForm(item, kind, outcome = () => undefined) {
+  function closureCodes(item) {
+    return item.kind === "appeal" ? ["original_upheld", "change_proposed"] : ["processed", "unable_to_process"];
+  }
+
+  function replyForm(item, kind, outcome) {
     const reply = element("form");
     reply.className = "support-reply";
     const recipient = element("input");
@@ -158,11 +162,26 @@ export function supportPanel({ moderate, work, announce }) {
       const to = recipient.value.trim();
       if (!window.confirm(`确认从 contact@19991107.xyz 回复给 ${to}？`)) return;
       void work(async () => {
-        await moderate("case_mail_send", {
-          id: item.id, version: item.version, kind, outcome: outcome(),
-          recipient: to, message_id: rawId,
-          subject: subject.value.trim(), text: text.value.trim(),
-        });
+        const selector = outcome instanceof HTMLSelectElement ? outcome : null;
+        const reserved = selector ? selector.value : outcome;
+        if (selector) selector.disabled = true;
+        try {
+          await moderate("case_mail_send", {
+            id: item.id, version: item.version, kind, outcome: reserved,
+            recipient: to, message_id: rawId,
+            subject: subject.value.trim(), text: text.value.trim(),
+          });
+        } catch (error) {
+          // A timeout may occur after reservation. Keep this decision and
+          // the unsaved mail in the form; re-opening reloads the persisted code.
+          if (selector) {
+            const uncertain = error?.message === "case_mail_unconfirmed" || error?.status >= 500 ||
+              error instanceof TypeError || error?.name === "TimeoutError" || error?.name === "AbortError";
+            selector.disabled = uncertain;
+            if (uncertain) selector.value = reserved;
+          }
+          throw error;
+        }
         await load();
         announce(kind === "first" ? "邮件服务已接收首复。" : "邮件服务已接收结案通知，案件已结案。");
       });
@@ -219,16 +238,19 @@ export function supportPanel({ moderate, work, announce }) {
       panel.append(element("p", "此案登记时未绑定回信地址。请在受控邮箱核对原线程并人工回复，在后台记录结果。"));
     }
     if (item.mail_pending) {
-      panel.append(element("p", "发送结果待核对。若重试，请使用完全相同的收件地址、主题和正文。"));
+      panel.append(element("p", "发送结果待核对。重试前请从原线程核对收件地址、邮件编号、主题和正文，逐项保持一致。"));
+      const locked = item.mail_pending === "close" && closureCodes(item).includes(item.mail_pending_outcome)
+        ? item.mail_pending_outcome : null;
+      if (item.mail_pending === "close" && item.can_review) {
+        panel.append(element("p", locked
+          ? "原结案处理结果（重试时锁定）：" + outcomes[locked]
+          : "无法核实原处理结果，已暂停重试。请先核对服务商的发送记录。"));
+      }
       const canResolve = item.can_review && (item.owner_id === actor ||
         !admins.some((entry) => entry.id === item.owner_id));
       if (item.owner_id === actor && item.mail_enabled) {
         if (item.mail_pending === "first") panel.append(replyForm(item, "first"));
-        else {
-          const codes = item.kind === "appeal" ? ["original_upheld", "change_proposed"] : ["processed", "unable_to_process"];
-          const outcome = choice(codes.map((code) => [code, outcomes[code]]));
-          panel.append(field("处理结果", outcome), replyForm(item, "close", () => outcome.value));
-        }
+        else if (locked) panel.append(replyForm(item, "close", locked));
       }
       if (canResolve) {
         const deliveryId = element("input");
@@ -286,9 +308,9 @@ export function supportPanel({ moderate, work, announce }) {
       if (!item.materials_cleared_at) action("确认已删除核验材料或无材料", "case_materials_cleared");
       if (item.state === "disputed") action("已收到补充材料，继续复核", "case_evidence_received");
       else if (item.first_replied_at && item.materials_cleared_at) {
-        const codes = item.kind === "appeal" ? ["original_upheld", "change_proposed"] : ["processed", "unable_to_process"];
+        const codes = closureCodes(item);
         const outcome = choice(codes.map((code) => [code, outcomes[code]]));
-        if (item.mail_enabled) panel.append(field("处理结果", outcome), replyForm(item, "close", () => outcome.value));
+        if (item.mail_enabled) panel.append(field("处理结果", outcome), replyForm(item, "close", outcome));
         else {
           controls.append(field("处理结果", outcome));
           action("记录结案", "case_close", () => window.confirm("已在原邮件线程发出结案通知？")

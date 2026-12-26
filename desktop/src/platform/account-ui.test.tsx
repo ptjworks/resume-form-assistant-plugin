@@ -307,6 +307,42 @@ test("settings panel supports inline nickname editing and avatar preset selectio
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("platform_account_action", { action: { kind: "avatar", preset: "moon" } }));
 });
 
+test("a banned account freezes all profile edits including avatar removal and directs appeals to support", async () => {
+  const blocked = { ...profile, banned: true, avatar_preset: "moon", avatar_id: "private-photo" };
+  const invoke = vi.fn(async (name: string, input?: { action: Call }) => {
+    if (name === "platform_account_config") return { enabled: true };
+    if (input?.action.kind === "restore") return blocked;
+    if (input?.action.kind === "policy_status") return syntheticCurrent;
+    return null;
+  });
+  await mountPlatformAccount(document, invoke as unknown as Invoke);
+  const panel = document.getElementById("platform-account-settings-panel")!;
+  const settings = within(panel);
+  await waitFor(() => expect(panel.querySelector("[data-policy-status]")?.textContent).toBe("确认有效"));
+  expect(settings.getByText(/申诉解封或申请移除头像/).textContent).toMatch(/@/);
+  expect(panel.textContent).not.toMatch(/可以移除已有头像|举报、删除自己的内容/);
+  expect(settings.getByRole<HTMLButtonElement>("button", { name: "修改昵称" }).disabled).toBe(true);
+  const reset = settings.getByRole<HTMLButtonElement>("button", { name: "恢复默认" });
+  expect(reset.disabled).toBe(true);
+  const buttons = panel.querySelectorAll<HTMLButtonElement>(".platform-avatar-picker button");
+  expect(buttons.length).toBeGreaterThan(2);
+  for (const button of buttons) {
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+  }
+  const file = panel.querySelector<HTMLInputElement>("[data-account-photo]")!;
+  expect(file.disabled).toBe(true);
+  fireEvent.change(file, { target: { files: [new File(["test"], "photo.png", { type: "image/png" })] } });
+  reset.disabled = false;
+  fireEvent.click(reset);
+  const user = (await getPlatformServices().auth.getSession()).user;
+  expect(user?.banned).toBe(true);
+  expect(user?.policyStatus).toBe("current");
+  expect(invoke.mock.calls.some(([, args]) => ["avatar", "nickname", "read_avatar"].includes(args?.action.kind ?? ""))).toBe(false);
+  expect(settings.getByRole<HTMLButtonElement>("button", { name: "退出登录" }).disabled).toBe(false);
+  expect(settings.getByRole<HTMLButtonElement>("button", { name: "注销账号" }).disabled).toBe(false);
+});
+
 test("an interrupted deletion can resume from settings and clears the UI even if credential cleanup is pending", async () => {
   let saved = { ...profile, banned: true };
   const invoke = vi.fn(async (name: string, input?: { action: Call }) => {

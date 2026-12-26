@@ -4,7 +4,7 @@ import { createRemoteCommunity } from "./community.ts";
 import { configurePlatformServices, getPlatformServices } from "./registry.ts";
 import { platformPolicy, policyDisclosure, policyReviewMessage, registrationPolicyMatches } from "./policy-review.ts";
 import type { AuthSession, NetworkChoice } from "./types.ts";
-import { canReconfirm, paintAccountPolicy, paintContentRights, readContentRights, readPolicySnapshot, type PolicySnapshot } from "./account-policy.ts";
+import { banAppealText, canReconfirm, paintAccountPolicy, paintContentRights, readContentRights, readPolicySnapshot, type PolicySnapshot } from "./account-policy.ts";
 
 const registrationChecks = ["age", "agreement", "privacy", "overseas"] as const;
 const guest = (): AuthSession => ({ user: null, mode: "local_guest" });
@@ -147,11 +147,20 @@ export async function mountPlatformAccount(
     // Closing an unfinished flow still attempts cancellation. All other actions
     // belong to this enabled period, including UI responses from in-flight calls.
     if (!enabled) throw { code: "account_unavailable" };
+    // Recheck after the photo picker or a background session refresh.
+    const editProfile = kind === "avatar" || kind === "nickname";
+    if (profile?.banned && (editProfile || kind === "read_avatar" || kind === "policy_confirm")) {
+      throw { code: "account_unavailable" };
+    }
     if (rightsOnly && (kind.startsWith("register") || kind === "registration_policy" || kind === "policy_confirm" || kind === "nickname" || kind === "read_avatar" ||
       (kind === "avatar" && (params.preset || params.bytes)))) throw { code: "network_rights_only" };
     const generation = switchGeneration;
+    const owner = profile?.id;
     const result = await invoke<T>("platform_account_action", { action: { kind, ...params } });
     if (generation !== switchGeneration) throw { code: "account_unavailable" };
+    if (editProfile && (profile?.id !== owner || profile?.banned || profile?.deleting)) {
+      throw { code: "account_unavailable" };
+    }
     return result;
   };
 
@@ -230,7 +239,7 @@ export async function mountPlatformAccount(
   ) {
     target.replaceChildren();
     const allowPhoto = options?.allowPhoto !== false;
-    if (allowPhoto && !rightsOnly && policySnapshot?.status === "current" && avatarData) {
+    if (allowPhoto && !profile?.banned && !rightsOnly && policySnapshot?.status === "current" && avatarData) {
       const image = root.createElement("img");
       image.src = "data:image/png;base64," + avatarData;
       image.alt = "";
@@ -238,7 +247,7 @@ export async function mountPlatformAccount(
       return;
     }
     const activeNickname = options?.nickname ?? profile?.nickname;
-    const activePreset = options && "preset" in options ? options.preset : profile?.avatar_preset;
+    const activePreset = options && "preset" in options ? options.preset : (profile?.banned ? null : profile?.avatar_preset);
     if (activeNickname !== undefined) {
       const svg = avatarPresetSvg(activePreset);
       if (svg) {
@@ -333,7 +342,7 @@ export async function mountPlatformAccount(
           </div>
         </div>`;
     } else {
-      const activePreset = profile.avatar_id ? "__photo__" : (profile.avatar_preset ?? "");
+      const activePreset = profile.banned ? "" : profile.avatar_id ? "__photo__" : (profile.avatar_preset ?? "");
       const presetButtons = PRESET_OPTIONS.map(({ value, label }) => {
         const active = activePreset === value;
         return `<button type="button" class="platform-avatar-choice${active ? " is-active" : ""}" data-settings-action="preset" data-preset="${value}">
@@ -381,7 +390,7 @@ export async function mountPlatformAccount(
         <div class="platform-settings-group">
           <div class="platform-settings-group-head">
             <h2>头像外观</h2>
-            <p class="platform-settings-desc">选择内置极简图形，或上传 10 MB 以内的 JPEG / PNG 图片。</p>
+            <p class="platform-settings-desc">${profile.banned ? "封号期间无法更改或移除头像。" : "选择内置极简图形，或上传 10 MB 以内的 JPEG / PNG 图片。"}</p>
           </div>
           <div class="platform-avatar-picker">
             ${presetButtons}
@@ -420,6 +429,13 @@ export async function mountPlatformAccount(
           </div>
         </div>`;
 
+      if (profile.banned) {
+        const notice = root.createElement("p");
+        notice.className = "platform-settings-desc";
+        notice.setAttribute("role", "status");
+        notice.textContent = banAppealText;
+        settingsPanel.querySelector(".platform-avatar-picker")!.before(notice);
+      }
       settingsPanel.querySelector("[data-profile-nickname]")!.textContent = profile.nickname;
       settingsPanel.querySelector("[data-profile-email]")!.textContent = profile.email;
       paintAvatar(settingsPanel.querySelector<HTMLElement>("[data-avatar-preview]")!);
@@ -431,7 +447,9 @@ export async function mountPlatformAccount(
         });
       }
       renderPolicyPanel();
-      paintContentRights(root, settingsPanel.querySelector("[data-account-content-rights]")!);
+      const contentRights = settingsPanel.querySelector<HTMLElement>("[data-account-content-rights]")!;
+      if (profile.banned) contentRights.hidden = true;
+      else paintContentRights(root, contentRights);
       if (editingNickname) {
         const input = settingsPanel.querySelector<HTMLInputElement>('input[name="nickname"]');
         if (input) {
@@ -474,9 +492,10 @@ export async function mountPlatformAccount(
     const selStart = nickWasFocused ? (activeEl as HTMLInputElement).selectionStart : null;
     const selEnd = nickWasFocused ? (activeEl as HTMLInputElement).selectionEnd : null;
 
+    const banChanged = profile?.banned !== next?.banned;
     profile = next;
-    if (avatarChanged || accountChanged) invalidateAvatar();
-    if (!next || accountChanged) {
+    if (avatarChanged || accountChanged || banChanged) invalidateAvatar();
+    if (!next || accountChanged || next.banned || next.deleting) {
       editingNickname = false;
       nicknameDraft = null;
     }
@@ -488,6 +507,7 @@ export async function mountPlatformAccount(
         displayName: next.nickname,
         avatarInitial: Array.from(next.nickname)[0] ?? "",
         careerStatus: "applying",
+        banned: next.banned,
         policyStatus: policySnapshot?.status ?? "unavailable",
       },
     } : guest();
@@ -531,7 +551,7 @@ export async function mountPlatformAccount(
     const snapshot = policySnapshot;
     const owner = profile?.id;
     const id = profile?.avatar_id;
-    if (!enabled || rightsOnly || snapshot?.status !== "current" || !owner || !id || avatarData || avatarFetching !== null) return;
+    if (!enabled || profile?.banned || rightsOnly || snapshot?.status !== "current" || !owner || !id || avatarData || avatarFetching !== null) return;
     const generation = avatarGeneration;
     const account = accountGeneration;
     avatarFetching = generation;
@@ -548,7 +568,7 @@ export async function mountPlatformAccount(
   function renderPolicyPanel() {
     const panel = settingsPanel?.querySelector<HTMLElement>("[data-account-policy]");
     if (!panel) return;
-    paintAccountPolicy(root, panel, policySnapshot, rightsOnly ? null : policy.registrationConfirmation, askingWithdrawal, rightsOnly);
+    paintAccountPolicy(root, panel, policySnapshot, rightsOnly ? null : policy.registrationConfirmation, askingWithdrawal, rightsOnly, profile?.banned);
     updateControls();
   }
 
@@ -932,11 +952,16 @@ export async function mountPlatformAccount(
     }
     if (settingsPanel) {
       for (const input of settingsPanel.querySelectorAll<HTMLInputElement>("[data-settings-policy-form] input, [data-content-rights-form] input, [data-content-rights-form] select")) input.disabled = !enabled || busy;
+      const restricted = rightsOnly || policySnapshot?.status !== "current";
+      const frozen = Boolean(profile?.banned || profile?.deleting);
+      const upload = settingsPanel.querySelector<HTMLInputElement>("[data-account-photo]");
+      if (upload) upload.disabled = !enabled || busy || frozen || restricted;
       for (const button of settingsPanel.querySelectorAll<HTMLButtonElement>("button")) {
-        const restricted = rightsOnly || !policySnapshot || policySnapshot.status !== "current";
-        button.disabled = !enabled || busy || Boolean((profile?.banned || profile?.deleting || restricted) && button.matches(
+        const profileAction = button.matches(
           '[data-settings-action="toggle-nickname"], [data-settings-nickname-form] button[type="submit"], .platform-avatar-picker button',
-        ) && (!button.hasAttribute("data-remove-avatar") || profile?.deleting));
+        );
+        const blockedByPolicy = restricted && !button.hasAttribute("data-remove-avatar");
+        button.disabled = !enabled || busy || (profileAction && (frozen || blockedByPolicy));
       }
     }
     if (popover) {
@@ -1387,7 +1412,7 @@ export async function mountPlatformAccount(
         const snapshot = policySnapshot;
         const owner = profile?.id;
         const account = accountGeneration;
-        if (rightsOnly || !settingsPanel.contains(form) || !snapshot || !owner || !canReconfirm(snapshot, policy.registrationConfirmation)) return;
+        if (profile?.banned || rightsOnly || !settingsPanel.contains(form) || !snapshot || !owner || !canReconfirm(snapshot, policy.registrationConfirmation)) return;
         const missing = registrationChecks.find(name => !form.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.checked);
         if (missing) {
           setStatusMessage(settingsPanel.querySelector("#platform-account-settings-message"), errors.consent_required);
@@ -1398,6 +1423,7 @@ export async function mountPlatformAccount(
         return;
       }
       if (form.matches("[data-content-rights-form]")) {
+        if (profile?.banned) return;
         const owner = profile?.id;
         const account = accountGeneration;
         if (!owner || !settingsPanel.contains(form)) return;
@@ -1430,7 +1456,7 @@ export async function mountPlatformAccount(
         }, "settings");
         return;
       }
-      if (rightsOnly || !form.matches("[data-settings-nickname-form]") || policySnapshot?.status !== "current") return;
+      if (profile?.banned || profile?.deleting || rightsOnly || !form.matches("[data-settings-nickname-form]") || policySnapshot?.status !== "current") return;
       const fields = new FormData(form);
       void during(async () => {
         const nickname = String(fields.get("nickname") ?? "");
@@ -1445,7 +1471,7 @@ export async function mountPlatformAccount(
 
     settingsPanel.addEventListener("change", (event) => {
       if (!(event.target instanceof HTMLInputElement) || !event.target.matches("[data-account-photo]")) return;
-      if (rightsOnly || policySnapshot?.status !== "current") return;
+      if (profile?.banned || profile?.deleting || rightsOnly || policySnapshot?.status !== "current") return;
       const file = event.target.files?.[0];
       event.target.value = "";
       if (!file) return;

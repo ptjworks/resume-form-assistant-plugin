@@ -1265,6 +1265,23 @@ test("members select a reason and can report another person's post and comment",
   app.leave();
 });
 
+test("a same-account ban clears the active feed, keeps local work and reopens after review", async () => {
+  const { app, service, resolve } = fixture({}, member);
+  await app.activate();
+  await screen.findByRole("button", { name: rows[0].title! });
+  resolve({ ...member, user: { ...member.user!, banned: true } });
+  await screen.findByRole("heading", { name: "账号已封禁" });
+  expect(screen.queryByText(rows[0].title!)).toBeNull();
+  expect(screen.getByText(/申诉解封或申请移除头像/)).toBeDefined();
+  expect(screen.getByRole("button", { name: "查看本机草稿" })).toBeDefined();
+  expect(screen.queryByRole("textbox", { name: "搜索帖子" })).toBeNull();
+  expect(service.preview).not.toHaveBeenCalled();
+  expect(service.feed).toHaveBeenCalledTimes(1);
+  resolve(member);
+  await screen.findByRole("button", { name: rows[0].title! });
+  expect(service.feed).toHaveBeenCalledTimes(2);
+});
+
 test("same-account policy withdrawal clears displayed cloud content and ignores a late authenticated feed without switching to guest preview", async () => {
   let resolveFeed!: (page: Awaited<ReturnType<CommunityService["feed"]>>) => void;
   const feed = vi.fn<CommunityService["feed"]>().mockResolvedValueOnce({ items: rows, next_cursor: null })

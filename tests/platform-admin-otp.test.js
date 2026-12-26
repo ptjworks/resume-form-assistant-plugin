@@ -312,3 +312,82 @@ test('registration and reply bind the same full Message-ID without truncating pa
     assert.equal(calls('case_mail_send')[0].body.message_id, id);
   } finally { p.dom.window.close(); }
 });
+
+for (const [kind, code, label] of [
+  ['privacy_deletion', 'unable_to_process', '请求无法处理'],
+  ['appeal', 'change_proposed', '建议调整原处置'],
+]) test('retry preserves the reserved closure result and never guesses missing data: ' + kind, async () => {
+  let item = { id: testCase, kind, state: 'open', owner_id: testAdmin, can_review: true,
+    version: 1, received_at: testTime, first_reply_due_at: testTime, mail_pending: 'close', mail_pending_outcome: code, reply_bound: true, mail_enabled: true, events: [] };
+  const p = await page([], [], body => {
+    if (body.operation === 'case_list') return reply(200, { actor: testAdmin, admins: [], items: [item] });
+    return reply(200, item);
+  });
+  try {
+    await signIn(p);
+    p.byId('support-tab').click();
+    await settle();
+    const submit = node => node.dispatchEvent(new p.window.Event('submit', { cancelable: true }));
+    const calls = op => p.requests.filter(r => r.body.operation === op);
+    p.byId('support-items').querySelector('button').click();
+    await settle();
+    const send = p.byId('support-detail').querySelector('.support-reply');
+    const detail = p.byId('support-detail');
+    assert.ok(send);
+    assert.ok(detail.textContent.includes('原结案处理结果（重试时锁定）：' + label));
+    assert.equal([...detail.querySelectorAll('label')].some(row => row.textContent.startsWith('处理结果') && row.querySelector('select')), false);
+    send.elements.recipient.value = 'user@example.test';
+    send.elements.message_id.value = 'intake@example.test';
+    send.elements.subject.value = 'test';
+    send.elements.text.value = 'reply';
+    submit(send);
+    await settle();
+    const attempts = calls('case_mail_send');
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].body.kind, 'close');
+    assert.equal(attempts[0].body.outcome, code);
+    for (const missing of [undefined, 'in_progress', kind === 'appeal' ? 'processed' : 'original_upheld']) {
+      item = { ...item, mail_pending_outcome: missing };
+      p.byId('support-items').querySelector('button').click();
+      await settle();
+      assert.equal(detail.querySelector('.support-reply'), null);
+      assert.match(detail.textContent, /已暂停重试/);
+      assert.ok(button(detail, '确认邮件已发送'));
+    }
+  } finally { p.dom.window.close(); }
+});
+
+test('an uncertain initial close keeps the original choice and unsaved reply until verification', async () => {
+  const kind = 'privacy_deletion';
+  const item = { id: testCase, kind, state: 'open', owner_id: testAdmin, can_review: true,
+    version: 1, received_at: testTime, first_reply_due_at: testTime, first_replied_at: testTime, periodic_review_due_at: testTime, materials_cleared_at: testTime, reply_bound: true, mail_enabled: true, events: [] };
+  const p = await page([], [], body => {
+    if (body.operation === 'case_list') return reply(200, { actor: testAdmin, admins: [{ id: testAdmin, label: '负责人' }], items: [item] });
+    if (body.operation === 'case_mail_send') return reply(502, { error: 'case_mail_unconfirmed' });
+    return reply(200, item);
+  });
+  try {
+    await signIn(p);
+    p.byId('support-tab').click();
+    await settle();
+    const submit = node => node.dispatchEvent(new p.window.Event('submit', { cancelable: true }));
+    const calls = op => p.requests.filter(r => r.body.operation === op);
+    p.byId('support-items').querySelector('button').click();
+    await settle();
+    const send = p.byId('support-detail').querySelector('.support-reply');
+    const decision = [...send.parentElement.querySelectorAll('label')].find(entry => entry.textContent.startsWith('处理结果')).querySelector('select');
+    decision.value = 'unable_to_process';
+    send.elements.recipient.value = 'user@example.test';
+    send.elements.message_id.value = 'intake@example.test';
+    send.elements.subject.value = 'test';
+    send.elements.text.value = 'reply';
+    submit(send);
+    await settle();
+    const attempts = calls('case_mail_send');
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].body.outcome, 'unable_to_process');
+    assert.equal(decision.disabled, true);
+    assert.equal(send.elements.text.value, 'reply');
+    assert.equal(decision.value, 'unable_to_process');
+  } finally { p.dom.window.close(); }
+});

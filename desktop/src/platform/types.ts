@@ -36,10 +36,12 @@ export interface AuthUser {
   careerStatus: CareerStatusId;
   /** Current authenticated cloud policy state, independently of the local session. */
   policyStatus: AccountPolicyStatus;
+  /** Account ban is independent of consent and a temporary interaction hold. */
+  banned?: boolean;
 }
 
 export function ordinaryCommunityAllowed(user: AuthUser | null): boolean {
-  return !user || user.policyStatus === "current";
+  return !user || (!user.banned && user.policyStatus === "current");
 }
 
 export interface AuthSession {

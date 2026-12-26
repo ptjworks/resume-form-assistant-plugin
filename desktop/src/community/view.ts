@@ -7,7 +7,7 @@ import { communityRulesMatch, guardCommunityRequests, type CommunityPolicyConfir
 import { platformPolicy, policyDisclosure } from "../platform/policy-review.ts";
 import type { PlatformServices } from "../platform/registry.ts";
 import { ordinaryCommunityAllowed, type AuthSession } from "../platform/types.ts";
-import { policyRightsText } from "../platform/account-policy.ts";
+import { banAppealText, policyRightsText } from "../platform/account-policy.ts";
 import { paintComposer, type ComposerState } from "./composer.ts";
 import { communityDraftStore, type CommunityDrafts, type Draft } from "./drafts.ts";
 import { avatarTint, button, codeOf, element, errorText, formatMoment, imageSource, row, showPicture, tagsOf } from "./elements.ts";
@@ -223,10 +223,10 @@ export function mountCommunity(root: HTMLElement, options: {
     const wasUnverified = sessionUnverified;
     const priorAllowed = wasUnverified || ordinaryAllowed();
     const signingIn = !user && next;
-    const previousPolicy = user?.policyStatus;
+    const accessUpdated = user?.policyStatus !== next?.policyStatus || user?.banned !== next?.banned;
     user = next;
     sessionUnverified = false;
-    if (changed || previousPolicy !== user?.policyStatus) clearCloudCache();
+    if (changed || accessUpdated) clearCloudCache();
     const accessChanged = priorAllowed !== ordinaryAllowed();
     if (accessChanged && active) {
       // Local drafts, local notes, and existing request receipts remain available.
@@ -259,7 +259,7 @@ export function mountCommunity(root: HTMLElement, options: {
       void loadUnread(home);
     }
     const frame = current();
-    if (active && (wasUnverified || previousPolicy !== user?.policyStatus)) render();
+    if (active && (wasUnverified || accessUpdated)) render();
     if (active && changed && showingNotes() && frame?.kind === "mine" && frame.manage) {
       localNotes?.setCommunityNoteStates?.(new Map());
       void setLocalStates(frame);
@@ -553,7 +553,8 @@ export function mountCommunity(root: HTMLElement, options: {
 
   services.auth.subscribe(session => {
     if (!connectionEnabled) return;
-    if (!sessionUnverified && session.user?.id === user?.id && session.user?.policyStatus === user?.policyStatus) return;
+    if (!sessionUnverified && session.user?.id === user?.id && session.user?.policyStatus === user?.policyStatus &&
+        session.user?.banned === user?.banned) return;
     // The interactive sign-in is still resolving its first policy read.
     // Its own continuation applies the final status, including failures.
     if (gating && !user && session.user?.policyStatus === "unavailable") return;
@@ -2214,9 +2215,13 @@ export function mountCommunity(root: HTMLElement, options: {
     const paused = !ordinaryAllowed();
     const localFrame = frame.kind === "mine" || frame.kind === "note" || frame.kind === "compose";
     if (paused && !localFrame) {
-      const title = !connectionEnabled ? "本机社区联网已暂停" : user?.policyStatus === "withdrawn" ? "已撤回境外数据同意" : user?.policyStatus === "needs_confirmation" ? "需要重新确认当前协议" : "暂无法核实账号确认状态";
-      box.append(element("h1", title), element("p", "登录状态下的社区浏览及新增互动已暂停。可以在「设置 → 账号」查看确认状态与已有内容的权益处理方式。", "community-status"),
-        element("p", policyRightsText, "community-status"));
+      if (user?.banned) {
+        box.append(element("h1", "账号已封禁"), element("p", banAppealText, "community-status"));
+      } else {
+        const title = !connectionEnabled ? "本机社区联网已暂停" : user?.policyStatus === "withdrawn" ? "已撤回境外数据同意" : user?.policyStatus === "needs_confirmation" ? "需要重新确认当前协议" : "暂无法核实账号确认状态";
+        box.append(element("h1", title), element("p", "登录状态下的社区浏览及新增互动已暂停。可以在「设置 → 账号」查看确认状态与已有内容的权益处理方式。", "community-status"),
+          element("p", policyRightsText, "community-status"));
+      }
       box.append(button("查看本机心得", () => openMine("notes")));
       if (user) box.append(button("查看本机草稿", () => openMine("drafts")));
       else if (connectionEnabled) box.append(button("重试读取账号状态", () => void activate()));

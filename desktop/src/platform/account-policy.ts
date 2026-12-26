@@ -19,6 +19,7 @@ export function readPolicySnapshot(value: unknown): PolicySnapshot | null {
   return data as PolicySnapshot;
 }
 
+export const banAppealText = "封号期间，账号资料已冻结，无法浏览社区或参与互动。如需申诉解封或申请移除头像，请用注册邮箱写信至 contact@19991107.xyz，说明你的请求。请勿发送密码、验证码或身份证件。";
 export const policyRightsText = "暂停期间仍可使用本机功能、登录、举报、删除自己的内容、注销账号，也可通过 contact@19991107.xyz 请求撤回同意、申诉或处理个人信息。";
 export const withdrawalEffect = "撤回后将暂停登录状态下的社区浏览及新增互动（包括发布、评论、点赞、收藏、关注和投票）。账号、已有内容和本机草稿不会自动删除。";
 
@@ -28,16 +29,19 @@ export function canReconfirm(snapshot: PolicySnapshot | null, confirmation: Regi
 }
 
 export function paintAccountPolicy(root: Document, panel: HTMLElement, snapshot: PolicySnapshot | null,
-  confirmation: RegistrationConfirmation | null, askingWithdrawal: boolean, rightsOnly = false) {
+  confirmation: RegistrationConfirmation | null, askingWithdrawal: boolean, rightsOnly = false, banned = false) {
+  const rightsText = banned
+    ? "封号期间仍可使用本机功能、退出登录、撤回同意和注销账号。其他个人信息请求请联系客户服务。"
+    : policyRightsText;
   const statuses: Record<AccountPolicyStatus, string> = {
     current: "确认有效", needs_confirmation: "需要重新确认", withdrawn: "已撤回境外数据同意", unavailable: "暂无法核实确认状态",
   };
   const status = snapshot?.status ?? "unavailable";
   panel.innerHTML = `<div class="platform-settings-group-head"><h2>协议与境外数据同意</h2></div>
     <div class="platform-setting-row-card"><div><strong data-policy-status role="status"></strong>
-    <span>${policyRightsText}</span></div><button type="button" data-settings-action="policy-refresh">刷新状态</button></div>`;
+    <span>${rightsText}</span></div><button type="button" data-settings-action="policy-refresh">刷新状态</button></div>`;
   panel.querySelector("[data-policy-status]")!.textContent = statuses[status];
-  if (status !== "current" || rightsOnly) {
+  if (!banned && (status !== "current" || rightsOnly)) {
     const message = root.createElement("p");
     message.className = "platform-settings-desc";
     message.textContent = "暂停期间可以移除已有头像；如需更正账号资料，请联系 contact@19991107.xyz。";
@@ -48,13 +52,13 @@ export function paintAccountPolicy(root: Document, panel: HTMLElement, snapshot:
     const withdrawal = root.createElement("div");
     withdrawal.className = "platform-setting-row-card";
     withdrawal.innerHTML = askingWithdrawal
-      ? `<div><strong>确认撤回单独境外数据同意？</strong><span>${withdrawalEffect} ${policyRightsText}</span></div>
+      ? `<div><strong>确认撤回单独境外数据同意？</strong><span>${withdrawalEffect} ${rightsText}</span></div>
           <div><button type="button" data-settings-action="policy-withdraw-cancel">取消</button>
           <button type="button" class="danger" data-settings-action="policy-withdraw-confirm">确认撤回</button></div>`
       : `<div><span>${withdrawalEffect}</span></div><button type="button" data-settings-action="policy-withdraw-ask">撤回境外数据同意</button>`;
     panel.append(withdrawal);
   }
-  if (status === "current" || askingWithdrawal) return;
+  if (banned || status === "current" || askingWithdrawal) return;
   if (!canReconfirm(snapshot, confirmation)) {
     const note = root.createElement("p");
     note.className = "platform-policy-notice";

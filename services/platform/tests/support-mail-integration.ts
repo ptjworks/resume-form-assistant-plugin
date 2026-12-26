@@ -606,7 +606,8 @@ try {
   );
   const awaiting = await api(first, "case_detail", { id: routedCase.id });
   ensure(
-    awaiting.mail_pending === "first" && !awaiting.first_replied_at,
+    awaiting.mail_pending === "first" && !awaiting.mail_pending_outcome &&
+      !awaiting.first_replied_at,
     "Unconfirmed send was lost",
   );
   await api(
@@ -632,7 +633,7 @@ try {
   const closure = {
     ...reply,
     kind: "close",
-    outcome: "processed",
+    outcome: "unable_to_process",
     text: "Synthetic case closure",
   };
   await outbound(second, closure, 409);
@@ -646,9 +647,22 @@ try {
     Number(accepted.size) === 1,
     "Wrong closure recipient reached provider",
   );
-  routedCase = await outbound(second, closure, 200);
+  // The provider accepts the second option, but its HTTP receipt is lost.
+  loseResponse = true;
+  await outbound(second, closure, 502);
+  const retry = await api(second, "case_detail", { id: routedCase.id });
   ensure(
-    routedCase.state === "closed" && routedCase.outcome === "processed" &&
+    retry.mail_pending === "close" && retry.mail_pending_outcome === closure.outcome &&
+      retry.state === "open" && !retry.outcome &&
+      !/payload_hash|reply_binding|@example|Synthetic case closure/.test(JSON.stringify(retry)),
+    "Reopened case lost its pending decision or exposed outbound data",
+  );
+  await outbound(second, { ...closure, outcome: "processed" }, 409);
+  await outbound(second, { ...closure, text: "different closure" }, 409);
+  routedCase = await outbound(second, { ...closure, outcome: retry.mail_pending_outcome }, 200);
+  ensure(
+    routedCase.state === "closed" && routedCase.outcome === "unable_to_process" &&
+      !routedCase.mail_pending && !routedCase.mail_pending_outcome &&
       Number(accepted.size) === 2,
     "Closure did not record the accepted provider email",
   );
@@ -663,7 +677,7 @@ try {
     "Support audit lost the replying operator or retained private content",
   );
   console.log(
-    "ok   Resend path: two administrators, handoff, recipient/thread guard, accepted-but-lost retry, one first reply, closure and audit verified",
+    "ok   Resend path: two administrators, handoff, recipient/thread guard, accepted-but-lost retry, one first reply, locked closure outcome and audit verified",
   );
 
   await sql(
