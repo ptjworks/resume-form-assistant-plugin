@@ -216,10 +216,12 @@ test("cascaders that are not about places keep the old splitting, and a district
   assert.deepEqual(shared.clicks, []);
 });
 
-// Element UI 2.15.14：悬停展开的菜单多一个 hover-zone。严格模式点行只展开，选单选框才改值，改完仍然展开。
-function elementRegion({ tree = { 广东省: { 深圳市: null } }, strict, hover, editable, display, reject } = {}) {
-  const h = load('<label id="q">现居住地区</label><div class="el-cascader"><input class="el-input__inner" aria-labelledby="q" aria-controls="choices"></div>');
-  const { doc } = h, input = doc.querySelector("input"), root = input.parentElement;
+// Element UI 2 和 Element Plus：悬停展开的菜单多一个 hover-zone。严格模式点行只展开，选单选框才改值，改完仍然展开。
+function elementRegion({ tree = { 广东省: { 深圳市: null } }, plus, strict, hover, editable, display, reject } = {}) {
+  const field = '<input class="el-input__inner" aria-labelledby="q" aria-controls="choices">';
+  const h = load(`<label id="q">现居住地区</label><div class="el-cascader">${plus
+    ? `<div class="el-input"><div class="el-input__wrapper">${field}</div></div>` : field}</div>`);
+  const { doc } = h, input = doc.querySelector("input"), root = input.closest(".el-cascader");
   input.readOnly = !editable;
   const popup = doc.createElement("div"), changes = [];
   popup.className = "el-popper el-cascader__dropdown"; popup.id = "choices"; popup.hidden = true;
@@ -228,7 +230,7 @@ function elementRegion({ tree = { 广东省: { 深圳市: null } }, strict, hove
   const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); };
   input.onkeydown = event => { if (["Tab", "Escape"].includes(event.key)) close(); };
   const column = (branch, path) => {
-    const menu = doc.createElement("ul"); menu.className = "el-cascader-menu";
+    const menu = doc.createElement("ul"); menu.className = plus ? "el-cascader-menu__list" : "el-cascader-menu";
     for (const [name, children] of Object.entries(branch)) {
       const node = doc.createElement("li"); node.className = "el-cascader-node";
       node.innerHTML = `<span class="el-cascader-node__label">${name}</span>`;
@@ -238,7 +240,9 @@ function elementRegion({ tree = { 广东省: { 深圳市: null } }, strict, hove
         input.value = display ?? next.join(" / ");
         node.classList.add("is-active");
         if (!strict) {
-          if (!reject) node.insertAdjacentHTML("afterbegin", '<i class="el-icon-check el-cascader-node__prefix"></i>');
+          if (!reject) node.insertAdjacentHTML("afterbegin", plus
+            ? '<i class="el-icon el-cascader-node__prefix"><svg></svg></i>'
+            : '<i class="el-icon-check el-cascader-node__prefix"></i>');
           close();
         }
       };
@@ -250,13 +254,18 @@ function elementRegion({ tree = { 广东省: { 深圳市: null } }, strict, hove
       }
       if (children) {
         node.setAttribute("aria-haspopup", "true");
-        node.insertAdjacentHTML("beforeend", '<i class="el-icon-arrow-right el-cascader-node__postfix"></i>');
+        node.insertAdjacentHTML("beforeend", plus
+          ? '<i class="el-icon arrow-right el-cascader-node__postfix"><svg></svg></i>'
+          : '<i class="el-icon-arrow-right el-cascader-node__postfix"></i>');
         node.addEventListener(hover ? "mouseenter" : "click", () => setTimeout(() => column(children, next), 10));
       } else if (!strict) node.onclick = select;
       menu.append(node);
     }
     if (hover) menu.insertAdjacentHTML("beforeend", '<svg class="el-cascader-menu__hover-zone"></svg>');
-    popup.append(menu);
+    if (plus) {
+      const column = doc.createElement("div"); column.className = "el-scrollbar el-cascader-menu";
+      column.append(menu); popup.append(column);
+    } else popup.append(menu);
   };
   column(tree, []);
   return { ...h, input, popup, changes, target: { kind: "element", element: input, root, controlKind: "cascader" } };
@@ -293,6 +302,38 @@ test("Element UI follows a repeated municipality name but never guesses a distri
   const h = elementRegion({ tree: { 北京市: { 海淀区: null } } });
   assert.equal((await h.api.operate(h.target, "北京市")).ok, false);
   assert.deepEqual(h.changes, []);
+});
+
+test("Element Plus hover follows the repeated municipality name and checks the selected SVG leaf", async (t) => {
+  const h = elementRegion({ plus: true, hover: true, editable: true, tree: { 北京市: { 北京市: null, 海淀区: null } }, display: "北京市" });
+  t.after(() => h.w.close());
+  const result = await h.api.operate(h.target, "北京");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(h.changes, [["北京市", "北京市"]]);
+  assert.equal(h.api.check(h.target).ok, true);
+  const leaf = h.popup.querySelector(".is-active");
+  leaf.classList.remove("is-active");
+  assert.equal(h.api.check(h.target).reason, "value_reverted");
+  leaf.classList.add("is-active");
+  leaf.querySelector(".el-cascader-node__prefix").remove();
+  assert.equal(h.api.check(h.target).reason, "value_reverted");
+});
+
+test("Element Plus strict hover checks only the requested city's radio and closes the menu", async (t) => {
+  const h = elementRegion({ plus: true, strict: true, hover: true, tree: GD, display: "深圳市" });
+  t.after(() => h.w.close());
+  const result = await h.api.operate(h.target, "深圳");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(h.changes, [["广东省", "深圳市"]]);
+  assert.equal(h.popup.hidden, true);
+  const radio = h.popup.querySelector(".el-radio input.el-radio__original:checked");
+  const city = radio.closest(".el-cascader-node");
+  assert.equal(city.textContent, "深圳市");
+  radio.checked = false;
+  city.setAttribute("aria-checked", "true");
+  assert.equal(h.api.check(h.target).ok, true);
+  city.setAttribute("aria-checked", "false");
+  assert.equal(h.api.check(h.target).reason, "value_reverted");
 });
 
 test("Element UI rejects a wrong path, a parent label or a leaf without a check", async () => {
