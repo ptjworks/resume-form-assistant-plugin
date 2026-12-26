@@ -221,12 +221,13 @@ function aiFailureMessage(result) {
   }
 }
 
-// #649 B：5xx 是服务商那边出了问题；413 是这一批太大被拒收；402 多半是额度或余额用完了。
+// #649 B：5xx 是服务商那边出了问题；413 是这一批太大被拒收；402 多半是额度或余额用完了；404 多半是接口地址或模型名不对。
 function httpFailureMessage(status) {
   if (!Number.isInteger(status)) return "AI 服务商返回 HTTP 错误。";
   if (status >= 500) return `AI 服务商出错了（HTTP ${status}），请稍后再试。`;
   if (status === 413) return "这一批内容太多，AI 服务商拒收了（HTTP 413）。";
   if (status === 402) return "AI 服务商提示额度或余额不足（HTTP 402），请到服务商那边查看。";
+  if (status === 404) return "AI 服务商返回 HTTP 404，请去桌面设置核对接口地址和模型名。";
   return `AI 服务商返回 HTTP ${status}。`;
 }
 
@@ -403,24 +404,25 @@ function desktopFailure(result) {
 // #649 B：一批失败以后，后面的批次发不发。失败的这一批都不自动重发：重发等于重复计费，要再试由用户再点一次一键填写。
 //   timeout：等首次回复、收正文时超时，后面照常发，连着两批超时才停；连服务商时就超时的和连不上一样。
 //   skip：只和这一批的内容有关（413 和别的 4xx、返回的内容用不了或太长、像密码），后面照常发。
-//   stop：连不上、5xx、限流、额度用完（402）、Key 不对、没配置、桌面不在、用户取消：后面的批次多半一样失败，不再发。
+//   stop：连不上、5xx、限流、额度用完（402）、接口地址或模型名不对（404）、Key 不对、没配置、桌面不在、用户取消：后面的批次多半一样失败，不再发。
 function batchOutcome(result) {
   const reason = result?.reason ?? "unavailable";
   if (reason === "timeout") return CONNECT_STAGES.has(result.timeoutStage) ? "stop" : "timeout";
   if (reason === "http") {
     const status = result.httpStatus;
-    return Number.isInteger(status) && (status >= 500 || status === 402) ? "stop" : "skip";
+    return Number.isInteger(status) && (status >= 500 || status === 402 || status === 404) ? "stop" : "skip";
   }
   return BATCH_LOCAL_FAILURES.has(reason) ? "skip" : "stop";
 }
 
 // 停下来的原因（diagnostics.stopReason），网页按它决定还补不补填、提示里带不带「再点一次」：
-// provider 服务商有问题（连不上、5xx），rate_limited 限流或额度用完，setup 要先改设置（Key、配置、桌面），cancelled 用户取消。
+// provider 服务商有问题（连不上、5xx），rate_limited 限流或额度用完，setup 要先改设置（Key、接口地址或模型名、配置、桌面），cancelled 用户取消。
 // 超时、次数和时间用完另记 timeouts、requests、time；深度分析的调用次数用完记 budget。
 function stopReasonOf(result) {
   const reason = result?.reason ?? "unavailable";
   if (reason === "cancelled") return "cancelled";
   if (reason === "rate_limited" || (reason === "http" && result.httpStatus === 402)) return "rate_limited";
+  if (reason === "http" && result.httpStatus === 404) return "setup";
   if (reason === "network" || reason === "timeout" || reason === "http") return "provider";
   return "setup";
 }

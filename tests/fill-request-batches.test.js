@@ -102,9 +102,30 @@ test("a 413 is not split and resent; the batches after it still go", async () =>
   assert.deepEqual(env.calls.map((call) => fieldsOf(call).length), [40, 40, 40]);
   assert.equal(new Set(env.calls.flatMap(idsOf)).size, 120, "no question was sent twice");
   assert.equal(result.diagnostics.stopReason, undefined);
+  assert.equal(result.diagnostics.errorCode, "http_413");
   assert.deepEqual(result.diagnostics.failedIds, idsOf(env.calls[1]));
   assert.equal(result.matches.length, 80);
   assert.match(result.warning, /HTTP 413/);
+});
+
+test("a 404 stops at the first batch as setup, keeps http_404, and points to desktop settings", async () => {
+  const env = worker(failAt({ 0: { ok: false, reason: "http", httpStatus: 404 } }));
+  const result = await env.run({ formFields: questions(120), resumeFields });
+  assert.equal(env.calls.length, 1, "does not send the second batch after HTTP 404");
+  assert.equal(result.success, false);
+  assert.equal(result.diagnostics.requests, 1);
+  assert.equal(result.diagnostics.stopReason, "setup");
+  assert.equal(result.diagnostics.errorCode, "http_404");
+  assert.deepEqual(result.diagnostics.failedIds, idsOf(env.calls[0]));
+  assert.equal(result.diagnostics.unsentIds.length, 80);
+  assert.equal(result.matches.length, 0);
+  assert.equal(result.warning, "AI 服务商返回 HTTP 404，请去桌面设置核对接口地址和模型名。");
+  assert.equal(result.error, result.warning);
+  assert.doesNotMatch(result.warning, /后面 \d+ 题没有再发/);
+  assert.deepEqual(feedback.fillCategory({ scanned: true, fieldCount: 120, failedStage: "match", responded: true,
+    errorCode: result.diagnostics.errorCode }), { category: "service_error", stage: "match" });
+  assert.deepEqual(feedback.fillDrops({ fieldCount: 120, matched: 0, requested: true, stats: null, diagnostics: result.diagnostics }),
+    [["no_result", 40], ["not_sent", 80]]);
 });
 
 test("replies that cannot be read are reported once, and each of those batches' questions is listed", async () => {
