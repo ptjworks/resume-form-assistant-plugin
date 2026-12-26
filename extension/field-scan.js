@@ -397,11 +397,20 @@
   }
 
   // 下拉的内联搜索框有时只是面板里的普通输入框，没有 search 类型或搜索占位。
+  const SELECT_FILTER_TOKEN = /(?:^|[-_])(?:search|filter)(?:$|[-_])|^(?:(?:select|dropdown|option|list)[-_])?panel$/i;
   function isSelectFilter(el, root) {
-    if (hasComboSignal(el) || el.readOnly || !["text", "search"].includes(inputType(el))) return false;
-    if (looksSearchLike(el)) return true;
+    if (el.readOnly || !["text", "search"].includes(inputType(el))) return false;
+    if (looksSearchLike(el) || /^(?:list|both)$/i.test(attr(el, "aria-autocomplete"))) return true;
     for (let node = el.parentElement; node && node !== root; node = node.parentElement) {
-      if (classTokens(node).some(token => /^panel$|(?:^|[-_])(?:search|filter)(?:$|[-_])/i.test(token))) return true;
+      if (classTokens(node).some(token => SELECT_FILTER_TOKEN.test(token))) return true;
+    }
+    return false;
+  }
+
+  // aria-haspopup 也可能标在包住输入框的 div 上，只沿输入框自己的分支查找。
+  function hasComboAncestor(el, root) {
+    for (let node = el.parentElement; node && node !== root; node = node.parentElement) {
+      if (hasComboSignal(node)) return true;
     }
     return false;
   }
@@ -425,16 +434,23 @@
       const inputs = componentInputs(node, ctx, 3);
       if (!inputs) break;
       const library = antdTokens(node, tokens).some((token) => LIBRARY_SELECT_TOKENS.has(token.toLowerCase()));
-      if (library || ariaMatch) return node;
+      if (library) return node;
       // #756 下拉旁还有独立的可编辑框时，共同祖先的 select 类名和兄弟控件的信号都不能用来扩展根。
+      let displayWithFilter = false;
       if (inputs.length > 1) {
         const fields = inputs.filter(input => !isSelectFilter(input, node));
-        if (fields.length > 1 && fields.some(input => isTextBox(input) && !input.readOnly)) {
+        // 区号下拉本身也可能可搜索，旁边独立的手机号框仍要保留。
+        const editable = fields.some(input => isTextBox(input) && !input.readOnly);
+        if (editable && (fields.length > 1 || inputs.some(hasComboSignal))) {
           if (!best && el.readOnly) best = el;
           break;
         }
+        // 只读显示框和内联搜索框都可能标成 combobox，两个独立的可搜索下拉仍要分开。
+        displayWithFilter = inputs.length === 2 && fields.length === 1 && fields[0].readOnly;
       }
-      if (best && Array.from(node.querySelectorAll('[role="combobox"]')).some(other => !best.contains(other))) break;
+      // 普通包装层上的弹出信号可以继续向外找到 picker 组件根。
+      if (ariaMatch && (tokenMatch || node.matches(COMBO_TRIGGER))) return node;
+      if (best && !displayWithFilter && Array.from(node.querySelectorAll('[role="combobox"]')).some(other => !best.contains(other))) break;
       // #301 Moka 整行（apply-field 带 select_info-*、Select-* 类名）也像下拉，可它装着题目：根不能把题目包进去。
       // 题目是排在装输入框那一支前面、有字的 title / label 类元素；类名里带 select 的（my-select__label）
       // 和排在后面的（value-label）是组件自己显示已选值的地方，不算题目。
@@ -442,7 +458,7 @@
       if (best && branch && Array.from(node.children).some((child) => child !== branch && isLabelLike(child)
         && (child.compareDocumentPosition(branch) & 4) && squash(child.textContent)
         && !classTokens(child).some((token) => SELECT_TOKEN.test(token)))) break;
-      if (plainMatch || ownSignal || el.readOnly || inputType(el) === "search"
+      if (plainMatch || ariaMatch || ownSignal || el.readOnly || inputType(el) === "search" || hasComboAncestor(el, node)
         || inputs.some(input => hasComboSignal(input) || input.readOnly)) {
         best = node;
       }

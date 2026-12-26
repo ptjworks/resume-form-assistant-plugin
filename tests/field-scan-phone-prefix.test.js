@@ -53,6 +53,22 @@ test("#756 a shared select or picker container cannot lend a sibling's dropdown 
   }
 });
 
+test("#756 a shared popup trigger keeps the dialing code and editable phone input separate", (t) => {
+  const doc = form(t, item("手机", `<div aria-haspopup="listbox">${prefix}<div class="form-panel"><input id="phone"></div></div>`));
+  const [code, phone] = scanner.outlineControls(doc);
+  assert.equal(code.root, doc.querySelector(".next-select"));
+  assert.equal(code.labelSource, "affix");
+  assert.equal(phone.root, doc.getElementById("phone"));
+  assert.deepEqual(rows(doc), [["手机", "text"]]);
+});
+
+test("#756 a picker uses a popup trigger around its input but ignores a sibling trigger", (t) => {
+  const doc = form(t, item("城市", '<div aria-haspopup="listbox"><input type="text"></div>', "custom-picker")
+    + item("手机", '<div aria-haspopup="listbox"></div><input type="text">', "phone-picker"));
+  assert.deepEqual(rows(doc), [["城市", "custom-select"], ["手机", "text"]]);
+  assert.equal(scanner.scanPage(doc).controls[0].root, doc.querySelector(".custom-picker"));
+});
+
 test("#756 an ID type beside its number and an independently labelled dialing code remain questions", (t) => {
   const doc = form(t, item("证件号码", '<div class="next-select"><input role="combobox" placeholder="证件类型"></div><input>', "select-group")
     + item("区号", prefix) + item("手机", '<input type="tel">'));
@@ -73,6 +89,40 @@ test("#756 single selects and a dropdown with an inline search box keep their co
     assert.equal(controls.length, 1, group);
     assert.equal(controls[0].controlKind, "custom-select", group);
     assert.equal(controls[0].elements.length, 2, group);
+  }
+});
+
+test("#756 a readonly trigger and an inline ARIA search input form one custom select", (t) => {
+  for (const search of [
+    '<input role="combobox" aria-autocomplete="list" placeholder="搜索">',
+    '<input role="combobox" aria-autocomplete="both">',
+    '<input role="combobox" placeholder="搜索">',
+    '<div class="filter"><input role="combobox" aria-haspopup="listbox"></div>'
+  ]) {
+    const doc = form(t, item("城市", `<div class="city-select-trigger"><input readonly></div>${search}`, "city-select"));
+    const { controls } = scanner.scanPage(doc);
+    assert.equal(controls.length, 1, search);
+    assert.equal(controls[0].controlKind, "custom-select", search);
+    assert.equal(controls[0].root, doc.querySelector(".city-select"), search);
+    assert.equal(controls[0].elements.length, 2, search);
+  }
+});
+
+test("#756 a search combobox can share a readonly display without merging two searchable selects", (t) => {
+  const search = '<input role="combobox" aria-autocomplete="list">';
+  const doc = form(t, item("城市", `<input readonly role="combobox">${search}`, "city-select")
+    + `<div class="select-group">${item("省", search, "region-select")}${item("市", search, "region-select")}</div>`);
+  const { controls } = scanner.scanPage(doc);
+  assert.deepEqual(controls.map(({ label, elements }) => [label, elements.length]), [["城市", 2], ["省", 1], ["市", 1]]);
+});
+
+test("#756 a dropdown panel can contain an inline filter without a search placeholder", (t) => {
+  for (const panel of ["dropdown-panel", "select-panel", "option-panel", "list_panel"]) {
+    const doc = form(t, item("城市", `<input readonly><div class="${panel}"><input></div>`, "city-select"));
+    const { controls } = scanner.scanPage(doc);
+    assert.equal(controls.length, 1, panel);
+    assert.equal(controls[0].root, doc.querySelector(".city-select"), panel);
+    assert.equal(controls[0].elements.length, 2, panel);
   }
 });
 
