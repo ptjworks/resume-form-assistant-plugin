@@ -218,8 +218,16 @@
     if (!['text', 'search'].includes(el.type)) return false;
     if (antdAutoComplete(info)) return true;
     if (!['aria', 'generic'].includes(info.library)) return false;
-    return [info.root, el.parentElement, el.parentElement?.parentElement].some(node => String(node?.className || '').split(/\s+/)
-      .some(token => AUTOCOMPLETE_TOKEN.test(token)));
+    // Element Plus 在 el-input 里还套了一层 el-input__wrapper，扫描到的根可能只是输入框。
+    // 只认单个输入框自己的外层，不能借同一行其他控件的类名放开自由输入。
+    const autocomplete = node => String(node?.className || '').split(/\s+/).some(token => AUTOCOMPLETE_TOKEN.test(token))
+      && node.querySelectorAll('input:not([type="hidden"])').length <= 1;
+    if (autocomplete(info.root)) return true;
+    let node = el.parentElement;
+    for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
+      if (autocomplete(node)) return true;
+    }
+    return false;
   }
   // #429 多选下拉的已选标签：文字和标签上的删除按钮。按 2026-10-31 在 Chromium 里跑的 antd 5.21.6、ant-design-vue 1.7.8、
   // Element UI 2.15.14、Element Plus 2.8.8 看到的结构：antd 4/5 是 .ant-select-selection-item（在 overflow 的条目里），
@@ -254,11 +262,25 @@
     }
     return null;
   }
-  // #301 #417 element-ui 2.15 选中的叶子：is-active，前面多一个勾（el-cascader-node__prefix），没有 aria-checked。只有 is-active 不算。
-  function elementCascadeChecked(leaf) {
-    return leaf?.isConnected && (leaf.getAttribute('aria-checked') === 'true'
-      || leaf.classList.contains('is-checked') || Boolean(leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked'))
-      || (leaf.classList.contains('is-active') && Boolean(leaf.querySelector(':scope > .el-icon-check.el-cascader-node__prefix'))));
+  function elementCascadeChecked(info) {
+    // Element Plus 更新表单时可能重画所有选项。收起后仍可核对原弹层，只认原列唯一的同名项。
+    if (!info.lastChoice?.isConnected) {
+      if (!info.popup?.isConnected || !info.lastChoiceLabel) return false;
+      const column = info.popup.querySelectorAll('.el-cascader-menu')[info.lastChoiceLevel];
+      if (!column) return false;
+      const matches = Array.from(column.querySelectorAll('.el-cascader-node')).filter(node =>
+        trim((node.querySelector(':scope > .el-cascader-node__label') || node).textContent) === info.lastChoiceLabel);
+      if (matches.length !== 1) return false;
+      info.lastChoice = matches[0];
+    }
+    const leaf = info.lastChoice;
+    if (leaf.getAttribute('aria-checked') === 'true' || leaf.classList.contains('is-checked')
+      || leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked')) return true;
+    // 选中的叶子在行首有勾：Element UI 2 用 el-icon-check，Element Plus 用 SVG。加载图标和空占位不算。
+    if (!leaf.classList.contains('is-active')) return false;
+    const prefix = leaf.querySelector(':scope > .el-cascader-node__prefix');
+    if (!prefix || prefix.classList.contains('is-loading') || prefix.querySelector('.is-loading')) return false;
+    return prefix.classList.contains('el-icon-check') || prefix.matches('svg') || Boolean(prefix.querySelector('svg'));
   }
   // Element UI（Vue 2）可搜索的下拉：收起时输入框只读、显示已选文字；展开时输入框清空，已选文字挪到占位提示里。
   // 记下收起时的占位提示，展开时占位提示和它不同，就是已选文字（#269 智联）。
@@ -312,7 +334,7 @@
       + (cascade ? ', .ant-cascader-picker-label' : ''))
       : library === 'element' ? '.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text'
       : library === 'arco' ? '.arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value' : '';
-    if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info.lastChoice)) return [];
+    if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info)) return [];
     if (selector) {
       const values = Array.from(root.querySelectorAll(selector)).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
       // Element Plus 展开时会给已选文字也加上 is-transparent。只有自己的列表里有同名的唯一选中项，才不是空框提示。
@@ -1560,6 +1582,32 @@
     return { queries: [first, alternate].filter(Boolean), education };
   }
 
+  function hasOpenPopup(ctx, info, h, owned = ownedPopup(info, h.visible)) {
+    if (info.combo.getAttribute('aria-expanded') === 'true' && (owned.popup || info.library === 'boss')) return true;
+    if (info.library !== 'element' || !ctx.popupsBeforeFocus) return false;
+    const added = popups(info.el.ownerDocument, h.visible).filter(node => !ctx.popupsBeforeFocus.has(node) && !staleLayer(node, info));
+    return added.length === 1 && added[0].matches('.el-select__popper, .el-select-dropdown, .el-cascader__dropdown');
+  }
+
+  function clickTrigger(ctx, info, h) {
+    const trigger = info.cascade ? info.el : info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content')) || info.root
+      : info.library === 'element' ? info.root.querySelector('.el-select__wrapper, .el-input') || info.root
+      : info.library === 'arco' ? info.root.querySelector('.arco-select-view') || info.root : info.combo;
+    // Element Plus 2.3/2.4 的 el-select 只有在鼠标移入后才响应展开点击。
+    if (info.library === 'element' && !info.cascade) {
+      const MouseEventCtor = info.el.ownerDocument.defaultView?.MouseEvent;
+      if (typeof MouseEventCtor !== 'function') return h.click(trigger, ctx);
+      for (const node of new Set([info.root, trigger])) {
+        for (const type of ['mouseenter', 'mouseover']) {
+          const reason = h.stop(ctx, true); if (reason) return reason;
+          node.dispatchEvent(new MouseEventCtor(type, { bubbles: type === 'mouseover' }));
+        }
+      }
+      if (hasOpenPopup(ctx, info, h)) return '';
+    }
+    return h.click(info.library === 'generic' ? coverOf(trigger, info) || trigger : trigger, ctx);
+  }
+
   async function perform(ctx, raw, h, state) {
     const info = describe(ctx.entry);
     state.info = info;
@@ -1590,7 +1638,7 @@
     const municipalityOnly = !info.cascade && namedParts.length === 1 && namedParts[0].level === 0
       && Boolean(regions.resolve(`${namedParts[0].name}/市辖区`)) ? namedParts[0] : null;
     if (region && !info.cascade && !municipalityOnly && namedParts.length < 2) region = null;
-    const elementRegion = region && info.cascade && info.library === 'element' && libraryVersion(info) === 'element-ui';
+    const elementRegion = region && info.cascade && info.library === 'element';
     // 通用路径的别的级联不做：分不清每一列，宁可不填。
     if (info.library === 'generic' && info.cascade && !region) return { reason: 'unsupported_control' };
     const desired = info.cascade ? (Array.isArray(raw) ? raw.map(trim) : trim(raw).split(/\s*(?:\/|>|→)\s*/)) : [trim(raw)];
@@ -1687,15 +1735,13 @@
     const initiallyOwned = ownedPopup(info, h.visible);
     const ariaInput = info.library === 'aria' && !info.cascade && initiallyOwned.hasIds ? queryInput(info) : null;
     const ariaTypeAhead = ariaInput && [info.combo, ariaInput].some(node => ['list', 'both'].includes(node.getAttribute('aria-autocomplete'))) ? ariaInput : null;
-    const focusAdded = info.library === 'element' && Boolean(ctx.popupsBeforeFocus) ? popups(doc, h.visible).filter(node => !before.has(node)) : [];
-    const alreadyOpen = (info.combo.getAttribute('aria-expanded') === 'true' && (initiallyOwned.popup || info.library === 'boss')) || layuiList()
-      || (info.library === 'boss' && info.root.classList.contains('ui-select-visible'))
-      || (focusAdded.length === 1 && focusAdded[0].matches('.el-select__popper, .el-select-dropdown, .el-cascader__dropdown'));
-    const trigger = info.cascade ? info.el : info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content')) || info.root
-      : info.library === 'element' ? info.root.querySelector('.el-select__wrapper, .el-input') || info.root
-      : info.library === 'arco' ? info.root.querySelector('.arco-select-view') || info.root : info.combo;
+    const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList()
+      || (info.library === 'boss' && info.root.classList.contains('ui-select-visible'));
     state.clickedAt = Date.now();
-    if (!alreadyOpen) { const reason = h.click(info.library === 'generic' ? coverOf(trigger, info) || trigger : trigger, ctx); if (reason) return { reason }; }
+    if (!alreadyOpen) {
+      const reason = clickTrigger(ctx, info, h);
+      if (reason) return { reason };
+    }
     const findOpened = () => {
       if (info.library === 'boss') return bossPopup(info, h);
       if (info.library === 'generic') {
@@ -1711,7 +1757,8 @@
       // A library adapter may associate one newly opened shell; generic ARIA
       // controls with explicit ids must never fall through to another popup.
       if (owned.hasIds && info.library === 'aria') return null;
-      const added = popups(doc, h.visible).filter(node => !before.has(node));
+      const added = popups(doc, h.visible).filter(node => !before.has(node)
+        && (info.library !== 'element' || !staleLayer(node, info)));
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
     // ARIA 联想框也可能在点击后异步加载列表。等完通常的打开时间，再试输入查询词。
@@ -1888,11 +1935,11 @@
       if (values === null && info.freeText && info.library === 'aria') {
         return chosenLabels.length === 1 && (!picking || collapsed()) && h.helpers.normalizeText(info.el.value) === h.helpers.normalizeText(chosenLabels[0]);
       }
-      // Element UI 2 可以自定分隔符，也可以只显示末级。只看末级分不清同名地区，还要看到点过的那一项打了勾。
+      // Element 可以自定分隔符，也可以只显示末级。只看末级分不清同名地区，还要看到点过的那一项打了勾。
       if (elementRegion && values?.length === 1 && chosenLabels.length > 1) {
         const flat = text => h.helpers.normalizeText(text.replace(PATH_SEPARATORS, ''));
         const shown = flat(values[0]);
-        return shown === flat(chosenLabels.join('')) || (shown === flat(chosenLabels.at(-1)) && elementCascadeChecked(info.lastChoice));
+        return shown === flat(chosenLabels.join('')) || (shown === flat(chosenLabels.at(-1)) && elementCascadeChecked(info));
       }
       // #429 通用路径的地区：组件上可能只显示最后一级，也可能显示整条路径（分隔符各家不同）。去掉分隔符后对得上点过的几级、
       // 或路径走到的这几级（带不带「市辖区」这类占位的一级），或最后一级的别的写法，都算。
@@ -2319,6 +2366,10 @@
       if (!info.cascade && !info.freeText) shownBefore = new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
       state.activated = true;
       info.lastChoice = latest.option.node;
+      if (info.library === 'element' && info.cascade) {
+        info.lastChoiceLevel = level;
+        info.lastChoiceLabel = latest.option.text;
+      }
       if (elementRegion) {
         // checkStrictly 点行只展开。走到要填的一级，或网站已没有下级时，才点这一行的单选框。
         const node = info.lastChoice;
@@ -2366,7 +2417,7 @@
     if (committed.reason) return { reason: committed.reason === 'verification_timeout' ? 'selection_not_committed' : committed.reason };
     if (committed.value === 'next') return { reason: 'cascade_unsupported' };
     // 联想框里插件打过字：之后才到的建议会再弹出来，由宿主发 Tab 收起（closeSuggestions）。
-    // Element UI 2 严格模式选完不会自动收起，和联想框一样按 Tab 收起。
+    // Element 严格模式选完仍展开时，和联想框一样按 Tab 收起。
     return { accepted: () => accepted(false), closeSuggestions: Boolean(info.freeText && searchDone || elementRadio && !collapsed()) };
   }
   // #429 antd（4/5/6、3 和 ant-design-vue 1.x）、Element（UI 2、Plus）的多选下拉。要选的几项按 splitMultipleValues 拆开
@@ -2440,9 +2491,9 @@
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
     if (pending.length && !popup) {
-      const trigger = info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content')) || info.root
-        : info.root.querySelector('.el-select__wrapper, .el-input') || info.root;
-      const reason = h.click(trigger, ctx); if (reason) return { reason };
+      if (info.library !== 'element' || !hasOpenPopup(ctx, info, h)) {
+        const reason = clickTrigger(ctx, info, h); if (reason) return { reason };
+      }
       const opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
       if (opened.reason) return fail({ reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason });
       if (opened.value.reason) return fail(opened.value);
