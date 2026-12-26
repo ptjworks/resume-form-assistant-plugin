@@ -36,7 +36,7 @@
   // #269 只有类名、没有别的信号时，只认明确是选择框的词（北森 phoenix-select、Moka sd-Select）；
   // autocomplete、combo 这类可能允许自由输入，picker 可能是日期；Tailwind 的 select-none 之类不是组件。
   const PLAIN_SELECT_TOKEN = /(?:^|[-_])(?:select|selector|dropdown|treeselect|multiselect)(?:$|[-_])/i;
-  const NOT_SELECT_TOKEN = /^(?:user-)?select-(?:none|text|all|auto)$/i;
+  const NOT_SELECT_TOKEN = /^(?:user-)?select-(?:none|text|all|auto)$|(?:^|[-_])number-?picker(?:$|[-_])/i;
   // #269 自制单选组（北森 phoenix-radio-group）：选项是 div，组里没有 input。容器带 radio-group 类名或 role=radiogroup 才算。
   const RADIO_GROUP_TOKEN = /(?:^|[-_])radio-?group(?:$|[-_])/i;
   const MAX_RADIO_OPTION_CHARS = 40;
@@ -335,15 +335,16 @@
   }
 
   // 组件根只能装同一个控件的几个文字输入框，装了别的题目就说明走过头了。
-  function componentScopeOk(node, ctx, maxInputs) {
+  function componentInputs(node, ctx, maxInputs) {
     const boundaries = boundaryControls(ctx);
-    let inputs = 0;
+    const inputs = [];
     for (const el of node.querySelectorAll(CONTROL_SELECTOR)) {
       if (!boundaries.has(el)) continue;
-      if ((el.tagName !== "INPUT" && !hasComboSignal(el)) || CHOICE_TYPES.has(inputType(el)) || inputType(el) === "file") return false;
-      inputs += 1;
+      if (inputs.length === maxInputs || (el.tagName !== "INPUT" && !hasComboSignal(el))
+        || CHOICE_TYPES.has(inputType(el)) || inputType(el) === "file") return null;
+      inputs.push(el);
     }
-    return inputs <= maxInputs;
+    return inputs;
   }
 
   // #429 antd 3、ant-design-vue 1.x 的区间日期：.ant-calendar-picker 里两个 .ant-calendar-range-picker-input。
@@ -354,19 +355,19 @@
     const boss = bossItem(el, ctx) && el.closest(".ui-date-editor-date, .ui-date-editor-month");
     if (boss) {
       const pair = boss.closest(".date-picker-range-wrapper");
-      return pair && componentScopeOk(pair, ctx, 2) ? pair : boss;
+      return pair && componentInputs(pair, ctx, 2) ? pair : boss;
     }
     const iview = el.closest(".ivu-date-picker");
-    if (iview && componentScopeOk(iview, ctx, 1)) return iview;
+    if (iview && componentInputs(iview, ctx, 1)) return iview;
     if (el.matches(antdCss(el, CALENDAR_RANGE_INPUT))) {
       const root = el.closest(antdCss(el, ".ant-calendar-picker"));
-      if (root && root !== ctx.body && componentScopeOk(root, ctx, 2)) return root;
+      if (root && root !== ctx.body && componentInputs(root, ctx, 2)) return root;
     }
     let best = null;
     let node = el.parentElement;
     for (let depth = 0; node && node !== ctx.body && depth < 5; depth += 1, node = node.parentElement) {
       if (!node.matches(antdCss(node, DATE_PICKER_SELECTOR))) continue;
-      if (!componentScopeOk(node, ctx, 2)) break;
+      if (!componentInputs(node, ctx, 2)) break;
       best = node;
     }
     return best;
@@ -395,6 +396,16 @@
     return "generic";
   }
 
+  // 下拉的内联搜索框有时只是面板里的普通输入框，没有 search 类型或搜索占位。
+  function isSelectFilter(el, root) {
+    if (hasComboSignal(el) || el.readOnly || !["text", "search"].includes(inputType(el))) return false;
+    if (looksSearchLike(el)) return true;
+    for (let node = el.parentElement; node && node !== root; node = node.parentElement) {
+      if (classTokens(node).some(token => /^panel$|(?:^|[-_])(?:search|filter)(?:$|[-_])/i.test(token))) return true;
+    }
+    return false;
+  }
+
   // 自定义下拉、级联、自动完成：取最外层像组件根、又只装着这个控件的祖先。
   function customSelectRoot(el, ctx) {
     if (ctx.hcRoots.has(el)) return el;
@@ -411,9 +422,18 @@
       const plainMatch = tokens.some((token) => PLAIN_SELECT_TOKEN.test(token) && !NOT_SELECT_TOKEN.test(token));
       const ariaMatch = hasComboSignal(node);
       if (!tokenMatch && !ariaMatch) continue;
-      if (!componentScopeOk(node, ctx, 3)) break;
+      const inputs = componentInputs(node, ctx, 3);
+      if (!inputs) break;
       const library = antdTokens(node, tokens).some((token) => LIBRARY_SELECT_TOKENS.has(token.toLowerCase()));
       if (library || ariaMatch) return node;
+      // #756 下拉旁还有独立的可编辑框时，共同祖先的 select 类名和兄弟控件的信号都不能用来扩展根。
+      if (inputs.length > 1) {
+        const fields = inputs.filter(input => !isSelectFilter(input, node));
+        if (fields.length > 1 && fields.some(input => isTextBox(input) && !input.readOnly)) {
+          if (!best && el.readOnly) best = el;
+          break;
+        }
+      }
       if (best && Array.from(node.querySelectorAll('[role="combobox"]')).some(other => !best.contains(other))) break;
       // #301 Moka 整行（apply-field 带 select_info-*、Select-* 类名）也像下拉，可它装着题目：根不能把题目包进去。
       // 题目是排在装输入框那一支前面、有字的 title / label 类元素；类名里带 select 的（my-select__label）
@@ -422,8 +442,8 @@
       if (best && branch && Array.from(node.children).some((child) => child !== branch && isLabelLike(child)
         && (child.compareDocumentPosition(branch) & 4) && squash(child.textContent)
         && !classTokens(child).some((token) => SELECT_TOKEN.test(token)))) break;
-      if (ariaMatch || library || plainMatch || ownSignal || el.readOnly || inputType(el) === "search"
-        || node.querySelector("[role='combobox'], [aria-haspopup]:not([aria-haspopup='false']), input[readonly]")) {
+      if (plainMatch || ownSignal || el.readOnly || inputType(el) === "search"
+        || inputs.some(input => hasComboSignal(input) || input.readOnly)) {
         best = node;
       }
     }
@@ -997,7 +1017,9 @@
     };
     const own = usefulSegments(textSegments(box, ctx, new Set()), placeholders).filter((segment) => !inside(segment));
     if (own.length) return null;
-    const texts = members.filter((el) => isTextBox(el));
+    // 各框都有子项名时沿用 partLabel。否则排除下拉里的只读框、role 写在外框上的输入框。
+    let texts = members.filter(isTextBox);
+    if (texts.length > 1 && !texts.every(partName)) texts = texts.filter((el) => !customSelectRoot(el, ctx));
     if (texts.length === 1) return { box, members, main: texts[0] };
     // #301 中铁「生源地」：省、市、县三个下拉并排，题目只写一次。各取下拉自己的占位（「省级」「请选择市」），
     // 叫「题目 - 省级」；有一个说不出、或说法重复，就不取（同名的三个框会被当成三条重复记录）。
@@ -1876,6 +1898,8 @@
 
   function isDisabledControl(control, ctx) {
     return control.elements.every((el) => el.disabled)
+      || (["custom-select", "cascader"].includes(control.controlKind)
+        && Boolean(control.element.closest(".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled")))
       || (ctx.hcRoots.has(control.root) && Boolean(hcSelectorBlockReason(control.root)))
       || bossItem(control.root, ctx)?.classList.contains("lock")
       || (structuredSelect(control.root) === control.root && control.root.matches(".ui-select-disabled, [aria-disabled='true']"));
