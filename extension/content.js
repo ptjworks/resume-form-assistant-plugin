@@ -4543,6 +4543,24 @@
         for (let i = grownMissed.length - 1; i >= 0; i -= 1) {
           if (linkedIds.has(grownMissed[i].fieldId)) grownMissed.splice(i, 1);
         }
+        // 若独立扫出的「至今」复选框在 DOM/匹配顺序上排在结束时间之前且已被记入 verifiedControls / invalidControls，
+        // 联动接管后将其移出，避免重复计数或按旧预期（如 false）在最终复核时报 value_reverted。
+        for (let i = verifiedControls.length - 1; i >= 0; i -= 1) {
+          const entry = verifiedControls[i];
+          if (!entry.presentCheckbox && entry.element?.kind === "element" && entry.element.element === checkbox) {
+            verifiedControls.splice(i, 1);
+            if (!entry.recheckFailed) {
+              filledCount = Math.max(0, filledCount - 1);
+              if (entry.isNew) supplemented = Math.max(0, supplemented - 1);
+            }
+          }
+        }
+        for (let i = invalidControls.length - 1; i >= 0; i -= 1) {
+          const entry = invalidControls[i];
+          if (!entry.presentCheckbox && entry.element?.kind === "element" && entry.element.element === checkbox) {
+            invalidControls.splice(i, 1);
+          }
+        }
       };
 
       const noteControlFailure = (element, fieldMeta, value, reason, uncertain) => {
@@ -4724,12 +4742,19 @@
         return pageVerdict(item.element);
       };
       let controlsRechecked = false;
+      const recheckPresentCheckbox = (item) => {
+        if (item.presentCheckbox.isConnected) return recheckControl(item);
+        const boxEntry = [...fieldMap.values()].find(entry => entry?.kind === "element" && entry.element === item.presentCheckbox);
+        const freshBox = boxEntry ? rebindFieldEntry(boxEntry) : null;
+        if (freshBox?.element?.isConnected && freshBox.element.checked === true) return pageVerdict(freshBox);
+        return { ok: false, reason: freshBox?.element?.isConnected ? 'value_reverted' : 'element_disconnected' };
+      };
       recheckVerifiedControls = () => {
         if (controlsRechecked) return;
         controlsRechecked = true;
         for (const item of verifiedControls) {
           let checked;
-          if (item.presentCheckbox) checked = recheckControl(item);
+          if (item.presentCheckbox) checked = recheckPresentCheckbox(item);
           else if (isFieldBindingCurrent(item.element)) checked = recheckControl(item);
           else {
             // 页面重画过：找回的新字段显示的内容和填完那一刻一样、页面没有报错，仍算填上。
@@ -4754,8 +4779,8 @@
         // 字段已被页面替换的记「字段已被页面替换」。
         // 只读：不写值、不聚焦，也不滚动页面。
         for (const item of invalidControls) {
-          const current = item.presentCheckbox ? Boolean(item.presentCheckbox.isConnected) : isFieldBindingCurrent(item.element);
-          const checked = current ? recheckControl(item) : null;
+          const current = item.presentCheckbox ? true : isFieldBindingCurrent(item.element);
+          const checked = item.presentCheckbox ? recheckPresentCheckbox(item) : (current ? recheckControl(item) : null);
           if (!checked?.ok) {
             rememberLeftover(item.element, checked);
             noteControlFailure(item.element, item.fieldMeta, item.value, current ? checked?.reason || 'validation_not_cleared' : 'element_disconnected');
@@ -5188,8 +5213,10 @@
           return null;
         }
         // 先填过、这时还是插件写的值的字段：AI 这一步选完上面的题目后，页面可能把它清回原样（证件类型→证件号码）。
-        if (earlyRan) intactEarly = verifiedControls.filter(item => done.has(item.fieldId) && !item.presentCheckbox
-          && isFieldBindingCurrent(item.element) && fillValueSnapshot(item.element) === item.after);
+        if (earlyRan) intactEarly = verifiedControls.filter(item => done.has(item.fieldId)
+          && (item.presentCheckbox
+            ? Boolean(item.presentCheckbox.isConnected && item.presentCheckbox.checked === true)
+            : isFieldBindingCurrent(item.element) && fillValueSnapshot(item.element) === item.after));
         const later = [];
         const occupied = new Set();
         const keep = (match) => {
@@ -5293,10 +5320,22 @@
         // 按原值再填一次，和原来从上往下填的结果一样。只看这一遍。
         if (position >= queue.length && intactEarly.length && isCurrent()) {
           for (const item of intactEarly.splice(0)) {
+            const index = verifiedControls.indexOf(item);
+            if (index < 0) continue;
+            if (item.presentCheckbox) {
+              if (item.presentCheckbox.isConnected && item.presentCheckbox.checked === true) continue;
+              const fresh = isFieldBindingCurrent(item.element) ? item.element : rebindFieldEntry(item.element);
+              if (!fresh || fresh.element?.disabled) continue;
+              verifiedControls.splice(index, 1);
+              filledCount -= 1;
+              if (item.isNew) supplemented -= 1;
+              if (item.element.kind === "element" && dayDefaultedControls.has(item.element.element)) dayDefaulted -= 1;
+              queue.push(early.find(match => match.fieldId === item.fieldId));
+              continue;
+            }
             const fresh = isFieldBindingCurrent(item.element) ? item.element : rebindFieldEntry(item.element);
             const now = fresh ? fillValueSnapshot(fresh) : null;
-            const index = verifiedControls.indexOf(item);
-            if (now === null || now !== approvedValues.get(item.element) || now === item.after || index < 0) continue;
+            if (now === null || now !== approvedValues.get(item.element) || now === item.after) continue;
             // 换成这次重填的记账：先前那次不再算填上，也不再复核。
             verifiedControls.splice(index, 1);
             filledCount -= 1;

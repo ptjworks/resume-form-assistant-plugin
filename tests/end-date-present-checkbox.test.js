@@ -629,3 +629,220 @@ test("full fill: declining overwrite on non-empty end date prevents checking adj
   assert.equal(end.value, "2023-06");
   assert.equal(now.checked, false);
 });
+
+test("B1: antd single end-date picker with range string 2021.09-至今 checks adjacent 至今 checkbox without opening popup", async (t) => {
+  const h = loadAdapter(t, `<form>
+    <div class="date-row">
+      <div class="ant-form-item">
+        <label for="end">工作时间</label>
+        <div class="ant-picker"><div class="ant-picker-input"><input id="end" readonly placeholder="请选择"></div></div>
+      </div>
+      <label><input id="now" type="checkbox">至今</label>
+    </div>
+  </form>`);
+  const end = h.doc.getElementById("end");
+  const now = h.doc.getElementById("now");
+  let pickerClicks = 0;
+  end.addEventListener("click", () => { pickerClicks += 1; });
+  const target = {
+    kind: "element",
+    element: end,
+    elements: [end],
+    root: end.closest(".ant-picker"),
+    controlKind: "date",
+    pickerType: "antd",
+    binding: { label: "工作时间", rangePart: "结束" },
+    hints: {}
+  };
+  const res = await h.api.operate(target, "2021.09-至今");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.observed.presentCheckbox, true);
+  assert.equal(now.checked, true);
+  assert.equal(pickerClicks, 0);
+  assert.equal(h.api.check(target).ok, true);
+});
+
+test("A1: stops at nearest valid scope with present checkbox and does not climb into outer container", async (t) => {
+  // (a) 外层容器含两个日期行，但内层结束行自带唯一 至今 复选框：应直接选中内层复选框，不因外层另一复选框被覆盖为 null。
+  {
+    const h = loadAdapter(t, `<form>
+      <div class="outer-dates">
+        <div class="start-row">
+          <label>开始时间<span class="custom-date-picker"><input id="start" readonly></span></label>
+          <label><input id="other-cb" type="checkbox">至今</label>
+        </div>
+        <div class="end-row">
+          <label>结束时间<span class="custom-date-picker"><input id="end" readonly></span></label>
+          <label><input id="inner-cb" type="checkbox">至今</label>
+        </div>
+      </div>
+    </form>`);
+    wireCalendar(h.doc, h.doc.getElementById("end"));
+    const res = await h.api.operate(scanTarget(h.doc, "结束时间"), "至今");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(h.doc.getElementById("inner-cb").checked, true);
+    assert.equal(h.doc.getElementById("other-cb").checked, false);
+  }
+
+  // (b) 最近容器的 至今 复选框处于禁用状态，外层另有未禁用的 至今 复选框：绝不越级抓取外层复选框，返回 no_option_match。
+  {
+    const h = loadAdapter(t, `<form>
+      <div class="outer-dates">
+        <div class="end-row">
+          <label>结束时间<span class="custom-date-picker"><input id="end" readonly></span></label>
+          <label><input id="disabled-cb" type="checkbox" disabled>至今</label>
+        </div>
+        <label><input id="outer-cb" type="checkbox">至今</label>
+      </div>
+    </form>`);
+    wireCalendar(h.doc, h.doc.getElementById("end"));
+    const res = await h.api.operate(scanTarget(h.doc, "结束时间"), "至今");
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "no_option_match");
+    assert.equal(h.doc.getElementById("disabled-cb").checked, false);
+    assert.equal(h.doc.getElementById("outer-cb").checked, false);
+  }
+});
+
+test("A3/C3: already-checked present checkbox respects beforeWrite, disabled state, and conflicting non-present end value", async (t) => {
+  // (a) 已勾选但 beforeWrite 在日历返回后变为 false：必须报 value_changed，不能跳过守卫。
+  {
+    const h = loadAdapter(t, `<form>
+      <div class="date-group">
+        <label>结束时间<span class="custom-date-picker"><input id="end" readonly></span></label>
+        <label><input id="now" type="checkbox" checked>至今</label>
+      </div>
+    </form>`);
+    wireCalendar(h.doc, h.doc.getElementById("end"));
+    let allow = true;
+    h.doc.getElementById("end").addEventListener("click", () => { allow = false; });
+    const res = await h.api.operate(scanTarget(h.doc, "结束时间"), "至今", { beforeWrite: () => allow });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "value_changed");
+  }
+
+  // (b) 已勾选但复选框被禁用：不得报成功。
+  {
+    const h = loadAdapter(t, `<form>
+      <div class="date-group">
+        <label>结束时间<span class="custom-date-picker"><input id="end" readonly></span></label>
+        <label><input id="now" type="checkbox" checked disabled>至今</label>
+      </div>
+    </form>`);
+    wireCalendar(h.doc, h.doc.getElementById("end"));
+    const res = await h.api.operate(scanTarget(h.doc, "结束时间"), "至今");
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "no_option_match");
+  }
+
+  // (c) 复选框已勾选但结束日期框仍有非空具体日期：不得误判为已满足 至今。
+  {
+    const h = loadAdapter(t, `<form>
+      <div class="date-group">
+        <label>结束时间<span class="custom-date-picker"><input id="end" readonly value="2023-06"></span></label>
+        <label><input id="now" type="checkbox" checked>至今</label>
+      </div>
+    </form>`);
+    wireCalendar(h.doc, h.doc.getElementById("end"));
+    const res = await h.api.operate(scanTarget(h.doc, "结束时间"), "至今");
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "no_option_match");
+  }
+});
+
+test("C4: blurs both enabled end-date input and linked present checkbox during verification", async (t) => {
+  const blurred = [];
+  const h = loadAdapter(t, `<form>
+    <div class="date-group">
+      <label>结束时间<span class="custom-date-picker"><input id="end" readonly></span></label>
+      <label><input id="now" type="checkbox">至今</label>
+    </div>
+  </form>`, {
+    blur: (el) => {
+      blurred.push(el.id);
+      el.blur?.();
+    }
+  });
+  const end = h.doc.getElementById("end");
+  wireCalendar(h.doc, end);
+  const res = await h.api.operate(scanTarget(h.doc, "结束时间"), "至今");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.ok(blurred.includes("end"), `expected end input blur, got ${JSON.stringify(blurred)}`);
+  assert.ok(blurred.includes("now"), `expected checkbox blur, got ${JSON.stringify(blurred)}`);
+  assert.ok(blurred.lastIndexOf("end") < blurred.lastIndexOf("now"), `expected end blurred before now: ${JSON.stringify(blurred)}`);
+});
+
+test("A5: full fill reconciles standalone 至今 checkbox preceding end-date field without double-count or stale recheck failure", async (t) => {
+  for (const standaloneValue of ["true", "false"]) {
+    const p = loadPage(t, `<form>
+      <div class="date-row" data-rect="100,20,600,50">
+        <label class="present-box"><input id="now" type="checkbox">至今</label>
+        <div class="form-item">
+          <label for="end">结束时间</label>
+          <span class="custom-date-picker"><input id="end" readonly placeholder="请选择日期"></span>
+        </div>
+      </div>
+    </form>`, {
+      resume: [["结束时间", "至今"]],
+      answerFn: (message) => {
+        const matches = [];
+        for (const field of message.formFields) {
+          if (field.label === "至今") matches.push({ fieldId: field.fieldId, value: standaloneValue });
+          else if (field.label === "结束时间") matches.push({ fieldId: field.fieldId, value: "至今" });
+        }
+        return {
+          success: true,
+          matches,
+          diagnostics: { ruleMatches: 0, aiFields: message.formFields.length, aiMatches: matches.length, unansweredIds: [], errorCode: "none" }
+        };
+      }
+    });
+    const end = p.doc.getElementById("end");
+    const now = p.doc.getElementById("now");
+    wireCalendar(p.doc, end);
+    let clicks = 0;
+    now.addEventListener("click", () => { clicks += 1; });
+
+    const result = await p.run();
+    assert.equal(result.outcome, "success", `standalone=${standaloneValue}: ${p.ui.status.textContent}\n${p.ui.diag.value}`);
+    assert.equal(result.filledCount, 1, `standalone=${standaloneValue}: expected no double-count`);
+    assert.equal(result.unfilledCount, 0, `standalone=${standaloneValue}: expected zero unfilled`);
+    assert.equal(now.checked, true, `standalone=${standaloneValue}`);
+    assert.equal(clicks, 1, `standalone=${standaloneValue}: expected single click`);
+  }
+});
+
+test("A2: full fill final recheck rebinds replaced presentCheckbox when page re-renders after fill", async (t) => {
+  const p = loadPage(t, `<form>
+    <div class="date-row" data-rect="100,20,600,50">
+      <div class="form-item">
+        <label for="end">结束时间</label>
+        <span class="custom-date-picker"><input id="end" readonly placeholder="请选择日期"></span>
+      </div>
+      <div id="cb-host"><label class="present-box"><input id="now" type="checkbox">至今</label></div>
+    </div>
+    <div class="form-item" data-rect="180,20,600,40">
+      <label for="company">公司名称</label>
+      <input id="company" type="text">
+    </div>
+  </form>`, {
+    resume: [["结束时间", "至今"], ["公司名称", "示例科技"]]
+  });
+  const end = p.doc.getElementById("end");
+  const company = p.doc.getElementById("company");
+  wireCalendar(p.doc, end);
+  // 模拟后续字段触发页面重渲染，将原复选框 DOM 节点替换为保持 checked=true 的新节点。
+  company.addEventListener("blur", () => {
+    const host = p.doc.getElementById("cb-host");
+    const oldCb = p.doc.getElementById("now");
+    if (oldCb && oldCb.checked) {
+      host.innerHTML = `<label class="present-box"><input id="now" type="checkbox" checked>至今</label>`;
+    }
+  });
+
+  const result = await p.run();
+  assert.equal(result.outcome, "success", `${p.ui.status.textContent}\n${p.ui.diag.value}`);
+  assert.equal(result.filledCount, 2, p.ui.diag.value);
+  assert.equal(result.unfilledCount, 0, p.ui.diag.value);
+  assert.equal(p.doc.getElementById("now").checked, true);
+});

@@ -838,7 +838,14 @@
             if (stopped) return result(false, stopped, ctx);
             pressTab(ctx.el);
           }
-          if (!direct) blur(ctx.presentCheckbox || ctx.el);
+          if (!direct) {
+            if (ctx.presentCheckbox) {
+              if (ctx.el?.isConnected && !ctx.el.disabled) blur(ctx.el);
+              if (ctx.presentCheckbox.isConnected) blur(ctx.presentCheckbox);
+            } else {
+              blur(ctx.el);
+            }
+          }
           return verify(ctx, accepted, inspect);
         };
         let verified = await verifyWritten();
@@ -1018,7 +1025,6 @@
       const el = ctx.el;
       if (!el?.parentElement) return null;
       const ownForm = el.form || el.closest?.('form') || null;
-      let best = null;
       for (let node = el.parentElement, depth = 0;
         node && depth < MAX_PRESENT_SCOPE_DEPTH && !['BODY', 'HTML'].includes(node.tagName);
         node = node.parentElement, depth += 1) {
@@ -1046,17 +1052,27 @@
           dateRoots.add(root);
         }
         if (!valid || dateRoots.size > 2) break;
-        best = present.filter(cb => !isDisabledCheckbox(cb));
+        if (present.length > 0) return present.length === 1 && !isDisabledCheckbox(present[0]) ? present[0] : null;
         if (node.tagName === 'FORM') break;
       }
-      return best && best.length === 1 ? best[0] : null;
+      return null;
     }
     function activatePresentCheckbox(ctx, watched, track) {
       if (!isEndDateTarget(ctx)) return null;
       const checkbox = findPresentCheckbox(ctx);
       if (!checkbox) return null;
-      const before = stop(ctx, !checkbox.checked);
+      if (!checkbox.isConnected) return { reason: 'element_disconnected' };
+      if (isDisabledCheckbox(checkbox)) return { reason: 'control_disabled' };
+      const before = stop(ctx, true);
       if (before) return { reason: before };
+      if (checkbox.checked) {
+        const shown = String(ctx.el.value ?? '').trim();
+        const selectedTexts = ctx.kind === 'custom-select' ? scope.ResumeProCustomControls?.readSelection?.(ctx.entry)?.texts || [] : [];
+        if ((shown && !helpers?.isPresentDate?.(shown))
+          || selectedTexts.some(t => String(t ?? '').trim() && !helpers?.isPresentDate?.(t))) {
+          return { reason: 'no_option_match' };
+        }
+      }
       if (!watched.includes(checkbox)) {
         watched.push(checkbox);
         for (const type of ['input', 'change', 'keydown', 'pointerdown']) checkbox.addEventListener?.(type, track, true);
@@ -1097,11 +1113,11 @@
       // An AntD picker often starts readonly, then opens an editable input. Writing
       // that input does not commit rc-picker state; choose an actual calendar cell.
       if (ctx.entry.pickerType === 'antd') {
-        if (helpers?.isPresentDate?.(raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
+        if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
         return await antDate(ctx, raw);
       }
       if (ctx.entry.pickerType === 'jiandaoyun') {
-        if (helpers?.isPresentDate?.(raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
+        if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
         return await jdyDate(ctx, raw);
       }
       // #269 只读的日期框（智联 Element 日期选择器）：不能打字，按日历逐级点，和北森的日历共用一套。
