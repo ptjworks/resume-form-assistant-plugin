@@ -5,6 +5,17 @@
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
   // #710 自研日期文本框重试时的默认防抖等待（长于常见的 800ms ng-model-options 防抖），可通过 deps 注入缩短。
   const DATE_DEBOUNCE_WAIT_MS = 1000;
+  // #301 与 field-scan.js 一致的「至今」复选框词表及查找上限：结束时间日历不支持「至今」时自动联动同组唯一复选框。
+  const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
+  const MAX_PRESENT_SCOPE_DEPTH = 8;
+  const PRESENT_DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime";
+  const PRESENT_EXTRA_DATE_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker, .ant-calendar-picker, .ant-date-picker-period-month";
+  const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
+  const PRESENT_DATE_TYPES = new Set(['date', 'month', 'datetime-local', 'time', 'week']);
+  const PRESENT_NON_CONTROL_TYPES = new Set(['hidden', 'button', 'submit', 'reset', 'image']);
+  const PRESENT_DATE_HINT = /时间|日期|年月|起止|期间|开始|起始|入学|入职|结束|截止|毕业|离职|\b(?:date|month|year|start|end|from|until)\b/i;
+  const PRESENT_NON_DATE_HINT = /时长|年限|年龄|薪资|工资|手机|电话|邮箱|姓名|公司|学校|专业|学历|职位|岗位|地址|城市|籍贯|民族|性别|证件|身份证|绩点|gpa|salary|phone|email|name|company|school|major/i;
+  const squashText = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   function cleanHints(hints) {
     const clean = {};
     if (!hints || typeof hints !== 'object') return clean;
@@ -78,6 +89,15 @@
       return el?.isContentEditable ? 'contenteditable' : 'unsupported';
     }
     function stop(ctx, writing = false) {
+      if (ctx.presentCheckbox) {
+        const box = ctx.presentCheckbox;
+        if (!box.isConnected || !isInput(box) || String(box.type || '').toLowerCase() !== 'checkbox') return 'element_disconnected';
+        if (box.disabled || box.matches?.(':disabled') || Boolean(box.closest?.('[aria-disabled="true"]'))) return 'control_disabled';
+        if (ctx.options.isCurrent && !ctx.options.isCurrent()) return 'cancelled';
+        if (ctx.userEdited) { ctx.options.beforeWrite?.(true); return 'value_changed'; }
+        if (writing && !ctx.wrote && ctx.options.beforeWrite && !ctx.options.beforeWrite()) return 'value_changed';
+        return '';
+      }
       if (!ctx.nodes.length || ctx.nodes.some(el => el.isConnected === false)) return 'element_disconnected';
       if (ctx.nodes.some(el => isInput(el) && ['file', 'password', 'hidden', 'submit', 'reset', 'button', 'image'].includes(el.type))) return 'unsupported_control';
       if (ctx.kind === 'checkbox' && ctx.el.type !== 'checkbox') return 'unsupported_control';
@@ -151,7 +171,8 @@
       const ViewPointerEvent = el.ownerDocument?.defaultView?.PointerEvent || (typeof PointerEvent === 'function' ? PointerEvent : null);
       // Framework options may commit on pointerdown/mousedown, before click.
       // Account for that attempt before dispatching, preserving native activation.
-      if (committing && (ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind))) markWrite(ctx);
+      const presentBox = Boolean(ctx.presentCheckbox && el === ctx.presentCheckbox);
+      if (committing && (ctx.fallback || presentBox || ['custom-select', 'cascader'].includes(ctx.kind))) markWrite(ctx);
       const dispatch = event => {
         const previous = ctx.activating;
         if (committing && (ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind))) ctx.activating = true;
@@ -180,7 +201,7 @@
       const elementRadio = committing && ctx.kind === 'cascader' && ctx.observed?.library === 'element'
         && el.matches('.el-cascader-node.is-selectable > .el-radio input.el-radio__original[type="radio"]');
       const preventDefaultActivation = event => { if (!elementRadio || el.type !== 'radio') event.preventDefault(); };
-      const cancelDefault = el.tagName === 'BUTTON' || ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind);
+      const cancelDefault = !presentBox && (el.tagName === 'BUTTON' || ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind));
       if (cancelDefault) el.addEventListener('click', preventDefaultActivation, { capture: !elementRadio });
       ctx.activating = true;
       // SVG icons (#269 北森的单选圈) have no click(); dispatch the same activation event instead.
@@ -216,7 +237,8 @@
     }
     async function verify(ctx, accepted, inspect) {
       let stableStart = now(); let previous = null;
-      const answer = await waitUntil(ctx, ctx.el.parentElement || ctx.el, () => {
+      const anchor = ctx.presentCheckbox || ctx.el;
+      const answer = await waitUntil(ctx, anchor.parentElement || anchor, () => {
         const same = accepted();
         const verdict = same && inspect ? inspect() : null;
         const signature = `${same}:${verdict?.reason || ''}`;
@@ -704,19 +726,26 @@
         let accepted, typedDate = false, picker;
         if (custom) {
           const outcome = await scope.ResumeProCustomControls.run(ctx, desiredValue, host);
-          // #269 联想输入框（智联学校名称 el-autocomplete）：本来就允许直接输入，建议里没有时按文本框填写并核对。
-          // 点了建议、组件没标出选中状态，但框里已经是要填的字（#299）：不算没选上，按文本框核对。
-          if (outcome.reason && scope.ResumeProCustomControls.acceptsFreeText(ctx) && !stop(ctx)) {
-            const shown = outcome.reason === 'selection_not_committed' && Boolean(deps.normalizeText)
-              && String(ctx.el.value ?? '') === deps.normalizeText(ctx.el, desiredValue);
-            if (shown || ['no_option_match', 'options_not_rendered', 'options_timeout'].includes(outcome.reason)) return await freeText(ctx, desiredValue, shown);
+          const linked = outcome.reason === 'no_option_match' && ctx.observed?.popupRole === 'calendar'
+            && isPresentTarget(ctx, desiredValue) ? activatePresentCheckbox(ctx, watched, track) : null;
+          if (linked?.reason) return result(false, linked.reason, ctx);
+          if (linked?.accepted) {
+            accepted = linked.accepted;
+          } else {
+            // #269 联想输入框（智联学校名称 el-autocomplete）：本来就允许直接输入，建议里没有时按文本框填写并核对。
+            // 点了建议、组件没标出选中状态，但框里已经是要填的字（#299）：不算没选上，按文本框核对。
+            if (outcome.reason && scope.ResumeProCustomControls.acceptsFreeText(ctx) && !stop(ctx)) {
+              const shown = outcome.reason === 'selection_not_committed' && Boolean(deps.normalizeText)
+                && String(ctx.el.value ?? '') === deps.normalizeText(ctx.el, desiredValue);
+              if (shown || ['no_option_match', 'options_not_rendered', 'options_timeout'].includes(outcome.reason)) return await freeText(ctx, desiredValue, shown);
+            }
+            if (outcome.reason) return result(false, outcome.reason, ctx);
+            accepted = outcome.accepted;
+            typedDate = Boolean(outcome.typedDate);
+            // 联想框里打过字：随后才到的建议会再弹出来挡住后面的字段，发一个 Tab 收起（Element 收到后不再显示建议）。
+            if (outcome.closeSuggestions) pressTab(ctx.el);
+            if (outcome.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
           }
-          if (outcome.reason) return result(false, outcome.reason, ctx);
-          accepted = outcome.accepted;
-          typedDate = Boolean(outcome.typedDate);
-          // 联想框里打过字：随后才到的建议会再弹出来挡住后面的字段，发一个 Tab 收起（Element 收到后不再显示建议）。
-          if (outcome.closeSuggestions) pressTab(ctx.el);
-          if (outcome.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
         } else if (ctx.kind === 'radio' && ctx.customRadio) {
           const custom = scope.ResumeProCustomControls;
           const text = node => String(node.textContent || '').replace(/\s+/g, ' ').trim();
@@ -768,18 +797,25 @@
         } else if (ctx.kind === 'date') {
           const date = await operateDate(ctx, desiredValue);
           if (date.typeText) return await text(ctx, desiredValue);
-          if (date.reason) return result(false, date.reason, ctx, date.observed);
-          typedDate = Boolean(date.typedDate);
-          picker = date.picker;
-          if (date.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
-          accepted = date.accepted || (() => {
-            const display = String(ctx.el.value ?? '');
-            // The real Liepin picker displays YYYY年MM月 after calendar commit.
-            // Compare the actual panel's date precision, preserving its display format.
-            const canonical = date.mode === 'year' ? display.match(/^\s*(\d{4})(?:年)?\s*$/)?.[1]
-              : date.mode ? helpers?.normalizeDateValue?.(display, date.mode) : display;
-            return canonical === date.expected;
-          });
+          const linked = date.reason === 'no_option_match' && isPresentTarget(ctx, desiredValue)
+            ? activatePresentCheckbox(ctx, watched, track) : null;
+          if (linked?.reason) return result(false, linked.reason, ctx);
+          if (linked?.accepted) {
+            accepted = linked.accepted;
+          } else {
+            if (date.reason) return result(false, date.reason, ctx, date.observed);
+            typedDate = Boolean(date.typedDate);
+            picker = date.picker;
+            if (date.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+            accepted = date.accepted || (() => {
+              const display = String(ctx.el.value ?? '');
+              // The real Liepin picker displays YYYY年MM月 after calendar commit.
+              // Compare the actual panel's date precision, preserving its display format.
+              const canonical = date.mode === 'year' ? display.match(/^\s*(\d{4})(?:年)?\s*$/)?.[1]
+                : date.mode ? helpers?.normalizeDateValue?.(display, date.mode) : display;
+              return canonical === date.expected;
+            });
+          }
         } else if (ctx.kind === 'contenteditable') {
           const expected = String(desiredValue ?? ''); markWrite(ctx); ctx.el.textContent = expected;
           ctx.el.dispatchEvent(new Event('input', { bubbles: true })); accepted = () => ctx.el.textContent === expected;
@@ -787,8 +823,13 @@
           const expected = String(desiredValue ?? ''); write(ctx.el, expected, ctx); input(ctx.el);
           accepted = () => ctx.el.value === expected;
         }
-        const inspect = ['date', 'custom-select', 'cascader'].includes(ctx.kind) && !direct && deps.inspectText
-          ? () => deps.inspectText(ctx.el, String(ctx.el.value ?? ''), true) : null;
+        const inspect = ctx.presentCheckbox && deps.inspectText
+          ? () => {
+              const hostEl = ctx.el?.isConnected && !ctx.el.disabled ? ctx.el : ctx.presentCheckbox;
+              return deps.inspectText(hostEl, String(hostEl.value ?? ''), true);
+            }
+          : ['date', 'custom-select', 'cascader'].includes(ctx.kind) && !direct && deps.inspectText
+            ? () => deps.inspectText(ctx.el, String(ctx.el.value ?? ''), true) : null;
         const verifyWritten = () => {
           ctx.acceptedOnce = accepted();
           // #717 Element UI 2 单框按 Tab 才会提交并收起，单独失焦可能还显示着没收下的字。
@@ -797,7 +838,7 @@
             if (stopped) return result(false, stopped, ctx);
             pressTab(ctx.el);
           }
-          if (!direct) blur(ctx.el);
+          if (!direct) blur(ctx.presentCheckbox || ctx.el);
           return verify(ctx, accepted, inspect);
         };
         let verified = await verifyWritten();
@@ -836,6 +877,10 @@
             ctx.observed = { ...ctx.observed, dayDefaulted: true };
             verified.observed.dayDefaulted = true;
           }
+          if (ctx.presentCheckbox) {
+            ctx.observed = { ...ctx.observed, presentCheckbox: true };
+            verified.observed.presentCheckbox = true;
+          }
           checks.set(ctx.el, { ctx, accepted, inspect });
         }
         return verified;
@@ -849,6 +894,181 @@
 
     // 题目和占位提示：一段起止取哪一头看它们（见 ai-helpers.js 的 rangeDateValue）。
     const dateHint = ctx => [ctx.entry?.binding?.label, ctx.el?.getAttribute?.('placeholder'), ctx.el?.getAttribute?.('aria-label')].filter(Boolean).join(' ');
+    const presentHint = ctx => {
+      const base = dateHint(ctx);
+      if (helpers?.spanSide?.(base)) return base;
+      const part = ctx.entry?.binding?.rangePart || ctx.entry?.rangePart || '';
+      return part ? `${base} ${part}`.trim() : base;
+    };
+    const isEndDateTarget = ctx => {
+      const rangePart = ctx.entry?.binding?.rangePart || ctx.entry?.rangePart || '';
+      if (rangePart === '开始') return false;
+      if (rangePart === '结束') return true;
+      const field = {
+        label: ctx.entry?.binding?.label || '',
+        placeholder: ctx.el?.getAttribute?.('placeholder') || '',
+        ariaLabel: ctx.el?.getAttribute?.('aria-label') || '',
+        name: ctx.el?.getAttribute?.('name') || '',
+        idAttr: ctx.el?.getAttribute?.('id') || ''
+      };
+      if (helpers?.askedSpanSide) return helpers.askedSpanSide(field) === 'end';
+      return helpers?.spanSide?.(dateHint(ctx)) === 'end';
+    };
+    const isPresentTarget = (ctx, raw) => {
+      const value = helpers?.rangeDateValue?.(raw, presentHint(ctx)) ?? raw;
+      return Boolean(helpers?.isPresentDate?.(value));
+    };
+    function checkboxVisible(el) {
+      if (visible(el)) return true;
+      if (!el || el.hidden || el.isConnected === false) return false;
+      const css = el.ownerDocument?.defaultView?.getComputedStyle?.(el);
+      if (css && (css.display === 'none' || css.visibility === 'hidden')) return false;
+      const label = el.closest?.('label');
+      return Boolean(label && visible(label)
+        && !Array.from(label.querySelectorAll?.('input, select, textarea') || []).some(other => other !== el));
+    }
+    function isDisabledCheckbox(el) {
+      return Boolean(el.disabled || el.matches?.(':disabled') || el.closest?.('[aria-disabled="true"]'));
+    }
+    function isRelevantControl(el) {
+      if (!el || el.isConnected === false) return false;
+      if (isInput(el)) {
+        const type = String(el.type || 'text').toLowerCase();
+        if (PRESENT_NON_CONTROL_TYPES.has(type)) return false;
+        if (type === 'checkbox') return checkboxVisible(el);
+      }
+      return visible(el);
+    }
+    function isPresentCheckbox(el, scopeNode) {
+      if (!isInput(el) || String(el.type || '').toLowerCase() !== 'checkbox') return false;
+      if ([el.getAttribute?.('aria-label'), el.getAttribute?.('title')].some(t => PRESENT_TOGGLE.test(squashText(t)))) return true;
+      const wrapping = el.closest?.('label');
+      if (wrapping) {
+        const others = Array.from(wrapping.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter(c => c !== el && isRelevantControl(c));
+        if (!others.length) {
+          const labelText = squashText(wrapping.textContent);
+          if (labelText) return PRESENT_TOGGLE.test(labelText);
+        }
+      }
+      const explicitLabels = Array.from(el.labels || []).filter(lbl => lbl !== wrapping);
+      if (explicitLabels.length) {
+        const texts = explicitLabels.map(lbl => squashText(lbl.textContent)).filter(Boolean);
+        if (texts.length) return texts.some(text => PRESENT_TOGGLE.test(text));
+      }
+      let node = el.parentElement;
+      for (let d = 0; node && node !== scopeNode?.parentElement && d < 2; d += 1, node = node.parentElement) {
+        if (['FORM', 'BODY', 'HTML'].includes(node.tagName)) break;
+        const others = Array.from(node.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter(c => c !== el && isRelevantControl(c));
+        if (others.length) break;
+        const holderText = squashText(node.textContent);
+        if (holderText) return PRESENT_TOGGLE.test(holderText);
+      }
+      for (const sib of [el.nextSibling, el.nextElementSibling]) {
+        if (!sib) continue;
+        if (sib.nodeType === 3) {
+          const text = squashText(sib.data);
+          if (text) return PRESENT_TOGGLE.test(text);
+        } else if (sib.nodeType === 1) {
+          if (sib.matches?.(PRESENT_CONTROL_SELECTOR) || sib.querySelector?.(PRESENT_CONTROL_SELECTOR)) break;
+          const text = squashText(sib.textContent);
+          if (text) return PRESENT_TOGGLE.test(text);
+        }
+      }
+      return false;
+    }
+    function isDateLikeControl(el, ctx) {
+      if (el === ctx.el || ctx.nodes.includes(el) || ctx.entry?.root?.contains?.(el)) return true;
+      if (!isInput(el) && el.getAttribute?.('role') !== 'combobox') return false;
+      if (isInput(el)) {
+        const type = String(el.type || 'text').toLowerCase();
+        if (PRESENT_DATE_TYPES.has(type)) return true;
+        if (!['text', 'search'].includes(type)) return false;
+      }
+      if (el.closest?.(antd(el, PRESENT_DATE_PICKER_SELECTOR))
+        || el.closest?.(antd(el, PRESENT_EXTRA_DATE_SELECTOR))) return true;
+      const ownHint = [el.getAttribute?.('placeholder'), el.getAttribute?.('aria-label'), el.getAttribute?.('name'), el.getAttribute?.('id')].filter(Boolean).join(' ');
+      if (ownHint && PRESENT_DATE_HINT.test(ownHint) && !PRESENT_NON_DATE_HINT.test(ownHint)) return true;
+      const item = el.closest?.('.form-item, .el-form-item, .ant-form-item, label');
+      if (item && !item.contains(ctx.el)) {
+        const titleEl = item.querySelector?.('.form-item__title, .el-form-item__label, .ant-form-item-label, label');
+        const title = squashText(titleEl ? titleEl.textContent : item.textContent);
+        if (title && title.length <= 40 && PRESENT_DATE_HINT.test(title) && !PRESENT_NON_DATE_HINT.test(title)) return true;
+      }
+      return false;
+    }
+    function isOtherEndDate(el, ctx) {
+      if (el === ctx.el || ctx.nodes.includes(el) || ctx.entry?.root?.contains?.(el)) return false;
+      const item = el.closest?.('.form-item, .el-form-item, .ant-form-item, label');
+      const titleEl = item && !item.contains(ctx.el)
+        ? item.querySelector?.('.form-item__title, .el-form-item__label, .ant-form-item-label, label') || item
+        : null;
+      const field = {
+        label: titleEl ? squashText(titleEl.textContent) : '',
+        placeholder: el.getAttribute?.('placeholder') || '',
+        ariaLabel: el.getAttribute?.('aria-label') || '',
+        name: el.getAttribute?.('name') || '',
+        idAttr: el.getAttribute?.('id') || ''
+      };
+      return helpers?.askedSpanSide ? helpers.askedSpanSide(field) === 'end'
+        : helpers?.spanSide?.(Object.values(field).join(' ')) === 'end';
+    }
+    // #301 向上查找同组唯一可见且未禁用的「至今」复选框：最多 8 层，不越过 form/body，
+    // 容器内仅含日期控件与「至今」复选框、不含其他无关非日期控件。
+    function findPresentCheckbox(ctx) {
+      const el = ctx.el;
+      if (!el?.parentElement) return null;
+      const ownForm = el.form || el.closest?.('form') || null;
+      let best = null;
+      for (let node = el.parentElement, depth = 0;
+        node && depth < MAX_PRESENT_SCOPE_DEPTH && !['BODY', 'HTML'].includes(node.tagName);
+        node = node.parentElement, depth += 1) {
+        if (ownForm && !ownForm.contains(node)) break;
+        if (node.querySelector?.('[role="radiogroup"]')) break;
+        const inside = Array.from(node.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter(isRelevantControl);
+        let valid = true;
+        const present = [];
+        const dateRoots = new Set();
+        for (const control of inside) {
+          const controlForm = control.form || control.closest?.('form') || null;
+          if (controlForm !== ownForm) { valid = false; break; }
+          if (isPresentCheckbox(control, node)) {
+            present.push(control);
+            continue;
+          }
+          if (!isDateLikeControl(control, ctx) || isOtherEndDate(control, ctx)) {
+            valid = false;
+            break;
+          }
+          const root = control.closest?.(antd(control, PRESENT_DATE_PICKER_SELECTOR))
+            || control.closest?.(antd(control, PRESENT_EXTRA_DATE_SELECTOR))
+            || control.closest?.('.phoenix-select')
+            || (ctx.entry?.root?.contains?.(control) ? ctx.entry.root : control);
+          dateRoots.add(root);
+        }
+        if (!valid || dateRoots.size > 2) break;
+        best = present.filter(cb => !isDisabledCheckbox(cb));
+        if (node.tagName === 'FORM') break;
+      }
+      return best && best.length === 1 ? best[0] : null;
+    }
+    function activatePresentCheckbox(ctx, watched, track) {
+      if (!isEndDateTarget(ctx)) return null;
+      const checkbox = findPresentCheckbox(ctx);
+      if (!checkbox) return null;
+      const before = stop(ctx, !checkbox.checked);
+      if (before) return { reason: before };
+      if (!watched.includes(checkbox)) {
+        watched.push(checkbox);
+        for (const type of ['input', 'change', 'keydown', 'pointerdown']) checkbox.addEventListener?.(type, track, true);
+      }
+      ctx.presentCheckbox = checkbox;
+      ctx.options.onPresentCheckbox?.(checkbox);
+      if (!checkbox.checked) {
+        const reason = click(checkbox, ctx, true);
+        if (reason) return { reason };
+      }
+      return { accepted: () => Boolean(checkbox.isConnected && checkbox.checked === true) };
+    }
     const editablePicker = ctx => ctx.startedEditable && !ctx.el.readOnly && ['text', 'search'].includes(ctx.el.type)
       && ['element', 'generic'].includes(ctx.entry.pickerType);
     async function operateDate(ctx, raw) {
@@ -876,8 +1096,14 @@
       }
       // An AntD picker often starts readonly, then opens an editable input. Writing
       // that input does not commit rc-picker state; choose an actual calendar cell.
-      if (ctx.entry.pickerType === 'antd') return await antDate(ctx, raw);
-      if (ctx.entry.pickerType === 'jiandaoyun') return await jdyDate(ctx, raw);
+      if (ctx.entry.pickerType === 'antd') {
+        if (helpers?.isPresentDate?.(raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
+        return await antDate(ctx, raw);
+      }
+      if (ctx.entry.pickerType === 'jiandaoyun') {
+        if (helpers?.isPresentDate?.(raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
+        return await jdyDate(ctx, raw);
+      }
       // #269 只读的日期框（智联 Element 日期选择器）：不能打字，按日历逐级点，和北森的日历共用一套。
       if ((ctx.el.readOnly || ctx.entry.pickerType === 'iview' && helpers?.rangeDateParts?.(raw)) && scope.ResumeProCustomControls?.run) {
         return await scope.ResumeProCustomControls.run(ctx, raw, host);
@@ -1336,6 +1562,15 @@
       // Cancellation gates new actions, not evidence from a completed operation.
       // This path only reads the final DOM and never invokes write/stop callbacks.
       try {
+        if (saved.ctx.presentCheckbox) {
+          const box = saved.ctx.presentCheckbox;
+          if (!box.isConnected || !isInput(box) || String(box.type || '').toLowerCase() !== 'checkbox') {
+            return result(false, 'element_disconnected', saved.ctx);
+          }
+          if (!saved.accepted()) return result(false, 'value_reverted', saved.ctx);
+          const verdict = saved.inspect?.();
+          return result(verdict ? verdict.ok : true, verdict?.reason || '', saved.ctx);
+        }
         if (saved.ctx.nodes.some(node => node.isConnected === false)) return result(false, 'element_disconnected', saved.ctx);
         if (saved.ctx.nodes.some(node => isInput(node) && ['file', 'password', 'hidden', 'submit', 'reset', 'button', 'image'].includes(node.type))) return result(false, 'element_disconnected', saved.ctx);
         if (saved.ctx.kind === 'radio' && saved.ctx.nodes.some(node => saved.ctx.customRadio ? isInput(node) : node.type !== 'radio')) return result(false, 'element_disconnected', saved.ctx);

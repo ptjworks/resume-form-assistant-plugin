@@ -4499,6 +4499,52 @@
         return 'unknown';
       };
 
+      // #301 通过结束时间联动勾选的「至今」复选框：同一轮不再对独立扫出的该复选框重复点击或误报未填/漏配。
+      const linkedPresentCheckboxes = new Set();
+      const failedControlNotes = new Map();
+      const isLinkedPresentCheckboxEntry = (entry) => entry?.kind === "element" && linkedPresentCheckboxes.has(entry.element);
+      const reconcileLinkedPresentCheckbox = (checkbox) => {
+        if (!checkbox) return;
+        linkedPresentCheckboxes.add(checkbox);
+        textFillFailures.delete(checkbox);
+        const priorNotes = failedControlNotes.get(checkbox);
+        if (priorNotes) {
+          failedControlNotes.delete(checkbox);
+          for (const note of priorNotes) {
+            if (note.labelEntry !== null) {
+              const idx = unfilledLabels.lastIndexOf(note.labelEntry);
+              if (idx >= 0) unfilledLabels.splice(idx, 1);
+            }
+            if (note.controlEntry) {
+              const idx = unfilledControls.indexOf(note.controlEntry);
+              if (idx >= 0) unfilledControls.splice(idx, 1);
+            }
+            if (note.privateEntry) {
+              const idx = privateUnfilled.indexOf(note.privateEntry);
+              if (idx >= 0) privateUnfilled.splice(idx, 1);
+            }
+            if (note.wasUnconfirmed) unconfirmedCount = Math.max(0, unconfirmedCount - 1);
+          }
+        }
+        const linkedIds = new Set();
+        for (const [fid, entry] of fieldMap) {
+          if (entry?.kind === "element" && entry.element === checkbox) linkedIds.add(fid);
+        }
+        for (let i = aiMisses.length - 1; i >= 0; i -= 1) {
+          if (linkedIds.has(aiMisses[i].fieldId)) aiMisses.splice(i, 1);
+        }
+        for (const fid of linkedIds) {
+          aiLostIds.delete(fid);
+          aiUnsentIds.delete(fid);
+        }
+        for (let i = pendingNew.length - 1; i >= 0; i -= 1) {
+          if (linkedIds.has(pendingNew[i].fieldId)) pendingNew.splice(i, 1);
+        }
+        for (let i = grownMissed.length - 1; i >= 0; i -= 1) {
+          if (linkedIds.has(grownMissed[i].fieldId)) grownMissed.splice(i, 1);
+        }
+      };
+
       const noteControlFailure = (element, fieldMeta, value, reason, uncertain) => {
         const control = element.kind === 'element' ? element.element : element;
         textFillFailures.set(control, reason);
@@ -4511,9 +4557,14 @@
           : TEXT_FILL_FAILURE_LABELS[reason] || '';
         const shownName = fieldShownLabel(fieldMeta);
         const shown = why ? `${shownName}（${why}）` : shownName;
-        if (uncertain ?? ['verification_timeout', 'framework_state_unsynced', 'value_changed', 'cancelled', 'element_disconnected'].includes(reason)) {
+        const wasUnconfirmed = Boolean(uncertain ?? ['verification_timeout', 'framework_state_unsynced', 'value_changed', 'cancelled', 'element_disconnected'].includes(reason));
+        let labelEntry = null;
+        if (wasUnconfirmed) {
           unconfirmedCount += 1;
-        } else unfilledLabels.push(shown);
+        } else {
+          labelEntry = shown;
+          unfilledLabels.push(shown);
+        }
         // Preserve the existing overlap redaction for both immediate and final failures.
         const shownValue = normalizeForOverlap(value);
         const shownLabel = normalizeForOverlap(label);
@@ -4536,12 +4587,14 @@
         const kind = resolveFieldKind(fieldMeta, label);
         let form = null;
         try { form = controlForm(element, current, observed.opened); } catch { form = null; }
-        unfilledControls.push({ label: overlaps || showsResume ? '（字段名已隐藏）' : label, reason: why, kind,
+        const controlEntry = { label: overlaps || showsResume ? '（字段名已隐藏）' : label, reason: why, kind,
           ...(form ? { form } : {}),
           reasonCode: reason, control: withFillProbe(api => api.describeControl(element), null),
           ...(Object.keys(observed).length ? { observed } : {}),
           // 深度填写：插件实际按哪种控件去操作的（说明书给的类型经 DOM 校正后），分清是类型判错还是组件打不开。
-          ...(element.deepRef ? { operated: element.controlKind } : {}) });
+          ...(element.deepRef ? { operated: element.controlKind } : {}) };
+        unfilledControls.push(controlEntry);
+        let privateEntry = null;
         try {
           let maxLength = '';
           let errorTip = '';
@@ -4554,11 +4607,16 @@
             const currentVal = isHtmlElement(control) && typeof control.value === 'string' ? normalizeForOverlap(control.value) : '';
             extraValues = [shownValue, currentVal].filter(v => v && v.length >= 2);
           } catch { /* optional field details never drop the unfilled entry */ }
-          privateUnfilled.push({ label, section: fieldSection(element, fieldMeta), kind, reasonCode: reason, nodes: fieldNodes(element),
+          privateEntry = { label, section: fieldSection(element, fieldMeta), kind, reasonCode: reason, nodes: fieldNodes(element),
             ...privateOptions(element, fieldMeta, label, kind, current),
             ...(maxLength ? { maxLength } : {}),
-            ...(errorTip ? { errorTip, ...(extraValues.length ? { extraValues } : {}) } : {}) });
+            ...(errorTip ? { errorTip, ...(extraValues.length ? { extraValues } : {}) } : {}) };
+          privateUnfilled.push(privateEntry);
         } catch { /* diagnostics never break the fill */ }
+        if (control && typeof control === 'object') {
+          if (!failedControlNotes.has(control)) failedControlNotes.set(control, []);
+          failedControlNotes.get(control).push({ labelEntry, controlEntry, privateEntry, wasUnconfirmed });
+        }
       };
       const matchedKindIds = new Set();
       const usedMissedByKind = new Map();
@@ -4626,7 +4684,7 @@
         for (const id of ids) {
           const meta = fieldMetaMap.get(id);
           const entry = fieldMap.get(id);
-          if (!meta || !entry || aiMisses.some(item => item.fieldId === id)) continue;
+          if (!meta || !entry || isLinkedPresentCheckboxEntry(entry) || aiMisses.some(item => item.fieldId === id)) continue;
           const label = meta.label || meta.placeholder || meta.name || '';
           const kind = resolveFieldKind(meta, label);
           const missReason = missReasons && typeof missReasons === 'object' && typeof missReasons[id] === 'string' ? missReasons[id] : '';
@@ -4671,7 +4729,8 @@
         controlsRechecked = true;
         for (const item of verifiedControls) {
           let checked;
-          if (isFieldBindingCurrent(item.element)) checked = recheckControl(item);
+          if (item.presentCheckbox) checked = recheckControl(item);
+          else if (isFieldBindingCurrent(item.element)) checked = recheckControl(item);
           else {
             // 页面重画过：找回的新字段显示的内容和填完那一刻一样、页面没有报错，仍算填上。
             const fresh = rebindFieldEntry(item.element);
@@ -4695,7 +4754,7 @@
         // 字段已被页面替换的记「字段已被页面替换」。
         // 只读：不写值、不聚焦，也不滚动页面。
         for (const item of invalidControls) {
-          const current = isFieldBindingCurrent(item.element);
+          const current = item.presentCheckbox ? Boolean(item.presentCheckbox.isConnected) : isFieldBindingCurrent(item.element);
           const checked = current ? recheckControl(item) : null;
           if (!checked?.ok) {
             rememberLeftover(item.element, checked);
@@ -4767,9 +4826,10 @@
         if (assisted || deep || ["setup", "cancelled"].includes(aiStopReason)) return [];
         return [...new Set([...aiLostIds, ...aiUnsentIds])].filter(id => !answered.has(id)).map(id => fieldMetaMap.get(id)).filter(field => {
           if (!field) return false;
+          const entry = fieldMap.get(field.fieldId);
+          if (isLinkedPresentCheckboxEntry(entry)) return false;
           if (!newFieldIds.has(field.fieldId)) return true;
           // 新出现的字段和 grownLeft 一样，只提还在网页上的。
-          const entry = fieldMap.get(field.fieldId);
           return isFieldBindingCurrent(entry) || Boolean(rebindFieldEntry(entry));
         });
       };
@@ -5128,7 +5188,7 @@
           return null;
         }
         // 先填过、这时还是插件写的值的字段：AI 这一步选完上面的题目后，页面可能把它清回原样（证件类型→证件号码）。
-        if (earlyRan) intactEarly = verifiedControls.filter(item => done.has(item.fieldId)
+        if (earlyRan) intactEarly = verifiedControls.filter(item => done.has(item.fieldId) && !item.presentCheckbox
           && isFieldBindingCurrent(item.element) && fillValueSnapshot(item.element) === item.after);
         const later = [];
         const occupied = new Set();
@@ -5140,6 +5200,7 @@
           // #674 自动接着的深度分析：开始时就有内容的题一律不写，等模型时被清空了也不写（worker 给它们的是本地规则的匹配）。
           if (deep?.onlyEmpty && filledAtStart.has(match.fieldId)) continue;
           let entry = fieldMap.get(match.fieldId);
+          if (isLinkedPresentCheckboxEntry(entry)) continue;
           if (entry && !plain) approvedValues.set(entry, fillValueSnapshot(entry));
           else if (entry && !isFieldBindingCurrent(entry)) {
             // 先填的选择让页面重画了后面的字段（#269 智联）：找回的新字段和点击时一样，就按新字段判断有没有内容；
@@ -5290,6 +5351,7 @@
         let element = fieldMap.get(match.fieldId);
 
         if (!element) continue;
+        if (isLinkedPresentCheckboxEntry(element)) continue;
         // #269 页面整块重画过（智联选完学位，整张表单删掉重建）：找回同一个字段；它的内容和批准时一样
         // （插件还没填它、用户也没动过），就在新字段上接着填。
         if (!assisted && !isFieldBindingCurrent(element)) {
@@ -5386,8 +5448,9 @@
         // Host-owned accounting callback: a guard refusal before any write is
         // skipped, while an interrupted attempted write remains unconfirmed.
         let writeAttempted = false;
+        let linkedPresent = null;
         const onWrite = () => { writeAttempted = true; };
-        const controlCurrent = () => isCurrent() && isFieldBindingCurrent(element) && !recordFailure();
+        const controlCurrent = () => isCurrent() && (linkedPresent ? linkedPresent.isConnected : isFieldBindingCurrent(element)) && !recordFailure();
         const stopInterruptedControl = () => {
           if (!overwriteDeclined && isCurrent()) return;
           cancelRequested = true;
@@ -5427,7 +5490,12 @@
           }
           const range = other ? { entry: other, value: queue.find(next => next.fieldId === rangeId)?.value ?? null } : null;
           const before = range ? fillValueSnapshot(range.entry) : null;
-          const done = await setElementValue(element, match.value, beforeWrite, controlCurrent, onWrite, { fill: true, range });
+          linkedPresent = null;
+          const done = await setElementValue(element, match.value, beforeWrite, controlCurrent, onWrite, {
+            fill: true,
+            range,
+            onPresentCheckbox: (checkbox) => { linkedPresent = checkbox; }
+          });
           // 另一头的框是这次一起填上的：按填上的值重新批准，轮到它时不当成用户改的。
           if (range && approvedValues.get(range.entry) === before) {
             const now = fillValueSnapshot(range.entry);
@@ -5472,9 +5540,11 @@
           await new Promise(resolve => window.setTimeout(resolve, 50));
           // 日期控件显示的是组件自己的格式（猎聘是「1998年06月」）：交给控件层按面板精度复核，不逐字比较（#236）。
           // 手机号框自己加了空格、短横的按数字比（#229），日期样式的文本框按年月日比（#399）。节点被页面替换的，都算未确认。
-          filled = element.element.isConnected && (element.pickerType
-            ? Boolean(controlOperator?.check(element)?.ok)
-            : showsPreparedText(element.element, String(element.element.value ?? ""), match.value));
+          filled = linkedPresent
+            ? Boolean(linkedPresent.isConnected && controlOperator?.check(element)?.ok)
+            : element.element.isConnected && (element.pickerType
+              ? Boolean(controlOperator?.check(element)?.ok)
+              : showsPreparedText(element.element, String(element.element.value ?? ""), match.value));
         }
 
         // 联动下拉的选项是上一级选完才异步加载的。没被识别成联动组、但除了「请选择」还没有选项的下拉框
@@ -5494,10 +5564,11 @@
           syncFollowOnLive();
           if (newFieldIds.has(match.fieldId)) supplemented += 1;
           if (element.kind === "element" && dayDefaultedControls.has(element.element)) dayDefaulted += 1;
+          if (linkedPresent) reconcileLinkedPresentCheckbox(linkedPresent);
           verifiedControls.push({ element, fieldMeta, value: match.value, after: fillValueSnapshot(element), isNew: newFieldIds.has(match.fieldId),
-            fieldId: match.fieldId, carried });
-          highlightFilledField(element, match.value);
-          if (!carried && element.kind === "element" && !element.pickerType && !["custom-select", "cascader"].includes(element.controlKind)) {
+            fieldId: match.fieldId, carried, ...(linkedPresent ? { presentCheckbox: linkedPresent } : {}) });
+          highlightFilledField(linkedPresent ? { kind: "element", element: linkedPresent } : element, match.value);
+          if (!carried && !linkedPresent && element.kind === "element" && !element.pickerType && !["custom-select", "cascader"].includes(element.controlKind)) {
             recordFilledTextControl(session, element.element);
           }
         } else {
@@ -5510,7 +5581,9 @@
           // 北森的日期也是选择框（phoenix-select），所以选择类控件也延后；复核算填上的不再补扫选后新出现的字段。
           const reason = textFillFailureCode(element);
           if (!assisted && reason === "validation_not_cleared") {
-            invalidControls.push({ element, fieldMeta, value: match.value, isNew: newFieldIds.has(match.fieldId) });
+            if (linkedPresent) reconcileLinkedPresentCheckbox(linkedPresent);
+            invalidControls.push({ element, fieldMeta, value: match.value, isNew: newFieldIds.has(match.fieldId),
+              ...(linkedPresent ? { presentCheckbox: linkedPresent } : {}) });
           } else {
             const labels = unfilledLabels.length;
             const controls = unfilledControls.length;
@@ -6052,7 +6125,8 @@
       }
 
       if (!assisted) {
-        const matchedIds = new Set([...response.matches.map((match) => match.fieldId), ...grownMatchedIds]);
+        const linkedFieldIds = [...fieldMap].filter(([, entry]) => isLinkedPresentCheckboxEntry(entry)).map(([fid]) => fid);
+        const matchedIds = new Set([...response.matches.map((match) => match.fieldId), ...grownMatchedIds, ...linkedFieldIds]);
         // 只有对上了题目的字段才问：占位文字、计数器、跨行借来的文字都不会出现在这里。
         // 选完后新出现的字段和首轮的一样问（#301）。
         const offerStats = {};
@@ -8779,7 +8853,7 @@
 
   // fill：一键填写（含辅助新增）。只有它按框的要求整理要写的字、看写入后的弹层；侧栏和字段卡片的手动写入照原样写。
   // range：区间日期另一头的字段和这次要填的值（#429，见填写流程）。
-  async function setElementValue(target, value, beforeWrite, isCurrent, onWrite, { fill = false, range = null } = {}) {
+  async function setElementValue(target, value, beforeWrite, isCurrent, onWrite, { fill = false, range = null, onPresentCheckbox = null } = {}) {
     const control = target?.kind === 'element' ? target.element : target;
     // 文本框才看弹层；不等文字提交时（测试）不看。
     overlayWatch?.stop(true);
@@ -8792,7 +8866,7 @@
     let result;
     try {
       result = await operateControl(target, value, { hints: target?.hints, beforeWrite, isCurrent, onWrite, prepare: fill,
-        beforeDismiss: () => watch?.peek(), sawOverlay: () => Boolean(watch?.kind() && watch.kind() !== "none"), range });
+        beforeDismiss: () => watch?.peek(), sawOverlay: () => Boolean(watch?.kind() && watch.kind() !== "none"), range, onPresentCheckbox });
     } finally {
       watch?.arm();
     }
