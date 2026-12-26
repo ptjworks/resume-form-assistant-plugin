@@ -221,7 +221,7 @@
     // Element Plus 在 el-input 里还套了一层 el-input__wrapper，扫描到的根可能只是输入框。
     // 只认单个输入框自己的外层，不能借同一行其他控件的类名放开自由输入。
     const autocomplete = node => String(node?.className || '').split(/\s+/).some(token => AUTOCOMPLETE_TOKEN.test(token))
-      && node.querySelectorAll('input').length <= 1;
+      && node.querySelectorAll('input:not([type="hidden"])').length <= 1;
     if (autocomplete(info.root)) return true;
     let node = el.parentElement;
     for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
@@ -262,14 +262,25 @@
     }
     return null;
   }
-  // 选中的叶子在行首有勾：Element UI 2 用 el-icon-check，Element Plus 用 SVG。只有 is-active 或空占位不算。
-  function elementCascadeChecked(leaf) {
-    if (!leaf?.isConnected) return false;
+  function elementCascadeChecked(info) {
+    // Element Plus 更新表单时可能重画所有选项。收起后仍可核对原弹层，只认原列唯一的同名项。
+    if (!info.lastChoice?.isConnected) {
+      if (!info.popup?.isConnected || !info.lastChoiceLabel) return false;
+      const column = info.popup.querySelectorAll('.el-cascader-menu')[info.lastChoiceLevel];
+      if (!column) return false;
+      const matches = Array.from(column.querySelectorAll('.el-cascader-node')).filter(node =>
+        trim((node.querySelector(':scope > .el-cascader-node__label') || node).textContent) === info.lastChoiceLabel);
+      if (matches.length !== 1) return false;
+      info.lastChoice = matches[0];
+    }
+    const leaf = info.lastChoice;
     if (leaf.getAttribute('aria-checked') === 'true' || leaf.classList.contains('is-checked')
       || leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked')) return true;
+    // 选中的叶子在行首有勾：Element UI 2 用 el-icon-check，Element Plus 用 SVG。加载图标和空占位不算。
     if (!leaf.classList.contains('is-active')) return false;
     const prefix = leaf.querySelector(':scope > .el-cascader-node__prefix');
-    return Boolean(prefix && (prefix.classList.contains('el-icon-check') || prefix.querySelector('svg')));
+    if (!prefix || prefix.classList.contains('is-loading') || prefix.querySelector('.is-loading')) return false;
+    return prefix.classList.contains('el-icon-check') || prefix.matches('svg') || Boolean(prefix.querySelector('svg'));
   }
   // Element UI（Vue 2）可搜索的下拉：收起时输入框只读、显示已选文字；展开时输入框清空，已选文字挪到占位提示里。
   // 记下收起时的占位提示，展开时占位提示和它不同，就是已选文字（#269 智联）。
@@ -323,7 +334,7 @@
       + (cascade ? ', .ant-cascader-picker-label' : ''))
       : library === 'element' ? '.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text'
       : library === 'arco' ? '.arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value' : '';
-    if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info.lastChoice)) return [];
+    if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info)) return [];
     if (selector) {
       const values = Array.from(root.querySelectorAll(selector)).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
       // Element Plus 展开时会给已选文字也加上 is-transparent。只有自己的列表里有同名的唯一选中项，才不是空框提示。
@@ -1574,7 +1585,7 @@
   function hasOpenPopup(ctx, info, h, owned = ownedPopup(info, h.visible)) {
     if (info.combo.getAttribute('aria-expanded') === 'true' && (owned.popup || info.library === 'boss')) return true;
     if (info.library !== 'element' || !ctx.popupsBeforeFocus) return false;
-    const added = popups(info.el.ownerDocument, h.visible).filter(node => !ctx.popupsBeforeFocus.has(node));
+    const added = popups(info.el.ownerDocument, h.visible).filter(node => !ctx.popupsBeforeFocus.has(node) && !staleLayer(node, info));
     return added.length === 1 && added[0].matches('.el-select__popper, .el-select-dropdown, .el-cascader__dropdown');
   }
 
@@ -1584,13 +1595,15 @@
       : info.library === 'arco' ? info.root.querySelector('.arco-select-view') || info.root : info.combo;
     // Element Plus 2.3/2.4 的 el-select 只有在鼠标移入后才响应展开点击。
     if (info.library === 'element' && !info.cascade) {
-      const { MouseEvent } = info.el.ownerDocument.defaultView;
+      const MouseEventCtor = info.el.ownerDocument.defaultView?.MouseEvent;
+      if (typeof MouseEventCtor !== 'function') return h.click(trigger, ctx);
       for (const node of new Set([info.root, trigger])) {
         for (const type of ['mouseenter', 'mouseover']) {
           const reason = h.stop(ctx, true); if (reason) return reason;
-          node.dispatchEvent(new MouseEvent(type, { bubbles: type === 'mouseover' }));
+          node.dispatchEvent(new MouseEventCtor(type, { bubbles: type === 'mouseover' }));
         }
       }
+      if (hasOpenPopup(ctx, info, h)) return '';
     }
     return h.click(info.library === 'generic' ? coverOf(trigger, info) || trigger : trigger, ctx);
   }
@@ -1744,7 +1757,8 @@
       // A library adapter may associate one newly opened shell; generic ARIA
       // controls with explicit ids must never fall through to another popup.
       if (owned.hasIds && info.library === 'aria') return null;
-      const added = popups(doc, h.visible).filter(node => !before.has(node));
+      const added = popups(doc, h.visible).filter(node => !before.has(node)
+        && (info.library !== 'element' || !staleLayer(node, info)));
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
     // ARIA 联想框也可能在点击后异步加载列表。等完通常的打开时间，再试输入查询词。
@@ -1925,7 +1939,7 @@
       if (elementRegion && values?.length === 1 && chosenLabels.length > 1) {
         const flat = text => h.helpers.normalizeText(text.replace(PATH_SEPARATORS, ''));
         const shown = flat(values[0]);
-        return shown === flat(chosenLabels.join('')) || (shown === flat(chosenLabels.at(-1)) && elementCascadeChecked(info.lastChoice));
+        return shown === flat(chosenLabels.join('')) || (shown === flat(chosenLabels.at(-1)) && elementCascadeChecked(info));
       }
       // #429 通用路径的地区：组件上可能只显示最后一级，也可能显示整条路径（分隔符各家不同）。去掉分隔符后对得上点过的几级、
       // 或路径走到的这几级（带不带「市辖区」这类占位的一级），或最后一级的别的写法，都算。
@@ -2352,6 +2366,10 @@
       if (!info.cascade && !info.freeText) shownBefore = new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
       state.activated = true;
       info.lastChoice = latest.option.node;
+      if (info.library === 'element' && info.cascade) {
+        info.lastChoiceLevel = level;
+        info.lastChoiceLabel = latest.option.text;
+      }
       if (elementRegion) {
         // checkStrictly 点行只展开。走到要填的一级，或网站已没有下级时，才点这一行的单选框。
         const node = info.lastChoice;
