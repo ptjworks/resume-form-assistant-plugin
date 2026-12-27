@@ -2,14 +2,17 @@
 // separately launched Edge Runtime router serving the unchanged function entries.
 // The optional fault route injects only a 503 for the exact Storage DELETE.
 import {
+  base,
   call,
   cleanCommunityFixtures,
   createUser,
   ensure,
+  localDependencies,
   localHandler,
   type Member,
   posts,
 } from "./community-fixture.ts";
+import { createHandler } from "../supabase/functions/_shared/handlers.ts";
 import { png } from "./image-fixtures.ts";
 
 const config = JSON.parse(await Deno.readTextFile(Deno.args[0]));
@@ -91,6 +94,28 @@ async function api(
     })
     : await local(user?.session, body);
   return await expect(result, status, operation);
+}
+// Mirror the native fault route in CI without changing the shared fetch.
+async function failPhotoDelete(admin: Member, picture: object, image: string) {
+  const target = new URL("/storage/v1/object/platform-avatars/" + image, base);
+  const handler = createHandler("moderation", {
+    ...localDependencies,
+    fetch: (input, init) => {
+      if (init?.method === "DELETE" && String(input) === target.href) {
+        return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      return fetch(input, init);
+    },
+  });
+  return await expect(
+    await handler(
+      new Request(base, {
+        method: "POST",
+        headers: { authorization: "Bearer " + admin.session },
+        body: JSON.stringify({ operation: "case_avatar_remove", ...picture }),
+      }),
+    ),
+  );
 }
 async function expect(result: Response, status = 200, label = "fixture") {
   const value = await result.json();
@@ -386,8 +411,10 @@ try {
   await api(admin, "case_avatar_remove", picture, 404);
   await sql(`update auth.users set email_change='' where id='${former.id}'`);
   ensure((await info(original)).ok, "Denied operation deleted the photo");
-  if (native) {
-    const failed = await api(admin, "case_avatar_remove", picture, 200, true);
+  {
+    const failed = native
+      ? await api(admin, "case_avatar_remove", picture, 200, true)
+      : await failPhotoDelete(admin, picture, original);
     ensure(
       failed.storage === "pending" && (await info(original)).ok,
       "Storage failure was reported as successful cleanup",
@@ -405,7 +432,7 @@ try {
   }
   const done = await api(admin, "case_avatar_remove", picture);
   ensure(
-    done.storage === "reclaimed" && done.replayed === Boolean(native) &&
+    done.storage === "reclaimed" && done.replayed === true &&
       [400, 404].includes((await info(original)).status),
     "Exact cleanup retry failed",
   );
