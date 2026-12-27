@@ -28,7 +28,7 @@ export interface SwitchConfig {
 /** 账号界面挂载后给出的句柄。 */
 export interface AccountHandle {
   /** 开关关掉时收起抽屉；重新打开时重新核对登录状态。不动钥匙串里的会话。 */
-  setEnabled(enabled: boolean, choice?: NetworkChoice): void;
+  setEnabled(enabled: boolean, choice?: NetworkChoice, communityEnabled?: boolean): void;
 }
 
 export interface FeatureHost<Account extends AccountHandle, Community> {
@@ -104,7 +104,7 @@ export function createFeatureSwitch<Account extends AccountHandle, Community>(
       want.community = false;
     }
     if (!want.community && community !== undefined) host.pauseCommunity?.(community);
-    account?.setEnabled(want.account, config.network_choice);
+    account?.setEnabled(want.account, config.network_choice, want.community);
 
     let retireFailed = false;
     let next: Flags = { account: want.account, community: shown.community };

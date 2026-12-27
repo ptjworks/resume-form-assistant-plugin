@@ -130,6 +130,9 @@ impl Fixture {
             while !stopped.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // Darwin may inherit O_NONBLOCK from the acceptor. The
+                        // request reader expects blocking I/O with a timeout.
+                        stream.set_nonblocking(false).unwrap();
                         let (recorded, delayed) = (recorded.clone(), delayed.clone());
                         thread::spawn(move || {
                             let Some(hit) = read_request(&mut stream) else {
@@ -501,6 +504,18 @@ async fn revoked_switch_response_cannot_publish_cache_or_emit_stale_open() {
 
 #[tokio::test]
 async fn remote_switch_close_or_off_on_retires_inflight_signed_image_before_download() {
+    check_pending_photo(br#"{"v":1,"account":{"stable":false,"beta":false},"community":{"stable":false,"beta":false}}"#).await;
+}
+
+const ACCOUNT_ONLY: &[u8] =
+    br#"{"v":1,"account":{"stable":true,"beta":true},"community":{"stable":false,"beta":false}}"#;
+
+#[tokio::test]
+async fn community_only_close_fences_photo_without_retiring_account() {
+    check_pending_photo(ACCOUNT_ONLY).await;
+}
+
+async fn check_pending_photo(closed: &[u8]) {
     let fixture = Fixture::new();
     let root = tempfile::tempdir().unwrap();
     let account = fixture.account(root.path());
@@ -529,10 +544,26 @@ async fn remote_switch_close_or_off_on_retires_inflight_signed_image_before_down
         })
     };
     fixture.wait_for("/functions/v1/platform-media", 1).await;
-    assert!(account.switch.apply(br#"{"v":1,"account":{"stable":false,"beta":false},"community":{"stable":false,"beta":false}}"#));
+    assert!(account.switch.apply(closed));
     assert!(account.switch.apply(FLAGS.as_bytes()));
     fixture.delay(None);
     denied(pending.await.unwrap(), "platform_unavailable");
     assert_eq!(fixture.count("/storage/v1/object/sign/"), 0);
+    if closed == ACCOUNT_ONLY {
+        assert!(account.switch.apply(ACCOUNT_ONLY));
+        let before = fixture.recorded().len();
+        denied(
+            account_action(&account, AccountAction::ReadAvatar { id: IMAGE.parse().unwrap() }).await,
+            "platform_unavailable",
+        );
+        assert_eq!(fixture.recorded().len(), before);
+        ok(account_action(&account, AccountAction::Restore).await);
+        ok(account_action(
+            &account,
+            AccountAction::PolicyStatus { owner: OWNER.parse().unwrap() },
+        )
+        .await);
+        assert_eq!(fixture.count("/functions/v1/platform-media"), 1);
+    }
     switch.abort();
 }

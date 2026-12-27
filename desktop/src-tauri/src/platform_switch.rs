@@ -899,6 +899,31 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "run with node services/platform-switch/scripts/desktop-rehearsal.mjs"]
+    async fn worker_beta_rollout() {
+        let port: u16 = std::env::var("LOCAL_SWITCH_PORT").unwrap().parse().unwrap();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/v1/switch")).unwrap();
+        let client = client();
+        let (_, now) = clock(T0);
+        let dir = tempfile::tempdir().unwrap();
+        let beta_channel = channel_for("0.6.0-beta.1");
+        let beta = PlatformSwitch::remote(beta_channel, Arc::clone(&now), Some(dir.path()));
+        let stable = remote(None, &now);
+        let account_only = Flags { account: true, community: false };
+        // Default, account, both, community-only stop, both, full stop, both, invalid binding.
+        for expected in [
+            Flags::OFF, account_only, all_on(), account_only, all_on(), Flags::OFF, all_on(), Flags::OFF,
+        ] {
+            assert!(beta.refresh(&client, &url).await);
+            assert!(stable.refresh(&client, &url).await);
+            assert_eq!(stable.flags(), Flags::OFF);
+            assert_eq!(beta.flags(), expected);
+            let restarted = PlatformSwitch::remote(beta_channel, Arc::clone(&now), Some(dir.path()));
+            assert_eq!(restarted.flags(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn refresh_reads_a_good_document() {
         let (_, now) = clock(T0);
         let switch = remote(None, &now);
@@ -980,6 +1005,7 @@ mod tests {
         hold.join().unwrap();
         // 端口已经没人听，暂时连接失败不会延长之前的可信缓存。
         assert!(!switch.refresh(&quick, &url).await);
+        time.store(T0 + CACHE_TTL_SECONDS - 1, Ordering::SeqCst);
         assert_eq!(switch.flags(), all_on());
         time.store(T0 + CACHE_TTL_SECONDS, Ordering::SeqCst);
         assert_eq!(switch.flags(), Flags::OFF);

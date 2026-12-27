@@ -829,10 +829,10 @@ const featureSwitch = createFeatureSwitch<PlatformAccountHandle, CommunityHandle
     if (!account) return;
     return {
       ...account,
-      setEnabled(next: boolean, choice?: NetworkChoice) {
+      setEnabled(next: boolean, choice?: NetworkChoice, communityEnabled?: boolean) {
         const focusSettings = !views.settings.classList.contains("hidden") && views.settings.contains(document.activeElement);
         enabled = next;
-        account.setEnabled(next, choice);
+        account.setEnabled(next, choice, communityEnabled);
         if (!next && choice === undefined && must("settings-tab-account").getAttribute("aria-selected") === "true") {
           settingsNavigation.select("ai", focusSettings);
         }
