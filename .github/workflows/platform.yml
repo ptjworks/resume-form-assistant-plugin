@@ -51,6 +51,7 @@ jobs:
           docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/interaction-hold-review.sql
           docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/rights-journal-maintenance.sql
           docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/appeal-unban.sql
+          docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/avatar-recovery.sql
           # Existing functional suites run only in this isolated stack with both local gates open.
           docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.release_state set registration_enabled=true, community_enabled=true'
           docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.policy_activation set test_enabled=true'

@@ -877,3 +877,35 @@ test("avatar photo reads wait for current policy, late bytes after withdrawal ar
   expect(panel.querySelector("[data-avatar-preview] img")).toBeNull();
   expect(reads).toHaveLength(2);
 });
+
+test("session refresh drops late banned photos and refetches only a surviving avatar after appeal", async () => {
+  vi.useFakeTimers();
+  let current = { ...profile, avatar_id: firstRevision as string | null };
+  const photos: Array<(bytes: string) => void> = [];
+  const invoke = vi.fn(async (name: string, args?: { action: Call }) => {
+    if (name === "platform_account_config") return { enabled: true };
+    if (args?.action.kind === "restore") return current;
+    if (args?.action.kind === "policy_status") return syntheticCurrent;
+    if (args?.action.kind === "read_avatar") return new Promise<string>(resolve => photos.push(resolve));
+    return null;
+  });
+  await mountPlatformAccount(document, invoke as unknown as Invoke);
+  const face = document.getElementById("platform-account-top-avatar")!;
+  await vi.waitFor(() => expect(photos).toHaveLength(1));
+  current = { ...current, banned: true };
+  await vi.advanceTimersByTimeAsync(45_000);
+  await act(async () => { photos[0]("ZmFrZQ=="); });
+  expect(face.querySelector("img")).toBeNull();
+  current = { ...current, banned: false };
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(photos).toHaveLength(2);
+  await act(async () => { photos[1]("ZmFrZQ=="); });
+  expect(face.querySelector("img")?.src).toBe("data:image/png;base64,ZmFrZQ==");
+  current = { ...current, banned: true, avatar_id: null };
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(face.querySelector("img")).toBeNull();
+  current = { ...current, banned: false };
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(photos).toHaveLength(2);
+  expect(face.querySelector("img")).toBeNull();
+});

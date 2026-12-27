@@ -261,6 +261,13 @@ try {
     await account(member.session, { action: "avatar", preset: "leaf" }),
   );
   await ban(member);
+  const frozen = await expect(
+    await account(member.session, { action: "profile" }),
+  );
+  ensure(
+    frozen.banned && frozen.avatar_preset === null && frozen.avatar_id === null,
+    "Account RPC exposed a banned preset",
+  );
   for (
     const edit of [
       { action: "nickname", nickname: "synthetic" },
@@ -653,6 +660,13 @@ try {
         `select exists(select 1 from platform_private.interaction_holds where pause_id='${held.pause_id}')`,
       ) === "t",
       "Unban or removal cleared a separate hold",
+    );
+    ensure(
+      (await photo(reader.session, undefined, "/?id=" + oldPhoto)).status ===
+          404 &&
+        (await expect(await account(subject.session, { action: "profile" })))
+            .avatar_id === null,
+      "Unban exposed the retained evidence through account or media access",
     );
     const nextPhoto = await image(subject);
     const newAction = await banWithAction();
