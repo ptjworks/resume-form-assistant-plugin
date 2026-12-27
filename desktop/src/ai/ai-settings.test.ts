@@ -8,6 +8,7 @@ import {
   describeTransportRisk,
   describeUrlSecrets,
   isMessagesUrl,
+  isResponsesUrl,
   matchModels,
   OPENCODE_GO_PRESET_ID,
   PRESETS,
@@ -52,10 +53,16 @@ test("协议只读提示按路径后缀和 OpenCode Go 预设判定", () => {
   assert.equal(isMessagesUrl("https://api.anthropic.com/v1/messages"), true);
   assert.equal(isMessagesUrl("https://relay.example/anthropic/v1/messages/?beta=1"), true);
   assert.equal(isMessagesUrl("https://api.deepseek.com/v1/chat/completions"), false);
+  assert.equal(isResponsesUrl("https://api.openai.com/v1/responses"), true);
+  assert.equal(isResponsesUrl("https://relay.example/openai/v1/RESPONSES/?api-version=1"), true);
+  assert.equal(isResponsesUrl("https://api.openai.com/v1/chat/completions"), false);
+  assert.equal(isResponsesUrl("https://api.anthropic.com/v1/messages"), false);
   assert.equal(describeProtocolBadge("https://api.anthropic.com/v1/messages"), "Anthropic Messages");
+  assert.equal(describeProtocolBadge("https://api.openai.com/v1/responses"), "OpenAI Responses");
   assert.equal(describeProtocolBadge("https://opencode.ai/zen/go/v1", OPENCODE_GO_PRESET_ID), "按模型自动选");
   assert.equal(describeProtocolBadge("https://opencode.ai/zen/go/v1/chat/completions"), "按模型自动选");
   assert.equal(describeProtocolBadge("https://opencode.ai/zen/go/anthropic/v1/messages", OPENCODE_GO_PRESET_ID), "Anthropic Messages");
+  assert.equal(describeProtocolBadge("https://opencode.ai/zen/go/openai/v1/responses", OPENCODE_GO_PRESET_ID), "OpenAI Responses");
   assert.equal(describeProtocolBadge("https://api.deepseek.com/v1"), "Chat Completions");
 });
 

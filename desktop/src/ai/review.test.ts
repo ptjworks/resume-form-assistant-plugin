@@ -159,6 +159,8 @@ test("每一种失败都说清楚接下来做什么，并且一条不落地提�
     ["AI_NEEDS_DISAMBIGUATION", /选一条/],
     ["AI_CLIENT_INIT_FAILED", /手动分类/],
     ["AI_HTTP_400", /模型名|接口地址/],
+    ["AI_HTTP_400_PARAM", /更新桌面端.*换一个模型/],
+    ["AI_HTTP_400_MODEL", /模型名或权限/],
     ["AI_HTTP_401", /换一条 Key/],
     ["AI_HTTP_402", /额度或余额不足/],
     ["AI_HTTP_403", /换一条 Key/],
@@ -177,9 +179,21 @@ test("每一种失败都说清楚接下来做什么，并且一条不落地提�
   }
 });
 
-test("Key、额度或地址不对时不给「再试一次」——再点一次必然还是这个结果", () => {
-  for (const code of ["AI_HTTP_401", "AI_HTTP_402", "AI_HTTP_403", "AI_HTTP_404", "AI_NOT_CONFIGURED", "AI_UNSUPPORTED_PROTOCOL"]) {
-    assert.equal(describeFailure({ code, message: "不行。" }).retryable, false, code);
+test("Key、额度、参数或地址不对时不给「再试一次」——再点一次必然还是这个结果", () => {
+  for (const code of [
+    "AI_HTTP_400_PARAM",
+    "AI_HTTP_400_MODEL",
+    "AI_HTTP_401",
+    "AI_HTTP_402",
+    "AI_HTTP_403",
+    "AI_HTTP_404",
+    "AI_NOT_CONFIGURED",
+    "AI_UNSUPPORTED_PROTOCOL",
+  ]) {
+    const failure = describeFailure({ code, message: "不行。" });
+    assert.equal(failure.retryable, false, code);
+    assert.equal(failure.retry, "none", code);
+    assert.equal(failure.text.includes(code), false, code);
   }
   for (const code of ["AI_TIMEOUT", "AI_NETWORK", "AI_HTTP_429", "AI_HTTP_500", "AI_HTTP_529"]) {
     assert.equal(describeFailure({ code, message: "不行。" }).retryable, true, code);

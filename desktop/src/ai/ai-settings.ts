@@ -8,7 +8,7 @@ export interface Message {
 export interface Preset {
   id: string;
   name: string;
-  /** 接口地址（Base URL 保存时补全 /chat/completions；以 /messages 结尾保持原样）。自定义为空。 */
+  /** 接口地址（Base URL 保存时补全 /chat/completions；以 /messages 或 /responses 结尾保持原样）。自定义为空。 */
   apiUrl: string;
   /** 去哪里申请 Key。只显示为可复制的文字，不在应用里打开外部网页。 */
   keyPage: string;
@@ -30,15 +30,14 @@ export const PRESETS: Preset[] = [
   { id: "openai", name: "OpenAI", apiUrl: "https://api.openai.com/v1", keyPage: "https://platform.openai.com/api-keys", modelHint: "gpt-4o-mini" },
   {
     id: OPENCODE_GO_PRESET_ID, name: "OpenCode Go", apiUrl: "https://opencode.ai/zen/go/v1", keyPage: "https://opencode.ai/v2/docs/console/go", modelHint: "deepseek-v4.1-flash",
-    note: "支持走 chat/completions 和 messages 的模型，按模型自动选。走 responses 的模型（如 Grok、GPT）暂时用不了。",
+    note: "支持 chat/completions、responses 和 messages 协议的模型，按模型自动选。",
   },
   { id: "custom", name: "自定义", apiUrl: "", keyPage: "", modelHint: "" },
 ];
 
-/** 地址路径是否以 `/messages` 结尾（与后端 `protocol_from_url` 一致）。 */
-export function isMessagesUrl(apiUrl: string): boolean {
+function normalizedUrlPath(apiUrl: string): string {
   const value = apiUrl.trim();
-  if (!value) return false;
+  if (!value) return "";
   let path = "";
   try {
     path = new URL(value).pathname;
@@ -48,7 +47,17 @@ export function isMessagesUrl(apiUrl: string): boolean {
     const slash = beforeQuery.indexOf("/");
     path = slash >= 0 ? beforeQuery.slice(slash) : "";
   }
-  return path.replace(/\/+$/, "").toLowerCase().endsWith("/messages");
+  return path.replace(/\/+$/, "").toLowerCase();
+}
+
+/** 地址路径是否以 `/messages` 结尾（与后端 `protocol_from_url` 一致）。 */
+export function isMessagesUrl(apiUrl: string): boolean {
+  return normalizedUrlPath(apiUrl).endsWith("/messages");
+}
+
+/** 地址路径是否以 `/responses` 结尾（与后端 `protocol_from_url` 一致）。 */
+export function isResponsesUrl(apiUrl: string): boolean {
+  return normalizedUrlPath(apiUrl).endsWith("/responses");
 }
 
 function isOpenCodeHost(apiUrl: string): boolean {
@@ -73,6 +82,7 @@ export function sameOrigin(a: string, b: string): boolean {
 /** 编辑器右上角只读协议标识：协议由地址或模型目录自动判定，不让用户手选。 */
 export function describeProtocolBadge(apiUrl: string, preset?: string | null): string {
   if (isMessagesUrl(apiUrl)) return "Anthropic Messages";
+  if (isResponsesUrl(apiUrl)) return "OpenAI Responses";
   if (preset === OPENCODE_GO_PRESET_ID || isOpenCodeHost(apiUrl)) return "按模型自动选";
   return "Chat Completions";
 }

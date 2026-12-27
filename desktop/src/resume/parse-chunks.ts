@@ -43,9 +43,9 @@ const STOP_REMAINING_CODES = new Set([
   "AI_HTTP_429",
 ]);
 
-/** 遇到鉴权、限流、5xx、网络故障或服务商变更时立即停止后续分段；单段超时/格式错/413 等继续其余分段。 */
+/** 遇到鉴权、请求参数或模型配置错误（400）、限流、5xx、网络故障或服务商变更时立即停止后续分段；单段超时/格式错/413 等继续其余分段。 */
 export function shouldStopRemainingSegments(code: string): boolean {
-  return STOP_REMAINING_CODES.has(code) || /^AI_HTTP_5\d\d$/.test(code);
+  return STOP_REMAINING_CODES.has(code) || /^AI_HTTP_400(?:_|$)/.test(code) || /^AI_HTTP_5\d\d$/.test(code);
 }
 
 const BASIC_INFO_GROUP_RE = /^(?:基本(?:信息|资料)|个人(?:信息|资料)|基础信息|basic\s*info(?:rmation)?|personal\s*info(?:rmation)?)$/i;

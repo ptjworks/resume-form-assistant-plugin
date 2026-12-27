@@ -291,6 +291,10 @@ export function describeFailure(error: unknown): Failure {
     return failure(message, `${next}${MANUAL}`, !nonRetryable);
   }
   switch (code) {
+    case "AI_HTTP_400_PARAM":
+      return failure(message, `请更新桌面端，或去设置页换一个模型。${MANUAL}`, false);
+    case "AI_HTTP_400_MODEL":
+      return failure(message, `去设置页核对模型名或权限。${MANUAL}`, false);
     case "AI_NOT_CONFIGURED":
       return failure("还没有配置 AI Key。", `去设置页填接口地址、模型和 Key。${MANUAL}`, false);
     case "AI_UNSUPPORTED_PROTOCOL":

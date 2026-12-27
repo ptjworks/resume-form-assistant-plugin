@@ -53,7 +53,7 @@ test("从预设新建：填好地址，保存时连 Key 一起交出去", async 
   });
 });
 
-test("OpenCode Go 预设预填地址、说明支持 chat/completions 和 messages，并保存预设标识", async () => {
+test("OpenCode Go 预设预填地址、说明支持三种协议，并保存预设标识", async () => {
   const user = userEvent.setup();
   const preset = PRESETS.find((p) => p.id === "opencode-go")!;
   const { calls } = mount({ preset }, (command) =>
@@ -62,7 +62,7 @@ test("OpenCode Go 预设预填地址、说明支持 chat/completions 和 message
       : saved(),
   );
   expect(screen.getByLabelText("接口地址")).toHaveProperty("value", "https://opencode.ai/zen/go/v1");
-  expect(screen.getByText("支持走 chat/completions 和 messages 的模型，按模型自动选。走 responses 的模型（如 Grok、GPT）暂时用不了。")).toBeTruthy();
+  expect(screen.getByText("支持 chat/completions、responses 和 messages 协议的模型，按模型自动选。")).toBeTruthy();
   expect(screen.getByText("按模型自动选")).toBeTruthy();
   expect(screen.getByLabelText("模型名称")).toHaveProperty("placeholder", "deepseek-v4.1-flash");
   await user.click(screen.getByRole("button", { name: "获取模型" }));
@@ -126,9 +126,84 @@ test("自定义填 /messages 地址自动识别为 Anthropic Messages，拉不�
   });
 });
 
+test("自定义填 /responses 地址自动识别为 OpenAI Responses，并正常保存", async () => {
+  const user = userEvent.setup();
+  const preset = PRESETS.find((p) => p.id === "custom")!;
+  const { calls, onSaved } = mount({ preset }, () => saved());
+  fireEvent.change(screen.getByLabelText("服务商名称"), { target: { value: "OpenAI Responses" } });
+  fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://relay.example/v1/responses" } });
+  expect(screen.getByText("OpenAI Responses")).toBeTruthy();
+  expect(screen.getByLabelText("模型名称")).toHaveProperty("placeholder", "填写模型名");
+  fireEvent.change(screen.getByLabelText("模型名称"), { target: { value: "gpt-5.4" } });
+  fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-resp-test" } });
+  await user.click(screen.getByRole("button", { name: "保存配置" }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(calls.find((c) => c.command === "save_ai_provider_cmd")).toEqual({
+    command: "save_ai_provider_cmd",
+    args: {
+      provider: {
+        id: null,
+        name: "OpenAI Responses",
+        apiUrl: "https://relay.example/v1/responses",
+        model: "gpt-5.4",
+      },
+      key: "sk-resp-test",
+    },
+  });
+});
+
 test("没有说明的预设不显示说明", () => {
   mount({ preset: PRESETS.find((p) => p.id === "deepseek")! }, () => saved());
-  expect(screen.queryByText(/支持走 chat\/completions 和 messages/)).toBeNull();
+  expect(screen.queryByText(/支持 chat\/completions、responses 和 messages/)).toBeNull();
+});
+
+test("OpenCode Go 同源改填 /responses 或 /messages 时不再按目录模式传预设标识", async () => {
+  const user = userEvent.setup();
+  const { calls } = mount(
+    {
+      provider: {
+        id: "p-oc",
+        name: "OpenCode Go",
+        apiUrl: "https://opencode.ai/zen/go/v1/chat/completions",
+        model: "gpt-5.4",
+        host: "opencode.ai",
+        keyConfigured: true,
+        preset: "opencode-go",
+      },
+    },
+    (command) =>
+      command === "list_ai_models_cmd"
+        ? { models: ["gpt-5.4"], hiddenCount: 0, unsupportedCount: 0, host: "opencode.ai" }
+        : saved({ providerId: "p-oc" }),
+  );
+  fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://opencode.ai/zen/go/openai/v1/responses" } });
+  expect(screen.getByText("OpenAI Responses")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "获取模型" }));
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0]).toEqual({
+    command: "list_ai_models_cmd",
+    args: {
+      providerId: "p-oc",
+      apiUrl: "https://opencode.ai/zen/go/openai/v1/responses",
+      key: null,
+    },
+  });
+  fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://opencode.ai/zen/go/anthropic/v1/messages" } });
+  expect(screen.getByText("Anthropic Messages")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "保存配置" }));
+  await waitFor(() => expect(calls.length).toBe(2));
+  expect(calls[1]).toEqual({
+    command: "save_ai_provider_cmd",
+    args: {
+      provider: {
+        id: "p-oc",
+        name: "OpenCode Go",
+        apiUrl: "https://opencode.ai/zen/go/anthropic/v1/messages",
+        model: "gpt-5.4",
+      },
+      key: null,
+    },
+  });
 });
 
 test("OpenCode Go 换了来源保存时不带原预设标识，手填 /messages 显示 Anthropic Messages", async () => {

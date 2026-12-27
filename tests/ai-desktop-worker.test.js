@@ -622,3 +622,16 @@ test('HTTP failures preserve their 3-digit status in diagnostics.errorCode (#531
   const failedBare = await bareHttp.run();
   assert.equal(failedBare.diagnostics.errorCode, 'http');
 });
+
+test('HTTP 400 stops after the first batch as setup with desktop settings guidance (#770)', async () => {
+  let calls = 0;
+  const env = worker(() => { calls += 1; return { ok: false, reason: 'http', httpStatus: 400 }; });
+  const result = await env.run({
+    formFields: Array.from({ length: 20 }, (_, i) => ({ fieldId: `f${i}`, label: `问题${i}` + '甲'.repeat(1000) })),
+    resumeFields: [{ group: '自定义', key: '说明', value: '合成资料' }]
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.diagnostics.stopReason, 'setup');
+  assert.equal(result.diagnostics.errorCode, 'http_400');
+  assert.equal(result.warning, 'AI 服务商返回 HTTP 400，请去桌面设置核对接口地址和模型名，或更新桌面端。');
+});

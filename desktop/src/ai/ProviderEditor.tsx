@@ -10,6 +10,7 @@ import {
   describeTransportRisk,
   describeUrlSecrets,
   isMessagesUrl,
+  isResponsesUrl,
   matchModels,
   OPENCODE_GO_PRESET_ID,
   sameOrigin,
@@ -63,6 +64,9 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
   useEffect(() => invalidateModels, []);
 
   const effectivePreset = (() => {
+    if (isMessagesUrl(apiUrl) || isResponsesUrl(apiUrl)) {
+      return null;
+    }
     if (provider?.preset === OPENCODE_GO_PRESET_ID && sameOrigin(apiUrl, provider.apiUrl)) {
       return OPENCODE_GO_PRESET_ID;
     }
@@ -138,7 +142,7 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
       <header className="settings-card-head has-aside">
         <div>
           <h2 id={field("title")}>{provider ? "编辑服务商配置" : `添加服务商${preset && preset.id !== "custom" ? `：${preset.name}` : ""}`}</h2>
-          <p>支持 Chat Completions 和 Anthropic Messages 接口，配置只保存在这台电脑上。</p>
+          <p>支持 Chat Completions、OpenAI Responses 和 Anthropic Messages 接口，配置只保存在这台电脑上。</p>
         </div>
         <span className="settings-chip">{describeProtocolBadge(apiUrl, effectivePreset)}</span>
       </header>
@@ -161,7 +165,7 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
             autoComplete="off"
             spellCheck={false}
           />
-          <p className="field-hint">填 Base URL 时补全成 /chat/completions；以 /messages 结尾按 Anthropic Messages 发送。</p>
+          <p className="field-hint">填 Base URL 时补全成 /chat/completions；以 /responses 或 /messages 结尾时按对应协议发送。</p>
           {risk ? <p role="status" className="settings-inline-msg" data-tone={risk.tone}>{risk.text}</p> : null}
           {secrets ? <p role="status" className="settings-inline-msg" data-tone={secrets.tone}>{secrets.text}</p> : null}
           {preset?.keyPage ? (
@@ -202,7 +206,7 @@ export function ProviderEditor({ provider, preset, credentialError, onSaved, onC
               id={field("model")}
               value={model}
               onChange={(event) => setModel(event.target.value)}
-              placeholder={preset?.modelHint || (isMessagesUrl(apiUrl) ? "填写模型名" : "deepseek-chat")}
+              placeholder={preset?.modelHint || (isMessagesUrl(apiUrl) || isResponsesUrl(apiUrl) ? "填写模型名" : "deepseek-chat")}
               autoComplete="off"
               spellCheck={false}
             />
