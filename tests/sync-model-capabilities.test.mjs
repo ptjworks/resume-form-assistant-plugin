@@ -45,6 +45,16 @@ test('normalizes, deduplicates and sorts scoped provider IDs with stable LF outp
   assert.equal(read(), first);
 });
 
+test('invalid model entries and IDs produce a provider-specific validation error', (t) => {
+  const { run } = fixture(t);
+  for (const model of [null, [], 'invalid', { id: 123 }, { id: 'vendor/ ' }]) {
+    const result = run({ openai: { models: { bad: model } } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Error: Invalid model in openai/);
+    assert.doesNotMatch(result.stderr, /TypeError/);
+  }
+});
+
 test('only OpenAI reasoning models need the default-effort override', (t) => {
   const { run, read } = fixture(t);
   const restricted = ['gpt-5.5', 'gpt-5.6-luna', 'gpt-6.1-terra', 'gpt-5.4-pro', 'gpt-5.3-codex'];

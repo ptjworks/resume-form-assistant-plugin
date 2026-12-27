@@ -43,7 +43,7 @@ pub fn model_forbids_temperature(model: &str) -> bool {
         Regex::new(r"(?x)^(
             o[134](-|$)
             |gpt-5($|-mini|-nano|.*-(pro|codex)|\.([5-9]|[0-9]{2,}))
-            |gpt-([6-9]|[1-9][0-9]+)
+            |gpt-([6-9]|[1-9][0-9]+)([-.]|$)
             |kimi-k(2\.[67]|[3-9]|[1-9][0-9]+)
             |claude-[a-z-]+-(4[-.][789]|[5-9]|[1-9][0-9]+)
         )").unwrap()
@@ -63,11 +63,22 @@ pub fn allows_streaming(model: &str) -> bool {
     !id.starts_with("gpt-5.5-pro") && !listed(&snapshot().no_stream, &id)
 }
 
-pub fn prefer_openai_responses(model: &str) -> bool {
-    static FAMILY: OnceLock<Regex> = OnceLock::new();
+pub fn is_responses_only(model: &str) -> bool {
     let id = normalized(model);
     listed(&snapshot().responses_only, &id)
-        || FAMILY.get_or_init(|| Regex::new(r"^(o[134]|gpt-([5-9]|[1-9][0-9]+))").unwrap()).is_match(&id)
+}
+
+pub fn prefer_openai_responses(model: &str) -> bool {
+    static FAMILY: OnceLock<Regex> = OnceLock::new();
+    if is_responses_only(model) {
+        return true;
+    }
+    let id = normalized(model);
+    if id.contains("chat-latest") {
+        return false;
+    }
+    FAMILY.get_or_init(|| Regex::new(r"^(o[134](-|$)|gpt-([5-9]|[1-9][0-9]+)([-.]|$))").unwrap())
+        .is_match(&id)
 }
 
 #[cfg(test)]
@@ -94,12 +105,24 @@ mod tests {
         for id in [
             "gpt-4o", "gpt-5.1", "gpt-5.2", "gpt-5.3-chat-latest", "gpt-5.4-2026-03-05",
             "gpt-5.4-mini", "gpt-5.4-nano", "claude-sonnet-4-6", "claude-opus-4.5",
-            "glm-5.3-flash", "deepseek-v4-flash", "qwen-3", "o10",
+            "glm-5.3-flash", "deepseek-v4-flash", "qwen-3", "o10", "gpt-6foo", "gpt-10foo",
         ] {
             assert!(resolve_send_temperature(id, Protocol::Responses, None), "{id}");
             assert!(!resolve_send_temperature(id, Protocol::ChatCompletions, Some(false)));
             assert!(!resolve_send_temperature(id, Protocol::Messages, None));
             assert!(resolve_send_temperature(id, Protocol::Messages, Some(true)));
+        }
+    }
+
+    #[test]
+    fn responses_preference_respects_family_boundaries_and_chat_aliases() {
+        assert!(is_responses_only("openai/gpt-5.4-pro-2026-03-05"));
+        assert!(!is_responses_only("gpt-5.5"));
+        for id in ["o10", "gpt-5foo", "gpt-6foo", "gpt-10foo", "gpt-5.3-chat-latest"] {
+            assert!(!prefer_openai_responses(id), "{id}");
+        }
+        for id in ["gpt-5.4-pro", "gpt-5.5", "gpt-6.3-astra", "o3-mini"] {
+            assert!(prefer_openai_responses(id), "{id}");
         }
     }
 

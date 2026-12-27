@@ -20,10 +20,13 @@ function snapshot(data) {
       throw new Error('Invalid models map for ' + provider);
     }
     for (const [key, model] of Object.entries(models)) {
-      const id = (model.id ?? key).split('/').at(-1).trim().toLowerCase();
-      if (!id || typeof model !== 'object' || Array.isArray(model)) {
+      if (!model || typeof model !== 'object' || Array.isArray(model)) {
         throw new Error('Invalid model in ' + provider);
       }
+      const rawId = model.id ?? key;
+      if (typeof rawId !== 'string') throw new Error('Invalid model in ' + provider);
+      const id = rawId.split('/').at(-1).trim().toLowerCase();
+      if (!id) throw new Error('Invalid model in ' + provider);
       count++;
       // OpenAI's temperature flag includes support conditional on reasoning_effort=none.
       // We leave effort at its default. Some relays also mark default-none models false.

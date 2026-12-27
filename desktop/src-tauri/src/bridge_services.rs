@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn http_400_subtypes_keep_the_v2_and_v3_failure_schema() {
-        for code in ["AI_HTTP_400_PARAM", "AI_HTTP_400_MODEL"] {
+        for code in ["AI_HTTP_400_PARAM", "AI_HTTP_400_MODEL", "AI_HTTP_400_PROTOCOL", "AI_HTTP_400_CONTEXT"] {
             for version in [2, 3] {
                 let request = request_at(version, "ai.complete", json!({"purpose":"fill","system":"SYS","user":"USER"}));
                 let failure = from_ai_error(
@@ -632,6 +632,10 @@ mod tests {
             ("AI_SETTINGS_WRITE_FAILED", "credential_unavailable", None),
             ("AI_URL_HAS_CREDENTIAL", "not_configured", None),
             ("AI_HTTP_401", "auth", Some(401)),
+            ("AI_HTTP_400_PARAM", "http", Some(400)),
+            ("AI_HTTP_400_MODEL", "http", Some(400)),
+            ("AI_HTTP_400_PROTOCOL", "http", Some(400)),
+            ("AI_HTTP_400_CONTEXT", "http", Some(400)),
             ("AI_HTTP_429", "rate_limited", Some(429)),
             ("AI_HTTP_500", "http", Some(500)),
             ("AI_TIMEOUT", "timeout", None),

@@ -371,7 +371,8 @@ fn build_trusted_responses_url(base_url: &str, provider_api_url: &str) -> Option
     build_trusted_endpoint(base_url, provider_api_url, "/responses")
 }
 
-/// 优先保留已支持的 chat-completions，否则选目录推荐的可用协议，再尝试 messages 和 responses。
+/// 仅支持 Responses 的模型优先选目录中的 responses；其余优先保留 chat-completions，
+/// 否则选目录推荐的可用协议，再尝试 messages 和 responses。
 /// 目录提供的端点只允许同源、不含凭据的地址。
 pub fn resolve_model_from_catalog(
     catalog: &HashMap<String, CatalogModel>,
@@ -382,7 +383,9 @@ pub fn resolve_model_from_catalog(
         return CatalogResolution::NotFound;
     };
     let protocol = if !entry.apis.is_empty() {
-        if entry.apis.contains_key("chat-completions") {
+        if ai_capabilities::is_responses_only(model_id) && entry.apis.contains_key("responses") {
+            Protocol::Responses
+        } else if entry.apis.contains_key("chat-completions") {
             Protocol::ChatCompletions
         } else if let Some(proto) = entry
             .recommended_api
@@ -1719,6 +1722,29 @@ mod tests {
         assert!(!catalog_model_supports_fixed_protocol(&catalog["chat"], Protocol::Responses));
         assert!(matches!(resolve_model_from_catalog(&catalog, base, "chat"),
             CatalogResolution::Route(route) if !route.send_temperature));
+    }
+
+    #[test]
+    fn dual_protocol_catalog_prefers_chat_except_for_responses_only_models() {
+        let base = "https://opencode.ai/zen/go/v1/chat/completions";
+        let apis = json!({
+            "chat-completions": true,
+            "responses": { "base_url": "https://opencode.ai/zen/go/openai/v1" }
+        });
+        let catalog = parse_model_catalog(&json!([
+            {"id":"gpt-5.4-pro", "api":apis, "recommended_api":"chat-completions"},
+            {"id":"both-prefers-chat", "api":apis, "recommended_api":"responses"}
+        ])).unwrap();
+        for (id, protocol, url) in [
+            ("gpt-5.4-pro", Protocol::Responses, "https://opencode.ai/zen/go/openai/v1/responses"),
+            ("both-prefers-chat", Protocol::ChatCompletions, base),
+        ] {
+            let CatalogResolution::Route(route) = resolve_model_from_catalog(&catalog, base, id) else {
+                panic!("missing route for {id}");
+            };
+            assert_eq!(route.protocol, protocol, "{id}");
+            assert_eq!(route.api_url, url, "{id}");
+        }
     }
 
     #[test]

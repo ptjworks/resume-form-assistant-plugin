@@ -534,21 +534,23 @@ fn http_status_error(status: u16, body: &str, host: &str) -> CommandError {
     }
     if status == 400 {
         let parsed = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
-        let codes = ["/error/code", "/error/type", "/code", "/type"]
-            .map(|path| parsed.pointer(path).and_then(Value::as_str));
-        let has = |code| codes.contains(&Some(code));
+        let field = |path: &str| {
+            parsed.pointer(path).and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase())
+        };
+        let codes = ["/error/code", "/error/type", "/code", "/type"].map(field);
+        let has = |code: &str| codes.iter().any(|value| value.as_deref() == Some(code));
         let is_param = ["/error/param", "/param"].iter().any(|path| {
-            matches!(parsed.pointer(path).and_then(Value::as_str),
+            matches!(field(path).as_deref(),
                 Some("temperature" | "top_p" | "reasoning_effort" | "max_tokens"
                     | "max_completion_tokens" | "max_output_tokens" | "stream"))
         });
         // 只允许固定分类和提示进入 UI 与日志，不能拼接上游返回的字段。
         let (code, message) = if has("unsupported_api_for_model") {
-            ("AI_UNSUPPORTED_PROTOCOL", format!("{host} 提示该模型不支持当前接口协议，请核对接口地址或更新桌面端。"))
+            ("AI_HTTP_400_PROTOCOL", format!("{host} 提示该模型不支持当前接口协议，请核对接口地址或更新桌面端。"))
         } else if has("model_not_found") {
             ("AI_HTTP_400_MODEL", format!("{host} 提示模型名无效或没有权限（HTTP 400），请核对模型名。"))
         } else if has("context_length_exceeded") {
-            ("AI_INPUT_TOO_LARGE", format!("发送给 {host} 的内容超过该模型上下文上限，这次没有产生建议。"))
+            ("AI_HTTP_400_CONTEXT", format!("发送给 {host} 的内容超过该模型上下文上限，这次没有产生建议。"))
         } else if has("unsupported_parameter") || has("unsupported_value") || is_param {
             ("AI_HTTP_400_PARAM", format!("{host} 拒绝了当前请求参数（HTTP 400），请更新桌面端或更换模型。"))
         } else {
@@ -597,8 +599,8 @@ async fn checked_status(
             "AI_HTTP_402" if code != 402 => format!("HTTP {code} (quota)"),
             "AI_HTTP_400_PARAM" => "HTTP 400 (param)".into(),
             "AI_HTTP_400_MODEL" => "HTTP 400 (model)".into(),
-            "AI_UNSUPPORTED_PROTOCOL" => "HTTP 400 (protocol)".into(),
-            "AI_INPUT_TOO_LARGE" => "HTTP 400 (context)".into(),
+            "AI_HTTP_400_PROTOCOL" => "HTTP 400 (protocol)".into(),
+            "AI_HTTP_400_CONTEXT" => "HTTP 400 (context)".into(),
             _ => format!("HTTP {code}"),
         };
         log_line(host, model, &outcome, started);
@@ -787,10 +789,7 @@ fn content_of(protocol: Protocol, bytes: &[u8], host: &str) -> Result<String, Co
         },
         Protocol::Responses => match parsed["status"].as_str() {
             Some("failed") => return Err(upstream_error(classify_upstream_error(&parsed), host)),
-            Some("incomplete") => return Err(CommandError {
-                code: "AI_BAD_RESPONSE".into(),
-                message: format!("{host} 返回的内容不完整，这次没有产生建议。"),
-            }),
+            Some("incomplete") => return Err(incomplete_reply(host)),
             _ => Some(responses_text(&parsed)),
         },
         Protocol::Messages => parsed.get("content").and_then(Value::as_array).map(|blocks| {
@@ -810,6 +809,13 @@ fn content_of(protocol: Protocol, bytes: &[u8], host: &str) -> Result<String, Co
         .ok_or_else(|| empty_reply(host))
 }
 
+fn incomplete_reply(host: &str) -> CommandError {
+    CommandError {
+        code: "AI_BAD_RESPONSE".into(),
+        message: format!("{host} 返回的内容不完整，这次没有产生建议。"),
+    }
+}
+
 fn empty_reply(host: &str) -> CommandError {
     CommandError {
         code: "AI_BAD_RESPONSE".into(),
@@ -824,7 +830,9 @@ enum StreamFault {
     Malformed,
     /// 服务商在流里发来了 `error`（生成到一半出错）。
     Upstream(UpstreamKind),
-    /// 未收到协议指定的完成事件。
+    /// 服务商明确报告生成未完成。
+    Incomplete,
+    /// 流在协议指定的结束事件之前断开。
     Truncated,
     Empty,
 }
@@ -845,6 +853,10 @@ fn stream_failed(fault: StreamFault, host: &str, model: &str, started: Instant) 
         StreamFault::Upstream(kind) => {
             log_line(host, model, "stream-error", started);
             upstream_error(kind, host)
+        }
+        StreamFault::Incomplete => {
+            log_line(host, model, "stream-incomplete", started);
+            incomplete_reply(host)
         }
         StreamFault::Truncated => {
             log_line(host, model, "stream-truncated", started);
@@ -944,7 +956,7 @@ impl StreamText {
                     let error = event.pointer("/response/error").filter(|v| !v.is_null()).unwrap_or(&event);
                     return Err(StreamFault::Upstream(classify_upstream_error(error)));
                 }
-                "response.incomplete" => return Err(StreamFault::Truncated),
+                "response.incomplete" => return Err(StreamFault::Incomplete),
                 "response.output_text.delta" => {
                     if let Some(piece) = event["delta"].as_str() {
                         self.append_text(piece)?;
@@ -1575,12 +1587,16 @@ mod tests {
             ("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"private\"}}}\n\n", "AI_HTTP_429"),
             ("event: response.failed\ndata: {\"response\":{\"error\":{\"type\":\"permission_error\"}}}\n\n", "AI_HTTP_403"),
             ("data: {\"type\":\"error\",\"code\":\"insufficient_quota\"}\n\n", "AI_HTTP_402"),
-            ("data: {\"type\":\"response.incomplete\"}\n\n", "AI_NETWORK"),
+            ("data: {\"type\":\"response.incomplete\"}\n\n", "AI_BAD_RESPONSE"),
             ("data: [DONE]\n\n", "AI_NETWORK"),
             ("", "AI_NETWORK"),
         ] {
             let err = responses_reply(format!("{SSE_HEAD}{partial}{end}").into_bytes(), true).await.unwrap_err();
             assert_eq!(err.code, code, "{end}");
+            if end.contains("response.incomplete") {
+                let whole = content_of(Protocol::Responses, br#"{"status":"incomplete"}"#, "127.0.0.1").unwrap_err();
+                assert_eq!(err.message, whole.message);
+            }
             assert!(!err.message.contains("partial") && !err.message.contains("private"));
         }
         let mut stream = StreamText::new(Protocol::Responses);
@@ -1608,9 +1624,15 @@ mod tests {
             (json!({"error":{"type":"unsupported_value"}}), "AI_HTTP_400_PARAM"),
             (json!({"error":{"param":"temperature"}}), "AI_HTTP_400_PARAM"),
             (json!({"param":"stream"}), "AI_HTTP_400_PARAM"),
-            (json!({"error":{"code":"unsupported_api_for_model"}}), "AI_UNSUPPORTED_PROTOCOL"),
+            (json!({"error":{"code":"unsupported_api_for_model"}}), "AI_HTTP_400_PROTOCOL"),
             (json!({"code":"model_not_found"}), "AI_HTTP_400_MODEL"),
-            (json!({"error":{"code":"context_length_exceeded","param":"max_tokens"}}), "AI_INPUT_TOO_LARGE"),
+            (json!({"error":{"type":" UNSUPPORTED_VALUE "}}), "AI_HTTP_400_PARAM"),
+            (json!({"error":{"param":" TEMPERATURE "}}), "AI_HTTP_400_PARAM"),
+            (json!({"param":" Stream "}), "AI_HTTP_400_PARAM"),
+            (json!({"error":{"code":" UNSUPPORTED_API_FOR_MODEL "}}), "AI_HTTP_400_PROTOCOL"),
+            (json!({"code":" MODEL_NOT_FOUND "}), "AI_HTTP_400_MODEL"),
+            (json!({"type":" Context_Length_Exceeded "}), "AI_HTTP_400_CONTEXT"),
+            (json!({"error":{"code":"context_length_exceeded","param":"max_tokens"}}), "AI_HTTP_400_CONTEXT"),
             (json!({"error":{"type":"insufficient_quota","param":"temperature"}}), "AI_HTTP_402"),
             (json!({"error":{"param":"other"}}), "AI_HTTP_400"),
         ] {
