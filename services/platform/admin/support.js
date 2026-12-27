@@ -205,20 +205,24 @@ export function supportPanel({ moderate, work, announce }) {
     const sent = element("input");
     const when = element("input");
     when.type = "datetime-local";
-    when.step = "1";
+    when.step = "0.001";
     when.required = true;
     const verified = element("input");
     verified.type = "checkbox";
     controls.append(element("p", "仅登记原邮件线程中确已发出的历史通知，不发送邮件，不改变当前账号状态。未发出、退信或发送结果未明时请继续跟进。"),
+      element("p", `解除回执时间 ${ban.applied_at}（UTC）。同秒先后不明时请核对更精确的原始时间，不要估填。仍无法确认时保持跟进，核实发送状态后可在原线程补充历史说明，以新通知的真实记录登记。`),
       field("原线程绑定的回信地址", recipient), field("首封来信 Message-ID", thread),
-      field("已发通知的 Message-ID", sent), field("已发通知的实际发送时间（北京时间，精确到秒）", when),
+      field("已发通知的 Message-ID", sent), field("已发通知的实际发送时间（北京时间，有毫秒时请保留）", when),
       field("已独立核对原封禁、解除回执及受控邮箱原线程中的已发送记录，确认已告知本案解除事实，并说明其他处置和当前状态须单独核对。", verified));
     action("登记历史告知并结案", "case_close_history", () => {
       const originalId = readMessageId(thread);
       const sentId = readMessageId(sent);
       if (!originalId || !sentId || !recipient.reportValidity() || !when.reportValidity()) return null;
-      if (!Number.isFinite(Date.parse(when.value + "+08:00"))) {
-        announce("请核对已发送时间。", true);
+      const sentMs = Date.parse(when.value + "+08:00");
+      // Date.parse drops the sub-millisecond part of the SQL receipt.
+      const receiptMs = Date.parse(ban.applied_at) + (/\.\d{3}\d*[1-9]\d*Z$/.test(ban.applied_at) ? 1 : 0);
+      if (!Number.isFinite(sentMs) || !Number.isFinite(receiptMs) || sentMs < receiptMs) {
+        announce("发送时间须能确定在解除之后。请核对原记录的精度，不要估填。", true);
         return null;
       }
       if (originalId === sentId || !verified.checked) {
@@ -227,7 +231,7 @@ export function supportPanel({ moderate, work, announce }) {
       }
       return window.confirm("只登记本案已发通知的人工核验结果并结案？此操作不会发信，也不证明邮件已送达。")
         ? { original_action: item.original_action, receipt_id: ban.receipt_id, recipient: recipient.value.trim(),
-          message_id: originalId, sent_message_id: sentId, sent_at: beijingTime(when.value),
+          message_id: originalId, sent_message_id: sentId, sent_at: new Date(sentMs).toISOString(),
           identity_checked: true, notice_checked: true }
         : null;
     });

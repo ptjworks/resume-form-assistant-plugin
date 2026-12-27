@@ -98,16 +98,18 @@ async function api(
 // Mirror the native fault route in CI without changing the shared fetch.
 async function failPhotoDelete(admin: Member, picture: object, image: string) {
   const target = new URL("/storage/v1/object/platform-avatars/" + image, base);
+  let failures = 0;
   const handler = createHandler("moderation", {
     ...localDependencies,
     fetch: (input, init) => {
       if (init?.method === "DELETE" && String(input) === target.href) {
+        failures++;
         return Promise.resolve(new Response(null, { status: 503 }));
       }
       return fetch(input, init);
     },
   });
-  return await expect(
+  const result = await expect(
     await handler(
       new Request(base, {
         method: "POST",
@@ -116,6 +118,11 @@ async function failPhotoDelete(admin: Member, picture: object, image: string) {
       }),
     ),
   );
+  ensure(
+    failures === 1,
+    "Expected exactly one synthetic 503 for the original photo DELETE",
+  );
+  return result;
 }
 async function expect(result: Response, status = 200, label = "fixture") {
   const value = await result.json();

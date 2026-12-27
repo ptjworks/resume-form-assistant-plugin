@@ -457,7 +457,7 @@ test('independent owned appeal requires confirmed thread and a separately author
     assert.match(detail.textContent,/不能再次解除或重发成功通知/);
     const historical = () => button(detail, '登记历史告知并结案');
     assert.equal(historical(),undefined);
-    item={...item,version:10,mail_pending:null,mail_enabled:false};
+    item={...item,version:10,mail_pending:null,mail_enabled:false,ban_review:{...item.ban_review,applied_at:"2027-01-10T12:17:03.123456Z"}};
     p.byId('support-items').querySelector('button').click();await settle();
     assert.ok(historical());
     assert.equal(button(detail,'记录结案'),undefined);
@@ -469,10 +469,17 @@ test('independent owned appeal requires confirmed thread and a separately author
     historical().click();await settle();
     assert.equal(submissions().length,0);
     findInput('已独立核对原封禁').checked=true;
+    assert.match(detail.textContent,/同秒先后不明/);
+    historical().click();await settle();
+    assert.equal(submissions().length,0);
+    findInput('已发通知的实际发送时间').value='2027-01-10T20:17:03.123';
+    historical().click();await settle();
+    assert.equal(submissions().length,0);
+    findInput('已发通知的实际发送时间').value='2027-01-10T20:17:03.124';
     historical().click();await settle();
     assert.equal(submissions().length,1);
     const record=submissions()[0].body;
-    assert.equal(record.sent_at,'2027-01-10T12:17:03.000Z');
+    assert.equal(record.sent_at,'2027-01-10T12:17:03.124Z');
     assert.equal(record.receipt_id,action.request_id);
     assert.equal(record.version,10);
     assert.equal(record.original_action,actionId);
