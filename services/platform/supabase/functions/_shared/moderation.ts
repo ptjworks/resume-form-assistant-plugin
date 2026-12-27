@@ -1,5 +1,6 @@
 import { cleanupRetiredAvatars } from "./account.ts";
 import { sendSupportMail, verifiedCaseIdentity } from "./support-mail.ts";
+import { supportAvatar } from "./support-avatar.ts";
 import {
   cleanupCommunityObjects,
   communityInput,
@@ -80,6 +81,9 @@ export async function moderate(
       }),
     );
   }
+  if (operation === "case_avatar_check" || operation === "case_avatar_remove") {
+    return await supportAvatar(deps, actor, body);
+  }
   if (typeof operation === "string" && operation.startsWith("case_")) {
     const {
       id,
@@ -146,6 +150,12 @@ export async function moderate(
         retention,
       },
     });
+    if (operation === "case_detail" && Array.isArray(item.events)) {
+      for (const entry of item.events) {
+        delete entry.avatar_request_id;
+        delete entry.avatar_receipt_hash;
+      }
+    }
     return communityReply(
       operation === "case_detail" && !item.error
         ? {

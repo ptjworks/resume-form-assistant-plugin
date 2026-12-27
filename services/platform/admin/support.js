@@ -1,3 +1,4 @@
+import { supportAvatarPanel } from "./support-avatar.js";
 const find = (id) => document.getElementById(id);
 const names = { appeal: "申诉", privacy_deletion: "个人信息删除" };
 const states = { open: "处理中", disputed: "待补证 · 维持原处置", closed: "已结案" };
@@ -9,6 +10,7 @@ const outcomes = {
   clearance_confirmed: "已核对无额外保留理由", uncertain: "保留依据待核实", legal_requirement: "依法需要保留", dispute_or_appeal: "争议或申诉待处理",
 };
 const events = {
+  avatar_removed: "按本人请求移除封禁账号头像",
   case_register: "登记", case_claim: "认领", case_handoff: "交接", case_takeover: "接手停用管理员的案件",
   case_reply_reserve: "认领首复", case_reply_release: "确认未发并释放首复",
   case_reply_record: "记录首复", case_materials_cleared: "确认已删除核验材料",
@@ -361,6 +363,12 @@ export function supportPanel({ moderate, work, announce }) {
       }
     } else if (item.kind === "appeal" && item.state === "open" && !item.reply_reserved && !ban?.receipt_id) {
       action("记录分歧，待补证", "case_dispute", () => ({ outcome: "original_upheld" }));
+    }
+    if (item.kind === "privacy_deletion" && item.state === "open" && item.owner_id === actor &&
+        item.can_review && item.reply_bound && !item.reply_reserved && !item.mail_pending) {
+      if (item.events?.some(entry => entry.action === "avatar_removed")) {
+        panel.append(element("p", "已按本案核验请求移除当时的头像。文件回收进度须结合清理记录和审核证据核对。"));
+      } else panel.append(supportAvatarPanel({ item, moderate, work, announce, load, readMessageId, element, field }));
     }
     if (item.state !== "closed" && item.owner_id === actor && item.can_review) {
       const nextReview = reviewDate();

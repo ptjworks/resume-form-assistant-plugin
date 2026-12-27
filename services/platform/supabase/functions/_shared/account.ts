@@ -741,6 +741,23 @@ async function setAvatar(
   await cleanupRetiredAvatars(api.deps, user.id);
 }
 
+// Only called for the exact detached object returned as eligible by the
+// owner-bound support RPC. Failure leaves its independent retry row intact.
+export async function cleanupSupportAvatar(
+  deps: Dependencies,
+  owner: string,
+  image: string,
+): Promise<boolean> {
+  try {
+    const api = client(deps);
+    await api.removeAvatar(image);
+    await api.rpc("forget_avatar", { target: owner, image });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function cleanupRetiredAvatars(
   deps: Dependencies,
   owner?: string,

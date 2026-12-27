@@ -8,7 +8,10 @@ const adminPath = path.join(__dirname, '../services/platform/admin');
 const html = fs.readFileSync(path.join(adminPath, 'index.html'), 'utf8');
 const admin = fs.readFileSync(path.join(adminPath, 'admin.js'), 'utf8')
   .replace('import { supportPanel } from "./support.js";', '');
+const avatar = fs.readFileSync(path.join(adminPath, 'support-avatar.js'), 'utf8')
+  .replace('export function supportAvatarPanel', 'function supportAvatarPanel');
 const support = fs.readFileSync(path.join(adminPath, 'support.js'), 'utf8')
+  .replace('import { supportAvatarPanel } from "./support-avatar.js";', '')
   .replace('export function supportPanel', 'function supportPanel');
 
 const reply = (status, body = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
@@ -40,7 +43,8 @@ async function page(otpReplies, verifyReplies = [], moderationReply) {
     throw new Error('Unexpected request');
   };
   await window.eval(`(async () => {
-    const supportPanel = (() => { ${support}\nreturn supportPanel; })();
+    const supportPanel = (() => { ${avatar}
+${support}\nreturn supportPanel; })();
     ${admin}
   })()`);
   form.elements.email.value = 'admin@example.test';
