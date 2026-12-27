@@ -150,6 +150,7 @@ docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ER
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/support-retention.sql
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/interaction-hold-review.sql
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/rights-journal-maintenance.sql
+docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/appeal-unban.sql
 # 后续功能测试只在隔离本机堆栈打开两项。
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.release_state set registration_enabled=true, community_enabled=true'
 docker exec -i supabase_db_resume-platform psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'update platform_private.policy_activation set test_enabled=true'
@@ -298,6 +299,22 @@ npx --yes deno@2.9.6 run --allow-read="$status_file" --allow-net=127.0.0.1,local
 
 备份恢复会保留快照当时的 `platform_private.interaction_holds` 和真实复核历史，活动暂停和私有 `interaction_hold_states` 的随机 revision 均重新生成。快照前的旧决定或旧暂停请求无法重放。第 29 项迁移之前的旧暂停保留真实暂停时间并计算待办，不自动填写人工复核时间或初步决定。恢复操作员须在门禁关闭时，用可信的独立运营记录核对快照之后发生的暂停、复核、解除及账号注销，再考虑开闸。注销台账只证明账号注销和已确认的完成时间，不能重建快照之后的互动暂停决定。
 
+
+### 账号封禁申诉的独立复核与实际解除（第 35 项迁移）
+
+管理员从真实封禁操作编号登记申诉。首封邮件的 Message-ID 和单个回信地址按原线程规则绑定。原处置管理员不得认领、解除或决定结案。独立负责人完成人工首复、受控账号归属核验和材料清理后，在详情页核对原操作、原线程及当前授权版本，选择必要的原因代码并单独确认“解除本案原账号封禁”。仅发件地址一致不能作为账号归属的充分证明。邮箱原文和额外核验材料留在受控邮箱，后台只保留必要复核代码、审核人、原处置引用、时间和操作回执。API 在处理请求时临时核对原线程编号和已验证的 Auth 身份，不在新增业务表、事件或历史列表记录完整地址、消息正文和邮件编号。
+
+该操作只清除这项确定的原封禁。帖子隐藏、内容删除、互动暂停、隐私授权和其他独立处置各自生效。已有审核决议与邮件送达分开记录。相同请求编号和操作内容的重试返回当前真实状态，版本、原操作或账号封禁代际已变化的请求不能再次解除。错绑、删除中、未验证、原处置无法核实、材料尚未清理、存在分歧或在途发送时停止操作。过往资料缺少精确绑定的封禁须由获授权维护者另行核对，不能根据最晚一条日志或相同时间推断关联。活动封禁的原处置记录保留至解除或被取代，此后按已有审核与申诉记录保留规则处理。
+
+后台新增的账号封禁申诉结案通知统一由服务端生成固定主题和正文，始终标明原处置及时间。维持和建议调整不会解除封禁。仅有已提交的真实解除记录且当前仍匹配该次解除时，才可为“本案原账号封禁已解除”发起新发送。发信失败时保留实际解除结果及原有邮件尝试。后续重新封禁、账号状态变化或恢复后不再新发旧成功通知。对已经预约的真实历史发送结果，可由有权的独立管理员依据服务商记录完成原尝试对账，不改变更新的账号状态。升级前已预约的建议类结论仅能以原正文、原结果重试或按旧回执核对，不能转成实际解除。首次回复及站外受控邮箱的人工正文仍须由运营人员核对。后台不会把人工填写的普通结案结果当作已解除成功。
+
+后台邮件不可用、账号后来重新封禁或注销时，先核实是否已有发送尝试。结果未明的预约须先在服务商核实。已接受的按原回执对账，明确未接受的按原流程释放预约。未确认前不能补发或改登记历史结案。首次回复、材料清理、分歧处理及交接仍按原规则执行。无人可独立复核时保持未结案并持续跟进。
+
+仅当受控邮箱原线程中**确已发出**符合要求的通知，未参与原处置的现任负责人才能使用「登记历史告知并结案」。逐一核对原处置编号、解除回执及时间、受理时绑定的回信地址、首封来信与已发通知的不同 Message-ID，以及实际发送时间（北京时间，有毫秒时按实际记录填写）。不把原解除时间向下取整。若两者处于同一秒且邮箱只记录到秒，请先查受控发送日志中的更细时间。仍不能核实先后时继续跟进，不能猜填或把原邮件时间向后挪动。确认没有在途请求后，可在原线程补充一封只说明历史事实的告知，凭该新邮件本身的真实发送记录办理。在受控邮箱核对邮件确属原线程、已发送且无已知退信，文字只说明本案原封禁何时解除，其他处置仍单独生效。没有发信记录、证据缺失或内容无法核实时保持跟进，不能仅凭建议或勾选结案。通知已人工发出时请勿再使用自动结案发信。
+
+「历史告知」记录操作人的人工核验，区别于服务商接收回执，也不证明送达。首封来信和回信地址按原受理摘要核对，账号注销后无需找回身份。新增记录只在原解除回执附加已发通知编号摘要与发送时间，并由案件事件记录负责人、登记时间和历史结果。后台不发送新邮件，也不查询或改写当前账号来执行这次结案。仍须按原流程清理结案邮件、核对保留依据，摘要随原案件到期并获准清理时一并删除。
+
+数据恢复保留封禁和真实审核历史，复制恢复的 `account_ban_bindings` 会清除活动正向操作关联并旋转随机 revision。恢复负责人在门禁关闭时核对独立可信的最新封禁、解除及注销记录后，再考虑开放相应服务。历史快照不能证明之后没有再次封禁，不能直接复用旧版审核结果或批量回填依据。
 
 ### 申诉与个人信息删除请求
 

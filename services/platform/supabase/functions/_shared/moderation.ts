@@ -1,5 +1,10 @@
 import { cleanupRetiredAvatars } from "./account.ts";
-import { sendSupportMail } from "./support-mail.ts";
+import {
+  historicalNotice,
+  sendSupportMail,
+  verifiedCaseIdentity,
+} from "./support-mail.ts";
+import { supportAvatar } from "./support-avatar.ts";
 import {
   cleanupCommunityObjects,
   communityInput,
@@ -39,6 +44,56 @@ export async function moderate(
 
   if (operation === "case_mail_send" || operation === "case_mail_resolve") {
     return await sendSupportMail(deps, actor, body);
+  }
+  if (operation === "case_close_history") {
+    const params = await historicalNotice(body);
+    if (!params) return response(400, { error: "invalid_interaction" });
+    return communityReply(
+      await rpc("platform_record_ban_history", { actor, params }),
+    );
+  }
+  if (operation === "case_unban") {
+    const {
+      id,
+      version,
+      original_action,
+      request_id,
+      expected_ban_revision,
+      reason_code,
+    } = body;
+    const checked = await verifiedCaseIdentity(body);
+    if (
+      !checked || !isUuid(id) || !isUuid(original_action) ||
+      !isUuid(request_id) || !isUuid(expected_ban_revision) ||
+      typeof version !== "number" || !Number.isInteger(version) ||
+      version < 1 || version > 2147483647 ||
+      typeof reason_code !== "string" ||
+      ![
+        "mistaken_identity",
+        "evidence_overturned",
+        "restriction_no_longer_applicable",
+      ].includes(reason_code)
+    ) {
+      return response(400, { error: "invalid_interaction" });
+    }
+    return communityReply(
+      await rpc("platform_support_case", {
+        actor,
+        operation,
+        params: {
+          id,
+          version,
+          original_action,
+          request_id,
+          expected_ban_revision,
+          reason_code,
+          ...checked,
+        },
+      }),
+    );
+  }
+  if (operation === "case_avatar_check" || operation === "case_avatar_remove") {
+    return await supportAvatar(deps, actor, body);
   }
   if (typeof operation === "string" && operation.startsWith("case_")) {
     const {
@@ -106,6 +161,12 @@ export async function moderate(
         retention,
       },
     });
+    if (operation === "case_detail" && Array.isArray(item.events)) {
+      for (const entry of item.events) {
+        delete entry.avatar_request_id;
+        delete entry.avatar_receipt_hash;
+      }
+    }
     return communityReply(
       operation === "case_detail" && !item.error
         ? {

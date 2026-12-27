@@ -10,7 +10,7 @@ const email = login.elements.email;
 const code = login.elements.code;
 const operations = {
   auto_hide: "自动隐藏", hide: "隐藏", restore: "恢复",
-  dismiss: "驳回举报", delete: "删除", ban: "封号",
+  dismiss: "驳回举报", delete: "删除", ban: "封号", appeal_unban: "申诉复核解除账号封禁",
   pause_interaction: "暂停互动", review_interaction: "人工复核互动暂停", continue_interaction: "继续互动暂停", resume_interaction: "解除互动暂停",
 };
 const reasonNames = {

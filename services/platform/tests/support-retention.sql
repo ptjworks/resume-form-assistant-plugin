@@ -67,6 +67,13 @@ begin
         (future,'privacy_deletion',repeat('a',64),now()-interval '2 months',now()-interval '2 months',actor,'closed',now()-interval '2 months',now()-interval '2 months',now()-interval '1 month',now(),'processed');
     update platform_private.support_cases set original_action=hold_id,original_reviewers=array[actor] where id=active_appeal;
     update platform_private.support_cases set original_action=action_id where id=open_id;
+    -- The unban receipt is case-owned. Use one expiring and one retained
+    -- synthetic effect so the simulated restore cannot pass on an empty table.
+    insert into platform_private.support_ban_effects(case_id,request_id,original_action,actor_id,case_version,
+        expected_revision,result_revision,reason_code,happened_at,notice_hash,notice_sent_at)
+    select id,gen_random_uuid(),gen_random_uuid(),other,1,gen_random_uuid(),gen_random_uuid(),
+        'evidence_overturned',now()-interval '9 months',encode(sha256(convert_to(id::text,'UTF8')),'hex'),now()-interval '8 months'
+    from platform_private.support_cases where id in (expired,active_appeal);
     update platform_private.support_cases set reply_reserved=true where id=reserved;
     insert into platform_private.support_outbound(case_id,kind,actor_id,payload_hash) values(outbound,'close',actor,repeat('b',64));
     if public.platform_support_case(actor,'case_retention_review',jsonb_build_object('id',expired,'version',1,'retention','clear','outcome','clearance_confirmed'))->>'error'<>'case_retention_approval_required' then raise exception 'Unapproved retention review granted clearance';end if;
@@ -100,6 +107,9 @@ begin
     perform public.platform_purge_expired_records(1);
     if (select count(*) from platform_private.support_cases where id in (expired,expired_two))<>1 then raise exception 'Case purge exceeded batch';end if;
     perform public.platform_purge_expired_records(1);
+    if exists(select 1 from platform_private.support_ban_effects where case_id=expired)
+        or not exists(select 1 from platform_private.support_ban_effects where case_id=active_appeal and notice_hash is not null)
+        then raise exception 'Lift receipts did not follow case retention';end if;
     if exists(select 1 from platform_private.support_cases where id in (expired,expired_two)) or (select count(*) from platform_private.support_cases where id in (pending,missing_mail,reserved,outbound,held,active_appeal,future,open_id))<>8
         or not exists(select 1 from public.platform_moderation_log where id=action_id) or exists(select 1 from platform_private.support_events where case_id in (expired,expired_two)) then raise exception 'Case retention lost dependency or orphaned events';end if;
 end $$;
@@ -109,15 +119,18 @@ create temporary table saved_approval as select * from platform_private.support_
 create temporary table saved_cases as select * from platform_private.support_cases;
 create temporary table saved_events as select * from platform_private.support_events;
 create temporary table saved_outbound as select * from platform_private.support_outbound;
+create temporary table saved_effects as select * from platform_private.support_ban_effects;
 set local session_replication_role=replica;
-truncate platform_private.support_cases,platform_private.support_events,platform_private.support_outbound;
+truncate platform_private.support_cases,platform_private.support_events,platform_private.support_outbound,platform_private.support_ban_effects;
 truncate platform_private.support_retention_approval;
 insert into platform_private.support_retention_approval select * from saved_approval;
 insert into platform_private.support_cases select * from saved_cases;
 insert into platform_private.support_events select * from saved_events;
+insert into platform_private.support_ban_effects select * from saved_effects;
 insert into platform_private.support_outbound select * from saved_outbound;
 set local session_replication_role=origin;
 do $$ begin
+    if exists(select * from saved_effects except select * from platform_private.support_ban_effects) then raise exception 'Restore lost appeal effects';end if;
     if platform_private.support_retention_is_approved() or exists(select 1 from platform_private.support_cases where retention_state='clear')
         or not exists(select 1 from platform_private.support_cases where retention_state='hold')
         or (select count(*) from platform_private.support_events)<>(select count(*) from saved_events) then raise exception 'Restore fabricated source approval or lost review history';end if;
