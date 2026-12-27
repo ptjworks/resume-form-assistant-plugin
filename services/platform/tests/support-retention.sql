@@ -110,7 +110,7 @@ create temporary table saved_cases as select * from platform_private.support_cas
 create temporary table saved_events as select * from platform_private.support_events;
 create temporary table saved_outbound as select * from platform_private.support_outbound;
 set local session_replication_role=replica;
-truncate platform_private.support_cases,platform_private.support_events,platform_private.support_outbound;
+truncate platform_private.support_cases,platform_private.support_events,platform_private.support_outbound,platform_private.support_ban_effects;
 truncate platform_private.support_retention_approval;
 insert into platform_private.support_retention_approval select * from saved_approval;
 insert into platform_private.support_cases select * from saved_cases;

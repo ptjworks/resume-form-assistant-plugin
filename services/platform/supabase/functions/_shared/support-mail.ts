@@ -24,6 +24,63 @@ function replyAddress(recipient: string) {
   return recipient.slice(0, at) + recipient.slice(at).toLowerCase();
 }
 
+// The operator has separately verified ownership through the controlled
+// channel. Bind the actual thread and add no address or free-form evidence to
+// the RPC. The transient Message-ID lets SQL verify both digests against Auth.
+export async function verifiedCaseIdentity(body: Record<string, unknown>) {
+  const { recipient, message_id, identity_checked } = body;
+  if (
+    identity_checked !== true || typeof recipient !== "string" ||
+    recipient.length > 254 || !email.test(recipient) ||
+    recipient.toLowerCase() === from ||
+    typeof message_id !== "string" || message_id.length > 512 ||
+    !/^[\x21-\x7e]+$/.test(message_id) || !/^[^<>@]+@[^<>@]+$/.test(message_id)
+  ) return null;
+  const address = replyAddress(recipient);
+  return {
+    message_id,
+    identity_checked: true,
+    message_hash: await digest(message_id),
+    reply_binding: await digest("reply-v1\n" + message_id + "\n" + address),
+  };
+}
+
+type BanReview = {
+  action_id: string;
+  action_at: string;
+  status: string;
+  applied_at: string | null;
+  receipt_id: string | null;
+  legacy_pending: boolean;
+};
+function banClosure(review: BanReview, result: unknown) {
+  if (
+    typeof review.action_id !== "string" || !uuid.test(review.action_id) ||
+    typeof review.action_at !== "string" ||
+    !Number.isFinite(Date.parse(review.action_at))
+  ) return null;
+  const original =
+    `原账号封禁操作 ${review.action_id}，记录时间 ${review.action_at}（UTC）。`;
+  let decision: string;
+  if (result === "ban_lifted") {
+    if (
+      review.status !== "lifted" || !review.applied_at ||
+      !Number.isFinite(Date.parse(review.applied_at)) ||
+      typeof review.receipt_id !== "string" || !uuid.test(review.receipt_id)
+    ) return null;
+    decision = `经独立复核，该项原封禁已于 ${review.applied_at}（UTC）解除。`;
+  } else if (result === "original_upheld" && !review.receipt_id) {
+    decision = "本次复核维持原处置。";
+  } else if (result === "change_proposed" && !review.receipt_id) {
+    decision = "本次复核建议调整原处置。建议本身不产生解除封禁的效果。";
+  } else return null;
+  return {
+    subject: "账号封禁申诉复核结果",
+    text:
+      `${original}\n${decision}\n此通知只记录该次复核结果。其他独立处置仍然生效，当前权限请以最新账号状态为准。如有异议，请回复原邮件线程。`,
+  };
+}
+
 export async function sendSupportMail(
   deps: Dependencies,
   actor: string,
@@ -59,7 +116,29 @@ export async function sendSupportMail(
 
   const apiKey = deps.env("PLATFORM_SUPPORT_RESEND_KEY");
   if (!apiKey) return response(503, { error: "case_mail_unconfigured" });
-  const { recipient, message_id: messageId, subject, text } = body;
+  const { recipient, message_id: messageId } = body;
+  let { subject, text } = body;
+  let stage = "begin_bound";
+  let banEffectId: string | null = null;
+  if (kind === "close") {
+    const detail = await rpc<Record<string, unknown>>("platform_support_case", {
+      actor,
+      operation: "case_detail",
+      params: { id },
+    });
+    if (detail.error) return communityReply(detail);
+    const review = detail.ban_review as BanReview | null | undefined;
+    if (review && !review.legacy_pending) {
+      const generated = banClosure(review, outcome);
+      if (!generated) return response(409, { error: "case_changed" });
+      subject = generated.subject;
+      text = generated.text;
+      stage = "begin_bound_ban_v1";
+      if (outcome === "ban_lifted") banEffectId = review.receipt_id;
+    } else if (outcome === "ban_lifted") {
+      return response(409, { error: "case_changed" });
+    }
+  }
   if (
     typeof recipient !== "string" || recipient.length > 254 ||
     !email.test(recipient) || recipient.toLowerCase() === from ||
@@ -69,7 +148,13 @@ export async function sendSupportMail(
     !validText(subject, 1, 180) || /[\r\n\t]/.test(subject) ||
     !validText(text, 1, 2000) ||
     (kind === "first" ? outcome !== undefined : typeof outcome !== "string" ||
-      !["original_upheld", "change_proposed", "processed", "unable_to_process"]
+      ![
+        "original_upheld",
+        "change_proposed",
+        "ban_lifted",
+        "processed",
+        "unable_to_process",
+      ]
         .includes(outcome))
   ) return response(400, { error: "invalid_interaction" });
 
@@ -85,7 +170,10 @@ export async function sendSupportMail(
   });
   // Older SQL ignores unknown parameters. Use a new stage so a mixed
   // deployment cannot reserve a send until the database enforces the binding.
-  const reserved = await mailCase("begin_bound", {
+  const reserved = await mailCase(stage, {
+    ...(banEffectId
+      ? { ban_effect_id: banEffectId, message_id: messageId }
+      : {}),
     message_hash: await digest(messageId),
     reply_binding: await digest("reply-v1\n" + messageId + "\n" + address),
     payload_hash: await digest(outbound),

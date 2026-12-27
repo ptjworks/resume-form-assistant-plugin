@@ -2,7 +2,8 @@ const find = (id) => document.getElementById(id);
 const names = { appeal: "申诉", privacy_deletion: "个人信息删除" };
 const states = { open: "处理中", disputed: "待补证 · 维持原处置", closed: "已结案" };
 const outcomes = {
-  original_upheld: "维持原处置", change_proposed: "建议调整原处置",
+  original_upheld: "维持原处置", change_proposed: "建议调整原处置", ban_lifted: "本案原账号封禁已解除",
+  mistaken_identity: "原账号关联错误", evidence_overturned: "复核材料推翻原判断", restriction_no_longer_applicable: "原封禁理由已不再适用",
   processed: "请求已处理", unable_to_process: "请求无法处理", mailbox_checked: "已核对邮箱发送记录",
   in_progress: "正在处理", awaiting_materials: "等待必要补充材料", awaiting_response: "等待答复", awaiting_review: "待人工复核",
   clearance_confirmed: "已核对无额外保留理由", uncertain: "保留依据待核实", legal_requirement: "依法需要保留", dispute_or_appeal: "争议或申诉待处理",
@@ -11,7 +12,7 @@ const events = {
   case_register: "登记", case_claim: "认领", case_handoff: "交接", case_takeover: "接手停用管理员的案件",
   case_reply_reserve: "认领首复", case_reply_release: "确认未发并释放首复",
   case_reply_record: "记录首复", case_materials_cleared: "确认已删除核验材料",
-  case_close: "记录结案", case_dispute: "记录分歧", case_evidence_received: "登记补充材料",
+  case_unban: "独立复核并解除原账号封禁", case_close: "记录结案", case_dispute: "记录分歧", case_evidence_received: "登记补充材料",
   case_mail_cleared: "确认已清理结案邮件", case_mail_not_sent: "核对后释放未发送邮件",
   case_review: "人工复核", case_retention_review: "结案保留复核",
 };
@@ -129,6 +130,7 @@ export function supportPanel({ moderate, work, announce }) {
   }
 
   function closureCodes(item) {
+    if (item.ban_review?.receipt_id) return ["ban_lifted"];
     return item.kind === "appeal" ? ["original_upheld", "change_proposed"] : ["processed", "unable_to_process"];
   }
 
@@ -148,13 +150,15 @@ export function supportPanel({ moderate, work, announce }) {
     text.name = "text";
     text.rows = 4;
     text.maxLength = 2000;
+    const fixed = kind === "close" && item.ban_review && !item.ban_review.legacy_pending;
     for (const input of [recipient, messageId, subject, text]) input.required = true;
     const send = element("button", kind === "first" ? "发送首次回复" : "发送结案通知并结案");
     send.type = "submit";
     send.className = "primary";
     reply.append(element("p", "发件人 contact@19991107.xyz"),
       field("原邮件的回信地址", recipient), field("首封来信 Message-ID", messageId),
-      field("原邮件主题", subject), field("回复正文", text), send);
+      ...(fixed ? [element("p", "服务器按所选复核结论生成固定通知，标明原操作和时间。通知仅说明该次处置，不承诺当前账号的其他权限。")]
+        : [field("原邮件主题", subject), field("回复正文", text)]), send);
     reply.addEventListener("submit", (event) => {
       event.preventDefault();
       const rawId = readMessageId(messageId);
@@ -169,7 +173,7 @@ export function supportPanel({ moderate, work, announce }) {
           await moderate("case_mail_send", {
             id: item.id, version: item.version, kind, outcome: reserved,
             recipient: to, message_id: rawId,
-            subject: subject.value.trim(), text: text.value.trim(),
+            ...(fixed ? {} : { subject: subject.value.trim(), text: text.value.trim() }),
           });
         } catch (error) {
           // A timeout may occur after reservation. Keep this decision and
@@ -197,6 +201,17 @@ export function supportPanel({ moderate, work, announce }) {
       element("p", `状态 ${states[item.state]} · 负责人 ${item.owner_id ? adminName(item.owner_id) : "待认领"}`),
       element("p", `首封来信 ${displayTime.format(new Date(item.received_at))} · 首复截止 ${displayTime.format(new Date(item.first_reply_due_at))}（北京时间）`));
     if (item.original_action) panel.append(element("p", `原处置操作 ${item.original_action}`));
+    const ban = item.ban_review;
+    if (ban) {
+      panel.append(element("p", `账号封禁 · ${displayTime.format(new Date(ban.action_at))}（北京时间）`));
+      if (ban.receipt_id) {
+        panel.append(element("p", `原封禁解除记录 ${ban.receipt_id} · ${displayTime.format(new Date(ban.applied_at))} · ${outcomes[ban.reason]}`));
+        panel.append(element("p", ban.status === "lifted" ? "本案原封禁已解除。其他审核、隐藏内容和互动暂停保持各自状态。"
+          : "原封禁曾经解除。账号状态已变化或恢复后需另行核对。不能再次解除或重发成功通知。"));
+      } else if (ban.status !== "active" || !item.reply_bound) {
+        panel.append(element("p", "无法核实原封禁与当前账号或来信的唯一关联。请经受控邮箱及原审核记录独立核对，后台不执行解除。"));
+      } else panel.append(element("p", "复核建议不改变账号权限。首次回复仅用于受理及补充材料，请勿预先承诺解封。"));
+    }
     if (item.kind === "appeal" && item.state !== "closed" && item.independent_reviewer_available === false) {
       panel.append(element("p", "暂无未参与原处置的可用管理员。案件继续保留，须另行安排独立人工复核。"));
     }
@@ -250,7 +265,7 @@ export function supportPanel({ moderate, work, announce }) {
         !admins.some((entry) => entry.id === item.owner_id));
       if (item.owner_id === actor && item.mail_enabled) {
         if (item.mail_pending === "first") panel.append(replyForm(item, "first"));
-        else if (locked) panel.append(replyForm(item, "close", locked));
+        else if (locked && (locked !== "ban_lifted" || ban?.status === "lifted")) panel.append(replyForm(item, "close", locked));
       }
       if (canResolve) {
         const deliveryId = element("input");
@@ -308,9 +323,35 @@ export function supportPanel({ moderate, work, announce }) {
       if (!item.materials_cleared_at) action("确认已删除核验材料或无材料", "case_materials_cleared");
       if (item.state === "disputed") action("已收到补充材料，继续复核", "case_evidence_received");
       else if (item.first_replied_at && item.materials_cleared_at) {
+        if (ban?.status === "active" && item.can_review && item.reply_bound && ban.revision && !item.reply_reserved) {
+          const recipient = element("input");
+          recipient.type = "email";
+          recipient.required = true;
+          recipient.maxLength = 254;
+          const thread = element("input");
+          thread.required = true;
+          const checked = element("input");
+          checked.type = "checkbox";
+          const reasons = ["mistaken_identity", "evidence_overturned", "restriction_no_longer_applicable"];
+          const reason = choice([["", "请选择核对结果"], ...reasons.map(code => [code, outcomes[code]])]);
+          const requestId = crypto.randomUUID();
+          controls.append(element("p", "本操作只解除本案所指的账号封禁，不恢复手动隐藏内容，不解除其他处置，不会自动发信。"),
+            field("核对首封来信的回信地址", recipient), field("核对首封来信的 Message-ID", thread),
+            field("解除封禁理由", reason), field("已通过受控流程独立核实账号归属，核对原封禁操作和邮件线程。仅发件地址相同不足以证明身份。", checked));
+          action("解除本案原账号封禁", "case_unban", () => {
+            const rawId = readMessageId(thread);
+            if (!rawId || !recipient.reportValidity()) return null;
+            if (!reason.value || !checked.checked) { announce("请完成独立身份核验并选择复核理由。", true); return null; }
+            return window.confirm("确定只解除这项原封禁？操作将立即生效并记录审核结果，结案通知须另行发送。")
+              ? { original_action: item.original_action, expected_ban_revision: ban.revision, request_id: requestId,
+                reason_code: reason.value, identity_checked: true, message_id: rawId, recipient: recipient.value.trim() } : null;
+          });
+        }
         const codes = closureCodes(item);
         const outcome = choice(codes.map((code) => [code, outcomes[code]]));
-        if (item.mail_enabled) panel.append(field("处理结果", outcome), replyForm(item, "close", outcome));
+        if (ban?.receipt_id && (!item.mail_enabled || ban.status !== "lifted")) {
+          panel.append(element("p", "解除操作已经独立记录。请核对后续处置或受控发送途径，不能用其他结案结果替代。"));
+        } else if (item.mail_enabled) panel.append(field("处理结果", outcome), replyForm(item, "close", outcome));
         else {
           controls.append(field("处理结果", outcome));
           action("记录结案", "case_close", () => window.confirm("已在原邮件线程发出结案通知？")
@@ -318,7 +359,7 @@ export function supportPanel({ moderate, work, announce }) {
             : null);
         }
       }
-    } else if (item.kind === "appeal" && item.state === "open" && !item.reply_reserved) {
+    } else if (item.kind === "appeal" && item.state === "open" && !item.reply_reserved && !ban?.receipt_id) {
       action("记录分歧，待补证", "case_dispute", () => ({ outcome: "original_upheld" }));
     }
     if (item.state !== "closed" && item.owner_id === actor && item.can_review) {

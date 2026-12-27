@@ -1,5 +1,5 @@
 import { cleanupRetiredAvatars } from "./account.ts";
-import { sendSupportMail } from "./support-mail.ts";
+import { sendSupportMail, verifiedCaseIdentity } from "./support-mail.ts";
 import {
   cleanupCommunityObjects,
   communityInput,
@@ -39,6 +39,46 @@ export async function moderate(
 
   if (operation === "case_mail_send" || operation === "case_mail_resolve") {
     return await sendSupportMail(deps, actor, body);
+  }
+  if (operation === "case_unban") {
+    const {
+      id,
+      version,
+      original_action,
+      request_id,
+      expected_ban_revision,
+      reason_code,
+    } = body;
+    const checked = await verifiedCaseIdentity(body);
+    if (
+      !checked || !isUuid(id) || !isUuid(original_action) ||
+      !isUuid(request_id) || !isUuid(expected_ban_revision) ||
+      typeof version !== "number" || !Number.isInteger(version) ||
+      version < 1 || version > 2147483647 ||
+      typeof reason_code !== "string" ||
+      ![
+        "mistaken_identity",
+        "evidence_overturned",
+        "restriction_no_longer_applicable",
+      ].includes(reason_code)
+    ) {
+      return response(400, { error: "invalid_interaction" });
+    }
+    return communityReply(
+      await rpc("platform_support_case", {
+        actor,
+        operation,
+        params: {
+          id,
+          version,
+          original_action,
+          request_id,
+          expected_ban_revision,
+          reason_code,
+          ...checked,
+        },
+      }),
+    );
   }
   if (typeof operation === "string" && operation.startsWith("case_")) {
     const {

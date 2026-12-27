@@ -312,8 +312,11 @@ async function verifyComments(author: Member, reader: Member) {
       (await expect(await inbox(author))).length === 0,
     "Hidden post remained reachable through its comments or inbox",
   );
+  // A raw service-role reset is no longer an authorized unban. Keep this
+  // artificial restriction on its own disposable user until fixture cleanup.
+  const blocked = await createUser("IsolatedBan");
   ensure(
-    (await call(`/rest/v1/platform_account_details?user_id=eq.${reader.id}`, {
+    (await call(`/rest/v1/platform_account_details?user_id=eq.${blocked.id}`, {
       admin: true,
       method: "PATCH",
       write: { banned_at: new Date().toISOString() },
@@ -321,17 +324,9 @@ async function verifyComments(author: Member, reader: Member) {
     "Could not ban the disposable test account",
   );
   await expect(
-    await interact(reader.session, comment(other, "封禁账号不可评论。")),
+    await interact(blocked.session, comment(other, "封禁账号不可评论。")),
     403,
     "account_unavailable",
-  );
-  ensure(
-    (await call(`/rest/v1/platform_account_details?user_id=eq.${reader.id}`, {
-      admin: true,
-      method: "PATCH",
-      write: { banned_at: null },
-    })).ok,
-    "Could not restore the test account",
   );
 }
 

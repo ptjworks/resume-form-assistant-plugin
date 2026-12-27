@@ -391,3 +391,60 @@ test('an uncertain initial close keeps the original choice and unsaved reply unt
     assert.equal(decision.value, 'unable_to_process');
   } finally { p.dom.window.close(); }
 });
+
+test('independent owned appeal requires confirmed thread and a separately authorized effect before a fixed success notice', async () => {
+  const actionId = '20000000-0000-4000-8000-000000000001';
+  const requestRevision = '20000000-0000-4000-8000-000000000002';
+  let item = { id: testCase, kind: 'appeal', state: 'open', owner_id: testAdmin, can_review: true,
+    version: 7, received_at: testTime, first_reply_due_at: testTime, first_replied_at: testTime,
+    periodic_review_due_at: testTime, materials_cleared_at: testTime, reply_bound: true, mail_enabled: true, events: [],
+    original_action: actionId, ban_review: { action_id: actionId, action_at: testTime, revision: requestRevision, status: 'active' } };
+  const p = await page([], [], body => {
+    if (body.operation === 'case_list') return reply(200, { actor: testAdmin, admins: [{ id: testAdmin, label: '独立复核人' }], items: [item] });
+    if (body.operation === 'case_detail') return reply(200, item);
+    if (body.operation === 'case_unban') {
+      item = { ...item, version: 8, ban_review: { ...item.ban_review, status: 'lifted', revision: null,
+        receipt_id: body.request_id, applied_at: testTime, reason: body.reason_code } };
+      return reply(200, item);
+    }
+    if (body.operation === 'case_mail_send') return reply(502,{error:'case_mail_unconfirmed'});
+    throw new Error('Unexpected synthetic appeal operation');
+  });
+  try {
+    await signIn(p); p.byId('support-tab').click(); await settle();
+    p.byId('support-items').querySelector('button').click(); await settle();
+    const detail = p.byId('support-detail');
+    const unban = button(detail, '解除本案原账号封禁');
+    assert.ok(unban);
+    assert.equal(detail.querySelector('option[value="ban_lifted"]'), null);
+    const findInput = (label) => [...detail.querySelectorAll('label')].find(f => f.textContent.includes(label)).querySelector('input,select');
+    findInput('核对首封来信的回信地址').value = 'owner@example.test';
+    findInput('核对首封来信的 Message-ID').value = '<case@example.test>';
+    findInput('解除封禁理由').value = 'evidence_overturned';
+    unban.click(); await settle();
+    assert.equal(p.requests.filter(r => r.body.operation === 'case_unban').length, 0);
+    findInput('已通过受控流程独立核实账号归属').checked = true;
+    unban.click(); await settle();
+    const action = p.requests.find(r => r.body.operation === 'case_unban').body;
+    assert.equal(action.version,7);
+    assert.equal(action.expected_ban_revision,requestRevision);assert.equal(action.original_action,actionId);
+    assert.equal(action.identity_checked,true);assert.equal(action.reason_code,'evidence_overturned');
+    assert.equal(action.message_id,'case@example.test');assert.equal(action.recipient,'owner@example.test');
+    assert.match(action.request_id,/^[a-f0-9-]{36}$/i);assert.equal(action.target_id,undefined);
+    assert.equal(p.requests.filter(r=>r.body.operation==='case_mail_send').length,0);
+    assert.equal(button(detail,'解除本案原账号封禁'),undefined);
+    assert.equal(detail.querySelectorAll('option[value="ban_lifted"]').length,1);
+    const send = detail.querySelector('.support-reply');
+    assert.equal(send.querySelector('textarea'),null);
+    assert.equal(send.elements.subject,undefined);
+    send.elements.recipient.value='owner@example.test';send.elements.message_id.value='case@example.test';
+    send.dispatchEvent(new p.window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+    const reservation = p.requests.find(r=>r.body.operation==='case_mail_send').body;
+    assert.equal(reservation.outcome,'ban_lifted');assert.equal(reservation.text,undefined);assert.equal(reservation.subject,undefined);
+    item={...item,mail_pending:'close',mail_pending_outcome:'ban_lifted',ban_review:{...item.ban_review,status:'superseded'}};
+    p.byId('support-items').querySelector('button').click();await settle();
+    assert.equal(detail.querySelector('.support-reply'),null);
+    assert.ok(button(detail,'确认邮件已发送'));
+    assert.match(detail.textContent,/不能再次解除或重发成功通知/);
+  } finally {p.dom.window.close();}
+});
