@@ -1,3 +1,4 @@
+mod ai_capabilities;
 mod ai_client;
 mod ai_commands;
 mod ai_complete;
@@ -1494,7 +1495,7 @@ async fn analyze_evidence_cmd(
     // 第二段：锁已经放了。取消就是不再等这个 future，上游是否继续计费我们管不着，
     // 界面文案也是这么说的。
     let outcome = tokio::select! {
-        result = ai_complete::complete_evidence(&provider, &key, &built.body) => result,
+        result = ai_complete::complete_evidence(&provider, &key, &built.system, &built.user) => result,
         _ = cancelled => Err(CommandError {
             code: "AI_CANCELLED".into(),
             message: "已取消。取消不保证对方停止计算或停止计费。".into(),

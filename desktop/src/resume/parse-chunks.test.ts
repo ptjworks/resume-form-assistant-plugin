@@ -537,9 +537,20 @@ test("续段开头连续两个同类无锚点块都并进上一段最后一条�
   ]);
 });
 
-test("遇到不支持的协议、额度不足或 529 时立即停止后续分段", () => {
-  for (const code of ["AI_UNSUPPORTED_PROTOCOL", "AI_HTTP_402", "AI_HTTP_429", "AI_HTTP_529"]) {
+test("遇到不支持的协议、400、额度不足或 529 时立即停止后续分段，单段超时/超长继续", () => {
+  for (const code of [
+    "AI_UNSUPPORTED_PROTOCOL",
+    "AI_HTTP_400",
+    "AI_HTTP_400_PARAM",
+    "AI_HTTP_400_MODEL",
+    "AI_HTTP_400_PROTOCOL",
+    "AI_HTTP_402",
+    "AI_HTTP_429",
+    "AI_HTTP_529",
+  ]) {
     assert.equal(shouldStopRemainingSegments(code), true, code);
   }
-  assert.equal(shouldStopRemainingSegments("AI_TIMEOUT"), false);
+  for (const code of ["AI_TIMEOUT", "AI_HTTP_413", "AI_INPUT_TOO_LARGE", "AI_HTTP_400_CONTEXT", "AI_HTTP_4000"]) {
+    assert.equal(shouldStopRemainingSegments(code), false, code);
+  }
 });

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use archive_store::{ArchiveStore, SuggestionStatus};
 use serde_json::json;
 
-use crate::ai_client::ChatClient;
 use crate::ai_commands::{self, InflightRegistry};
+use crate::ai_settings::AiProvider;
 use crate::commands::{create_application, open_store, CommandError};
 use crate::evidence_commands;
 
@@ -170,7 +170,7 @@ impl FakeServer {
 /// 抄的是顺序，不是逻辑；顺序正是这里要盯住的东西。
 async fn analyze(
     store: &Arc<Mutex<Option<ArchiveStore>>>,
-    client: &ChatClient,
+    timeout: Duration,
     api_url: &str,
     evidence_id: &str,
     selected: Option<&[String]>,
@@ -187,9 +187,13 @@ async fn analyze(
         );
         (gathered, built)
     };
-    let content = client
-        .chat(api_url, "sk-test", "127.0.0.1", "fake-model", &built.body)
-        .await?;
+    let provider = AiProvider {
+        id: "test".into(), name: "test".into(), api_url: api_url.into(),
+        model: built.scope.model.clone(), preset: None,
+    };
+    let content = crate::ai_complete::complete_evidence_with_budget(
+        &provider, "sk-test", &built.system, &built.user, timeout, crate::ai_models::CATALOG_LOOKUP_TIMEOUT,
+    ).await?;
     let extraction =
         ai_extract::parse_response(&content, &built.context).map_err(|err| CommandError {
             code: err.code().into(),
@@ -210,9 +214,7 @@ fn suggestions(store: &Arc<Mutex<Option<ArchiveStore>>>, evidence_id: &str) -> u
         .len()
 }
 
-fn client() -> ChatClient {
-    ChatClient::with_timeout(Duration::from_secs(5)).unwrap()
-}
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
 fn candidates_come_from_the_company_name_and_the_rest_stay_home() {
@@ -361,7 +363,7 @@ async fn a_normal_reply_becomes_one_pending_suggestion() {
     let store = shared(store);
     let server = FakeServer::ok(&model_reply());
 
-    let suggestion = analyze(&store, &client(), &server.url, &evidence, None)
+    let suggestion = analyze(&store, TEST_TIMEOUT, &server.url, &evidence, None)
         .await
         .unwrap();
 
@@ -398,7 +400,7 @@ async fn the_request_carries_labels_and_no_local_ids() {
     let store = shared(store);
     let server = FakeServer::ok(&model_reply());
 
-    analyze(&store, &client(), &server.url, &evidence, None)
+    analyze(&store, TEST_TIMEOUT, &server.url, &evidence, None)
         .await
         .unwrap();
 
@@ -415,6 +417,43 @@ async fn the_request_carries_labels_and_no_local_ids() {
 }
 
 #[tokio::test]
+async fn evidence_uses_the_same_private_prompts_and_temperature_rules_on_both_openai_protocols() {
+    let (dir, store) = archive();
+    let application = app(&store, "合成科技");
+    let evidence = import(&store, &dir, "invite.eml", &interview_mail("合成科技"), None);
+    let gathered = ai_commands::gather(&store, store.archive_dir(), &evidence, None).unwrap();
+    for (endpoint, reply) in [
+        ("responses", json!({"output_text":model_reply()}).to_string()),
+        ("chat/completions", chat_completion(&model_reply())),
+    ] {
+        let server = FakeServer::new(Duration::ZERO, "200 OK", reply);
+        let provider = AiProvider {
+            id: "test".into(), name: "test".into(), model: "openai/gpt-5.5".into(),
+            api_url: server.url.replace("chat/completions", endpoint), preset: None,
+        };
+        let built = ai_extract::build_request(
+            &provider.api_url, &provider.model, &gathered.evidence, &gathered.candidates,
+        );
+        let content = crate::ai_complete::complete_evidence(&provider, "sk-test", &built.system, &built.user)
+            .await.unwrap();
+        ai_extract::parse_response(&content, &built.context).unwrap();
+        let request = server.received();
+        let (head, payload) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with(&format!("POST /v1/{endpoint} ")));
+        assert!(!payload.contains(&application) && !payload.contains(&evidence));
+        assert!(payload.contains("c1") && !payload.contains("sk-test"));
+        let body: serde_json::Value = serde_json::from_str(payload).unwrap();
+        assert!(body.get("temperature").is_none() && body.get("stream").is_none());
+        if endpoint == "responses" {
+            assert_eq!(body, json!({"model":provider.model,"instructions":built.system,"input":built.user}));
+        } else {
+            assert_eq!(body["messages"][0]["content"], built.system);
+            assert_eq!(body["messages"][1]["content"], built.user);
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_http_error_writes_nothing() {
     let (dir, store) = archive();
     app(&store, "合成科技");
@@ -426,7 +465,7 @@ async fn an_http_error_writes_nothing() {
         json!({ "error": "boom" }).to_string(),
     );
 
-    let err = analyze(&store, &client(), &server.url, &evidence, None)
+    let err = analyze(&store, TEST_TIMEOUT, &server.url, &evidence, None)
         .await
         .unwrap_err();
     assert_eq!(err.code, "AI_HTTP_500");
@@ -443,7 +482,7 @@ async fn a_reply_that_is_not_json_writes_nothing() {
     // 接口本身返回成功，但模型吐的是一段散文。
     let server = FakeServer::ok("我觉得这封邮件挺好的。");
 
-    let err = analyze(&store, &client(), &server.url, &evidence, None)
+    let err = analyze(&store, TEST_TIMEOUT, &server.url, &evidence, None)
         .await
         .unwrap_err();
     assert_eq!(err.code, "AI_BAD_RESPONSE");
@@ -461,9 +500,8 @@ async fn a_timeout_writes_nothing() {
         "200 OK",
         chat_completion(&model_reply()),
     );
-    let client = ChatClient::with_timeout(Duration::from_millis(300)).unwrap();
 
-    let err = analyze(&store, &client, &server.url, &evidence, None)
+    let err = analyze(&store, Duration::from_millis(300), &server.url, &evidence, None)
         .await
         .unwrap_err();
     assert_eq!(err.code, "AI_TIMEOUT");
@@ -484,9 +522,8 @@ async fn cancelling_a_slow_request_leaves_the_archive_untouched() {
 
     let registry = InflightRegistry::default();
     let cancelled = registry.begin(&evidence, "req-1").unwrap();
-    let client = client();
     let outcome = tokio::select! {
-        result = analyze(&store, &client, &server.url, &evidence, None) => result,
+        result = analyze(&store, TEST_TIMEOUT, &server.url, &evidence, None) => result,
         _ = async {
             // 请求已经在路上（假服务器要睡 5 秒），这时候按取消。
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -536,8 +573,7 @@ async fn the_archive_stays_readable_while_a_request_is_in_flight() {
     );
 
     let reader = Arc::clone(&store);
-    let client = client();
-    let request = analyze(&store, &client, &server.url, &evidence, None);
+    let request = analyze(&store, TEST_TIMEOUT, &server.url, &evidence, None);
     tokio::pin!(request);
 
     // 请求已经发出去了，说明取证那一段结束、锁也该放了。
@@ -1086,12 +1122,7 @@ fn the_preview_matches_the_request_field_by_field() {
 
     // 预览里写的每条候选，请求体里都得有同一行：公司、岗位、阶段一字不差。
     // 按整行比，不按子串比——提示词本来就写着阶段名，子串断言会永远绿。
-    let user_message = built.body["messages"]
-        .as_array()
-        .and_then(|items| items.last())
-        .and_then(|item| item["content"].as_str())
-        .unwrap()
-        .to_string();
+    let user_message = &built.user;
     for candidate in &preview.candidates {
         let line = format!(
             "{}: 公司「{}」 岗位「{}」 当前阶段 {}",

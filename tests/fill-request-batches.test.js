@@ -128,6 +128,26 @@ test("a 404 stops at the first batch as setup, keeps http_404, and points to des
     [["no_result", 40], ["not_sent", 80]]);
 });
 
+test("a 400 stops at the first batch as setup, keeps http_400, and points to desktop settings", async () => {
+  const env = worker(failAt({ 0: { ok: false, reason: "http", httpStatus: 400 } }));
+  const result = await env.run({ formFields: questions(120), resumeFields });
+  assert.equal(env.calls.length, 1, "does not send the second batch after HTTP 400");
+  assert.equal(result.success, false);
+  assert.equal(result.diagnostics.requests, 1);
+  assert.equal(result.diagnostics.stopReason, "setup");
+  assert.equal(result.diagnostics.errorCode, "http_400");
+  assert.deepEqual(result.diagnostics.failedIds, idsOf(env.calls[0]));
+  assert.equal(result.diagnostics.unsentIds.length, 80);
+  assert.equal(result.matches.length, 0);
+  assert.equal(result.warning, "AI 服务商返回 HTTP 400，请去桌面设置核对接口地址和模型名，或更新桌面端。");
+  assert.equal(result.error, result.warning);
+  assert.doesNotMatch(result.warning, /后面 \d+ 题没有再发/);
+  assert.deepEqual(feedback.fillCategory({ scanned: true, fieldCount: 120, failedStage: "match", responded: true,
+    errorCode: result.diagnostics.errorCode }), { category: "service_error", stage: "match" });
+  assert.deepEqual(feedback.fillDrops({ fieldCount: 120, matched: 0, requested: true, stats: null, diagnostics: result.diagnostics }),
+    [["no_result", 40], ["not_sent", 80]]);
+});
+
 test("replies that cannot be read are reported once, and each of those batches' questions is listed", async () => {
   const garbled = { ok: true, text: "这不是 JSON" };
   const env = worker(failAt({ 0: garbled, 2: garbled }));
