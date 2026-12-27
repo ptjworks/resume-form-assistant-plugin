@@ -103,7 +103,9 @@ fn safe_host(api_url: &str) -> Option<String> {
 
 fn from_ai_error(err: CommandError, host: Option<String>) -> AiReply {
     let code = err.code.as_str();
-    if let Some(status) = code.strip_prefix("AI_HTTP_").and_then(|text| text.parse::<u16>().ok()) {
+    if let Some(status) = code.strip_prefix("AI_HTTP_")
+        .and_then(|text| text.split('_').next())
+        .and_then(|status| status.parse::<u16>().ok()) {
         let reason = match status {
             401 | 403 => "auth",
             429 => "rate_limited",
@@ -597,6 +599,24 @@ mod tests {
         assert_eq!(opened.calls.lock().unwrap().as_slice(), ["ui:settings-ai"]);
         let closed = fake(AiReply::Ok(String::new()), false);
         assert_eq!(answer(&request, &closed).err(), Some(ErrorCode::Unavailable));
+    }
+
+    #[test]
+    fn http_400_subtypes_keep_the_v2_and_v3_failure_schema() {
+        for code in ["AI_HTTP_400_PARAM", "AI_HTTP_400_MODEL"] {
+            for version in [2, 3] {
+                let request = request_at(version, "ai.complete", json!({"purpose":"fill","system":"SYS","user":"USER"}));
+                let failure = from_ai_error(
+                    CommandError { code: code.into(), message: "private".into() },
+                    Some("api.example.com".into()),
+                );
+                // checked_answer validates the entire envelope with validate_response_for_request.
+                let response = answer(&request, &fake(failure, false)).unwrap();
+                assert_eq!(response.payload, json!({
+                    "status":"failed", "reason":"http", "httpStatus":400, "host":"api.example.com"
+                }));
+            }
+        }
     }
 
     #[test]

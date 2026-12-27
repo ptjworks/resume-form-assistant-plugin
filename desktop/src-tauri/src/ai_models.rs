@@ -1,11 +1,11 @@
 //! 模型列表拉取与模型目录路由：往所填接口地址对应的 `/models` 发一次只带 Key 的 GET。
 //!
 //! 规则（沿用 0.4.0 插件 `ai-models.js` 的口径，#650 起同时支持 Anthropic `/messages`）：
-//! - 已经指向 `/chat/completions` 或 `/messages` 的地址，把后缀换成 `/models`；
+//! - 已经指向 `/chat/completions`、`/messages` 或 `/responses` 的地址，把后缀换成 `/models`；
 //! - 看着像 base（空路径、`/v1` 这类版本段、`/openai`）的，补上 `/models`；
 //! - 别的路径原样不动，也推断不出模型列表地址——直接手填模型名，不瞎猜。
 //! - `/messages` 端点用 `x-api-key` + `anthropic-version`，其余用 `Authorization: Bearer`。
-//! - 只显示看着像对话模型且协议受支持的，别的（embedding、语音、画图，或仅支持 responses 的）藏起来计数。
+//! - 只显示看着像对话模型且协议受支持的，别的（embedding、语音、画图）藏起来计数。
 //! - OpenCode Go 预设发请求前按 `/models` 目录里每个模型的 `api` / `recommended_api` 选协议并做同源校验。
 //!
 //! 日志和报错里只出现主机名，不出现 Key 和完整地址（data-privacy §9）。
@@ -18,6 +18,7 @@ use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::ai_capabilities;
 use crate::ai_client::{read_bounded_bytes, BoundedReadError};
 use crate::ai_settings::{self, MessagesAuth, Protocol};
 use crate::commands::CommandError;
@@ -58,22 +59,19 @@ pub fn resolve_endpoints(input: &str) -> Option<ResolvedEndpoints> {
     let path = url.path().trim_end_matches('/').to_string();
     let path_lower = path.to_ascii_lowercase();
 
-    if path_lower.strip_suffix("/chat/completions").is_some() {
-        let base = &path[..path.len() - "/chat/completions".len()];
-        return Some(ResolvedEndpoints {
-            chat_url: text.to_string(),
-            models_url: Some(with_path(&url, &format!("{base}/models"))),
-            protocol: Protocol::ChatCompletions,
-        });
-    }
-
-    if path_lower.strip_suffix("/messages").is_some() {
-        let base = &path[..path.len() - "/messages".len()];
-        return Some(ResolvedEndpoints {
-            chat_url: text.to_string(),
-            models_url: Some(with_path(&url, &format!("{base}/models"))),
-            protocol: Protocol::Messages,
-        });
+    for (suffix, protocol) in [
+        ("/chat/completions", Protocol::ChatCompletions),
+        ("/messages", Protocol::Messages),
+        ("/responses", Protocol::Responses),
+    ] {
+        if path_lower.ends_with(suffix) {
+            let base = &path[..path.len() - suffix.len()];
+            return Some(ResolvedEndpoints {
+                chat_url: text.to_string(),
+                models_url: Some(with_path(&url, &format!("{base}/models"))),
+                protocol,
+            });
+        }
     }
 
     if path.is_empty() || is_base_path(&path) {
@@ -205,7 +203,7 @@ pub fn filter_chat_models(ids: &[String]) -> (Vec<String>, Vec<String>) {
 pub struct ModelList {
     pub models: Vec<String>,
     pub hidden_count: usize,
-    /// 模型目录明确只支持暂未接入的协议（如 `responses`）而被隐藏的数量。
+    /// 模型目录明确只支持暂未接入的协议而被隐藏的数量。
     pub unsupported_count: usize,
 }
 
@@ -226,8 +224,29 @@ pub struct ResolvedRoute {
     pub messages_auth: MessagesAuth,
     pub api_url: String,
     pub max_output_tokens: Option<u32>,
-    /// Messages 请求是否带 `temperature: 0`。走模型目录时只在 `capabilities.temperature === true` 为真；直填 `/messages` 为真。
     pub send_temperature: bool,
+    pub allow_stream: bool,
+    pub send_store_false: bool,
+}
+
+impl ResolvedRoute {
+    pub fn new(protocol: Protocol, api_url: String, model: &str, entry: Option<&CatalogModel>) -> Self {
+        // 直填地址默认允许 temperature，目录缺失该字段时按协议选择默认值。
+        let temperature = entry.map_or(Some(true), |model| model.supports_temperature);
+        Self {
+            protocol,
+            messages_auth: if protocol == Protocol::Messages && entry.is_some() {
+                MessagesAuth::Bearer
+            } else {
+                MessagesAuth::XApiKey
+            },
+            max_output_tokens: entry.and_then(|model| model.max_output_tokens),
+            send_temperature: ai_capabilities::resolve_send_temperature(model, protocol, temperature),
+            allow_stream: ai_capabilities::allows_streaming(model),
+            send_store_false: protocol == Protocol::Responses && ai_settings::is_openai_official_host(&api_url),
+            api_url,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,53 +318,61 @@ fn supported_protocol_name(name: &str) -> Option<Protocol> {
     match name {
         "chat-completions" => Some(Protocol::ChatCompletions),
         "messages" => Some(Protocol::Messages),
+        "responses" => Some(Protocol::Responses),
         _ => None,
     }
 }
 
-fn derive_messages_url(provider_api_url: &str) -> Option<String> {
+fn derive_endpoint(provider_api_url: &str, suffix: &str) -> Option<String> {
+    if ai_settings::credential_in_url(provider_api_url).is_some() {
+        return None;
+    }
     let url = url::Url::parse(provider_api_url.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
     let path = url.path().trim_end_matches('/');
     let lower = path.to_ascii_lowercase();
-    let target_path = if let Some(prefix) = lower.strip_suffix("/chat/completions") {
-        format!("{}/messages", &path[..prefix.len()])
-    } else if lower.ends_with("/messages") {
+    let target = if let Some(prefix) = lower.strip_suffix("/chat/completions") {
+        format!("{}{suffix}", &path[..prefix.len()])
+    } else if lower.ends_with(suffix) {
         path.to_string()
     } else if path.is_empty() {
-        "/v1/messages".to_string()
+        format!("/v1{suffix}")
     } else {
-        format!("{path}/messages")
+        format!("{path}{suffix}")
     };
-    Some(with_path(&url, &target_path))
+    Some(with_path(&url, &target))
 }
 
-fn build_trusted_messages_url(base_url: &str, provider_api_url: &str) -> Option<String> {
+pub fn derive_responses_url(provider_api_url: &str) -> Option<String> {
+    derive_endpoint(provider_api_url, "/responses")
+}
+
+fn build_trusted_endpoint(base_url: &str, provider_api_url: &str, suffix: &str) -> Option<String> {
     let trimmed = base_url.trim();
-    if trimmed.is_empty() || ai_settings::credential_in_url(trimmed).is_some() {
+    if ai_settings::credential_in_url(trimmed).is_some() || !ai_settings::same_origin(trimmed, provider_api_url) {
         return None;
     }
     let url = url::Url::parse(trimmed).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    if !ai_settings::same_origin(trimmed, provider_api_url) {
-        return None;
-    }
     let path = url.path().trim_end_matches('/');
-    let target_path = if path.to_ascii_lowercase().ends_with("/messages") {
+    let target = if path.to_ascii_lowercase().ends_with(suffix) {
         path.to_string()
     } else {
-        format!("{path}/messages")
+        format!("{path}{suffix}")
     };
-    Some(with_path(&url, &target_path))
+    Some(with_path(&url, &target))
 }
 
-/// 按模型目录里的 `api` / `recommended_api` 选协议和请求地址（顺序与 `scripts/lib/model-client.mjs` 的 `resolve()` 一致）：
-/// 1. `api` 里有 `chat-completions` 就用它（保证老用户原有模型不换协议，也与跑分口径一致）；
-/// 2. 否则 `recommended_api` 是桌面支持的协议（`chat-completions` / `messages`）且在 `api` 里存在，用它；
-/// 3. 再不然按 `chat-completions`、`messages` 顺序在 `api` 里找；
-/// 4. `api` 为空时看 `recommended_api`；两者都没有（普通 OpenAI 目录）就按原地址协议发；
-/// 5. 走 `messages` 且目录给了 `base_url` 时，必须和配置地址同源且不含凭据，跨源一律拒发。
+fn build_trusted_responses_url(base_url: &str, provider_api_url: &str) -> Option<String> {
+    build_trusted_endpoint(base_url, provider_api_url, "/responses")
+}
+
+/// 优先保留已支持的 chat-completions，否则选目录推荐的可用协议，再尝试 messages 和 responses。
+/// 目录提供的端点只允许同源、不含凭据的地址。
 pub fn resolve_model_from_catalog(
     catalog: &HashMap<String, CatalogModel>,
     provider_api_url: &str,
@@ -354,7 +381,6 @@ pub fn resolve_model_from_catalog(
     let Some(entry) = catalog.get(model_id.trim()) else {
         return CatalogResolution::NotFound;
     };
-    let send_temperature = entry.supports_temperature == Some(true);
     let protocol = if !entry.apis.is_empty() {
         if entry.apis.contains_key("chat-completions") {
             Protocol::ChatCompletions
@@ -367,6 +393,8 @@ pub fn resolve_model_from_catalog(
             proto
         } else if entry.apis.contains_key("messages") {
             Protocol::Messages
+        } else if entry.apis.contains_key("responses") {
+            Protocol::Responses
         } else {
             let unsupported = entry
                 .recommended_api
@@ -381,47 +409,37 @@ pub fn resolve_model_from_catalog(
             None => return CatalogResolution::UnsupportedProtocol(rec.to_string()),
         }
     } else {
-        return CatalogResolution::Route(ResolvedRoute {
-            protocol: ai_settings::protocol_from_url(provider_api_url),
-            messages_auth: MessagesAuth::XApiKey,
-            api_url: provider_api_url.to_string(),
-            max_output_tokens: entry.max_output_tokens,
-            send_temperature,
-        });
+        ai_settings::protocol_from_url(provider_api_url)
     };
 
-    let (api_url, messages_auth) = match protocol {
-        Protocol::ChatCompletions => (provider_api_url.to_string(), MessagesAuth::XApiKey),
-        Protocol::Messages => match entry.apis.get("messages").and_then(|value| value.as_deref()) {
-            Some(base_url) => match build_trusted_messages_url(base_url, provider_api_url) {
-                Some(url) => (url, MessagesAuth::Bearer),
-                None => return CatalogResolution::UntrustedEndpoint,
-            },
-            None => match derive_messages_url(provider_api_url) {
-                Some(url) => (url, MessagesAuth::Bearer),
-                None => return CatalogResolution::UntrustedEndpoint,
-            },
+    let base = |name: &str| entry.apis.get(name).and_then(|value| value.as_deref());
+    let api_url = match protocol {
+        Protocol::ChatCompletions => Some(provider_api_url.to_string()),
+        Protocol::Messages => match base("messages") {
+            Some(url) => build_trusted_endpoint(url, provider_api_url, "/messages"),
+            None => derive_endpoint(provider_api_url, "/messages"),
+        },
+        Protocol::Responses => match base("responses") {
+            Some(url) => build_trusted_responses_url(url, provider_api_url),
+            None => derive_responses_url(provider_api_url),
         },
     };
-
-    CatalogResolution::Route(ResolvedRoute {
-        protocol,
-        messages_auth,
-        api_url,
-        max_output_tokens: entry.max_output_tokens,
-        send_temperature,
-    })
+    match api_url {
+        Some(url) => CatalogResolution::Route(ResolvedRoute::new(protocol, url, model_id, Some(entry))),
+        None => CatalogResolution::UntrustedEndpoint,
+    }
 }
 
 /// 固定地址（不走目录路线）时，判断模型目录里某一条是否支持当前固定协议：
 /// - 目录未声明 `api` / `recommended_api`（普通 `/models` 列表）：视为支持；
-/// - 声明了 `api`：含当前协议键（`messages` 或 `chat-completions`）才支持；
+/// - 声明了 `api`：含当前协议键才支持；
 /// - 未声明 `api` 但声明了 `recommended_api`：与当前协议一致才支持；
 /// - 不检查 `base_url` 是否同源（经中转/代理填固定地址时不会改用目录里的 `base_url`）。
 fn catalog_model_supports_fixed_protocol(entry: &CatalogModel, protocol: Protocol) -> bool {
     let target = match protocol {
         Protocol::ChatCompletions => "chat-completions",
         Protocol::Messages => "messages",
+        Protocol::Responses => "responses",
     };
     if !entry.apis.is_empty() {
         return entry.apis.contains_key(target);
@@ -609,7 +627,7 @@ fn models_request(
     let request = client.get(models_url);
     let key = api_key.trim();
     match protocol {
-        Protocol::ChatCompletions => request.bearer_auth(key),
+        Protocol::ChatCompletions | Protocol::Responses => request.bearer_auth(key),
         // `/messages` 推出来的 `/models` 一律走 `x-api-key` + `anthropic-version`（含 `opencode.ai`）。
         Protocol::Messages => request
             .header("x-api-key", key)
@@ -1502,6 +1520,7 @@ mod tests {
                     "api": { "responses": { "base_url": "http://127.0.0.1/openai/v1" } },
                     "recommended_api": "responses"
                 },
+                { "id": "other-model", "recommended_api": "unknown-protocol" },
                 { "id": "text-embedding-3-small" }
             ]
         });
@@ -1521,7 +1540,7 @@ mod tests {
             let _ = stream.read(&mut buf);
             let _ = stream.write_all(payload.as_bytes());
         });
-        // 走目录路线（OpenCode Go）：同源的 messages 和 chat-completions 都显示，仅 responses 隐藏。
+        // 走目录路线（OpenCode Go）：同源的三种协议都显示。
         let list = fetch_model_list_with_protocol_and_timeout(
             &format!("http://{addr}/v1/models"),
             "sk-test",
@@ -1533,7 +1552,7 @@ mod tests {
         .await
         .unwrap();
         handle.join().unwrap();
-        assert_eq!(list.models, vec!["claude-haiku-5-5".to_string(), "deepseek-v4.1-flash".to_string()]);
+        assert_eq!(list.models, vec!["claude-haiku-5-5", "deepseek-v4.1-flash", "gpt-6-luna"]);
         assert_eq!(list.hidden_count, 1);
         assert_eq!(list.unsupported_count, 1);
     }
@@ -1653,6 +1672,56 @@ mod tests {
     }
 
     #[test]
+    fn responses_uses_the_same_models_cache_and_bearer_auth_as_chat() {
+        let chat = "https://relay.example/Proxy/v1/chat/completions?region=x#ui";
+        let responses = "https://relay.example/Proxy/v1/Responses/?region=x";
+        let endpoints = resolve_endpoints(responses).unwrap();
+        assert_eq!(endpoints.protocol, Protocol::Responses);
+        assert_eq!(endpoints.chat_url, responses);
+        let models = endpoints.models_url.unwrap();
+        assert_eq!(models, "https://relay.example/Proxy/v1/models?region=x");
+        let from_chat = resolve_endpoints(chat).unwrap().models_url.unwrap();
+        assert_eq!(catalog_cache_key(&models, "test"), catalog_cache_key(&from_chat, "test"));
+        assert_eq!(derive_responses_url(chat).unwrap(), "https://relay.example/Proxy/v1/responses?region=x");
+        let client = build_models_client(Duration::from_secs(5)).unwrap();
+        let req = models_request(&client, &models, "test", Protocol::Responses).build().unwrap();
+        assert_eq!(req.headers()["authorization"], "Bearer test");
+        assert!(req.headers().get("x-api-key").is_none());
+    }
+
+    #[test]
+    fn responses_catalog_rejects_credentials_and_origin_changes_and_derives_missing_endpoints() {
+        let base = "https://opencode.ai/zen/go/v1/chat/completions";
+        for target in [
+            "https://other.example/v1", "http://opencode.ai/v1", "https://opencode.ai:8443/v1",
+            "https://user@opencode.ai/v1", "https://opencode.ai/v1?api-key=fake",
+        ] {
+            let catalog = parse_model_catalog(&json!([
+                {"id":"m","api":{"responses":{"base_url":target}}}
+            ])).unwrap();
+            assert_eq!(resolve_model_from_catalog(&catalog, base, "m"), CatalogResolution::UntrustedEndpoint);
+        }
+        let catalog = parse_model_catalog(&json!([
+            {"id":"m","recommended_api":"responses"},
+            {"id":"gpt-5.6-luna","api":{"responses":true},"capabilities":{"temperature":true}},
+            {"id":"chat","api":{"chat-completions":true},"capabilities":{"temperature":false}}
+        ])).unwrap();
+        for model in ["m", "gpt-5.6-luna"] {
+            assert!(catalog_model_supports_fixed_protocol(&catalog[model], Protocol::Responses));
+            let CatalogResolution::Route(route) = resolve_model_from_catalog(&catalog, base, model) else {
+                panic!("expected Responses");
+            };
+            assert_eq!(route.protocol, Protocol::Responses);
+            assert_eq!(route.api_url, "https://opencode.ai/zen/go/v1/responses");
+            assert_eq!(route.send_temperature, model == "m");
+            assert!(!route.send_store_false);
+        }
+        assert!(!catalog_model_supports_fixed_protocol(&catalog["chat"], Protocol::Responses));
+        assert!(matches!(resolve_model_from_catalog(&catalog, base, "chat"),
+            CatalogResolution::Route(route) if !route.send_temperature));
+    }
+
+    #[test]
     fn model_catalog_selects_protocol_endpoint_and_rejects_cross_origin_or_unsupported() {
         let base = "https://opencode.ai/zen/go/v1/chat/completions";
         let body = json!({
@@ -1710,6 +1779,8 @@ mod tests {
                 messages_auth: MessagesAuth::XApiKey,
                 api_url: base.into(),
                 max_output_tokens: None,
+                allow_stream: true,
+                send_store_false: false,
                 send_temperature: true,
             })
         );
@@ -1720,6 +1791,8 @@ mod tests {
                 messages_auth: MessagesAuth::Bearer,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: Some(8000),
+                allow_stream: true,
+                send_store_false: false,
                 send_temperature: false,
             })
         );
@@ -1730,6 +1803,8 @@ mod tests {
                 messages_auth: MessagesAuth::Bearer,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: None,
+                allow_stream: true,
+                send_store_false: false,
                 send_temperature: false,
             })
         );
@@ -1740,6 +1815,8 @@ mod tests {
                 messages_auth: MessagesAuth::Bearer,
                 api_url: "https://opencode.ai/zen/go/anthropic/v1/messages".into(),
                 max_output_tokens: None,
+                allow_stream: true,
+                send_store_false: false,
                 send_temperature: true,
             })
         );
@@ -1750,12 +1827,22 @@ mod tests {
                 messages_auth: MessagesAuth::XApiKey,
                 api_url: base.into(),
                 max_output_tokens: None,
-                send_temperature: false,
+                allow_stream: true,
+                send_store_false: false,
+                send_temperature: true,
             })
         );
         assert_eq!(
             resolve_model_from_catalog(&catalog, base, "resp-model"),
-            CatalogResolution::UnsupportedProtocol("responses".into())
+            CatalogResolution::Route(ResolvedRoute {
+                protocol: Protocol::Responses,
+                messages_auth: MessagesAuth::XApiKey,
+                api_url: "https://opencode.ai/zen/go/openai/v1/responses".into(),
+                max_output_tokens: None,
+                allow_stream: true,
+                send_store_false: false,
+                send_temperature: true,
+            })
         );
         assert_eq!(
             resolve_model_from_catalog(&catalog, base, "evil-model"),

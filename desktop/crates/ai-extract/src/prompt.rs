@@ -1,7 +1,5 @@
 //! 拼请求，并同时产出「这次要发出去什么」的摘要，给预览界面和 `prompt_scope` 用。
 
-use serde_json::{json, Value};
-
 use crate::candidates::Candidate;
 
 /// 正文最多发多少字。超过就截断，并在外发摘要里如实标出来。
@@ -75,8 +73,8 @@ impl RequestContext {
 
 #[derive(Debug, Clone)]
 pub struct BuiltRequest {
-    /// OpenAI 兼容的 Chat Completions 请求体。
-    pub body: Value,
+    pub system: String,
+    pub user: String,
     pub scope: OutboundScope,
     pub context: RequestContext,
 }
@@ -198,14 +196,8 @@ pub fn build_request(
     };
 
     BuiltRequest {
-        body: json!({
-            "model": model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user},
-            ],
-        }),
+        system: SYSTEM_PROMPT.to_string(),
+        user,
         scope,
         context: RequestContext {
             labels,
@@ -239,7 +231,7 @@ mod tests {
             },
             &[candidate("7f3a-uuid-a", "合成公司")],
         );
-        let dumped = built.body.to_string();
+        let dumped = format!("{}\n{}", built.system, built.user);
         assert!(!dumped.contains("7f3a-uuid-a"), "{dumped}");
         assert!(dumped.contains("c1"));
         assert_eq!(built.context.application_id("c1"), Some("7f3a-uuid-a"));

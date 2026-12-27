@@ -1,4 +1,4 @@
-//! 用给定服务商问一次 AI（OpenAI Chat Completions 或 Anthropic Messages），返回正文。
+//! 用给定服务商问一次 AI（OpenAI Chat Completions、Responses 或 Anthropic Messages），返回正文。
 //! 简历解析（PR 2b）与插件经桌面转发的 `ai.complete`（PR 3）共用这一个函数，规矩与
 //! `ai_client` 相同：不重试、有硬超时、日志只记主机名与耗时。提示词由调用方给，这里不理解业务。
 
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::ai_client::{ChatClient, StreamLimits, TimeoutStage, Timing};
 use crate::ai_models::{self, CatalogResolution, ResolvedRoute};
-use crate::ai_settings::{self, host_of, protocol_from_url, AiProvider, MessagesAuth, Protocol};
+use crate::ai_settings::{self, host_of, protocol_from_url, AiProvider, Protocol};
 use crate::commands::CommandError;
 
 /// Anthropic Messages 必填的 `max_tokens` 默认值（无模型目录上限时使用，兼容 8K 输出上限的模型）。
@@ -116,14 +116,19 @@ async fn resolve_route(
     catalog_timeout: Duration,
 ) -> Result<ResolvedRoute, CommandError> {
     let url_protocol = protocol_from_url(&provider.api_url);
+    let direct = || ResolvedRoute::new(url_protocol, provider.api_url.clone(), &provider.model, None);
     if !uses_model_catalog(provider) {
-        return Ok(ResolvedRoute {
-            protocol: url_protocol,
-            messages_auth: MessagesAuth::XApiKey,
-            api_url: provider.api_url.clone(),
-            max_output_tokens: None,
-            send_temperature: true,
-        });
+        if url_protocol == Protocol::ChatCompletions
+            && ai_settings::is_openai_official_host(&provider.api_url)
+            && crate::ai_capabilities::prefer_openai_responses(&provider.model)
+        {
+            let url = ai_models::derive_responses_url(&provider.api_url).ok_or_else(|| CommandError {
+                code: "AI_BAD_RESPONSE".into(),
+                message: format!("{host} 的接口地址无效，已拒绝发送。"),
+            })?;
+            return Ok(ResolvedRoute::new(Protocol::Responses, url, &provider.model, None));
+        }
+        return Ok(direct());
     }
     match ai_models::resolve_catalog_route(
         &provider.api_url,
@@ -143,45 +148,50 @@ async fn resolve_route(
             code: "AI_BAD_RESPONSE".into(),
             message: format!("{host} 的模型目录指向了其他主机，已拒绝发送。"),
         }),
-        Some(CatalogResolution::NotFound) | None => Ok(ResolvedRoute {
-            protocol: url_protocol,
-            messages_auth: MessagesAuth::XApiKey,
-            api_url: provider.api_url.clone(),
-            max_output_tokens: None,
-            send_temperature: true,
-        }),
+        Some(CatalogResolution::NotFound) | None => Ok(direct()),
     }
 }
 
 fn build_request_body(route: &ResolvedRoute, model: &str, system: &str, user: &str) -> Value {
-    match route.protocol {
+    let mut body = match route.protocol {
         Protocol::ChatCompletions => json!({
             "model": model,
-            "temperature": 0,
             "messages": [
                 { "role": "system", "content": system },
                 { "role": "user", "content": user }
             ]
         }),
+        Protocol::Responses => {
+            let mut body = json!({ "model": model, "input": user });
+            if !system.is_empty() {
+                body["instructions"] = json!(system);
+            }
+            if route.send_store_false {
+                body["store"] = json!(false);
+            }
+            body
+        }
         Protocol::Messages => {
             let max_tokens = route
                 .max_output_tokens
                 .filter(|&n| n > 0)
                 .map(|n| n.min(MAX_MESSAGES_MAX_TOKENS))
                 .unwrap_or(DEFAULT_MESSAGES_MAX_TOKENS);
-            let mut body = serde_json::Map::new();
-            body.insert("model".into(), json!(model));
-            body.insert("max_tokens".into(), json!(max_tokens));
+            let mut body = json!({
+                "model": model,
+                "max_tokens": max_tokens,
+                "messages": [{ "role": "user", "content": user }]
+            });
             if !system.is_empty() {
-                body.insert("system".into(), json!(system));
+                body["system"] = json!(system);
             }
-            body.insert("messages".into(), json!([{ "role": "user", "content": user }]));
-            if route.send_temperature {
-                body.insert("temperature".into(), json!(0));
-            }
-            Value::Object(body)
+            body
         }
+    };
+    if route.send_temperature {
+        body["temperature"] = json!(0);
     }
+    body
 }
 
 /// 收件箱「AI 整理」发请求用：保持 60 秒非流式硬超时（查模型目录的时间算在这 60 秒内），
@@ -189,22 +199,25 @@ fn build_request_body(route: &ResolvedRoute, model: &str, system: &str, user: &s
 pub async fn complete_evidence(
     provider: &AiProvider,
     key: &str,
-    chat_body: &Value,
+    system: &str,
+    user: &str,
 ) -> Result<String, CommandError> {
     complete_evidence_with_budget(
         provider,
         key,
-        chat_body,
+        system,
+        user,
         Duration::from_secs(crate::ai_client::TIMEOUT_SECONDS),
         ai_models::CATALOG_LOOKUP_TIMEOUT,
     )
     .await
 }
 
-async fn complete_evidence_with_budget(
+pub(crate) async fn complete_evidence_with_budget(
     provider: &AiProvider,
     key: &str,
-    chat_body: &Value,
+    system: &str,
+    user: &str,
     total_budget: Duration,
     catalog_cap: Duration,
 ) -> Result<String, CommandError> {
@@ -221,28 +234,7 @@ async fn complete_evidence_with_budget(
             message: format!("等了 {seconds} 秒还没有返回，这次没有产生建议（{host} · {}）。", provider.model),
         });
     }
-    let body = match route.protocol {
-        Protocol::ChatCompletions => chat_body.clone(),
-        Protocol::Messages => {
-            let messages = chat_body
-                .get("messages")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let mut system_parts = Vec::new();
-            let mut user_parts = Vec::new();
-            for message in messages {
-                let role = message.get("role").and_then(Value::as_str).unwrap_or("");
-                let content = message.get("content").and_then(Value::as_str).unwrap_or("");
-                if role == "system" && !content.is_empty() {
-                    system_parts.push(content);
-                } else if role == "user" {
-                    user_parts.push(content);
-                }
-            }
-            build_request_body(&route, &provider.model, &system_parts.join("\n"), &user_parts.join("\n"))
-        }
-    };
+    let body = build_request_body(&route, &provider.model, system, user);
     let client = ChatClient::with_timeout(remaining)?;
     client
         .send(route.protocol, route.messages_auth, &route.api_url, key, &host, &provider.model, &body)
@@ -316,12 +308,28 @@ async fn complete_timed_with_catalog_cap(
         total: remaining_total,
     };
     let body = build_request_body(&route, &provider.model, system, user);
-    let client = match ChatClient::streaming(adjusted_limits) {
+    send_completion(&route, &provider.model, key, &host, &body, adjusted_limits).await
+}
+
+async fn send_completion(
+    route: &ResolvedRoute,
+    model: &str,
+    key: &str,
+    host: &str,
+    body: &Value,
+    limits: StreamLimits,
+) -> (Result<String, CommandError>, Timing) {
+    let client = if route.allow_stream {
+        ChatClient::streaming(limits)
+    } else {
+        ChatClient::with_timeout(limits.total)
+    };
+    let client = match client {
         Ok(client) => client,
         Err(err) => return (Err(err), Timing::default()),
     };
     let (text, timing) = client
-        .send_timed(route.protocol, route.messages_auth, &route.api_url, key, &host, &provider.model, &body)
+        .send_timed(route.protocol, route.messages_auth, &route.api_url, key, host, model, body)
         .await;
     let text = text.and_then(|text| {
         if text.chars().count() > MAX_OUTPUT_CHARS {
@@ -369,7 +377,7 @@ async fn departure(peer_gone: &dyn Fn() -> bool) {
 mod tests {
     use super::*;
     use crate::ai_client::TimeoutStage;
-    use crate::ai_settings::{AiProvider, OPENCODE_GO_PRESET_ID};
+    use crate::ai_settings::{AiProvider, MessagesAuth, OPENCODE_GO_PRESET_ID};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -379,9 +387,7 @@ mod tests {
         let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = vec![0u8; 65536];
-            let n = stream.read(&mut buf).unwrap();
-            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let request = read_http_request(&mut stream);
             let reply = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -394,6 +400,81 @@ mod tests {
 
     fn provider(url: &str) -> AiProvider {
         AiProvider { id: "p".into(), name: "P".into(), api_url: url.into(), model: "m1".into(), preset: None }
+    }
+
+    // 先按真实主机选协议和参数，再只把传输目标换成本机，绝不连接外部服务。
+    async fn capture_direct(url: &str, model: &str, expected_path: &str, reply: Value) -> Value {
+        let configured = AiProvider { model: model.into(), ..provider(url) };
+        assert!(!uses_model_catalog(&configured));
+        let host = host_of(url);
+        let mut route = resolve_route(&configured, "test", &host, Duration::ZERO).await.unwrap();
+        let endpoint = url::Url::parse(&route.api_url).unwrap();
+        assert_eq!(endpoint.path(), expected_path);
+        assert!(ai_settings::same_origin(url, &route.api_url));
+        let body = build_request_body(&route, model, "SYS", "USER");
+        let (local, server) = serve_once(200, reply.to_string());
+        let mut local = url::Url::parse(&local).unwrap();
+        local.set_path(endpoint.path());
+        route.api_url = local.to_string();
+        let (result, _) = send_completion(&route, model, "test", &host, &body, wait_for("fill", false)).await;
+        assert_eq!(result.unwrap(), "ok");
+        let request = server.join().unwrap();
+        let (head, payload) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with(&format!("POST {expected_path} ")));
+        let body: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(body["model"], model);
+        body
+    }
+
+    #[tokio::test]
+    async fn official_openai_chat_configuration_routes_to_private_responses() {
+        for model in ["gpt-5.4", "gpt-5.5", "gpt-5.6-luna", "gpt-6.3-astra", "gpt-5.5-pro", "o3-mini"] {
+            let body = capture_direct(
+                "https://api.openai.com/v1/chat/completions", model, "/v1/responses", json!({"output_text":"ok"}),
+            ).await;
+            let mut expected = json!({"model":model, "input":"USER", "instructions":"SYS", "store":false});
+            if model == "gpt-5.4" {
+                expected["temperature"] = json!(0);
+            }
+            if model != "gpt-5.5-pro" {
+                expected["stream"] = json!(true);
+            }
+            assert_eq!(body, expected, "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn relays_keep_their_explicit_protocol_and_model_id() {
+        for (model, temperature) in [
+            ("openai/gpt-5.5", false), ("moonshotai/kimi-k3", false),
+            ("gpt-4o", true), ("deepseek-v4-flash", true),
+        ] {
+            let body = capture_direct(
+                "https://relay.example/v1/chat/completions", model, "/v1/chat/completions",
+                json!({"choices":[{"message":{"content":"ok"}}]}),
+            ).await;
+            assert_eq!(body["messages"], json!([
+                {"role":"system","content":"SYS"}, {"role":"user","content":"USER"}
+            ]));
+            assert_eq!(body.get("temperature").cloned(), temperature.then(|| json!(0)));
+            assert!(body.get("store").is_none());
+        }
+        let body = capture_direct(
+            "https://relay.example/v1/responses", "gpt-5.4", "/v1/responses", json!({"output_text":"ok"}),
+        ).await;
+        assert_eq!(body, json!({"model":"gpt-5.4","input":"USER","instructions":"SYS","temperature":0,"stream":true}));
+    }
+
+    #[tokio::test]
+    async fn direct_messages_only_sends_temperature_for_older_claude() {
+        for model in ["claude-sonnet-5-5", "claude-opus-4-7", "claude-sonnet-4-6"] {
+            let body = capture_direct(
+                "https://api.anthropic.com/v1/messages", model, "/v1/messages",
+                json!({"content":[{"type":"text","text":"ok"}]}),
+            ).await;
+            assert_eq!(body["system"], "SYS");
+            assert_eq!(body.get("temperature").cloned(), (model == "claude-sonnet-4-6").then(|| json!(0)));
+        }
     }
 
     #[tokio::test]
@@ -778,9 +859,13 @@ mod tests {
                     "recommended_api": "messages"
                 },
                 {
-                    "id": "resp-model",
+                    "id": "gpt-5.6-luna",
+                    "capabilities": { "temperature": true },
                     "api": { "responses": { "base_url": format!("{base}/openai/v1") } },
                     "recommended_api": "responses"
+                },
+                {
+                    "id": "unsupported-model", "recommended_api": "unknown-protocol"
                 },
                 {
                     "id": "evil-model",
@@ -791,10 +876,10 @@ mod tests {
         })
         .to_string();
 
-        // 预期只收到 6 次连接：1 次 GET /models（后续复用缓存）、3 次 POST /anthropic/v1/messages、2 次 POST /v1/chat/completions。
+        // 一次 GET /models，之后 3 次 Messages、2 次 Chat、1 次 Responses。
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for _ in 0..6 {
+            for _ in 0..7 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let req = read_http_request(&mut stream);
                 let first_line = req.lines().next().unwrap_or("").to_string();
@@ -806,6 +891,8 @@ mod tests {
                 } else if first_line.starts_with("POST /zen/go/anthropic/v1/messages ") {
                     let sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"from-messages\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
                     format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}")
+                } else if first_line.starts_with("POST /zen/go/openai/v1/responses ") {
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"output_text\":\"from-responses\"}".into()
                 } else if first_line.starts_with("POST /zen/go/v1/chat/completions ") {
                     let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"from-chat\"}}]}\n\ndata: [DONE]\n\n";
                     format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}")
@@ -841,12 +928,12 @@ mod tests {
         // 5. 同时支持 chat-completions 和 messages（即使 recommended_api=messages）：优先走 chat-completions。
         assert_eq!(complete(&preset_provider("both-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-chat");
 
-        // 6. responses 模型：直接报 AI_UNSUPPORTED_PROTOCOL，不发 POST。
-        let resp_err = complete(&preset_provider("resp-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
+        // 6. Responses 模型按目录选路，忽略不准确的 temperature 标记。
+        assert_eq!(complete(&preset_provider("gpt-5.6-luna"), "sk-oc-test", "SYS", "USER", wait_for("fill", false)).await.unwrap(), "from-responses");
+        let err = complete(&preset_provider("unsupported-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
             .await
             .unwrap_err();
-        assert_eq!(resp_err.code, "AI_UNSUPPORTED_PROTOCOL");
-        assert!(resp_err.message.contains("responses"), "{}", resp_err.message);
+        assert_eq!(err.code, "AI_UNSUPPORTED_PROTOCOL");
 
         // 7. 目录指向跨源主机：直接拒绝，绝不把 Key 发给别家。
         let evil_err = complete(&preset_provider("evil-model"), "sk-oc-test", "SYS", "USER", wait_for("fill", false))
@@ -856,7 +943,13 @@ mod tests {
         assert!(evil_err.message.contains("其他主机"), "{}", evil_err.message);
 
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 6);
+        assert_eq!(requests.len(), 7);
+        let (head, payload) = requests[6].split_once("\r\n\r\n").unwrap();
+        assert!(head.to_ascii_lowercase().contains("authorization: bearer sk-oc-test"));
+        assert!(!head.to_ascii_lowercase().contains("x-opencode-session"));
+        assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), json!({
+            "model": "gpt-5.6-luna", "input": "USER", "instructions": "SYS", "stream": true
+        }));
         assert!(requests[0].starts_with("GET /zen/go/v1/models "));
 
         // 走目录选出来的 Messages 路线发 Authorization: Bearer + anthropic-version，不发 x-api-key。
@@ -885,7 +978,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn complete_evidence_adapts_chat_body_to_messages_for_messages_url() {
+    async fn complete_evidence_uses_messages_for_messages_url() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
@@ -899,15 +992,7 @@ mod tests {
             stream.write_all(reply.as_bytes()).unwrap();
             request
         });
-        let chat_body = json!({
-            "model": "m1",
-            "temperature": 0,
-            "messages": [
-                { "role": "system", "content": "整理规则" },
-                { "role": "user", "content": "恭喜录用" }
-            ]
-        });
-        let text = complete_evidence(&provider(&url), "sk-ant-ev", &chat_body).await.unwrap();
+        let text = complete_evidence(&provider(&url), "sk-ant-ev", "整理规则", "恭喜录用").await.unwrap();
         assert_eq!(text, r#"{"replyClass":"offer"}"#);
         let request = server.join().unwrap();
         let (head, body_str) = request.split_once("\r\n\r\n").unwrap();
@@ -1071,7 +1156,8 @@ mod tests {
         let err = complete_evidence_with_budget(
             &preset_provider,
             "sk-budget",
-            &json!({ "model": "m1", "messages": [{ "role": "user", "content": "hi" }] }),
+            "",
+            "hi",
             Duration::from_millis(600),
             Duration::from_millis(500),
         )
@@ -1089,7 +1175,7 @@ mod tests {
             id: "direct-oc".into(),
             name: "OpenCode 直连".into(),
             api_url: "https://opencode.ai/zen/go/v1/messages".into(),
-            model: "minimax-m3".into(),
+            model: "claude-sonnet-4-6".into(),
             preset: None,
         };
         assert!(!uses_model_catalog(&direct));

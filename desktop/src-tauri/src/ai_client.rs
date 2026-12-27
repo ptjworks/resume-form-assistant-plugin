@@ -1,4 +1,4 @@
-//! 往用户自己配的 AI 接口（OpenAI 兼容 Chat Completions 或 Anthropic Messages）发一次请求。
+//! 往用户自己配的 AI 接口（OpenAI 兼容 Chat Completions、Responses 或 Anthropic Messages）发一次请求。
 //!
 //! 规矩写死在这里：**不自动重试**（重试等于重复计费，data-privacy §8）、
 //! **有硬超时**（挂死的中转服务不能让按钮永远转圈；流式请求按多久没有新内容
@@ -28,7 +28,7 @@ pub const TIMEOUT_SECONDS: u64 = 60;
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// 同源跳转最多跟几次，防止来回跳。
 const MAX_REDIRECTS: usize = 5;
-/// 非 2xx 响应体最多读这么多字节（仅用于在内存里区分限流和额度用完，绝不进文案或日志）。
+/// 非 2xx 响应体最多读这么多字节（仅用于在内存里分类错误，绝不进文案或日志）。
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 /// 读错误正文最多等这么久，免得对方回完 401/429 后拖着不关连接。
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -317,12 +317,7 @@ impl ChatClient {
         };
         *first_byte = Some(started.elapsed());
         let response = checked_status(response, Some(first_reply_by), host, model, started).await?;
-        let event_stream = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.trim().to_ascii_lowercase().starts_with("text/event-stream"));
-        if !event_stream {
+        if !is_event_stream(&response) {
             // 不支持流式的服务商多半直接忽略 `stream`，照旧回一整段 JSON：按非流式的规矩读。
             let bytes = read_body(response, Some(first_reply_by), limits.first_reply, host, model, started).await?;
             return content_of(protocol, &bytes, host);
@@ -375,7 +370,7 @@ impl ChatClient {
     ) -> reqwest::RequestBuilder {
         let mut request = self.inner.post(api_url).json(body);
         request = match (protocol, messages_auth) {
-            (Protocol::ChatCompletions, _) => request.bearer_auth(api_key),
+            (Protocol::ChatCompletions | Protocol::Responses, _) => request.bearer_auth(api_key),
             (Protocol::Messages, MessagesAuth::Bearer) => request
                 .bearer_auth(api_key)
                 .header("anthropic-version", ANTHROPIC_VERSION),
@@ -537,6 +532,30 @@ fn http_status_error(status: u16, body: &str, host: &str) -> CommandError {
             message: format!("{host} 提示额度或余额不足（HTTP {status}），请到服务商那边查看。"),
         };
     }
+    if status == 400 {
+        let parsed = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+        let codes = ["/error/code", "/error/type", "/code", "/type"]
+            .map(|path| parsed.pointer(path).and_then(Value::as_str));
+        let has = |code| codes.contains(&Some(code));
+        let is_param = ["/error/param", "/param"].iter().any(|path| {
+            matches!(parsed.pointer(path).and_then(Value::as_str),
+                Some("temperature" | "top_p" | "reasoning_effort" | "max_tokens"
+                    | "max_completion_tokens" | "max_output_tokens" | "stream"))
+        });
+        // 只允许固定分类和提示进入 UI 与日志，不能拼接上游返回的字段。
+        let (code, message) = if has("unsupported_api_for_model") {
+            ("AI_UNSUPPORTED_PROTOCOL", format!("{host} 提示该模型不支持当前接口协议，请核对接口地址或更新桌面端。"))
+        } else if has("model_not_found") {
+            ("AI_HTTP_400_MODEL", format!("{host} 提示模型名无效或没有权限（HTTP 400），请核对模型名。"))
+        } else if has("context_length_exceeded") {
+            ("AI_INPUT_TOO_LARGE", format!("发送给 {host} 的内容超过该模型上下文上限，这次没有产生建议。"))
+        } else if has("unsupported_parameter") || has("unsupported_value") || is_param {
+            ("AI_HTTP_400_PARAM", format!("{host} 拒绝了当前请求参数（HTTP 400），请更新桌面端或更换模型。"))
+        } else {
+            ("AI_HTTP_400", format!("{host} 返回 HTTP 400，请核对模型名、接口地址或更新桌面端。"))
+        };
+        return CommandError { code: code.into(), message };
+    }
     let hint = match status {
         300..=399 => "，对方要求跳转到另一个地址，为避免把内容发给没确认过的主机，没有跟随",
         401 | 403 => "，多半是 Key 不对或没有权限",
@@ -550,6 +569,12 @@ fn http_status_error(status: u16, body: &str, host: &str) -> CommandError {
         code: format!("AI_HTTP_{status}"),
         message: format!("{host} 返回 HTTP {status}{hint}。"),
     }
+}
+
+fn is_event_stream(response: &reqwest::Response) -> bool {
+    response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().to_ascii_lowercase().starts_with("text/event-stream"))
 }
 
 async fn checked_status(
@@ -568,16 +593,21 @@ async fn checked_status(
             String::new()
         };
         let err = http_status_error(code, &body, host);
-        let outcome = if err.code == "AI_HTTP_402" && code != 402 {
-            format!("HTTP {code} (quota)")
-        } else {
-            format!("HTTP {code}")
+        let outcome = match err.code.as_str() {
+            "AI_HTTP_402" if code != 402 => format!("HTTP {code} (quota)"),
+            "AI_HTTP_400_PARAM" => "HTTP 400 (param)".into(),
+            "AI_HTTP_400_MODEL" => "HTTP 400 (model)".into(),
+            "AI_UNSUPPORTED_PROTOCOL" => "HTTP 400 (protocol)".into(),
+            "AI_INPUT_TOO_LARGE" => "HTTP 400 (context)".into(),
+            _ => format!("HTTP {code}"),
         };
         log_line(host, model, &outcome, started);
         return Err(err);
     }
     log_line(host, model, &format!("HTTP {code}"), started);
-    if response.content_length().is_some_and(|len| len > MAX_RESPONSE_BYTES as u64) {
+    // SSE 的传输长度含推理事件和心跳，只限制单行与累计正文。
+    let is_stream = by.is_some() && is_event_stream(&response);
+    if !is_stream && response.content_length().is_some_and(|len| len > MAX_RESPONSE_BYTES as u64) {
         log_line(host, model, "body-too-large", started);
         return Err(too_large(host));
     }
@@ -657,10 +687,12 @@ fn classify_upstream_error(event: &Value) -> UpstreamKind {
     // 先看结构化的 error.type / error.code，额度文案只作兜底。
     let error_type = event
         .pointer("/error/type")
+        .or_else(|| event.get("type"))
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase());
     let error_code = event
         .pointer("/error/code")
+        .or_else(|| event.get("code"))
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase());
     match error_type.as_deref() {
@@ -708,6 +740,26 @@ fn upstream_error(kind: UpstreamKind, host: &str) -> CommandError {
     }
 }
 
+/// Responses 可能同时携带推理摘要、工具调用和可见消息。只拼接消息里的 output_text。
+fn responses_text(response: &Value) -> String {
+    if let Some(text) = response["output_text"].as_str().filter(|s| !s.trim().is_empty()) {
+        return text.to_string();
+    }
+    let mut text = String::new();
+    if let Some(output) = response["output"].as_array() {
+        for item in output.iter().filter(|item| item["type"] == "message") {
+            if let Some(parts) = item["content"].as_array() {
+                for part in parts.iter().filter(|part| part["type"] == "output_text") {
+                    if let Some(piece) = part["text"].as_str() {
+                        text.push_str(piece);
+                    }
+                }
+            }
+        }
+    }
+    text
+}
+
 fn content_of(protocol: Protocol, bytes: &[u8], host: &str) -> Result<String, CommandError> {
     let parsed: Value = serde_json::from_slice(bytes).map_err(|_| CommandError {
         code: "AI_BAD_RESPONSE".into(),
@@ -715,7 +767,7 @@ fn content_of(protocol: Protocol, bytes: &[u8], host: &str) -> Result<String, Co
     })?;
 
     let has_payload = parsed.get("choices").is_some() || parsed.get("content").is_some();
-    if !has_payload && parsed.get("error").is_some_and(|error| !error.is_null()) {
+    if (!has_payload || protocol == Protocol::Responses) && !parsed["error"].is_null() {
         return Err(upstream_error(classify_upstream_error(&parsed), host));
     }
 
@@ -732,6 +784,14 @@ fn content_of(protocol: Protocol, bytes: &[u8], host: &str) -> Result<String, Co
                 Some(joined)
             }
             _ => None,
+        },
+        Protocol::Responses => match parsed["status"].as_str() {
+            Some("failed") => return Err(upstream_error(classify_upstream_error(&parsed), host)),
+            Some("incomplete") => return Err(CommandError {
+                code: "AI_BAD_RESPONSE".into(),
+                message: format!("{host} 返回的内容不完整，这次没有产生建议。"),
+            }),
+            _ => Some(responses_text(&parsed)),
         },
         Protocol::Messages => parsed.get("content").and_then(Value::as_array).map(|blocks| {
             let mut joined = String::new();
@@ -764,7 +824,7 @@ enum StreamFault {
     Malformed,
     /// 服务商在流里发来了 `error`（生成到一半出错）。
     Upstream(UpstreamKind),
-    /// Messages 流没收到 `message_stop` 就断开连接。
+    /// 未收到协议指定的完成事件。
     Truncated,
     Empty,
 }
@@ -802,6 +862,7 @@ fn stream_failed(fault: StreamFault, host: &str, model: &str, started: Instant) 
 
 /// 把 SSE 流拼回完整正文：
 /// - Chat Completions：一行一个 `data: {...}`，以 `data: [DONE]` 结束，只收 `choices[0].delta.content`；
+/// - Responses：只收 `response.output_text.delta`，以 `response.completed` 结束；
 /// - Anthropic Messages：`message_start` / `content_block_delta` / `message_delta` / `message_stop`，
 ///   只收 `text_delta`（以及 `content_block_start` 里自带的初始 `text`）。
 /// 推理内容（`reasoning_content` / `thinking_delta`）和心跳（`:` / `ping`）只说明服务商还在干活，
@@ -863,10 +924,11 @@ impl StreamText {
             return Ok(());
         }
         if data == b"[DONE]" {
-            self.done = true;
+            self.done = self.protocol == Protocol::ChatCompletions;
             return Ok(());
         }
         let event: Value = serde_json::from_slice(data).map_err(|_| StreamFault::Malformed)?;
+        let kind = event.get("type").and_then(Value::as_str).or(self.last_event.as_deref()).unwrap_or("");
         match self.protocol {
             Protocol::ChatCompletions => {
                 if event.get("error").is_some_and(|error| !error.is_null()) {
@@ -876,12 +938,27 @@ impl StreamText {
                     self.append_text(piece)?;
                 }
             }
+            Protocol::Responses => match kind {
+                "error" => return Err(StreamFault::Upstream(classify_upstream_error(&event))),
+                "response.failed" => {
+                    let error = event.pointer("/response/error").filter(|v| !v.is_null()).unwrap_or(&event);
+                    return Err(StreamFault::Upstream(classify_upstream_error(error)));
+                }
+                "response.incomplete" => return Err(StreamFault::Truncated),
+                "response.output_text.delta" => {
+                    if let Some(piece) = event["delta"].as_str() {
+                        self.append_text(piece)?;
+                    }
+                }
+                "response.completed" => {
+                    if self.content.is_empty() {
+                        self.append_text(&responses_text(&event["response"]))?;
+                    }
+                    self.done = true;
+                }
+                _ => {}
+            },
             Protocol::Messages => {
-                let kind = event
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .or(self.last_event.as_deref())
-                    .unwrap_or("");
                 if kind == "error" || event.get("error").is_some_and(|error| !error.is_null()) {
                     return Err(StreamFault::Upstream(classify_upstream_error(&event)));
                 }
@@ -910,14 +987,13 @@ impl StreamText {
         Ok(())
     }
 
-    /// 流结束（`[DONE]`、`message_stop` 或对方正常关闭连接）后取正文。
-    /// Messages 协议必须收到 `message_stop` 才算完整；中途 EOF 算断开失败，不交回半截正文。
+    /// Messages 和 Responses 必须收到协议指定的完成事件，中途 EOF 不交回半截正文。
     fn finish(mut self) -> Result<String, StreamFault> {
         if !self.done && !self.line.is_empty() {
             let line = std::mem::take(&mut self.line);
             self.take_line(&line)?;
         }
-        if self.protocol == Protocol::Messages && !self.done {
+        if self.protocol != Protocol::ChatCompletions && !self.done {
             return Err(StreamFault::Truncated);
         }
         if self.content.trim().is_empty() {
@@ -1415,6 +1491,166 @@ mod tests {
             text.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn responses_sends_bearer_and_scopes_session_to_opencode() {
+        let client = ChatClient::with_timeout(Duration::from_secs(5)).unwrap();
+        for (url, session) in [
+            ("https://opencode.ai/zen/go/openai/v1/responses", true),
+            ("https://api.openai.com/v1/responses", false),
+            ("https://opencode.ai.example/v1/responses", false),
+        ] {
+            let req = client.request(Protocol::Responses, MessagesAuth::XApiKey, url, "test", &Value::Null)
+                .build().unwrap();
+            assert_eq!(req.headers()["authorization"], "Bearer test");
+            assert_eq!(req.headers().contains_key("x-opencode-session"), session);
+            assert!(!req.headers().contains_key("anthropic-version"));
+            assert!(!req.headers().contains_key("x-api-key"));
+        }
+    }
+
+    async fn responses_reply(reply: Vec<u8>, streamed: bool) -> Result<String, CommandError> {
+        let (base, server) = serve_raw(reply);
+        let client = if streamed {
+            ChatClient::streaming(limits(5000, 2000, 5000))
+        } else {
+            ChatClient::with_timeout(Duration::from_secs(5))
+        }.unwrap();
+        let result = client.send(
+            Protocol::Responses, MessagesAuth::XApiKey, &format!("{base}/v1/responses"),
+            "test", "127.0.0.1", "m1", &serde_json::json!({"input":"hi"}),
+        ).await;
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /v1/responses "));
+        assert!(request.to_ascii_lowercase().contains("authorization: bearer test"));
+        result
+    }
+
+    #[tokio::test]
+    async fn responses_json_uses_only_visible_text_and_rejects_failed_or_partial_output() {
+        use serde_json::json;
+        let output = json!([
+            {"type":"reasoning","content":[{"type":"output_text","text":"private"}]},
+            {"type":"message","content":[{"type":"output_text","text":"a"},{"type":"refusal","text":"ignored"}]},
+            {"type":"message","content":[{"type":"output_text","text":"b"}]}
+        ]);
+        for streamed in [false, true] {
+            for (text, expected) in [("direct", "direct"), ("", "ab")] {
+                let body = json!({"status":"completed","error":null,"output_text":text,"output":output});
+                assert_eq!(responses_reply(status_json_reply("200 OK", body), streamed).await.unwrap(), expected);
+            }
+        }
+        for (body, code) in [
+            (json!({"status":"incomplete","output_text":"partial"}), "AI_BAD_RESPONSE"),
+            (json!({"status":"failed","output_text":"partial"}), "AI_BAD_RESPONSE"),
+            (json!({"error":{"type":"authentication_error","message":"private"},"output":output}), "AI_HTTP_401"),
+            (json!({"output":[{"type":"reasoning","content":[{"type":"output_text","text":"private"}]}]}), "AI_BAD_RESPONSE"),
+        ] {
+            let err = responses_reply(status_json_reply("200 OK", body), false).await.unwrap_err();
+            assert_eq!(err.code, code);
+            assert!(!err.message.contains("private") && !err.message.contains("partial"));
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_stream_needs_completed_and_uses_final_output_only_without_deltas() {
+        let events = concat!(
+            "data: {\"type\":\"response.created\"}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"a\"}\n\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"private\"}\n\n",
+            "event: response.output_text.delta\ndata: {\"delta\":\"b\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"output_text\":\"duplicate\"}}\n\n"
+        );
+        let fallback = concat!(
+            "event: response.completed\n",
+            "data: {\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ab\"}]}]}}\n\n"
+        );
+        for data in [events, fallback] {
+            assert_eq!(responses_reply(format!("{SSE_HEAD}{data}").into_bytes(), true).await.unwrap(), "ab");
+        }
+
+        let partial = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n";
+        for (end, code) in [
+            ("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"private\"}}}\n\n", "AI_HTTP_429"),
+            ("event: response.failed\ndata: {\"response\":{\"error\":{\"type\":\"permission_error\"}}}\n\n", "AI_HTTP_403"),
+            ("data: {\"type\":\"error\",\"code\":\"insufficient_quota\"}\n\n", "AI_HTTP_402"),
+            ("data: {\"type\":\"response.incomplete\"}\n\n", "AI_NETWORK"),
+            ("data: [DONE]\n\n", "AI_NETWORK"),
+            ("", "AI_NETWORK"),
+        ] {
+            let err = responses_reply(format!("{SSE_HEAD}{partial}{end}").into_bytes(), true).await.unwrap_err();
+            assert_eq!(err.code, code, "{end}");
+            assert!(!err.message.contains("partial") && !err.message.contains("private"));
+        }
+        let mut stream = StreamText::new(Protocol::Responses);
+        stream.feed(partial.as_bytes()).unwrap();
+        assert_eq!(stream.finish(), Err(StreamFault::Truncated));
+    }
+
+    #[tokio::test]
+    async fn responses_reasoning_events_do_not_use_the_visible_output_budget() {
+        let reasoning = messages_event("response.reasoning.delta", serde_json::json!({
+            "delta": "x".repeat(MAX_RESPONSE_BYTES / 2)
+        }));
+        let data = format!("{reasoning}{reasoning}event: response.completed\ndata: {{\"response\":{{\"output_text\":\"ok\"}}}}\n\n");
+        let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{data}", data.len());
+        assert_eq!(responses_reply(reply.into_bytes(), true).await.unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn structured_400s_never_leak_or_retry() {
+        use serde_json::json;
+        use std::io::{Read, Write};
+        let client = ChatClient::streaming(limits(5000, 2000, 5000)).unwrap();
+        for (mut body, expected) in [
+            (json!({"error":{"code":"unsupported_parameter"}}), "AI_HTTP_400_PARAM"),
+            (json!({"error":{"type":"unsupported_value"}}), "AI_HTTP_400_PARAM"),
+            (json!({"error":{"param":"temperature"}}), "AI_HTTP_400_PARAM"),
+            (json!({"param":"stream"}), "AI_HTTP_400_PARAM"),
+            (json!({"error":{"code":"unsupported_api_for_model"}}), "AI_UNSUPPORTED_PROTOCOL"),
+            (json!({"code":"model_not_found"}), "AI_HTTP_400_MODEL"),
+            (json!({"error":{"code":"context_length_exceeded","param":"max_tokens"}}), "AI_INPUT_TOO_LARGE"),
+            (json!({"error":{"type":"insufficient_quota","param":"temperature"}}), "AI_HTTP_402"),
+            (json!({"error":{"param":"other"}}), "AI_HTTP_400"),
+        ] {
+            body["error"]["message"] = json!("private upstream sk-fake https://relay.example/private");
+            let reply = status_json_reply("400 Bad Request", body);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+            listener.set_nonblocking(true).unwrap();
+            let (stop, stopped) = std::sync::mpsc::channel();
+            let server = std::thread::spawn(move || {
+                let mut requests = 0;
+                loop {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
+                            let mut buf = [0; 4096];
+                            assert!(stream.read(&mut buf).unwrap() > 0);
+                            requests += 1;
+                            stream.write_all(&reply).unwrap();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if !matches!(stopped.recv_timeout(Duration::from_millis(5)),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                                return requests;
+                            }
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            });
+            let result = client.send(Protocol::Responses, MessagesAuth::XApiKey, &url, "sk-fake",
+                "relay.example", "m1", &json!({"input":"private"})).await;
+            stop.send(()).unwrap();
+            assert_eq!(server.join().unwrap(), 1);
+            let err = result.unwrap_err();
+            assert_eq!(err.code, expected);
+            for forbidden in ["private", "upstream", "sk-fake", "https://", &url] {
+                assert!(!err.message.contains(forbidden), "{expected}");
+            }
+        }
     }
 
     #[test]

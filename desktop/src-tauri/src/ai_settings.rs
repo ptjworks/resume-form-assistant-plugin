@@ -25,12 +25,13 @@ pub const MAX_PROVIDER_NAME_CHARS: usize = 40;
 pub const LEGACY_DEFAULT_MODEL: &str = "gpt-4o-mini";
 
 /// 桌面端发请求用的接口协议。不让用户手选：
-/// - 填完整地址时看路径结尾（`/messages` → Messages，其余 → Chat Completions）；
+/// - 填完整地址时看路径结尾（`/messages`、`/responses` 或 Chat Completions）；
 /// - 用 OpenCode Go 预设时按 `/models` 模型目录里的 `api` / `recommended_api` 定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Protocol {
     #[default]
     ChatCompletions,
+    Responses,
     Messages,
 }
 
@@ -485,7 +486,7 @@ pub fn normalize_api_url(typed: &str, fallback: &str) -> String {
     let (authority, path) = trimmed.split_at(path_start);
     let lower = path.to_ascii_lowercase();
 
-    if lower.ends_with("/chat/completions") || lower.ends_with("/messages") {
+    if lower.ends_with("/chat/completions") || lower.ends_with("/messages") || lower.ends_with("/responses") {
         return value.to_string();
     }
     let last = path.rsplit('/').next().unwrap_or("");
@@ -525,7 +526,7 @@ pub fn same_origin(a: &str, b: &str) -> bool {
 }
 
 /// 从接口地址的路径结尾判断协议（#650）：
-/// 以 `/messages` 结尾走 Anthropic Messages，其余走 OpenAI Chat Completions。
+/// 显式 Messages 和 Responses 地址固定协议，其余默认 Chat Completions。
 pub fn protocol_from_url(api_url: &str) -> Protocol {
     let value = api_url.trim();
     let path = url::Url::parse(value)
@@ -539,9 +540,15 @@ pub fn protocol_from_url(api_url: &str) -> Protocol {
     let lower = path.trim_end_matches('/').to_ascii_lowercase();
     if lower.ends_with("/messages") {
         Protocol::Messages
+    } else if lower.ends_with("/responses") {
+        Protocol::Responses
     } else {
         Protocol::ChatCompletions
     }
+}
+
+pub fn is_openai_official_host(api_url: &str) -> bool {
+    url::Url::parse(api_url.trim()).is_ok_and(|url| url.host_str() == Some("api.openai.com"))
 }
 
 /// 主机是不是 `opencode.ai` 或其子域名（#212、#650）。
@@ -557,10 +564,10 @@ pub fn is_opencode_host(api_url: &str) -> bool {
 }
 
 /// 这条配置是否走 OpenCode Go 模型目录选协议与路线（发请求和设置页拉模型列表共用同一口径）：
-/// - 路径以 `/messages` 结尾时走固定协议，不看目录；
+/// - 路径以 `/messages` 或 `/responses` 结尾时走固定协议，不看目录；
 /// - 否则，选了 `opencode-go` 预设，或主机是 `opencode.ai` 及其子域时走目录路线。
 pub fn uses_model_catalog(api_url: &str, preset: Option<&str>) -> bool {
-    if protocol_from_url(api_url) == Protocol::Messages {
+    if protocol_from_url(api_url) != Protocol::ChatCompletions {
         return false;
     }
     preset == Some(OPENCODE_GO_PRESET_ID) || is_opencode_host(api_url)
@@ -569,7 +576,7 @@ pub fn uses_model_catalog(api_url: &str, preset: Option<&str>) -> bool {
 /// 预览和日志里只出现主机名，不出现完整地址（data-privacy §9）。
 pub fn host_of(api_url: &str) -> String {
     let rest = api_url.split("://").nth(1).unwrap_or(api_url);
-    let authority = rest.split('/').next().unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or(authority);
     if host.is_empty() {
         "（接口地址无法解析）".to_string()
@@ -606,6 +613,22 @@ mod tests {
         assert!(settings.providers.is_empty());
         assert_eq!(settings.active_provider_id, None);
         assert!(active(&settings).is_none());
+    }
+
+    #[test]
+    fn responses_is_fixed_and_loading_does_not_rewrite_saved_chat() {
+        let url = "https://opencode.ai/zen/go/v1/Responses/?region=test#local";
+        assert_eq!(normalize_api_url(url, ""), url);
+        assert_eq!(protocol_from_url(url), Protocol::Responses);
+        assert!(!uses_model_catalog(url, Some(OPENCODE_GO_PRESET_ID)));
+        assert!(is_openai_official_host("https://API.OPENAI.COM/v1"));
+        assert!(!is_openai_official_host("https://api.openai.com.example/v1"));
+        let dir = tempfile::tempdir().unwrap();
+        let saved = r#"{"providers":[{"id":"p","name":"A","apiUrl":"https://api.openai.com/v1/chat/completions","model":"gpt-5.5"}],"activeProviderId":"p"}"#;
+        std::fs::write(path_for(dir.path()), saved).unwrap();
+        let settings = load(dir.path());
+        assert_eq!(settings.providers[0].api_url, "https://api.openai.com/v1/chat/completions");
+        assert_eq!(std::fs::read_to_string(path_for(dir.path())).unwrap(), saved);
     }
 
     #[test]
@@ -913,6 +936,7 @@ mod tests {
     #[test]
     fn the_host_never_carries_credentials() {
         assert_eq!(host_of("https://user:pass@API.Example.test/v1/chat/completions"), "api.example.test");
+        assert_eq!(host_of("https://API.Example.test?region=private"), "api.example.test");
     }
 
 
