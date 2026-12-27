@@ -289,9 +289,23 @@ try {
       body: Uint8Array.from(atob(png), (c) => c.charCodeAt(0)),
     },
   );
+  // Storage may wrap the database denial as HTTP 400 with a nested 403.
+  const denial = await late.json();
   ensure(
-    [400, 403, 500].includes(late.status),
-    "Banned photo upload accepted a pre-ban reservation",
+    (late.status === 400 || late.status === 403) &&
+      (String(denial.statusCode) === "403" || denial.code === "AccessDenied") &&
+      denial.message === "Avatar upload is unavailable",
+    "Expected avatar reservation denial for a banned upload",
+  );
+  ensure(
+    await sql(
+      `select not exists(select 1 from storage.objects
+        where bucket_id='platform-avatars' and name=${q(reserved)})
+      and exists(select 1 from platform_private.account_avatar_objects
+        where user_id=${q(author.id)}
+        and object_id=${q(reserved)} and pending)`,
+    ) === "t",
+    "Rejected upload persisted an object or consumed the reservation",
   );
   const banned = await expect(
     await statusHandler(author.session, { action: "profile" }),
