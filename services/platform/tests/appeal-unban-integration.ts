@@ -1,4 +1,5 @@
 import {
+  base,
   call,
   cleanCommunityFixtures,
   createUser,
@@ -8,10 +9,11 @@ import {
   type Member,
   posts,
 } from "./community-fixture.ts";
+import { png } from "./image-fixtures.ts";
 import { createHandler } from "../supabase/functions/_shared/handlers.ts";
 
-const status = JSON.parse(await Deno.readTextFile(Deno.args[0]));
-const db = new URL((status.env ?? status).DB_URL);
+const fixtureConfig = JSON.parse(await Deno.readTextFile(Deno.args[0]));
+const db = new URL((fixtureConfig.env ?? fixtureConfig).DB_URL);
 ensure(
   ["localhost", "127.0.0.1", "[::1]"].includes(db.hostname),
   "Use a disposable local stack",
@@ -216,6 +218,8 @@ async function filed(a: Member, b: Member, user: Member, action: string) {
   item = await expect(await moderate(b, "case_materials_cleared", current()));
   return { item, proof };
 }
+const media = localHandler("media");
+let avatar: string | undefined;
 try {
   const [a, b, author, reader, legacy] = await Promise.all([
     fixture("UnbanA"),
@@ -229,6 +233,26 @@ try {
       q(b.id)
     })`,
   );
+  const uploaded = await expect(
+    await statusHandler(author.session, { action: "avatar", png }),
+  );
+  avatar = uploaded.avatar_id;
+  ensure(avatar, "Initial upload missing");
+  const sign = () => media(reader.session, undefined, "/?id=" + avatar);
+  const signed = await expect(await sign());
+  ensure((await call(signed.path)).ok, "Avatar not readable before ban");
+  const readProfile = async () => {
+    const result = await call("/rest/v1/rpc/platform_community_profile", {
+      session: reader.session,
+      write: { target: author.id },
+    });
+    ensure(result.ok, "Community lookup failed");
+    return await result.json();
+  };
+  ensure(
+    (await readProfile())?.avatar_id === avatar,
+    "Profile did not show uploaded avatar",
+  );
   const status = await expect(
     await moderate(a, "interaction_hold_status", { target_id: author.id }),
   );
@@ -239,7 +263,67 @@ try {
       action_id: makeId(),
     }),
   );
+  const reserved = makeId();
+  ensure(
+    await sql(
+      `select public.platform_prepare_avatar('${author.id}','${reserved}')`,
+    ) === "t",
+    "Pre-ban reservation unavailable",
+  );
   const original = await performBan(a, reader, author, true);
+  ensure(
+    await sql(
+      `select public.platform_prepare_avatar('${author.id}',gen_random_uuid())
+      or public.platform_set_avatar('${author.id}',null,'${reserved}')`,
+    ) === "f",
+    "Late reservation or commit permitted while banned",
+  );
+  const late = await fetch(
+    base + "/storage/v1/object/platform-avatars/" + reserved,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "image/png",
+        apikey: (fixtureConfig.env ?? fixtureConfig).SECRET_KEY,
+      },
+      body: Uint8Array.from(atob(png), (c) => c.charCodeAt(0)),
+    },
+  );
+  ensure(
+    [400, 403, 500].includes(late.status),
+    "Banned photo upload accepted a pre-ban reservation",
+  );
+  const banned = await expect(
+    await statusHandler(author.session, { action: "profile" }),
+  );
+  ensure(
+    banned.banned && banned.avatar_id === null &&
+      banned.avatar_preset === null &&
+      await readProfile() === null && (await sign()).status === 404,
+    "Banned photo still returned by account, profile or signer",
+  );
+  ensure(
+    !(await call("/storage/v1/object/platform-avatars/" + avatar, {
+      session: reader.session,
+    })).ok,
+    "Direct private bucket read allowed",
+  );
+  for (const edit of [{ png }, { preset: "leaf" }, { preset: null }]) {
+    ensure(
+      (await statusHandler(author.session, { action: "avatar", ...edit }))
+        .status === 403,
+      "Old JWT could edit a banned photo",
+    );
+  }
+  if (Deno.args.includes("--check-avatar-expiry")) {
+    console.log(
+      "Prior signed URL immediately after ban:",
+      (await call(signed.path)).status,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 65000));
+    ensure(!(await call(signed.path)).ok, "Old URL survived expiry");
+    console.log("Prior signed URL denied after 65 seconds");
+  }
   await sql(
     `update public.platform_moderation_log set created_at=clock_timestamp()-interval '8 months' where id=${
       q(original.action)
@@ -444,7 +528,9 @@ try {
     await statusHandler(author.session, { action: "profile" }),
   );
   ensure(
-    !currentProfile.banned,
+    !currentProfile.banned && currentProfile.avatar_id === avatar &&
+      (await readProfile())?.avatar_id === avatar &&
+      (await call((await expect(await sign())).path)).ok,
     "Actual signed account profile still reported a ban",
   );
   const readerControl = await publish(reader);
@@ -501,6 +587,10 @@ try {
     "Exact provider retry did not close",
   );
   const old = await performBan(a, reader, author);
+  ensure(
+    (await sign()).status === 404,
+    "Later ban still signed the original image",
+  );
   const next = await filed(a, b, author, old.action);
   const payload = {
     id: next.item.id,
@@ -846,6 +936,12 @@ try {
       "delete from platform_private.support_cases where id in (" +
         cases.map(q).join(",") + ")",
     );
+  }
+  if (avatar) {
+    await call("/storage/v1/object/platform-avatars/" + avatar, {
+      admin: true,
+      method: "DELETE",
+    });
   }
   await cleanCommunityFixtures();
 }
