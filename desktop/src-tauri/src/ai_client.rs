@@ -936,7 +936,9 @@ impl StreamText {
             return Ok(());
         }
         if data == b"[DONE]" {
-            self.done = self.protocol == Protocol::ChatCompletions;
+            if self.protocol == Protocol::ChatCompletions {
+                self.done = true;
+            }
             return Ok(());
         }
         let event: Value = serde_json::from_slice(data).map_err(|_| StreamFault::Malformed)?;
@@ -1562,6 +1564,31 @@ mod tests {
             let err = responses_reply(status_json_reply("200 OK", body), false).await.unwrap_err();
             assert_eq!(err.code, code);
             assert!(!err.message.contains("private") && !err.message.contains("partial"));
+        }
+    }
+
+    #[test]
+    fn trailing_done_preserves_responses_and_messages_completion() {
+        for (protocol, delta, terminal) in [
+            (
+                Protocol::Responses,
+                r#"{"type":"response.output_text.delta","delta":"ok"}"#,
+                "response.completed",
+            ),
+            (
+                Protocol::Messages,
+                r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}"#,
+                "message_stop",
+            ),
+        ] {
+            let sse = format!("data: {delta}\n\ndata: {{\"type\":\"{terminal}\"}}\n\ndata: [DONE]\n\n");
+            let mut stream = StreamText::new(protocol);
+            stream.feed(sse.as_bytes()).unwrap();
+            assert!(stream.done, "{protocol:?}");
+            // feed 在完成事件后停止读取，直接调用也不应清除完成标记。
+            stream.take_line(b"data: [DONE]").unwrap();
+            assert!(stream.done, "{protocol:?}");
+            assert_eq!(stream.finish().unwrap(), "ok");
         }
     }
 
