@@ -142,6 +142,7 @@ export async function mountPlatformAccount(
 
   let enabled = true;
   let rightsOnly = config.network_choice === "rights";
+  let photosEnabled = config.community_enabled === true;
   let switchGeneration = 0;
   const operate = async <T>(kind: string, params: Record<string, unknown> = {}) => {
     // Closing an unfinished flow still attempts cancellation. All other actions
@@ -551,7 +552,7 @@ export async function mountPlatformAccount(
     const snapshot = policySnapshot;
     const owner = profile?.id;
     const id = profile?.avatar_id;
-    if (!enabled || profile?.banned || rightsOnly || snapshot?.status !== "current" || !owner || !id || avatarData || avatarFetching !== null) return;
+    if (!enabled || !photosEnabled || profile?.banned || rightsOnly || snapshot?.status !== "current" || !owner || !id || avatarData || avatarFetching !== null) return;
     const generation = avatarGeneration;
     const account = accountGeneration;
     avatarFetching = generation;
@@ -1490,8 +1491,15 @@ export async function mountPlatformAccount(
   // When the remote switch closes, retire the presentation without signing out
   // or removing the session from the system credential store. On reopening,
   // read the current session instead of displaying a stale profile.
-  function setEnabled(next: boolean, choice?: NetworkChoice) {
+  function setEnabled(next: boolean, choice?: NetworkChoice, communityEnabled?: boolean) {
     const nextRights = choice === undefined ? rightsOnly : choice === "rights";
+    const nextPhotos = next && (communityEnabled ?? photosEnabled);
+    if (photosEnabled !== nextPhotos) {
+      photosEnabled = nextPhotos;
+      invalidateAvatar();
+      redrawAvatar();
+      if (next && enabled && !nextRights && !rightsOnly) loadAvatar();
+    }
     if (enabled === next && rightsOnly === nextRights) return;
     // Even an immediately available rights-only/ordinary transition retires the
     // old owner presentation, challenge flow and in-flight results.

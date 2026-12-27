@@ -1375,3 +1375,136 @@ test("reconnecting to a different account retires old local draft presentation w
   expect(screen.queryByDisplayValue(draft.body)).toBeNull();
   expect(inMemory.get(draft.id)).toEqual(draft);
 });
+
+test("community stop fences unread pagination, pending like and poll deadline before leaving", async () => {
+  let deliverPage!: (rows: Awaited<ReturnType<CommunityService["notifications"]>>) => void;
+  let finishLike!: () => void;
+  const notifications = vi.fn<CommunityService["notifications"]>()
+    .mockResolvedValueOnce([])
+    .mockImplementationOnce(() => new Promise(resolve => { deliverPage = resolve; }))
+    .mockResolvedValue([]);
+  const interact = vi.fn<CommunityService["interact"]>().mockImplementation(() => new Promise(resolve => { finishLike = resolve; }));
+  const postActions = vi.fn<CommunityService["postActions"]>().mockResolvedValue([
+    { id: post.id, favorited: false, likes: 0, liked: false, comments: 0 },
+  ]);
+  const poll = vi.fn<CommunityService["poll"]>().mockResolvedValue({
+    question: "到期不应回读", options: [], closes_at: new Date(Date.now() + 30_000).toISOString(),
+    closed: false, voted_option_id: null, vote_totals: null,
+  });
+  const { app, service, root } = fixture({ notifications, postActions, interact, poll }, member);
+  await app.activate();
+  await screen.findByRole("button", { name: rows[0].title! });
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notifications.mock.calls).toEqual([[0, true], [0, true]]);
+    fireEvent.click(screen.getByRole("button", { name: "未读提醒" }));
+    fireEvent.click(screen.getByRole("button", { name: rows[0].title! }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText("到期不应回读")).toBeDefined();
+    const like = root.querySelector<HTMLButtonElement>("[data-post-like]")!;
+    fireEvent.click(like);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(interact).toHaveBeenCalledTimes(1);
+    const reads = postActions.mock.calls.length;
+    app.setConnectionEnabled(false);
+    app.leave();
+    finishLike();
+    deliverPage(Array.from({ length: 100 }, (_, i) => ({
+      id: String(i), event: "post_like", read_at: null, post_id: post.id, comment_id: null,
+      actor: null, created_at: post.created_at,
+    })));
+    fireEvent.click(like);
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    expect(root.textContent).toBe("");
+    expect(interact).toHaveBeenCalledTimes(1);
+    expect(notifications).toHaveBeenCalledTimes(2);
+    expect(postActions).toHaveBeenCalledTimes(reads);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(service.feed).toHaveBeenCalledTimes(1);
+    expect(service.preview).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+  app.setConnectionEnabled(true);
+  await app.activate();
+  await waitFor(() => expect(service.feed).toHaveBeenCalledTimes(2));
+  expect(notifications).toHaveBeenCalledTimes(3);
+  expect(interact).toHaveBeenCalledTimes(1);
+  app.leave();
+});
+
+test.each(["success", "community_paused"])("closing while posting retains the original request after late %s", async outcome => {
+  let reply!: (value: { id: string }) => void;
+  const save = vi.fn<CommunityService["save"]>().mockImplementation(() => new Promise((resolve, reject) => {
+    reply = value => {
+      if (outcome === "success") resolve(value);
+      else reject({ code: outcome });
+    };
+  }));
+  const requestStatus = vi.fn<CommunityService["requestStatus"]>().mockResolvedValue({ status: "unknown" });
+  const { app, inMemory } = fixture({ save, requestStatus }, member);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "写帖子" }));
+  fireEvent.input(await screen.findByRole("textbox", { name: "帖子正文" }), { target: { value: "本机保留的合成正文" } });
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+  await screen.findByRole("heading", { name: "发布前确认" });
+  fireEvent.click(screen.getByRole("checkbox", { name: "演练确认：已阅读社区规范审阅稿" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认发布" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  const draft = [...inMemory.values()][0];
+  expect(draft.pending).toEqual(save.mock.calls[0][1]);
+  app.setConnectionEnabled(false);
+  app.leave();
+  await act(async () => { reply({ id: post.id }); });
+  expect(inMemory.get(draft.id)).toEqual(draft);
+  app.setConnectionEnabled(true);
+  await app.activate();
+  fireEvent.click(await screen.findByRole("button", { name: "我的" }));
+  fireEvent.click(await screen.findByRole("button", { name: "草稿箱" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  await screen.findByRole("button", { name: "核对原提交结果" });
+  expect(requestStatus).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "核对原提交结果" }));
+  await screen.findByText(/没有可核实的原提交回执/);
+  expect(requestStatus).toHaveBeenCalledExactlyOnceWith(draft.owner, draft.pending!.request_id);
+  expect(inMemory.get(draft.id)).toEqual(draft);
+  expect(save).toHaveBeenCalledTimes(1);
+  app.leave();
+});
+
+test("one paused interaction is not replayed and an empty read is not a device switch", async () => {
+  const interact = vi.fn<CommunityService["interact"]>().mockRejectedValue({ code: "community_paused" });
+  const postActions = vi.fn<CommunityService["postActions"]>().mockResolvedValue([
+    { id: post.id, favorited: false, likes: 0, liked: false, comments: 0 },
+  ]);
+  const feed = vi.fn<CommunityService["feed"]>()
+    .mockResolvedValueOnce({ items: rows, next_cursor: null })
+    .mockResolvedValue({ items: [], next_cursor: null });
+  const { app, root } = fixture({ interact, postActions, feed }, member);
+  await app.activate();
+  await screen.findByRole("button", { name: rows[0].title! });
+  const before = postActions.mock.calls.length;
+  fireEvent.click(root.querySelector<HTMLButtonElement>("[data-post-like]")!);
+  await screen.findByText(/社区暂时停止开放/);
+  expect(postActions).toHaveBeenCalledTimes(before + 1);
+  vi.useFakeTimers();
+  try {
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    expect(interact).toHaveBeenCalledTimes(1);
+    expect(postActions).toHaveBeenCalledTimes(before + 1);
+    expect(feed).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+  app.leave();
+  await app.activate();
+  await screen.findByRole("button", { name: "写帖子" });
+  expect(feed).toHaveBeenCalledTimes(2);
+  expect(interact).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(rows[0].title!)).toBeNull();
+  app.leave();
+});

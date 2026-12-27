@@ -58,3 +58,23 @@ npm --prefix desktop run desktop:dev
 ```sh
 rm -rf /tmp/switch-drill
 ```
+
+## 免名单的本机回归
+
+在仓库根目录用 Node 22+ 和已有离线 Cargo 依赖运行：
+
+```sh
+node --test services/platform-switch/test/*.test.mjs
+node services/platform-switch/scripts/desktop-rehearsal.mjs
+cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --offline --lib platform_switch::
+```
+
+第二条启动临时环回 HTTP 服务，把实际 Worker 的响应交给桌面 Rust 读入。Beta 依次验证缺配置、仅账号、账号和社区、全关、重开、坏配置，各阶段重启读缓存并对照稳定版始终全关。最后一条覆盖失联、缓存到期和异常响应。
+
+业务闸门另测。只在独占、可丢弃的本机 Supabase 栈运行，需迁完平台库并启用合成测试政策，两个正式版本为空，两道业务闸门和两个限制位全关、名单空。开关切换会取消未完成的注册挑战。让 `psql` 在 PATH 中，`status_file` 指向本机 Supabase 状态 JSON（含 DB_URL）。从仓库根目录运行：
+
+```sh
+deno run --no-config --allow-read="$status_file" --allow-net=127.0.0.1,localhost --allow-run=psql services/platform/tests/public-switch-integration.ts "$status_file"
+```
+
+这里的账号阶段只验证新注册。后端公开后任何渠道都可直连，Beta 标记只决定客户端入口。紧急关闭要先关后端并验证直连被拒，再关远端入口。桌面可能还持有 24 小时内的缓存。合成测试政策只用于演练，脚本也验证关闭测试模式时注册仍被审核闸门拒绝。

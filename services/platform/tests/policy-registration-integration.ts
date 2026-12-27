@@ -200,6 +200,97 @@ async function verifyEvidence(result: Response, expected: string) {
   }
   return id;
 }
+
+// Opt in on a disposable stack to observe the actual database clock and shared
+// default quota. Do not delete existing reservations or backdate challenges.
+async function checkOpenRegistrationLimits() {
+  const contract = confirmation("integration-registration-1");
+  const send = (email: string) =>
+    request(account, {
+      action: "register_send",
+      email,
+      consent_version: contract.version,
+      registration_confirmation: contract,
+    });
+  const limited = async (response: Response) =>
+    ensure(
+      response.status === 429 &&
+        (await response.json()).error === "rate_limited",
+      "Expected registration cooldown or mail quota",
+    );
+  ensure(
+    await sql(
+      "select not registration_restricted and cardinality(registration_recipient_keys)=0 from platform_private.release_state",
+    ) === "t",
+    "Use open registration with an empty list",
+  );
+  const pending = await sql(
+    "select coalesce(ceil(extract(epoch from max(created_at) + interval '60 seconds' - clock_timestamp())),0) from platform_private.account_mail_reservations",
+  );
+  ensure(Number(pending) <= 60, "Unexpected mail reservation time");
+  if (Number(pending) > 0) {
+    await new Promise((resolve) => setTimeout(resolve, Number(pending) * 1000));
+  }
+  const recipient = address();
+  const before = mailCount;
+  delete vars.PLATFORM_ACCOUNT_MAIL_PER_MINUTE;
+  try {
+    const pair = await Promise.all([
+      send(recipient),
+      send(recipient.toUpperCase()),
+    ]);
+    const accepted = pair.find((response) => response.ok);
+    const refused = pair.find((response) => !response.ok);
+    ensure(
+      accepted && refused && mailCount === before + 1,
+      "Expected one delivery",
+    );
+    const first = await accepted.json();
+    ensure(
+      first.resend_after === 60 && first.challenge_id,
+      "Expected 60s cooldown",
+    );
+    await limited(refused);
+    await limited(await send(recipient));
+    const batch = await Promise.all(
+      Array.from({ length: 8 }, () => send(address())),
+    );
+    ensure(
+      batch.filter((response) => response.ok).length === 7 &&
+        mailCount === before + 8,
+      "Default registration share must admit eight messages total",
+    );
+    await limited(batch.find((response) => !response.ok)!);
+    await sql(
+      "update platform_private.release_state set registration_enabled=false",
+    );
+    try {
+      const paused = await send(address());
+      ensure(
+        paused.status === 503 &&
+          (await paused.json()).error === "registration_paused" &&
+          mailCount === before + 8,
+        "Closed gate sent mail or returned quota status",
+      );
+    } finally {
+      await sql(
+        "update platform_private.release_state set registration_enabled=true",
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 61_000));
+    const retry = await send(recipient);
+    ensure(
+      retry.ok && (await retry.json()).challenge_id !== first.challenge_id &&
+        mailCount === before + 9,
+      "Expected one new delivery after cooldown",
+    );
+    console.log(
+      "Open registration: duplicate, 60s retry, default quota and pause passed.",
+    );
+  } finally {
+    vars.PLATFORM_ACCOUNT_MAIL_PER_MINUTE = "100";
+  }
+}
 try {
   await sql(
     "update platform_private.release_state set registration_enabled=true,registration_restricted=false; update platform_private.policy_activation set test_enabled=false,registration_version=null,community_version=null",
@@ -295,6 +386,9 @@ try {
     Number(mailCount) === 0,
     "Invalid confirmations reached mock provider",
   );
+  if (Deno.args.includes("--check-registration-limits")) {
+    await checkOpenRegistrationLimits();
+  }
   const old = address();
   const oldStage = await stage(
     account,

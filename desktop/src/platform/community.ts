@@ -213,7 +213,10 @@ export function guardCommunityRequests(service: CommunityService, gate: {
         if (!gate.allowed() || generation !== gate.generation()) throw { code: "policy_confirmation_required" };
         return result;
       } catch (error) {
-        if (generation === gate.generation()) gate.denied(error);
+        // A late failure may belong to an entirely different access period.
+        // Do not let it clear a staged publish request or trigger login again.
+        if (generation !== gate.generation()) throw { code: "platform_unavailable" };
+        gate.denied(error);
         throw error;
       }
     };

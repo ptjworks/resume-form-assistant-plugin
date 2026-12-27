@@ -863,7 +863,10 @@ pub async fn platform_account_action(account: tauri::State<'_, PlatformAccount>,
 async fn account_action(account: &PlatformAccount, action: AccountAction) -> Result<Value> {
     let local = account.permit()?;
     if local.choice() == Choice::Rights && !rights_account_action(&action) { return Err(AccountError::new("network_rights_only")); }
-    let permit = AccessPermit::new(local, account.switch.clone(), false);
+    // Both topbar photos and community member photos use the community media
+    // endpoint. Fence the signing response before starting a second download.
+    let photo = matches!(action, AccountAction::ReadAvatar { .. });
+    let permit = AccessPermit::new(local, account.switch.clone(), photo);
     require_permit(&permit)?;
     let result = account_action_inner(account, &permit, action).await;
     require_permit(&permit)?;

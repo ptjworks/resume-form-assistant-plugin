@@ -39,8 +39,8 @@ const savedProfile = {
   avatar_preset: null, banned: false, deleting: false,
 };
 
-async function start(initial: Config, profile: typeof savedProfile | null = null, delaySwitch = false) {
-  const state = { config: initial, restoreCalls: 0, profile };
+async function start(initial: Config, profile: (Omit<typeof savedProfile, "avatar_id"> & { avatar_id: string | null }) | null = null, delaySwitch = false) {
+  const state = { config: initial, restoreCalls: 0, profile, unread: [] as unknown[] | Promise<unknown[]> };
   const handlers = new Map<string, (event: { payload?: undefined }) => void>();
   const host = vi.fn(async (command: string, args?: { action?: Record<string, unknown>; choice?: Config["network_choice"] }) => {
     switch (command) {
@@ -52,6 +52,7 @@ async function start(initial: Config, profile: typeof savedProfile | null = null
         return { ...state.config, region: "本机测试" };
       }
       case "platform_account_action":
+        if (args?.action?.kind === "read_avatar") return "ZmFrZQ==";
         if (args?.action?.kind === "policy_status") return { status: "current", revision: "b1111111-1111-4111-8111-111111111111", policy_epoch: null, registration: null };
         if (args?.action?.kind === "restore") {
           state.restoreCalls++;
@@ -63,7 +64,9 @@ async function start(initial: Config, profile: typeof savedProfile | null = null
           return { registration: { mode: "test", version: "overseas-data-v1", actions } };
         }
         return null;
-      case "platform_community_action": return args?.action?.kind === "preview" ? { items: [], has_more: false } : { items: [], next_cursor: null };
+      case "platform_community_action":
+        if (args?.action?.kind === "notifications") return state.unread;
+        return args?.action?.kind === "preview" ? { items: [], has_more: false } : { items: [], next_cursor: null };
       case "list_applications_cmd": return { items: [], total: 0 };
       case "list_todos_cmd": return [];
       case "note_index_cmd": return { epoch: "fixture", folders: [], notes: [] };
@@ -337,4 +340,56 @@ test("the disclosure closes after durable choice while switch is pending and loc
   await waitFor(() => expect(state.config.network_choice).toBe("off"));
   await flip({ ...localOff }); // a late event re-reads the current local denied state
   expect(platformTraffic(host)).toHaveLength(0);
+});
+
+test("community-only stop keeps account refresh but no profile photo traffic or stale image", async () => {
+  const { host, state, flip } = await start(on, { ...savedProfile, avatar_id: "synthetic-photo" });
+  const face = view("platform-account-top-avatar");
+  await waitFor(() => expect(face.querySelector("img")).not.toBeNull());
+  const refresh = vi.mocked(window.setInterval).mock.calls.find(([, delay]) => delay === 45_000)![0];
+  if (typeof refresh !== "function") throw new Error("Missing account refresh");
+  const reads = () => host.mock.calls.filter(([, args]) => args?.action?.kind === "read_avatar").length;
+  const before = reads();
+  await flip(accountOnly);
+  expect(face.querySelector("img")).toBeNull();
+  const restores = state.restoreCalls;
+  state.profile = { ...savedProfile, avatar_id: "rotated-photo" };
+  refresh();
+  await waitFor(() => expect(state.restoreCalls).toBeGreaterThan(restores));
+  expect(reads()).toBe(before);
+  expect(visible(view("platform-account-open"))).toBe(true);
+  await flip(on);
+  await waitFor(() => expect(reads()).toBe(before + 1));
+});
+
+test("live switch event stops community dispatches across reconnect and account timer ticks", async () => {
+  const { host, state, flip } = await start(on, savedProfile);
+  let release!: (items: unknown[]) => void;
+  state.unread = new Promise(resolve => { release = resolve; });
+  const traffic = () => host.mock.calls.filter(([name]) => name === "platform_community_action")
+    .map(([, args]) => args?.action?.kind);
+  fireEvent.click(nav("community"));
+  await waitFor(() => expect(traffic()).toContain("notifications"));
+  expect(traffic().filter(kind => kind === "feed")).toHaveLength(1);
+  expect(traffic().filter(kind => kind === "notifications")).toHaveLength(1);
+  const bell = within(view("view-community")).getByRole("button", { name: "未读提醒" });
+  const ticks = vi.mocked(window.setInterval).mock.calls.filter(([, ms]) => ms === 45_000);
+  expect(ticks).toHaveLength(1);
+  const tick = ticks[0][0];
+  if (typeof tick !== "function") throw new Error("Missing account refresh");
+  await flip(accountOnly);
+  const before = traffic();
+  const restored = state.restoreCalls;
+  expect(visible(nav("community"))).toBe(false);
+  expect(nav("notes").classList.contains("active")).toBe(true);
+  release(Array.from({ length: 100 }, () => ({ read_at: null })));
+  fireEvent.click(bell);
+  window.dispatchEvent(new Event("online"));
+  for (let i = 1; i <= 3; i++) {
+    tick();
+    await waitFor(() => expect(state.restoreCalls).toBe(restored + i));
+  }
+  await flip(accountOnly);
+  expect(traffic()).toEqual(before);
+  expect(visible(view("platform-account-open"))).toBe(true);
 });

@@ -840,7 +840,7 @@ test("avatar photo reads wait for current policy, late bytes after withdrawal ar
   let status: unknown = null;
   let reads: Array<(value: string) => void> = [];
   const invoke = vi.fn(async (name: string, input?: { action: Record<string, unknown> }) => {
-    if (name === "platform_account_config") return { enabled: true };
+    if (name === "platform_account_config") return { enabled: true, community_enabled: true };
     if (input?.action.kind === "restore") return avatarProfile;
     if (input?.action.kind === "policy_status") return status;
     if (input?.action.kind === "policy_withdraw") return status = { ...syntheticCurrent, status: "withdrawn", revision: secondRevision };
@@ -883,7 +883,7 @@ test("session refresh drops late banned photos and refetches only a surviving av
   let current = { ...profile, avatar_id: firstRevision as string | null };
   const photos: Array<(bytes: string) => void> = [];
   const invoke = vi.fn(async (name: string, args?: { action: Call }) => {
-    if (name === "platform_account_config") return { enabled: true };
+    if (name === "platform_account_config") return { enabled: true, community_enabled: true };
     if (args?.action.kind === "restore") return current;
     if (args?.action.kind === "policy_status") return syntheticCurrent;
     if (args?.action.kind === "read_avatar") return new Promise<string>(resolve => photos.push(resolve));
