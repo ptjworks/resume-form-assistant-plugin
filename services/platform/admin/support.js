@@ -3,6 +3,7 @@ const find = (id) => document.getElementById(id);
 const names = { appeal: "申诉", privacy_deletion: "个人信息删除" };
 const states = { open: "处理中", disputed: "待补证 · 维持原处置", closed: "已结案" };
 const outcomes = {
+  ban_lifted_history: "已人工核对本案原封禁解除告知（仅历史事实）",
   original_upheld: "维持原处置", change_proposed: "建议调整原处置", ban_lifted: "本案原账号封禁已解除",
   mistaken_identity: "原账号关联错误", evidence_overturned: "复核材料推翻原判断", restriction_no_longer_applicable: "原封禁理由已不再适用",
   processed: "请求已处理", unable_to_process: "请求无法处理", mailbox_checked: "已核对邮箱发送记录",
@@ -10,6 +11,7 @@ const outcomes = {
   clearance_confirmed: "已核对无额外保留理由", uncertain: "保留依据待核实", legal_requirement: "依法需要保留", dispute_or_appeal: "争议或申诉待处理",
 };
 const events = {
+  case_close_history: "核对原线程已发通知后登记历史结案",
   avatar_removed: "按本人请求移除封禁账号头像",
   case_register: "登记", case_claim: "认领", case_handoff: "交接", case_takeover: "接手停用管理员的案件",
   case_reply_reserve: "认领首复", case_reply_release: "确认未发并释放首复",
@@ -195,6 +197,42 @@ export function supportPanel({ moderate, work, announce }) {
     return reply;
   }
 
+  function historicalClosure(item, ban, controls, action) {
+    const recipient = element("input");
+    recipient.type = "email";
+    recipient.required = true;
+    const thread = element("input");
+    const sent = element("input");
+    const when = element("input");
+    when.type = "datetime-local";
+    when.step = "1";
+    when.required = true;
+    const verified = element("input");
+    verified.type = "checkbox";
+    controls.append(element("p", "仅登记原邮件线程中确已发出的历史通知，不发送邮件，不改变当前账号状态。未发出、退信或发送结果未明时请继续跟进。"),
+      field("原线程绑定的回信地址", recipient), field("首封来信 Message-ID", thread),
+      field("已发通知的 Message-ID", sent), field("已发通知的实际发送时间（北京时间，精确到秒）", when),
+      field("已独立核对原封禁、解除回执及受控邮箱原线程中的已发送记录，确认已告知本案解除事实，并说明其他处置和当前状态须单独核对。", verified));
+    action("登记历史告知并结案", "case_close_history", () => {
+      const originalId = readMessageId(thread);
+      const sentId = readMessageId(sent);
+      if (!originalId || !sentId || !recipient.reportValidity() || !when.reportValidity()) return null;
+      if (!Number.isFinite(Date.parse(when.value + "+08:00"))) {
+        announce("请核对已发送时间。", true);
+        return null;
+      }
+      if (originalId === sentId || !verified.checked) {
+        announce("请核对不同的来信和已发通知编号，并确认已告知的内容。", true);
+        return null;
+      }
+      return window.confirm("只登记本案已发通知的人工核验结果并结案？此操作不会发信，也不证明邮件已送达。")
+        ? { original_action: item.original_action, receipt_id: ban.receipt_id, recipient: recipient.value.trim(),
+          message_id: originalId, sent_message_id: sentId, sent_at: beijingTime(when.value),
+          identity_checked: true, notice_checked: true }
+        : null;
+    });
+  }
+
   async function open(id) {
     const item = await moderate("case_detail", { id });
     selected = id;
@@ -351,10 +389,15 @@ export function supportPanel({ moderate, work, announce }) {
         }
         const codes = closureCodes(item);
         const outcome = choice(codes.map((code) => [code, outcomes[code]]));
+        if (item.kind === "appeal" && ban?.receipt_id && item.can_review && item.reply_bound && !item.reply_reserved) {
+          historicalClosure(item, ban, controls, action);
+        }
         if (ban?.receipt_id && (!item.mail_enabled || ban.status !== "lifted")) {
           panel.append(element("p", "解除操作已经独立记录。请核对后续处置或受控发送途径，不能用其他结案结果替代。"));
-        } else if (item.mail_enabled) panel.append(field("处理结果", outcome), replyForm(item, "close", outcome));
-        else {
+        } else if (item.mail_enabled) {
+          if (ban?.receipt_id) panel.append(element("p", "下方表单将实际发送新邮件。如原线程已有人工告知，请核对已发送记录，避免重复通知。"));
+          panel.append(field("处理结果", outcome), replyForm(item, "close", outcome));
+        } else {
           controls.append(field("处理结果", outcome));
           action("记录结案", "case_close", () => window.confirm("已在原邮件线程发出结案通知？")
             ? { outcome: outcome.value }

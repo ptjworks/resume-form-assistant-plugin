@@ -406,6 +406,11 @@ test('independent owned appeal requires confirmed thread and a separately author
   const p = await page([], [], body => {
     if (body.operation === 'case_list') return reply(200, { actor: testAdmin, admins: [{ id: testAdmin, label: '独立复核人' }], items: [item] });
     if (body.operation === 'case_detail') return reply(200, item);
+    if (body.operation === 'case_close_history') {
+      item = { ...item, state: 'closed', version: item.version + 1, closed_at: testTime, retention_expires_at: testTime,
+        outcome: 'ban_lifted_history' };
+      return reply(200, item);
+    }
     if (body.operation === 'case_unban') {
       item = { ...item, version: 8, ban_review: { ...item.ban_review, status: 'lifted', revision: null,
         receipt_id: body.request_id, applied_at: testTime, reason: body.reason_code } };
@@ -450,5 +455,34 @@ test('independent owned appeal requires confirmed thread and a separately author
     assert.equal(detail.querySelector('.support-reply'),null);
     assert.ok(button(detail,'确认邮件已发送'));
     assert.match(detail.textContent,/不能再次解除或重发成功通知/);
+    const historical = () => button(detail, '登记历史告知并结案');
+    assert.equal(historical(),undefined);
+    item={...item,version:10,mail_pending:null,mail_enabled:false};
+    p.byId('support-items').querySelector('button').click();await settle();
+    assert.ok(historical());
+    assert.equal(button(detail,'记录结案'),undefined);
+    findInput('原线程绑定的回信地址').value='owner@example.test';
+    findInput('首封来信 Message-ID').value='<case@example.test>';
+    findInput('已发通知的 Message-ID').value='<notice@example.test>';
+    findInput('已发通知的实际发送时间').value='2027-01-10T20:17:03';
+    const submissions = () => p.requests.filter(r=>r.body.operation==='case_close_history');
+    historical().click();await settle();
+    assert.equal(submissions().length,0);
+    findInput('已独立核对原封禁').checked=true;
+    historical().click();await settle();
+    assert.equal(submissions().length,1);
+    const record=submissions()[0].body;
+    assert.equal(record.sent_at,'2027-01-10T12:17:03.000Z');
+    assert.equal(record.receipt_id,action.request_id);
+    assert.equal(record.version,10);
+    assert.equal(record.original_action,actionId);
+    assert.equal(record.notice_checked,true);
+    assert.equal(record.message_id,'case@example.test');
+    assert.equal(record.sent_message_id,'notice@example.test');
+    assert.equal(record.text,undefined);
+    assert.equal(record.outcome,undefined);
+    assert.equal(record.target_id,undefined);
+    assert.equal(p.requests.filter(r=>r.body.operation==='case_mail_send').length,1);
+    assert.equal(historical(),undefined);
   } finally {p.dom.window.close();}
 });

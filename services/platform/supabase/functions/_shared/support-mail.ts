@@ -45,6 +45,41 @@ export async function verifiedCaseIdentity(body: Record<string, unknown>) {
   };
 }
 
+// Bind the original intake, even after account removal. Hash the outgoing
+// identifier here as well so neither raw header nor address reaches the RPC.
+export async function historicalNotice(body: Record<string, unknown>) {
+  const { id, version, original_action, receipt_id, sent_at, sent_message_id } =
+    body;
+  const thread = await verifiedCaseIdentity(body);
+  if (
+    !thread || body.notice_checked !== true ||
+    typeof id !== "string" || !uuid.test(id) ||
+    typeof original_action !== "string" || !uuid.test(original_action) ||
+    typeof receipt_id !== "string" || !uuid.test(receipt_id) ||
+    typeof version !== "number" || !Number.isInteger(version) ||
+    version < 1 || version > 2_147_483_647 ||
+    typeof sent_message_id !== "string" || sent_message_id.length > 512 ||
+    !/^[\x21-\x7e]+$/.test(sent_message_id) ||
+    !/^[^<>@]+@[^<>@]+$/.test(sent_message_id) ||
+    sent_message_id === thread.message_id ||
+    typeof sent_at !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(sent_at) ||
+    !Number.isFinite(Date.parse(sent_at)) ||
+    new Date(sent_at).toISOString() !== sent_at
+  ) return null;
+  return {
+    id,
+    version,
+    original_action,
+    receipt_id,
+    sent_at,
+    message_hash: thread.message_hash,
+    reply_binding: thread.reply_binding,
+    notice_checked: true,
+    notice_hash: await digest(sent_message_id),
+  };
+}
+
 type BanReview = {
   action_id: string;
   action_at: string;

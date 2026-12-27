@@ -1,5 +1,9 @@
 import { cleanupRetiredAvatars } from "./account.ts";
-import { sendSupportMail, verifiedCaseIdentity } from "./support-mail.ts";
+import {
+  historicalNotice,
+  sendSupportMail,
+  verifiedCaseIdentity,
+} from "./support-mail.ts";
 import { supportAvatar } from "./support-avatar.ts";
 import {
   cleanupCommunityObjects,
@@ -40,6 +44,13 @@ export async function moderate(
 
   if (operation === "case_mail_send" || operation === "case_mail_resolve") {
     return await sendSupportMail(deps, actor, body);
+  }
+  if (operation === "case_close_history") {
+    const params = await historicalNotice(body);
+    if (!params) return response(400, { error: "invalid_interaction" });
+    return communityReply(
+      await rpc("platform_record_ban_history", { actor, params }),
+    );
   }
   if (operation === "case_unban") {
     const {

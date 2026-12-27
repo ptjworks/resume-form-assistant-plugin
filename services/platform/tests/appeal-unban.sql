@@ -28,6 +28,9 @@ do $$declare uid uuid:='b3500000-0000-4000-8000-000000000003'; original uuid:='b
 begin
  if has_table_privilege('service_role','platform_private.account_ban_bindings','select,insert,update,delete') or
     has_table_privilege('service_role','platform_private.support_ban_effects','select,insert,update,delete') or
+    has_function_privilege('anon','public.platform_record_ban_history(uuid,jsonb)','execute') or
+    has_function_privilege('authenticated','public.platform_record_ban_history(uuid,jsonb)','execute') or
+    not has_function_privilege('service_role','public.platform_record_ban_history(uuid,jsonb)','execute') or
     has_function_privilege('authenticated','public.platform_support_case(uuid,text,jsonb)','execute') or
     has_function_privilege('service_role','platform_private.apply_case_unban(uuid,platform_private.support_cases,jsonb)','execute') or
     has_function_privilege('service_role','platform_private.support_case_mail_identity_matches(platform_private.support_cases,uuid,jsonb)','execute')

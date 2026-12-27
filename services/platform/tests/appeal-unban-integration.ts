@@ -535,6 +535,19 @@ try {
       q(next.item.id)
     } and kind='close'`,
   );
+  await expect(
+    await moderate(b, "case_close_history", {
+      ...next.proof,
+      id: next.item.id,
+      version: nextEffect.version,
+      receipt_id: next.proof.request_id,
+      notice_checked: true,
+      sent_message_id: makeId() + "@fixture.example.test",
+      sent_at: new Date().toISOString(),
+    }),
+    409,
+    "case_changed",
+  );
   const reconciled = await expect(
     await request(b, {
       operation: "case_mail_resolve",
@@ -568,6 +581,239 @@ try {
     }),
     409,
     "case_changed",
+  );
+  // A separate case without an accepted provider notice: only the current
+  // independent owner can attest an actual historical reply after handoff.
+  const [successor, subject, reporter] = await Promise.all([
+    fixture("Successor"),
+    fixture("HistorySubject"),
+    fixture("HistoryReporter"),
+  ]);
+  await sql(
+    "insert into platform_private.admins(user_id) values(" + q(successor.id) +
+      ")",
+  );
+  const historical = await performBan(a, reporter, subject);
+  const history = await filed(a, b, subject, historical.action);
+  const effect = await expect(
+    await moderate(b, "case_unban", {
+      ...history.proof,
+      id: history.item.id,
+      version: history.item.version,
+    }),
+  );
+  // Use the DB clock because both time bounds are enforced there.
+  const sentAt = await sql(
+    `select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+  );
+  const proofOfNotice = {
+    id: history.item.id,
+    version: effect.version,
+    original_action: historical.action,
+    receipt_id: history.proof.request_id,
+    message_id: history.proof.message_id,
+    recipient: history.proof.recipient,
+    identity_checked: true,
+    notice_checked: true,
+    sent_message_id: makeId() + "@fixture.example.test",
+    sent_at: sentAt,
+  };
+  const record = (operator: Member, overrides: object = {}) =>
+    moderate(operator, "case_close_history", {
+      ...proofOfNotice,
+      ...overrides,
+    });
+  await expect(await record(reporter), 403, "admin_required");
+  for (
+    const malformed of [
+      { identity_checked: false },
+      { sent_message_id: "invalid-id" },
+      { sent_message_id: "" },
+      { sent_at: "2026-02-30T11:00:00.000Z" },
+      { sent_at: "" },
+      { receipt_id: "" },
+      { version: null },
+    ]
+  ) await expect(await record(b, malformed), 400, "invalid_interaction");
+  await expect(await record(a), 409, "case_changed");
+  await expect(
+    await record(b, { notice_checked: false }),
+    400,
+    "invalid_interaction",
+  );
+  await expect(
+    await record(b, { sent_message_id: history.proof.message_id }),
+    400,
+    "invalid_interaction",
+  );
+  for (
+    const invalid of [
+      { sent_at: new Date(0).toISOString() },
+      { sent_at: new Date(Date.now() + 3_600_000).toISOString() },
+      { message_id: next.proof.message_id },
+      { recipient: "unrelated@example.test" },
+      { receipt_id: next.proof.request_id },
+      { original_action: next.proof.original_action },
+    ]
+  ) await expect(await record(b, invalid), 409, "case_changed");
+  await expect(
+    await moderate(b, "case_close", {
+      id: history.item.id,
+      version: effect.version,
+      outcome: "ban_lifted_history",
+    }),
+    400,
+    "invalid_interaction",
+  );
+  await sql(
+    `update platform_private.support_cases set materials_cleared_at=null where id=${
+      q(history.item.id)
+    }`,
+  );
+  await expect(await record(b), 409, "case_changed");
+  await sql(
+    `update platform_private.support_cases set materials_cleared_at=clock_timestamp() where id=${
+      q(history.item.id)
+    }`,
+  );
+  const moved = await expect(
+    await moderate(b, "case_handoff", {
+      id: history.item.id,
+      version: effect.version,
+      to: successor.id,
+    }),
+  );
+  await expect(await record(b), 409, "case_changed");
+  await expect(
+    await record(b, { version: moved.version }),
+    409,
+    "case_changed",
+  );
+  await expect(await record(successor), 409, "case_changed");
+  const subsequent = await performBan(a, reporter, subject);
+  const unchanged = await sql(
+    `select revision from platform_private.account_ban_bindings where user_id=${
+      q(subject.id)
+    }`,
+  );
+  await sql(
+    `update public.platform_moderation_log set moderator_id=null where id=${
+      q(historical.action)
+    }`,
+  );
+  await sql(
+    `update platform_private.support_cases set original_reviewers='{}' where id=${
+      q(history.item.id)
+    }`,
+  );
+  await expect(
+    await record(successor, { version: moved.version }),
+    409,
+    "case_changed",
+  );
+  await sql(
+    `update platform_private.support_cases set original_reviewers=array[${
+      q(a.id)
+    }::uuid] where id=${q(history.item.id)}`,
+  );
+  const beforeManual = requests;
+  const responses = await Promise.all([
+    record(successor, { version: moved.version }),
+    record(successor, { version: moved.version }),
+  ]);
+  ensure(
+    responses.map((x) => x.status).sort().join(",") === "200,409",
+    "Historical close race was not atomic",
+  );
+  const archived = await expect(responses.find((x) => x.ok)!);
+  ensure(
+    archived.state === "closed" && archived.outcome === "ban_lifted_history" &&
+      archived.ban_review.status === "superseded" && requests === beforeManual,
+    "Manual history generated mail or misrepresented the latest account state",
+  );
+  await expect(
+    await record(successor, { version: archived.version }),
+    409,
+    "case_changed",
+  );
+  const detail = await expect(
+    await moderate(successor, "case_detail", { id: history.item.id }),
+  );
+  ensure(
+    !JSON.stringify(detail).includes(proofOfNotice.sent_message_id) &&
+      !JSON.stringify(detail).includes("notice_hash") &&
+      !JSON.stringify(detail).includes(history.proof.recipient) &&
+      !JSON.stringify(detail).includes(history.proof.message_id) &&
+      detail.events.filter((e: { action: string }) =>
+          e.action === "case_close_history"
+        ).length === 1,
+    "Historical audit missing or exposed private evidence",
+  );
+  ensure(
+    await sql(`select count(*) from platform_private.support_ban_effects effect
+      join platform_private.support_events log on log.case_id=effect.case_id
+      join platform_private.account_ban_bindings binding on binding.user_id=${
+      q(subject.id)
+    }
+      where effect.case_id=${q(history.item.id)} and effect.notice_hash=${
+      q(await hash(proofOfNotice.sent_message_id))
+    }
+      and effect.notice_sent_at=${q(proofOfNotice.sent_at)} and log.actor_id=${
+      q(successor.id)
+    } and log.action='case_close_history'
+      and binding.action_id=${q(subsequent.action)} and binding.revision=${
+      q(unchanged)
+    }`) === "1",
+    "Historical closure changed the newer ban or lost evidence",
+  );
+  console.log(
+    "PASS independent handoff, historical notice, pending provider blocker, stale/newer ban, concurrency and minimal evidence",
+  );
+  // A real deletion can leave a retained appeal. Never use a live Auth
+  // lookup or recycle an earlier proof in another case.
+  const abandoned = await filed(a, b, subject, subsequent.action);
+  const last = await expect(
+    await moderate(b, "case_unban", {
+      ...abandoned.proof,
+      id: abandoned.item.id,
+      version: abandoned.item.version,
+    }),
+  );
+  await sql(`delete from auth.users where id=${q(subject.id)}`);
+  const deletedProof = {
+    ...proofOfNotice,
+    id: abandoned.item.id,
+    version: last.version,
+    original_action: subsequent.action,
+    receipt_id: abandoned.proof.request_id,
+    recipient: abandoned.proof.recipient,
+    message_id: abandoned.proof.message_id,
+    sent_at: await sql(
+      `select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+    ),
+  };
+  await expect(
+    await moderate(b, "case_close_history", deletedProof),
+    409,
+    "case_changed",
+  );
+  const offline = await expect(
+    await moderate(b, "case_close_history", {
+      ...deletedProof,
+      sent_message_id: makeId() + "@fixture.example.test",
+    }),
+  );
+  ensure(
+    offline.state === "closed" && offline.outcome === "ban_lifted_history" &&
+      await sql(
+          `select count(*) from public.platform_account_details where user_id=${
+            q(subject.id)
+          }`,
+        ) === "0",
+    "Historical proof required a live target or recreated it",
+  );
+  console.log(
+    "PASS history after account deletion and cross-case evidence rejection",
   );
   const oldLog = makeId();
   await sql(
