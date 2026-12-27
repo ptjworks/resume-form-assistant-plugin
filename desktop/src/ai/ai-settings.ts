@@ -27,7 +27,10 @@ export const PRESETS: Preset[] = [
   { id: "zhipu", name: "智谱", apiUrl: "https://open.bigmodel.cn/api/paas/v4", keyPage: "https://open.bigmodel.cn/usercenter/apikeys", modelHint: "" },
   { id: "doubao", name: "豆包（火山方舟）", apiUrl: "https://ark.cn-beijing.volces.com/api/v3", keyPage: "https://console.volcengine.com/ark", modelHint: "" },
   { id: "openrouter", name: "OpenRouter", apiUrl: "https://openrouter.ai/api/v1", keyPage: "https://openrouter.ai/keys", modelHint: "" },
-  { id: "openai", name: "OpenAI", apiUrl: "https://api.openai.com/v1", keyPage: "https://platform.openai.com/api-keys", modelHint: "gpt-4o-mini" },
+  {
+    id: "openai", name: "OpenAI", apiUrl: "https://api.openai.com/v1", keyPage: "https://platform.openai.com/api-keys", modelHint: "gpt-4o-mini",
+    note: "官方地址填写 GPT-5/6 或 o 系列新模型时，发送会自动走 Responses 接口，无需手动改地址。",
+  },
   {
     id: OPENCODE_GO_PRESET_ID, name: "OpenCode Go", apiUrl: "https://opencode.ai/zen/go/v1", keyPage: "https://opencode.ai/v2/docs/console/go", modelHint: "deepseek-v4.1-flash",
     note: "支持 chat/completions、responses 和 messages 协议的模型，按模型自动选。",

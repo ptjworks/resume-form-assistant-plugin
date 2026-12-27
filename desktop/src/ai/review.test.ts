@@ -161,6 +161,8 @@ test("每一种失败都说清楚接下来做什么，并且一条不落地提�
     ["AI_HTTP_400", /模型名|接口地址/],
     ["AI_HTTP_400_PARAM", /更新桌面端.*换一个模型/],
     ["AI_HTTP_400_MODEL", /模型名或权限/],
+    ["AI_HTTP_400_PROTOCOL", /核对接口地址.*更新桌面端.*换一个模型/],
+    ["AI_HTTP_400_CONTEXT", /上下文更大的模型|精简/],
     ["AI_HTTP_401", /换一条 Key/],
     ["AI_HTTP_402", /额度或余额不足/],
     ["AI_HTTP_403", /换一条 Key/],
@@ -183,6 +185,8 @@ test("Key、额度、参数或地址不对时不给「再试一次」——再�
   for (const code of [
     "AI_HTTP_400_PARAM",
     "AI_HTTP_400_MODEL",
+    "AI_HTTP_400_PROTOCOL",
+    "AI_HTTP_400_CONTEXT",
     "AI_HTTP_401",
     "AI_HTTP_402",
     "AI_HTTP_403",

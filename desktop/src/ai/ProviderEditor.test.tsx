@@ -152,9 +152,15 @@ test("自定义填 /responses 地址自动识别为 OpenAI Responses，并正常
   });
 });
 
+test("OpenAI 预设提示新模型会自动走 Responses 接口", () => {
+  mount({ preset: PRESETS.find((p) => p.id === "openai")! }, () => saved());
+  expect(screen.getByText("官方地址填写 GPT-5/6 或 o 系列新模型时，发送会自动走 Responses 接口，无需手动改地址。")).toBeTruthy();
+});
+
 test("没有说明的预设不显示说明", () => {
   mount({ preset: PRESETS.find((p) => p.id === "deepseek")! }, () => saved());
   expect(screen.queryByText(/支持 chat\/completions、responses 和 messages/)).toBeNull();
+  expect(screen.queryByText(/自动走 Responses 接口/)).toBeNull();
 });
 
 test("OpenCode Go 同源改填 /responses 或 /messages 时不再按目录模式传预设标识", async () => {

@@ -43,8 +43,9 @@ const STOP_REMAINING_CODES = new Set([
   "AI_HTTP_429",
 ]);
 
-/** 遇到鉴权、请求参数或模型配置错误（400）、限流、5xx、网络故障或服务商变更时立即停止后续分段；单段超时/格式错/413 等继续其余分段。 */
+/** 遇到鉴权、请求参数或模型配置错误（400）、限流、5xx、网络故障或服务商变更时立即停止后续分段；单段超时/格式错/413/上下文超限等继续其余分段。 */
 export function shouldStopRemainingSegments(code: string): boolean {
+  if (code === "AI_HTTP_400_CONTEXT") return false;
   return STOP_REMAINING_CODES.has(code) || /^AI_HTTP_400(?:_|$)/.test(code) || /^AI_HTTP_5\d\d$/.test(code);
 }
 
