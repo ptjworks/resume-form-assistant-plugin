@@ -1,18 +1,17 @@
-import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
 
-const script = fileURLToPath(new URL('../scripts/sync-model-capabilities.mjs', import.meta.url));
+const script = path.resolve(__dirname, '../scripts/sync-model-capabilities.mjs');
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'model-capabilities-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'model-capabilities-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const input = join(dir, 'catalog.json');
-  const output = join(dir, 'snapshot.json');
+  const input = path.join(dir, 'catalog.json');
+  const output = path.join(dir, 'snapshot.json');
   function run(data, ...flags) {
     writeFileSync(input, JSON.stringify(data));
     return spawnSync(process.execPath, [script, '--input', input, '--output', output, ...flags],
