@@ -291,8 +291,9 @@ for (const [key, value, allowed] of [
 }
 
 test("country fields match across languages without taking a local place", () => {
-  const names = ["国家/地区", "国家地区", "国家", "Country/Region", "Country"];
+  const names = ["国家/地区", "国家地区", "国家或地区", "国家或者地区", "国家", "Country/Region", "Country"];
   for (const label of names) {
+    assert.equal(helpers.isChinaChoice({ label, inputType: "select" }, "中国"), true, label);
     for (const key of names) {
       const matches = helpers.buildRuleBasedMatches([
         { fieldId: "place", label: "所在地区", name: "country" },

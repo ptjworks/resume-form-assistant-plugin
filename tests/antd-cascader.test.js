@@ -388,3 +388,57 @@ test("reopening a reusable modal for another field does not mark an earlier comm
   doc.body.append(wrap);
   assert.equal(api.check(target).ok, true);
 });
+
+test("modal with full current breadcrumb still selects a sibling district directly", async t => {
+  const { api, target, clicks, wrap, label } = modal(t);
+  wrap.querySelector(".label-path").innerHTML =
+    '<span class="path-item">北京市</span><span>/</span><span class="path-item">海淀区</span>';
+  const result = await api.operate(target, "北京/东城");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, ["东城区"]);
+  assert.equal(label.textContent, "北京市 / 东城区");
+});
+
+test("modal without breadcrumb allows jumping when matching province and sibling district are both selected", async t => {
+  const { api, target, clicks, wrap, label } = modal(t);
+  wrap.querySelector(".label-path").remove();
+  for (const item of wrap.querySelectorAll("aside > div")) {
+    if (item.textContent === "北京市") item.className = "item is-selected";
+  }
+  for (const item of wrap.querySelectorAll("section > div")) {
+    if (item.textContent === "东城区") item.className = "item is-selected";
+  }
+  const result = await api.operate(target, "北京/海淀");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, ["海淀区"]);
+  assert.equal(label.textContent, "北京市 / 海淀区");
+});
+
+test("modal without breadcrumb does not jump to a homonymous district when another province is selected", async t => {
+  const { api, target, clicks, wrap, label, doc } = modal(t);
+  wrap.querySelector(".label-path").remove();
+  const jilin = { 长春市: { 朝阳区: null, 南关区: null } };
+  const beijing = { 东城区: null, 海淀区: null, 朝阳区: null };
+  const render = (branch, path) => {
+    const list = wrap.querySelector(path.length ? "section" : "aside");
+    list.replaceChildren();
+    for (const [name, children] of Object.entries(branch)) {
+      const item = doc.createElement("div");
+      item.textContent = name;
+      if (!path.length && name === "北京市") item.className = "item is-selected";
+      item.onclick = () => {
+        clicks.push(name);
+        const nextPath = [...path, name];
+        if (children) doc.defaultView.setTimeout(() => render(children, nextPath), 30);
+        else { label.textContent = nextPath.join(" / "); wrap.remove(); }
+      };
+      list.append(item);
+    }
+  };
+  render({ 北京市: beijing, 广东省: province.广东省, 吉林省: jilin }, []);
+  render(beijing, ["北京市"]);
+  const result = await api.operate(target, "吉林省/长春市/朝阳区");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, ["吉林省", "长春市", "朝阳区"]);
+  assert.equal(label.textContent, "吉林省 / 长春市 / 朝阳区");
+});

@@ -33,8 +33,8 @@
   // 关键词先 normalize 好：本地匹配里每一对网页字段和简历字段都要查这张表。
   const SEMANTIC_KEYWORDS = FIELD_SEMANTICS.map((item) => ({ type: item.type, keywords: item.keywords.map(normalizeText) }));
   // 地区也可能指城市或区县。只按完整题目认国家，不能让 name="country" 覆盖题目。
-  const COUNTRY_FIELD = /^(?:请?选择)?(?:国家(?:或?地区)?|country(?:(?:or)?region)?)$/;
-  const CHINA_CHOICE_FIELD = /^(?:请?选择)?(?:国家(?:或?地区)?|国籍(?:地区)?|country(?:(?:or)?region)?|nationality)$/;
+  const COUNTRY_FIELD = /^(?:请?选择)?(?:国家(?:(?:或者?)?地区)?|country(?:(?:or)?region)?)$/;
+  const CHINA_CHOICE_FIELD = /^(?:请?选择)?(?:国家(?:(?:或者?)?地区)?|国籍(?:地区)?|country(?:(?:or)?region)?|nationality)$/;
   // 「联系方式」是泛称，可能要电话也可能要邮箱：只靠它认成电话的不作数，往后看（inferFieldSemantic）。
   const CONTACT_WORD = normalizeText("联系方式");
   const PHONE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "phone").keywords.filter((word) => word !== CONTACT_WORD);

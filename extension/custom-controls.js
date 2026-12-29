@@ -2104,21 +2104,36 @@
       const fits = (option, part) => [option.text, option.value].some(text => text != null && regions.matches(String(text), part));
       const crumb = dialog ? dialogBreadcrumb() : [];
       const active = dialog ? usable.filter(option => markChecked(option.mark, option.node)) : [];
-      const canJump = at => {
+      const optionLevel = option => {
+        for (const text of [option.text, option.value]) {
+          if (text == null) continue;
+          const resolved = regions.resolve(String(text));
+          const last = resolved?.path?.filter(part => !part.placeholder).at(-1);
+          if (last) return last.level;
+        }
+        return null;
+      };
+      const canJump = (part, at) => {
         if (!dialog) return true;
         const namedBefore = named.filter(item => item.at < at);
         if (!namedBefore.length) return true;
         if (crumb.length) {
-          return crumb.length === namedBefore.length && crumb.every((seg, i) => regions.matches(seg, namedBefore[i].part));
+          return crumb.length >= namedBefore.length && crumb.length <= named.length
+            && namedBefore.every((item, i) => regions.matches(crumb[i], item.part));
         }
         if (active.length) {
-          if (active.some(option => !namedBefore.some(item => fits(option, item.part)))) return false;
-          if (usable.some(option => fits(option, named[0].part)) && !active.some(option => fits(option, named[0].part))) return false;
+          if (namedBefore.some(item => usable.some(option => fits(option, item.part))
+            && !active.some(option => fits(option, item.part)))) return false;
+          if (active.some(option => {
+            if (namedBefore.some(item => fits(option, item.part))) return false;
+            const level = optionLevel(option);
+            return level !== null && level < part.level;
+          })) return false;
         }
         return true;
       };
       for (const { part, at } of named.slice().reverse()) {
-        if (!canJump(at)) continue;
+        if (!canJump(part, at)) continue;
         const hits = usable.filter(option => fits(option, part) && !named.some(other => other.part !== part && fits(option, other.part)));
         if (hits.length) return hits.length === 1 ? { option: hits[0], next: at + 1 } : { reason: 'ambiguous_option' };
       }

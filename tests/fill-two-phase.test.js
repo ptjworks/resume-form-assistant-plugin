@@ -769,6 +769,34 @@ test("an early select retry that disconnects before running preserves its origin
   assert.match(privateReport, /^reason: options_not_rendered$/m);
 });
 
+test("cancelling after settleAi before a queued early retry runs keeps public and private failures consistent", async (t) => {
+  const NATION = item("nation", "国籍", `<select id="nation" name="nation"><option value="">请选择</option><option value="cn">中国</option><option value="other">其他</option></select>`);
+  const resume = [["基本信息", "国籍", "中国"], ...RESUME];
+  const p = page(t, input("name", "姓名") + NATION + SLOW_GENDER, { resume });
+  const options = slowOptions(p);
+  const nation = p.w.document.getElementById("nation");
+  const observer = new p.w.MutationObserver(() => {
+    if (nation.value === "cn") {
+      observer.disconnect();
+      p.ui.cancel.onclick();
+    }
+  });
+  observer.observe(nation, { attributes: true });
+  const running = p.run();
+  assert.ok(await p.until(() => p.value("name") && options.opened > 0 && /AI 匹配中/.test(p.ui.fill.textContent), 8000));
+  p.worker.calls[0].reply();
+  const result = await running;
+  assert.equal(options.opened, 1);
+  assert.equal(result.filledCount, 2);
+  assert.equal(result.unfilledCount, 1);
+  assert.match(p.ui.diag.value, /没有发现选项/);
+  const { diagnosticsReport, privateReport } = await p.report();
+  assert.equal(lineOf(diagnosticsReport, "reasons"), "options_not_rendered=1");
+  assert.equal(privateReport.match(/\[未填字段 /g)?.length, 1);
+  assert.match(privateReport, /^label: 性别$/m);
+  assert.match(privateReport, /^reason: options_not_rendered$/m);
+});
+
 // 选项要等上面的题目选好才加载（上面那题要 AI）：AI 回来后按页面顺序，先选上面的，再试这一项。
 test("an early select whose options load after the AI's choice above it is tried again after that choice", async (t) => {
   const NATION = item("nation", "国籍", `<select id="nation" name="nation"><option value="">请选择</option><option value="cn">中国</option><option value="other">其他</option></select>`);
