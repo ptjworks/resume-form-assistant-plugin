@@ -290,6 +290,50 @@ for (const [key, value, allowed] of [
   });
 }
 
+test("country fields match across languages without taking a local place", () => {
+  const names = ["国家/地区", "国家地区", "国家", "Country/Region", "Country"];
+  for (const label of names) {
+    for (const key of names) {
+      const matches = helpers.buildRuleBasedMatches([
+        { fieldId: "place", label: "所在地区", name: "country" },
+        { fieldId: "nation", label }
+      ], [
+        { group: "基本信息", key: "期望地区", value: "深圳市" },
+        { group: "基本信息", key, value: "中国" }
+      ]);
+      assert.deepEqual(matches, [{ fieldId: "nation", value: "中国" }], label + " / " + key);
+    }
+  }
+});
+
+test("nationality stays available to the AI while China choice validation still applies", () => {
+  for (const label of ["国籍", "国籍/地区", "Nationality"]) {
+    const field = { fieldId: "nation", label, inputType: "select" };
+    const resume = { group: "基本信息", key: label, value: "中国" };
+    assert.equal(helpers.isChinaChoice(field, resume.value), true, label);
+    for (const choices of [[], options(["中国", "其他"])]) {
+      assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, options: choices }],
+        [resume, { ...resume, key: "国家/地区" }]), [], label);
+    }
+    assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, label: "国家/地区" }], [resume]), [], label);
+  }
+});
+
+test("region matching rejects non-country labels and experience or intent groups on either side", () => {
+  const country = { group: "基本信息", key: "国家/地区", value: "中国" };
+  const field = { fieldId: "nation", label: country.key, group: "基本信息" };
+  for (const label of ["地区", "办公地区", "期望地区", "面试地区", "学校地区", "居住地区", "所在地区", "Region", "Work country"]) {
+    assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, label, name: "country" }], [country]), [], label);
+    assert.deepEqual(helpers.buildRuleBasedMatches([field], [{ ...country, key: label }]), [], label);
+  }
+  assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, label: "期望地区", name: "regionName" }],
+    [country, { key: "姓名", value: "测试用户" }]), []);
+  for (const group of ["工作经历 1", "实习经历", "教育经历", "项目经历", "校园经历", "科研经历", "求职意向", "Work Experience"]) {
+    assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, group }], [country]), [], group);
+    assert.deepEqual(helpers.buildRuleBasedMatches([field], [{ ...country, group }]), [], group);
+  }
+});
+
 test("mainland choice: country labels and evidence stay scoped to the applicant", () => {
   const choose = (names, evidence, value = "China") => {
     const field = { fieldId: "cn", label: "国家/地区", inputType: "select", options: options(names) };

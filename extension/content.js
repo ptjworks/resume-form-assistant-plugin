@@ -5300,6 +5300,10 @@
           if (control >= 0) unfilledControls.splice(control, 1);
           const label = unfilledLabels.lastIndexOf(item.label);
           if (label >= 0) unfilledLabels.splice(label, 1);
+          if (item.privateEntry) {
+            const idx = privateUnfilled.indexOf(item.privateEntry);
+            if (idx >= 0) privateUnfilled.splice(idx, 1);
+          }
         }
         queue.push(...later);
         return null;
@@ -5648,7 +5652,8 @@
             // #402 先填时选项还没出来：照常记下没填上，AI 回来后再试一次（见 settleAi）。联动组的下一级会被挡住，不算。
             if (waitingAi && OPTIONS_LATE.has(reason) && fieldMeta?.cascadeGroup === undefined && early.includes(match)
               && unfilledLabels.length > labels) {
-              earlyRetry.push({ match, label: unfilledLabels[labels], control: unfilledControls[controls] });
+              earlyRetry.push({ match, label: unfilledLabels[labels], control: unfilledControls[controls],
+                privateEntry: privateUnfilled.length > privates ? privateUnfilled[privates] : null });
             }
           }
           if (fieldMeta?.cascadeGroup !== undefined) failedCascadeGroups.add(fieldMeta.cascadeGroup);

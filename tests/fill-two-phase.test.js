@@ -729,6 +729,22 @@ test("a custom select whose options were not there yet during the early fill is 
   assert.equal(lineOf(report, "filled"), "3");
   assert.equal(lineOf(report, "drop_reasons"), "-");
   assert.equal(p.sent.filter((type) => type === "FEEDBACK_AUTO").length, 0);
+  assert.doesNotMatch((await p.report()).privateReport, /\[未填字段 /);
+});
+
+test("a failed early select retry leaves just its final failure in private diagnostics", async (t) => {
+  const p = page(t, input("name", "姓名") + SLOW_GENDER + input("school", "毕业院校"));
+  const options = slowOptions(p, ["甲", "乙"]);
+  const running = p.run();
+  assert.ok(await p.until(() => options.opened > 0 && /AI 匹配中/.test(p.ui.fill.textContent), 8000));
+  options.loaded = true;
+  p.worker.calls[0].reply();
+  const result = await running;
+  assert.equal(result.unfilledCount, 1);
+  assert.equal(options.opened, 2);
+  const { privateReport } = await p.report();
+  assert.equal(privateReport.match(/\[未填字段 /g)?.length, 1);
+  assert.match(privateReport, /^reason: no_option_match$/m);
 });
 
 // 选项要等上面的题目选好才加载（上面那题要 AI）：AI 回来后按页面顺序，先选上面的，再试这一项。
@@ -787,6 +803,18 @@ test("an early select whose list is there but has no matching option is not trie
 // 期望薪资这类不这样复用，照旧交给 AI。
 const radios = (id, label, options) => `<fieldset class="form-item" id="${id}-item"><legend>${label}</legend>${options.map((option) =>
   `<label><input type="radio" name="${id}" value="${option}">${option}</label>`).join("")}</fieldset>`;
+
+test("the personal country fills early while an intent location remains available to the AI", async t => {
+  const resume = [["基本信息", "国家/地区", "中国"], ["求职意向", "期望城市", "深圳市"]];
+  const p = page(t, input("place", "期望地区") + input("country", "国家/地区"), { resume });
+  const running = p.run();
+  assert.ok(await p.until(() => p.worker.calls.length === 1 && p.value("country") === "中国"));
+  assert.equal(p.value("place"), "");
+  assert.deepEqual(p.worker.calls[0].labels, ["期望地区"]);
+  p.worker.calls[0].reply({ 期望地区: "深圳市" });
+  await running;
+  assert.equal(p.value("place"), "深圳市");
+});
 
 const countries = ["中国大陆", "中国香港", "中国澳门", "中国台湾", "其他"];
 const englishCountries = ["Mainland China", "Hong Kong", "Macau", "Taiwan", "Other"];

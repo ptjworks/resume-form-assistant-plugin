@@ -24,13 +24,15 @@
     { type: "id_type", keywords: ["证件类型", "证件种类", "idtype", "idcardtype"] },
     { type: "id_number", keywords: ["身份证", "证件号码", "证件号", "idnumber", "身份证号"] },
     { type: "hometown", keywords: ["籍贯", "生源地", "户口", "户籍", "nativeplace", "hometown", "hukou"] },
-    { type: "region", keywords: ["国家/地区", "国家地区", "country", "region", "地区"] },
     { type: "major", keywords: ["专业", "major"] },
     { type: "school", keywords: ["学校", "院校", "大学", "学院", "school", "university"] },
     { type: "degree", keywords: ["学历", "学位", "培养层次", "degree"] }
   ];
   // 关键词先 normalize 好：本地匹配里每一对网页字段和简历字段都要查这张表。
   const SEMANTIC_KEYWORDS = FIELD_SEMANTICS.map((item) => ({ type: item.type, keywords: item.keywords.map(normalizeText) }));
+  // 地区也可能指城市或区县。只按完整题目认国家，不能让 name="country" 覆盖题目。
+  const COUNTRY_FIELD = /^(?:请?选择)?(?:国家(?:或?地区)?|country(?:(?:or)?region)?)$/;
+  const CHINA_CHOICE_FIELD = /^(?:请?选择)?(?:国家(?:或?地区)?|国籍(?:地区)?|country(?:(?:or)?region)?|nationality)$/;
   // 「联系方式」是泛称，可能要电话也可能要邮箱：只靠它认成电话的不作数，往后看（inferFieldSemantic）。
   const CONTACT_WORD = normalizeText("联系方式");
   const PHONE_WORDS = SEMANTIC_KEYWORDS.find((item) => item.type === "phone").keywords.filter((word) => word !== CONTACT_WORD);
@@ -399,6 +401,7 @@
     // name、id 是程序用的标识（「ai:email」），不按指令截断。
     const parts = [...[field?.label, field?.ariaLabel, field?.placeholder].map(questionText),
       ...[field?.name, field?.idAttr].map((text) => String(text ?? "").normalize("NFKC"))];
+    if (COUNTRY_FIELD.test(normalizeText(parts.find(part => part.trim())))) return { type: "region" };
     for (const [at, part] of parts.entries()) {
       const haystack = normalizeText(part);
       // 只认号码题，不把「护照有效期」「是否有护照」当成号码。
@@ -408,6 +411,8 @@
       const type = (haystack && SEMANTIC_KEYWORDS.find((item) => (item.type !== "id_type" || choice)
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
         || (travel ? "id_number" : at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
+      // 地区题也不能再靠后面的 regionName 之类的标识猜成姓名。
+      if (!type && !contact && /地区|region|country/.test(haystack)) return { type: "" };
       if ((!type || type === "id_number") && ID_DETAIL_KEY.test(haystack) && !travel && !/身份证号|证件号|idnumber/.test(haystack)) return { type: "", idDetail: true };
       if (type === "id_number" && /号码?(?:有效期[至限]?|到期日|(?:签发|发证)(?:日期|机关))$/.test(haystack)) return { type: "", idDetail: true };
       if (!type || (contact && type !== "phone" && type !== "email")) continue;
@@ -2204,7 +2209,8 @@
       case "hometown":
         return isSameRegionTopic(resumeField, formField);
       case "region":
-        return keyText.includes("国家") || keyText.includes("地区");
+        return keyType() === "region" && [formField?.group, resumeField?.group].every(group =>
+          !sectionLabels(group).length && !/意向|期望|求职目标|job\s*(?:objective|preferences?|intent)/i.test(group));
       default:
         return false;
     }
@@ -2321,9 +2327,9 @@
   function isChinaChoice(field, value) {
     if (!["select", "radio"].includes(field?.inputType) || field.multiple || field.cascade || field.cascadeGroup !== undefined
       || !CHINA.test(countryName(value)) || personScope(fieldContextText(field)).length) return false;
-    // 「地区」还可能问籍贯、户口或现居地，不能只看 region 这个大类。
+    // 国籍不参与本地国家匹配，选项仍要按同一套规则核对。
     const label = questionText(field.label || field.ariaLabel || field.placeholder || field.name || field.idAttr);
-    return /^(?:请?选择)?(?:国家(?:或?地区)?|国籍(?:地区)?|country(?:(?:or)?region)?|nationality)$/.test(countryName(label));
+    return CHINA_CHOICE_FIELD.test(countryName(label));
   }
 
   function hasMainlandId(resumeFields) {

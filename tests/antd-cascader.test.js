@@ -103,3 +103,212 @@ test("a neighboring AntD 3 Select keeps a label with a slash as one option", t =
   assert.equal(selection.cascade, false);
   assert.deepEqual(Array.from(selection.texts), ["本科 / 学士"]);
 });
+
+function modal(t, { select = false, confirm = false, display, tabs = false } = {}) {
+  const h = form(t, { v4: true });
+  const target = select ? h.select : h.target;
+  const doc = target.element.ownerDocument;
+  const label = select ? target.root.querySelector(".ant-select-selection__rendered").appendChild(doc.createElement("div")) : h.label;
+  if (select) label.className = "ant-select-selection-selected-value";
+  const wrap = doc.createElement("div");
+  wrap.className = "ant-modal-wrap";
+  wrap.innerHTML = `<div role="dialog" class="ant-modal">
+    <button type="button" aria-label="Close"></button>
+    <div role="tablist"><div role="tab" aria-selected="true">海外</div><div class="ant-tabs-tab"><div role="tab" aria-selected="false">国内</div></div></div>
+    <aside></aside><main><div class="label-path"></div><section></section></main>
+    <footer><button type="button">取消</button>${confirm ? '<button type="button"><span>确定</span></button>' : ''}</footer></div>`;
+  const [close, cancel, ok] = wrap.querySelectorAll("button");
+  close.onclick = () => { h.clicks.push("close"); wrap.remove(); };
+  cancel.onclick = () => { h.clicks.push("cancel"); wrap.remove(); };
+  let pending = [];
+  const commit = () => { label.textContent = display ?? pending.join(" / "); wrap.remove(); };
+  if (ok) ok.onclick = () => { h.clicks.push("ok"); commit(); };
+  const render = (branch, path) => {
+    const list = wrap.querySelector(path.length ? "section" : "aside");
+    if (path.length) wrap.querySelector(".label-path").innerHTML =
+      path.map(name => `<span class="path-item">${name}</span>`).join("<span>/</span>");
+    list.replaceChildren();
+    for (const [name, children] of Object.entries(branch)) {
+      const item = doc.createElement("div");
+      item.textContent = name;
+      item.onclick = () => {
+        h.clicks.push(name);
+        pending = [...path, name];
+        if (children) doc.defaultView.setTimeout(() => render(children, pending), 30);
+        else if (!confirm) commit();
+      };
+      list.append(item);
+    }
+  };
+  const mainland = () => {
+    render({ ...province, 北京市: districts }, []);
+    render(districts, ["北京市"]);
+  };
+  const [other, domestic] = wrap.querySelectorAll('[role="tab"]');
+  if (tabs) {
+    render({ 英国: null, 法国: null }, []);
+    other.onclick = () => h.clicks.push("other");
+    domestic.onclick = () => { h.clicks.push("国内"); doc.defaultView.setTimeout(mainland, 25); };
+  } else {
+    wrap.querySelector('[role="tablist"]').remove();
+    mainland();
+  }
+  (select ? target.root : target.element).onclick = () => doc.body.append(wrap);
+  return { ...h, target, label, wrap, doc };
+}
+
+for (const [name, value, options, expected] of [
+  ["preselected province", "北京/海淀", {}, ["海淀区"]],
+  ["short preselected province", "北京/海淀", { display: "国内 / 北京 / 海淀区" }, ["海淀区"]],
+  ["short province and city", home, { display: "国内 / 广东 / 深圳 / 南山区" }, home.split("/")],
+  ["switch province", home, { display: "国内 / 广东省 / 深圳市 / 南山区" }, home.split("/")],
+  ["switch tab and confirm", home, { tabs: true, confirm: true, display: "中国大陆 / 广东省 / 深圳市 / 南山区" }, ["国内", ...home.split("/"), "ok"]],
+  ["Select", home, { select: true }, home.split("/")]
+]) {
+  test(`modal region picker verifies the committed path after blur: ${name}`, async t => {
+    const { api, target, clicks, label, wrap, doc } = modal(t, options);
+    const result = await api.operate(target, value);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.observed.popupRole, "component");
+    assert.deepEqual(clicks, expected);
+    assert.equal(wrap.isConnected, false);
+    doc.body.appendChild(doc.createElement("input")).focus();
+    assert.equal(api.check(target).ok, true);
+    label.textContent = "";
+    assert.equal(api.check(target).reason, "value_reverted");
+  });
+}
+
+test("modal region picker rejects a different district, merged levels and repeated country prefixes", async t => {
+  for (const display of ["国内 / 广东省 / 深圳市 / 福田区", "国内 / 广东 / 深圳 / 福田区",
+    "国内 / 中国 / 广东省 / 深圳市 / 南山区", "国内 / 广东省深圳市南山区"]) {
+    const { api, target, clicks } = modal(t, { display });
+    assert.equal((await api.operate(target, home)).reason, "selection_not_committed", display);
+    assert.deepEqual(clicks, home.split("/"));
+  }
+});
+
+test("a modal referenced by aria-controls still uses the region picker inside an existing dialog", async t => {
+  const { api, target, doc, wrap, clicks } = modal(t);
+  const formDialog = doc.querySelector("form");
+  formDialog.setAttribute("role", "dialog");
+  wrap.id = target.element.getAttribute("aria-controls");
+  const result = await api.operate(target, "北京/海淀");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, ["海淀区"]);
+  assert.equal(formDialog.isConnected, true);
+});
+
+test("modal region picker waits for loading and ignores breadcrumb copies", async t => {
+  const { api, target, clicks, wrap, doc } = modal(t);
+  const panel = wrap.querySelector("main");
+  panel.setAttribute("aria-busy", "true");
+  panel.querySelector("section").replaceChildren();
+  target.element.addEventListener("click", () => doc.defaultView.setTimeout(() => {
+    panel.removeAttribute("aria-busy");
+    const leaf = doc.createElement("div");
+    leaf.textContent = "海淀区";
+    leaf.onclick = () => { clicks.push("海淀区"); doc.querySelector(".ant-select-selection-item").textContent = "北京市 / 海淀区"; wrap.remove(); };
+    panel.querySelector("section").append(leaf);
+  }, 210));
+  const result = await api.operate(target, "北京/海淀");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, ["海淀区"]);
+});
+
+for (const [name, value, options, extra] of [
+  ["unrecognized cascade", "甲/乙", {}, ""],
+  ["unrecognized select", "甲", { select: true }, "<div>甲</div>"],
+  ["multiple choices", home, { select: true }, '<input type="checkbox">'],
+  ["multiple cascade", home, {}, '<div aria-multiselectable="true"></div>']
+]) {
+  test(`unsupported modal picker cancels only the new dialog: ${name}`, async t => {
+    const { target, api, clicks, wrap, doc } = modal(t, options);
+    const old = doc.createElement("div");
+    old.setAttribute("role", "dialog");
+    old.innerHTML = '<button type="button">取消</button>';
+    old.querySelector("button").onclick = () => clicks.push("old");
+    doc.body.append(old);
+    wrap.querySelector("main").insertAdjacentHTML("beforeend", extra);
+    const result = await api.operate(target, value);
+    assert.equal(result.reason, "unsupported_control");
+    assert.equal(result.observed.popupRole, "component");
+    assert.deepEqual(clicks, ["cancel"]);
+    assert.equal(wrap.isConnected, false);
+  });
+}
+
+test("modal region picker with no matching tab uses the close button", async t => {
+  const { api, target, clicks, wrap } = modal(t, { tabs: true });
+  wrap.querySelector("footer").remove();
+  assert.equal((await api.operate(target, "香港")).reason, "no_option_match");
+  assert.deepEqual(clicks, ["close"]);
+  assert.equal(wrap.isConnected, false);
+});
+
+test("a fixed dialog switches to the matching regional group", async t => {
+  const { api, target, clicks, wrap, label } = modal(t, { tabs: true });
+  wrap.className = "picker-dialog";
+  wrap.style.position = "fixed";
+  wrap.firstElementChild.removeAttribute("role");
+  wrap.firstElementChild.removeAttribute("class");
+  const tab = wrap.querySelector('[aria-selected="false"]');
+  tab.textContent = "港澳台";
+  tab.onclick = () => {
+    clicks.push(tab.textContent);
+    const list = wrap.querySelector("aside");
+    list.innerHTML = "<div>香港</div><div>澳门</div>";
+    list.firstElementChild.onclick = () => { clicks.push("香港"); label.textContent = "香港"; wrap.remove(); };
+  };
+  assert.equal((await api.operate(target, "香港")).ok, true);
+  assert.deepEqual(clicks, ["港澳台", "香港"]);
+});
+
+test("a modal still loading at the deadline is cancelled without selecting stale options", async t => {
+  const { api, target, clicks, wrap } = modal(t);
+  wrap.querySelector("main").className = "ant-spin ant-spin-spinning";
+  assert.equal((await api.operate(target, home)).reason, "options_timeout");
+  assert.deepEqual(clicks, ["cancel"]);
+  assert.equal(wrap.isConnected, false);
+});
+
+test("ambiguous confirmation cannot commit a modal selection", async t => {
+  const { api, target, clicks, wrap, doc } = modal(t, { confirm: true });
+  const extra = doc.createElement("button");
+  extra.textContent = "确认";
+  extra.onclick = () => clicks.push("extra");
+  wrap.querySelector("footer").append(extra);
+  assert.equal((await api.operate(target, "北京/海淀")).reason, "selection_not_committed");
+  assert.deepEqual(clicks, ["海淀区", "cancel"]);
+  assert.equal(wrap.isConnected, false);
+});
+
+test("cancellation during a modal selection prevents further clicks including cleanup", async t => {
+  const { api, target, clicks, wrap } = modal(t, { confirm: true });
+  const result = await api.operate(target, "北京/海淀", { isCurrent: () => !clicks.length });
+  assert.equal(result.reason, "cancelled");
+  assert.deepEqual(clicks, ["海淀区"]);
+  assert.equal(wrap.isConnected, true);
+});
+
+test("two new dialogs are ambiguous and neither is touched", async t => {
+  const { api, target, clicks, wrap, doc } = modal(t);
+  const second = wrap.cloneNode(true);
+  target.element.addEventListener("click", () => doc.body.append(second));
+  assert.equal((await api.operate(target, home)).reason, "ambiguous_popup");
+  assert.deepEqual(clicks, []);
+  assert.ok(wrap.isConnected && second.isConnected);
+});
+
+test("a stock dropdown appearing shortly after a dialog takes precedence", async t => {
+  const { api, target, clicks, wrap, doc, wire } = modal(t);
+  wire(province);
+  const openMenu = target.element.onclick;
+  target.element.onclick = () => {
+    doc.body.append(wrap);
+    doc.defaultView.setTimeout(openMenu, 50);
+  };
+  assert.equal((await api.operate(target, home)).ok, true);
+  assert.deepEqual(clicks, home.split("/"));
+  assert.equal(wrap.isConnected, true);
+});

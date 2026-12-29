@@ -77,7 +77,9 @@
   const GENERIC_PROMPT = /^请(?:在|从)左(?:侧|边)选择/;
   // 搜索时列表上面的「搜索结果3个」。后台搜索（北森学校名称）的结果回来之前是「搜索结果0个」。
   const GENERIC_RESULT_COUNT = /^搜索结果\s*\d+\s*个$/;
-  const BREADCRUMB_CLASS = /breadcrumb/i;
+  const BREADCRUMB_CLASS = /breadcrumb|(?:^|[\s_-])(?:label[-_]path|path[-_]item)(?:$|[\s_-])/i;
+  const REGION_TABS = '[role="tab"], .ant-tabs-tab';
+  const DIALOG_SETTLE_MS = 150;
   // 加载图标：类名以 loading 结尾（北森 psd_page-loading），自己不带文字。lazyloading、loading-done 不算。
   const LOADING_TOKEN = /(?:^|[-_])loading$/i;
   // 带月份的日期：通用路径分不清日历格子，交给日期操作或不填。
@@ -121,6 +123,13 @@
     }
     return null;
   }
+  function visibleDialogs(info, h) {
+    const doc = info.el.ownerDocument, selector = antd(doc, DIALOGS);
+    const candidates = doc.querySelectorAll(`${selector}, [class*="modal" i], [class*="dialog" i], [class*="drawer" i]`);
+    return Array.from(candidates).filter(node => !node.contains(info.root)
+      && (node.matches(selector) || (node.firstElementChild && doc.defaultView.getComputedStyle(node).position === 'fixed'
+        && dialogOf(node.firstElementChild) === node)) && h.visible(node));
+  }
   // 在对话框里、控件旁边按一下：控件外面最近的一层，不是输入框、按钮、链接这类会响应的元素。
   function pressSpot(root, dialog) {
     for (let current = root.parentElement; current && dialog.contains(current); current = current.parentElement) {
@@ -141,6 +150,18 @@
   // #429 地区路径：显示文字里的分隔符（核对时去掉），最前面可以有的国家一级。
   const PATH_SEPARATORS = /[\s\u3000/／>＞→\-－—·•,，、|｜]+/g;
   const COUNTRY_NAMES = /^(?:中国|中国大陆|中华人民共和国)$/;
+  const domesticGroup = text => text === '国内' || COUNTRY_NAMES.test(text);
+  function dialogRegionMatches(values, chosen, reached, regions) {
+    // 已展开的上级可能没点过。只认点击路径或实际走到的路径，允许前面带一个分组名。
+    const parts = values.join('/').split(PATH_SEPARATORS).filter(Boolean);
+    if (domesticGroup(parts[0])) parts.shift();
+    if (!parts.length) return false;
+    const labels = chosen.join('/').split(PATH_SEPARATORS).filter(Boolean);
+    if (domesticGroup(labels[0])) labels.shift();
+    if (parts.length === labels.length && parts.every((part, index) => part === labels[index])) return true;
+    const matches = path => parts.length === path.length && parts.every((part, index) => regions.matches(part, path[index]));
+    return matches(reached) || matches(reached.filter(part => !part.placeholder));
+  }
   // 通用路径点了名字以后，新冒出来的下一级要这么久不变才算画好了（一项一项往上加的列表不能只读到前几项）。
   const DRILL_STEADY_MS = 120;
   // arrow、caret 只认在词头的（arrow-icon、el-icon-arrow-right、iconArrow），「narrow」这类不算。
@@ -666,11 +687,9 @@
   // 列表周围的字（见 GENERIC_COUNTER）认弹层时照样算上：左侧还在加载时，点开后只看得到右侧这一栏。
   // 比对和诊断里的「有没有选项」不算它们，免得空列表算成有选项、和同名的真选项撞成歧义。
   function layerWord(option, popup) {
-    if (GENERIC_PROMPT.test(option.full) || GENERIC_RESULT_COUNT.test(option.full)) return true;
+    if (GENERIC_PROMPT.test(option.full) || GENERIC_RESULT_COUNT.test(option.full) || /^[/／>＞→]+$/.test(option.full)) return true;
     // 列表为空时左侧一栏只剩面包屑，条目往上合并会把它整个装进来：条目里的字全是面包屑的也算。
-    const crumb = option.node.querySelector('[class*="breadcrumb" i]');
-    if (crumb && trim(crumb.textContent) === option.full) return true;
-    for (let node = option.node; node && node !== popup; node = node.parentElement) {
+    for (let node = option.mark ? option.node : option.target; node && node !== popup; node = node.parentElement) {
       if (BREADCRUMB_CLASS.test(node.getAttribute('class') || '') || GENERIC_COUNTER.test(trim(node.textContent))) return true;
     }
     return false;
@@ -1737,6 +1756,7 @@
     const ariaTypeAhead = ariaInput && [info.combo, ariaInput].some(node => ['list', 'both'].includes(node.getAttribute('aria-autocomplete'))) ? ariaInput : null;
     const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList()
       || (info.library === 'boss' && info.root.classList.contains('ui-select-visible'));
+    const beforeDialogs = !alreadyOpen && !calendarWanted && !info.freeText ? new Set(visibleDialogs(info, h)) : null;
     state.clickedAt = Date.now();
     if (!alreadyOpen) {
       const reason = clickTrigger(ctx, info, h);
@@ -1761,9 +1781,24 @@
         && (info.library !== 'element' || !staleLayer(node, info)));
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
+    // 下拉优先。对话框的外壳和内容算同一层，等一小段时间，免得抢在异步下拉前面。
+    let pendingDialog = null, dialogSince = 0;
+    const findLayer = () => {
+      const opened = findOpened();
+      // aria-controls 有时指向对话框本身。仅靠位置认出的通用列表也可能只是对话框里的一栏。
+      if (!beforeDialogs || opened?.reason || (opened && !opened.layer && !opened.popup.matches(antd(doc, DIALOGS)))) return opened;
+      const added = visibleDialogs(info, h).filter(node => !beforeDialogs.has(node));
+      if (opened && !added.some(node => node.contains(opened.popup))) return opened;
+      const outer = added.filter(node => !added.some(other => other !== node && other.contains(node)));
+      const candidate = outer.length > 1 ? { reason: 'ambiguous_popup' } : outer.length ? { popup: outer[0], dialog: true } : null;
+      if (candidate?.popup !== pendingDialog?.popup || candidate?.reason !== pendingDialog?.reason) dialogSince = Date.now();
+      pendingDialog = candidate;
+      return Date.now() - dialogSince >= DIALOG_SETTLE_MS ? candidate : null;
+    };
     // ARIA 联想框也可能在点击后异步加载列表。等完通常的打开时间，再试输入查询词。
-    let opened = await h.waitUntil(ctx, doc.documentElement, findOpened, Boolean,
+    let opened = await h.waitUntil(ctx, doc.documentElement, findLayer, Boolean,
       info.freeText ? Math.min(FREE_TEXT_OPEN_MS, h.timeoutMs ?? FREE_TEXT_OPEN_MS) : undefined);
+    if (opened.reason === 'verification_timeout' && pendingDialog) opened = { value: pendingDialog };
     // 通用路径和 AntD：点开后没有弹层、输入框又能打字（学校、专业这类边输边搜的下拉）：输入要找的值再等弹层。
     // AntD 的输入框在组件根里（3.x 点开后才显示）；AntD 的 combobox 模式输入就是改值，不这样做（AutoComplete 按联想框打字）。
     // 联想框（#404 51job 的 el-autocomplete）聚焦后没弹建议：像打字一样输入要填的字，再等它自己的建议框。
@@ -1811,21 +1846,28 @@
     info.popup = popup;
     // #497 诊断：点开（或先输入）到认出弹层用了多久。
     state.openMs = alreadyOpen ? 0 : Date.now() - state.clickedAt;
-    const role = popup.getAttribute('role');
+    const dialog = opened.value.dialog ? popup : null;
+    const role = dialog ? 'component' : popup.getAttribute('role');
     // hasOptions（#301 诊断）在下面读第一层列表时才写，见那里的说明；没读到列表就不写。
     ctx.observed = { library: info.library, popupRole: ['listbox', 'tree', 'menu'].includes(role) ? role : 'component' };
+    if (dialog) {
+      state.openedDialog = dialog;
+      if (!region) region = regions?.resolve?.(wholeValue);
+    }
     const multiplePopup = () => popup.getAttribute('aria-multiselectable') === 'true'
       || Boolean(popup.querySelector('[aria-multiselectable="true"]'))
       || (info.library === 'element' && (popup.matches('.el-select-dropdown.is-multiple')
         || Boolean(popup.querySelector('.el-select-dropdown.is-multiple'))));
     // Element Plus 的多选没选东西时组件上看不出是多选，点开才看得出（弹层带 is-multiple）：交给 pickMultiple，弹层已经开着。
-    if (multiplePopup() && !info.cascade && !typedFirst && ['antd', 'element'].includes(info.library)) {
-      info.multiple = true;
-      return await pickMultiple(ctx, raw, h, info, state, popup);
+    if (!dialog && multiplePopup()) {
+      if (!info.cascade && !typedFirst && ['antd', 'element'].includes(info.library)) {
+        info.multiple = true;
+        return await pickMultiple(ctx, raw, h, info, state, popup);
+      }
+      return { reason: 'unsupported_control' };
     }
-    if (multiplePopup()) return { reason: 'unsupported_control' };
     // 通用路径点开的是日历（北森 phoenix-date-picker）：格子分不清年月日，不当成选项列表去匹配。
-    if (info.library === 'generic' && looksCalendar(ctx.popup, popup, h)) {
+    if (!dialog && info.library === 'generic' && looksCalendar(ctx.popup, popup, h)) {
       return calendarWanted ? await pickDate(ctx, desired[0], h, ctx.popup, info) : { reason: 'unsupported_control' };
     }
     // 要填日期，点开的却不是日历：不按文字去匹配列表。
@@ -1836,7 +1878,7 @@
     const linkedSearch = ariaTypeAhead && safeSearch(ariaTypeAhead) && h.visible(ariaTypeAhead) ? ariaTypeAhead : null;
     const searchInput = linkedSearch || candidates.find(input => safeSearch(input) && h.visible(input) && (info.library !== 'boss'
       || input.matches('input.ui-select-input, .select-dropdown-search input')));
-    const searchable = !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === 'generic' || info.library === 'boss'
+    const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === 'generic' || info.library === 'boss'
       || (info.library === 'element' && info.root.contains(searchInput) && safeSearch(searchInput))
       || info.combo.getAttribute('aria-autocomplete') === 'list' || searchInput.getAttribute('aria-autocomplete') === 'list'
       || searchInput.getAttribute('role') === 'searchbox' || searchInput.type === 'search'
@@ -1886,8 +1928,12 @@
     const spinnerShown = () => info.library === 'generic' && Boolean(ctx.popup?.isConnected)
       && Array.from(ctx.popup.querySelectorAll('[class]')).some(node => !trim(node.textContent)
         && String(node.getAttribute('class')).split(/\s+/).some(token => LOADING_TOKEN.test(token)) && h.visible(node) && !faded(node));
+    const dialogLoading = () => dialog?.isConnected && Array.from(dialog.querySelectorAll('[aria-busy="true"], [class*="spin" i], [class*="loading" i]'))
+      .some(node => (node.getAttribute('aria-busy') === 'true' || Array.from(node.classList).some(token => SPINNER_TOKEN.test(token)))
+        && h.visible(node) && !faded(node));
     const loading = () => {
       const now = info.combo.getAttribute('aria-busy') === 'true' || popup.getAttribute('aria-busy') === 'true' || spinnerShown()
+        || dialogLoading()
         || (info.library === 'boss' && Array.from(popup.querySelectorAll('.ui-dropdown-loading')).some(h.visible));
       // #497 诊断：等选项时见过加载的样子，也算后台加载。
       if (now) state.sawLoading = true;
@@ -1903,7 +1949,12 @@
     // 不再往下点，按失败收起弹层，报两级选择不支持。至少多出两项才算，免得把选中后出现的勾、计数当成下一级；
     // 和见过的选项同在一个列表里的不算（搜索框清空后列表回到第一屏或整张列表，「已选」栏的标题和删除）。
     // 要持续 NEXT_LEVEL_MS：收起前重画一下列表、随后显示所选的，不算。联想输入框不是两级选择。
-    const layerOptions = () => ctx.popup?.isConnected && h.visible(ctx.popup) ? options(ctx.popup, info, 0, h) : null;
+    const layerOptions = () => {
+      if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
+      if (!dialog) return options(ctx.popup, info, 0, h);
+      const excluded = antd(dialog, `${REGION_TABS}, [role="tablist"], header, footer, [role="heading"], .ant-modal-title, button, [role="button"]`);
+      return genericOptions(dialog, h).filter(option => !layerWord(option, dialog) && !option.target.closest(excluded));
+    };
     let shownBefore = null, freshSince = 0;
     const freshLevel = () => {
       if (!shownBefore) return false;
@@ -1932,6 +1983,10 @@
         || (state.searchInput && info.combo.contains(state.searchInput)
           && (!bossValueInput(info)?.value || bossValueInput(info).value === bossBefore)))) return false;
       const values = selectedTexts(info);
+      if (dialog) {
+        if ((dialog.isConnected && h.visible(dialog)) || !values?.length || !chosenLabels.length) return false;
+        return dialogRegionMatches(values, chosenLabels, region.path.slice(0, regionAt), regions);
+      }
       if (values === null && info.freeText && info.library === 'aria') {
         return chosenLabels.length === 1 && (!picking || collapsed()) && h.helpers.normalizeText(info.el.value) === h.helpers.normalizeText(chosenLabels[0]);
       }
@@ -1994,7 +2049,7 @@
       // 网站的写法和全名、简称都不一样（「新疆维吾尔族自治区」）：和原来一样，正好一项包含它或被它包含才算。
       // 哪一种写法对上了几项，就报几项都对得上，不再换一种写法去试。
       for (const name of [parts[at].name, ...parts[at].aliases]) {
-        const loose = match(usable, name, h.helpers);
+        const loose = match(usable, name, h.helpers, Boolean(dialog));
         if (loose.option) return { option: loose.option, next: at + 1 };
         if (loose.reason === 'ambiguous_option') return loose;
       }
@@ -2018,7 +2073,7 @@
     // 通用路径的地区级联（北森分类选择器：点名字进下一级，点圆圈才选中，最后点「确定」；Moka 这类：点了冒出新的一列）。
     // 不是最后一级的点名字，等新冒出来的选项（下一级）；等不到就是网站只到这一级，把这一项当最后一级选。
     // 最后一级点圆圈（没有圆圈的点名字）。第一列里找不到（列表不全）时在弹层的搜索框里搜，见 searchRegion。
-    const layerList = () => ctx.popup?.isConnected && h.visible(ctx.popup) ? options(ctx.popup, info, 0, h) : [];
+    const layerList = () => layerOptions() || [];
     const nameTarget = option => {
       let target = option.node;
       for (;;) {
@@ -2089,10 +2144,39 @@
       }
       return { reason: 'no_option_match' };
     };
-    const drillGeneric = async first => {
+    const startDrill = first => {
       // 列表里正好有一项就是要填的整段（选项写着「广东省深圳市南山区」）：直接选它，不按地区拆。
       const whole = first.filter(option => !option.disabled && [option.text, option.value].some(text => text != null && sameText(String(text), wholeValue)));
-      let step = whole.length === 1 ? { option: whole[0], next: region.path.length, final: true } : whole.length ? { reason: 'ambiguous_option' } : regionStart(first);
+      return whole.length === 1 ? { option: whole[0], next: region.path.length, final: true } : whole.length ? { reason: 'ambiguous_option' } : regionStart(first);
+    };
+    const unsupportedDialog = () => !region || multiplePopup() || dialog.matches('[role="alertdialog"]')
+      || dialog.querySelector('[role="alertdialog"], input[type="checkbox"], [role="checkbox"], select[multiple]');
+    const switchRegionTab = async first => {
+      const selector = antd(dialog, REGION_TABS);
+      const province = region.path[0];
+      const special = /^(?:香港|澳门|台湾)/.test(province.name);
+      const tabs = Array.from(dialog.querySelectorAll(selector)).filter(tab => {
+        if (!h.visible(tab) || tab.querySelector(selector) || tab.closest(antd(tab, '[aria-selected="true"], .ant-tabs-tab-active, [aria-disabled="true"], .ant-tabs-tab-disabled'))) return false;
+        const label = trim(tab.textContent);
+        return regions.matches(label, province) || (special ? label === '港澳台' : domesticGroup(label));
+      });
+      if (tabs.length !== 1) return { reason: tabs.length ? 'ambiguous_option' : 'no_option_match' };
+      const before = first.map(optionKey).join('\n');
+      const reason = h.click(tabs[0], ctx);
+      if (reason) return { reason };
+      const next = await h.waitUntil(ctx, doc.documentElement, () => {
+        if (loading()) return null;
+        if (unsupportedDialog()) return { reason: 'unsupported_control' };
+        const list = layerList();
+        if (!list.length || list.map(optionKey).join('\n') === before) return null;
+        const step = startDrill(list);
+        return step.reason === 'no_option_match' ? null : step;
+      }, Boolean);
+      return next.reason === 'verification_timeout' ? { reason: 'no_option_match' } : next.value || next;
+    };
+    const drillGeneric = async first => {
+      let step = startDrill(first);
+      if (dialog && step.reason === 'no_option_match') step = await switchRegionTab(first);
       if (!step.option && step.reason !== 'ambiguous_option' && searchable && !searchDone) step = await searchRegion();
       if (!step.option) return { reason: step.reason || 'no_option_match' };
       const itemSig = item => `${item.full}\0${Boolean(activeMark(item, ctx.popup))}\0${disabledMark(item.mark, markLimit(item, ctx.popup))}`;
@@ -2152,7 +2236,7 @@
           // 没有下一级：网站只到这一级（还在加载的不算）。有圆圈的还要点圆圈；没有圆圈的点名字就选上了。
           // 弹层一直开着、只是等不到新选项时，可能是下一级加载得慢：这一项带着有下级的样子（展开箭头这类）就照等待下一级选项超时报，
           // 不把它当成要填的选上；不带的（只列省的平铺列表）当网站只到这一级。点了名字弹层就收起的，是网站自己收下了，照下面核对。
-          if (loading() || (next.reason && expandable(option))) return { reason: 'cascade_timeout' };
+          if (loading() || (next.reason && (dialog || expandable(option)))) return { reason: 'cascade_timeout' };
           const current = option.node.isConnected ? option : layerList().find(item => optionKey(item) === optionKey(option));
           const leaf = current || option;
           if (step.pass || disabledMark(leaf.mark, markLimit(leaf, ctx.popup))) return { reason: 'no_option_match' };
@@ -2164,6 +2248,7 @@
           }
           return {};
         }
+        if (dialog && unsupportedDialog()) return { reason: 'unsupported_control' };
         step = regionStep(next.value, regionAt, 1);
         if (!step.option) return { reason: step.reason };
       }
@@ -2221,6 +2306,20 @@
       return {};
     };
     for (let level = 0; region ? regionAt < region.path.length && level < 8 : level < desired.length; level++) {
+      if (dialog) {
+        const ready = await h.waitUntil(ctx, doc.documentElement, () => {
+          if (loading()) return null;
+          if (unsupportedDialog()) return { reason: 'unsupported_control' };
+          const list = layerList();
+          return list.length || dialog.querySelector(antd(dialog, REGION_TABS)) ? { list } : null;
+        }, Boolean);
+        if (ready.reason) return { reason: ready.reason === 'verification_timeout' ? 'options_timeout' : ready.reason };
+        if (ready.value.reason) return ready.value;
+        ctx.observed.hasOptions = ready.value.list.length > 0;
+        const drilled = await drillGeneric(ready.value.list);
+        if (drilled.reason) return drilled;
+        break;
+      }
       // 通用路线：第一次点开时选项常常还在从网站后台加载（金发民族：左侧只有加载图标，右侧「已选」栏已经画出来），
       // 等加载图标消失、列表连续 300ms 不变再判断有没有要的选项；一直在变或一直为空，等满后再改用搜索框。
       const generic = info.library === 'generic';
@@ -2404,13 +2503,14 @@
     }
     const settled = () => accepted() ? 'accepted' : nextLevel() ? 'next' : '';
     // 「勾选 + 确定」式选择框：点了选项、组件上还没显示出来，就点弹层里唯一的「确定」。
-    if (info.library === 'generic') {
+    if (dialog || info.library === 'generic') {
       const quick = await h.waitUntil(ctx, doc.documentElement, settled, Boolean, 400);
       if (quick.reason && quick.reason !== 'verification_timeout') return { reason: quick.reason };
       if (quick.value === 'next') return { reason: 'cascade_unsupported' };
       const layer = ctx.popup?.isConnected ? ctx.popup : popup;
       // 已经冒出下一级选项时不点「确定」：只选了第一级就确定，页面会收下半截的值。
-      const confirm = quick.reason && !freshLevel() && layer?.isConnected && h.visible(layer) ? confirmButton(layer, h) : null;
+      if (dialog?.isConnected && h.visible(dialog) && unsupportedDialog()) return { reason: 'unsupported_control' };
+      const confirm = quick.reason && !freshLevel() && layer?.isConnected && h.visible(layer) && !(dialog && loading()) ? confirmButton(layer, h) : null;
       if (confirm) { const reason = h.click(confirm, ctx, true); if (reason) return { reason }; }
     }
     const committed = await h.waitUntil(ctx, doc.documentElement, settled, Boolean);
@@ -2793,6 +2893,14 @@
     });
     return buttons.length === 1 ? buttons[0] : null;
   }
+  async function dismissPickerDialog(dialog, ctx, h) {
+    const gone = () => !dialog.isConnected || !h.visible(dialog);
+    for (const action of ['cancel', 'close']) {
+      if (gone() || h.stop(ctx)) break;
+      const dismiss = dialogButton(dialog, action, h);
+      if (dismiss && !h.click(dismiss, ctx)) await h.waitUntil(ctx, dialog.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+    }
+  }
   function dialogOptions(dialog, h) {
     const rows = dialog.querySelectorAll('[role="option"], .school-list > .school-item, ul > li, ol > li, .search-results > .item, .result-list > .item');
     return Array.from(rows).filter(node => h.visible(node) && !node.closest('a[href], button, [role="button"]'))
@@ -2980,13 +3088,7 @@
       return saved.reason ? saved : { text: match.text };
     } finally {
       if (opening.value.some(layer => !gone(layer))) ctx.options.beforeDismiss?.();
-      for (const layer of opening.value) {
-        for (const action of ['cancel', 'close']) {
-          if (gone(layer)) break;
-          const dismiss = dialogButton(layer, action, h);
-          if (dismiss && !h.click(dismiss, cleanup)) await h.waitUntil(cleanup, doc.documentElement, () => gone(layer), Boolean, POPUP_LEAVE_MS);
-        }
-      }
+      for (const layer of opening.value) await dismissPickerDialog(layer, cleanup, h);
     }
   }
   // #301 #417 只读文本框写不上（智联 Element 的 el-input 配网页自己的选择器）时，收起聚焦它时网页打开的对话框或浮层。
@@ -3091,7 +3193,13 @@
         // YUI 联想框没选成：失焦时它自己收起建议框；窗口不在前台时 blur() 不派发事件，就补一个 blur 给它。
         // 不按 Esc：会冒泡到外层对话框（#395）。
         if (info?.library === 'yui' && ctx.popup?.isConnected && h.visible(ctx.popup) && !h.stop(ctx)) info.el.dispatchEvent(new info.el.ownerDocument.defaultView.FocusEvent('blur'));
-        if ((['generic', 'element', 'boss', 'iview'].includes(info?.library) || outcome.reason === 'cascade_unsupported') && ctx.popup?.isConnected && h.visible(ctx.popup) && !h.stop(ctx)) {
+        if (state.openedDialog) {
+          const dialog = state.openedDialog;
+          if (dialog.isConnected && h.visible(dialog) && !h.stop(ctx)) {
+            ctx.options.beforeDismiss?.();
+            await dismissPickerDialog(dialog, ctx, h);
+          }
+        } else if ((['generic', 'element', 'boss', 'iview'].includes(info?.library) || outcome.reason === 'cascade_unsupported') && ctx.popup?.isConnected && h.visible(ctx.popup) && !h.stop(ctx)) {
           const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
           const dialog = dialogOf(info.root);
           if (dialog) {
@@ -3111,7 +3219,7 @@
       const own = ['generic', 'boss', 'iview'].includes(state.info?.library)
         || (outcome?.reason && ['antd', 'element'].includes(state.info?.library)) ? state.info.popup : null;
       const gone = () => !own.isConnected || !h.visible(own);
-      if (own && !gone()) await h.waitUntil(ctx, state.info.el.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+      if (!state.openedDialog && own && !gone()) await h.waitUntil(ctx, state.info.el.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
     }
   }
   function visiblePopups(target, visible) {
