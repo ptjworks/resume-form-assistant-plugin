@@ -152,15 +152,16 @@
   const COUNTRY_NAMES = /^(?:中国|中国大陆|中华人民共和国)$/;
   const domesticGroup = text => text === '国内' || COUNTRY_NAMES.test(text);
   function dialogRegionMatches(values, chosen, reached, regions) {
-    // 已展开的上级可能没点过。只认点击路径或实际走到的路径，允许前面带一个分组名。
+    // 已展开的上级可能没点过。跳过上级时必须核对完整层级，不能只凭末级同名放行；允许最前面带一个分组名。
     const parts = values.join('/').split(PATH_SEPARATORS).filter(Boolean);
     if (domesticGroup(parts[0])) parts.shift();
-    if (!parts.length) return false;
+    const named = reached.filter(part => !part.placeholder);
+    if (!parts.length || !named.length) return false;
     const labels = chosen.join('/').split(PATH_SEPARATORS).filter(Boolean);
     if (domesticGroup(labels[0])) labels.shift();
-    if (parts.length === labels.length && parts.every((part, index) => part === labels[index])) return true;
+    if (labels.length >= named.length && parts.length === labels.length && parts.every((part, index) => part === labels[index])) return true;
     const matches = path => parts.length === path.length && parts.every((part, index) => regions.matches(part, path[index]));
-    return matches(reached) || matches(reached.filter(part => !part.placeholder));
+    return matches(reached) || matches(named);
   }
   // 通用路径点了名字以后，新冒出来的下一级要这么久不变才算画好了（一项一项往上加的列表不能只读到前几项）。
   const DRILL_STEADY_MS = 120;
@@ -1928,9 +1929,22 @@
     const spinnerShown = () => info.library === 'generic' && Boolean(ctx.popup?.isConnected)
       && Array.from(ctx.popup.querySelectorAll('[class]')).some(node => !trim(node.textContent)
         && String(node.getAttribute('class')).split(/\s+/).some(token => LOADING_TOKEN.test(token)) && h.visible(node) && !faded(node));
+    const ACTIVE_SPINNER_TOKEN = /(?:^|[-_])(?:spinner|spinning)$/i;
+    const IDLE_SPIN_WRAPPER = /(?:^|[-_])nested[-_]loading$/i;
+    const PASSIVE_LOADING_TOKEN = /(?:^|[-_])(?:loading|spin)$/i;
     const dialogLoading = () => dialog?.isConnected && Array.from(dialog.querySelectorAll('[aria-busy="true"], [class*="spin" i], [class*="loading" i]'))
-      .some(node => (node.getAttribute('aria-busy') === 'true' || Array.from(node.classList).some(token => SPINNER_TOKEN.test(token)))
-        && h.visible(node) && !faded(node));
+      .some(node => {
+        const busy = node.getAttribute('aria-busy') === 'true';
+        if (!busy) {
+          const tokens = Array.from(node.classList);
+          if (!tokens.some(token => ACTIVE_SPINNER_TOKEN.test(token))) {
+            if (tokens.some(token => IDLE_SPIN_WRAPPER.test(token)) || !tokens.some(token => PASSIVE_LOADING_TOKEN.test(token))) return false;
+            const text = trim(node.textContent);
+            if (text && !GENERIC_LOADING.test(text)) return false;
+          }
+        }
+        return h.visible(node) && !faded(node);
+      });
     const loading = () => {
       const now = info.combo.getAttribute('aria-busy') === 'true' || popup.getAttribute('aria-busy') === 'true' || spinnerShown()
         || dialogLoading()
@@ -1984,7 +1998,7 @@
           && (!bossValueInput(info)?.value || bossValueInput(info).value === bossBefore)))) return false;
       const values = selectedTexts(info);
       if (dialog) {
-        if ((dialog.isConnected && h.visible(dialog)) || !values?.length || !chosenLabels.length) return false;
+        if ((picking && dialog.isConnected && h.visible(dialog)) || !values?.length || !chosenLabels.length) return false;
         return dialogRegionMatches(values, chosenLabels, region.path.slice(0, regionAt), regions);
       }
       if (values === null && info.freeText && info.library === 'aria') {
@@ -2058,13 +2072,53 @@
       if (pass) return pass.option ? { option: pass.option, next: k, pass: true } : pass;
       return { reason: 'no_option_match' };
     };
+    // 圆圈或条目已经是选中的（点名字时就选上了）不再点，免得又点掉。
+    const checkedNode = el => Boolean(el) && (el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true'
+      || el.checked === true
+      || String(el.getAttribute('class') || '').split(/\s+/).some(token => /(?:checked|selected)$/i.test(token) && !/un-?(?:checked|selected)$/i.test(token)));
+    const markChecked = (mark, node) => checkedNode(mark) || checkedNode(node);
+    const dialogBreadcrumb = () => {
+      if (!dialog?.isConnected) return [];
+      const nodes = Array.from(dialog.querySelectorAll('[class]'))
+        .filter(node => BREADCRUMB_CLASS.test(node.getAttribute('class') || '') && h.visible(node));
+      const outer = nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
+      const textOf = root => {
+        const chunks = [];
+        const walker = root.ownerDocument.createTreeWalker(root, 4);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (parent && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(parent.tagName) && trim(node.data) && h.visible(parent)) chunks.push(trim(node.data));
+        }
+        return chunks.join(' ');
+      };
+      const parts = outer.flatMap(node => textOf(node).split(PATH_SEPARATORS)).filter(Boolean);
+      if (parts[0] === '全部') parts.shift();
+      if (domesticGroup(parts[0])) parts.shift();
+      return parts;
+    };
     // 第一列：从路径最下面一级往上找，先对上的那一级就从它开始（平铺的列表里省、市都有时选「深圳市」，不选「广东省」；
     // 省份列表里只对得上省）。同一项对得上两级的不算。都没有再按最上面一级找（含网站多出来的「中国」、写法不一样的省名）。
     const regionStart = list => {
       const usable = list.filter(option => !option.disabled && !h.helpers.isPlaceholderOption(option));
       const named = region.path.map((part, at) => ({ part, at })).filter(item => !item.part.placeholder);
       const fits = (option, part) => [option.text, option.value].some(text => text != null && regions.matches(String(text), part));
+      const crumb = dialog ? dialogBreadcrumb() : [];
+      const active = dialog ? usable.filter(option => markChecked(option.mark, option.node)) : [];
+      const canJump = at => {
+        if (!dialog) return true;
+        const namedBefore = named.filter(item => item.at < at);
+        if (!namedBefore.length) return true;
+        if (crumb.length) {
+          return crumb.length === namedBefore.length && crumb.every((seg, i) => regions.matches(seg, namedBefore[i].part));
+        }
+        if (active.length) {
+          if (active.some(option => !namedBefore.some(item => fits(option, item.part)))) return false;
+          if (usable.some(option => fits(option, named[0].part)) && !active.some(option => fits(option, named[0].part))) return false;
+        }
+        return true;
+      };
       for (const { part, at } of named.slice().reverse()) {
+        if (!canJump(at)) continue;
         const hits = usable.filter(option => fits(option, part) && !named.some(other => other.part !== part && fits(option, other.part)));
         if (hits.length) return hits.length === 1 ? { option: hits[0], next: at + 1 } : { reason: 'ambiguous_option' };
       }
@@ -2086,11 +2140,6 @@
     const expandable = option => [option.node, ...option.node.querySelectorAll('[class], [aria-expanded], [aria-haspopup]')].some(el =>
       el.hasAttribute('aria-expanded') || (el.hasAttribute('aria-haspopup') && el.getAttribute('aria-haspopup') !== 'false')
       || EXPAND_CLASS.test(String(el.getAttribute('class') || '')) || EXPAND_CAMEL.test(String(el.getAttribute('class') || '')));
-    // 圆圈或条目已经是选中的（点名字时就选上了）不再点，免得又点掉。
-    const checkedNode = el => Boolean(el) && (el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true'
-      || el.checked === true
-      || String(el.getAttribute('class') || '').split(/\s+/).some(token => /(?:checked|selected)$/i.test(token) && !/un-?(?:checked|selected)$/i.test(token)));
-    const markChecked = (mark, node) => checkedNode(mark) || checkedNode(node);
     // 搜最后一级；最后一级是区县、搜不到时再搜市（网站可能只到市，搜到的市当最后一级选）。
     // 搜出来几项同名（「南山区」深圳、鹤岗都有）时，看哪一行里写着上面几级的名字，正好一行才选。
     const searchRegion = async () => {

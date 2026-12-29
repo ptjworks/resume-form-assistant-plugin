@@ -24,6 +24,8 @@
     { type: "id_type", keywords: ["证件类型", "证件种类", "idtype", "idcardtype"] },
     { type: "id_number", keywords: ["身份证", "证件号码", "证件号", "idnumber", "身份证号"] },
     { type: "hometown", keywords: ["籍贯", "生源地", "户口", "户籍", "nativeplace", "hometown", "hukou"] },
+    // region 在 fieldMeaning 中改按完整题目（COUNTRY_FIELD）匹配，不走子串匹配；保留在表里供报告分类核对。
+    { type: "region", keywords: ["国家/地区", "国家地区", "国家", "country/region", "country"] },
     { type: "major", keywords: ["专业", "major"] },
     { type: "school", keywords: ["学校", "院校", "大学", "学院", "school", "university"] },
     { type: "degree", keywords: ["学历", "学位", "培养层次", "degree"] }
@@ -408,7 +410,8 @@
       const travel = /(?:护照|通行证|回乡证|台胞证)编?号/.test(haystack)
         || (at < 3 ? /passport[\s_-]*(?:number|no)\b/i.test(part) : /passport(?:number|no(?![a-z]))/.test(haystack));
       // 英文的「sex」按整词认，只看题目、aria-label、占位文字：Middlesex、Essex 这类校名、地名里也有这几个字母。
-      const type = (haystack && SEMANTIC_KEYWORDS.find((item) => (item.type !== "id_type" || choice)
+      // region 已在上面按完整题目（COUNTRY_FIELD）判断，不在这里按子串匹配。
+      const type = (haystack && SEMANTIC_KEYWORDS.find((item) => item.type !== "region" && (item.type !== "id_type" || choice)
         && item.keywords.some((keyword) => haystack.includes(keyword)))?.type)
         || (travel ? "id_number" : at < 3 && /\bsex\b/i.test(part) ? "gender" : "");
       // 地区题也不能再靠后面的 regionName 之类的标识猜成姓名。

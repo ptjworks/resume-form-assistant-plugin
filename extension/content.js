@@ -5048,6 +5048,7 @@
       // 原来所有字段都等 AI 回来才填，那时选项多半已经有了。被页面拒收、值被改回的不在这里。
       const OPTIONS_LATE = new Set(["options_not_rendered", "options_timeout", "cascade_timeout"]);
       const earlyRetry = [];
+      const retryPrivate = new Map();
       if (cancelButton) {
         cancelButton.hidden = false;
         cancelButton.disabled = false;
@@ -5294,16 +5295,13 @@
           return { outcome: "failed", filledCount: 0, unconfirmedCount: 0, unfilledCount: 0, error: "", overwriteDeclined: true,
             calls: Number(diagnostics.calls) || 0, budgetExhausted: Boolean(diagnostics.budgetExhausted) };
         }
-        // 要再试的：先填那次记下的没填上撤掉，以这次的结果为准。
+        // 要再试的：先填那次记下的没填上撤掉，以这次的结果为准；私有诊断记录等到真正重试前再撤，免得中途断连丢失。
         for (const item of retry) {
           const control = unfilledControls.indexOf(item.control);
           if (control >= 0) unfilledControls.splice(control, 1);
           const label = unfilledLabels.lastIndexOf(item.label);
           if (label >= 0) unfilledLabels.splice(label, 1);
-          if (item.privateEntry) {
-            const idx = privateUnfilled.indexOf(item.privateEntry);
-            if (idx >= 0) privateUnfilled.splice(idx, 1);
-          }
+          if (item.privateEntry) retryPrivate.set(item.match.fieldId, item.privateEntry);
         }
         queue.push(...later);
         return null;
@@ -5421,6 +5419,12 @@
         }
         const fieldMeta = fieldMetaMap.get(match.fieldId);
         if (assisted && (!isAssistedField(element, fieldMeta) || hasExistingValue(element) || !assisted.scopes.some(scope => scope.isConnected && scope.contains(element.element)))) continue;
+        const priorPrivate = retryPrivate.get(match.fieldId);
+        if (priorPrivate) {
+          retryPrivate.delete(match.fieldId);
+          const idx = privateUnfilled.indexOf(priorPrivate);
+          if (idx >= 0) privateUnfilled.splice(idx, 1);
+        }
         let confirmedCompanyEntry = null;
         const recordFailure = () => {
           if (match.bossSchool && !bossEducationSchoolMatches(element.element, match.bossSchool)) return "education_school_unconfirmed";

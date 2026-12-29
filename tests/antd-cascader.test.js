@@ -312,3 +312,79 @@ test("a stock dropdown appearing shortly after a dialog takes precedence", async
   assert.deepEqual(clicks, home.split("/"));
   assert.equal(wrap.isConnected, true);
 });
+
+test("idle ant-spin-nested-loading wrapper allows modal selection while active spinning still times out", async t => {
+  const idle = modal(t);
+  const idleBody = idle.wrap.querySelector("main");
+  const idleSpin = idle.doc.createElement("div");
+  idleSpin.className = "ant-spin-nested-loading";
+  const idleContainer = idle.doc.createElement("div");
+  idleContainer.className = "ant-spin-container";
+  idleBody.replaceWith(idleSpin);
+  idleSpin.append(idleContainer);
+  idleContainer.append(idleBody);
+  const idleResult = await idle.api.operate(idle.target, "北京/海淀");
+  assert.equal(idleResult.ok, true, idleResult.reason);
+  assert.deepEqual(idle.clicks, ["海淀区"]);
+
+  const busy = modal(t);
+  const busyBody = busy.wrap.querySelector("main");
+  const busySpin = busy.doc.createElement("div");
+  busySpin.className = "ant-spin-nested-loading";
+  busySpin.innerHTML = '<div class="ant-spin ant-spin-spinning"></div><div class="ant-spin-container"></div>';
+  busyBody.replaceWith(busySpin);
+  busySpin.querySelector(".ant-spin-container").append(busyBody);
+  assert.equal((await busy.api.operate(busy.target, home)).reason, "options_timeout");
+  assert.deepEqual(busy.clicks, ["cancel"]);
+  assert.equal(busy.wrap.isConnected, false);
+});
+
+test("modal region picker rejects a leaf-only commit when ancestors were skipped", async t => {
+  const { api, target, clicks, wrap, label, doc } = modal(t);
+  wrap.querySelector("aside").replaceChildren();
+  wrap.querySelector(".label-path").replaceChildren();
+  const leaf = doc.createElement("div");
+  leaf.textContent = "朝阳区";
+  leaf.onclick = () => { clicks.push("朝阳区"); label.textContent = "朝阳区"; wrap.remove(); };
+  wrap.querySelector("section").replaceChildren(leaf);
+  assert.equal((await api.operate(target, "吉林省/长春市/朝阳区")).reason, "selection_not_committed");
+  assert.deepEqual(clicks, ["朝阳区"]);
+});
+
+test("modal region picker does not jump into a homonymous district under a different preselected province", async t => {
+  const { api, target, clicks, wrap, label, doc } = modal(t);
+  const jilin = { 长春市: { 朝阳区: null, 南关区: null } };
+  const beijing = { 东城区: null, 海淀区: null, 朝阳区: null };
+  const render = (branch, path) => {
+    const list = wrap.querySelector(path.length ? "section" : "aside");
+    if (path.length) wrap.querySelector(".label-path").innerHTML =
+      path.map(name => `<span class="path-item">${name}</span>`).join("<span>/</span>");
+    list.replaceChildren();
+    for (const [name, children] of Object.entries(branch)) {
+      const item = doc.createElement("div");
+      item.textContent = name;
+      item.onclick = () => {
+        clicks.push(name);
+        const nextPath = [...path, name];
+        if (children) doc.defaultView.setTimeout(() => render(children, nextPath), 30);
+        else { label.textContent = nextPath.join(" / "); wrap.remove(); }
+      };
+      list.append(item);
+    }
+  };
+  render({ 北京市: beijing, 广东省: province.广东省, 吉林省: jilin }, []);
+  render(beijing, ["北京市"]);
+  const result = await api.operate(target, "吉林省/长春市/朝阳区");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, ["吉林省", "长春市", "朝阳区"]);
+  assert.equal(label.textContent, "吉林省 / 长春市 / 朝阳区");
+});
+
+test("reopening a reusable modal for another field does not mark an earlier committed value as reverted", async t => {
+  const { api, target, wrap, doc } = modal(t);
+  const result = await api.operate(target, "北京/海淀");
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(wrap.isConnected, false);
+  doc.body.append(wrap);
+  assert.equal(api.check(target).ok, true);
+});
