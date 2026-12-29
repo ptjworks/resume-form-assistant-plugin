@@ -1,0 +1,49 @@
+name: Retry unassigned macOS builds
+
+on:
+  workflow_run:
+    workflows: [Desktop, Release Desktop, Metrics Acceptance Packages]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt <= 2 &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      (github.event.workflow_run.event == 'pull_request' ||
+       github.event.workflow_run.event == 'push' ||
+       github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: macos-capacity-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      # workflow_run uses the default branch. Never check out the triggering
+      # revision, restore a cache, load artifacts, or run a package installer.
+      - name: Read retry policy from the controller commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /desktop/package.json
+            /desktop/scripts/macos-capacity-retry.js
+            /desktop/scripts/macos-capacity-beta.js
+            /desktop/scripts/macos-capacity-metrics.js
+            /desktop/scripts/check-desktop-release.js
+            /desktop/scripts/set-version.js
+      - name: Recheck the live attempt before rerunning only its unassigned Mac job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node desktop/scripts/macos-capacity-retry.js

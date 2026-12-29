@@ -112,6 +112,7 @@ test("--push：tag 指向改过版本号的提交，main 原封不动，本地�
   const first = run(work, ...pushArgs(mainBefore));
   assert.equal(first.code, 0, first.out);
   assert.equal(remoteTags(origin), "desktop-v0.1.0-beta.1");
+  assert.equal(git(origin, "cat-file", "-t", "desktop-v0.1.0-beta.1"), "commit");
   // tag 上的三个文件都是 beta 版本号，且这个提交就在 main 之上一步。
   const tagged = (file) => git(origin, "show", `desktop-v0.1.0-beta.1:desktop/src-tauri/${file}`);
   assert.match(tagged("tauri.conf.json"), /"version": "0\.1\.0-beta\.1"/);
@@ -305,3 +306,16 @@ test(
     assert.notEqual(step("desktop-v0.4.0-rc.1", onMain), 0, "认不出的后缀不能通过");
   },
 );
+
+test("只有明确允许容量补跑和发布才推送绑定父提交、标签和提交的注记", () => {
+  const { origin, work } = makeRepos();
+  const tag = "desktop-v0.1.0-beta.1";
+  const base = git(origin, "rev-parse", "main");
+  const result = run(work, ...pushArgs(base), "--allow-capacity-retry-and-publish");
+  assert.equal(result.code, 0, result.out);
+  assert.equal(git(origin, "cat-file", "-t", tag), "tag");
+  const target = git(origin, "rev-parse", tag + "^{commit}");
+  assert.equal(git(origin, "rev-parse", target + "^"), base);
+  assert.equal(git(origin, "tag", "-l", tag, "--format=%(contents)").trim(),
+    `allow-macos-capacity-retry-and-publish-v1\nbase ${base}\ntag ${tag}\ncommit ${target}`);
+});

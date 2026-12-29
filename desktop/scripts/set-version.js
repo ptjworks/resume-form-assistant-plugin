@@ -83,7 +83,7 @@ export function setCargoLockVersion(text, packageName, version) {
   return parts.join("");
 }
 
-function packageName(cargoToml) {
+export function packageName(cargoToml) {
   let inPackage = false;
   for (const line of cargoToml.split(/\r?\n/)) {
     const section = /^\s*\[([^\]]+)\]/.exec(line);

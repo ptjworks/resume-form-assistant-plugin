@@ -30,10 +30,12 @@ jobs:
             os: windows-latest
             rust-target: x86_64-pc-windows-msvc
             bundles: nsis
+            executable: resume-pro-desktop.exe
           - name: macos-arm64
             os: macos-15
             rust-target: aarch64-apple-darwin
             bundles: dmg
+            executable: resume-pro-desktop
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -41,6 +43,31 @@ jobs:
           persist-credentials: false
           # 要看一个提交在不在 main 的历史里，浅克隆看不出来。
           fetch-depth: 0
+
+      # 只从最初的 Windows 标签作业登记一次。任务步骤名称由 GitHub 记录，不能用构建日志伪造。
+      - name: Read the initial beta tag object
+        id: initial
+        if: matrix.name == 'windows-x64' && github.event_name == 'push' && github.ref_type == 'tag' && github.run_attempt == 1
+        shell: bash
+        env:
+          CREATED: ${{ github.event.created }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          if [[ "$CREATED" == true && "$BEFORE" == 0000000000000000000000000000000000000000 &&
+                "$GITHUB_REF" == refs/tags/desktop-v*-beta.* && "$(git cat-file -t "$GITHUB_REF")" == tag ]]; then
+            oid=$(git rev-parse "$GITHUB_REF")
+            target=$(git rev-parse "$GITHUB_REF^{commit}")
+            if [[ "$target" == "$GITHUB_SHA" && ( "$AFTER" == "$target" || "$AFTER" == "$oid" ) ]]; then
+              echo "oid=$oid" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Initial beta tag ${{ steps.initial.outputs.oid }}
+        if: steps.initial.outputs.oid != ''
+        shell: bash
+        run: echo "Recorded the tag object for this attempt."
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -128,22 +155,14 @@ jobs:
       # 源码里的密钥扫描（test.yml）扫不到别的渠道带进来的值（CI 变量、build.rs）。
       # 这里对编译出来的可执行文件再扫一遍：安装包本身是压缩的，扫它没有意义。
       - name: Reject privileged Supabase keys in the built executable
+        id: scan
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           dir="desktop/src-tauri/target/${{ matrix.rust-target }}/release"
-          found=0
-          for file in "$dir/resume-pro-desktop" "$dir/resume-pro-desktop.exe"; do
-            if [ -f "$file" ]; then
-              node services/platform/check-client-keys.mjs "$file"
-              found=$((found + 1))
-            fi
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "找不到编译出来的可执行文件，没法扫描" >&2
-            exit 1
-          fi
+          # Git Bash on Windows can match .exe for an extensionless -f check; Node opens the exact path.
+          node services/platform/check-client-keys.mjs "$dir/${{ matrix.executable }}"
 
       - name: Diagnostic install and launch Windows candidate (not acceptance)
         if: matrix.name == 'windows-x64'
@@ -166,7 +185,8 @@ jobs:
             -AllowElevatedDiagnostic
 
       - name: Collect artifacts and checksums
-        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        id: collect
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -188,7 +208,7 @@ jobs:
           node desktop/scripts/check-desktop-release.js --assets dist-release --write-checksums
 
       - name: Upload artifacts
-        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' && steps.collect.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
@@ -314,7 +334,10 @@ jobs:
           if [ "$kind" = "beta" ]; then
             flags+=(--prerelease)
           fi
-          gh release create "$TAG" dist-release/* \
+          # 只有具备推送权限的令牌才能列出草稿。任一页出错或同名已占就停。
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -e --arg tag "$TAG" 'length > 0 and all(.[]; type == "array" and all(.[]; (.tag_name | type) == "string" and .tag_name != $tag))' >/dev/null
+          gh release create "$TAG" dist-release/* --verify-tag \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
             --notes-file release-notes.md \
