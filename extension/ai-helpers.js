@@ -403,7 +403,11 @@
     // name、id 是程序用的标识（「ai:email」），不按指令截断。
     const parts = [...[field?.label, field?.ariaLabel, field?.placeholder].map(questionText),
       ...[field?.name, field?.idAttr].map((text) => String(text ?? "").normalize("NFKC"))];
-    if (COUNTRY_FIELD.test(normalizeText(parts.find(part => part.trim())))) return { type: "region" };
+    const firstLabel = parts.find(part => {
+      const normalized = normalizeText(part);
+      return Boolean(normalized) && !/^(?:请?选择|pleaseselect|select)$/.test(normalized);
+    });
+    if (COUNTRY_FIELD.test(normalizeText(firstLabel))) return { type: "region" };
     for (const [at, part] of parts.entries()) {
       const haystack = normalizeText(part);
       // 只认号码题，不把「护照有效期」「是否有护照」当成号码。

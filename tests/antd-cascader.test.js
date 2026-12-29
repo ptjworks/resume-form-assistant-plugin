@@ -442,3 +442,48 @@ test("modal without breadcrumb does not jump to a homonymous district when anoth
   assert.deepEqual(clicks, ["吉林省", "长春市", "朝阳区"]);
   assert.equal(label.textContent, "吉林省 / 长春市 / 朝阳区");
 });
+
+test("modal confirm button with AntD auto-inserted CJK spaces still commits cleanly", async t => {
+  const { api, target, clicks, wrap, label } = modal(t, { confirm: true });
+  wrap.querySelector("footer button:last-child span").textContent = "确 定";
+  const result = await api.operate(target, "北京/海淀");
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, ["海淀区", "ok"]);
+  assert.equal(wrap.isConnected, false);
+  assert.equal(label.textContent, "北京市 / 海淀区");
+});
+
+test("tabbed modal waits for async options when the matching tab is already active without a spinner", async t => {
+  const { api, target, clicks, wrap, label, doc } = modal(t, { tabs: true });
+  const [other, domestic] = wrap.querySelectorAll('[role="tab"]');
+  other.setAttribute("aria-selected", "false");
+  domestic.setAttribute("aria-selected", "true");
+  wrap.querySelector("aside").replaceChildren();
+  wrap.querySelector("section").replaceChildren();
+  wrap.querySelector(".label-path").replaceChildren();
+  const render = (branch, path) => {
+    const list = wrap.querySelector(path.length ? "section" : "aside");
+    if (path.length) wrap.querySelector(".label-path").innerHTML =
+      path.map(name => `<span class="path-item">${name}</span>`).join("<span>/</span>");
+    list.replaceChildren();
+    for (const [name, children] of Object.entries(branch)) {
+      const item = doc.createElement("div");
+      item.textContent = name;
+      item.onclick = () => {
+        clicks.push(name);
+        const nextPath = [...path, name];
+        if (children) doc.defaultView.setTimeout(() => render(children, nextPath), 30);
+        else { label.textContent = nextPath.join(" / "); wrap.remove(); }
+      };
+      list.append(item);
+    }
+  };
+  target.element.addEventListener("click", () => doc.defaultView.setTimeout(() => {
+    render({ ...province, 北京市: districts }, []);
+    render(districts, ["北京市"]);
+  }, 100));
+  const result = await api.operate(target, home);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(clicks, home.split("/"));
+  assert.equal(label.textContent, "广东省 / 深圳市 / 南山区");
+});

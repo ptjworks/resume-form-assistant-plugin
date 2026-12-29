@@ -329,6 +329,9 @@ test("region matching rejects non-country labels and experience or intent groups
   }
   assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, label: "期望地区", name: "regionName" }],
     [country, { key: "姓名", value: "测试用户" }]), []);
+  assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, label: "请选择", placeholder: "国家/地区" }], [country]),
+    [{ fieldId: "nation", value: "中国" }]);
+  assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, label: "所在地区", placeholder: "请选择国家/地区" }], [country]), []);
   for (const group of ["工作经历 1", "实习经历", "教育经历", "项目经历", "校园经历", "科研经历", "求职意向", "Work Experience"]) {
     assert.deepEqual(helpers.buildRuleBasedMatches([{ ...field, group }], [country]), [], group);
     assert.deepEqual(helpers.buildRuleBasedMatches([field], [{ ...country, group }]), [], group);

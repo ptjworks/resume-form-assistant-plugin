@@ -633,9 +633,10 @@
   }
   // 选择框底部的「确定」：弹层里只有一个看得见的这类按钮时才点；表单的提交、跳转由 click 自己拦下。
   const CONFIRM_TEXT = /^(?:确定|确认|完成|ok|confirm|done)$/i;
+  const confirmText = el => trim(el.textContent).replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, '$1');
   function confirmButton(layer, h) {
-    const found = Array.from(layer.querySelectorAll('*')).filter(el => h.visible(el) && CONFIRM_TEXT.test(trim(el.textContent))
-      && !Array.from(el.children).some(child => CONFIRM_TEXT.test(trim(child.textContent))));
+    const found = Array.from(layer.querySelectorAll('*')).filter(el => h.visible(el) && CONFIRM_TEXT.test(confirmText(el))
+      && !Array.from(el.children).some(child => CONFIRM_TEXT.test(confirmText(child))));
     return found.length === 1 ? found[0] : null;
   }
   // minOptions：只是点开时至少 2 条，免得把页面的校验提示当成弹层；已经输入了搜索词时 1 条建议也算。
@@ -690,6 +691,8 @@
   function layerWord(option, popup) {
     if (GENERIC_PROMPT.test(option.full) || GENERIC_RESULT_COUNT.test(option.full) || /^[/／>＞→]+$/.test(option.full)) return true;
     // 列表为空时左侧一栏只剩面包屑，条目往上合并会把它整个装进来：条目里的字全是面包屑的也算。
+    const crumb = Array.from(option.node.querySelectorAll('[class]')).find(node => BREADCRUMB_CLASS.test(node.getAttribute('class') || ''));
+    if (crumb && trim(crumb.textContent) === option.full) return true;
     for (let node = option.mark ? option.node : option.target; node && node !== popup; node = node.parentElement) {
       if (BREADCRUMB_CLASS.test(node.getAttribute('class') || '') || GENERIC_COUNTER.test(trim(node.textContent))) return true;
     }
@@ -2215,15 +2218,18 @@
     };
     const unsupportedDialog = () => !region || multiplePopup() || dialog.matches('[role="alertdialog"]')
       || dialog.querySelector('[role="alertdialog"], input[type="checkbox"], [role="checkbox"], select[multiple]');
-    const switchRegionTab = async first => {
+    const switchableRegionTabs = () => {
       const selector = antd(dialog, REGION_TABS);
       const province = region.path[0];
       const special = /^(?:香港|澳门|台湾)/.test(province.name);
-      const tabs = Array.from(dialog.querySelectorAll(selector)).filter(tab => {
+      return Array.from(dialog.querySelectorAll(selector)).filter(tab => {
         if (!h.visible(tab) || tab.querySelector(selector) || tab.closest(antd(tab, '[aria-selected="true"], .ant-tabs-tab-active, [aria-disabled="true"], .ant-tabs-tab-disabled'))) return false;
         const label = trim(tab.textContent);
         return regions.matches(label, province) || (special ? label === '港澳台' : domesticGroup(label));
       });
+    };
+    const switchRegionTab = async first => {
+      const tabs = switchableRegionTabs();
       if (tabs.length !== 1) return { reason: tabs.length ? 'ambiguous_option' : 'no_option_match' };
       const before = first.map(optionKey).join('\n');
       const reason = h.click(tabs[0], ctx);
@@ -2375,7 +2381,7 @@
           if (loading()) return null;
           if (unsupportedDialog()) return { reason: 'unsupported_control' };
           const list = layerList();
-          return list.length || dialog.querySelector(antd(dialog, REGION_TABS)) ? { list } : null;
+          return list.length || switchableRegionTabs().length ? { list } : null;
         }, Boolean);
         if (ready.reason) return { reason: ready.reason === 'verification_timeout' ? 'options_timeout' : ready.reason };
         if (ready.value.reason) return ready.value;
