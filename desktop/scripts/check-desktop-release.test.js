@@ -587,3 +587,27 @@ test("repository policy manifest is fully draft or passes the public release gat
     assert.match(cli(), /门禁通过/);
   }
 });
+
+test("发布检查只读取目标平台的可执行文件，扫描失败不得收集或上传", () => {
+  const flow = readText(join(repo, ".github", "workflows", "desktop-release.yml"));
+  const steps = flow.split(/\n      - name: /);
+  const [matrix] = steps;
+  for (const [target, file] of [
+    ["x86_64-pc-windows-msvc", "resume-pro-desktop.exe"],
+    ["aarch64-apple-darwin", "resume-pro-desktop"],
+  ]) {
+    const entry = matrix.split("- name: ").find(block => block.includes("rust-target: " + target));
+    assert.equal(entry?.match(/^ +executable: (.+)$/m)?.[1], file);
+  }
+
+  const scan = steps.find(step => step.includes("id: scan\n"));
+  assert.ok(scan.includes('dir="desktop/src-tauri/target/${{ matrix.rust-target }}/release"'));
+  assert.ok(scan.includes('node services/platform/check-client-keys.mjs "$dir/${{ matrix.executable }}"'));
+  const collect = steps.find(step => step.startsWith("Collect artifacts and checksums"));
+  const upload = steps.find(step => step.startsWith("Upload artifacts"));
+  assert.match(collect, /id: collect\n/);
+  for (const step of [collect, upload]) {
+    assert.match(step, /if: \$\{\{ !cancelled\(\) && steps\.scan\.outcome == 'success'/);
+  }
+  assert.match(upload, /&& steps\.collect\.outcome == 'success' \}\}/);
+});

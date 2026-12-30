@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertPolicyApproval, DESKTOP_TAG_PREFIX, desktopVersion, isStableVersion, releaseKind } from "./check-desktop-release.js";
+import { capacityApproval } from "./macos-capacity-beta.js";
 import { applyVersion } from "./set-version.js";
 
 /**
@@ -60,6 +61,8 @@ function tagNames(lsRemote) {
 
 function main(argv) {
   const push = argv.includes("--push");
+  const retry = argv.includes("--allow-capacity-retry-and-publish");
+  if (retry && !push) throw new Error("自动补跑可能公开发布，必须与 --push 一起明确批准");
   let approvedSha;
   let expectedTag;
   if (push) {
@@ -137,7 +140,11 @@ function main(argv) {
       throw new Error("beta 提交必须以已验收 SHA 为唯一父提交，并且只包含预期的三个版本文件改动");
     }
     checkPolicy(betaSha);
-    g("tag", tag, betaSha);
+    if (retry) {
+      g("tag", "-a", tag, betaSha, "-m", capacityApproval(baseSha, tag, betaSha));
+    } else {
+      g("tag", tag, betaSha);
+    }
     tagged = true;
     g("push", "origin", `refs/tags/${tag}`);
   } catch (error) {

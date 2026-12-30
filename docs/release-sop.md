@@ -59,6 +59,18 @@ node desktop/scripts/release-beta.js --push --base-sha "$FINAL_MAIN_SHA" --expec
 
 先把已通过 CI 和批准的完整 SHA 赋给 `FINAL_MAIN_SHA`，把明确批准的预览 tag（如 `desktop-vX.Y.Z-beta.N`）赋给 `BETA_TAG`。脚本会重新读取远端 `main` 和 tag，拒绝与预览或验收记录不一致的值，并严格校验该提交里的协议门禁。随后从这一固定提交创建临时提交，把三处桌面版本改成 `X.Y.Z-beta.N`，推送 tag 后清理临时分支；`main` 不留 beta 版本提交。工作流生成 Windows EXE、macOS DMG、校验文件与备用插件 ZIP，并创建预发布。用**同一预发布**的文件做真实安装与 [D14 候选验收](desktop-mvp/acceptance/README.md)；不要把不同 beta 或临时 artifact 拼成一组候选。
 
+### 桌面构建失败时
+
+先看两个平台的扫描结果。Windows x64 必须扫描 `resume-pro-desktop.exe`，macOS arm64 必须扫描 `resume-pro-desktop`。文件缺失、检查器报错或命中敏感值都要停止。旧流程在扫描失败后仍可能上传中间文件，请勿拿它们补发。安装诊断失败时可以保留已通过扫描的文件排查问题，但发布仍须两个平台构建都成功。
+
+自动重试只处理一种情况：Windows 已成功，macOS 没有领到机器、一步都没执行，且 GitHub 明确报告托管运行器容量不足。适用范围是主线和同仓库向主线提交的受信 PR 的 `Desktop` 检查，以及用主线或与主线工作流一致的受信分支手动触发的 `Release Desktop` 试跑。第一次补跑前等 2 分钟，第二次等 5 分钟，最多补跑两次。有人取消、实际步骤失败、证据不全或达到上限时，先查作业和提示，再决定如何处理。
+
+同仓库向主线发起的 `Metrics Acceptance Packages` PR 检查也按这两次上限处理。分支与标签同名、流程与主线不同的试跑、正式版标签都交给维护者处理。标签绑定原提交和原工作流。如果要改代码，请保留原标签，用新的候选重新核对版本、说明、授权和 CI。
+
+**桌面 Beta 默认由人决定是否补跑。** 只有维护者已确认本轮可以因容量不足自动补跑，且同意成功后可能立即公开下载，才在上面的正式推送命令末尾追加 `--allow-capacity-retry-and-publish`。该选项会创建带注记的标签，写明已批准的主线 SHA、标签名和派生提交。原来的轻量标签不能事后补授权。
+
+控制器在每次补跑前核对原始 Windows 作业记录的注记对象、当前标签和主线，按发版脚本复算三个版本文件，确认没有其他改动，历史发布作业都未执行且没有可见的同名发布。真正创建 Release 前，有推送权限的发布作业会再查所有页，包含草稿。已存在同名发布或查询失败时停止，维护者应先核实冲突。手动试跑只构建两端，发布前的插件打包、六件复验和公开页面仍由标签流程处理。
+
 ## C. 发桌面正式版
 
 1. 在 PR 中运行 `node desktop/scripts/set-version.js X.Y.Z`，它会同步 Tauri 配置、Cargo manifest 与锁文件；合入 `main`。如果同步维护 `desktop/package.json` 的开发元数据，也要同步其 lock，但它们不决定安装包版本。
