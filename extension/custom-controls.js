@@ -1870,9 +1870,11 @@
       }
       return { reason: 'unsupported_control' };
     }
-    // 通用路径点开的是日历（北森 phoenix-date-picker）：格子分不清年月日，不当成选项列表去匹配。
+    // 通用路径点开的是日历（如自研日期选择器或旧版日历弹层）：格子分不清年月日，不当成选项列表去匹配。
     if (!dialog && info.library === 'generic' && looksCalendar(ctx.popup, popup, h)) {
-      return calendarWanted ? await pickDate(ctx, desired[0], h, ctx.popup, info) : { reason: 'unsupported_control' };
+      if (calendarWanted) return await pickDate(ctx, desired[0], h, ctx.popup, info);
+      ctx.observed.popupRole = 'calendar';
+      return { reason: h.helpers?.isRelativeArrival?.(ctx.entry?.binding, desired[0]) ? 'relative_date' : 'unsupported_control' };
     }
     // 要填日期，点开的却不是日历：不按文字去匹配列表。
     if (dateWanted) return { reason: 'unsupported_control' };

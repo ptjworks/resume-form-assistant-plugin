@@ -5,6 +5,14 @@
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
   // #710 自研日期文本框重试时的默认防抖等待（长于常见的 800ms ng-model-options 防抖），可通过 deps 注入缩短。
   const DATE_DEBOUNCE_WAIT_MS = 1000;
+  // #786 AntD 受控单选异步提交等待上限（命中后立刻按正常 settleMs 退出，快速提交不额外等待）。
+  const ANTD_RADIO_WAIT_MS = 1000;
+  const ANTD_RADIO_WRAPPER_SELECTOR = 'label.ant-radio-wrapper, label.ant-radio-button-wrapper';
+  const MODAL_DIALOG_SELECTOR = [
+    'dialog[open]', '[aria-modal="true"]', '[role="dialog"]', '[role="alertdialog"]',
+    '.ant-modal-wrap', '.ant-modal', '.ant-modal-confirm', '.ant-drawer-open',
+    '.el-dialog__wrapper', '.el-overlay-dialog', '.el-message-box__wrapper'
+  ].join(', ');
   // #301 与 field-scan.js 一致的「至今」复选框词表及查找上限：结束时间日历不支持「至今」时自动联动同组唯一复选框。
   const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
   const MAX_PRESENT_SCOPE_DEPTH = 8;
@@ -57,6 +65,7 @@
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     const settleMs = () => deps.getSettleMs ? deps.getSettleMs() : deps.settleMs ?? 250;
     const dateDebounceMs = () => (deps.getDateDebounceMs ? deps.getDateDebounceMs() : deps.dateDebounceMs) ?? DATE_DEBOUNCE_WAIT_MS;
+    const antdRadioWaitMs = () => (deps.getAntdRadioWaitMs ? deps.getAntdRadioWaitMs() : deps.antdRadioWaitMs) ?? ANTD_RADIO_WAIT_MS;
     const checks = new WeakMap();
     const timeoutMs = deps.timeoutMs ?? 2000;
     const visible = el => {
@@ -249,6 +258,121 @@
       if (!answer.value.same) return result(false, ctx.acceptedOnce ? 'value_reverted' : 'value_not_committed', ctx);
       if (answer.value.verdict && !answer.value.verdict.ok) return result(false, answer.value.verdict.reason, ctx);
       return result(true, '', ctx);
+    }
+
+    function antdRadioPrefix(wrapper) {
+      const classes = String(wrapper?.getAttribute?.('class') || '').split(/\s+/);
+      const token = classes.find(cls => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper$/.test(cls));
+      return token ? token.slice(0, token.indexOf('-radio')) : '';
+    }
+
+    function antdRadioWrapper(node) {
+      if (!isInput(node) || node.type !== 'radio' || typeof node.closest !== 'function') return null;
+      const matched = node.closest(antd(node, ANTD_RADIO_WRAPPER_SELECTOR));
+      if (matched) return matched;
+      const label = node.closest('label');
+      const prefix = antdRadioPrefix(label);
+      if (!label || !prefix) return null;
+      const hasInputMarker = node.classList?.contains(`${prefix}-radio-input`)
+        || node.classList?.contains(`${prefix}-radio-button-input`)
+        || Boolean(node.closest(`.${prefix}-radio, .${prefix}-radio-button`));
+      return hasInputMarker ? label : null;
+    }
+
+    function isAntdRadioWrapperChecked(wrapper) {
+      if (!wrapper) return false;
+      if (antdHas(wrapper, 'ant-radio-wrapper-checked') || antdHas(wrapper, 'ant-radio-button-wrapper-checked')) return true;
+      return String(wrapper.getAttribute?.('class') || '').split(/\s+/)
+        .some(cls => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-checked$/.test(cls));
+    }
+
+    function isAntdRadioWrapperDisabled(wrapper) {
+      if (!wrapper) return false;
+      if (antdHas(wrapper, 'ant-radio-wrapper-disabled') || antdHas(wrapper, 'ant-radio-button-wrapper-disabled')) return true;
+      return String(wrapper.getAttribute?.('class') || '').split(/\s+/)
+        .some(cls => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-disabled$/.test(cls));
+    }
+
+    function findAntdRadioTextSpan(wrapper, chosen) {
+      if (!wrapper || wrapper.tagName !== 'LABEL' || !wrapper.isConnected || !wrapper.contains(chosen)) return null;
+      const inputs = Array.from(wrapper.querySelectorAll('input'));
+      if (inputs.length !== 1 || inputs[0] !== chosen) return null;
+      const candidates = Array.from(wrapper.children).filter(child =>
+        child.tagName === 'SPAN'
+        && !child.contains(chosen)
+        && !antdHas(child, 'ant-radio') && !antdHas(child, 'ant-radio-button')
+        && !String(child.getAttribute?.('class') || '').split(/\s+/).some(cls => /^[A-Za-z][\w-]*-radio(?:-button)?$/.test(cls))
+        && !child.querySelector('input, select, textarea, button, a[href]')
+        && squashText(child.textContent).length > 0
+      );
+      if (candidates.length !== 1) return null;
+      let target = candidates[0];
+      while (target.children.length === 1 && target.firstElementChild?.tagName === 'SPAN'
+        && !Array.from(target.childNodes).some(node => node.nodeType === 3 && squashText(node.data))
+        && squashText(target.firstElementChild.textContent).length > 0) {
+        target = target.firstElementChild;
+      }
+      return target;
+    }
+
+    function visibleModalDialogs(doc, target, extraPrefix = '') {
+      if (!doc?.querySelectorAll) return new Set();
+      let selector = antd(doc, MODAL_DIALOG_SELECTOR);
+      if (extraPrefix && extraPrefix !== 'ant' && /^[A-Za-z][\w-]*$/.test(extraPrefix)) {
+        selector += `, .${extraPrefix}-modal-wrap, .${extraPrefix}-modal, .${extraPrefix}-modal-confirm, .${extraPrefix}-drawer-open`;
+      }
+      const out = new Set();
+      for (const node of doc.querySelectorAll(selector)) {
+        if ((!target || !node.contains(target)) && !node.closest?.('#resume-pro-sidebar-host') && visible(node)) out.add(node);
+      }
+      return out;
+    }
+
+    function hasNewModalDialog(doc, before, target, extraPrefix = '') {
+      for (const node of visibleModalDialogs(doc, target, extraPrefix)) {
+        if (!before.has(node) && !Array.from(before).some(prev => prev.contains(node))) return true;
+      }
+      return false;
+    }
+
+    function clickWithPreventedCheck(el, ctx, committing = false) {
+      const clickEvents = [];
+      const observeClick = event => { clickEvents.push(event); };
+      const hostTarget = el.ownerDocument || el;
+      hostTarget?.addEventListener?.('click', observeClick, true);
+      if (hostTarget !== el && !hostTarget?.contains?.(el)) el.addEventListener?.('click', observeClick, true);
+      try {
+        const reason = click(el, ctx, committing);
+        return { reason, defaultPrevented: clickEvents.some(event => Boolean(event?.defaultPrevented)) };
+      } finally {
+        hostTarget?.removeEventListener?.('click', observeClick, true);
+        if (hostTarget !== el && !hostTarget?.contains?.(el)) el.removeEventListener?.('click', observeClick, true);
+      }
+    }
+
+    async function verifyAntdRadio(ctx, accepted, root, waitLimit) {
+      const commitDuration = Math.max(0, Number(waitLimit) || 0);
+      const start = now();
+      const commitDeadline = start + commitDuration;
+      let acceptedSince = null;
+      let settled = false;
+      let gaveUp = false;
+      const answer = await waitUntil(ctx, root, () => {
+        const same = accepted();
+        const t = now();
+        if (same) {
+          ctx.acceptedOnce = true;
+          if (acceptedSince === null) acceptedSince = t;
+          if (t - acceptedSince >= settleMs()) settled = true;
+        } else {
+          acceptedSince = null;
+          if (t >= commitDeadline) gaveUp = true;
+        }
+        return { same, settled, gaveUp };
+      }, state => state.settled || state.gaveUp, commitDuration + settleMs() + 100);
+      if (answer.reason) return result(false, answer.reason, ctx);
+      if (answer.value.settled && answer.value.same) return result(true, '', ctx);
+      return result(false, ctx.acceptedOnce ? 'value_reverted' : 'value_not_committed', ctx);
     }
 
     // 框里的字和要填的一样：逐字相同，或宿主认可的同一个值（电话框自己加了空格、短横）。
@@ -723,7 +847,7 @@
         await delay(0);
         const afterFocus = stop(ctx, true);
         if (afterFocus) return result(false, afterFocus, ctx);
-        let accepted, typedDate = false, picker;
+        let accepted, typedDate = false, picker, antdRadio = null;
         if (custom) {
           const outcome = await scope.ResumeProCustomControls.run(ctx, desiredValue, host);
           const linked = outcome.reason === 'no_option_match' && ctx.observed?.popupRole === 'calendar'
@@ -763,10 +887,35 @@
           const index = choiceIndex(ctx, list, desiredValue);
           const chosen = nodes[index];
           if (!chosen) return result(false, 'no_option_match', ctx);
-          const reason = click(chosen, ctx, true); if (reason) return result(false, reason, ctx);
-          // A controlled component may reject activation. Never force checked after
-          // its handler restored state: DOM assignment would create a false success.
-          accepted = () => chosen.checked === true;
+          const chosenWrapper = antdRadioWrapper(chosen);
+          if (chosenWrapper) {
+            const siblings = nodes.filter(node => node !== chosen);
+            const wrappers = nodes.map(node => antdRadioWrapper(node));
+            const siblingChecked = () => siblings.some(node => Boolean(node.checked));
+            const soleWrapperChecked = () => isAntdRadioWrapperChecked(chosenWrapper)
+              && !siblingChecked()
+              && wrappers.every((wrapper, idx) => nodes[idx] === chosen || !wrapper || !isAntdRadioWrapperChecked(wrapper));
+            accepted = () => chosen.isConnected && ((chosen.checked === true && !siblingChecked()) || soleWrapperChecked());
+            if (!accepted()) {
+              const siblingsBefore = siblings.map(node => {
+                const wrapper = antdRadioWrapper(node);
+                return { checked: Boolean(node.checked), wrapperChecked: Boolean(wrapper && isAntdRadioWrapperChecked(wrapper)) };
+              });
+              const doc = chosen.ownerDocument;
+              const prefix = antdRadioPrefix(chosenWrapper);
+              const dialogsBefore = visibleModalDialogs(doc, chosen, prefix);
+              const first = clickWithPreventedCheck(chosen, ctx, true);
+              if (first.reason) return result(false, first.reason, ctx);
+              if (first.defaultPrevented) ctx.observed = { ...ctx.observed, defaultPrevented: true };
+              const groupRoot = chosenWrapper.closest(antd(chosenWrapper, '.ant-radio-group')) || chosenWrapper.parentElement || chosen.parentElement || chosen;
+              antdRadio = { chosen, chosenWrapper, siblings, siblingsBefore, doc, dialogsBefore, prefix, groupRoot };
+            }
+          } else {
+            const reason = click(chosen, ctx, true); if (reason) return result(false, reason, ctx);
+            // A controlled component may reject activation. Never force checked after
+            // its handler restored state: DOM assignment would create a false success.
+            accepted = () => chosen.checked === true;
+          }
         } else if (ctx.kind === 'checkbox') {
           const value = String(desiredValue).trim().toLowerCase();
           if (!['true', 'false', '1', '0', '是', '否'].includes(value)) return result(false, 'no_option_match', ctx);
@@ -831,7 +980,7 @@
           : ['date', 'custom-select', 'cascader'].includes(ctx.kind) && !direct && deps.inspectText
             ? () => deps.inspectText(ctx.el, String(ctx.el.value ?? ''), true) : null;
         const verifyWritten = () => {
-          ctx.acceptedOnce = accepted();
+          ctx.acceptedOnce = Boolean(ctx.acceptedOnce || accepted());
           // #717 Element UI 2 单框按 Tab 才会提交并收起，单独失焦可能还显示着没收下的字。
           if (picker && !ctx.noCalendarTyping && editablePicker(ctx)) {
             const stopped = stop(ctx, true);
@@ -842,13 +991,34 @@
             if (ctx.presentCheckbox) {
               if (ctx.el?.isConnected && !ctx.el.disabled) blur(ctx.el);
               if (ctx.presentCheckbox.isConnected) blur(ctx.presentCheckbox);
+            } else if (antdRadio) {
+              if (ctx.el?.isConnected) blur(ctx.el);
+              if (antdRadio.chosen !== ctx.el && antdRadio.chosen?.isConnected) blur(antdRadio.chosen);
             } else {
               blur(ctx.el);
             }
           }
-          return verify(ctx, accepted, inspect);
+          return antdRadio ? verifyAntdRadio(ctx, accepted, antdRadio.groupRoot, antdRadioWaitMs()) : verify(ctx, accepted, inspect);
         };
         let verified = await verifyWritten();
+        // #786 AntD 受控单选：首次点 input 后若在等待窗口内未提交，且同组其余选项无变化、页面未弹出新对话框，
+        // 仅在 label 唯一归属该 input 且存在非 input 文本 span 时补点一次该 span。绝不直接写 chosen.checked。
+        if (antdRadio && !verified.ok && ['value_not_committed', 'value_reverted'].includes(verified.reason)
+          && !stop(ctx, true) && !antdRadio.chosen.disabled && !isAntdRadioWrapperDisabled(antdRadio.chosenWrapper)) {
+          const siblingsUnchanged = antdRadio.siblings.every((node, idx) => {
+            const wrapper = antdRadioWrapper(node);
+            return Boolean(node.checked) === antdRadio.siblingsBefore[idx].checked
+              && Boolean(wrapper && isAntdRadioWrapperChecked(wrapper)) === antdRadio.siblingsBefore[idx].wrapperChecked;
+          });
+          const noNewDialog = !hasNewModalDialog(antdRadio.doc, antdRadio.dialogsBefore, antdRadio.chosen, antdRadio.prefix);
+          const textSpan = siblingsUnchanged && noNewDialog ? findAntdRadioTextSpan(antdRadio.chosenWrapper, antdRadio.chosen) : null;
+          if (textSpan) {
+            const fallback = clickWithPreventedCheck(textSpan, ctx, true);
+            if (fallback.reason) return result(false, fallback.reason, ctx);
+            if (fallback.defaultPrevented) ctx.observed = { ...ctx.observed, defaultPrevented: true };
+            verified = await verifyWritten();
+          }
+        }
         // #717 组件在 change 时就清空，或失焦才退回：换一次年月 / 年月日，仍不收就点日历格子。
         const rejected = () => picker?.alternate && editablePicker(ctx)
           && ['value_reverted', 'value_not_committed'].includes(verified.reason);

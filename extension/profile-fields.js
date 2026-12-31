@@ -85,7 +85,7 @@
       name: "求职补充",
       fields: [
         { id: "expectedCity", key: "期望工作地点" },
-        { id: "availableDate", key: "可到岗时间" },
+        { id: "availableDate", key: "可到岗时间", placeholder: "如 2026-07-01" },
         { id: "acceptAdjustment", key: "是否服从调剂", type: "select", options: YES_NO },
         { id: "specialCategory", key: "专项招聘类别" },
         { id: "awards", key: "奖励荣誉", type: "textarea" }

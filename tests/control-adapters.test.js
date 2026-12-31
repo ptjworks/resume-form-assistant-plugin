@@ -312,3 +312,236 @@ test('#518 native date, month and datetime-local inputs reject month-only, prese
     assert.equal(input.value, '');
   }
 });
+
+function antdRadioHarness(html, options = {}) {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM(`<!doctype html><html><body><form>${html}</form></body></html>`, { runScripts: 'outside-only' });
+  const w = dom.window;
+  for (const file of ['ai-helpers.js', 'antd-prefix.js', 'boss-campus.js', 'control-adapters.js']) {
+    w.eval(fs.readFileSync(path.join(__dirname, '..', 'extension', file), 'utf8'));
+  }
+  const radioLabel = el => {
+    const label = el.closest('label');
+    return label ? label.textContent.replace(/\s+/g, ' ').trim() : el.value;
+  };
+  const api = w.ResumeProControls.create({
+    helpers,
+    radioLabel,
+    settleMs: 35,
+    timeoutMs: 300,
+    antdRadioWaitMs: 120,
+    isVisible: el => !el.hidden && !el.closest('[hidden]'),
+    ...options
+  });
+  const doc = w.document;
+  const inputs = Array.from(doc.querySelectorAll('input[type="radio"]'));
+  const target = { kind: 'radio', elements: inputs, root: inputs[0]?.closest('[class*="radio-group"]') || doc.body };
+  return { w, doc, api, inputs, target, close: () => w.close() };
+}
+
+function antdRadioMarkup(prefix = 'ant', variant = 'radio', items = [['1', '男'], ['2', '女']], checkedValue = '') {
+  const cls = variant === 'button' ? `${prefix}-radio-button` : `${prefix}-radio`;
+  return `<div class="${prefix}-radio-group">${items.map(([value, text]) => {
+    const checked = value === checkedValue;
+    return `<label class="${cls}-wrapper${checked ? ` ${cls}-wrapper-checked` : ''}">`
+      + `<span class="${cls}${checked ? ` ${cls}-checked` : ''}">`
+      + `<input type="radio" class="${cls}-input" name="choice" value="${value}"${checked ? ' checked' : ''}>`
+      + `<span class="${cls}-inner"></span></span><span>${text}</span></label>`;
+  }).join('')}</div>`;
+}
+
+test('antd radio skips clicking when already selected by checked input or sole checked wrapper', async (t) => {
+  const byInput = antdRadioHarness(antdRadioMarkup('ant', 'radio', [['1', '男'], ['2', '女']], '2'));
+  t.after(() => byInput.close());
+  let clicks = 0;
+  byInput.doc.addEventListener('click', () => { clicks += 1; }, true);
+  const r1 = await byInput.api.operate(byInput.target, '女');
+  assert.equal(r1.ok, true);
+  assert.equal(clicks, 0);
+
+  // Sole checked wrapper class without input.checked (controlled visual sync)
+  const byWrapper = antdRadioHarness(antdRadioMarkup('ant', 'radio', [['1', '男'], ['2', '女']]));
+  t.after(() => byWrapper.close());
+  byWrapper.inputs[1].closest('label').classList.add('ant-radio-wrapper-checked');
+  let wrapperClicks = 0;
+  byWrapper.doc.addEventListener('click', () => { wrapperClicks += 1; }, true);
+  const r2 = await byWrapper.api.operate(byWrapper.target, '女');
+  assert.equal(r2.ok, true);
+  assert.equal(wrapperClicks, 0);
+});
+
+test('antd radio fast sync commit exits after settle window with one input click and no span fallback', async (t) => {
+  for (const [prefix, variant] of [['ant', 'radio'], ['ant', 'button'], ['atsx', 'radio']]) {
+    const h = antdRadioHarness(antdRadioMarkup(prefix, variant), { antdRadioWaitMs: 900, settleMs: 35 });
+    t.after(() => h.close());
+    const clickedTags = [];
+    h.doc.addEventListener('click', (event) => { clickedTags.push(event.target.tagName); }, true);
+    const started = performance.now();
+    const res = await h.api.operate(h.target, '女');
+    const elapsed = performance.now() - started;
+    assert.equal(res.ok, true, `${prefix}/${variant}: ${JSON.stringify(res)}`);
+    assert.equal(h.inputs[1].checked, true);
+    assert.deepEqual(clickedTags, ['INPUT'], `${prefix}/${variant}`);
+    assert.ok(elapsed < 400, `fast commit should exit early, took ${elapsed}ms`);
+  }
+});
+
+test('antd radio waits past normal settle window for slow async controlled React commit without double-clicking', async (t) => {
+  const h = antdRadioHarness(antdRadioMarkup('ant', 'radio'), { settleMs: 40, antdRadioWaitMs: 700 });
+  t.after(() => h.close());
+  let inputClicks = 0;
+  let spanClicks = 0;
+  const chosen = h.inputs[1];
+  const label = chosen.closest('label');
+  const textSpan = label.children[1];
+  chosen.addEventListener('click', () => {
+    inputClicks += 1;
+    // Controlled component resets native toggle immediately, then commits asynchronously after 300ms.
+    chosen.checked = false;
+    setTimeout(() => {
+      chosen.checked = true;
+      label.classList.add('ant-radio-wrapper-checked');
+    }, 300);
+  });
+  textSpan.addEventListener('click', () => { spanClicks += 1; });
+
+  const res = await h.api.operate(h.target, '女');
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(chosen.checked, true);
+  assert.equal(inputClicks, 1);
+  assert.equal(spanClicks, 0, 'slow async commit must not trigger span fallback');
+});
+
+test('antd radio wrapper-checked class is accepted only when it is the sole checked wrapper and no sibling input is checked', async (t) => {
+  // Two wrappers marked checked -> rejected
+  const dual = antdRadioHarness(antdRadioMarkup('ant', 'radio'), { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => dual.close());
+  dual.inputs[0].closest('label').classList.add('ant-radio-wrapper-checked');
+  dual.inputs[1].addEventListener('click', () => {
+    dual.inputs[1].checked = false;
+    dual.inputs[1].closest('label').classList.add('ant-radio-wrapper-checked');
+  });
+  const rDual = await dual.api.operate(dual.target, '女');
+  assert.equal(rDual.ok, false);
+  assert.equal(rDual.reason, 'value_not_committed');
+
+  // Sibling input still checked while chosen wrapper has -checked class -> rejected
+  const sibChecked = antdRadioHarness(antdRadioMarkup('ant', 'radio', [['1', '男'], ['2', '女']], '1'), { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => sibChecked.close());
+  sibChecked.inputs[1].addEventListener('click', (event) => {
+    event.preventDefault();
+    sibChecked.inputs[0].checked = true;
+    sibChecked.inputs[1].checked = false;
+    sibChecked.inputs[0].closest('label').classList.remove('ant-radio-wrapper-checked');
+    sibChecked.inputs[1].closest('label').classList.add('ant-radio-wrapper-checked');
+  });
+  const rSib = await sibChecked.api.operate(sibChecked.target, '女');
+  assert.equal(rSib.ok, false);
+  assert.equal(rSib.reason, 'value_not_committed');
+});
+
+test('antd radio falls back once to inner non-input text span when input click does not commit (default and custom prefix)', async (t) => {
+  for (const [prefix, variant] of [['ant', 'radio'], ['atsx', 'button']]) {
+    const h = antdRadioHarness(antdRadioMarkup(prefix, variant), { settleMs: 30, antdRadioWaitMs: 80 });
+    t.after(() => h.close());
+    const chosen = h.inputs[1];
+    const label = chosen.closest('label');
+    const textSpan = label.children[1];
+    let selected = '';
+    let directInputClicks = 0;
+    let spanClicks = 0;
+    chosen.addEventListener('click', () => {
+      // Controlled radio restores DOM checked to React state; only the inner span handler updates state.
+      if (!selected) directInputClicks += 1;
+      chosen.checked = selected === chosen.value;
+    });
+    textSpan.addEventListener('click', () => {
+      spanClicks += 1;
+      selected = chosen.value;
+      chosen.checked = true;
+      label.classList.add(`${prefix}-radio${variant === 'button' ? '-button' : ''}-wrapper-checked`);
+    });
+
+    const res = await h.api.operate(h.target, '女');
+    assert.equal(res.ok, true, `${prefix}/${variant}: ${JSON.stringify(res)}`);
+    assert.equal(directInputClicks, 1);
+    assert.equal(spanClicks, 1);
+    assert.equal(chosen.checked, true);
+  }
+});
+
+test('antd radio skips inner-span fallback when sibling state changed, a new modal appeared, or label owns extra inputs', async (t) => {
+  // 1. Sibling changed after first click
+  const hSib = antdRadioHarness(antdRadioMarkup('ant', 'radio'), { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => hSib.close());
+  let sibSpanClicks = 0;
+  hSib.inputs[1].addEventListener('click', (event) => {
+    event.preventDefault();
+    hSib.inputs[1].checked = false;
+    hSib.inputs[0].checked = true;
+  });
+  hSib.inputs[1].closest('label').children[1].addEventListener('click', () => { sibSpanClicks += 1; });
+  const rSib = await hSib.api.operate(hSib.target, '女');
+  assert.equal(rSib.ok, false);
+  assert.equal(sibSpanClicks, 0);
+
+  // 2. New modal appeared after first click
+  const hModal = antdRadioHarness(antdRadioMarkup('ant', 'radio'), { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => hModal.close());
+  let modalSpanClicks = 0;
+  hModal.inputs[1].addEventListener('click', (event) => {
+    event.preventDefault();
+    hModal.inputs[1].checked = false;
+    const modal = hModal.doc.createElement('div');
+    modal.className = 'ant-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.textContent = '确认修改';
+    hModal.doc.body.append(modal);
+  });
+  hModal.inputs[1].closest('label').children[1].addEventListener('click', () => { modalSpanClicks += 1; });
+  const rModal = await hModal.api.operate(hModal.target, '女');
+  assert.equal(rModal.ok, false);
+  assert.equal(modalSpanClicks, 0);
+
+  // 3. Label owns another input -> never click span
+  const extraInputHtml = `<div class="ant-radio-group">`
+    + `<label class="ant-radio-wrapper"><span class="ant-radio"><input type="radio" class="ant-radio-input" name="c" value="1"></span><span>男</span></label>`
+    + `<label class="ant-radio-wrapper"><span class="ant-radio"><input type="radio" class="ant-radio-input" name="c" value="2"></span><span>女</span><input type="text" class="extra"></label>`
+    + `</div>`;
+  const hExtra = antdRadioHarness(extraInputHtml, { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => hExtra.close());
+  let extraSpanClicks = 0;
+  hExtra.inputs[1].addEventListener('click', (event) => {
+    event.preventDefault();
+    hExtra.inputs[1].checked = false;
+  });
+  hExtra.inputs[1].closest('label').children[1].addEventListener('click', () => { extraSpanClicks += 1; });
+  const rExtra = await hExtra.api.operate(hExtra.target, '女');
+  assert.equal(rExtra.ok, false);
+  assert.equal(extraSpanClicks, 0);
+});
+
+test('antd radio controlled rejection never forces checked and records defaultPrevented when cancelled', async (t) => {
+  const h = antdRadioHarness(antdRadioMarkup('ant', 'radio'), { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => h.close());
+  const chosen = h.inputs[1];
+  const textSpan = chosen.closest('label').children[1];
+  let spanClicks = 0;
+  chosen.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    chosen.checked = false;
+  });
+  textSpan.addEventListener('click', (event) => {
+    spanClicks += 1;
+    event.preventDefault();
+    chosen.checked = false;
+  });
+
+  const res = await h.api.operate(h.target, '女');
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'value_not_committed');
+  assert.equal(chosen.checked, false, 'must never forcibly set checked = true');
+  assert.equal(spanClicks, 1);
+  assert.equal(res.observed.defaultPrevented, true);
+});

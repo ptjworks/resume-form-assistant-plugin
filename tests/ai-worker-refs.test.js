@@ -776,7 +776,8 @@ test("native month and datetime-local boxes leave a present end date empty and b
       { group: "补充字段", key: "到岗时间", value: "随时" }, { group: "补充字段", key: "可面试日期", value: "2026.07.15" }]
   });
   const byId = Object.fromEntries(JSON.parse(JSON.stringify(result.matches)).map((match) => [match.fieldId, match]));
-  for (const id of ["monthBad", "localMonth"]) assert.deepEqual(byId[id], { fieldId: id, value: "", blocked: "invalid_date" });
+  assert.deepEqual(byId.monthBad, { fieldId: "monthBad", value: "", blocked: "relative_date" });
+  assert.deepEqual(byId.localMonth, { fieldId: "localMonth", value: "", blocked: "invalid_date" });
   // 在职那段的结束（「至今」）：留空、不报日期不对（#649 第 2 批）。
   for (const id of ["monthNow", "localNow"]) {
     assert.equal(byId[id], undefined);
@@ -1927,7 +1928,7 @@ test("answers that disagree keep the first reason one of them was stopped for", 
     formFields: [{ fieldId: "start", label: "到岗日期", inputType: "date", options: [] }],
     resumeFields: [{ group: "补充字段", key: "到岗时间", value: "2026.07.01" }, { group: "补充字段", key: "最早到岗", value: "随时" }]
   });
-  assert.deepEqual(JSON.parse(JSON.stringify(result.matches)), [{ fieldId: "start", value: "", blocked: "invalid_date" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.matches)), [{ fieldId: "start", value: "", blocked: "relative_date" }]);
 });
 
 test("more items than a field can take are not filled and the reason is kept", async () => {
@@ -2073,4 +2074,40 @@ test("#543 the request tells the model when internship and work are separate sec
   assert.match(users[0], /网页上实习经历、工作经历是分开的两栏。/);
   assert.doesNotMatch(users[1], /分开的两栏/);
   assert.doesNotMatch(users.join("\n"), /pageSections/, "the request never names an internal field");
+});
+
+test("refMatches blocks relative arrival text on date pickers as relative_date without touching experience start dates or text/select fields", async () => {
+  const env = worker((message, catalog) => {
+    const byKey = (key) => catalog.find((entry) => entry.key.includes(key)).ref;
+    return [
+      { fieldId: "internStart", ref: byKey("可到岗时间") },
+      { fieldId: "earliest", ref: byKey("最早到岗") },
+      { fieldId: "workStart", ref: byKey("可到岗时间") },
+      { fieldId: "concrete", ref: byKey("确定到岗") },
+      { fieldId: "plainText", ref: byKey("可到岗时间") },
+      { fieldId: "optionDrop", ref: byKey("最早到岗") }
+    ];
+  });
+  const result = await env.run({
+    formFields: [
+      { fieldId: "internStart", label: "可以实习入职时间", group: "基本信息", inputType: "date-picker", options: [] },
+      { fieldId: "earliest", label: "最早到岗时间", group: "求职意向", inputType: "date", options: [] },
+      { fieldId: "workStart", label: "入职时间", group: "工作经历", inputType: "date-picker", options: [] },
+      { fieldId: "concrete", label: "预计入职时间", group: "求职意向", inputType: "date-picker", options: [] },
+      { fieldId: "plainText", label: "可到岗时间", group: "基本信息", inputType: "text", options: [] },
+      { fieldId: "optionDrop", label: "到岗时间", group: "求职意向", inputType: "select", options: ["随时", "一周内", "一个月内"] }
+    ],
+    resumeFields: [
+      { group: "求职补充", key: "可到岗时间", value: "随时到岗" },
+      { group: "求职补充", key: "最早到岗", value: "一周内" },
+      { group: "求职补充", key: "确定到岗", value: "2026-07-15" }
+    ]
+  });
+  const byId = Object.fromEntries(JSON.parse(JSON.stringify(result.matches)).map((match) => [match.fieldId, match]));
+  assert.deepEqual(byId.internStart, { fieldId: "internStart", value: "", blocked: "relative_date" });
+  assert.deepEqual(byId.earliest, { fieldId: "earliest", value: "", blocked: "relative_date" });
+  assert.deepEqual(byId.workStart, { fieldId: "workStart", value: "", blocked: "invalid_date" });
+  assert.equal(byId.concrete.value, "2026-07-15");
+  assert.equal(byId.plainText.value, "随时到岗");
+  assert.equal(byId.optionDrop.value, "一周内");
 });

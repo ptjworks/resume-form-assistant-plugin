@@ -20,7 +20,7 @@ function load(html, timeoutMs = 200) {
 function scanned(doc, label) {
   const control = scanner.scanPage(doc, { isVisible: () => true }).controls.find((item) => item.label === label);
   assert.ok(control, `scanned ${label}`);
-  return { kind: "element", element: control.element, elements: control.elements, root: control.root, controlKind: control.controlKind, hints: {} };
+  return { kind: "element", element: control.element, elements: control.elements, root: control.root, controlKind: control.controlKind, binding: control, hints: {} };
 }
 
 function moka({ choices = ["男/Male", "女/Female"], onPick, searchable = false, twoPopups = false, keepOpen = false, filters = false } = {}) {
@@ -1678,4 +1678,72 @@ test("native radio inside an explicitly disabled wrapper is still rejected witho
     assert.equal(result.reason, "no_option_match", wrapper);
     assert.deepEqual(clicks, [], wrapper);
   }
+});
+
+test("generic calendar popup reports opened=calendar and relative_date for relative arrival values, keeping unsupported_control elsewhere", async () => {
+  const calendarPage = (section, label) => {
+    const h = load(`<section class="form-section"><h3>${section}</h3><div class="item"><label class="title">备注</label><input type="text"></div>`
+      + `<div class="item"><label class="title">${label}</label><div class="plain-select"><input type="text" readonly placeholder="请选择日期"></div></div></section>`);
+    const { doc } = h;
+    const target = scanned(doc, label);
+    assert.equal(target.binding.section, section);
+    const input = target.element;
+    input.addEventListener("click", () => {
+      if (doc.querySelector(".custom-calendar-popup")) return;
+      const popup = doc.createElement("div");
+      popup.className = "custom-calendar-popup";
+      popup.innerHTML = `<div class="calendar-header"><span>2026年</span><span>7月</span></div>`
+        + `<div class="calendar-grid">${Array.from({ length: 31 }, (_, i) => `<div class="cell">${i + 1}</div>`).join("")}</div>`;
+      doc.body.append(popup);
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") doc.querySelector(".custom-calendar-popup")?.remove();
+    });
+    return { ...h, target };
+  };
+
+  const arrival = calendarPage("基本信息", "可以实习入职时间");
+  const arrivalResult = await arrival.api.operate(arrival.target, "随时");
+  assert.equal(arrivalResult.ok, false);
+  assert.equal(arrivalResult.reason, "relative_date");
+  assert.equal(arrivalResult.observed.popupRole, "calendar");
+  assert.equal(arrival.doc.querySelector(".custom-calendar-popup"), null, "calendar popup is dismissed after failure");
+
+  const arrivalWeek = calendarPage("求职意向", "最早到岗时间");
+  const weekResult = await arrivalWeek.api.operate(arrivalWeek.target, "一周内");
+  assert.equal(weekResult.ok, false);
+  assert.equal(weekResult.reason, "relative_date");
+  assert.equal(weekResult.observed.popupRole, "calendar");
+
+  // 工作经历的入职时间和无关日期字段仍报 unsupported_control，同时如实记录 opened=calendar。
+  const workStart = calendarPage("工作经历", "入职时间");
+  const workResult = await workStart.api.operate(workStart.target, "随时");
+  assert.equal(workResult.ok, false);
+  assert.equal(workResult.reason, "unsupported_control");
+  assert.equal(workResult.observed.popupRole, "calendar");
+
+  const birth = calendarPage("基本信息", "出生日期");
+  const birthResult = await birth.api.operate(birth.target, "随时");
+  assert.equal(birthResult.ok, false);
+  assert.equal(birthResult.reason, "unsupported_control");
+  assert.equal(birthResult.observed.popupRole, "calendar");
+
+  // 真正的选项列表下拉提供「随时」「一周内」选项时照常选中。
+  const h = load(`<section><h3>求职意向</h3><div class="item"><label class="title">可到岗时间</label>
+    <div class="plain-select"><input type="text" readonly placeholder="请选择"></div></div></section>`);
+  const input = h.doc.querySelector("input");
+  input.addEventListener("click", () => {
+    if (h.doc.querySelector(".arrival-list")) return;
+    const popup = h.doc.createElement("div");
+    popup.className = "arrival-list";
+    popup.innerHTML = `<ul>${["随时", "一周内", "一个月内"].map((text) => `<li class="opt"><span>${text}</span></li>`).join("")}</ul>`;
+    popup.querySelectorAll("li.opt").forEach((li) => li.addEventListener("click", () => {
+      input.value = li.textContent.trim();
+      popup.remove();
+    }));
+    h.doc.body.append(popup);
+  });
+  const listResult = await h.api.operate(scanned(h.doc, "可到岗时间"), "一周内");
+  assert.equal(listResult.ok, true);
+  assert.equal(input.value, "一周内");
 });
