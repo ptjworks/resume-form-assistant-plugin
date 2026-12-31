@@ -1,25 +1,55 @@
 <!doctype html><meta charset="utf-8"><title>#222 Ant Design real components</title>
-<link rel="stylesheet" href="/output/playwright/vendor/antd/package/dist/antd.min.css">
-<script src="/output/playwright/vendor/react/package/umd/react.development.js"></script>
-<script src="/output/playwright/vendor/react-dom/package/umd/react-dom.development.js"></script>
-<script src="/output/playwright/vendor/moment/package/min/moment.min.js"></script>
-<script src="/output/playwright/vendor/antd/package/dist/antd.min.js"></script>
-<script src="/ai-helpers.js"></script><script src="/boss-campus.js"></script><script src="/custom-controls.js"></script><script src="/control-adapters.js"></script><script src="/field-scan.js"></script>
+<link rel="stylesheet" href="/vendor/antd/dist/antd.min.css">
+<script src="/vendor/react/umd/react.development.js"></script>
+<script src="/vendor/react-dom/umd/react-dom.development.js"></script>
+<script src="/vendor/moment/min/moment.min.js"></script>
+<script src="/vendor/antd/dist/antd.min.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/custom-controls.js"></script>
+<script src="/extension/control-adapters.js"></script>
+<script src="/extension/field-scan.js"></script>
 <style>body{padding:30px}label{display:block;margin:25px}.ant-select{width:300px}pre{white-space:pre-wrap}</style>
 <h1>Ant Design 4.24.16 — fictitious data, no submission</h1><div id="app"></div><button type="button" id="blank">Blur target</button><pre id="results"></pre>
 <script>
-const e=React.createElement;
-const region=[{value:'gd',label:'广东省',children:[{value:'sz',label:'深圳市',children:[{value:'ns',label:'南山区'}]}]}];
-function Demo(){const [degree,setDegree]=React.useState(),[place,setPlace]=React.useState();return e('form',{},
-e('label',{},'学历',e(antd.Select,{id:'degree',value:degree,onChange:setDegree,showSearch:true,options:[{value:'bachelor',label:'本科'},{value:'master',label:'硕士'},{value:'disabled',label:'博士',disabled:true}]})),
-e('label',{},'籍贯',e(antd.Cascader,{id:'region',value:place,onChange:setPlace,options:region})),
-e('label',{},'拒绝选择',e(antd.Select,{id:'reject',value:'',onChange:()=>{},options:[{value:'master',label:'硕士'}]})) );}
-ReactDOM.render(e(Demo),document.getElementById('app'));
-window.runCases=async()=>{const operator=ResumeProControls.create();const results={};const scanned=ResumeProFieldScan.scanPage(document,{isVisible:n=>n.getBoundingClientRect().height>0});
-for(const [id,value,kind] of [['degree','硕士','custom-select'],['region','广东省 / 深圳市 / 南山区','cascader'],['reject','硕士','custom-select']]){
- const input=document.getElementById(id),target=scanned.controls.find(control=>control.elements.includes(input));
- if(!target || target.controlKind!==kind || !target.root.contains(input))throw new Error('Scanner classification/root mismatch: '+id);
- results[id]=await operator.operate(target,value); document.getElementById('blank').focus();results[id].final=operator.check(target);results[id].snapshot=ResumeProCustomControls.snapshot(target);
-} results.scan=ResumeProFieldScan.scanPage(document,{isVisible:n=>n.getBoundingClientRect().height>0}).controls.map(n=>({label:n.label,kind:n.controlKind}));
-document.getElementById('results').textContent=JSON.stringify(results,null,2);return results;};
+const e = React.createElement;
+const region = [{ value: 'gd', label: '广东省', children: [{ value: 'sz', label: '深圳市', children: [{ value: 'ns', label: '南山区' }] }] }];
+window.__state = { degree: null, place: null };
+function Demo() {
+  const [degree, setDegree] = React.useState();
+  const [place, setPlace] = React.useState();
+  window.__state.degree = degree ?? null;
+  window.__state.place = place ?? null;
+  return e(
+    'form',
+    {},
+    e('label', {}, '学历', e(antd.Select, { id: 'degree', value: degree, onChange: setDegree, showSearch: true, options: [{ value: 'bachelor', label: '本科' }, { value: 'master', label: '硕士' }, { value: 'disabled', label: '博士', disabled: true }] })),
+    e('label', {}, '籍贯', e(antd.Cascader, { id: 'region', value: place, onChange: setPlace, options: region })),
+    e('label', {}, '拒绝选择', e(antd.Select, { id: 'reject', value: '', onChange: () => {}, options: [{ value: 'master', label: '硕士' }] }))
+  );
+}
+ReactDOM.render(e(Demo), document.getElementById('app'));
+window.runCases = async () => {
+  const operator = ResumeProControls.create();
+  const results = {};
+  const scanned = ResumeProFieldScan.scanPage(document, { isVisible: (n) => n.getBoundingClientRect().height > 0 });
+  for (const [id, value, kind] of [['degree', '硕士', 'custom-select'], ['region', '广东省 / 深圳市 / 南山区', 'cascader'], ['reject', '硕士', 'custom-select']]) {
+    const input = document.getElementById(id);
+    const target = scanned.controls.find((control) => control.elements.includes(input));
+    if (!target || target.controlKind !== kind || !target.root.contains(input)) {
+      throw new Error('Scanner classification/root mismatch: ' + id);
+    }
+    results[id] = await operator.operate(target, value);
+    document.getElementById('blank').focus();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    results[id].final = operator.check(target);
+    results[id].snapshot = ResumeProCustomControls.snapshot(target);
+  }
+  results.model = { ...window.__state };
+  results.scan = ResumeProFieldScan.scanPage(document, { isVisible: (n) => n.getBoundingClientRect().height > 0 }).controls.map((n) => ({ label: n.label, kind: n.controlKind }));
+  document.getElementById('results').textContent = JSON.stringify(results, null, 2);
+  return results;
+};
 </script>

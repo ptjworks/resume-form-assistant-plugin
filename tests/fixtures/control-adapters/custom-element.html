@@ -1,8 +1,14 @@
 <!doctype html><meta charset="utf-8"><title>#222 Element Plus real components</title>
-<link rel="stylesheet" href="/output/playwright/vendor/element-plus/package/dist/index.css">
-<script src="/output/playwright/vendor/vue/package/dist/vue.global.js"></script>
-<script src="/output/playwright/vendor/element-plus/package/dist/index.full.js"></script>
-<script src="/ai-helpers.js"></script><script src="/boss-campus.js"></script><script src="/custom-controls.js"></script><script src="/control-adapters.js"></script><script src="/field-scan.js"></script>
+<link rel="stylesheet" href="/vendor/element-plus/dist/index.css">
+<script src="/vendor/vue/dist/vue.global.js"></script>
+<script src="/vendor/element-plus/dist/index.full.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/custom-controls.js"></script>
+<script src="/extension/control-adapters.js"></script>
+<script src="/extension/field-scan.js"></script>
 <style>body{padding:30px}label{display:block;margin:25px}.el-select,.el-cascader{width:300px}pre{white-space:pre-wrap}</style>
 <h1>Element Plus 2.14.6 / Vue 3.5.43 — fictitious data, no submission</h1>
 <div id="app"><form>
@@ -11,10 +17,59 @@
 <label>拒绝选择<el-select id="reject" model-value=""><el-option label="硕士" value="master"></el-option></el-select></label>
 </form></div><button type="button" id="blank">Blur target</button><pre id="results"></pre>
 <script>
-Vue.createApp({data:()=>({degree:undefined,place:undefined,region:[{value:'gd',label:'广东省',children:[{value:'sz',label:'深圳市',children:[{value:'ns',label:'南山区'}]}]}]})}).use(ElementPlus).mount('#app');
-window.runCases=async()=>{const operator=ResumeProControls.create();const results={};const scanned=ResumeProFieldScan.scanPage(document,{isVisible:n=>n.getBoundingClientRect().height>0});
-for(const [id,value,kind] of [['degree','硕士','custom-select'],['region','广东省 / 深圳市 / 南山区','cascader'],['reject','硕士','custom-select']]){
-const input=id==='region'?document.querySelector('.el-cascader input'):document.getElementById(id),target=scanned.controls.find(control=>control.elements.includes(input));if(!target || target.controlKind!==kind || !target.root.contains(input))throw new Error('Scanner classification/root mismatch: '+id);results[id]=await operator.operate(target,value);document.getElementById('blank').focus();results[id].final=operator.check(target);results[id].snapshot=ResumeProCustomControls.snapshot(target);
-} results.scan=ResumeProFieldScan.scanPage(document,{isVisible:n=>n.getBoundingClientRect().height>0}).controls.map(n=>({label:n.label,kind:n.controlKind}));document.getElementById('results').textContent=JSON.stringify(results,null,2);return results;};
-window.runMultiCase=async()=>{const mount=document.createElement('div');document.body.append(mount);Vue.createApp({template:'<label>多选测试<el-select multiple><el-option label="硕士" value="master"></el-option></el-select></label>'}).use(ElementPlus).mount(mount);await Vue.nextTick();const input=mount.querySelector('input'),scanned=ResumeProFieldScan.scanPage(document,{isVisible:n=>n.getBoundingClientRect().height>0}),target=scanned.controls.find(control=>control.elements.includes(input));if(target?.controlKind!=='custom-select')throw new Error('Multi scanner mismatch');const operation=await ResumeProControls.create().operate(target,'硕士');return {operation,selection:ResumeProCustomControls.snapshot(target),tags:mount.querySelectorAll('.el-tag').length};};
+const vm = Vue.createApp({
+  data: () => ({
+    degree: undefined,
+    place: undefined,
+    region: [{ value: 'gd', label: '广东省', children: [{ value: 'sz', label: '深圳市', children: [{ value: 'ns', label: '南山区' }] }] }],
+  }),
+}).use(ElementPlus).mount('#app');
+window.__vm = vm;
+window.runCases = async () => {
+  const operator = ResumeProControls.create();
+  const results = {};
+  const scanned = ResumeProFieldScan.scanPage(document, { isVisible: (n) => n.getBoundingClientRect().height > 0 });
+  for (const [id, value, kind] of [['degree', '硕士', 'custom-select'], ['region', '广东省 / 深圳市 / 南山区', 'cascader'], ['reject', '硕士', 'custom-select']]) {
+    const input = id === 'region' ? document.querySelector('.el-cascader input') : document.getElementById(id);
+    const target = scanned.controls.find((control) => control.elements.includes(input));
+    if (!target || target.controlKind !== kind || !target.root.contains(input)) {
+      throw new Error('Scanner classification/root mismatch: ' + id);
+    }
+    results[id] = await operator.operate(target, value);
+    document.getElementById('blank').focus();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    results[id].final = operator.check(target);
+    results[id].snapshot = ResumeProCustomControls.snapshot(target);
+  }
+  results.model = { degree: vm.degree ?? null, place: vm.place ? [...vm.place] : null };
+  results.scan = ResumeProFieldScan.scanPage(document, { isVisible: (n) => n.getBoundingClientRect().height > 0 }).controls.map((n) => ({ label: n.label, kind: n.controlKind }));
+  document.getElementById('results').textContent = JSON.stringify(results, null, 2);
+  return results;
+};
+window.runMultiCase = async () => {
+  const mount = document.createElement('div');
+  document.body.append(mount);
+  const multiVm = Vue.createApp({
+    data: () => ({ selected: [] }),
+    template: '<label>多选测试<el-select v-model="selected" multiple><el-option label="英语" value="en"></el-option><el-option label="日语" value="ja"></el-option><el-option label="硕士" value="master"></el-option></el-select></label>',
+  }).use(ElementPlus).mount(mount);
+  await Vue.nextTick();
+  const input = mount.querySelector('input');
+  const scanned = ResumeProFieldScan.scanPage(document, { isVisible: (n) => n.getBoundingClientRect().height > 0 });
+  const target = scanned.controls.find((control) => control.elements.includes(input));
+  if (target?.controlKind !== 'custom-select') {
+    throw new Error('Multi scanner mismatch');
+  }
+  const operator = ResumeProControls.create();
+  const operation = await operator.operate(target, '英语、日语');
+  document.getElementById('blank').focus();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return {
+    operation,
+    final: operator.check(target),
+    modelValue: [...multiVm.selected],
+    selection: ResumeProCustomControls.snapshot(target),
+    tags: Array.from(mount.querySelectorAll('.el-tag')).map((el) => el.textContent.trim()),
+  };
+};
 </script>

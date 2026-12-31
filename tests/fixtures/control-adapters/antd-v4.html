@@ -1,40 +1,95 @@
 <!doctype html><meta charset="utf-8"><title>#221 猎聘结构与 AntD 日期验收</title>
-<link rel="stylesheet" href="/output/playwright/vendor/antd/package/dist/antd.min.css">
+<link rel="stylesheet" href="/vendor/antd/dist/antd.min.css">
 <style>body{padding:24px}label{display:block;margin:20px}pre{white-space:pre-wrap}</style>
-<script src="/output/playwright/vendor/react/package/umd/react.development.js"></script>
-<script src="/output/playwright/vendor/react-dom/package/umd/react-dom.development.js"></script>
-<script src="/output/playwright/vendor/moment/package/min/moment.min.js"></script>
-<script src="/output/playwright/vendor/moment/package/locale/zh-cn.js"></script>
-<script src="/output/playwright/vendor/antd/package/dist/antd-with-locales.min.js"></script>
-<script src="/ai-helpers.js"></script><script src="/boss-campus.js"></script><script src="/control-adapters.js"></script>
+<script src="/vendor/react/umd/react.development.js"></script>
+<script src="/vendor/react-dom/umd/react-dom.development.js"></script>
+<script src="/vendor/moment/min/moment.min.js"></script>
+<script src="/vendor/moment/locale/zh-cn.js"></script>
+<script src="/vendor/antd/dist/antd-with-locales.min.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/custom-controls.js"></script>
+<script src="/extension/control-adapters.js"></script>
+<script src="/extension/field-scan.js"></script>
 <h1>AntD 4.24.16 受控日期（虚构资料；出生年月结构取自猎聘）</h1><div id="app"></div><button type="button" id="blank">空白焦点目标</button><pre id="results"></pre>
 <script>
-const e=React.createElement;
-const locale = new URLSearchParams(location.search).get('locale') === 'zh-cn' ? antd.locales.zh_CN : antd.locales.en_US;
-const localizedDisplay = new URLSearchParams(location.search).get('display') === 'zh';
-const formats={month:'YYYY年MM月',date:'YYYY年MM月DD日',year:'YYYY年'};
+const e = React.createElement;
+const params = new URLSearchParams(location.search);
+const locale = params.get('locale') === 'zh-cn' ? antd.locales.zh_CN : antd.locales.en_US;
+const localizedDisplay = params.get('display') === 'zh';
+const formats = { month: 'YYYY年MM月', date: 'YYYY年MM月DD日', year: 'YYYY年' };
+const isoFormats = { month: 'YYYY-MM', date: 'YYYY-MM-DD', year: 'YYYY' };
 moment.locale(locale.locale === 'zh-cn' ? 'zh-cn' : 'en');
-function Picker(props){const [value,setValue]=React.useState(null);return e('label',{},props.kind,e(antd.DatePicker,{id:props.id,picker:props.kind,value,onChange:setValue,format:localizedDisplay?formats[props.kind]:undefined,inputReadOnly:true,className:props.kind==='month'?'resume-valid-birthday':undefined,defaultPickerValue:moment('2001-01-01')}));}
-ReactDOM.render(e(antd.ConfigProvider,{locale},e('div',{},e(Picker,{id:'antd-month',kind:'month'}),e(Picker,{id:'antd-date',kind:'date'}),e(Picker,{id:'antd-year',kind:'year'}),e('label',{},'受控单选拒绝选择',e('input',{id:'rejected-radio',type:'radio',value:'B',checked:false,onChange:()=>{}})),e('label',{},'受控复选拒绝选择',e('input',{id:'rejected-checkbox',type:'checkbox',checked:false,onChange:()=>{}})))),document.getElementById('app'));
-window.runCases=async()=>{
- const operator=ResumeProControls.create();const results={};
- if(new URLSearchParams(location.search).get('motion')==='slow'){
-  const hold=document.createElement('style');hold.textContent='.ant-picker-dropdown{transform:scale(0)!important}';
-  document.head.appendChild(hold);setTimeout(()=>hold.remove(),2600);
- }
- for(const [id,value] of [['antd-month','1998-06'],['antd-date','1998-06-17'],['antd-year','1998']]){
-  const input=document.getElementById(id);
-  results[id]=await operator.operate({kind:'element',element:input,pickerType:'antd'},value);
-  document.getElementById('blank').focus();
-  await new Promise(resolve=>setTimeout(resolve,100));
-  const kind=id.replace('antd-','');
-  const expected=localizedDisplay?moment(value,kind==='year'?'YYYY':kind==='month'?'YYYY-MM':'YYYY-MM-DD',true).format(formats[kind]):value;
-  results[id].retainedAfterFocusChange=input.value===expected;
- }
- for(const [id,value] of [['rejected-radio','B'],['rejected-checkbox',true]]){
-  const input=document.getElementById(id);results[id]=await operator.operate(input,value);
-  results[id].remainsUnchecked=input.checked===false;
- }
- document.getElementById('results').textContent=JSON.stringify(results,null,2);return results;
+window.__state = {};
+function Picker(props) {
+  const [value, setValue] = React.useState(null);
+  window.__state[props.id] = value ? value.format(isoFormats[props.kind]) : null;
+  return e(
+    'label',
+    {},
+    props.kind,
+    e(antd.DatePicker, {
+      id: props.id,
+      picker: props.kind,
+      value,
+      onChange: (next) => {
+        window.__state[props.id] = next ? next.format(isoFormats[props.kind]) : null;
+        setValue(next);
+      },
+      format: localizedDisplay ? formats[props.kind] : undefined,
+      inputReadOnly: true,
+      className: props.kind === 'month' ? 'resume-valid-birthday' : undefined,
+      defaultPickerValue: moment('2001-01-01'),
+    })
+  );
+}
+ReactDOM.render(
+  e(
+    antd.ConfigProvider,
+    { locale },
+    e(
+      'div',
+      {},
+      e(Picker, { id: 'antd-month', kind: 'month' }),
+      e(Picker, { id: 'antd-date', kind: 'date' }),
+      e(Picker, { id: 'antd-year', kind: 'year' }),
+      e('label', {}, '受控单选拒绝选择', e('input', { id: 'rejected-radio', type: 'radio', value: 'B', checked: false, onChange: () => {} })),
+      e('label', {}, '受控复选拒绝选择', e('input', { id: 'rejected-checkbox', type: 'checkbox', checked: false, onChange: () => {} }))
+    )
+  ),
+  document.getElementById('app')
+);
+window.runCases = async () => {
+  const operator = ResumeProControls.create();
+  const results = {};
+  if (params.get('motion') === 'slow') {
+    const hold = document.createElement('style');
+    hold.textContent = '.ant-picker-dropdown{transform:scale(0)!important}';
+    document.head.appendChild(hold);
+    setTimeout(() => hold.remove(), 2600);
+  }
+  for (const [id, value] of [['antd-month', '1998-06'], ['antd-date', '1998-06-17'], ['antd-year', '1998']]) {
+    const input = document.getElementById(id);
+    const target = { kind: 'element', element: input, pickerType: 'antd' };
+    results[id] = await operator.operate(target, value);
+    document.getElementById('blank').focus();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const kind = id.replace('antd-', '');
+    const expected = localizedDisplay
+      ? moment(value, isoFormats[kind], true).format(formats[kind])
+      : value;
+    results[id].retainedAfterFocusChange = input.value === expected;
+    results[id].finalCheck = operator.check(target);
+    results[id].modelValue = window.__state[id];
+  }
+  for (const [id, value] of [['rejected-radio', 'B'], ['rejected-checkbox', true]]) {
+    const input = document.getElementById(id);
+    results[id] = await operator.operate(input, value);
+    results[id].remainsUnchecked = input.checked === false;
+  }
+  document.getElementById('results').textContent = JSON.stringify(results, null, 2);
+  return results;
 };
 </script>
