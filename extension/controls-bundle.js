@@ -6584,7 +6584,7 @@
         evidence: "owned-structure",
         disabled: isAntdDateDisabled(calendarRoot, node, env),
         multiple: false,
-        pickerType: "antd",
+        pickerType: "generic",
         calendarVariant: isRange ? "calendar-range" : "calendar-single"
       };
     }

@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { JSDOM } = require("jsdom");
 const antdPrefix = require("../extension/antd-prefix.js");
+const scanner = require("../extension/field-scan.js");
 const {
   runDriverContract,
   runNxNDetectMatrix
@@ -563,5 +564,114 @@ test("DI safety: initCustomControls and initControlAdapters work safely without 
   const radRes = await api.operate({ kind: "radio", elements: [rad], root: doc.body }, "1");
   assert.equal(radRes.ok, true, JSON.stringify(radRes));
   assert.equal(rad.checked, true);
+});
+
+test("A1 regression: AntD v3 .ant-calendar-picker single and range report pickerType 'generic' (never 'antd'), while .ant-picker reports 'antd' and period reports 'period'", (t) => {
+  const dom = new JSDOM(`<!doctype html><body><form>
+    <div class="row"><label class="row-label">出生日期</label>
+      <span id="cal-single" class="ant-calendar-picker"><div>
+        <input readonly placeholder="请选择日期" class="ant-calendar-picker-input ant-input">
+      </div></span></div>
+    <div class="row"><label class="row-label">在校时间</label>
+      <span id="cal-range" class="ant-calendar-picker"><span class="ant-calendar-picker-input ant-input">
+        <input readonly placeholder="开始日期" class="ant-calendar-range-picker-input">
+        <span class="ant-calendar-range-picker-separator">~</span>
+        <input readonly placeholder="结束日期" class="ant-calendar-range-picker-input">
+      </span></span></div>
+    <div class="row"><label class="row-label">毕业日期</label>
+      <div id="v4-picker" class="ant-picker"><div class="ant-picker-input">
+        <input readonly placeholder="请选择日期">
+      </div></div></div>
+    <div class="row"><label class="row-label">起止时间</label>
+      <div id="period-picker" class="ant-date-picker ant-date-picker-period-month">
+        <div class="ant-date-picker-period-month-label">YYYY-MM</div>
+        <div class="ant-date-picker-period-month-label">YYYY-MM</div>
+        <input class="ant-date-picker-period-hidden-input">
+      </div></div>
+  </form></body>`, { url: "https://jobs.example.test/apply" });
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+
+  const singleDet = antdDriver.detect(doc.querySelector("#cal-single input"));
+  assert.ok(singleDet);
+  assert.equal(singleDet.kind, "date");
+  assert.equal(singleDet.calendarVariant, "calendar-single");
+  assert.equal(singleDet.pickerType, "generic");
+  assert.equal(antdDriver.describe(singleDet).pickerType, "generic");
+
+  const rangeDet = antdDriver.detect(doc.querySelector("#cal-range input"));
+  assert.ok(rangeDet);
+  assert.equal(rangeDet.kind, "date");
+  assert.equal(rangeDet.calendarVariant, "calendar-range");
+  assert.equal(rangeDet.pickerType, "generic");
+  assert.equal(antdDriver.describe(rangeDet).pickerType, "generic");
+
+  const v4Det = antdDriver.detect(doc.querySelector("#v4-picker input"));
+  assert.ok(v4Det);
+  assert.equal(v4Det.pickerType, "antd");
+  assert.equal(antdDriver.describe(v4Det).pickerType, "antd");
+
+  const periodDet = antdDriver.detect(doc.querySelector("#period-picker input"));
+  assert.ok(periodDet);
+  assert.equal(periodDet.pickerType, "period");
+  assert.equal(antdDriver.describe(periodDet).pickerType, "period");
+
+  const scanned = scanner.scanPage(doc, { isVisible: () => true }).controls;
+  const byLabel = Object.fromEntries(scanned.map((c) => [c.label, c]));
+  assert.equal(byLabel["出生日期"].controlKind, "custom-select");
+  assert.notEqual(byLabel["出生日期"].pickerType, "antd");
+  assert.equal(byLabel["在校时间（开始）"].controlKind, "date-picker");
+  assert.equal(byLabel["在校时间（开始）"].pickerType, "generic");
+  assert.equal(byLabel["在校时间（结束）"].pickerType, "generic");
+  assert.equal(byLabel["毕业日期"].controlKind, "date-picker");
+  assert.equal(byLabel["毕业日期"].pickerType, "antd");
+  assert.equal(byLabel["起止时间（开始）"].pickerType, "period");
+  assert.equal(byLabel["起止时间（结束）"].pickerType, "period");
+});
+
+test("A3 regression: period-month picker with hidden carrier input and Fusion date wrapper is detected cleanly", (t) => {
+  const dom = new JSDOM(`<!doctype html><body><form>
+    <div class="ant-form-item">
+      <div class="ant-form-item-label"><label>实习起止</label></div>
+      <div class="ant-form-item-control">
+        <div id="period-css-hidden" class="ant-date-picker ant-date-picker-period-month">
+          <div class="ant-date-picker-period-month-label"><span>YYYY</span><span>-</span><span>MM</span></div>
+          <div class="ant-date-picker-period-month-label"><span>YYYY</span><span>-</span><span>MM</span></div>
+          <input class="ant-date-picker-period-hidden-input" hidden>
+        </div>
+      </div>
+    </div>
+    <div class="ant-form-item">
+      <div class="ant-form-item-label"><label>隐藏类型</label></div>
+      <div class="ant-form-item-control">
+        <div id="period-type-hidden" class="ant-date-picker ant-date-picker-period-month">
+          <div class="ant-date-picker-period-month-label"><span>YYYY</span><span>-</span><span>MM</span></div>
+          <div class="ant-date-picker-period-month-label"><span>YYYY</span><span>-</span><span>MM</span></div>
+          <input type="hidden" class="ant-date-picker-period-hidden-input">
+        </div>
+      </div>
+    </div>
+  </form></body>`, { url: "https://jobs.example.test/apply" });
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+
+  // 1. CSS/attribute-hidden carrier input (0x0 in real DOM) uses periodCarrierRoot to resolve visibility on the root.
+  const isVisible = (el) => !el.hidden && !el.closest("[hidden]");
+  const scanned = scanner.scanPage(doc, { isVisible }).controls;
+  const periodFields = scanned.filter((c) => c.pickerType === "period");
+  assert.deepEqual(
+    periodFields.map((c) => [c.label, c.controlKind, c.rangePart]),
+    [["实习起止（开始）", "date-picker", "开始"], ["实习起止（结束）", "date-picker", "结束"]]
+  );
+
+  // 2. Carrier with type="hidden": direct detection refuses forbidden hidden input, while probing parentElement
+  // with fusionDateSelector: "" cleanly identifies the period root.
+  const hiddenCarrier = doc.querySelector("#period-type-hidden input");
+  assert.equal(antdDriver.detect(hiddenCarrier), null);
+  const parentMatch = defaultRegistry.detect(hiddenCarrier.parentElement, { includeDisabled: true, fusionDateSelector: "" });
+  assert.equal(parentMatch.status, "matched");
+  assert.equal(parentMatch.driver.id, "antd");
+  assert.equal(parentMatch.detection.pickerType, "period");
+  assert.equal(parentMatch.detection.root, doc.getElementById("period-type-hidden"));
 });
 

@@ -411,7 +411,8 @@
   // 组件里唯一的输入框（只存值、不显示）：返回组件根，别的元素返回 null。
   function periodCarrierRoot(el) {
     if (el?.tagName !== "INPUT") return null;
-    const match = registryDetect(el, dateDetectEnv());
+    const probe = String(el.type || "").toLowerCase() === "hidden" ? el.parentElement : el;
+    const match = registryDetect(probe, { fusionDateSelector: "" });
     if (match?.driver.id !== "antd" || match.detection.pickerType !== "period") return null;
     const root = match.detection.root;
     return root !== el && root.querySelectorAll("input").length === 1 ? root : null;
@@ -422,7 +423,9 @@
       || (root.matches(".date-picker-range-wrapper") && root.querySelector(bossDates)))) return "boss";
     const driverMatch = registryDetect(root, dateDetectEnv());
     if (driverMatch?.detection.kind === "date") {
-      if (driverMatch.driver.id === "antd" && driverMatch.detection.calendarVariant === "calendar-range") return "generic";
+      if (driverMatch.driver.id === "antd" && ["calendar-single", "calendar-range"].includes(driverMatch.detection.calendarVariant)) {
+        return "generic";
+      }
       if (driverMatch.detection.pickerType) return driverMatch.detection.pickerType;
     }
     if (root.closest(".el-date-editor") || root.matches(".el-date-editor")) return "element";
