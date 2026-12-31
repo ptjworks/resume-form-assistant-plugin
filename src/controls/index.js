@@ -18,23 +18,38 @@ import * as iviewModule from "./drivers/iview.js";
 import * as antdModule from "./drivers/antd.js";
 import * as elementModule from "./drivers/element.js";
 import * as arcoModule from "./drivers/arco.js";
+import * as layuiModule from "./drivers/layui.js";
+import * as bossModule from "./drivers/boss.js";
+import * as udModule from "./drivers/ud.js";
+import * as ariaModule from "./drivers/aria.js";
+import * as genericModule from "./drivers/generic.js";
 
 const { fusionDriver } = fusionModule;
 const { iviewDriver } = iviewModule;
 const { antdDriver } = antdModule;
 const { elementDriver } = elementModule;
 const { arcoDriver } = arcoModule;
+const { layuiDriver } = layuiModule;
+const { bossDriver } = bossModule;
+const { udDriver } = udModule;
+const { ariaDriver } = ariaModule;
+const { genericDriver } = genericModule;
 
 const scope = typeof globalThis !== "undefined" ? globalThis : self;
 // Classic helpers attach to self, which can be a separate object in VM harnesses.
 const host = typeof self !== "undefined" ? self : scope;
-const driverModules = {
+const driverModules = Object.freeze({
   fusion: fusionModule,
   iview: iviewModule,
   antd: antdModule,
   element: elementModule,
-  arco: arcoModule
-};
+  arco: arcoModule,
+  layui: layuiModule,
+  boss: bossModule,
+  ud: udModule,
+  aria: ariaModule,
+  generic: genericModule
+});
 initCustomControls(host, { drivers: driverModules });
 initControlAdapters(host, { drivers: driverModules });
 
@@ -44,14 +59,24 @@ defaultRegistry
   .register(iviewDriver)
   .register(antdDriver)
   .register(elementDriver)
-  .register(arcoDriver);
+  .register(arcoDriver)
+  .register(layuiDriver)
+  .register(bossDriver)
+  .register(udDriver)
+  .register(ariaDriver)
+  .register(genericDriver);
 
 const drivers = Object.freeze({
   fusion: fusionDriver,
   iview: iviewDriver,
   antd: antdDriver,
   element: elementDriver,
-  arco: arcoDriver
+  arco: arcoDriver,
+  layui: layuiDriver,
+  boss: bossDriver,
+  ud: udDriver,
+  aria: ariaDriver,
+  generic: genericDriver
 });
 
 host.ResumeProControlRegistry = Object.freeze({

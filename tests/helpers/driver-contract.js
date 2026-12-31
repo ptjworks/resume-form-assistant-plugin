@@ -5,6 +5,7 @@ const { JSDOM } = require("jsdom");
 const { registry: controlRegistryApi } = require("../../extension/controls-bundle.js");
 
 const {
+  EVIDENCE_TIER_ORDER,
   FAILURE_REASONS,
   createRegistry,
   validateDetection,
@@ -613,7 +614,15 @@ function runNxNDetectMatrix(test, registry, libraryFixtures, options = {}) {
             );
           }
 
+          const ownerTierRank = EVIDENCE_TIER_ORDER.indexOf(outcome.driver.tier);
           for (const candidate of registeredDrivers) {
+            const candidateTierRank = EVIDENCE_TIER_ORDER.indexOf(candidate.tier);
+            // Cross-library isolation applies to all same-tier and higher-tier drivers.
+            // Lower-tier fallback drivers (e.g. wired-aria, generic) carry zero library
+            // prefixes by design and are strictly superseded by registry tier precedence.
+            if (candidate.id !== ownerId && candidateTierRank > ownerTierRank) {
+              continue;
+            }
             const direct = candidate.detect(ctx.node, { ...ctx.env, readOnly: true });
             if (candidate.id === ownerId) {
               assert.ok(

@@ -1,10 +1,13 @@
 import { settleVerify, settleWithCommitWindow, runSettleVerifyPipeline } from '../core/settle-verify.js';
+import { pad2 } from '../core/calendar.js';
+import { trim as squashText } from '../core/dom.js';
 
 export function initControlAdapters(scope, { drivers = {} } = {}) {
   const {
     ANTD_DATE_FLOATING_LAYERS = '',
     ANTD_DATE_PRESENT_EXTRA = '',
     ANTD_DISABLED_ROOT_SELECTOR = '',
+    ANTD_MODAL_SELECTORS = '',
     ANTD_PICKER_DROPDOWN = '',
     ANTD_PICKER_DROPDOWN_HIDDEN = '',
     ANTD_RADIO_GROUP_SELECTOR = '',
@@ -22,23 +25,25 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
   } = drivers.antd || {};
   const { ELEMENT_DATE_PANEL = '', ELEMENT_MODAL_SELECTORS = '', isElementCascaderStrictRadioInput = () => false, isElementDateEditor = () => false } = drivers.element || {};
   const { ARCO_DISABLED_OPTION_SELECTOR = '', ARCO_DISABLED_ROOT_SELECTOR = '' } = drivers.arco || {};
+  const { FUSION_DATE_PANELS = '', FUSION_DISABLED_CLASS = '', fusionOverlayClosing = () => false } = drivers.fusion || {};
+  const { IVIEW_DATE_PICKER = '' } = drivers.iview || {};
+  const { LAYUI_DISABLED_ROOT_SELECTOR = '' } = drivers.layui || {};
+  const { BOSS_DATE_PICKER_SELECTOR = '', BOSS_DISABLED_OPTION_SELECTOR = '', BOSS_DISABLED_ROOT_SELECTOR = '', isBossLockedFormItem = () => false } = drivers.boss || {};
+  const { UD_DISABLED_ROOT_SELECTOR = '', UD_DISABLED_SELECTOR_CHILD = '', UD_ROOT = '' } = drivers.ud || {};
   const joinSelectors = (...parts) => parts.filter(Boolean).join(', ');
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
-  // These are the shared #219 types. Component libraries are implementation details,
-  // never new control kinds or instructions supplied by a model.
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
-  // #710 自研日期文本框重试时的默认防抖等待（长于常见的 800ms ng-model-options 防抖），可通过 deps 注入缩短。
   const DATE_DEBOUNCE_WAIT_MS = 1000;
-  const MODAL_DIALOG_SELECTOR = joinSelectors('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], .ant-modal-wrap, .ant-modal, .ant-modal-confirm, .ant-drawer-open', ELEMENT_MODAL_SELECTORS);
-  // #301 结束时间日历不支持「至今」时自动联动同组唯一复选框。
+  const MODAL_DIALOG_SELECTOR = joinSelectors('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]', ANTD_MODAL_SELECTORS, ELEMENT_MODAL_SELECTORS);
   const MAX_PRESENT_SCOPE_DEPTH = 8;
-  const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors('.ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker', ANTD_DATE_PRESENT_EXTRA);
+  const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors(BOSS_DATE_PICKER_SELECTOR, IVIEW_DATE_PICKER, ANTD_DATE_PRESENT_EXTRA);
+  const DISABLED_ROOT_SELECTOR = joinSelectors(ANTD_DISABLED_ROOT_SELECTOR, '.is-disabled', ARCO_DISABLED_ROOT_SELECTOR, LAYUI_DISABLED_ROOT_SELECTOR, FUSION_DISABLED_CLASS, UD_DISABLED_ROOT_SELECTOR);
+  const DISABLED_OPTION_SELECTOR = joinSelectors('.is-disabled', ARCO_DISABLED_OPTION_SELECTOR, FUSION_DISABLED_CLASS);
   const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
   const PRESENT_DATE_TYPES = new Set(['date', 'month', 'datetime-local', 'time', 'week']);
   const PRESENT_NON_CONTROL_TYPES = new Set(['hidden', 'button', 'submit', 'reset', 'image']);
   const PRESENT_DATE_HINT = /时间|日期|年月|起止|期间|开始|起始|入学|入职|结束|截止|毕业|离职|\b(?:date|month|year|start|end|from|until)\b/i;
   const PRESENT_NON_DATE_HINT = /时长|年限|年龄|薪资|工资|手机|电话|邮箱|姓名|公司|学校|专业|学历|职位|岗位|地址|城市|籍贯|民族|性别|证件|身份证|绩点|gpa|salary|phone|email|name|company|school|major/i;
-  const squashText = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   function cleanHints(hints) {
     const clean = {};
     if (!hints || typeof hints !== 'object') return clean;
@@ -133,16 +138,15 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       if (ctx.kind === 'checkbox' && ctx.el.type !== 'checkbox') return 'unsupported_control';
       if (ctx.kind === 'radio' && ctx.nodes.some(el => ctx.customRadio ? isInput(el) : el.type !== 'radio')) return 'unsupported_control';
       if (ctx.kind !== 'radio' && ctx.nodes.some(el => el.disabled)) return 'control_disabled';
-      if (isBossCampus(ctx.el.ownerDocument?.location?.hostname)
-        && ctx.el.closest('form.ui-form .form-item.lock')) return 'control_disabled';
+      if (isBossLockedFormItem(ctx.el, { isBossCampus })) return 'control_disabled';
       if (['custom-select', 'cascader'].includes(ctx.kind)) {
         const info = scope.ResumeProCustomControls?.describe(ctx.entry);
         const root = info?.root;
         if (!(ctx.fallback && !scope.ResumeProCustomControls)) {
           if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
-          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR, '.is-disabled', ARCO_DISABLED_ROOT_SELECTOR, '.layui-select-disabled, .next-disabled, .ud__select-disabled')))) return 'control_disabled';
-          if (root.matches('.ud__select') && root.querySelector(':scope > .ud__select__selector-disabled')) return 'control_disabled';
-          if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
+          if (root.getAttribute('aria-disabled') === 'true' || (DISABLED_ROOT_SELECTOR && root.matches(antd(root, DISABLED_ROOT_SELECTOR)))) return 'control_disabled';
+          if (UD_ROOT && root.matches(UD_ROOT) && UD_DISABLED_SELECTOR_CHILD && root.querySelector(UD_DISABLED_SELECTOR_CHILD)) return 'control_disabled';
+          if (info.library === 'boss' && BOSS_DISABLED_ROOT_SELECTOR && root.matches(BOSS_DISABLED_ROOT_SELECTOR)) return 'control_disabled';
           if (info.library === 'hc') {
             const reason = scope.ResumeProFieldScan?.hcSelectorBlockReason(root);
             if (reason) return reason;
@@ -193,8 +197,8 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       const disabled = () => {
         const antdState = antdClickTargetState(el, antdEnv());
         return el.disabled || antdState.disabled
-          || Boolean(el.closest?.(joinSelectors('.is-disabled', ARCO_DISABLED_OPTION_SELECTOR, '.next-disabled')))
-          || (Boolean(el.closest?.('.ui-select-item-disabled')) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
+          || Boolean(DISABLED_OPTION_SELECTOR && el.closest?.(DISABLED_OPTION_SELECTOR))
+          || (Boolean(BOSS_DISABLED_OPTION_SELECTOR && el.closest?.(BOSS_DISABLED_OPTION_SELECTOR)) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
       };
       if (disabled()) return 'control_disabled';
       // ARIA/component markup does not authorize form submission or reset.
@@ -1339,7 +1343,6 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       const boxes = Array.from(root.querySelectorAll('input')).filter(box => !['hidden', 'checkbox', 'radio'].includes(box.type) && visible(box));
       return boxes.length === 2 && boxes.includes(ctx.el) ? boxes : null;
     }
-    const pad2 = value => String(value).padStart(2, '0');
     const dateInputValue = (date, mode) => mode === 'month' ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
     // 拆成年、月、日，只到月的 d 是 0。认不出、年份不在 1900～2100、没有这一天的给 null。
     function dateParts(value) {
@@ -1362,10 +1365,8 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       const shown = dateParts(box?.value);
       return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
     }
-    // 页面上开着的日期弹层（antd 4/5、antd 3、Element、Fusion）：开着时框里的字可能还没提交。
-    const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS, ELEMENT_DATE_PANEL, '.next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body');
-    const isFusionClosing = node => Boolean(node?.closest?.('.next-overlay-wrapper:not(.opened)')
-      || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.('.next-overlay-inner') ? node : node?.closest?.('.next-overlay-inner'))?.getAttribute?.('class') || '')));
+    const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS, ELEMENT_DATE_PANEL, FUSION_DATE_PANELS);
+    const isFusionClosing = node => fusionOverlayClosing(node);
     async function operateRange(ctx, raw, boxes) {
       const own = boxes.indexOf(ctx.el), other = 1 - own;
       const hint = (entry, box) => [entry?.binding?.label, box.getAttribute('placeholder'), box.getAttribute('aria-label')].filter(Boolean).join(' ');
