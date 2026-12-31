@@ -13,57 +13,58 @@ import {
   yearOf,
   monthOf
 } from '../core/calendar.js';
-import {
-  FUSION_COLLAPSED_TAG,
-  FUSION_FLOATING_LAYERS,
-  FUSION_OPTION_LABEL_SELECTOR,
-  FUSION_OPTION_SELECTOR,
-  FUSION_POPUP_SHELL,
-  dismissFusionLayer,
-  fusionAutoComplete,
-  fusionConfirmButton,
-  fusionDatePanel,
-  fusionDriver,
-  fusionIsSearchable,
-  fusionIsTagMode,
-  fusionLayerClosed,
-  fusionListLimit,
-  fusionMultiTags,
-  fusionOverlayClosing,
-  fusionSingleValues,
-  fusionTrigger,
-  isFusionSrOnly,
-  parseFusionCalendarView,
-  pickFusionDate as runPickFusionDate,
-  pickFusionRange as runPickFusionRange
-} from '../drivers/fusion.js';
-import {
-  IVIEW_CALENDAR_CELL,
-  IVIEW_DATE_PICKER,
-  IVIEW_FLOATING_LAYERS,
-  iviewCalendarNear,
-  iviewDriver,
-  iviewHiddenInput,
-  iviewSelectLoading,
-  iviewSelectOpen,
-  iviewSelectOptionDisabled,
-  iviewSelectOptionNodes,
-  iviewSelectPopup,
-  iviewSelectTrigger,
-  iviewSelectedTexts,
-  iviewSelection,
-  parseIviewCalendarView,
-  pickIviewDate as runPickIviewDate
-} from '../drivers/iview.js';
 
 // DOM-only custom controls. No model-provided selectors, framework internals or
 // page code are executed. The host owns write guards, events, waits and verification.
-export function initCustomControls(scope) {
+export function initCustomControls(scope, { drivers = {} } = {}) {
+  const {
+    FUSION_COLLAPSED_TAG = /(?!)/,
+    FUSION_FLOATING_LAYERS = '',
+    FUSION_OPTION_LABEL_SELECTOR = '',
+    FUSION_OPTION_SELECTOR = '',
+    FUSION_POPUP_SHELL = '',
+    dismissFusionLayer,
+    fusionAutoComplete = () => false,
+    fusionConfirmButton = () => null,
+    fusionDatePanel = () => null,
+    fusionDriver = null,
+    fusionIsSearchable = () => false,
+    fusionIsTagMode = () => false,
+    fusionLayerClosed = (layer, h) => !layer?.isConnected || !h.visible(layer),
+    fusionListLimit = base => base,
+    fusionMultiTags = () => null,
+    fusionOverlayClosing = () => false,
+    fusionSingleValues = () => [],
+    fusionTrigger = info => info.root,
+    isFusionSrOnly = () => false,
+    parseFusionCalendarView = parseCalendarView,
+    pickFusionDate: runPickFusionDate,
+    pickFusionRange: runPickFusionRange
+  } = drivers.fusion || {};
+  const {
+    IVIEW_CALENDAR_CELL = '',
+    IVIEW_DATE_PICKER = '',
+    IVIEW_FLOATING_LAYERS = '',
+    iviewCalendarNear = () => null,
+    iviewDriver = null,
+    iviewHiddenInput = () => null,
+    iviewSelectLoading = () => false,
+    iviewSelectOpen = () => false,
+    iviewSelectOptionDisabled = () => false,
+    iviewSelectOptionNodes = () => [],
+    iviewSelectPopup = () => null,
+    iviewSelectTrigger = info => info.combo || info.root,
+    iviewSelectedTexts = () => [],
+    iviewSelection = () => null,
+    parseIviewCalendarView = parseCalendarView,
+    pickIviewDate: runPickIviewDate
+  } = drivers.iview || {};
+  const joinSelectors = (...parts) => parts.filter(Boolean).join(', ');
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   const ANTD_CASCADERS = '.ant-cascader, .ant-cascader-picker';
   const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
   const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select`;
-  const SHELLS = `.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, ${FUSION_POPUP_SHELL}`;
+  const SHELLS = joinSelectors('.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup', FUSION_POPUP_SHELL);
   // antd 3 的弹层就是 menus，4 起外面还有 dropdown，交给 outerPopup 取外层。
   const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
   const BOSS_POPUP = '.ui-select-dropdown';
@@ -74,7 +75,7 @@ export function initCustomControls(scope) {
   const UD_ROOT = '.ud__select';
   const UD_DROPDOWN = '.ud__select__dropdown';
   const UD_ITEM = '.ud__select__list__item';
-  const CALENDAR_CELL = `${DEFAULT_CALENDAR_CELL}, ${IVIEW_CALENDAR_CELL}`;
+  const CALENDAR_CELL = joinSelectors(DEFAULT_CALENDAR_CELL, IVIEW_CALENDAR_CELL);
   // #301 antd 换了类名前缀（飞书招聘 atsx-，见 antd-prefix.js）：选择器里的 .ant- 按节点所在文档的前缀展开。
   const antd = (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector;
   const antdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
