@@ -13,6 +13,10 @@ manifest.json          扩展清单与固定公钥
 popup.html/css/js      状态页、连接状态、旧数据迁移和取回
 sidepanel.html/css/js  原生侧栏、填写、字段搜索、辅助新增条目
 content.js/css         页面注入、字段识别、填表执行与高级控件
+controls-bundle.js     由 src/controls/ 经 npm run build:controls 生成的控件层产物（未压缩、随仓提交）
+antd-prefix.js         AntD 动态类前缀探测与校验辅助
+field-scan.js          页面字段与控件结构扫描
+control-fallback.js    控件写入兜底与重试逻辑
 sidebar-state.js       侧栏位置、折叠状态和可视区域规则
 background.js          扩展动作和隐藏请求进程启动
 ai-host.html/js        隐藏文档及消息转发
@@ -30,17 +34,68 @@ icons/                 扩展图标
 
 ## 本地开发
 
-扩展没有构建步骤，可在 Chrome 或 Edge 的扩展管理页开启开发者模式，加载仓库里的 `extension/` 文件夹。网页填写同时依赖桌面端；只加载扩展不能替代桌面启动和 Native Messaging 注册。
+`extension/controls-bundle.js` 已由源码生成并提交在仓库中，日常仅加载测试时无需额外构建：在 Chrome 或 Edge 的扩展管理页开启开发者模式，直接加载仓库里的 `extension/` 文件夹即可。如果修改了 `src/controls/**`，需先在仓库根目录执行 `npm run build:controls` 重新生成 `extension/controls-bundle.js`（并用 `npm run check:controls` 确认产物同步）。网页填写同时依赖桌面端；只加载扩展不能替代桌面启动和 Native Messaging 注册。
 
 按[开发快速开始](dev-quickstart.md)启动桌面、注册连接，再重新加载扩展或重启浏览器。修改内容脚本后还需刷新被注入的网页。建议使用隔离的数据目录和独立浏览器 Profile，避免测试数据进入真实档案。
 
-扩展回归在仓库根目录运行：
+扩展常用校验与回归在仓库根目录运行：
 
 ```bash
-node --test tests/*.test.js
+npm run build:controls            # 由 src/controls/index.js 生成 extension/controls-bundle.js
+npm run check:controls            # 校验 extension/controls-bundle.js 与源码一致
+npm run check:arch                # 校验依赖图、CSS 前缀隔离、清单/打包同步及单文件行数上限
+npm run typecheck                 # TypeScript 契约与类型检查
+npm test                          # 全部 Node 单元测试（node --test tests/*.test.js）
+npm test --prefix tests/browser   # 离线 Playwright Chromium 真实组件库矩阵回归
+node scripts/bench-gate.mjs       # 全量模拟评测门槛（不调真实模型，校验逐题无退步）
 ```
 
 桌面测试与构建命令见[桌面端开发说明](../desktop/README.md)，发布操作见[发版 SOP](release-sop.md)。
+
+## 控件层模块化架构（`src/controls/`）
+
+自定义控件识别与交互源码位于 `src/controls/`，按职责与依赖方向物理隔离，经 `npm run build:controls`（固定 `esbuild@0.25.12`，输出未压缩可读 bundle）构建为 `extension/controls-bundle.js` 供扩展运行时加载：
+
+```text
+src/controls/
+├── index.js                 唯一装配入口与 DI 接线点（注册全部驱动并挂载全局对象）
+├── core/                    严格框架无关的核心原语（禁止任何 UI 框架 CSS 前缀）
+│   ├── driver.js            ControlDriver 契约、证据层级、禁用/禁碰判定（含 <fieldset disabled>）
+│   ├── registry.js          确定性 fail-closed 注册表（owned-structure > wired-aria > generic）
+│   ├── calendar.js          框架无关日历视图解析与导航算法
+│   ├── settle-verify.js     四段式写入稳定核验管线与 Rebind 安全重试
+│   ├── dom.js               DOM 查询、可见性与事件派发基础工具
+│   ├── options.js           下拉选项收集、归一化与精确匹配
+│   └── virtual-list.js      虚拟滚动列表探测与滚动定位
+├── drivers/                 物理隔离的组件库驱动（10 个驱动 / 11 个文件）
+│   ├── fusion.js            owned-structure：Alibaba Fusion（@alifd/next）
+│   ├── iview.js             owned-structure：iView / View Design
+│   ├── antd.js              owned-structure：Ant Design（含动态前缀）
+│   ├── antd-date.js         owned-structure：Ant Design 日期控件子模块
+│   ├── element.js           owned-structure：Element UI / Element Plus
+│   ├── arco.js              owned-structure：Arco Design
+│   ├── layui.js             owned-structure：Layui
+│   ├── boss.js              owned-structure：BOSS 校招自定义控件
+│   ├── ud.js                owned-structure：飞书招聘 UD 控件
+│   ├── aria.js              wired-aria：标准 ARIA 语义连接控件
+│   └── generic.js           generic：无框架特征时的通用回退
+└── legacy/                  遗留门面（只通过 index.js DI 接收驱动，禁止直接导入驱动或继续膨胀）
+    ├── custom-controls.js
+    └── control-adapters.js
+```
+
+## 防过拟合护栏与 CI 安全网
+
+为防止修复单一组件库时破坏其他站点或在共享层堆叠启发式，仓库与 CI 固化了四道门禁：
+
+- **架构边界门禁（`npm run check:arch`，`scripts/check-architecture.mjs`）**：
+  1. **依赖图隔离**：基于 esbuild metafile 的传递可达性分析，强制 `core/` 不依赖 `drivers/` 或 `legacy/`、跨库驱动互不导入、`legacy/` 只能通过 `src/controls/index.js` 注入驱动，且控件层禁止直接导入 `extension/content.js`、`extension/field-scan.js`、`extension/ai-helpers.js`。
+  2. **CSS 前缀隔离**：剥离注释后扫描字面量，禁止 `core/`、`aria.js`、`generic.js` 以及其他框架驱动出现不属于自身的框架前缀（`ant-`、`el-`、`next-`、`ivu-`、`arco-`、`layui-`、`ud__`、`ui-select` / `ui-date-editor`）。
+  3. **清单、打包与缓存同步**：校验 `extension/manifest.json` 声明的脚本、`desktop/scripts/pack-plugin.js` 的打包项、`desktop/scripts/check-plugin-release-allowlist.js` 发布白名单，以及 `scripts/lib/deep-outline.mjs` 的 `OUTLINE_FILES`（必须含 `extension/antd-prefix.js` 与 `extension/controls-bundle.js`）保持一致。
+  4. **单文件行数棘轮**：对遗留大文件设显式行数上限，其中 `src/controls/legacy/custom-controls.js` 与 `src/controls/legacy/control-adapters.js` 锁定 `+0` 严禁增长；新控件逻辑必须落在 `src/controls/core/` 或 `src/controls/drivers/`。
+- **驱动契约与语义反例**：`ControlDriver` / `ControlRegistry` 严格按 `owned-structure > wired-aria > generic` 裁决，同层多驱动冲突且无严格父子嵌套时 fail-closed 返回 `ambiguous_control`（绝不依赖注册顺序打破平局），且 `detect()` 强制只读。由 `tests/helpers/driver-contract.js`（`runDriverContract` 与 8 库 `runNxNDetectMatrix`）验证跨库零串台；修改 `extension/ai-helpers.js` 的共享语义/正则规则须同步在 `tests/semantic-negative.test.js` 补充至少 2 条反例测试。
+- **离线 Playwright 真实组件矩阵（`tests/browser/`）**：运行 `npm test --prefix tests/browser`，使用本机独立 Playwright Chromium 在零外网离线环境下验证真实组件库交互，避免 jsdom 与真实浏览器行为偏差；自动化测试严禁启动或结束用户主浏览器 `msedge.exe`。
+- **全量模拟评测门槛（`node scripts/bench-gate.mjs`）**：不消耗真实模型额度，覆盖含 Fusion 语料在内的多任务模拟评测，按基础分支基线 `docs/model-bench/gate-baseline.json` 与逐题清单严格卡口，任何指标退步、新增失败题目或基线缺失均 fail-closed。
 
 ## 桌面连接与申请选择
 

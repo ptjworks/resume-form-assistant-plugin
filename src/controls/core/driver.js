@@ -151,10 +151,34 @@ function hasExplicitPopupTrigger(node) {
   return POPUP_HASPOPUP_VALUES.has(hasPopup);
 }
 
+function isDisabledFieldset(node) {
+  if (!isElementNode(node) || node.tagName.toUpperCase() !== "FIELDSET") return false;
+  return Boolean(
+    node.disabled ||
+    (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) ||
+    safeMatches(node, "fieldset[disabled]")
+  );
+}
+
+function getFirstDirectLegend(fieldset) {
+  const children = fieldset.children;
+  if (!children || typeof children.length !== "number") return null;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (isElementNode(child) && child.tagName.toUpperCase() === "LEGEND") {
+      return child;
+    }
+  }
+  return null;
+}
+
 /**
  * Returns true if an Element is disabled via native disabled state,
- * `:disabled` matching (including disabled fieldset ancestors), or
- * case-insensitive `aria-disabled="true"` on the element or any ancestor.
+ * `:disabled` matching, an ancestor `<fieldset disabled>` (excluding
+ * descendants inside that fieldset's first direct `<legend>` child per the
+ * HTML spec, which also covers custom-control `<div>` wrappers not matched
+ * by CSS `:disabled`), or case-insensitive `aria-disabled="true"` on the
+ * element or any ancestor.
  * @param {any} node
  * @returns {boolean}
  */
@@ -166,6 +190,14 @@ export function isDisabledControl(node) {
   for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
     if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
       return true;
+    }
+    if (cur !== node && isDisabledFieldset(cur)) {
+      const firstLegend = getFirstDirectLegend(cur);
+      const inFirstLegend = Boolean(
+        firstLegend &&
+        (firstLegend === node || (typeof firstLegend.contains === "function" && firstLegend.contains(node)))
+      );
+      if (!inFirstLegend) return true;
     }
   }
   return false;

@@ -1,6 +1,6 @@
 # 开发期拉起 SOP（Windows / macOS）
 
-功能和界面测试用这份，**不需要打包、不需要安装、不需要等商店过审**。插件是零构建的，桌面端用 `tauri dev` 跑源码。
+功能和界面测试用这份，**不需要打包、不需要安装、不需要等商店过审**。插件产物（含 `extension/controls-bundle.js`）随仓提交，日常直接加载 `extension/` 即可（仅改 `src/controls/**` 时需要 `npm run build:controls`）；桌面端用 `tauri dev` 跑源码。
 
 ## 什么时候不能用这份
 
@@ -36,7 +36,7 @@ Windows 上如果报 `EACCES 127.0.0.1:1420`，看下面「端口被系统占了
 
 ### 2. 装插件
 
-插件**零构建**：不用 npm、不用打包、不用等商店过审，直接把仓库里的 `extension/` 文件夹加载进去就行。
+插件运行时所需的 `extension/controls-bundle.js` 已随仓提交：不改 `src/controls/**` 时无需构建，不用打包、不用等商店过审，直接把仓库里的 `extension/` 文件夹加载进去就行（若改了 `src/controls/**`，先在仓库根目录跑一次 `npm run build:controls`）。
 
 | | Chrome | Edge |
 | --- | --- | --- |
@@ -107,8 +107,23 @@ node scripts/nm-dev-register.mjs register --extension-id diagjmploldedipjdenmecm
 | `desktop/src/`、`desktop/index.html` | vite 热更新，存盘即可 |
 | `desktop/src-tauri/`、`desktop/crates/` | `tauri dev` 自动重编并重启应用，等它编完 |
 | `extension/` 里的 `popup.*`、`background.js`、`link/` | 扩展管理页点「重新加载」 |
-| `extension/content.js`、`extension/content.css` | 「重新加载」之后，**还要刷新被注入的那个网页**，已打开的标签页用的仍是旧脚本 |
+| `src/controls/**` | 仓库根目录执行 `npm run build:controls` 生成 `extension/controls-bundle.js`，再在扩展管理页点「重新加载」并刷新网页 |
+| `extension/content.js`、`extension/content.css`、`extension/controls-bundle.js` | 「重新加载」之后，**还要刷新被注入的那个网页**，已打开的标签页用的仍是旧脚本 |
 | `extension/manifest.json` | 「重新加载」。**不要改 `key` 字段**——ID 会跟着变，连接注册立刻失效 |
+
+## 常用检查与测试命令
+
+在仓库根目录执行：
+
+```bash
+npm run build:controls            # 由 src/controls/ 生成 extension/controls-bundle.js
+npm run check:controls            # 校验 controls-bundle.js 与源码严格一致
+npm run check:arch                # 依赖图隔离、CSS 前缀隔离、清单/打包同步与行数棘轮
+npm run typecheck                 # TypeScript 协议与类型检查
+npm test                          # 全部扩展单元测试
+npm test --prefix tests/browser   # 离线 Playwright Chromium 真实组件库矩阵测试（严禁启动/结束 msedge.exe）
+node scripts/bench-gate.mjs       # 全量模拟评测门槛（不调真实模型）
+```
 
 ## 收尾（重要）
 
