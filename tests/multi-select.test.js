@@ -453,7 +453,7 @@ test("native multiple select: every part chooses one option, any unmatched part 
 
 // #783 AntD 3 TreeSelect（rc-tree-select 2.x）：支持 ant- 默认前缀和 atsx- 自定义前缀；
 // 父分组默认折叠、通过搜索展开叶子，点击 checkbox / content-wrapper 提交标签，Esc 收起（忽略单独 blur）。
-function antd3TreeSelect({ prefix = "ant", label = "期望工作地点", tree, selected = [], checkable = true, disabledParents = [] } = {}) {
+function antd3TreeSelect({ prefix = "ant", label = "期望工作地点", tree, selected = [], checkable = true, disabledParents = [], ariaDisabledParents = [], hiddenLeafCheckboxes = [], defaultExpanded = false } = {}) {
   const dom = new JSDOM(`<form><div class="${prefix}-form-item"><div class="${prefix}-form-item-label"><label>${label}</label></div>
     <div class="${prefix}-form-item-control"><span class="${prefix}-select ${prefix}-select-enabled">
       <span class="${prefix}-select-selection ${prefix}-select-selection--multiple" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-expanded="false" tabindex="0">
@@ -504,12 +504,13 @@ function antd3TreeSelect({ prefix = "ant", label = "期望工作地点", tree, s
     ul.innerHTML = "";
     let rendered = 0;
     for (const group of tree) {
-      const matches = query ? group.children.filter((child) => child.name.includes(query)) : [];
+      const matches = query ? group.children.filter((child) => child.name.includes(query)) : (defaultExpanded ? group.children : []);
       if (query && !matches.length) continue;
       rendered += 1;
       const parentDisabled = disabledParents.includes(group.name);
       const li = doc.createElement("li");
       li.setAttribute("role", "treeitem");
+      if (ariaDisabledParents.includes(group.name)) li.setAttribute("aria-disabled", "true");
       li.className = `${prefix}-select-tree-treenode-switcher-${matches.length ? "open" : "close"}${parentDisabled ? ` ${prefix}-select-tree-treenode-disabled` : ""}`;
       li.innerHTML = `<span class="${prefix}-select-tree-switcher ${prefix}-select-tree-switcher_${matches.length ? "open" : "close"}"></span>`
         + `<span title="${group.name}" class="${prefix}-select-tree-node-content-wrapper"><span class="${prefix}-select-tree-title">${group.name}</span></span>`;
@@ -524,13 +525,14 @@ function antd3TreeSelect({ prefix = "ant", label = "期望工作地点", tree, s
           const checkedClass = on ? (checkable ? ` ${prefix}-select-tree-treenode-checkbox-checked` : ` ${prefix}-select-tree-treenode-selected`) : "";
           childLi.className = `${prefix}-select-tree-treenode-switcher-noop${disabledClass}${checkedClass}`;
           if (child.disabled) childLi.setAttribute("aria-disabled", "true");
+          const boxHidden = hiddenLeafCheckboxes.includes(child.name);
           const boxHtml = checkable
-            ? `<span class="${prefix}-select-tree-checkbox${on ? ` ${prefix}-select-tree-checkbox-checked` : ""}${child.disabled ? ` ${prefix}-select-tree-checkbox-disabled` : ""}" aria-checked="${on}"><span class="${prefix}-select-tree-checkbox-inner"></span></span>`
+            ? `<span class="${prefix}-select-tree-checkbox${on ? ` ${prefix}-select-tree-checkbox-checked` : ""}${child.disabled ? ` ${prefix}-select-tree-checkbox-disabled` : ""}" aria-checked="${on}"${boxHidden ? " hidden" : ""}><span class="${prefix}-select-tree-checkbox-inner"></span></span>`
             : "";
           childLi.innerHTML = `<span class="${prefix}-select-tree-switcher ${prefix}-select-tree-switcher-noop"></span>${boxHtml}`
-            + `<span title="${child.name}" class="${prefix}-select-tree-node-content-wrapper${!checkable && on ? ` ${prefix}-select-tree-node-selected` : ""}"><span class="${prefix}-select-tree-title">${child.name}</span></span>`;
-          // 模拟真实 rc-tree-select：只有点击 checkbox（treeCheckable）或 content-wrapper 才触发选中，点外层 li 不生效。
-          const hitEl = checkable ? childLi.querySelector(`.${prefix}-select-tree-checkbox`) : childLi.querySelector(`.${prefix}-select-tree-node-content-wrapper`);
+            + `<span title="${child.name}" class="${prefix}-select-tree-node-content-wrapper${(!checkable || boxHidden) && on ? ` ${prefix}-select-tree-node-selected` : ""}"><span class="${prefix}-select-tree-title">${child.name}</span></span>`;
+          // 模拟真实 rc-tree-select：只有点击可见 checkbox（treeCheckable）或 content-wrapper 才触发选中，点外层 li 不生效。
+          const hitEl = checkable && !boxHidden ? childLi.querySelector(`.${prefix}-select-tree-checkbox`) : childLi.querySelector(`.${prefix}-select-tree-node-content-wrapper`);
           hitEl.addEventListener("click", (event) => {
             event.stopPropagation();
             if (child.disabled) return;
@@ -733,4 +735,140 @@ test("#781 Universe Design multiple select: picks items, removes unwanted tags, 
   const refused = await folded.api.operate(folded.target, "北京、上海");
   assert.equal(refused.reason, "unsupported_control");
   assert.deepEqual(folded.state.clicks, []);
+});
+
+test("#793 TreeSelect: enabled leaf under aria-disabled parent clicks cleanly, and hidden leaf checkbox falls back to wrapper while uncheckable branch stays skipped", async (t) => {
+  // 父节点带 aria-disabled="true"，启用叶子点击时不应跨过叶子本身命中父节点。
+  const underAriaDisabled = antd3TreeSelect({ prefix: "atsx", tree: CITY_TREE, checkable: true, ariaDisabledParents: ["华东"] });
+  t.after(() => underAriaDisabled.w.close());
+  const ok = await underAriaDisabled.api.operate(underAriaDisabled.target, "上海");
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(underAriaDisabled.state.values, ["上海"]);
+  assert.deepEqual(underAriaDisabled.state.clicks, ["上海"]);
+
+  // treeCheckable 下叶子复选框隐藏时仍可点 wrapper，同时无复选框的分组父节点仍被跳过。
+  const hiddenLeaf = antd3TreeSelect({ prefix: "atsx", tree: CITY_TREE, checkable: true, hiddenLeafCheckboxes: ["杭州"], defaultExpanded: true });
+  t.after(() => hiddenLeaf.w.close());
+  const picked = await hiddenLeaf.api.operate(hiddenLeaf.target, "上海、杭州");
+  assert.equal(picked.ok, true, JSON.stringify(picked));
+  assert.deepEqual(picked.observed.shape.search, true);
+  assert.deepEqual(hiddenLeaf.state.values, ["上海", "杭州"]);
+  assert.ok(hiddenLeaf.state.clickTargets[0].includes("atsx-select-tree-checkbox"));
+  assert.ok(hiddenLeaf.state.clickTargets[1].includes("atsx-select-tree-node-content-wrapper"));
+  const branchDenied = await hiddenLeaf.api.operate(hiddenLeaf.target, "上海、华东");
+  assert.equal(branchDenied.ok, false);
+  assert.equal(branchDenied.reason, "no_option_match");
+  assert.deepEqual(hiddenLeaf.state.clicks, ["上海", "杭州"], "uncheckable branch header must not be clicked");
+});
+
+test("#793 pickMultiple: preserves non-timeout failure reasons during initial option wait without falling through to search", async (t) => {
+  // 模拟多值等待首屏选项期间被取消或控件断开：应原样保留失败原因且不继续在搜索框打字。
+  for (const kind of ["cancelled", "element_disconnected"]) {
+    const dom = new JSDOM(`<form><div class="form-item"><label>期望工作地点</label><div class="form-item-control">
+      <div class="ant-select ant-select-multiple ant-select-show-search"><div class="ant-select-selector">
+        <div class="ant-select-selection-overflow"><div class="ant-select-selection-overflow-item ant-select-selection-overflow-item-suffix">
+          <div class="ant-select-selection-search"><input type="search" class="ant-select-selection-search-input" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-controls="empty_list"></div>
+        </div></div></div></div></div></div></form>`, { runScripts: "outside-only" });
+    t.after(() => dom.window.close());
+    const w = dom.window;
+    for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+    const api = w.ResumeProControls.create({ timeoutMs: 300, settleMs: 35, isVisible: visible });
+    const found = scanner.scanPage(w.document, { isVisible: visible }).controls.find((item) => item.label === "期望工作地点");
+    const target = { kind: "element", element: found.element, elements: found.elements, root: found.root, controlKind: found.controlKind, hints: {} };
+    const input = w.document.querySelector("input");
+    const typed = [];
+    let current = true;
+    input.addEventListener("input", () => typed.push(input.value));
+    w.document.querySelector(".ant-select-selector").addEventListener("click", () => {
+      const dd = w.document.createElement("div");
+      dd.className = "ant-select-dropdown";
+      dd.innerHTML = '<div role="listbox" id="empty_list"></div>';
+      w.document.body.append(dd);
+      setTimeout(() => {
+        if (kind === "cancelled") current = false;
+        else found.root.remove();
+      }, 30);
+    });
+    const res = await api.operate(target, "北京、上海", { isCurrent: () => current });
+    assert.equal(res.ok, false, kind);
+    assert.equal(res.reason, kind, JSON.stringify(res));
+    assert.deepEqual(typed, [], `${kind} must not keep typing after abort/disconnect`);
+  }
+});
+
+test("#793 Universe Design multi-select: consecutive search queries replace without concatenating and popup reopen updates searchable", async (t) => {
+  const dom = new JSDOM(`<form><div class="form-item"><label>期望工作地点</label><div class="form-item-control">
+    <div class="ud__select"><div class="ud__select__selector ud__select__selector-multiple">
+      <div class="ud__select__selector__content">
+        <div class="ud__overflow ud__select__selector__search"><div class="ud__select__selector__search__suffix ud__overflow__suffix">
+          <span class="ud__select__selector__search__input_container"><input class="ud__select__selector__search__input ud__native-input" role="combobox" autocomplete="off" type="search" readonly></span>
+        </div></div>
+      </div></div></div></div></div></form>`, { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  for (const file of ["region-data.js", "ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  const doc = w.document;
+  const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
+  const found = scanner.scanPage(doc, { isVisible: visible }).controls.find((item) => item.label === "期望工作地点");
+  const target = { kind: "element", element: found.element, elements: found.elements, root: found.root, controlKind: found.controlKind, hints: {} };
+  const root = doc.querySelector(".ud__select");
+  const selector = root.querySelector(".ud__select__selector");
+  const searchWrap = root.querySelector(".ud__select__selector__search");
+  const input = root.querySelector("input");
+  const values = [];
+  const queries = [];
+  let opens = 0;
+  let dropdown = null;
+  const renderTags = () => {
+    root.querySelectorAll(".ud__tag").forEach((node) => node.remove());
+    for (const text of values) {
+      const tag = doc.createElement("span");
+      tag.className = "ud__tag";
+      tag.innerHTML = `<span class="ud__tag__content">${text}</span><span class="ud__tag__close">×</span>`;
+      searchWrap.before(tag);
+    }
+  };
+  const renderList = (items) => {
+    if (!dropdown) return;
+    const list = dropdown.querySelector(".list");
+    list.innerHTML = "";
+    for (const text of items) {
+      const item = doc.createElement("div");
+      item.className = "ud__select__list__item";
+      item.innerHTML = `<div class="ud__textOverflow">${text}</div>`;
+      item.addEventListener("click", () => {
+        values.push(text);
+        input.value = "";
+        renderTags();
+        dropdown.remove();
+        dropdown = null;
+      });
+      list.append(item);
+    }
+  };
+  selector.addEventListener("click", () => {
+    if (dropdown) return;
+    opens += 1;
+    // 第一次打开时输入框只读（首项直接可选），第二次重开才挂载弹层搜索框，验证 reopen 时同步更新 state.searchable。
+    dropdown = doc.createElement("div");
+    dropdown.className = "ud__select__dropdown";
+    dropdown.innerHTML = `${opens >= 2 ? '<input type="search" class="ud-popup-search">' : ""}<div class="list"></div>`;
+    doc.body.append(dropdown);
+    const popInput = dropdown.querySelector(".ud-popup-search");
+    if (popInput) {
+      popInput.addEventListener("input", () => {
+        const q = popInput.value;
+        queries.push(q);
+        setTimeout(() => renderList(["北京", "上海"].filter((city) => q && city.includes(q))), 10);
+      });
+      renderList(["深圳"]);
+    } else {
+      renderList(["北京", "深圳"]);
+    }
+  });
+  const res = await api.operate(target, "北京、上海市");
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(values, ["北京", "上海"]);
+  assert.deepEqual(queries, ["上海市", "上海"], "consecutive queries must replace instead of concatenating");
+  assert.equal(res.observed.shape.search, true);
 });

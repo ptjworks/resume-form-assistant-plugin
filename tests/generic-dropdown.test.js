@@ -1826,3 +1826,99 @@ test("#781 Universe Design editable .ud__select > .ud__input: picks suggestion w
   assert.equal(res3.ok, false);
   assert.ok(["value_reverted", "value_not_committed"].includes(res3.reason), JSON.stringify(res3));
 });
+
+test("#793 Universe Design select: preserves ASCII slash options like C/C++, N/A, Java/Go while keeping bilingual CJK/English matching", async () => {
+  for (const [choices, wanted, expected] of [
+    [["C/C++", "Java/Go", "N/A"], "C/C++", "C/C++"],
+    [["C/C++", "Java/Go", "N/A"], "N/A", "N/A"],
+    [["C/C++", "Java/Go", "N/A"], "Java/Go", "Java/Go"],
+    [["博士 / Doctor", "硕士 / Master", "本科 / Bachelor"], "硕士", "硕士 / Master"]
+  ]) {
+    const h = universeSelect(choices);
+    const result = await h.api.operate(h.target, wanted);
+    assert.equal(result.ok, true, `${wanted}: ${JSON.stringify(result)}`);
+    assert.deepEqual(h.clicks, [expected], wanted);
+  }
+});
+
+test("#793 Universe Design select: normalizes udRoot when target.root is an ancestor wrapper, and accepts a sole fresh body dropdown outside 60px proximity", async () => {
+  const h = universeSelect(["本科", "硕士"]);
+  const wrapper = h.doc.querySelector(".ud-formily-item-control");
+  const described = h.w.ResumeProCustomControls.describe({ ...h.target, root: wrapper });
+  assert.equal(described.root, h.root, "ancestor wrapper normalizes to .ud__select");
+  // 模拟多选传入外层包装时也能正确识别 multiple=true。
+  h.root.querySelector(".ud__select__selector").classList.add("ud__select__selector-multiple");
+  assert.equal(h.w.ResumeProCustomControls.describe({ ...h.target, root: wrapper }).multiple, true);
+  h.root.querySelector(".ud__select__selector").classList.remove("ud__select__selector-multiple");
+
+  // 唯一的新挂到 body 的非陈旧 .ud__select__dropdown 即使因 portal/fixed 坐标偏离超过 60px 也能被认出。
+  h.root.getBoundingClientRect = () => ({ left: 20, right: 220, top: 100, bottom: 140, width: 200, height: 40 });
+  const origAppend = h.doc.body.append.bind(h.doc.body);
+  h.doc.body.append = (...nodes) => {
+    for (const node of nodes) {
+      if (node.classList?.contains("ud__select__dropdown")) {
+        node.getBoundingClientRect = () => ({ left: 20, right: 220, top: 450, bottom: 550, width: 200, height: 100 });
+      }
+    }
+    return origAppend(...nodes);
+  };
+  const result = await h.api.operate({ ...h.target, root: wrapper }, "硕士");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.clicks, ["硕士"]);
+});
+
+test("#793 Universe Design single select: consecutive multi-query search replaces previous query without concatenating", async () => {
+  const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>国籍</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+      <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" autocomplete="off" type="search"></div>
+    </div></div></div></div></div>`);
+  const { doc } = h;
+  const root = doc.querySelector(".ud__select");
+  const content = root.querySelector(".ud__select__selector__content");
+  const input = root.querySelector("input");
+  const queries = [];
+  const clicks = [];
+  let dropdown = null;
+  const render = (list) => {
+    const holder = dropdown.querySelector(".list");
+    holder.innerHTML = "";
+    for (const text of list) {
+      const item = doc.createElement("div");
+      item.className = "ud__select__list__item";
+      item.innerHTML = `<div class="ud__textOverflow">${text}</div>`;
+      item.addEventListener("click", () => {
+        clicks.push(text);
+        const shown = doc.createElement("div");
+        shown.className = "ud__select__selector__selectItem";
+        shown.textContent = text;
+        content.prepend(shown);
+        input.value = "";
+        dropdown.remove();
+        dropdown = null;
+      });
+      holder.append(item);
+    }
+  };
+  root.querySelector(".ud__select__selector").addEventListener("click", () => {
+    if (dropdown) return;
+    dropdown = doc.createElement("div");
+    dropdown.className = "ud__select__dropdown";
+    dropdown.innerHTML = '<div class="list"></div>';
+    doc.body.append(dropdown);
+    render(["United States", "Japan"]);
+  });
+  input.addEventListener("input", () => {
+    const q = input.value;
+    queries.push(q);
+    setTimeout(() => {
+      if (!dropdown) return;
+      render(["Mainland China", "United States", "Japan"].filter((text) => q && text.toLowerCase().includes(q.toLowerCase())));
+    }, 10);
+  });
+  const control = scanner.scanPage(doc, { isVisible: () => true }).controls.find((item) => item.label === "国籍");
+  const target = { kind: "element", element: control.element, elements: control.elements, root: control.root, controlKind: control.controlKind, binding: { ...control, mainlandChina: true }, hints: {} };
+  const result = await h.api.operate(target, "中国");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(queries, ["中国", "China"]);
+  assert.deepEqual(clicks, ["Mainland China"]);
+});

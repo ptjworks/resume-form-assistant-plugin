@@ -162,7 +162,16 @@
       if (reason) return reason;
       const disabled = () => {
         const treeNode = el.closest?.(antd(el, 'li[role="treeitem"], .ant-select-tree-treenode'));
-        return el.disabled || Boolean(el.closest?.(antd(el, '[aria-disabled="true"], .ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .ant-select-tree-checkbox-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled')))
+        const ariaDisabled = () => {
+          if (!treeNode) return Boolean(el.closest?.('[aria-disabled="true"]'));
+          for (let current = el; current; current = current.parentElement) {
+            if (current.getAttribute?.('aria-disabled') === 'true') return true;
+            if (current === treeNode) break;
+          }
+          return false;
+        };
+        return el.disabled || ariaDisabled()
+          || Boolean(el.closest?.(antd(el, '.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .ant-select-tree-checkbox-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled')))
           || Boolean(treeNode && antdHas(treeNode, 'ant-select-tree-treenode-disabled'))
           || (Boolean(el.closest?.('.ui-select-item-disabled')) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
       };

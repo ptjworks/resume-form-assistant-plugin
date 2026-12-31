@@ -214,7 +214,9 @@
       multiple: boss.classList.contains('ui-select-multiple') };
     const udRoot = el?.closest?.(UD_ROOT);
     const root = el?.closest?.(antd(el, ROOTS))
-      || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root)) ? udRoot : target?.root) || el;
+      || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root)
+        || (target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))))
+        ? udRoot : target?.root) || el;
     let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? 'antd'
       : root?.matches?.('.el-select, .el-cascader') ? 'element'
       : root?.matches?.('.arco-select, .arco-cascader') ? 'arco'
@@ -716,7 +718,7 @@
     const outer = fresh.filter(node => !fresh.some(other => other !== node && other.contains(node)));
     if (!outer.length) return null;
     const nearby = outer.filter(near);
-    const picked = nearby.length ? nearby : outer.length === 1 && c.width === 0 && c.height === 0 ? outer : [];
+    const picked = nearby.length ? nearby : outer.length === 1 ? outer : [];
     return picked.length > 1 ? { reason: 'ambiguous_popup' } : picked.length === 1 ? { popup: picked[0], layer: picked[0] } : null;
   }
   function udOptions(popup, h) {
@@ -724,7 +726,7 @@
     return items.map(node => {
       const full = trim(node.textContent);
       const [first, ...rest] = full.split(/\s*\/\s*/);
-      const primary = rest.length && /^[\x20-\x7e]+$/.test(rest.join('/')) ? first : full;
+      const primary = rest.length && /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(rest.join('/')) ? first : full;
       const disabled = node.getAttribute('aria-disabled') === 'true'
         || DISABLED_CLASS.test(String(node.getAttribute('class') || ''))
         || Boolean(node.querySelector('input[disabled]'));
@@ -827,10 +829,11 @@
           || Boolean(wrapper && (wrapper.getAttribute('aria-disabled') === 'true'
             || antdHas(wrapper, 'ant-select-tree-node-content-wrapper-disabled')))
           || Boolean(node.disabled);
-        const disabled = nodeDisabled || (hasCheckboxes && (!checkboxVisible || checkboxDisabled)) || (isBranch && !wrapper && !checkboxVisible);
+        const disabled = nodeDisabled || checkboxDisabled
+          || (isBranch && ((hasCheckboxes && !checkboxVisible) || (!wrapper && !checkboxVisible)));
         const target = checkboxVisible && !checkboxDisabled ? checkbox : (wrapper || title || node);
         mapped.push({
-          node, target, checkbox: checkboxVisible ? checkbox : null, wrapper, text,
+          node, target, checkbox: checkbox || null, wrapper, text,
           value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
           disabled, leaf: !isBranch, tree: true
         });
@@ -2830,6 +2833,7 @@
       ctx.popup = popup; info.popup = popup;
       const role = popup.getAttribute('role');
       ctx.observed = { ...(ctx.observed || {}), library: info.library, popupRole: ['listbox', 'tree', 'menu'].includes(role) ? role : 'component' };
+      if (searchInput()) state.searchable = true;
       return {};
     };
     if (pending.length && !popup) {
@@ -2846,7 +2850,10 @@
     const listOf = () => {
       if (!popup?.isConnected || !h.visible(popup)) {
         const again = findPopup();
-        if (again?.popup) { popup = again.popup; ctx.popup = popup; info.popup = popup; }
+        if (again?.popup) {
+          popup = again.popup; ctx.popup = popup; info.popup = popup;
+          if (searchInput()) state.searchable = true;
+        }
       }
       return popup?.isConnected && h.visible(popup) ? options(popup, info, 0, h) : [];
     };
@@ -2891,8 +2898,9 @@
     let initialList = null;
     if (popup && wanted.length > 1) {
       const first = await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0);
-      initialList = first.value || [];
+      if (first.reason && first.reason !== 'verification_timeout') return fail({ reason: first.reason });
       if (first.value) {
+        initialList = first.value;
         recordFirstList(first.value);
         if (!plan(wantedFrom(first.value.map(option => option.text)))) return fail({ reason: 'unsupported_control' });
         if (wanted.length > 1 && partialList(first.value, popup, ctx.popup)) {
@@ -2904,6 +2912,8 @@
         }
       } else if (first.reason === 'verification_timeout') {
         recordFirstList([]);
+        if (searchInput()) initialList = [];
+        else return fail({ reason: 'options_not_rendered' });
       }
     }
     const marked = option => {
@@ -2927,6 +2937,7 @@
         if (again?.reason) return fail(again);
         if (again?.popup) {
           popup = again.popup; ctx.popup = popup; info.popup = popup;
+          if (searchInput()) state.searchable = true;
         } else {
           const reopened = await openPopup();
           if (reopened.reason) return fail(reopened);
