@@ -67,6 +67,14 @@
       </i-select>
     </div>
     <div class="field-row">
+      <label>意向城市</label>
+      <i-select v-model="city" transfer placeholder="请选择意向城市">
+        <i-option value="bj">北京</i-option>
+        <i-option value="sh">上海</i-option>
+        <i-option value="hz">杭州</i-option>
+      </i-select>
+    </div>
+    <div class="field-row">
       <label>拒绝选择</label>
       <i-select ref="rejectSelect" v-model="rejectedValue" filterable transfer placeholder="请选择" @on-change="onRejectChange">
         <i-option value="master">硕士</i-option>
@@ -96,6 +104,7 @@ const vm = new Vue({
       availDate: '',
       enrollMonth: '',
       degree: '',
+      city: '',
       rejectedValue: '',
     };
   },
@@ -174,14 +183,21 @@ window.runCases = async () => {
   results.enrollMonth.inputValue = monthTarget.element.value;
   results.enrollMonth.modelValue = formatDate(vm.enrollMonth, 'month');
 
-  // 4. Controlled iView Select
+  // 4. Controlled iView Select (filterable)
   const degreeTarget = toTarget(findByLabel('学历'));
   results.degree = await operator.operate(degreeTarget, '硕士');
   await blurAndSettle();
   results.degree.finalCheck = operator.check(degreeTarget);
   results.degree.modelValue = vm.degree;
 
-  // 5. Controlled iView Select that rejects selection
+  // 5. Controlled iView Select (non-filterable, no visible input, no role="combobox")
+  const cityTarget = toTarget(findByLabel('意向城市'));
+  results.city = await operator.operate(cityTarget, '上海');
+  await blurAndSettle();
+  results.city.finalCheck = operator.check(cityTarget);
+  results.city.modelValue = vm.city;
+
+  // 6. Controlled iView Select that rejects selection
   const rejectTarget = toTarget(findByLabel('拒绝选择'));
   results.reject = await operator.operate(rejectTarget, '硕士');
   await blurAndSettle();

@@ -1,23 +1,80 @@
+import {
+  CALENDAR_CLASS,
+  DEFAULT_CALENDAR_CELL,
+  SELECTED_TOKEN,
+  dateHint,
+  dateTarget,
+  isPresentDate as coreIsPresentDate,
+  pad2,
+  parseCalendarView,
+  rangePanels,
+  shownDate,
+  yearMonthOf,
+  yearOf,
+  monthOf
+} from '../core/calendar.js';
+import {
+  FUSION_COLLAPSED_TAG,
+  FUSION_FLOATING_LAYERS,
+  FUSION_OPTION_LABEL_SELECTOR,
+  FUSION_OPTION_SELECTOR,
+  FUSION_POPUP_SHELL,
+  dismissFusionLayer,
+  fusionAutoComplete,
+  fusionConfirmButton,
+  fusionDatePanel,
+  fusionDriver,
+  fusionIsSearchable,
+  fusionIsTagMode,
+  fusionLayerClosed,
+  fusionListLimit,
+  fusionMultiTags,
+  fusionOverlayClosing,
+  fusionSingleValues,
+  fusionTrigger,
+  isFusionSrOnly,
+  parseFusionCalendarView,
+  pickFusionDate as runPickFusionDate,
+  pickFusionRange as runPickFusionRange
+} from '../drivers/fusion.js';
+import {
+  IVIEW_CALENDAR_CELL,
+  IVIEW_DATE_PICKER,
+  IVIEW_FLOATING_LAYERS,
+  iviewCalendarNear,
+  iviewDriver,
+  iviewHiddenInput,
+  iviewSelectLoading,
+  iviewSelectOpen,
+  iviewSelectOptionDisabled,
+  iviewSelectOptionNodes,
+  iviewSelectPopup,
+  iviewSelectTrigger,
+  iviewSelectedTexts,
+  iviewSelection,
+  parseIviewCalendarView,
+  pickIviewDate as runPickIviewDate
+} from '../drivers/iview.js';
+
 // DOM-only custom controls. No model-provided selectors, framework internals or
 // page code are executed. The host owns write guards, events, waits and verification.
 export function initCustomControls(scope) {
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   const ANTD_CASCADERS = '.ant-cascader, .ant-cascader-picker';
   const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
-  const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select, .next-select`;
-  const SHELLS = '.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, .next-select-popup-wrap';
+  const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select`;
+  const SHELLS = `.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, ${FUSION_POPUP_SHELL}`;
   // antd 3 的弹层就是 menus，4 起外面还有 dropdown，交给 outerPopup 取外层。
   const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
   const BOSS_POPUP = '.ui-select-dropdown';
   const BOSS_CALENDAR = '.ui-picker-panel.ui-date-picker.ui-popper';
   const BOSS_CASCADE = '.ui-cascader2__dropdown';
   const HC_INNER = ':scope > .component-container > .component-input-inner';
-  const IVIEW_DATE_PICKER = '.ivu-date-picker';
-  const IVIEW_DATE_TRANSFER = '.ivu-date-picker-transfer[data-transfer="true"]';
   const MOKA_MENU = '.sd-Dropdown-dropdown, [class*="sd-Dropdown-dropdown-"]';
   const UD_ROOT = '.ud__select';
   const UD_DROPDOWN = '.ud__select__dropdown';
   const UD_ITEM = '.ud__select__list__item';
+  const CALENDAR_CELL = `${DEFAULT_CALENDAR_CELL}, ${IVIEW_CALENDAR_CELL}`;
   // #301 antd 换了类名前缀（飞书招聘 atsx-，见 antd-prefix.js）：选择器里的 .ant- 按节点所在文档的前缀展开。
   const antd = (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector;
   const antdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
@@ -30,7 +87,7 @@ export function initCustomControls(scope) {
   const trim = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   function shown(node) {
     for(let current=node;current;current=current.parentElement){
-      if(current.hidden || current.getAttribute('aria-hidden')==='true' || current.classList?.contains('next-sr-only')) return false;
+      if(current.hidden || current.getAttribute('aria-hidden')==='true' || isFusionSrOnly(current)) return false;
       const css=current.ownerDocument.defaultView.getComputedStyle(current);
       if(css.display==='none' || css.visibility==='hidden') return false;
     }
@@ -212,6 +269,30 @@ export function initCustomControls(scope) {
     const bossTrigger = triggers?.length === 1 ? triggers[0] : null;
     if (bossTrigger) return { el, root: boss, combo: bossTrigger, library: 'boss', cascade: false,
       multiple: boss.classList.contains('ui-select-multiple') };
+    const iviewDet = el ? iviewDriver.detect(el, { includeDisabled: true }) : null;
+    if (iviewDet && iviewDet.kind !== 'date') {
+      return {
+        el,
+        root: iviewDet.root,
+        combo: iviewSelection(iviewDet.root) || el,
+        library: 'iview',
+        cascade: iviewDet.kind === 'cascader' || target?.controlKind === 'cascader',
+        multiple: iviewDet.multiple
+      };
+    }
+    const fusionDet = el ? fusionDriver.detect(el, { includeDisabled: true, fusionDateSelector: '' }) : null;
+    if (fusionDet && fusionDet.kind !== 'date') {
+      const fRoot = fusionDet.root;
+      const fCombo = fRoot.matches('[role="combobox"]') ? fRoot : fRoot.querySelector('[role="combobox"]') || el;
+      return {
+        el,
+        root: fRoot,
+        combo: fCombo,
+        library: 'fusion',
+        cascade: fusionDet.kind === 'cascader' || target?.controlKind === 'cascader',
+        multiple: fusionDet.multiple
+      };
+    }
     const udRoot = el?.closest?.(UD_ROOT);
     const root = el?.closest?.(antd(el, ROOTS))
       || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root)
@@ -220,8 +301,7 @@ export function initCustomControls(scope) {
     let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? 'antd'
       : root?.matches?.('.el-select, .el-cascader') ? 'element'
       : root?.matches?.('.arco-select, .arco-cascader') ? 'arco'
-      : root?.matches?.('.layui-form-select') ? 'layui'
-      : root?.matches?.('.next-select') ? 'fusion' : 'aria';
+      : root?.matches?.('.layui-form-select') ? 'layui' : 'aria';
     if (library === 'aria' && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = 'generic';
     // #301 只贴了 role=combobox、没有任何接线（aria-controls、aria-owns、aria-expanded、aria-haspopup）的下拉（飞书 Universe Design 的 .ud__select）：
     // 顺着 ARIA 找不到弹层，选项也没有 role=option。这样的标记不足以按 ARIA 操作，和没有标记一样走通用路径。
@@ -231,11 +311,11 @@ export function initCustomControls(scope) {
     if (library === 'generic') {
       return { el, root, combo: el, library, cascade: target?.controlKind === 'cascader', multiple: udMultiple };
     }
-    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader, .next-cascader-select`));
+    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader`));
     const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
     const multiple = udMultiple || combo?.getAttribute?.('aria-multiselectable') === 'true'
-      || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple, .next-select-multiple, .next-select-tag'))
-      || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag, .next-select-values .next-tag')));
+      || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple'))
+      || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag')));
     return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
   }
 
@@ -254,7 +334,6 @@ export function initCustomControls(scope) {
   const AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
   // #301 小米的学校名称是 antd 3 的 combobox 模式（ant-select-combobox）：框里的字就是值，下面只是建议，和 AutoComplete 一样按联想框填。
   const antdAutoComplete = info => info.library === 'antd' && !info.cascade && Boolean(info.root?.matches?.(antd(info.root, '.ant-select-auto-complete, .ant-select-combobox')));
-  const fusionAutoComplete = info => info.library === 'fusion' && !info.cascade && Boolean(info.root?.matches?.('.next-select-auto-complete'));
   function acceptsFreeText(ctx) {
     const el = ctx.el, info = describe(ctx.entry);
     if (ctx.kind !== 'custom-select' || el?.tagName !== 'INPUT' || el.readOnly || el.disabled) return false;
@@ -284,62 +363,7 @@ export function initCustomControls(scope) {
   // 折起来的标签（antd 的 maxTagCount 留下「+ 2 ...」，Element 的 collapse-tags 留下「+ 2」）读不全，返回 null。
   // 折起来的那一格：写着「+ 2」「+ 2 ...」「+2…」，没有删除按钮（真组件上都是这样）。选项本身叫「+86」的标签带删除按钮，不算。
   const COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-  const FUSION_COLLAPSED_TAG = /^(?:已选(?:择)?\s*\d+\s*\/\s*\d+\s*项?|\d+\s*\/\s*\d+\s*项?)$/;
   const collapsedTag = tag => !tag.remove && (COLLAPSED_TAG.test(tag.text) || FUSION_COLLAPSED_TAG.test(tag.text));
-  function fusionTagText(node) {
-    const body = node.querySelector('.next-tag-body');
-    if (body) return trim(body.textContent);
-    const parts = [];
-    const walker = node.ownerDocument.createTreeWalker(node, 4);
-    for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
-      const parent = textNode.parentElement;
-      if (parent && !parent.closest('.next-tag-close-btn, .next-sr-only, .next-icon') && shown(parent)) {
-        const chunk = trim(textNode.data);
-        if (chunk) parts.push(chunk);
-      }
-    }
-    return trim(parts.join(' '));
-  }
-  function fusionSingleValues(root, el) {
-    const box = root.querySelector('.next-select-values');
-    if (!box) {
-      const value = el?.tagName === 'INPUT' && el.readOnly ? trim(el.value) : '';
-      return value && !scope.ResumeProAIHelpers?.isPlaceholderOption(value) ? [value] : [];
-    }
-    // 外层容器临时折叠或隐藏时，组件根内未被自身隐藏的已选值（:scope > em 等）仍应读出，避免误判为空。
-    const locallyShown = node => {
-      for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
-        if (current.hidden || current.getAttribute?.('aria-hidden') === 'true' || current.classList?.contains('next-sr-only')) return false;
-        const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
-        if (css && (css.display === 'none' || css.visibility === 'hidden')) return false;
-      }
-      return true;
-    };
-    if (!locallyShown(box)) return [];
-    const skip = '.next-sr-only, .next-select-placeholder, .next-select-trigger-search, input';
-    const ems = Array.from(box.querySelectorAll(':scope > em'))
-      .filter(node => locallyShown(node) && !node.closest(skip))
-      .map(node => trim(node.textContent)).filter(Boolean);
-    if (ems.length) return ems;
-    const parts = [];
-    for (const child of Array.from(box.childNodes)) {
-      if (child.nodeType === 3) {
-        const chunk = trim(child.data);
-        if (chunk) parts.push(chunk);
-      } else if (child.nodeType === 1 && !child.matches(`${skip}, .next-icon`) && locallyShown(child)) {
-        const walker = box.ownerDocument.createTreeWalker(child, 4);
-        for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
-          const parent = textNode.parentElement;
-          if (parent && !parent.closest(`${skip}, .next-icon`) && locallyShown(parent)) {
-            const chunk = trim(textNode.data);
-            if (chunk) parts.push(chunk);
-          }
-        }
-      }
-    }
-    const text = trim(parts.join(' '));
-    return text && !scope.ResumeProAIHelpers?.isPlaceholderOption(text) ? [text] : [];
-  }
   function multiTags(info) {
     const { root, library } = info;
     if (!root?.isConnected) return null;
@@ -362,24 +386,7 @@ export function initCustomControls(scope) {
         remove: node.querySelector('.el-tag__close') })).filter(tag => tag.text);
       return tags.some(collapsedTag) ? null : tags;
     }
-    if (library === 'fusion') {
-      const compact = root.querySelector('.next-select-tag-compact');
-      const css = compact?.ownerDocument?.defaultView?.getComputedStyle?.(compact);
-      if (compact && !compact.hidden && css?.display !== 'none' && css?.visibility !== 'hidden' && parseFloat(css?.opacity ?? '1') !== 0
-        && trim(compact.textContent)) return null;
-      const tags = Array.from(root.querySelectorAll('.next-select-values .next-tag'))
-        .filter(node => shown(node) && !node.closest('.next-sr-only'))
-        .map(node => ({ node, text: fusionTagText(node), remove: node.querySelector('.next-tag-close-btn') }))
-        .filter(tag => tag.text);
-      if (tags.some(collapsedTag)) return null;
-      if (!tags.length) {
-        const summary = Array.from(root.querySelectorAll('.next-select-values > em'))
-          .filter(node => shown(node) && !node.closest('.next-sr-only'))
-          .map(node => trim(node.textContent));
-        if (summary.some(text => FUSION_COLLAPSED_TAG.test(text) || COLLAPSED_TAG.test(text))) return null;
-      }
-      return tags;
-    }
+    if (library === 'fusion') return fusionMultiTags(root, shown, collapsedTag);
     if (isUdSelect(info)) {
       const holder = root.querySelector('.ud__select__selector') || root;
       const rest = holder.querySelector('.ud__overflow__rest, .ud__select__selector__rest');
@@ -427,6 +434,7 @@ export function initCustomControls(scope) {
     const { root, el, library, cascade } = info;
     if (!root?.isConnected) return null;
     if (library === 'hc') return [hcValue(root)].filter(Boolean);
+    if (library === 'iview') return iviewSelectedTexts(root, el, shown);
     if (library === 'boss') {
       if (cascade) return trim(el.value).split(/\s*[/／>→]\s*/).filter(Boolean);
       const labels = Array.from(info.combo.querySelectorAll('.ui-select-selected-value')).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
@@ -447,7 +455,7 @@ export function initCustomControls(scope) {
       const text = trim(el.tagName === 'INPUT' ? el.value : '');
       return text ? [text] : [];
     }
-    if (library === 'fusion' && !cascade) return fusionSingleValues(root, el);
+    if (library === 'fusion' && !cascade) return fusionSingleValues(root, el, scope.ResumeProAIHelpers);
     if (library === 'generic') {
       // 组件上显示的文字：输入框的值，没有就取组件根里看得见的文字；占位提示不算。
       const text = trim(el.tagName === 'INPUT' ? el.value : '') || shownText(root, el);
@@ -516,6 +524,7 @@ export function initCustomControls(scope) {
     // Element 的输入框里就是已选文字（展开时清空），已经由 selection 表示。
     return JSON.stringify({ selection: selectedTexts(info),
       ...(info.library === 'boss' && !info.cascade ? { committed: bossValueInput(info)?.value ?? null, region: bossSchoolRegion(info) } : {}),
+      ...(info.library === 'iview' && !info.cascade ? { committed: iviewHiddenInput(info.root)?.value ?? null } : {}),
       query: info.library !== 'element' ? queryInput(info)?.value ?? null : null });
   }
   function hasExistingValue(target) {
@@ -530,17 +539,6 @@ export function initCustomControls(scope) {
     const info = describe(target), texts = selectedTexts(info);
     return texts === null ? null : { texts, cascade: info.cascade };
   }
-  // #785 Fusion（@alifd/next）关闭弹层后会去掉 .opened 并给 .next-overlay-inner 加上 fadeOutDown / fadeOutUp，
-  // 动画期间或 cache 模式下节点会短暂/持续留在 DOM 里；这类退场中的浮层不算打开，也算已关闭。
-  const FUSION_FADE_OUT = /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/;
-  function fusionOverlayClosing(node) {
-    if (!node) return false;
-    const wrapper = node.closest?.('.next-overlay-wrapper');
-    if (wrapper && !wrapper.classList.contains('opened')) return true;
-    const inner = node.matches?.('.next-overlay-inner') ? node : node.closest?.('.next-overlay-inner');
-    return Boolean(inner && FUSION_FADE_OUT.test(String(inner.getAttribute('class') || '')));
-  }
-  const fusionLayerClosed = (layer, h) => !layer?.isConnected || !h.visible(layer) || fusionOverlayClosing(layer);
   function outerPopup(node) { return node?.closest?.(antd(node, SHELLS)) || node; }
   function popups(doc, visible) {
     const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup)))
@@ -551,7 +549,7 @@ export function initCustomControls(scope) {
   // 下一个控件认弹层时跳过它们（见 staleLayer）。组件库的弹层外壳按类名认；别的按类名里的词认，并且自己浮在页面上、里面有字
   // （网页放所有弹层的空外壳不算，不然里面新画的弹层也会被跳过）。
   const FLOATING = '.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown'
-    + `, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, ${UD_DROPDOWN}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body`;
+    + `, ${IVIEW_FLOATING_LAYERS}, ${MOKA_MENU}, ${UD_DROPDOWN}, ${FUSION_FLOATING_LAYERS}`;
   const FLOATING_WORDS = ['popper', 'popover', 'popup', 'dropdown', 'picker-panel', 'suggest', 'calendar', 'datepicker', 'date-picker']
     .map(word => `[class*="${word}" i]`).join(', ');
   // 只按类名里的词认出的浮层，记下时里面有哪些元素（见 staleLayer）。一块里超过这么多的不记，按装着就算旧的。
@@ -636,11 +634,12 @@ export function initCustomControls(scope) {
     if (info.library === 'antd' && isAntdTreePopup(popup, info)) {
       return Array.from(popup.querySelectorAll(antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode')));
     }
+    if (info.library === 'iview') return iviewSelectOptionNodes(popup);
     const realSelector = info.library === 'antd' ? antd(popup, '.ant-select-item-option')
       : info.library === 'element' ? '.el-select-dropdown__item'
       : info.library === 'arco' ? '.arco-select-option'
       : info.library === 'layui' ? 'dd:not(.layui-select-tips)'
-      : info.library === 'fusion' ? '.next-select-menu-item, .next-menu-item[role="option"]'
+      : info.library === 'fusion' ? FUSION_OPTION_SELECTOR
       : info.library === 'boss' ? '.ui-dropdown-list .ui-select-item' : '';
     const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
     return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
@@ -691,7 +690,6 @@ export function initCustomControls(scope) {
     }).filter(option => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full)
       && !option.node.closest('button, [role="button"], [class*="footer" i]'));
   }
-  const CALENDAR_CLASS = /(?:^|[-_])(?:date|calendar|datepicker|daterange)(?:$|[-_])|date-?picker/i;
   function looksCalendar(layer, popup, h) {
     const nodes = [popup, layer, ...layer.querySelectorAll('[class]')];
     if (nodes.some(node => CALENDAR_CLASS.test(String(node.className || '')))) return true;
@@ -945,12 +943,14 @@ export function initCustomControls(scope) {
         ? { ...item, disabled: true } : item);
     }
     return nodes.map(node => {
-      const label = node.querySelector(antd(node, '.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, .next-menu-item-text')) || node;
+      const label = node.querySelector(antd(node, `.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, ${FUSION_OPTION_LABEL_SELECTOR}`)) || node;
       const text = info.library === 'aria' && info.cascade ? trim(node.getAttribute('aria-label') || Array.from(node.childNodes)
         .filter(child => child.nodeType !== 1 || !child.matches('[role="group"]')).map(child => child.textContent).join(' ')) : trim(label.textContent);
       return { node, text, value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
         disabled: node.getAttribute('aria-disabled') === 'true' || node.matches(antd(node, '.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled, .next-disabled'))
-          || (info.library === 'boss' && node.classList.contains('ui-select-item-disabled')) || Boolean(node.disabled) };
+          || (info.library === 'boss' && node.classList.contains('ui-select-item-disabled'))
+          || (info.library === 'iview' && iviewSelectOptionDisabled(node))
+          || Boolean(node.disabled) };
     });
   }
   // #301 虚拟列表（antd 4/5/6 默认、Element Plus el-select-v2）只画出看得见的十来项，同名的一项可能还在屏外。
@@ -993,7 +993,7 @@ export function initCustomControls(scope) {
   }
   const listLimit = (popup, layer) => {
     const base = layer?.isConnected && layer.contains(popup) ? layer : popup;
-    return base?.closest?.('.next-select-menu-wrapper') || base;
+    return fusionListLimit(base);
   };
   function partialList(list, popup, layer) {
     const nodes = list.map(option => option.node).filter(node => node?.isConnected);
@@ -1208,175 +1208,13 @@ export function initCustomControls(scope) {
     }
     return exact;
   }
-  // #269 日历（北森 phoenix-date-picker、Element el-date-picker 等）：认弹层里写着「2026年」「10月」的年月标题、
-  // 年/月/日格子和左右翻页按钮，按 年 → 月 → 日 逐级点；日历自带能打字的日期框时先直接输入。
-  // 资料只有年月、日历要选到日时选 1 号，并告诉宿主（dayDefaulted），结果里写明。
-  function isPresentDate(text) {
-    const value = trim(text);
-    // 隔离加载时也要认出日历自带的「至今」，与 ai-helpers.js 的日期值词表一致。
-    return scope.ResumeProAIHelpers?.isPresentDate?.(value) ?? /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i.test(value);
-  }
-  const CN_MONTHS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
-  const YEAR_RANGE = /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/;
-  const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
-  // iView 的日期格是 span > em。周数的格子和日期用同一个基类，不能当成具体某天。
-  const CALENDAR_CELL = 'td, [role="gridcell"], .ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)';
-  const TIME_COLUMN_TOKEN = /(?:^|[\s_-])(?:time|hour|minute|second)(?:$|[\s_-])/i;
-  const DATE_TOKEN = /(?:^|[\s_-])(?:date|calendar|day)(?:$|[\s_-])/i;
-  // 标成选中的日子（ant-calendar-selected-day、is-selected、aria-selected）。unselected 不算。
-  const SELECTED_TOKEN = /(?:^|[-_])selected(?:$|[-_])/i;
-  // 日历自带的日期框打了字以后，等日历跟上的上限（见 pickDate）。
+  // #269 日历：纯解析逻辑已提取至 src/controls/core/calendar.js，Fusion 与 iView 的日历解析各自隔离在对应驱动内。
+  const isPresentDate = text => coreIsPresentDate(text, scope.ResumeProAIHelpers);
   const TYPED_DATE_MS = 300;
-  const pad2 = value => String(value).padStart(2, '0');
-  function yearOf(text) { const hit = /^(\d{4})\s*年?$/.exec(trim(text)); return hit ? Number(hit[1]) : 0; }
-  function monthOf(text) {
-    const value = trim(text), number = /^(\d{1,2})\s*月$/.exec(value), chinese = /^(十一|十二|[一二三四五六七八九十])月$/.exec(value);
-    return number ? Number(number[1]) : chinese ? CN_MONTHS.indexOf(chinese[1]) + 1 : 0;
-  }
-  // 年月写在一起的标题（#429 Element 区间日历的「2026 年 11 月」）。
-  function yearMonthOf(text) {
-    const hit = /^(\d{4})\s*年\s*(\d{1,2})\s*月$/.exec(trim(text));
-    return hit && Number(hit[2]) >= 1 && Number(hit[2]) <= 12 ? { y: Number(hit[1]), m: Number(hit[2]) } : null;
-  }
-  // 显示文字里第一段日期（组件可能把同一个值显示两遍），按日历精度比。
-  function shownDate(text, mode) {
-    const hit = /(\d{4})\s*(?:[-/.年]\s*(\d{1,2})\s*(?:[-/.月]\s*(\d{1,2}))?)?/.exec(String(text || ''));
-    if (!hit) return '';
-    if (mode === 'year') return hit[1];
-    if (!hit[2]) return '';
-    if (mode === 'month') return `${hit[1]}-${pad2(hit[2])}`;
-    return hit[3] ? `${hit[1]}-${pad2(hit[2])}-${pad2(hit[3])}` : '';
-  }
-  // 题目和占位提示：一段起止取哪一头看它们（见 ai-helpers.js 的 rangeDateValue）。
-  function dateHint(ctx) {
-    return [ctx.entry?.binding?.label, ctx.el?.getAttribute?.('placeholder'), ctx.el?.getAttribute?.('aria-label')].filter(Boolean).join(' ');
-  }
-  function dateTarget(raw, helpers) {
-    const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, 'date'));
-    if (day) return { y: Number(day[1]), m: Number(day[2]), d: Number(day[3]) };
-    const month = /^(\d{4})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, 'month'));
-    if (month) return { y: Number(month[1]), m: Number(month[2]), d: null };
-    const year = yearOf(raw);
-    return year ? { y: year, m: null, d: null } : null;
-  }
-  function calendarGrid(nodes, infer = false) {
-    const days = nodes.filter(el => /^(?:0?[1-9]|[12]\d|3[01])$/.test(trim(el.textContent)));
-    const months = nodes.filter(el => monthOf(el.textContent));
-    let years = nodes.filter(el => yearOf(el.textContent));
-    // 年份表里只有标题带「年」时，保留下面的纯数字格，避免同一年命中两次。
-    if (infer && years.length >= 6) {
-      const numbers = years.filter(el => !trim(el.textContent).endsWith('年'));
-      if (numbers.length === years.length - 1) years = numbers;
-      else if (years.length > 6) {
-        // 用第二个年份定位格子组。首尾的组外年份只有与格子重复才算标题，避免漏选单独渲染的年份。
-        const parent = years[1].parentElement;
-        const group = parent.childElementCount === 1 ? parent.parentElement : parent;
-        const cells = years.filter(el => group.contains(el));
-        const edge = [years[0], years.at(-1)].find(el => !group.contains(el));
-        if (edge && cells.length === years.length - 1) {
-          const year = yearOf(edge.textContent);
-          if (cells.some(el => yearOf(el.textContent) === year)) years = cells;
-        }
-      }
-    }
-    const mode = days.length >= 28 ? 'date' : months.length >= 12 ? 'month' : years.length >= 6 ? 'year' : '';
-    if (!infer) return { days, months, years, mode };
-    // #744 自绘日历只有 div/span。只取成组的同类数字，日期还要有年月标题，避免误点排名下拉。
-    if (mode === 'date' && days.length >= nodes.length * 0.6 && new Set(days.map(el => Number(el.textContent))).size >= 28
-      && ((years.length === 1 && months.length === 1) || nodes.some(el => yearMonthOf(el.textContent)))) {
-      return { days, months: [], years: [], mode };
-    }
-    if (mode === 'month' && new Set(months.map(el => monthOf(el.textContent))).size === 12) return { days: [], months, years: [], mode };
-    if (mode === 'year' && years.length >= nodes.length * 0.6 && new Set(years.map(el => yearOf(el.textContent))).size >= 6
-      && years.every(el => /^(?:19|20|21)/.test(trim(el.textContent)))) {
-      return { days: [], months: [], years, mode };
-    }
-    return null;
-  }
-  function calendarView(layer, h) {
-    const hasText = el => Boolean(trim(el.textContent));
-    const leaves = Array.from(layer.querySelectorAll('*')).filter(el => h.visible(el) && hasText(el) && !Array.from(el.children).some(hasText));
-    const inCell = el => {
-      const cell = el.closest(CALENDAR_CELL);
-      return cell !== layer && layer.contains(cell);
-    };
-    // 时间标记可能就在数字上。跳过 date-time-body 这类外壳，继续往上找时间列。
-    const inTimeColumn = el => {
-      for (let node = el; node && node !== layer; node = node.parentElement) {
-        const cls = node.getAttribute('class') || '';
-        if (TIME_COLUMN_TOKEN.test(cls) && !DATE_TOKEN.test(cls)) return true;
-      }
-      return false;
-    };
-    const otherMonth = el => {
-      for (let node = el; node && node !== layer; node = node.parentElement) {
-        if (OTHER_MONTH.test(String(node.getAttribute?.('class') || ''))) return true;
-        if (node.matches?.(CALENDAR_CELL)) return false;
-      }
-      return false;
-    };
-    const inside = [], outside = [];
-    for (const el of leaves) (inCell(el) ? inside : outside).push(el);
-    const marked = calendarGrid(inside);
-    const candidates = marked.mode ? outside : outside.filter(el => !inTimeColumn(el));
-    const inferred = !marked.mode && calendarGrid(candidates, true);
-    const inferredCells = inferred ? [...inferred.days, ...inferred.months, ...inferred.years] : [];
-    const headings = candidates.filter(el => !inferredCells.includes(el));
-    const headYear = headings.find(el => yearOf(el.textContent));
-    const headMonth = headings.find(el => monthOf(el.textContent));
-    const headBoth = headYear || headMonth ? null : yearMonthOf(headings.find(el => yearMonthOf(el.textContent))?.textContent);
-    const disabledCell = el => {
-      for (let node = el; node && node !== layer; node = node.parentElement) {
-        if (node.getAttribute?.('aria-disabled') === 'true' || node.hasAttribute?.('disabled')
-          || node.matches('.disabled, .ivu-date-picker-cells-cell-disabled, .next-disabled, .next-calendar-cell-disabled')) return true;
-        if (node.matches?.(CALENDAR_CELL)) return false;
-      }
-      return false;
-    };
-    const cells = (nodes, read) => nodes.map(el => ({ value: read(el.textContent), node: el, disabled: disabledCell(el) }));
-    const pickedCell = el => {
-      for (let node = el; node && node !== layer; node = node.parentElement) {
-        if (node.getAttribute?.('aria-selected') === 'true' || String(node.getAttribute?.('class') || '').split(/\s+/).some(token => SELECTED_TOKEN.test(token))) return true;
-        if (node.matches?.(CALENDAR_CELL)) return false;
-      }
-      return false;
-    };
-    const buttons = Array.from(layer.querySelectorAll('[class]')).filter(el => h.visible(el) && !inCell(el)).map(el => {
-      // #785 Fusion 组件类名前缀都是 next-（next-calendar-panel-header-year-btn、next-calendar2-header-prev-btn、next-month-picker-panel），先去掉词首组件前缀再认翻页方向；
-      // 不能用 \b，否则会把 ivu-date-picker-next-btn-arrow 里中间的 -next-btn 误删。
-      const cls = String(el.getAttribute('class')).toLowerCase()
-        .replace(/(?:^|\s)next-(?=(?:calendar2?|date(?:-picker2?)?|month-picker|year-picker|range-picker2?|overlay|btn|icon|input|panel)\b)/g, ' ');
-      const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
-      const level = /year|decade|super|d-arrow|double/.test(cls) ? 'year' : /month|arrow/.test(cls) ? 'month' : '';
-      // 上下月的灰格也常叫 prev-month / next-month，不是翻页按钮。
-      if (!dir || !level || inferredCells.some(cell => el.contains(cell))) return null;
-      return { el, dir, level };
-    }).filter(Boolean);
-    // 年、月下拉也可能带日历类名。推断面板还要有年份标题或翻年按钮，只有年份表接受范围标题。
-    const noYear = !headYear && !headBoth?.y && !buttons.some(button => button.level === 'year');
-    const hasYearRange = headings.some(el => YEAR_RANGE.test(trim(el.textContent)));
-    const plainMonths = inferred?.mode === 'month' && noYear;
-    const plainYears = inferred?.mode === 'year' && noYear && !hasYearRange;
-    const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
-    const input = Array.from(layer.querySelectorAll('input')).find(el => h.visible(el) && !el.readOnly && !el.disabled
-      && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || '')) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
-    const days = cells(grid.days.filter(el => !otherMonth(el)), Number);
-    return {
-      mode: grid.mode, years: cells(grid.years, yearOf), months: cells(grid.months, monthOf),
-      // 判断是不是日期表看全部格子（今天以后、上下月的灰格也算）；能点的只有本月可选的。
-      dayCells: grid.days.length,
-      // 8. 用 aria-disabled / disabled 属性标出的不可选日期也不点。
-      days: days.filter(cell => !cell.disabled),
-      // 本月标成选中的日子。
-      picked: days.filter(cell => pickedCell(cell.node)).map(cell => cell.value),
-      headYear: headYear ? yearOf(headYear.textContent) : headBoth?.y || 0, headYearNode: headYear || null,
-      hasYearRange,
-      headMonth: headMonth ? monthOf(headMonth.textContent) : headBoth?.m || 0, headMonthNode: headMonth || null,
-      // 格子以外的字（标题、按钮）：年月认不出时，拿它看日历有没有动。
-      head: headings.map(el => trim(el.textContent)).join('|'),
-      button: (level, dir) => buttons.find(button => button.level === level && button.dir === dir)?.el || null,
-      input
-    };
+  function calendarView(layer, h, info = null) {
+    if (info?.library === 'fusion') return parseFusionCalendarView(layer, h);
+    if (info?.library === 'iview') return parseIviewCalendarView(layer, h);
+    return parseCalendarView(layer, h);
   }
   // 输入框被同一道题里的遮罩盖住（#269 智联「离职时间」）：像真人一样点盖在最上面的那个。页面别处的浮层不点。
   function coverOf(trigger, info) {
@@ -1393,20 +1231,9 @@ export function initCustomControls(scope) {
     return top;
   }
   function calendarNear(info, h) {
+    if (info.library === 'iview') return iviewCalendarNear(info, h, staleLayer);
     const doc = info.el.ownerDocument, c = info.root.getBoundingClientRect();
     const near = r => r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
-    if (info.library === 'iview') {
-      const shownPanel = node => h.visible(node) && Boolean(node.querySelector('.ivu-picker-panel-body-wrapper .ivu-date-picker-header'));
-      const local = Array.from(info.root.querySelectorAll('.ivu-select-dropdown')).filter(node =>
-        node.closest(IVIEW_DATE_PICKER) === info.root && shownPanel(node));
-      if (local.length) return local.length === 1 ? local[0] : null;
-      const transferred = Array.from(doc.querySelectorAll(IVIEW_DATE_TRANSFER)).filter(node => {
-        if (node.closest(IVIEW_DATE_PICKER) || !shownPanel(node) || staleLayer(node, info)) return false;
-        const rect = node.getBoundingClientRect();
-        return c.width > 0 && rect.width > 0 && near(rect);
-      });
-      return transferred.length === 1 ? transferred[0] : null;
-    }
     const found = Array.from(doc.querySelectorAll('[class]')).filter(el => CALENDAR_CLASS.test(String(el.getAttribute('class')))
       && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el))
       && !staleLayer(el, info));
@@ -1416,61 +1243,24 @@ export function initCustomControls(scope) {
     const marked = [], unmarked = [];
     for (const el of found) (el.querySelector(CALENDAR_CELL) ? marked : unmarked).push(el);
     const known = outermost(marked).filter(isNear);
-    const nearby = known.length ? known : outermost(unmarked.filter(el => isNear(el) && calendarView(el, h).mode));
+    const nearby = known.length ? known : outermost(unmarked.filter(el => isNear(el) && calendarView(el, h, info).mode));
     return nearby.length === 1 ? nearby[0] : null;
   }
-  async function pickIviewDate(ctx, raw, h, info, state) {
-    const doc = info.el.ownerDocument;
-    info.before = ctx.popupsBeforeFocus || shownLayers(doc, h.visible);
-    ctx.observed = { ...ctx.observed, library: 'iview' };
-    const started = Date.now(), alreadyOpen = calendarNear(info, h);
-    if (!alreadyOpen) {
-      const reason = h.click(info.el, ctx); if (reason) return { reason };
-    }
-    const opened = await h.waitUntil(ctx, doc.documentElement, () => calendarNear(info, h), Boolean);
-    if (opened.reason) return { reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason };
-    const layer = opened.value;
-    state.openMs = alreadyOpen ? 0 : Date.now() - started;
-    ctx.observed.popupRole = 'calendar';
-    const range = layer.querySelector('.ivu-date-picker-with-range');
-    // 已经打开的区间可能正在等用户点第二头，不能接着点日期，也不收起它。
-    if (range && info.before.has(layer)) return { reason: 'ambiguous_popup' };
-    ctx.popup = layer; info.popup = layer;
-    // 带确认按钮的日期时间或多选日历不按普通日期提交。
-    if (layer.querySelector('.ivu-picker-confirm, .ivu-picker-panel-body-time')) return { reason: 'unsupported_control' };
-    if (!range) {
-      const date = h.helpers.rangeDateValue(raw, dateHint(ctx));
-      if (h.helpers.rangeDateParts(date)) return { reason: 'unsupported_control' };
-      return await pickDate(ctx, date, h, layer, info);
-    }
-    const outcome = await pickIviewRange(ctx, raw, h, layer, info);
-    // iView 只会在面板关闭后的失焦事件中重置还没提交的半段。
-    if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, info.el, info.root, layer, h);
-    return outcome;
-  }
-  async function pickIviewRange(ctx, raw, h, layer, info) {
-    const parts = h.helpers.rangeDateParts(raw);
-    if (!parts) return { reason: 'unsupported_control' };
-    const want = parts.map(part => dateTarget(part, h.helpers));
-    if (want.some(part => !part?.m || part.y < 1900 || part.y > 2100
-      || new Date(part.y, part.m - 1, part.d ?? 1).getMonth() !== part.m - 1)) return { reason: 'invalid_date' };
-    const expected = want.map(({ y, m, d }) => `${y}-${pad2(m)}-${pad2(d || 1)}`);
-    if (expected[0] > expected[1]) return { reason: 'invalid_date' };
-    // ViewUI 的日期区间有一个输入框和两个日期面板，点完日期才收起并提交。
-    const panelsOf = (popup, host) => {
-      const range = popup.querySelector('.ivu-picker-panel-body-wrapper.ivu-date-picker-with-range');
-      const panels = Array.from(range?.querySelectorAll('.ivu-picker-panel-content-left, .ivu-picker-panel-content-right') || []).filter(host.visible);
-      return panels.length === 2 && panels[0].matches('.ivu-picker-panel-content-left') && panels[1].matches('.ivu-picker-panel-content-right') ? panels : null;
-    };
-    const chosen = await clickRange(ctx, want, h, layer, { panelsOf, dateOnly: true });
-    if (chosen.reason) return chosen;
-    const accepted = () => {
-      const displayed = h.helpers.rangeDateParts(info.el.value);
-      return displayed?.every((value, index) => shownDate(value, 'date') === expected[index]) && !calendarNear(info, h);
-    };
-    const done = await h.waitUntil(ctx, info.el.ownerDocument.documentElement, accepted, Boolean);
-    return done.reason ? { reason: done.reason === 'verification_timeout' ? 'selection_not_committed' : done.reason }
-      : { accepted, dayDefaulted: want.some(date => !date.d) };
+  const driverDeps = () => ({
+    shown,
+    shownLayers,
+    staleLayer,
+    pickDate,
+    clickRange,
+    leaveCalendar,
+    dialogOf,
+    pressSpot,
+    press,
+    escLeaveMs: ESC_LEAVE_MS,
+    popupLeaveMs: POPUP_LEAVE_MS
+  });
+  function pickIviewDate(ctx, raw, h, info, state) {
+    return runPickIviewDate(ctx, raw, h, info, state, driverDeps());
   }
   function bossCalendar(info, h) {
     const local = Array.from(info.root.querySelectorAll(BOSS_CALENDAR)).filter(h.visible);
@@ -1614,7 +1404,7 @@ export function initCustomControls(scope) {
     const current = () => {
       if (info.library !== 'boss-date' && layer.isConnected && h.visible(layer)) return layer;
       const again = info.library === 'boss-date' ? bossCalendar(info, h)
-      : info.library === 'fusion' ? fusionDatePanel(info, h) : calendarNear(info, h);
+      : info.library === 'fusion' ? fusionDatePanel(info, h, staleLayer) : calendarNear(info, h);
       if (again) { layer = again; info.popup = again; ctx.popup = again; }
       return again;
     };
@@ -1640,7 +1430,7 @@ export function initCustomControls(scope) {
       emptySince ??= Date.now();
       return Date.now() - emptySince >= 500;
     };
-    const shown = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), ready, 1500);
+    const shown = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), ready, 1500);
     if (shown.reason) return { reason: shown.reason === 'verification_timeout' ? 'unsupported_control' : shown.reason };
     let view = shown.value;
     const mode = view.mode;
@@ -1694,12 +1484,12 @@ export function initCustomControls(scope) {
         // 前缀只收字母开头的字母、数字、横线、下划线，拼进选择器不会变成别的写法。
         return Boolean(prefix && input.closest(`.${prefix}-calendar`));
       });
-      const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), caughtUp, TYPED_DATE_MS) : {};
+      const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), caughtUp, TYPED_DATE_MS) : {};
       if (caught.reason && caught.reason !== 'verification_timeout') return { reason: caught.reason };
       const stopped = h.stop(ctx, true); if (stopped) return { reason: stopped };
       // 等满了日历还没跟上（页面很忙）：看得出它还指着别的年月、别的日子时，回车交出的就是那一天，不回车，下面逐级点。
       // 标题认不出、也没有选中日子的，看不出指着哪天，等满后照旧回车。
-      const still = caught.reason ? current() && calendarView(layer, h) : null;
+      const still = caught.reason ? current() && calendarView(layer, h, info) : null;
       if (!caught.reason || !(still && ((still.headYear && still.headMonth) || still.picked.length))) {
         const View = doc.defaultView;
         if (input.isConnected) for (const type of ['keydown', 'keypress', 'keyup']) input.dispatchEvent(new View.KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
@@ -1712,7 +1502,7 @@ export function initCustomControls(scope) {
     // 2. 逐级点：日期表 → 年份标题 → 年份表 → 月份表 → 日期表。
     for (let step = 0; step < 40; step++) {
       if (!current()) return missed();
-      view = calendarView(layer, h);
+      view = calendarView(layer, h, info);
       let node = null, last = false;
       if (view.mode === 'date') {
         if (view.headYear === want.y && view.headMonth === want.m) {
@@ -1736,7 +1526,7 @@ export function initCustomControls(scope) {
       // 日历的年/月/日表常常都在页面里、只切换显示（Element）：按看得见的内容判断有没有翻过去，不看整块文字。
       const looks = () => {
         if (!current()) return null;
-        const seen = calendarView(layer, h);
+        const seen = calendarView(layer, h, info);
         return [seen.dayCells, seen.months.length, seen.years.length, seen.headYear, seen.headMonth,
           seen.days.map(cell => cell.value).join(','), seen.years.map(cell => cell.value).join(',')].join('|');
       };
@@ -1759,261 +1549,18 @@ export function initCustomControls(scope) {
     if (done.reason) return done.reason === 'verification_timeout' ? missed() : { reason: done.reason };
     return { accepted, dayDefaulted };
   }
-  // #785 Fusion（@alifd/next）日期/月/年与区间日期选择器。
-  const FUSION_DATE_PANELS = '.next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body';
-  function fusionDatePanel(info, h) {
-    const doc = info.el.ownerDocument;
-    const layers = Array.from(doc.querySelectorAll(FUSION_DATE_PANELS))
-      .filter(node => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info));
-    const outer = layers.filter(node => !layers.some(other => other !== node && other.contains(node)));
-    if (outer.length === 1) return outer[0];
-    if (outer.length > 1) return null;
-    const overlays = Array.from(doc.querySelectorAll('.next-overlay-inner, .next-overlay-wrapper')).filter(node =>
-      h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info) && !node.contains(info.root)
-      && Boolean(node.querySelector('.next-calendar, .next-calendar2, .next-date-picker-panel-input, .next-month-picker-panel-input, .next-year-picker-panel-input, .next-range-picker-panel-input, .next-date-picker2-panel-input, .next-range-picker2-panel-input')));
-    const outerOverlays = overlays.filter(node => !overlays.some(other => other !== node && other.contains(node)));
-    return outerOverlays.length === 1 ? outerOverlays[0] : null;
+  // #785 Fusion（@alifd/next）日期/月/年与区间日期选择器：已提取至 src/controls/drivers/fusion.js。
+  function pickFusionDate(ctx, raw, h) {
+    return runPickFusionDate(ctx, raw, h, driverDeps());
   }
-  function fusionConfirmButton(layer, h) {
-    const footer = layer.querySelector('.next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer, .next-range-picker2-footer');
-    if (!footer || !h.visible(footer)) return null;
-    const buttons = Array.from(footer.querySelectorAll('button, [role="button"]')).filter(btn =>
-      h.visible(btn) && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'
-      && CONFIRM_TEXT.test(trim(btn.textContent).replace(/\s/g, '')));
-    return buttons.length === 1 ? buttons[0] : null;
-  }
-  function fusionDateMode(root, layer, placeholder = '', hintMode = '') {
-    const ph = String(placeholder || '').trim();
-    if (/^y{4}\s*[-/.]\s*m{1,2}\s*[-/.]\s*d{1,2}$/i.test(ph)) return 'date';
-    if (/^y{4}\s*[-/.]\s*m{1,2}$/i.test(ph)) return 'month';
-    if (/^y{4}$/i.test(ph)) return 'year';
-    const hasShown = selector => Boolean(layer && Array.from(layer.querySelectorAll(selector)).some(shown));
-    if (hintMode === 'year'
-      || root?.matches?.('.next-year-picker, .next-date-picker2-year')
-      || layer?.matches?.('.next-year-picker-body, .next-year-picker-panel')
-      || hasShown('.next-calendar2-panel-year')) return 'year';
-    if (hintMode === 'month'
-      || root?.matches?.('.next-month-picker, .next-date-picker2-month')
-      || layer?.matches?.('.next-month-picker-body, .next-month-picker-panel')
-      || hasShown('.next-calendar2-panel-month')) return 'month';
-    if (/选择?年(?:份)?$|^\s*year\s*$/i.test(ph)) return 'year';
-    if (/选择?月(?:份)?$|年月|^\s*month\s*$/i.test(ph)) return 'month';
-    return 'date';
-  }
-  function formatFusionDate(date, mode, placeholder = '') {
-    const ph = String(placeholder || '');
-    const sep = ph.includes('/') ? '/' : ph.includes('.') ? '.' : '-';
-    if (mode === 'year') return String(date.y);
-    if (mode === 'month') return `${date.y}${sep}${pad2(date.m)}`;
-    return `${date.y}${sep}${pad2(date.m)}${sep}${pad2(date.d || 1)}`;
-  }
-  function pressEnter(input) {
-    const View = input?.ownerDocument?.defaultView;
-    if (!View?.KeyboardEvent) return;
-    for (const type of ['keydown', 'keypress', 'keyup']) {
-      input.dispatchEvent(new View.KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-    }
-  }
-  function ensureFocus(el, h) {
-    let entered = false;
-    const seen = () => { entered = true; };
-    el.addEventListener('focusin', seen, true);
-    try { h.focus(el); } finally { el.removeEventListener('focusin', seen, true); }
-    const View = el.ownerDocument?.defaultView;
-    if (!entered && View?.FocusEvent) {
-      el.dispatchEvent(new View.FocusEvent('focus'));
-      el.dispatchEvent(new View.FocusEvent('focusin', { bubbles: true }));
-    }
-  }
-  function ensureBlur(el, h) {
-    let left = false;
-    const seen = () => { left = true; };
-    el.addEventListener('focusout', seen, true);
-    try { h.blur(el); } finally { el.removeEventListener('focusout', seen, true); }
-    const View = el.ownerDocument?.defaultView;
-    if (!left && View?.FocusEvent) {
-      el.dispatchEvent(new View.FocusEvent('blur'));
-      el.dispatchEvent(new View.FocusEvent('focusout', { bubbles: true }));
-    }
-  }
-  const fusionYield = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
-  async function typeFusionPanelInput(ctx, input, formatted, h, { clickFirst = true, blurAfter = true } = {}) {
-    const stopped = h.stop(ctx, true); if (stopped) return stopped;
-    if (clickFirst) {
-      const clicked = h.click(input, ctx); if (clicked) return clicked;
-    }
-    if (!input.isConnected) return 'element_disconnected';
-    // @alifd/next RangePicker 靠 onFocus / onClick 切换 state.inputing（startDate / endDate）；
-    // 先聚焦并让一拍等 React 刷新 inputing 状态，再写值并派发 input/Enter/blur，避免写到旧一头或被忽略。
-    ensureFocus(input, h);
-    await fusionYield(30);
-    const afterFocus = h.stop(ctx, true); if (afterFocus) return afterFocus;
-    if (!input.isConnected) return 'element_disconnected';
-    h.write(input, formatted, ctx); h.input(input);
-    await fusionYield(30);
-    const afterWrite = h.stop(ctx, true); if (afterWrite) return afterWrite;
-    if (input.isConnected && !fusionOverlayClosing(input) && trim(input.value) !== trim(formatted)) {
-      ensureFocus(input, h);
-      await fusionYield(30);
-      const afterRetryFocus = h.stop(ctx, true); if (afterRetryFocus) return afterRetryFocus;
-      if (!input.isConnected) return 'element_disconnected';
-      h.write(input, formatted, ctx); h.input(input);
-      await fusionYield(30);
-      const afterRetryWrite = h.stop(ctx, true); if (afterRetryWrite) return afterRetryWrite;
-    }
-    if (input.isConnected && !fusionOverlayClosing(input)) {
-      pressEnter(input);
-      await fusionYield(30);
-    }
-    const afterEnter = h.stop(ctx, true); if (afterEnter) return afterEnter;
-    if (blurAfter && input.isConnected && h.visible(input) && !fusionOverlayClosing(input)) {
-      const active = input.ownerDocument.activeElement;
-      const movedToSibling = active && active !== input && Boolean(active.closest?.('.next-range-picker-panel-input'));
-      if (!movedToSibling) {
-        ensureBlur(input, h);
-        await fusionYield(30);
-      }
-    }
-    return h.stop(ctx, true);
-  }
-  async function pickFusionDate(ctx, raw, h) {
-    const el = ctx.el, doc = el.ownerDocument, root = ctx.entry.root;
-    raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
-    if (isPresentDate(raw)) return { reason: 'no_option_match' };
-    const target = dateTarget(raw, h.helpers);
-    if (!target || target.y < 1900 || target.y > 2100) return { reason: 'invalid_date' };
-    const info = { el, root, library: 'fusion', before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
-    let layer = fusionDatePanel(info, h);
-    if (!layer) {
-      const reason = h.click(el, ctx); if (reason) return { reason };
-      const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
-      if (opened.reason) return { reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason };
-      layer = opened.value;
-    }
-    ctx.observed = { ...ctx.observed, library: 'fusion', popupRole: 'calendar' };
-    ctx.popup = layer; info.popup = layer;
-    const closed = () => fusionLayerClosed(layer, h);
-    const cleanup = async outcome => {
-      if (outcome.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, el, root, layer, h);
-      return outcome;
-    };
-    if (Array.from(layer.querySelectorAll('.next-time-picker-panel, .next-date-picker-panel-input-time')).some(h.visible)) {
-      return cleanup({ reason: 'unsupported_control' });
-    }
-    const panelInput = Array.from(layer.querySelectorAll('.next-date-picker-panel-input input, .next-month-picker-panel-input input, .next-year-picker-panel-input input'))
-      .find(node => h.visible(node) && !node.readOnly && !node.disabled);
-    if (panelInput) {
-      const ph = panelInput.getAttribute('placeholder') || '';
-      const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
-      if (mode !== 'year' && !target.m) return cleanup({ reason: 'invalid_date' });
-      const formatted = formatFusionDate(target, mode, ph);
-      const expected = mode === 'year' ? String(target.y) : mode === 'month' ? `${target.y}-${pad2(target.m)}` : `${target.y}-${pad2(target.m)}-${pad2(target.d || 1)}`;
-      const dayDefaulted = mode === 'date' && !target.d;
-      const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
-      if (err) return cleanup({ reason: err });
-      const read = text => shownDate(h.helpers.numericDateText?.(text) ?? text, mode);
-      const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h) || read(el.value) === expected, Boolean, 300);
-      if (ready.reason && ready.reason !== 'verification_timeout') return cleanup({ reason: ready.reason });
-      if (!closed()) {
-        const confirm = fusionConfirmButton(layer, h);
-        if (confirm) {
-          const why = h.click(confirm, ctx, true);
-          if (why) return cleanup({ reason: why });
-        } else if (read(el.value) === expected) {
-          // @alifd/next MonthPicker / 无底部确认按钮的面板：回车或失焦已同步触发框和 React 状态，但弹层仍停在屏幕上，需要按 Esc/点外部收起。
-          await leaveCalendar(ctx, panelInput.isConnected ? panelInput : el, root, layer, h);
-        }
-      }
-      const done = await h.waitUntil(ctx, doc.documentElement, () => read(el.value) === expected && closed(), Boolean);
-      if (done.reason) return cleanup({ reason: done.reason === 'verification_timeout' ? 'selection_not_committed' : done.reason });
-      return { accepted: () => read(el.value) === expected, expected, mode, dayDefaulted };
-    }
-    const outcome = await pickDate(ctx, raw, h, layer, info);
-    return cleanup(outcome);
-  }
-  async function pickFusionRange(ctx, want, boxes, h) {
-    const doc = ctx.el.ownerDocument, root = ctx.entry.root;
-    const info = { el: boxes[0], root, library: 'fusion', before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
-    let layer = fusionDatePanel(info, h);
-    if (!layer) {
-      const reason = h.click(boxes[0], ctx); if (reason) return { reason };
-      const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
-      if (opened.reason) return { reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason };
-      layer = opened.value;
-    }
-    ctx.observed = { ...ctx.observed, library: 'fusion', popupRole: 'calendar' };
-    ctx.popup = layer; info.popup = layer;
-    const closed = () => fusionLayerClosed(layer, h);
-    const cleanup = async outcome => {
-      if (outcome.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, boxes[0], root, layer, h);
-      return outcome;
-    };
-    if (Array.from(layer.querySelectorAll('.next-time-picker-panel, .next-range-picker-panel-input-start-time, .next-range-picker-panel-input-end-time')).some(h.visible)) {
-      return cleanup({ reason: 'unsupported_control' });
-    }
-    const rangePanelInput = index => {
-      const specific = layer.querySelector(index === 0 ? '.next-range-picker-panel-input-start-date input' : '.next-range-picker-panel-input-end-date input');
-      if (specific && h.visible(specific) && !specific.readOnly && !specific.disabled) return specific;
-      const inputs = Array.from(layer.querySelectorAll('.next-range-picker-panel-input input')).filter(node => h.visible(node) && !node.readOnly && !node.disabled);
-      return inputs.length === 2 ? inputs[index] : null;
-    };
-    if (rangePanelInput(0) && rangePanelInput(1)) {
-      const modes = ['date', 'date'];
-      for (let i = 0; i < 2; i += 1) {
-        const panelInput = rangePanelInput(i);
-        if (!panelInput) return cleanup({ reason: 'element_disconnected' });
-        const ph = panelInput.getAttribute('placeholder') || '';
-        const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
-        modes[i] = mode;
-        const formatted = formatFusionDate(want[i], mode, ph);
-        const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
-        if (err) return cleanup({ reason: err });
-      }
-      const matchesEnd = index => {
-        const mode = modes[index];
-        const date = want[index];
-        const expected = mode === 'year' ? String(date.y) : mode === 'month' ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
-        return shownDate(h.helpers.numericDateText?.(boxes[index].value) ?? boxes[index].value, mode) === expected;
-      };
-      const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h), Boolean, 400);
-      if (ready.reason && ready.reason !== 'verification_timeout') return cleanup({ reason: ready.reason });
-      if (!closed()) {
-        const confirm = fusionConfirmButton(layer, h);
-        if (confirm) {
-          const why = h.click(confirm, ctx, true);
-          if (why) return cleanup({ reason: why });
-        } else if (matchesEnd(0) && matchesEnd(1)) {
-          await leaveCalendar(ctx, boxes[0], root, layer, h);
-        }
-      }
-      const done = await h.waitUntil(ctx, doc.documentElement, closed, Boolean);
-      if (done.reason) return cleanup({ reason: done.reason === 'verification_timeout' ? 'selection_not_committed' : done.reason });
-      if (!matchesEnd(0) || !matchesEnd(1)) {
-        const settled = await h.waitUntil(ctx, doc.documentElement, () => matchesEnd(0) && matchesEnd(1), Boolean, 100);
-        if (settled.reason) return cleanup({ reason: settled.reason === 'verification_timeout' ? 'selection_not_committed' : settled.reason });
-      }
-      return {};
-    }
-    let outcome;
-    try { outcome = await clickRange(ctx, want, h, layer, { confirmOf: fusionConfirmButton }); } catch { outcome = { reason: 'operation_failed' }; }
-    return cleanup(outcome);
+  function pickFusionRange(ctx, want, boxes, h) {
+    return runPickFusionRange(ctx, want, boxes, h, driverDeps());
   }
   // #429 区间日期的日历（antd 3、ant-design-vue 1.x 的 RangePicker，editable=false 的 Element daterange、monthrange，
   // 以及打字没收下的 Element 区间）：并排两个面板。点开始框打开日历，用翻年、翻月按钮把左边面板翻到开始那个月（选月的翻到那一年），
   // 点那一天，再翻到结束那个月点结束那天；组件拿到两头才提交、收起。只点了一头就收起，点的那头不算（真组件上看过）。
   // 不在日历的框里打字：antd 3.26 的区间日历在结束框打字会把开始清掉。带时间的（要点「确定」）不处理。
   // want：开始、结束的 { y, m, d }，d 为 0 时选 1 号（宿主在结果里写明）。由 control-adapters.js 的 operateRange 调用并核对两个框。
-  function rangePanels(layer, h) {
-    const tables = Array.from(layer.querySelectorAll('table')).filter(table => h.visible(table));
-    if (tables.length !== 2) return null;
-    // 每个面板取装着自己的表格、不装着另一个表格的最外层。
-    const panelOf = (table, other) => {
-      let node = table;
-      while (node.parentElement && node.parentElement !== layer && !node.parentElement.contains(other)) node = node.parentElement;
-      return node;
-    };
-    return [panelOf(tables[0], tables[1]), panelOf(tables[1], tables[0])];
-  }
   async function pickRange(ctx, want, boxes, h) {
     const doc = ctx.el.ownerDocument;
     const info = { el: boxes[0], root: ctx.entry.root, before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
@@ -2028,10 +1575,10 @@ export function initCustomControls(scope) {
     if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, boxes[0], ctx.entry.root, layer, h);
     return outcome;
   }
-  async function clickRange(ctx, want, h, layer, { panelsOf = rangePanels, dateOnly = false, confirmOf = null } = {}) {
+  async function clickRange(ctx, want, h, layer, { panelsOf = rangePanels, dateOnly = false, confirmOf = null, parseView = calendarView } = {}) {
     const doc = ctx.el.ownerDocument;
     const panels = () => (layer.isConnected && h.visible(layer) ? panelsOf(layer, h) : null);
-    const views = () => panels()?.map(panel => ({ panel, view: calendarView(panel, h) })) || null;
+    const views = () => panels()?.map(panel => ({ panel, view: parseView(panel, h) })) || null;
     if (Array.from(layer.querySelectorAll('[class*="time-picker" i], [class*="time-header" i]')).some(h.visible)) return { reason: 'unsupported_control' };
     // 日历打开有动画：格子显示出来才看得出是选日还是选月。
     const ready = seen => Boolean(seen && (dateOnly ? seen.every(({ view }) => view.dayCells >= 28)
@@ -2060,7 +1607,7 @@ export function initCustomControls(scope) {
         const diff = Math.abs(goal - at(moving.view));
         const levels = mode === 'month' ? ['year'] : diff >= 12 ? ['year', 'month'] : ['month'];
         const pick = view => levels.map(level => view.button(level, dir)).find(Boolean);
-        const button = pick(moving.view) || pick(calendarView(layer, h));
+        const button = pick(moving.view) || pick(parseView(layer, h));
         if (!button) return { reason: 'no_option_match' };
         const before = signature();
         const reason = h.click(button, ctx); if (reason) return { reason };
@@ -2092,6 +1639,9 @@ export function initCustomControls(scope) {
   // 收起日历：在框上按 Esc（Element 收到后不往外传），没收再在页面空白处按下、松开（不派发 click）。
   // 框在对话框、抽屉里：不按 Esc，只在对话框里、框旁边按下、松开，和 run 失败时收起弹层一样。
   async function leaveCalendar(ctx, el, root, layer, h) {
+    if (fusionDriver.matchesPopup(layer) || fusionDriver.detect(root, { includeDisabled: true })) {
+      return await dismissFusionLayer(ctx, el, root, layer, h, driverDeps());
+    }
     const doc = el.ownerDocument, gone = () => fusionLayerClosed(layer, h);
     if (gone()) return;
     const dialog = dialogOf(root);
@@ -2131,7 +1681,8 @@ export function initCustomControls(scope) {
   function clickTrigger(ctx, info, h) {
     const trigger = info.cascade ? info.el : info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content, .ant-select-selection')) || info.root
       : info.library === 'element' ? info.root.querySelector('.el-select__wrapper, .el-input') || info.root
-      : info.library === 'fusion' ? info.root.querySelector('.next-select-inner, .next-input') || info.root
+      : info.library === 'fusion' ? fusionTrigger(info)
+      : info.library === 'iview' ? iviewSelectTrigger(info)
       : info.library === 'arco' ? info.root.querySelector('.arco-select-view') || info.root : info.combo;
     // Element Plus 2.3/2.4 的 el-select 只有在鼠标移入后才响应展开点击。
     if (info.library === 'element' && !info.cascade) {
@@ -2277,7 +1828,8 @@ export function initCustomControls(scope) {
     const ariaInput = info.library === 'aria' && !info.cascade && initiallyOwned.hasIds ? queryInput(info) : null;
     const ariaTypeAhead = ariaInput && [info.combo, ariaInput].some(node => ['list', 'both'].includes(node.getAttribute('aria-autocomplete'))) ? ariaInput : null;
     const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList()
-      || (info.library === 'boss' && info.root.classList.contains('ui-select-visible'));
+      || (info.library === 'boss' && info.root.classList.contains('ui-select-visible'))
+      || (info.library === 'iview' && iviewSelectOpen(info.root));
     const beforeDialogs = !alreadyOpen && !calendarWanted && !info.freeText ? new Set(visibleDialogs(info, h)) : null;
     state.clickedAt = Date.now();
     if (!alreadyOpen) {
@@ -2286,6 +1838,7 @@ export function initCustomControls(scope) {
     }
     const findOpened = () => {
       if (info.library === 'boss') return bossPopup(info, h);
+      if (info.library === 'iview') return iviewSelectPopup(info, h, staleLayer);
       if (info.library === 'generic') {
         if (isUdSelect(info)) {
           const ud = udPopup(info, h);
@@ -2355,7 +1908,7 @@ export function initCustomControls(scope) {
       : info.library === 'generic' || info.freeText ? info.el
       : ariaTypeAhead ? ariaTypeAhead
       : ['antd', 'element', 'fusion'].includes(info.library) && !info.cascade
-        && !info.root.matches(antd(info.root, '.ant-select-auto-complete, .ant-select-combobox, .next-select-auto-complete'))
+        && !antdAutoComplete(info) && !fusionAutoComplete(info)
         ? Array.from(info.root.querySelectorAll('input')).find(input => safeSearch(input) && h.visible(input)) : null;
     if (typeInto && !dateWanted && opened.reason === 'verification_timeout' && safeSearch(typeInto) && h.visible(typeInto)) {
       for (const query of searchPlan(desired[0]).queries) {
@@ -2419,8 +1972,8 @@ export function initCustomControls(scope) {
       || input.matches('input.ui-select-input, .select-dropdown-search input')));
     const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === 'generic' || info.library === 'boss'
       || (info.library === 'element' && info.root.contains(searchInput) && safeSearch(searchInput))
-      || (info.library === 'fusion' && info.root.contains(searchInput) && safeSearch(searchInput)
-        && (info.root.matches('.next-has-search, .next-select-auto-complete, .next-select-tag') || !info.root.matches('.next-no-search')))
+      || (fusionIsSearchable(info, searchInput) && safeSearch(searchInput))
+      || (info.library === 'iview' && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches('input.ivu-select-input'))
       || info.combo.getAttribute('aria-autocomplete') === 'list' || searchInput.getAttribute('aria-autocomplete') === 'list'
       || searchInput.getAttribute('role') === 'searchbox' || searchInput.type === 'search'
       || searchInput.matches('.ui-select-selection input.ui-select-input')
@@ -2433,6 +1986,11 @@ export function initCustomControls(scope) {
     const readOptions = level => {
       if (info.library === 'boss') {
         const current = bossPopup(info, h)?.popup;
+        if (!current) return [];
+        popup = current; ctx.popup = current; info.popup = current;
+      }
+      if (info.library === 'iview') {
+        const current = iviewSelectPopup(info, h, staleLayer)?.popup;
         if (!current) return [];
         popup = current; ctx.popup = current; info.popup = current;
       }
@@ -2488,6 +2046,7 @@ export function initCustomControls(scope) {
     const loading = () => {
       const now = info.combo.getAttribute('aria-busy') === 'true' || popup.getAttribute('aria-busy') === 'true' || spinnerShown()
         || dialogLoading()
+        || (info.library === 'iview' && iviewSelectLoading(popup, h))
         || (info.library === 'boss' && Array.from(popup.querySelectorAll('.ui-dropdown-loading')).some(h.visible));
       // #497 诊断：等选项时见过加载的样子，也算后台加载。
       if (now) state.sawLoading = true;
@@ -2537,6 +2096,9 @@ export function initCustomControls(scope) {
       if (info.library === 'boss' && (info.root.classList.contains('ui-select-visible')
         || (state.searchInput && info.combo.contains(state.searchInput)
           && (!bossValueInput(info)?.value || bossValueInput(info).value === bossBefore)))) return false;
+      if (info.library === 'iview' && !info.cascade && (iviewSelectOpen(info.root)
+        || (state.searchInput && info.combo.contains(state.searchInput)
+          && iviewHiddenInput(info.root) && !iviewHiddenInput(info.root).value))) return false;
       const values = selectedTexts(info);
       if (dialog) {
         if ((picking && dialog.isConnected && h.visible(dialog)) || !values?.length || !chosenLabels.length) return false;
@@ -3214,7 +2776,7 @@ export function initCustomControls(scope) {
       const added = popups(doc, h.visible).filter(node => !before.has(node) && !staleLayer(node, info));
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
-    const isFusionTag = info.library === 'fusion' && info.root.matches('.next-select-tag');
+    const isFusionTag = fusionIsTagMode(info);
     const searchInput = () => [...info.root.querySelectorAll('input'), ...(popup?.querySelectorAll('input') || [])]
       .find(node => safeSearch(node) && h.visible(node));
     const openPopup = async (initialQuery = '') => {
@@ -3921,7 +3483,9 @@ export function initCustomControls(scope) {
             ctx.options.beforeDismiss?.();
             await dismissPickerDialog(dialog, ctx, h);
           }
-        } else if ((['generic', 'element', 'boss', 'iview', 'fusion', 'aria'].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === 'cascade_unsupported') && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+        } else if (info?.library === 'fusion' && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+          await dismissFusionLayer(ctx, info.el, info.root, ctx.popup, h, driverDeps());
+        } else if ((['generic', 'element', 'boss', 'iview', 'aria'].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === 'cascade_unsupported') && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
           const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
           const dialog = dialogOf(info.root);
           const leaveLimit = info?.library === 'aria' ? Math.min(ESC_LEAVE_MS, h.timeoutMs ?? ESC_LEAVE_MS) : ESC_LEAVE_MS;
@@ -3929,7 +3493,7 @@ export function initCustomControls(scope) {
             const spot = pressSpot(info.root, dialog);
             if (spot) press(spot);
           } else {
-            (info.library === 'boss' ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+            (['boss', 'iview'].includes(info.library) ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
             const left = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h), Boolean, leaveLimit);
             if (left.reason === 'verification_timeout' && !fusionLayerClosed(layer, h) && !h.stop(ctx)) press(doc.body);
           }

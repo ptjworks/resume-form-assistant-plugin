@@ -23,6 +23,10 @@ test("iview-v4.html: real view-design 4.7.0 (Vue 2.7.16) transferred DatePicker 
   expect(result.degree.finalCheck?.ok).toBe(true);
   expect(result.degree.modelValue).toBe("master");
 
+  expect(result.city.ok, JSON.stringify(result.city)).toBe(true);
+  expect(result.city.finalCheck?.ok).toBe(true);
+  expect(result.city.modelValue).toBe("sh");
+
   expect(result.reject.ok).toBe(false);
   expect(result.reject.finalCheck).toBeNull();
 });

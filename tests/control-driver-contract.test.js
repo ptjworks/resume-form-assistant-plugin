@@ -98,14 +98,18 @@ test("ResumeProControlRegistry is exposed in Node CJS and browser/VM environment
   assert.equal(FAILURE_REASONS.AMBIGUOUS_CONTROL, "ambiguous_control");
   assert.equal(FAILURE_REASONS.UNSUPPORTED_CONTROL, "unsupported_control");
   assert.equal(FAILURE_REASONS.DISABLED_CONTROL, "disabled_control");
-  assert.deepEqual(defaultRegistry.list(), [], "defaultRegistry starts empty for Phase 2");
+  assert.deepEqual(createDefaultRegistry().list(), [], "createDefaultRegistry() starts empty");
+  assert.deepEqual(defaultRegistry.list().map((d) => d.id), ["fusion", "iview"], "defaultRegistry registers Fusion and iView drivers");
 
   // Browser VM (loadControlStack into jsdom)
   const dom = makeDom(t, "<form></form>");
   loadControlStack(dom.window);
   assert.equal(typeof dom.window.ResumeProControlRegistry?.createRegistry, "function");
   assert.equal(dom.window.globalThis.ResumeProControlRegistry, dom.window.self.ResumeProControlRegistry);
-  assert.deepEqual(Array.from(dom.window.ResumeProControlRegistry.defaultRegistry.list()), []);
+  assert.deepEqual(
+    Array.from(dom.window.ResumeProControlRegistry.defaultRegistry.list(), (d) => d.id),
+    ["fusion", "iview"]
+  );
 
   // Plain VM contexts with and without separate `self`
   for (const context of [{}, { self: {} }]) {

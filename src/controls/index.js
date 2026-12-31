@@ -13,6 +13,8 @@ import {
   validateDriver
 } from "./core/driver.js";
 import { createDefaultRegistry, createRegistry } from "./core/registry.js";
+import { fusionDriver } from "./drivers/fusion.js";
+import { iviewDriver } from "./drivers/iview.js";
 
 const scope = typeof globalThis !== "undefined" ? globalThis : self;
 // Classic helpers attach to self, which can be a separate object in VM harnesses.
@@ -21,6 +23,13 @@ initCustomControls(host);
 initControlAdapters(host);
 
 const defaultRegistry = createDefaultRegistry();
+defaultRegistry.register(fusionDriver).register(iviewDriver);
+
+const drivers = Object.freeze({
+  fusion: fusionDriver,
+  iview: iviewDriver
+});
+
 host.ResumeProControlRegistry = Object.freeze({
   EVIDENCE_TIERS,
   EVIDENCE_TIER_ORDER,
@@ -34,7 +43,8 @@ host.ResumeProControlRegistry = Object.freeze({
   validateDetection,
   createRegistry,
   createDefaultRegistry,
-  defaultRegistry
+  defaultRegistry,
+  drivers
 });
 
 if (host !== scope) {

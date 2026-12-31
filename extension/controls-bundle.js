@@ -2,24 +2,1351 @@
 (function (scope, nodeRequire) {
 "use strict";
 (() => {
+  // src/controls/core/calendar.js
+  var CN_MONTHS = Object.freeze([
+    "一",
+    "二",
+    "三",
+    "四",
+    "五",
+    "六",
+    "七",
+    "八",
+    "九",
+    "十",
+    "十一",
+    "十二"
+  ]);
+  var YEAR_RANGE = /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/;
+  var OTHER_MONTH_CLASS = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
+  var DEFAULT_CALENDAR_CELL = 'td, [role="gridcell"]';
+  var DEFAULT_DISABLED_CELL = ".disabled";
+  var TIME_COLUMN_TOKEN = /(?:^|[\s_-])(?:time|hour|minute|second)(?:$|[\s_-])/i;
+  var DATE_TOKEN = /(?:^|[\s_-])(?:date|calendar|day)(?:$|[\s_-])/i;
+  var SELECTED_TOKEN = /(?:^|[-_])selected(?:$|[-_])/i;
+  var CALENDAR_CLASS = /(?:^|[-_])(?:date|calendar|datepicker|daterange)(?:$|[-_])|date-?picker/i;
+  var COMPONENT_NOUN_STEM = /^(?:calendar\d*|date|picker\d*|panel|overlay|modal|dialog|popup|dropdown|input|range|form|menu|select|wrapper|body|header|footer|table|cell|row|col|content|container|btn|icon)$/;
+  function trimText(value) {
+    return String(value ?? "").replace(/\s+/g, " ").trim();
+  }
+  function pad2(value) {
+    return String(value).padStart(2, "0");
+  }
+  function yearOf(text) {
+    const hit = /^(\d{4})\s*年?$/.exec(trimText(text));
+    return hit ? Number(hit[1]) : 0;
+  }
+  function monthOf(text) {
+    const value = trimText(text);
+    const number = /^(\d{1,2})\s*月$/.exec(value);
+    const chinese = /^(十一|十二|[一二三四五六七八九十])月$/.exec(value);
+    return number ? Number(number[1]) : chinese ? CN_MONTHS.indexOf(chinese[1]) + 1 : 0;
+  }
+  function yearMonthOf(text) {
+    const hit = /^(\d{4})\s*年\s*(\d{1,2})\s*月$/.exec(trimText(text));
+    return hit && Number(hit[2]) >= 1 && Number(hit[2]) <= 12 ? { y: Number(hit[1]), m: Number(hit[2]) } : null;
+  }
+  function shownDate(text, mode) {
+    const hit = /(\d{4})\s*(?:[-/.年]\s*(\d{1,2})\s*(?:[-/.月]\s*(\d{1,2}))?)?/.exec(String(text || ""));
+    if (!hit) return "";
+    if (mode === "year") return hit[1];
+    if (!hit[2]) return "";
+    if (mode === "month") return `${hit[1]}-${pad2(hit[2])}`;
+    return hit[3] ? `${hit[1]}-${pad2(hit[2])}-${pad2(hit[3])}` : "";
+  }
+  function dateTarget(raw, helpers) {
+    const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, "date"));
+    if (day) return { y: Number(day[1]), m: Number(day[2]), d: Number(day[3]) };
+    const month = /^(\d{4})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, "month"));
+    if (month) return { y: Number(month[1]), m: Number(month[2]), d: null };
+    const year = yearOf(raw);
+    return year ? { y: year, m: null, d: null } : null;
+  }
+  function isPresentDate(text, helpers) {
+    const value = trimText(text);
+    return helpers?.isPresentDate?.(value) ?? /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i.test(value);
+  }
+  function dateHint(ctx) {
+    return [
+      ctx?.entry?.binding?.label,
+      ctx?.el?.getAttribute?.("placeholder"),
+      ctx?.el?.getAttribute?.("aria-label")
+    ].filter(Boolean).join(" ");
+  }
+  function calendarGrid(nodes, infer = false) {
+    const days = nodes.filter((el) => /^(?:0?[1-9]|[12]\d|3[01])$/.test(trimText(el.textContent)));
+    const months = nodes.filter((el) => monthOf(el.textContent));
+    let years = nodes.filter((el) => yearOf(el.textContent));
+    if (infer && years.length >= 6) {
+      const numbers = years.filter((el) => !trimText(el.textContent).endsWith("年"));
+      if (numbers.length === years.length - 1) years = numbers;
+      else if (years.length > 6) {
+        const parent = years[1].parentElement;
+        const group = parent.childElementCount === 1 ? parent.parentElement : parent;
+        const cells = years.filter((el) => group.contains(el));
+        const edge = [years[0], years.at(-1)].find((el) => !group.contains(el));
+        if (edge && cells.length === years.length - 1) {
+          const year = yearOf(edge.textContent);
+          if (cells.some((el) => yearOf(el.textContent) === year)) years = cells;
+        }
+      }
+    }
+    const mode = days.length >= 28 ? "date" : months.length >= 12 ? "month" : years.length >= 6 ? "year" : "";
+    if (!infer) return { days, months, years, mode };
+    if (mode === "date" && days.length >= nodes.length * 0.6 && new Set(days.map((el) => Number(el.textContent))).size >= 28 && (years.length === 1 && months.length === 1 || nodes.some((el) => yearMonthOf(el.textContent)))) {
+      return { days, months: [], years: [], mode };
+    }
+    if (mode === "month" && new Set(months.map((el) => monthOf(el.textContent))).size === 12) {
+      return { days: [], months, years: [], mode };
+    }
+    if (mode === "year" && years.length >= nodes.length * 0.6 && new Set(years.map((el) => yearOf(el.textContent))).size >= 6 && years.every((el) => /^(?:19|20|21)/.test(trimText(el.textContent)))) {
+      return { days: [], months: [], years, mode };
+    }
+    return null;
+  }
+  function normalizeNavClassString(rawClass) {
+    const tokens = String(rawClass || "").trim().split(/\s+/).filter(Boolean);
+    const normalized = tokens.map((token) => {
+      const dashed = token.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+      const parts = dashed.split(/[-_]+/).filter(Boolean);
+      if (parts.length >= 2) {
+        const second = parts[1];
+        const third = parts[2] || "";
+        const isPickerComponent = (second === "month" || second === "year") && /^picker\d*$/.test(third);
+        if (COMPONENT_NOUN_STEM.test(second) || isPickerComponent) {
+          return parts.slice(1).join("-");
+        }
+      }
+      return dashed;
+    });
+    return normalized.join(" ");
+  }
+  function parseGenericCalendarNav(el, inferredCells = []) {
+    const cls = normalizeNavClassString(el.getAttribute("class"));
+    const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
+    const level = /year|decade|super|d-arrow|double/.test(cls) ? "year" : /month|arrow/.test(cls) ? "month" : "";
+    if (!dir || !level || inferredCells.some((cell) => el.contains(cell))) return null;
+    return { el, dir, level };
+  }
+  function parseCalendarView(layer, h, hooks = {}) {
+    const cellSelector = hooks.cellSelector || DEFAULT_CALENDAR_CELL;
+    const disabledSelector = hooks.disabledCellSelector || DEFAULT_DISABLED_CELL;
+    const parseNav = typeof hooks.parseNavButton === "function" ? hooks.parseNavButton : parseGenericCalendarNav;
+    const visible = typeof h?.visible === "function" ? h.visible : () => true;
+    const hasText = (el) => Boolean(trimText(el.textContent));
+    const leaves = Array.from(layer.querySelectorAll("*")).filter(
+      (el) => visible(el) && hasText(el) && !Array.from(el.children).some(hasText)
+    );
+    const inCell = (el) => {
+      const cell = el.closest(cellSelector);
+      return Boolean(cell && cell !== layer && layer.contains(cell));
+    };
+    const inTimeColumn = (el) => {
+      for (let node = el; node && node !== layer; node = node.parentElement) {
+        const cls = node.getAttribute("class") || "";
+        if (TIME_COLUMN_TOKEN.test(cls) && !DATE_TOKEN.test(cls)) return true;
+      }
+      return false;
+    };
+    const otherMonth = (el) => {
+      for (let node = el; node && node !== layer; node = node.parentElement) {
+        if (OTHER_MONTH_CLASS.test(String(node.getAttribute?.("class") || ""))) return true;
+        if (node.matches?.(cellSelector)) return false;
+      }
+      return false;
+    };
+    const inside = [];
+    const outside = [];
+    for (const el of leaves) (inCell(el) ? inside : outside).push(el);
+    const marked = calendarGrid(inside);
+    const candidates = marked.mode ? outside : outside.filter((el) => !inTimeColumn(el));
+    const inferred = !marked.mode && calendarGrid(candidates, true);
+    const inferredCells = inferred ? [...inferred.days, ...inferred.months, ...inferred.years] : [];
+    const headings = candidates.filter((el) => !inferredCells.includes(el));
+    const headYear = headings.find((el) => yearOf(el.textContent));
+    const headMonth = headings.find((el) => monthOf(el.textContent));
+    const headBoth = headYear || headMonth ? null : yearMonthOf(headings.find((el) => yearMonthOf(el.textContent))?.textContent);
+    const disabledCell = (el) => {
+      for (let node = el; node && node !== layer; node = node.parentElement) {
+        if (node.getAttribute?.("aria-disabled") === "true" || node.hasAttribute?.("disabled") || disabledSelector && node.matches?.(disabledSelector)) return true;
+        if (node.matches?.(cellSelector)) return false;
+      }
+      return false;
+    };
+    const cells = (nodes, read) => nodes.map((el) => ({ value: read(el.textContent), node: el, disabled: disabledCell(el) }));
+    const pickedCell = (el) => {
+      for (let node = el; node && node !== layer; node = node.parentElement) {
+        if (node.getAttribute?.("aria-selected") === "true" || String(node.getAttribute?.("class") || "").split(/\s+/).some((token) => SELECTED_TOKEN.test(token))) return true;
+        if (node.matches?.(cellSelector)) return false;
+      }
+      return false;
+    };
+    const buttons = Array.from(layer.querySelectorAll("[class]")).filter((el) => visible(el) && !inCell(el)).map((el) => parseNav(el, inferredCells)).filter(Boolean);
+    const noYear = !headYear && !headBoth?.y && !buttons.some((button) => button.level === "year");
+    const hasYearRange = headings.some((el) => YEAR_RANGE.test(trimText(el.textContent)));
+    const plainMonths = inferred?.mode === "month" && noYear;
+    const plainYears = inferred?.mode === "year" && noYear && !hasYearRange;
+    const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
+    const input = Array.from(layer.querySelectorAll("input")).find(
+      (el) => visible(el) && !el.readOnly && !el.disabled && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || "")) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trimText(el.value)))
+    );
+    const days = cells(grid.days.filter((el) => !otherMonth(el)), Number);
+    return {
+      mode: grid.mode,
+      years: cells(grid.years, yearOf),
+      months: cells(grid.months, monthOf),
+      dayCells: grid.days.length,
+      days: days.filter((cell) => !cell.disabled),
+      picked: days.filter((cell) => pickedCell(cell.node)).map((cell) => cell.value),
+      headYear: headYear ? yearOf(headYear.textContent) : headBoth?.y || 0,
+      headYearNode: headYear || null,
+      hasYearRange,
+      headMonth: headMonth ? monthOf(headMonth.textContent) : headBoth?.m || 0,
+      headMonthNode: headMonth || null,
+      head: headings.map((el) => trimText(el.textContent)).join("|"),
+      button: (level, dir) => buttons.find((button) => button.level === level && button.dir === dir)?.el || null,
+      input
+    };
+  }
+  function rangePanels(layer, h) {
+    const visible = typeof h?.visible === "function" ? h.visible : () => true;
+    const tables = Array.from(layer.querySelectorAll("table")).filter((table) => visible(table));
+    if (tables.length !== 2) return null;
+    const panelOf = (table, other) => {
+      let node = table;
+      while (node.parentElement && node.parentElement !== layer && !node.parentElement.contains(other)) {
+        node = node.parentElement;
+      }
+      return node;
+    };
+    return [panelOf(tables[0], tables[1]), panelOf(tables[1], tables[0])];
+  }
+
+  // src/controls/core/driver.js
+  var EVIDENCE_TIERS = Object.freeze({
+    OWNED: "owned-structure",
+    WIRED_ARIA: "wired-aria",
+    GENERIC: "generic"
+  });
+  var EVIDENCE_TIER_ORDER = Object.freeze([
+    EVIDENCE_TIERS.OWNED,
+    EVIDENCE_TIERS.WIRED_ARIA,
+    EVIDENCE_TIERS.GENERIC
+  ]);
+  var VALID_TIERS = new Set(EVIDENCE_TIER_ORDER);
+  var CONTROL_KINDS = Object.freeze([
+    "text",
+    "textarea",
+    "native-select",
+    "radio",
+    "checkbox",
+    "date",
+    "custom-select",
+    "cascader",
+    "contenteditable"
+  ]);
+  var VALID_KINDS = new Set(CONTROL_KINDS);
+  var FAILURE_REASONS = Object.freeze({
+    AMBIGUOUS_CONTROL: "ambiguous_control",
+    UNSUPPORTED_CONTROL: "unsupported_control",
+    DISABLED_CONTROL: "disabled_control",
+    NO_OPTION_MATCH: "no_option_match",
+    OPTIONS_NOT_RENDERED: "options_not_rendered",
+    SELECTION_NOT_COMMITTED: "selection_not_committed",
+    VALUE_REVERTED: "value_reverted",
+    VALUE_NOT_COMMITTED: "value_not_committed",
+    VALUE_CHANGED: "value_changed",
+    ELEMENT_DISCONNECTED: "element_disconnected",
+    CANCELLED: "cancelled",
+    POPUP_NOT_OPENED: "popup_not_opened",
+    TIMEOUT: "timeout"
+  });
+  var OPTIONAL_DRIVER_METHODS = Object.freeze([
+    "describe",
+    "read",
+    "operate",
+    "cleanup",
+    "matchesPopup",
+    "parseCalendarView"
+  ]);
+  var DRIVER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
+  var ALWAYS_FORBIDDEN_INPUT_TYPES = /* @__PURE__ */ new Set([
+    "password",
+    "file",
+    "hidden",
+    "submit",
+    "reset",
+    "image"
+  ]);
+  var POPUP_HASPOPUP_VALUES = /* @__PURE__ */ new Set([
+    "true",
+    "listbox",
+    "tree",
+    "grid",
+    "dialog",
+    "menu"
+  ]);
+  function isElementNode(node) {
+    return Boolean(
+      node && typeof node === "object" && node.nodeType === 1 && typeof node.tagName === "string"
+    );
+  }
+  function safeMatches(node, selector) {
+    if (typeof node.matches !== "function") return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function hasExplicitPopupTrigger(node) {
+    const role = String(node.getAttribute?.("role") || "").trim().toLowerCase();
+    if (role === "combobox") return true;
+    const hasPopup = String(node.getAttribute?.("aria-haspopup") || "").trim().toLowerCase();
+    return POPUP_HASPOPUP_VALUES.has(hasPopup);
+  }
+  function isDisabledControl(node) {
+    if (!isElementNode(node)) return false;
+    if (Boolean(node.disabled)) return true;
+    if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
+    if (safeMatches(node, ":disabled")) return true;
+    for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
+      if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
+        return true;
+      }
+    }
+    return false;
+  }
+  function isForbiddenControl(node, { includeDisabled = true } = {}) {
+    if (!isElementNode(node)) return true;
+    const tag = node.tagName.toUpperCase();
+    if (tag === "INPUT") {
+      const rawType = node.getAttribute?.("type") ?? node.type ?? "text";
+      const type = String(rawType).trim().toLowerCase();
+      if (ALWAYS_FORBIDDEN_INPUT_TYPES.has(type)) return true;
+      if (type === "button" && !hasExplicitPopupTrigger(node)) return true;
+    } else if (tag === "BUTTON") {
+      const rawAttr = node.getAttribute?.("type");
+      const attrType = rawAttr == null ? "" : String(rawAttr).trim().toLowerCase();
+      const propType = typeof node.type === "string" ? node.type.trim().toLowerCase() : "";
+      const effectiveType = propType || (attrType === "button" || attrType === "submit" || attrType === "reset" ? attrType : "submit");
+      if (effectiveType !== "button") return true;
+      if (!hasExplicitPopupTrigger(node)) return true;
+    }
+    if (includeDisabled && isDisabledControl(node)) return true;
+    return false;
+  }
+  function validateDriver(driver) {
+    if (!driver || typeof driver !== "object" || Array.isArray(driver)) {
+      throw new TypeError("ControlDriver must be a non-null plain object");
+    }
+    if (typeof driver.id !== "string" || !DRIVER_ID_PATTERN.test(driver.id)) {
+      throw new TypeError(
+        `ControlDriver "id" must be a non-empty identifier matching ${DRIVER_ID_PATTERN}; got ${JSON.stringify(driver.id)}`
+      );
+    }
+    if (!Array.isArray(driver.kinds) || driver.kinds.length === 0) {
+      throw new TypeError(`ControlDriver "${driver.id}" must declare a non-empty "kinds" array`);
+    }
+    const seenKinds = /* @__PURE__ */ new Set();
+    for (const kind of driver.kinds) {
+      if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
+        throw new TypeError(
+          `ControlDriver "${driver.id}" contains an invalid kind entry ${JSON.stringify(kind)}; expected one of: ${CONTROL_KINDS.join(", ")}`
+        );
+      }
+      if (seenKinds.has(kind)) {
+        throw new TypeError(`ControlDriver "${driver.id}" declares duplicate kind "${kind}"`);
+      }
+      seenKinds.add(kind);
+    }
+    if (typeof driver.tier !== "string" || !VALID_TIERS.has(driver.tier)) {
+      throw new TypeError(
+        `ControlDriver "${driver.id}" has invalid tier ${JSON.stringify(driver.tier)}; expected one of: ${EVIDENCE_TIER_ORDER.join(", ")}`
+      );
+    }
+    if (typeof driver.detect !== "function") {
+      throw new TypeError(`ControlDriver "${driver.id}" must implement a detect(node, env) function`);
+    }
+    for (const method of OPTIONAL_DRIVER_METHODS) {
+      if (driver[method] !== void 0 && typeof driver[method] !== "function") {
+        throw new TypeError(
+          `ControlDriver "${driver.id}" optional member "${method}" must be a function when provided`
+        );
+      }
+    }
+    return driver;
+  }
+  function validateDetection(detection, driver) {
+    const prefix = driver?.id ? `ControlDriver "${driver.id}" detection` : "Control detection";
+    if (!detection || typeof detection !== "object" || Array.isArray(detection)) {
+      throw new TypeError(`${prefix} must be a non-null object or null`);
+    }
+    if (!isElementNode(detection.root)) {
+      throw new TypeError(`${prefix} must provide a DOM Element "root"`);
+    }
+    if (typeof detection.kind !== "string" || detection.kind.trim().length === 0) {
+      throw new TypeError(`${prefix} must provide a non-empty string "kind"`);
+    }
+    if (driver && Array.isArray(driver.kinds) && !driver.kinds.includes(detection.kind)) {
+      throw new TypeError(
+        `${prefix} returned undeclared kind "${detection.kind}" (declared: ${driver.kinds.join(", ")})`
+      );
+    }
+    const validEvidence = typeof detection.evidence === "string" && detection.evidence.trim().length > 0 || Array.isArray(detection.evidence) && detection.evidence.length > 0 && detection.evidence.every((item) => typeof item === "string" && item.trim().length > 0);
+    if (!validEvidence) {
+      throw new TypeError(
+        `${prefix} must provide non-empty string or string[] "evidence"`
+      );
+    }
+    if (typeof detection.disabled !== "boolean") {
+      throw new TypeError(`${prefix} must provide boolean "disabled"`);
+    }
+    if (typeof detection.multiple !== "boolean") {
+      throw new TypeError(`${prefix} must provide boolean "multiple"`);
+    }
+    return detection;
+  }
+
+  // src/controls/drivers/fusion.js
+  var FUSION_SELECT_ROOT = ".next-select, .next-cascader-select, .next-select-auto-complete, .next-select-tag";
+  var FUSION_CASCADER_ROOT = ".next-cascader-select";
+  var FUSION_DATE_PICKER_SELECTOR = ".next-date-picker, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-date-picker2, .next-range-picker2, .next-range-picker2-trigger";
+  var FUSION_POPUP_SHELL = ".next-select-popup-wrap";
+  var FUSION_DATE_PANELS = ".next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body";
+  var FUSION_FLOATING_LAYERS = `${FUSION_POPUP_SHELL}, ${FUSION_DATE_PANELS}`;
+  var FUSION_OPTION_SELECTOR = '.next-select-menu-item, .next-menu-item[role="option"]';
+  var FUSION_OPTION_LABEL_SELECTOR = ".next-menu-item-text";
+  var FUSION_COLLAPSED_TAG = /^(?:已选(?:择)?\s*\d+\s*\/\s*\d+\s*项?|\d+\s*\/\s*\d+\s*项?)$/;
+  var FUSION_FADE_OUT = /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/;
+  var FUSION_POPUP_CONTAINER = `${FUSION_POPUP_SHELL}, ${FUSION_DATE_PANELS}`;
+  var FUSION_CALENDAR_DISABLED_CELL = ".disabled, .next-disabled, .next-calendar-cell-disabled, .next-calendar2-cell-disabled";
+  var FUSION_PREFIX_STRIP = /(?:^|\s)next-(?=(?:calendar2?|date(?:-picker2?)?|month-picker|year-picker|range-picker2?|overlay|btn|icon|input|panel)\b)/g;
+  var INTERACTIVE_OUTSIDE = 'input, textarea, select, button, a[href], label, summary, [role="button"], [role="link"], [contenteditable="true"]';
+  var DEFAULT_CONFIRM_TEXT = /^(?:确定|确认|完成|ok|confirm|done)$/i;
+  function safeMatches2(node, selector) {
+    if (!node || typeof node.matches !== "function" || !selector) return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function safeClosest(node, selector) {
+    if (!node || typeof node.closest !== "function" || !selector) return null;
+    try {
+      return node.closest(selector);
+    } catch {
+      return null;
+    }
+  }
+  function isFusionSrOnly(node) {
+    return Boolean(node?.classList?.contains("next-sr-only"));
+  }
+  function defaultShown(node) {
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true" || isFusionSrOnly(current)) return false;
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+    }
+    return true;
+  }
+  function fusionOverlayClosing(node) {
+    if (!node) return false;
+    const wrapper = safeClosest(node, ".next-overlay-wrapper");
+    if (wrapper && !wrapper.classList.contains("opened")) return true;
+    const inner = safeMatches2(node, ".next-overlay-inner") ? node : safeClosest(node, ".next-overlay-inner");
+    return Boolean(inner && FUSION_FADE_OUT.test(String(inner.getAttribute("class") || "")));
+  }
+  function fusionLayerClosed(layer, h) {
+    const visible = typeof h?.visible === "function" ? h.visible : defaultShown;
+    return !layer?.isConnected || !visible(layer) || fusionOverlayClosing(layer);
+  }
+  function fusionAutoComplete(info) {
+    return info?.library === "fusion" && !info.cascade && safeMatches2(info.root, ".next-select-auto-complete");
+  }
+  function fusionIsTagMode(info) {
+    return info?.library === "fusion" && safeMatches2(info.root, ".next-select-tag");
+  }
+  function fusionTrigger(info) {
+    return info?.root?.querySelector?.(".next-select-inner, .next-input") || info?.root;
+  }
+  function fusionListLimit(base) {
+    return safeClosest(base, ".next-select-menu-wrapper") || base;
+  }
+  function fusionIsSearchable(info, searchInput) {
+    return Boolean(
+      info?.library === "fusion" && searchInput && info.root?.contains?.(searchInput) && (safeMatches2(info.root, ".next-has-search, .next-select-auto-complete, .next-select-tag") || !safeMatches2(info.root, ".next-no-search"))
+    );
+  }
+  function fusionTagText(node, shown = defaultShown) {
+    const body = node.querySelector(".next-tag-body");
+    if (body) return trimText(body.textContent);
+    const parts = [];
+    const walker = node.ownerDocument.createTreeWalker(node, 4);
+    for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
+      const parent = textNode.parentElement;
+      if (parent && !parent.closest(".next-tag-close-btn, .next-sr-only, .next-icon") && shown(parent)) {
+        const chunk = trimText(textNode.data);
+        if (chunk) parts.push(chunk);
+      }
+    }
+    return trimText(parts.join(" "));
+  }
+  function fusionSingleValues(root, el, helpers) {
+    const box = root.querySelector(".next-select-values");
+    if (!box) {
+      const value = el?.tagName === "INPUT" && el.readOnly ? trimText(el.value) : "";
+      return value && !helpers?.isPlaceholderOption?.(value) ? [value] : [];
+    }
+    const locallyShown = (node) => {
+      for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
+        if (current.hidden || current.getAttribute?.("aria-hidden") === "true" || isFusionSrOnly(current)) return false;
+        const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+        if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+      }
+      return true;
+    };
+    if (!locallyShown(box)) return [];
+    const skip = ".next-sr-only, .next-select-placeholder, .next-select-trigger-search, input";
+    const ems = Array.from(box.querySelectorAll(":scope > em")).filter((node) => locallyShown(node) && !node.closest(skip)).map((node) => trimText(node.textContent)).filter(Boolean);
+    if (ems.length) return ems;
+    const parts = [];
+    for (const child of Array.from(box.childNodes)) {
+      if (child.nodeType === 3) {
+        const chunk = trimText(child.data);
+        if (chunk) parts.push(chunk);
+      } else if (child.nodeType === 1 && !child.matches(`${skip}, .next-icon`) && locallyShown(child)) {
+        const walker = box.ownerDocument.createTreeWalker(child, 4);
+        for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
+          const parent = textNode.parentElement;
+          if (parent && !parent.closest(`${skip}, .next-icon`) && locallyShown(parent)) {
+            const chunk = trimText(textNode.data);
+            if (chunk) parts.push(chunk);
+          }
+        }
+      }
+    }
+    const text = trimText(parts.join(" "));
+    return text && !helpers?.isPlaceholderOption?.(text) ? [text] : [];
+  }
+  function fusionMultiTags(root, shown = defaultShown, isCollapsedTag = null) {
+    const collapsed = isCollapsedTag || ((tag) => !tag.remove && (FUSION_COLLAPSED_TAG.test(tag.text) || /^\+\s*\d+\s*(?:\.\.\.|…)?$/.test(tag.text)));
+    const compact = root.querySelector(".next-select-tag-compact");
+    const css = compact?.ownerDocument?.defaultView?.getComputedStyle?.(compact);
+    if (compact && !compact.hidden && css?.display !== "none" && css?.visibility !== "hidden" && parseFloat(css?.opacity ?? "1") !== 0 && trimText(compact.textContent)) return null;
+    const tags = Array.from(root.querySelectorAll(".next-select-values .next-tag")).filter((node) => shown(node) && !node.closest(".next-sr-only")).map((node) => ({ node, text: fusionTagText(node, shown), remove: node.querySelector(".next-tag-close-btn") })).filter((tag) => tag.text);
+    if (tags.some(collapsed)) return null;
+    if (!tags.length) {
+      const summary = Array.from(root.querySelectorAll(".next-select-values > em")).filter((node) => shown(node) && !node.closest(".next-sr-only")).map((node) => trimText(node.textContent));
+      if (summary.some((text) => FUSION_COLLAPSED_TAG.test(text) || /^\+\s*\d+\s*(?:\.\.\.|…)?$/.test(text))) return null;
+    }
+    return tags;
+  }
+  function parseFusionCalendarNav(el, inferredCells = []) {
+    const cls = String(el.getAttribute("class") || "").toLowerCase().replace(FUSION_PREFIX_STRIP, " ");
+    const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
+    const level = /year|decade|super|d-arrow|double/.test(cls) ? "year" : /month|arrow/.test(cls) ? "month" : "";
+    if (!dir || !level || inferredCells.some((cell) => el.contains(cell))) return null;
+    return { el, dir, level };
+  }
+  function parseFusionCalendarView(layer, h) {
+    return parseCalendarView(layer, h, {
+      disabledCellSelector: FUSION_CALENDAR_DISABLED_CELL,
+      parseNavButton: parseFusionCalendarNav
+    });
+  }
+  function fusionDatePanel(info, h, staleLayer = () => false) {
+    const doc = info.el.ownerDocument;
+    const layers = Array.from(doc.querySelectorAll(FUSION_DATE_PANELS)).filter((node) => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info));
+    const outer = layers.filter((node) => !layers.some((other) => other !== node && other.contains(node)));
+    if (outer.length === 1) return outer[0];
+    if (outer.length > 1) return null;
+    const overlays = Array.from(doc.querySelectorAll(".next-overlay-inner, .next-overlay-wrapper")).filter(
+      (node) => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info) && !node.contains(info.root) && Boolean(node.querySelector(
+        ".next-calendar, .next-calendar2, .next-date-picker-panel-input, .next-month-picker-panel-input, .next-year-picker-panel-input, .next-range-picker-panel-input, .next-date-picker2-panel-input, .next-range-picker2-panel-input"
+      ))
+    );
+    const outerOverlays = overlays.filter((node) => !overlays.some((other) => other !== node && other.contains(node)));
+    return outerOverlays.length === 1 ? outerOverlays[0] : null;
+  }
+  function fusionConfirmButton(layer, h, confirmText = DEFAULT_CONFIRM_TEXT) {
+    const footer = layer.querySelector(
+      ".next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer, .next-range-picker2-footer"
+    );
+    if (!footer || !h.visible(footer)) return null;
+    const buttons = Array.from(footer.querySelectorAll('button, [role="button"]')).filter(
+      (btn) => h.visible(btn) && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" && confirmText.test(trimText(btn.textContent).replace(/\s/g, ""))
+    );
+    return buttons.length === 1 ? buttons[0] : null;
+  }
+  function fusionDateMode(root, layer, placeholder = "", hintMode = "", shown = defaultShown) {
+    const ph = String(placeholder || "").trim();
+    if (/^y{4}\s*[-/.]\s*m{1,2}\s*[-/.]\s*d{1,2}$/i.test(ph)) return "date";
+    if (/^y{4}\s*[-/.]\s*m{1,2}$/i.test(ph)) return "month";
+    if (/^y{4}$/i.test(ph)) return "year";
+    const hasShown = (selector) => Boolean(layer && Array.from(layer.querySelectorAll(selector)).some(shown));
+    if (hintMode === "year" || safeMatches2(root, ".next-year-picker, .next-date-picker2-year") || safeMatches2(layer, ".next-year-picker-body, .next-year-picker-panel") || hasShown(".next-calendar2-panel-year")) return "year";
+    if (hintMode === "month" || safeMatches2(root, ".next-month-picker, .next-date-picker2-month") || safeMatches2(layer, ".next-month-picker-body, .next-month-picker-panel") || hasShown(".next-calendar2-panel-month")) return "month";
+    if (/选择?年(?:份)?$|^\s*year\s*$/i.test(ph)) return "year";
+    if (/选择?月(?:份)?$|年月|^\s*month\s*$/i.test(ph)) return "month";
+    return "date";
+  }
+  function formatFusionDate(date, mode, placeholder = "") {
+    const ph = String(placeholder || "");
+    const sep = ph.includes("/") ? "/" : ph.includes(".") ? "." : "-";
+    if (mode === "year") return String(date.y);
+    if (mode === "month") return `${date.y}${sep}${pad2(date.m)}`;
+    return `${date.y}${sep}${pad2(date.m)}${sep}${pad2(date.d || 1)}`;
+  }
+  function pressEnter(input) {
+    const View = input?.ownerDocument?.defaultView;
+    if (!View?.KeyboardEvent) return;
+    for (const type of ["keydown", "keypress", "keyup"]) {
+      input.dispatchEvent(new View.KeyboardEvent(type, {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true
+      }));
+    }
+  }
+  function ensureFocus(el, h) {
+    let entered = false;
+    const seen = () => {
+      entered = true;
+    };
+    el.addEventListener("focusin", seen, true);
+    try {
+      h.focus(el);
+    } finally {
+      el.removeEventListener("focusin", seen, true);
+    }
+    const View = el.ownerDocument?.defaultView;
+    if (!entered && View?.FocusEvent) {
+      el.dispatchEvent(new View.FocusEvent("focus"));
+      el.dispatchEvent(new View.FocusEvent("focusin", { bubbles: true }));
+    }
+  }
+  function ensureBlur(el, h) {
+    let left = false;
+    const seen = () => {
+      left = true;
+    };
+    el.addEventListener("focusout", seen, true);
+    try {
+      h.blur(el);
+    } finally {
+      el.removeEventListener("focusout", seen, true);
+    }
+    const View = el.ownerDocument?.defaultView;
+    if (!left && View?.FocusEvent) {
+      el.dispatchEvent(new View.FocusEvent("blur"));
+      el.dispatchEvent(new View.FocusEvent("focusout", { bubbles: true }));
+    }
+  }
+  var fusionYield = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
+  function isInertOutsideTarget(node) {
+    return Boolean(node && isElementNode(node) && !safeMatches2(node, INTERACTIVE_OUTSIDE));
+  }
+  function dispatchInertClick(target) {
+    const View = target?.ownerDocument?.defaultView;
+    if (!View || !isInertOutsideTarget(target)) return;
+    for (const [type, EventCtor] of [
+      ["pointerdown", View.PointerEvent],
+      ["mousedown", View.MouseEvent],
+      ["pointerup", View.PointerEvent],
+      ["mouseup", View.MouseEvent],
+      ["click", View.MouseEvent]
+    ]) {
+      if (EventCtor) target.dispatchEvent(new EventCtor(type, { bubbles: true, cancelable: true }));
+    }
+  }
+  function dispatchEscape(target) {
+    const View = target?.ownerDocument?.defaultView;
+    if (!View?.KeyboardEvent || !target?.isConnected) return;
+    target.dispatchEvent(new View.KeyboardEvent("keydown", {
+      key: "Escape",
+      code: "Escape",
+      keyCode: 27,
+      which: 27,
+      bubbles: true
+    }));
+  }
+  async function dismissFusionLayer(ctx, el, root, layer, h, deps = {}) {
+    const gone = () => fusionLayerClosed(layer, h);
+    if (gone()) return;
+    const doc = el?.ownerDocument || root?.ownerDocument;
+    if (!doc) return;
+    const escLeaveMs = deps.escLeaveMs ?? 600;
+    const popupLeaveMs = deps.popupLeaveMs ?? 1e3;
+    const dialog = typeof deps.dialogOf === "function" ? deps.dialogOf(root) : null;
+    if (dialog) {
+      const pickSpot = () => {
+        const candidate = typeof deps.pressSpot === "function" ? deps.pressSpot(root, dialog) : null;
+        if (candidate && (!layer || !layer.contains(candidate)) && isInertOutsideTarget(candidate)) return candidate;
+        return isInertOutsideTarget(dialog) && (!layer || !layer.contains(dialog)) ? dialog : null;
+      };
+      const spot = pickSpot();
+      if (spot) {
+        dispatchInertClick(spot);
+        const left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, Math.min(350, popupLeaveMs));
+        if (left.reason === "verification_timeout" && !gone() && !h.stop(ctx)) {
+          const retrySpot = pickSpot();
+          if (retrySpot) dispatchInertClick(retrySpot);
+        }
+      }
+      if (!h.stop(ctx) && !gone()) {
+        await h.waitUntil(ctx, doc.documentElement, gone, Boolean, popupLeaveMs);
+      }
+      return;
+    }
+    const escTarget = el?.isConnected ? el : root;
+    dispatchEscape(escTarget);
+    const firstWait = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, Math.min(180, escLeaveMs));
+    if (!firstWait.reason || gone() || h.stop(ctx)) return;
+    if (doc.body && (!layer || !layer.contains(doc.body))) {
+      dispatchInertClick(doc.body);
+      const afterClick = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, Math.min(350, popupLeaveMs));
+      if (!afterClick.reason || gone() || h.stop(ctx)) return;
+    }
+    if (!gone() && !h.stop(ctx)) {
+      dispatchEscape(escTarget?.isConnected ? escTarget : doc.body);
+      await h.waitUntil(ctx, doc.documentElement, gone, Boolean, popupLeaveMs);
+    }
+  }
+  async function typeFusionPanelInput(ctx, input, formatted, h, { clickFirst = true, blurAfter = true } = {}) {
+    const stopped = h.stop(ctx, true);
+    if (stopped) return stopped;
+    if (clickFirst) {
+      const clicked = h.click(input, ctx);
+      if (clicked) return clicked;
+    }
+    if (!input.isConnected) return "element_disconnected";
+    ensureFocus(input, h);
+    await fusionYield(30);
+    const afterFocus = h.stop(ctx, true);
+    if (afterFocus) return afterFocus;
+    if (!input.isConnected) return "element_disconnected";
+    h.write(input, formatted, ctx);
+    h.input(input);
+    await fusionYield(30);
+    const afterWrite = h.stop(ctx, true);
+    if (afterWrite) return afterWrite;
+    if (input.isConnected && !fusionOverlayClosing(input) && trimText(input.value) !== trimText(formatted)) {
+      ensureFocus(input, h);
+      await fusionYield(30);
+      const afterRetryFocus = h.stop(ctx, true);
+      if (afterRetryFocus) return afterRetryFocus;
+      if (!input.isConnected) return "element_disconnected";
+      h.write(input, formatted, ctx);
+      h.input(input);
+      await fusionYield(30);
+      const afterRetryWrite = h.stop(ctx, true);
+      if (afterRetryWrite) return afterRetryWrite;
+    }
+    if (input.isConnected && !fusionOverlayClosing(input)) {
+      pressEnter(input);
+      await fusionYield(30);
+    }
+    const afterEnter = h.stop(ctx, true);
+    if (afterEnter) return afterEnter;
+    if (blurAfter && input.isConnected && h.visible(input) && !fusionOverlayClosing(input)) {
+      const active = input.ownerDocument.activeElement;
+      const movedToSibling = active && active !== input && Boolean(active.closest?.(".next-range-picker-panel-input"));
+      if (!movedToSibling) {
+        ensureBlur(input, h);
+        await fusionYield(30);
+      }
+    }
+    return h.stop(ctx, true);
+  }
+  async function pickFusionDate(ctx, raw, h, deps) {
+    const el = ctx.el;
+    const doc = el.ownerDocument;
+    const root = ctx.entry.root;
+    raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
+    if (isPresentDate(raw, h.helpers)) return { reason: "no_option_match" };
+    const target = dateTarget(raw, h.helpers);
+    if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
+    const info = { el, root, library: "fusion", before: ctx.popupsBeforeFocus || deps.shownLayers(doc, h.visible) };
+    let layer = fusionDatePanel(info, h, deps.staleLayer);
+    if (!layer) {
+      const reason = h.click(el, ctx);
+      if (reason) return { reason };
+      const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h, deps.staleLayer), Boolean, 1500);
+      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+      layer = opened.value;
+    }
+    ctx.observed = { ...ctx.observed, library: "fusion", popupRole: "calendar" };
+    ctx.popup = layer;
+    info.popup = layer;
+    const closed = () => fusionLayerClosed(layer, h);
+    const cleanup = async (outcome2) => {
+      if (outcome2.reason && !h.stop(ctx) && !closed()) {
+        await dismissFusionLayer(ctx, el, root, layer, h, deps);
+      }
+      return outcome2;
+    };
+    if (Array.from(layer.querySelectorAll(".next-time-picker-panel, .next-date-picker-panel-input-time")).some(h.visible)) {
+      return cleanup({ reason: "unsupported_control" });
+    }
+    const panelInput = Array.from(
+      layer.querySelectorAll(".next-date-picker-panel-input input, .next-month-picker-panel-input input, .next-year-picker-panel-input input")
+    ).find((node) => h.visible(node) && !node.readOnly && !node.disabled);
+    if (panelInput) {
+      const ph = panelInput.getAttribute("placeholder") || "";
+      const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType, deps.shown);
+      if (mode !== "year" && !target.m) return cleanup({ reason: "invalid_date" });
+      const formatted = formatFusionDate(target, mode, ph);
+      const expected = mode === "year" ? String(target.y) : mode === "month" ? `${target.y}-${pad2(target.m)}` : `${target.y}-${pad2(target.m)}-${pad2(target.d || 1)}`;
+      const dayDefaulted = mode === "date" && !target.d;
+      const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
+      if (err) return cleanup({ reason: err });
+      const read = (text) => shownDate(h.helpers.numericDateText?.(text) ?? text, mode);
+      const ready = await h.waitUntil(
+        ctx,
+        doc.documentElement,
+        () => closed() || fusionConfirmButton(layer, h) || read(el.value) === expected,
+        Boolean,
+        300
+      );
+      if (ready.reason && ready.reason !== "verification_timeout") return cleanup({ reason: ready.reason });
+      if (!closed()) {
+        const confirm = fusionConfirmButton(layer, h);
+        if (confirm) {
+          const why = h.click(confirm, ctx, true);
+          if (why) return cleanup({ reason: why });
+        } else if (read(el.value) === expected) {
+          await dismissFusionLayer(ctx, panelInput.isConnected ? panelInput : el, root, layer, h, deps);
+        }
+      }
+      const done = await h.waitUntil(ctx, doc.documentElement, () => read(el.value) === expected && closed(), Boolean);
+      if (done.reason) return cleanup({ reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason });
+      return { accepted: () => read(el.value) === expected, expected, mode, dayDefaulted };
+    }
+    const outcome = await deps.pickDate(ctx, raw, h, layer, info);
+    return cleanup(outcome);
+  }
+  async function pickFusionRange(ctx, want, boxes, h, deps) {
+    const doc = ctx.el.ownerDocument;
+    const root = ctx.entry.root;
+    const info = { el: boxes[0], root, library: "fusion", before: ctx.popupsBeforeFocus || deps.shownLayers(doc, h.visible) };
+    let layer = fusionDatePanel(info, h, deps.staleLayer);
+    if (!layer) {
+      const reason = h.click(boxes[0], ctx);
+      if (reason) return { reason };
+      const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h, deps.staleLayer), Boolean, 1500);
+      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+      layer = opened.value;
+    }
+    ctx.observed = { ...ctx.observed, library: "fusion", popupRole: "calendar" };
+    ctx.popup = layer;
+    info.popup = layer;
+    const closed = () => fusionLayerClosed(layer, h);
+    const cleanup = async (outcome2) => {
+      if (outcome2.reason && !h.stop(ctx) && !closed()) {
+        await dismissFusionLayer(ctx, boxes[0], root, layer, h, deps);
+      }
+      return outcome2;
+    };
+    if (Array.from(layer.querySelectorAll(".next-time-picker-panel, .next-range-picker-panel-input-start-time, .next-range-picker-panel-input-end-time")).some(h.visible)) {
+      return cleanup({ reason: "unsupported_control" });
+    }
+    const rangePanelInput = (index) => {
+      const specific = layer.querySelector(
+        index === 0 ? ".next-range-picker-panel-input-start-date input" : ".next-range-picker-panel-input-end-date input"
+      );
+      if (specific && h.visible(specific) && !specific.readOnly && !specific.disabled) return specific;
+      const inputs = Array.from(layer.querySelectorAll(".next-range-picker-panel-input input")).filter((node) => h.visible(node) && !node.readOnly && !node.disabled);
+      return inputs.length === 2 ? inputs[index] : null;
+    };
+    if (rangePanelInput(0) && rangePanelInput(1)) {
+      const modes = ["date", "date"];
+      for (let i = 0; i < 2; i += 1) {
+        const panelInput = rangePanelInput(i);
+        if (!panelInput) return cleanup({ reason: "element_disconnected" });
+        const ph = panelInput.getAttribute("placeholder") || "";
+        const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType, deps.shown);
+        modes[i] = mode;
+        const formatted = formatFusionDate(want[i], mode, ph);
+        const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
+        if (err) return cleanup({ reason: err });
+      }
+      const matchesEnd = (index) => {
+        const mode = modes[index];
+        const date = want[index];
+        const expected = mode === "year" ? String(date.y) : mode === "month" ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
+        return shownDate(h.helpers.numericDateText?.(boxes[index].value) ?? boxes[index].value, mode) === expected;
+      };
+      const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h), Boolean, 400);
+      if (ready.reason && ready.reason !== "verification_timeout") return cleanup({ reason: ready.reason });
+      if (!closed()) {
+        const confirm = fusionConfirmButton(layer, h);
+        if (confirm) {
+          const why = h.click(confirm, ctx, true);
+          if (why) return cleanup({ reason: why });
+        } else if (matchesEnd(0) && matchesEnd(1)) {
+          await dismissFusionLayer(ctx, boxes[0], root, layer, h, deps);
+        }
+      }
+      const done = await h.waitUntil(ctx, doc.documentElement, closed, Boolean);
+      if (done.reason) return cleanup({ reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason });
+      if (!matchesEnd(0) || !matchesEnd(1)) {
+        const settled = await h.waitUntil(ctx, doc.documentElement, () => matchesEnd(0) && matchesEnd(1), Boolean, 100);
+        if (settled.reason) return cleanup({ reason: settled.reason === "verification_timeout" ? "selection_not_committed" : settled.reason });
+      }
+      return {};
+    }
+    let outcome;
+    try {
+      outcome = await deps.clickRange(ctx, want, h, layer, {
+        confirmOf: fusionConfirmButton,
+        parseView: parseFusionCalendarView
+      });
+    } catch {
+      outcome = { reason: "operation_failed" };
+    }
+    return cleanup(outcome);
+  }
+  function outermostMatching(node, selector, maxDepth = 6) {
+    let best = null;
+    let current = node;
+    const body = node?.ownerDocument?.body;
+    for (let depth = 0; current && current !== body && depth < maxDepth; depth += 1, current = current.parentElement) {
+      if (safeMatches2(current, selector)) best = current;
+    }
+    return best;
+  }
+  function isFusionDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches2(root, ".next-disabled") || Boolean(safeClosest(node, ".next-disabled"))) return true;
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled || Boolean(safeClosest(input, ".next-disabled")));
+  }
+  var fusionDriver = Object.freeze({
+    id: "fusion",
+    kinds: Object.freeze(["custom-select", "cascader", "date"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node, env = {}) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest(node, FUSION_POPUP_CONTAINER)) return null;
+      const hasCustomDateSel = Boolean(env && Object.prototype.hasOwnProperty.call(env, "fusionDateSelector"));
+      const dateSelector = hasCustomDateSel ? env.fusionDateSelector : FUSION_DATE_PICKER_SELECTOR;
+      const dateRoot = dateSelector ? outermostMatching(node, dateSelector) : null;
+      const selectRoot = safeClosest(node, FUSION_SELECT_ROOT);
+      if (dateRoot && (!selectRoot || dateRoot.contains(selectRoot) === false)) {
+        if (!selectRoot || selectRoot.contains(dateRoot)) {
+          return {
+            root: dateRoot,
+            kind: "date",
+            evidence: "owned-structure",
+            disabled: isFusionDisabled(dateRoot, node),
+            multiple: false,
+            pickerType: "fusion"
+          };
+        }
+      }
+      if (selectRoot) {
+        const isCascader = safeMatches2(selectRoot, FUSION_CASCADER_ROOT);
+        const combo = safeMatches2(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const multiple = Boolean(
+          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches2(selectRoot, ".next-select-multiple, .next-select-tag") || Boolean(selectRoot.querySelector(".next-select-values .next-tag")))
+        );
+        return {
+          root: selectRoot,
+          kind: isCascader ? "cascader" : "custom-select",
+          evidence: "owned-structure",
+          disabled: isFusionDisabled(selectRoot, node),
+          multiple
+        };
+      }
+      return null;
+    },
+    describe(detection) {
+      const root = detection.root;
+      const isDate = detection.kind === "date";
+      return {
+        library: "fusion",
+        root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple,
+        pickerType: isDate ? "fusion" : ""
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection.root;
+      if (!root?.isConnected) return null;
+      if (detection.kind === "date") {
+        const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+        return inputs.map((input2) => trimText(input2.value)).filter(Boolean);
+      }
+      if (detection.multiple && detection.kind !== "cascader") {
+        const tags = fusionMultiTags(root, env.shown || defaultShown);
+        return tags ? tags.map((tag) => tag.text) : null;
+      }
+      const input = root.querySelector('input:not([type="hidden"])');
+      if (safeMatches2(root, ".next-select-auto-complete")) {
+        const text = trimText(input?.value);
+        return text ? [text] : [];
+      }
+      return fusionSingleValues(root, input, env.helpers);
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup) || fusionOverlayClosing(popup)) return false;
+      if (safeMatches2(popup, FUSION_FLOATING_LAYERS)) return true;
+      return safeMatches2(popup, ".next-overlay-inner, .next-overlay-wrapper") && Boolean(popup.querySelector(".next-select-popup-wrap, .next-menu, .next-calendar, .next-calendar2"));
+    },
+    parseCalendarView(popup, _detection, env = {}) {
+      return parseFusionCalendarView(popup, env);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isFusionDisabled(detection.root, detection.root)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.ctx && env.layer && env.h) {
+        await dismissFusionLayer(env.ctx, env.el || detection.root, detection.root, env.layer, env.h, env.deps || {});
+      }
+    }
+  });
+
+  // src/controls/drivers/iview.js
+  var IVIEW_DATE_PICKER = ".ivu-date-picker";
+  var IVIEW_DATE_TRANSFER = '.ivu-date-picker-transfer[data-transfer="true"]';
+  var IVIEW_SELECT_ROOT = ".ivu-select";
+  var IVIEW_CASCADER_ROOT = ".ivu-cascader";
+  var IVIEW_SELECT_DROPDOWN = ".ivu-select-dropdown";
+  var IVIEW_SELECT_TRANSFER = '.ivu-select-dropdown-transfer[data-transfer="true"], .ivu-select-dropdown[data-transfer="true"]';
+  var IVIEW_OPTION_SELECTOR = ".ivu-select-dropdown-list .ivu-select-item";
+  var IVIEW_CALENDAR_CELL = ".ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)";
+  var IVIEW_CALENDAR_DISABLED_CELL = ".disabled, .ivu-date-picker-cells-cell-disabled";
+  var IVIEW_FLOATING_LAYERS = `${IVIEW_DATE_TRANSFER}, .ivu-select-dropdown-transfer[data-transfer="true"]`;
+  var IVIEW_POPUP_CONTAINER = ".ivu-select-dropdown, .ivu-date-picker-transfer";
+  function safeMatches3(node, selector) {
+    if (!node || typeof node.matches !== "function" || !selector) return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function safeClosest2(node, selector) {
+    if (!node || typeof node.closest !== "function" || !selector) return null;
+    try {
+      return node.closest(selector);
+    } catch {
+      return null;
+    }
+  }
+  function defaultShown2(node) {
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+    }
+    return true;
+  }
+  function iviewSelection(root) {
+    if (!root || typeof root.querySelectorAll !== "function") return null;
+    const selections = root.querySelectorAll(":scope > .ivu-select-selection");
+    return selections.length === 1 ? selections[0] : null;
+  }
+  function iviewHiddenInput(root) {
+    return iviewSelection(root)?.querySelector(':scope > input[type="hidden"]') || null;
+  }
+  function iviewSelectOpen(root) {
+    return Boolean(root?.classList?.contains("ivu-select-visible"));
+  }
+  function iviewSelectTrigger(info) {
+    if (info.cascade) return info.el;
+    const selection = iviewSelection(info.root);
+    if (!selection) return info.combo || info.root;
+    const input = Array.from(selection.querySelectorAll("input.ivu-select-input")).find((el) => !el.disabled && defaultShown2(el));
+    return input || selection;
+  }
+  function iviewSelectedTexts(root, el, shown = defaultShown2) {
+    if (!root?.isConnected) return null;
+    if (safeMatches3(root, IVIEW_DATE_PICKER)) {
+      const input2 = el?.tagName === "INPUT" ? el : root.querySelector('input:not([type="hidden"])');
+      const text = trimText(input2?.value);
+      return text ? [text] : [];
+    }
+    if (safeMatches3(root, IVIEW_CASCADER_ROOT)) {
+      const input2 = el?.tagName === "INPUT" ? el : root.querySelector('input:not([type="hidden"])');
+      return trimText(input2?.value).split(/\s*[/／>→]\s*/).filter(Boolean);
+    }
+    const selection = iviewSelection(root);
+    if (!selection) return [];
+    if (root.classList.contains("ivu-select-multiple")) {
+      const maxTag = selection.querySelector(".ivu-select-max-tag");
+      if (maxTag && shown(maxTag) && trimText(maxTag.textContent)) return null;
+      return Array.from(selection.querySelectorAll(".ivu-tag .ivu-tag-text")).filter((node) => shown(node) && !node.classList.contains("ivu-select-max-tag")).map((node) => trimText(node.textContent)).filter(Boolean);
+    }
+    const labels = Array.from(selection.querySelectorAll(".ivu-select-selected-value")).filter(shown).map((node) => trimText(node.textContent)).filter(Boolean);
+    if (labels.length) return labels;
+    const input = selection.querySelector("input.ivu-select-input");
+    if (input && trimText(input.value)) {
+      const hidden = iviewHiddenInput(root);
+      if (hidden) return hidden.value ? [trimText(input.value)] : [];
+      if (input.readOnly || !iviewSelectOpen(root)) return [trimText(input.value)];
+    }
+    return [];
+  }
+  function iviewSelectPopup(info, h, staleLayer = () => false) {
+    const local = Array.from(info.root.querySelectorAll(IVIEW_SELECT_DROPDOWN)).filter(
+      (node) => safeClosest2(node, IVIEW_SELECT_ROOT) === info.root && !node.querySelector(".ivu-picker-panel-body-wrapper") && h.visible(node)
+    );
+    if (local.length) {
+      return local.length > 1 ? { reason: "ambiguous_popup" } : { popup: local[0] };
+    }
+    if (!iviewSelectOpen(info.root)) return null;
+    const anchor = info.combo || info.root;
+    const a = anchor.getBoundingClientRect();
+    const nearby = (node) => {
+      const b = node.getBoundingClientRect();
+      if (a.width === 0 && b.width === 0) return true;
+      return a.width > 0 && b.width > 0 && a.left < b.right + 16 && a.right > b.left - 16 && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 48;
+    };
+    const transferred = Array.from(info.el.ownerDocument.querySelectorAll(IVIEW_SELECT_TRANSFER)).filter(
+      (node) => !safeClosest2(node, `${IVIEW_SELECT_ROOT}, ${IVIEW_DATE_PICKER}`) && !node.classList.contains("ivu-date-picker-transfer") && !node.querySelector(".ivu-picker-panel-body-wrapper") && h.visible(node) && !staleLayer(node, info) && nearby(node)
+    );
+    return transferred.length > 1 ? { reason: "ambiguous_popup" } : transferred.length === 1 ? { popup: transferred[0] } : null;
+  }
+  function iviewSelectOptionNodes(popup) {
+    return Array.from(popup.querySelectorAll(IVIEW_OPTION_SELECTOR));
+  }
+  function iviewSelectOptionDisabled(node) {
+    return Boolean(
+      node.classList?.contains("ivu-select-item-disabled") || node.getAttribute?.("aria-disabled") === "true" || node.disabled
+    );
+  }
+  function iviewSelectLoading(popup, h) {
+    return Array.from(popup.querySelectorAll(".ivu-select-loading")).some(h.visible);
+  }
+  function iviewCalendarNear(info, h, staleLayer = () => false) {
+    const doc = info.el.ownerDocument;
+    const c = info.root.getBoundingClientRect();
+    const near = (r) => r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
+    const shownPanel = (node) => h.visible(node) && Boolean(node.querySelector(".ivu-picker-panel-body-wrapper .ivu-date-picker-header"));
+    const local = Array.from(info.root.querySelectorAll(IVIEW_SELECT_DROPDOWN)).filter(
+      (node) => safeClosest2(node, IVIEW_DATE_PICKER) === info.root && shownPanel(node)
+    );
+    if (local.length) return local.length === 1 ? local[0] : null;
+    const transferred = Array.from(doc.querySelectorAll(IVIEW_DATE_TRANSFER)).filter((node) => {
+      if (safeClosest2(node, IVIEW_DATE_PICKER) || !shownPanel(node) || staleLayer(node, info)) return false;
+      const rect = node.getBoundingClientRect();
+      return c.width > 0 && rect.width > 0 && near(rect);
+    });
+    return transferred.length === 1 ? transferred[0] : null;
+  }
+  function parseIviewCalendarNav(el, inferredCells = []) {
+    const tokens = String(el.getAttribute("class") || "").toLowerCase().split(/\s+/).filter(Boolean);
+    let dir = 0;
+    let level = "";
+    for (const token of tokens) {
+      const parts = token.split("-");
+      if (parts[0] !== "ivu") continue;
+      if (!parts.includes("btn") && !parts.includes("arrow")) continue;
+      if (parts.includes("prev")) dir = -1;
+      else if (parts.includes("next") && dir === 0) dir = 1;
+      if (parts.includes("double")) level = "year";
+      else if (!level && parts.includes("arrow")) level = "month";
+    }
+    if (!dir || !level || inferredCells.some((cell) => el.contains(cell))) return null;
+    return { el, dir, level };
+  }
+  function parseIviewCalendarView(layer, h) {
+    return parseCalendarView(layer, h, {
+      cellSelector: IVIEW_CALENDAR_CELL,
+      disabledCellSelector: IVIEW_CALENDAR_DISABLED_CELL,
+      parseNavButton: parseIviewCalendarNav
+    });
+  }
+  function iviewRangePanels(popup, h) {
+    const range = popup.querySelector(".ivu-picker-panel-body-wrapper.ivu-date-picker-with-range");
+    const panels = Array.from(range?.querySelectorAll(".ivu-picker-panel-content-left, .ivu-picker-panel-content-right") || []).filter(h.visible);
+    return panels.length === 2 && panels[0].matches(".ivu-picker-panel-content-left") && panels[1].matches(".ivu-picker-panel-content-right") ? panels : null;
+  }
+  async function pickIviewRange(ctx, raw, h, layer, info, deps) {
+    const parts = h.helpers.rangeDateParts(raw);
+    if (!parts) return { reason: "unsupported_control" };
+    const want = parts.map((part) => dateTarget(part, h.helpers));
+    if (want.some((part) => !part?.m || part.y < 1900 || part.y > 2100 || new Date(part.y, part.m - 1, part.d ?? 1).getMonth() !== part.m - 1)) return { reason: "invalid_date" };
+    const expected = want.map(({ y, m, d }) => `${y}-${pad2(m)}-${pad2(d || 1)}`);
+    if (expected[0] > expected[1]) return { reason: "invalid_date" };
+    const chosen = await deps.clickRange(ctx, want, h, layer, {
+      panelsOf: iviewRangePanels,
+      dateOnly: true,
+      parseView: parseIviewCalendarView
+    });
+    if (chosen.reason) return chosen;
+    const accepted = () => {
+      const displayed = h.helpers.rangeDateParts(info.el.value);
+      return displayed?.every((value, index) => shownDate(value, "date") === expected[index]) && !iviewCalendarNear(info, h, deps.staleLayer);
+    };
+    const done = await h.waitUntil(ctx, info.el.ownerDocument.documentElement, accepted, Boolean);
+    return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted, dayDefaulted: want.some((date) => !date.d) };
+  }
+  async function pickIviewDate(ctx, raw, h, info, state, deps) {
+    const doc = info.el.ownerDocument;
+    info.before = ctx.popupsBeforeFocus || deps.shownLayers(doc, h.visible);
+    ctx.observed = { ...ctx.observed, library: "iview" };
+    const started = Date.now();
+    const alreadyOpen = iviewCalendarNear(info, h, deps.staleLayer);
+    if (!alreadyOpen) {
+      const reason = h.click(info.el, ctx);
+      if (reason) return { reason };
+    }
+    const opened = await h.waitUntil(ctx, doc.documentElement, () => iviewCalendarNear(info, h, deps.staleLayer), Boolean);
+    if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+    const layer = opened.value;
+    state.openMs = alreadyOpen ? 0 : Date.now() - started;
+    ctx.observed.popupRole = "calendar";
+    const range = layer.querySelector(".ivu-date-picker-with-range");
+    if (range && info.before.has(layer)) return { reason: "ambiguous_popup" };
+    ctx.popup = layer;
+    info.popup = layer;
+    if (layer.querySelector(".ivu-picker-confirm, .ivu-picker-panel-body-time")) return { reason: "unsupported_control" };
+    if (!range) {
+      const date = h.helpers.rangeDateValue(raw, dateHint(ctx));
+      if (h.helpers.rangeDateParts(date)) return { reason: "unsupported_control" };
+      return await deps.pickDate(ctx, date, h, layer, info);
+    }
+    const outcome = await pickIviewRange(ctx, raw, h, layer, info, deps);
+    if (outcome.reason && !h.stop(ctx)) await deps.leaveCalendar(ctx, info.el, info.root, layer, h);
+    return outcome;
+  }
+  function isIviewDisabled(root, node, kind) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (kind === "date") {
+      if (root.classList.contains("ivu-date-picker-disabled")) return true;
+      const input2 = root.querySelector('input:not([type="hidden"])');
+      return Boolean(input2 && (input2.disabled || input2.classList.contains("ivu-input-disabled")));
+    }
+    if (kind === "cascader") {
+      if (root.classList.contains("ivu-cascader-disabled")) return true;
+      const input2 = root.querySelector('input:not([type="hidden"])');
+      return Boolean(input2 && (input2.disabled || input2.classList.contains("ivu-input-disabled")));
+    }
+    if (root.classList.contains("ivu-select-disabled")) return true;
+    const input = iviewSelection(root)?.querySelector("input.ivu-select-input");
+    return Boolean(input && input.disabled);
+  }
+  var iviewDriver = Object.freeze({
+    id: "iview",
+    kinds: Object.freeze(["custom-select", "cascader", "date"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest2(node, IVIEW_POPUP_CONTAINER)) return null;
+      const dateRoot = safeClosest2(node, IVIEW_DATE_PICKER);
+      if (dateRoot) {
+        const hasInput = node.tagName === "INPUT" || Boolean(dateRoot.querySelector('input:not([type="hidden"])'));
+        if (!hasInput) return null;
+        return {
+          root: dateRoot,
+          kind: "date",
+          evidence: "owned-structure",
+          disabled: isIviewDisabled(dateRoot, node, "date"),
+          multiple: false,
+          pickerType: "iview"
+        };
+      }
+      const cascaderRoot = safeClosest2(node, IVIEW_CASCADER_ROOT);
+      if (cascaderRoot) {
+        return {
+          root: cascaderRoot,
+          kind: "cascader",
+          evidence: "owned-structure",
+          disabled: isIviewDisabled(cascaderRoot, node, "cascader"),
+          multiple: false
+        };
+      }
+      const selectRoot = safeClosest2(node, IVIEW_SELECT_ROOT);
+      if (selectRoot) {
+        const selection = iviewSelection(selectRoot);
+        if (!selection) return null;
+        return {
+          root: selectRoot,
+          kind: "custom-select",
+          evidence: "owned-structure",
+          disabled: isIviewDisabled(selectRoot, node, "custom-select"),
+          multiple: selectRoot.classList.contains("ivu-select-multiple")
+        };
+      }
+      return null;
+    },
+    describe(detection) {
+      const root = detection.root;
+      const isDate = detection.kind === "date";
+      return {
+        library: "iview",
+        root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple,
+        pickerType: isDate ? "iview" : ""
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection.root;
+      if (!root?.isConnected) return null;
+      const el = root.querySelector('input.ivu-select-input, input:not([type="hidden"])') || root;
+      return iviewSelectedTexts(root, el, env.shown || defaultShown2);
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches3(popup, `${IVIEW_SELECT_DROPDOWN}, ${IVIEW_DATE_TRANSFER}`);
+    },
+    parseCalendarView(popup, _detection, env = {}) {
+      return parseIviewCalendarView(popup, env);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isIviewDisabled(detection.root, detection.root, detection.kind)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
   // src/controls/legacy/custom-controls.js
   function initCustomControls(scope2) {
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
     const ANTD_CASCADERS = ".ant-cascader, .ant-cascader-picker";
     const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
-    const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select, .next-select`;
-    const SHELLS = ".ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, .next-select-popup-wrap";
+    const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select`;
+    const SHELLS = `.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, ${FUSION_POPUP_SHELL}`;
     const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
     const BOSS_POPUP = ".ui-select-dropdown";
     const BOSS_CALENDAR = ".ui-picker-panel.ui-date-picker.ui-popper";
     const BOSS_CASCADE = ".ui-cascader2__dropdown";
     const HC_INNER = ":scope > .component-container > .component-input-inner";
-    const IVIEW_DATE_PICKER = ".ivu-date-picker";
-    const IVIEW_DATE_TRANSFER = '.ivu-date-picker-transfer[data-transfer="true"]';
     const MOKA_MENU = '.sd-Dropdown-dropdown, [class*="sd-Dropdown-dropdown-"]';
     const UD_ROOT = ".ud__select";
     const UD_DROPDOWN = ".ud__select__dropdown";
     const UD_ITEM = ".ud__select__list__item";
+    const CALENDAR_CELL = `${DEFAULT_CALENDAR_CELL}, ${IVIEW_CALENDAR_CELL}`;
     const antd = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector;
     const antdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
     const isUdSelect = (info) => Boolean(info?.root?.matches?.(UD_ROOT) || info?.el?.closest?.(UD_ROOT));
@@ -31,7 +1358,7 @@
     const trim = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
     function shown(node) {
       for (let current = node; current; current = current.parentElement) {
-        if (current.hidden || current.getAttribute("aria-hidden") === "true" || current.classList?.contains("next-sr-only")) return false;
+        if (current.hidden || current.getAttribute("aria-hidden") === "true" || isFusionSrOnly(current)) return false;
         const css = current.ownerDocument.defaultView.getComputedStyle(current);
         if (css.display === "none" || css.visibility === "hidden") return false;
       }
@@ -179,18 +1506,42 @@
         cascade: false,
         multiple: boss.classList.contains("ui-select-multiple")
       };
+      const iviewDet = el ? iviewDriver.detect(el, { includeDisabled: true }) : null;
+      if (iviewDet && iviewDet.kind !== "date") {
+        return {
+          el,
+          root: iviewDet.root,
+          combo: iviewSelection(iviewDet.root) || el,
+          library: "iview",
+          cascade: iviewDet.kind === "cascader" || target?.controlKind === "cascader",
+          multiple: iviewDet.multiple
+        };
+      }
+      const fusionDet = el ? fusionDriver.detect(el, { includeDisabled: true, fusionDateSelector: "" }) : null;
+      if (fusionDet && fusionDet.kind !== "date") {
+        const fRoot = fusionDet.root;
+        const fCombo = fRoot.matches('[role="combobox"]') ? fRoot : fRoot.querySelector('[role="combobox"]') || el;
+        return {
+          el,
+          root: fRoot,
+          combo: fCombo,
+          library: "fusion",
+          cascade: fusionDet.kind === "cascader" || target?.controlKind === "cascader",
+          multiple: fusionDet.multiple
+        };
+      }
       const udRoot = el?.closest?.(UD_ROOT);
       const root = el?.closest?.(antd(el, ROOTS)) || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root) || target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))) ? udRoot : target?.root) || el;
-      let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? "antd" : root?.matches?.(".el-select, .el-cascader") ? "element" : root?.matches?.(".arco-select, .arco-cascader") ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : root?.matches?.(".next-select") ? "fusion" : "aria";
+      let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? "antd" : root?.matches?.(".el-select, .el-cascader") ? "element" : root?.matches?.(".arco-select, .arco-cascader") ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : "aria";
       if (library === "aria" && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = "generic";
       if (library === "aria" && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = "generic";
       const udMultiple = Boolean(root?.matches?.(UD_ROOT) && (root.matches(".ud__select-multiple") || root.querySelector(".ud__select__selector-multiple")));
       if (library === "generic") {
         return { el, root, combo: el, library, cascade: target?.controlKind === "cascader", multiple: udMultiple };
       }
-      const cascade = target?.controlKind === "cascader" || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader, .next-cascader-select`));
+      const cascade = target?.controlKind === "cascader" || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader`));
       const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
-      const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true" || root?.matches?.(antd(root, ".ant-select-multiple, .el-select--multiple, .arco-select-multiple, .next-select-multiple, .next-select-tag")) || Boolean(root?.querySelector?.(antd(root, ".ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag, .next-select-values .next-tag")));
+      const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true" || root?.matches?.(antd(root, ".ant-select-multiple, .el-select--multiple, .arco-select-multiple")) || Boolean(root?.querySelector?.(antd(root, ".ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag")));
       return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
     }
     function bossValueInput(info) {
@@ -202,7 +1553,6 @@
     }
     const AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
     const antdAutoComplete = (info) => info.library === "antd" && !info.cascade && Boolean(info.root?.matches?.(antd(info.root, ".ant-select-auto-complete, .ant-select-combobox")));
-    const fusionAutoComplete = (info) => info.library === "fusion" && !info.cascade && Boolean(info.root?.matches?.(".next-select-auto-complete"));
     function acceptsFreeText(ctx) {
       const el = ctx.el, info = describe(ctx.entry);
       if (ctx.kind !== "custom-select" || el?.tagName !== "INPUT" || el.readOnly || el.disabled) return false;
@@ -219,59 +1569,7 @@
       return false;
     }
     const COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-    const FUSION_COLLAPSED_TAG = /^(?:已选(?:择)?\s*\d+\s*\/\s*\d+\s*项?|\d+\s*\/\s*\d+\s*项?)$/;
     const collapsedTag = (tag) => !tag.remove && (COLLAPSED_TAG.test(tag.text) || FUSION_COLLAPSED_TAG.test(tag.text));
-    function fusionTagText(node) {
-      const body = node.querySelector(".next-tag-body");
-      if (body) return trim(body.textContent);
-      const parts = [];
-      const walker = node.ownerDocument.createTreeWalker(node, 4);
-      for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
-        const parent = textNode.parentElement;
-        if (parent && !parent.closest(".next-tag-close-btn, .next-sr-only, .next-icon") && shown(parent)) {
-          const chunk = trim(textNode.data);
-          if (chunk) parts.push(chunk);
-        }
-      }
-      return trim(parts.join(" "));
-    }
-    function fusionSingleValues(root, el) {
-      const box = root.querySelector(".next-select-values");
-      if (!box) {
-        const value = el?.tagName === "INPUT" && el.readOnly ? trim(el.value) : "";
-        return value && !scope2.ResumeProAIHelpers?.isPlaceholderOption(value) ? [value] : [];
-      }
-      const locallyShown = (node) => {
-        for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
-          if (current.hidden || current.getAttribute?.("aria-hidden") === "true" || current.classList?.contains("next-sr-only")) return false;
-          const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
-          if (css && (css.display === "none" || css.visibility === "hidden")) return false;
-        }
-        return true;
-      };
-      if (!locallyShown(box)) return [];
-      const skip = ".next-sr-only, .next-select-placeholder, .next-select-trigger-search, input";
-      const ems = Array.from(box.querySelectorAll(":scope > em")).filter((node) => locallyShown(node) && !node.closest(skip)).map((node) => trim(node.textContent)).filter(Boolean);
-      if (ems.length) return ems;
-      const parts = [];
-      for (const child of Array.from(box.childNodes)) {
-        if (child.nodeType === 3) {
-          const chunk = trim(child.data);
-          if (chunk) parts.push(chunk);
-        } else if (child.nodeType === 1 && !child.matches(`${skip}, .next-icon`) && locallyShown(child)) {
-          const walker = box.ownerDocument.createTreeWalker(child, 4);
-          for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
-            const parent = textNode.parentElement;
-            if (parent && !parent.closest(`${skip}, .next-icon`) && locallyShown(parent)) {
-              const chunk = trim(textNode.data);
-              if (chunk) parts.push(chunk);
-            }
-          }
-        }
-      }
-      const text = trim(parts.join(" "));
-      return text && !scope2.ResumeProAIHelpers?.isPlaceholderOption(text) ? [text] : [];
-    }
     function multiTags(info) {
       const { root, library } = info;
       if (!root?.isConnected) return null;
@@ -294,18 +1592,7 @@
         })).filter((tag) => tag.text);
         return tags.some(collapsedTag) ? null : tags;
       }
-      if (library === "fusion") {
-        const compact = root.querySelector(".next-select-tag-compact");
-        const css = compact?.ownerDocument?.defaultView?.getComputedStyle?.(compact);
-        if (compact && !compact.hidden && css?.display !== "none" && css?.visibility !== "hidden" && parseFloat(css?.opacity ?? "1") !== 0 && trim(compact.textContent)) return null;
-        const tags = Array.from(root.querySelectorAll(".next-select-values .next-tag")).filter((node) => shown(node) && !node.closest(".next-sr-only")).map((node) => ({ node, text: fusionTagText(node), remove: node.querySelector(".next-tag-close-btn") })).filter((tag) => tag.text);
-        if (tags.some(collapsedTag)) return null;
-        if (!tags.length) {
-          const summary = Array.from(root.querySelectorAll(".next-select-values > em")).filter((node) => shown(node) && !node.closest(".next-sr-only")).map((node) => trim(node.textContent));
-          if (summary.some((text) => FUSION_COLLAPSED_TAG.test(text) || COLLAPSED_TAG.test(text))) return null;
-        }
-        return tags;
-      }
+      if (library === "fusion") return fusionMultiTags(root, shown, collapsedTag);
       if (isUdSelect(info)) {
         const holder = root.querySelector(".ud__select__selector") || root;
         const rest = holder.querySelector(".ud__overflow__rest, .ud__select__selector__rest");
@@ -343,6 +1630,7 @@
       const { root, el, library, cascade } = info;
       if (!root?.isConnected) return null;
       if (library === "hc") return [hcValue(root)].filter(Boolean);
+      if (library === "iview") return iviewSelectedTexts(root, el, shown);
       if (library === "boss") {
         if (cascade) return trim(el.value).split(/\s*[/／>→]\s*/).filter(Boolean);
         const labels = Array.from(info.combo.querySelectorAll(".ui-select-selected-value")).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
@@ -362,7 +1650,7 @@
         const text = trim(el.tagName === "INPUT" ? el.value : "");
         return text ? [text] : [];
       }
-      if (library === "fusion" && !cascade) return fusionSingleValues(root, el);
+      if (library === "fusion" && !cascade) return fusionSingleValues(root, el, scope2.ResumeProAIHelpers);
       if (library === "generic") {
         const text = trim(el.tagName === "INPUT" ? el.value : "") || shownText(root, el);
         if (!text || scope2.ResumeProAIHelpers?.isPlaceholderOption(text) || text === trim(el.getAttribute?.("placeholder"))) return [];
@@ -409,6 +1697,7 @@
       return JSON.stringify({
         selection: selectedTexts(info),
         ...info.library === "boss" && !info.cascade ? { committed: bossValueInput(info)?.value ?? null, region: bossSchoolRegion(info) } : {},
+        ...info.library === "iview" && !info.cascade ? { committed: iviewHiddenInput(info.root)?.value ?? null } : {},
         query: info.library !== "element" ? queryInput(info)?.value ?? null : null
       });
     }
@@ -421,15 +1710,6 @@
       const info = describe(target), texts = selectedTexts(info);
       return texts === null ? null : { texts, cascade: info.cascade };
     }
-    const FUSION_FADE_OUT = /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/;
-    function fusionOverlayClosing(node) {
-      if (!node) return false;
-      const wrapper = node.closest?.(".next-overlay-wrapper");
-      if (wrapper && !wrapper.classList.contains("opened")) return true;
-      const inner = node.matches?.(".next-overlay-inner") ? node : node.closest?.(".next-overlay-inner");
-      return Boolean(inner && FUSION_FADE_OUT.test(String(inner.getAttribute("class") || "")));
-    }
-    const fusionLayerClosed = (layer, h) => !layer?.isConnected || !h.visible(layer) || fusionOverlayClosing(layer);
     function outerPopup(node) {
       return node?.closest?.(antd(node, SHELLS)) || node;
     }
@@ -437,7 +1717,7 @@
       const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup))).filter((node) => visible(node) && !fusionOverlayClosing(node));
       return all.filter((node) => !all.some((other) => other !== node && other.contains(node)));
     }
-    const FLOATING = `.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, ${UD_DROPDOWN}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body`;
+    const FLOATING = `.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown, ${IVIEW_FLOATING_LAYERS}, ${MOKA_MENU}, ${UD_DROPDOWN}, ${FUSION_FLOATING_LAYERS}`;
     const FLOATING_WORDS = ["popper", "popover", "popup", "dropdown", "picker-panel", "suggest", "calendar", "datepicker", "date-picker"].map((word) => `[class*="${word}" i]`).join(", ");
     const layerNodes = /* @__PURE__ */ new WeakMap();
     const LAYER_NODES_MAX = 5e3;
@@ -507,7 +1787,8 @@
       if (info.library === "antd" && isAntdTreePopup(popup, info)) {
         return Array.from(popup.querySelectorAll(antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode')));
       }
-      const realSelector = info.library === "antd" ? antd(popup, ".ant-select-item-option") : info.library === "element" ? ".el-select-dropdown__item" : info.library === "arco" ? ".arco-select-option" : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? '.next-select-menu-item, .next-menu-item[role="option"]' : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
+      if (info.library === "iview") return iviewSelectOptionNodes(popup);
+      const realSelector = info.library === "antd" ? antd(popup, ".ant-select-item-option") : info.library === "element" ? ".el-select-dropdown__item" : info.library === "arco" ? ".arco-select-option" : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? FUSION_OPTION_SELECTOR : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
       const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
       return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
     }
@@ -544,7 +1825,6 @@
         return { node, target: mark || clickTarget(node, hasText), mark, ...splitBilingualSlashLabel(full), value: full, full, disabled };
       }).filter((option) => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full) && !option.node.closest('button, [role="button"], [class*="footer" i]'));
     }
-    const CALENDAR_CLASS = /(?:^|[-_])(?:date|calendar|datepicker|daterange)(?:$|[-_])|date-?picker/i;
     function looksCalendar(layer, popup, h) {
       const nodes = [popup, layer, ...layer.querySelectorAll("[class]")];
       if (nodes.some((node) => CALENDAR_CLASS.test(String(node.className || "")))) return true;
@@ -752,13 +2032,13 @@
         return mapped.map((item) => !item.leaf && !item.disabled && leafTexts.has(trim(item.text)) ? { ...item, disabled: true } : item);
       }
       return nodes.map((node) => {
-        const label = node.querySelector(antd(node, ".ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, .next-menu-item-text")) || node;
+        const label = node.querySelector(antd(node, `.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, ${FUSION_OPTION_LABEL_SELECTOR}`)) || node;
         const text = info.library === "aria" && info.cascade ? trim(node.getAttribute("aria-label") || Array.from(node.childNodes).filter((child) => child.nodeType !== 1 || !child.matches('[role="group"]')).map((child) => child.textContent).join(" ")) : trim(label.textContent);
         return {
           node,
           text,
           value: node.getAttribute("data-value") ?? node.getAttribute("value") ?? text,
-          disabled: node.getAttribute("aria-disabled") === "true" || node.matches(antd(node, ".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled, .next-disabled")) || info.library === "boss" && node.classList.contains("ui-select-item-disabled") || Boolean(node.disabled)
+          disabled: node.getAttribute("aria-disabled") === "true" || node.matches(antd(node, ".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled, .next-disabled")) || info.library === "boss" && node.classList.contains("ui-select-item-disabled") || info.library === "iview" && iviewSelectOptionDisabled(node) || Boolean(node.disabled)
         };
       });
     }
@@ -795,7 +2075,7 @@
     }
     const listLimit = (popup, layer) => {
       const base = layer?.isConnected && layer.contains(popup) ? layer : popup;
-      return base?.closest?.(".next-select-menu-wrapper") || base;
+      return fusionListLimit(base);
     };
     function partialList(list, popup, layer) {
       const nodes = list.map((option) => option.node).filter((node) => node?.isConnected);
@@ -970,159 +2250,12 @@
       }
       return exact;
     }
-    function isPresentDate(text) {
-      const value = trim(text);
-      return scope2.ResumeProAIHelpers?.isPresentDate?.(value) ?? /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i.test(value);
-    }
-    const CN_MONTHS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"];
-    const YEAR_RANGE = /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/;
-    const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
-    const CALENDAR_CELL = 'td, [role="gridcell"], .ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)';
-    const TIME_COLUMN_TOKEN = /(?:^|[\s_-])(?:time|hour|minute|second)(?:$|[\s_-])/i;
-    const DATE_TOKEN = /(?:^|[\s_-])(?:date|calendar|day)(?:$|[\s_-])/i;
-    const SELECTED_TOKEN = /(?:^|[-_])selected(?:$|[-_])/i;
+    const isPresentDate2 = (text) => isPresentDate(text, scope2.ResumeProAIHelpers);
     const TYPED_DATE_MS = 300;
-    const pad2 = (value) => String(value).padStart(2, "0");
-    function yearOf(text) {
-      const hit = /^(\d{4})\s*年?$/.exec(trim(text));
-      return hit ? Number(hit[1]) : 0;
-    }
-    function monthOf(text) {
-      const value = trim(text), number = /^(\d{1,2})\s*月$/.exec(value), chinese = /^(十一|十二|[一二三四五六七八九十])月$/.exec(value);
-      return number ? Number(number[1]) : chinese ? CN_MONTHS.indexOf(chinese[1]) + 1 : 0;
-    }
-    function yearMonthOf(text) {
-      const hit = /^(\d{4})\s*年\s*(\d{1,2})\s*月$/.exec(trim(text));
-      return hit && Number(hit[2]) >= 1 && Number(hit[2]) <= 12 ? { y: Number(hit[1]), m: Number(hit[2]) } : null;
-    }
-    function shownDate(text, mode) {
-      const hit = /(\d{4})\s*(?:[-/.年]\s*(\d{1,2})\s*(?:[-/.月]\s*(\d{1,2}))?)?/.exec(String(text || ""));
-      if (!hit) return "";
-      if (mode === "year") return hit[1];
-      if (!hit[2]) return "";
-      if (mode === "month") return `${hit[1]}-${pad2(hit[2])}`;
-      return hit[3] ? `${hit[1]}-${pad2(hit[2])}-${pad2(hit[3])}` : "";
-    }
-    function dateHint(ctx) {
-      return [ctx.entry?.binding?.label, ctx.el?.getAttribute?.("placeholder"), ctx.el?.getAttribute?.("aria-label")].filter(Boolean).join(" ");
-    }
-    function dateTarget(raw, helpers) {
-      const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, "date"));
-      if (day) return { y: Number(day[1]), m: Number(day[2]), d: Number(day[3]) };
-      const month = /^(\d{4})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, "month"));
-      if (month) return { y: Number(month[1]), m: Number(month[2]), d: null };
-      const year = yearOf(raw);
-      return year ? { y: year, m: null, d: null } : null;
-    }
-    function calendarGrid(nodes, infer = false) {
-      const days = nodes.filter((el) => /^(?:0?[1-9]|[12]\d|3[01])$/.test(trim(el.textContent)));
-      const months = nodes.filter((el) => monthOf(el.textContent));
-      let years = nodes.filter((el) => yearOf(el.textContent));
-      if (infer && years.length >= 6) {
-        const numbers = years.filter((el) => !trim(el.textContent).endsWith("年"));
-        if (numbers.length === years.length - 1) years = numbers;
-        else if (years.length > 6) {
-          const parent = years[1].parentElement;
-          const group = parent.childElementCount === 1 ? parent.parentElement : parent;
-          const cells = years.filter((el) => group.contains(el));
-          const edge = [years[0], years.at(-1)].find((el) => !group.contains(el));
-          if (edge && cells.length === years.length - 1) {
-            const year = yearOf(edge.textContent);
-            if (cells.some((el) => yearOf(el.textContent) === year)) years = cells;
-          }
-        }
-      }
-      const mode = days.length >= 28 ? "date" : months.length >= 12 ? "month" : years.length >= 6 ? "year" : "";
-      if (!infer) return { days, months, years, mode };
-      if (mode === "date" && days.length >= nodes.length * 0.6 && new Set(days.map((el) => Number(el.textContent))).size >= 28 && (years.length === 1 && months.length === 1 || nodes.some((el) => yearMonthOf(el.textContent)))) {
-        return { days, months: [], years: [], mode };
-      }
-      if (mode === "month" && new Set(months.map((el) => monthOf(el.textContent))).size === 12) return { days: [], months, years: [], mode };
-      if (mode === "year" && years.length >= nodes.length * 0.6 && new Set(years.map((el) => yearOf(el.textContent))).size >= 6 && years.every((el) => /^(?:19|20|21)/.test(trim(el.textContent)))) {
-        return { days: [], months: [], years, mode };
-      }
-      return null;
-    }
-    function calendarView(layer, h) {
-      const hasText = (el) => Boolean(trim(el.textContent));
-      const leaves = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && hasText(el) && !Array.from(el.children).some(hasText));
-      const inCell = (el) => {
-        const cell = el.closest(CALENDAR_CELL);
-        return cell !== layer && layer.contains(cell);
-      };
-      const inTimeColumn = (el) => {
-        for (let node = el; node && node !== layer; node = node.parentElement) {
-          const cls = node.getAttribute("class") || "";
-          if (TIME_COLUMN_TOKEN.test(cls) && !DATE_TOKEN.test(cls)) return true;
-        }
-        return false;
-      };
-      const otherMonth = (el) => {
-        for (let node = el; node && node !== layer; node = node.parentElement) {
-          if (OTHER_MONTH.test(String(node.getAttribute?.("class") || ""))) return true;
-          if (node.matches?.(CALENDAR_CELL)) return false;
-        }
-        return false;
-      };
-      const inside = [], outside = [];
-      for (const el of leaves) (inCell(el) ? inside : outside).push(el);
-      const marked = calendarGrid(inside);
-      const candidates = marked.mode ? outside : outside.filter((el) => !inTimeColumn(el));
-      const inferred = !marked.mode && calendarGrid(candidates, true);
-      const inferredCells = inferred ? [...inferred.days, ...inferred.months, ...inferred.years] : [];
-      const headings = candidates.filter((el) => !inferredCells.includes(el));
-      const headYear = headings.find((el) => yearOf(el.textContent));
-      const headMonth = headings.find((el) => monthOf(el.textContent));
-      const headBoth = headYear || headMonth ? null : yearMonthOf(headings.find((el) => yearMonthOf(el.textContent))?.textContent);
-      const disabledCell = (el) => {
-        for (let node = el; node && node !== layer; node = node.parentElement) {
-          if (node.getAttribute?.("aria-disabled") === "true" || node.hasAttribute?.("disabled") || node.matches(".disabled, .ivu-date-picker-cells-cell-disabled, .next-disabled, .next-calendar-cell-disabled")) return true;
-          if (node.matches?.(CALENDAR_CELL)) return false;
-        }
-        return false;
-      };
-      const cells = (nodes, read) => nodes.map((el) => ({ value: read(el.textContent), node: el, disabled: disabledCell(el) }));
-      const pickedCell = (el) => {
-        for (let node = el; node && node !== layer; node = node.parentElement) {
-          if (node.getAttribute?.("aria-selected") === "true" || String(node.getAttribute?.("class") || "").split(/\s+/).some((token) => SELECTED_TOKEN.test(token))) return true;
-          if (node.matches?.(CALENDAR_CELL)) return false;
-        }
-        return false;
-      };
-      const buttons = Array.from(layer.querySelectorAll("[class]")).filter((el) => h.visible(el) && !inCell(el)).map((el) => {
-        const cls = String(el.getAttribute("class")).toLowerCase().replace(/(?:^|\s)next-(?=(?:calendar2?|date(?:-picker2?)?|month-picker|year-picker|range-picker2?|overlay|btn|icon|input|panel)\b)/g, " ");
-        const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
-        const level = /year|decade|super|d-arrow|double/.test(cls) ? "year" : /month|arrow/.test(cls) ? "month" : "";
-        if (!dir || !level || inferredCells.some((cell) => el.contains(cell))) return null;
-        return { el, dir, level };
-      }).filter(Boolean);
-      const noYear = !headYear && !headBoth?.y && !buttons.some((button) => button.level === "year");
-      const hasYearRange = headings.some((el) => YEAR_RANGE.test(trim(el.textContent)));
-      const plainMonths = inferred?.mode === "month" && noYear;
-      const plainYears = inferred?.mode === "year" && noYear && !hasYearRange;
-      const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
-      const input = Array.from(layer.querySelectorAll("input")).find((el) => h.visible(el) && !el.readOnly && !el.disabled && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || "")) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
-      const days = cells(grid.days.filter((el) => !otherMonth(el)), Number);
-      return {
-        mode: grid.mode,
-        years: cells(grid.years, yearOf),
-        months: cells(grid.months, monthOf),
-        // 判断是不是日期表看全部格子（今天以后、上下月的灰格也算）；能点的只有本月可选的。
-        dayCells: grid.days.length,
-        // 8. 用 aria-disabled / disabled 属性标出的不可选日期也不点。
-        days: days.filter((cell) => !cell.disabled),
-        // 本月标成选中的日子。
-        picked: days.filter((cell) => pickedCell(cell.node)).map((cell) => cell.value),
-        headYear: headYear ? yearOf(headYear.textContent) : headBoth?.y || 0,
-        headYearNode: headYear || null,
-        hasYearRange,
-        headMonth: headMonth ? monthOf(headMonth.textContent) : headBoth?.m || 0,
-        headMonthNode: headMonth || null,
-        // 格子以外的字（标题、按钮）：年月认不出时，拿它看日历有没有动。
-        head: headings.map((el) => trim(el.textContent)).join("|"),
-        button: (level, dir) => buttons.find((button) => button.level === level && button.dir === dir)?.el || null,
-        input
-      };
+    function calendarView(layer, h, info = null) {
+      if (info?.library === "fusion") return parseFusionCalendarView(layer, h);
+      if (info?.library === "iview") return parseIviewCalendarView(layer, h);
+      return parseCalendarView(layer, h);
     }
     function coverOf(trigger, info) {
       const doc = trigger.ownerDocument;
@@ -1137,76 +2270,33 @@
       return top;
     }
     function calendarNear(info, h) {
+      if (info.library === "iview") return iviewCalendarNear(info, h, staleLayer);
       const doc = info.el.ownerDocument, c = info.root.getBoundingClientRect();
       const near = (r) => r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
-      if (info.library === "iview") {
-        const shownPanel = (node) => h.visible(node) && Boolean(node.querySelector(".ivu-picker-panel-body-wrapper .ivu-date-picker-header"));
-        const local = Array.from(info.root.querySelectorAll(".ivu-select-dropdown")).filter((node) => node.closest(IVIEW_DATE_PICKER) === info.root && shownPanel(node));
-        if (local.length) return local.length === 1 ? local[0] : null;
-        const transferred = Array.from(doc.querySelectorAll(IVIEW_DATE_TRANSFER)).filter((node) => {
-          if (node.closest(IVIEW_DATE_PICKER) || !shownPanel(node) || staleLayer(node, info)) return false;
-          const rect = node.getBoundingClientRect();
-          return c.width > 0 && rect.width > 0 && near(rect);
-        });
-        return transferred.length === 1 ? transferred[0] : null;
-      }
       const found = Array.from(doc.querySelectorAll("[class]")).filter((el) => CALENDAR_CLASS.test(String(el.getAttribute("class"))) && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el)) && !staleLayer(el, info));
       const outermost = (panels) => panels.filter((el) => !panels.some((other) => other !== el && other.contains(el)));
       const isNear = (el) => near(el.getBoundingClientRect());
       const marked = [], unmarked = [];
       for (const el of found) (el.querySelector(CALENDAR_CELL) ? marked : unmarked).push(el);
       const known = outermost(marked).filter(isNear);
-      const nearby = known.length ? known : outermost(unmarked.filter((el) => isNear(el) && calendarView(el, h).mode));
+      const nearby = known.length ? known : outermost(unmarked.filter((el) => isNear(el) && calendarView(el, h, info).mode));
       return nearby.length === 1 ? nearby[0] : null;
     }
-    async function pickIviewDate(ctx, raw, h, info, state) {
-      const doc = info.el.ownerDocument;
-      info.before = ctx.popupsBeforeFocus || shownLayers(doc, h.visible);
-      ctx.observed = { ...ctx.observed, library: "iview" };
-      const started = Date.now(), alreadyOpen = calendarNear(info, h);
-      if (!alreadyOpen) {
-        const reason = h.click(info.el, ctx);
-        if (reason) return { reason };
-      }
-      const opened = await h.waitUntil(ctx, doc.documentElement, () => calendarNear(info, h), Boolean);
-      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
-      const layer = opened.value;
-      state.openMs = alreadyOpen ? 0 : Date.now() - started;
-      ctx.observed.popupRole = "calendar";
-      const range = layer.querySelector(".ivu-date-picker-with-range");
-      if (range && info.before.has(layer)) return { reason: "ambiguous_popup" };
-      ctx.popup = layer;
-      info.popup = layer;
-      if (layer.querySelector(".ivu-picker-confirm, .ivu-picker-panel-body-time")) return { reason: "unsupported_control" };
-      if (!range) {
-        const date = h.helpers.rangeDateValue(raw, dateHint(ctx));
-        if (h.helpers.rangeDateParts(date)) return { reason: "unsupported_control" };
-        return await pickDate(ctx, date, h, layer, info);
-      }
-      const outcome = await pickIviewRange(ctx, raw, h, layer, info);
-      if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, info.el, info.root, layer, h);
-      return outcome;
-    }
-    async function pickIviewRange(ctx, raw, h, layer, info) {
-      const parts = h.helpers.rangeDateParts(raw);
-      if (!parts) return { reason: "unsupported_control" };
-      const want = parts.map((part) => dateTarget(part, h.helpers));
-      if (want.some((part) => !part?.m || part.y < 1900 || part.y > 2100 || new Date(part.y, part.m - 1, part.d ?? 1).getMonth() !== part.m - 1)) return { reason: "invalid_date" };
-      const expected = want.map(({ y, m, d }) => `${y}-${pad2(m)}-${pad2(d || 1)}`);
-      if (expected[0] > expected[1]) return { reason: "invalid_date" };
-      const panelsOf = (popup, host2) => {
-        const range = popup.querySelector(".ivu-picker-panel-body-wrapper.ivu-date-picker-with-range");
-        const panels = Array.from(range?.querySelectorAll(".ivu-picker-panel-content-left, .ivu-picker-panel-content-right") || []).filter(host2.visible);
-        return panels.length === 2 && panels[0].matches(".ivu-picker-panel-content-left") && panels[1].matches(".ivu-picker-panel-content-right") ? panels : null;
-      };
-      const chosen = await clickRange(ctx, want, h, layer, { panelsOf, dateOnly: true });
-      if (chosen.reason) return chosen;
-      const accepted = () => {
-        const displayed = h.helpers.rangeDateParts(info.el.value);
-        return displayed?.every((value, index) => shownDate(value, "date") === expected[index]) && !calendarNear(info, h);
-      };
-      const done = await h.waitUntil(ctx, info.el.ownerDocument.documentElement, accepted, Boolean);
-      return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted, dayDefaulted: want.some((date) => !date.d) };
+    const driverDeps = () => ({
+      shown,
+      shownLayers,
+      staleLayer,
+      pickDate,
+      clickRange,
+      leaveCalendar,
+      dialogOf,
+      pressSpot,
+      press,
+      escLeaveMs: ESC_LEAVE_MS,
+      popupLeaveMs: POPUP_LEAVE_MS
+    });
+    function pickIviewDate2(ctx, raw, h, info, state) {
+      return pickIviewDate(ctx, raw, h, info, state, driverDeps());
     }
     function bossCalendar(info, h) {
       const local = Array.from(info.root.querySelectorAll(BOSS_CALENDAR)).filter(h.visible);
@@ -1269,7 +2359,7 @@
       };
       const want = [];
       want[own] = month(raw, own);
-      if (!want[own]) return { reason: isPresentDate(h.helpers.rangeDateValue?.(String(raw ?? ""), part(own)) ?? raw) ? "no_option_match" : "invalid_date" };
+      if (!want[own]) return { reason: isPresentDate2(h.helpers.rangeDateValue?.(String(raw ?? ""), part(own)) ?? raw) ? "no_option_match" : "invalid_date" };
       const partner = ctx.options.range?.entry?.root === root ? ctx.options.range : null;
       want[other] = partner?.value != null ? month(partner.value, other) : month(raw, other) !== want[own] ? month(raw, other) : "";
       if (want[0] && want[1] && want[0] > want[1]) return { reason: "invalid_date" };
@@ -1335,12 +2425,12 @@
       return { accepted: () => periodText(label(own)) === want[own] };
     }
     async function pickPresent(ctx, h, layer, info) {
-      const marks = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && isPresentDate(el.textContent) && !Array.from(el.children).some((child) => isPresentDate(child.textContent)));
+      const marks = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && isPresentDate2(el.textContent) && !Array.from(el.children).some((child) => isPresentDate2(child.textContent)));
       if (marks.length !== 1) return { reason: "no_option_match" };
       const target = marks[0].closest("label") || marks[0];
       const reason = h.click(optionTarget(target), ctx, true);
       if (reason) return { reason };
-      const accepted = () => info.library === "boss-date" ? isPresentDate(info.el.value) && (!layer.isConnected || !h.visible(layer)) : (selectedTexts(info) || []).some(isPresentDate) || isChecked(target);
+      const accepted = () => info.library === "boss-date" ? isPresentDate2(info.el.value) && (!layer.isConnected || !h.visible(layer)) : (selectedTexts(info) || []).some(isPresentDate2) || isChecked(target);
       const done = await h.waitUntil(ctx, info.el.ownerDocument.documentElement, accepted, Boolean);
       return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
     }
@@ -1351,7 +2441,7 @@
       ctx.popup = layer;
       const current = () => {
         if (info.library !== "boss-date" && layer.isConnected && h.visible(layer)) return layer;
-        const again = info.library === "boss-date" ? bossCalendar(info, h) : info.library === "fusion" ? fusionDatePanel(info, h) : calendarNear(info, h);
+        const again = info.library === "boss-date" ? bossCalendar(info, h) : info.library === "fusion" ? fusionDatePanel(info, h, staleLayer) : calendarNear(info, h);
         if (again) {
           layer = again;
           info.popup = again;
@@ -1360,7 +2450,7 @@
         return again;
       };
       raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
-      if (isPresentDate(raw)) return pickPresent(ctx, h, layer, info);
+      if (isPresentDate2(raw)) return pickPresent(ctx, h, layer, info);
       const target = dateTarget(raw, h.helpers);
       if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
       let emptySince, sawContent = false;
@@ -1378,7 +2468,7 @@
         emptySince ??= Date.now();
         return Date.now() - emptySince >= 500;
       };
-      const shown2 = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), ready, 1500);
+      const shown2 = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), ready, 1500);
       if (shown2.reason) return { reason: shown2.reason === "verification_timeout" ? "unsupported_control" : shown2.reason };
       let view = shown2.value;
       const mode = view.mode;
@@ -1417,11 +2507,11 @@
           const prefix = /^([A-Za-z][\w-]*)-calendar-input$/.exec(token)?.[1];
           return Boolean(prefix && input.closest(`.${prefix}-calendar`));
         });
-        const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), caughtUp, TYPED_DATE_MS) : {};
+        const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), caughtUp, TYPED_DATE_MS) : {};
         if (caught.reason && caught.reason !== "verification_timeout") return { reason: caught.reason };
         const stopped = h.stop(ctx, true);
         if (stopped) return { reason: stopped };
-        const still = caught.reason ? current() && calendarView(layer, h) : null;
+        const still = caught.reason ? current() && calendarView(layer, h, info) : null;
         if (!caught.reason || !(still && (still.headYear && still.headMonth || still.picked.length))) {
           const View = doc.defaultView;
           if (input.isConnected) for (const type of ["keydown", "keypress", "keyup"]) input.dispatchEvent(new View.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
@@ -1433,7 +2523,7 @@
       }
       for (let step = 0; step < 40; step++) {
         if (!current()) return missed();
-        view = calendarView(layer, h);
+        view = calendarView(layer, h, info);
         let node = null, last = false;
         if (view.mode === "date") {
           if (view.headYear === want.y && view.headMonth === want.m) {
@@ -1458,7 +2548,7 @@
         if (!node) return { reason: "no_option_match" };
         const looks = () => {
           if (!current()) return null;
-          const seen = calendarView(layer, h);
+          const seen = calendarView(layer, h, info);
           return [
             seen.dayCells,
             seen.months.length,
@@ -1489,267 +2579,11 @@
       if (done.reason) return done.reason === "verification_timeout" ? missed() : { reason: done.reason };
       return { accepted, dayDefaulted };
     }
-    const FUSION_DATE_PANELS = ".next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body";
-    function fusionDatePanel(info, h) {
-      const doc = info.el.ownerDocument;
-      const layers = Array.from(doc.querySelectorAll(FUSION_DATE_PANELS)).filter((node) => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info));
-      const outer = layers.filter((node) => !layers.some((other) => other !== node && other.contains(node)));
-      if (outer.length === 1) return outer[0];
-      if (outer.length > 1) return null;
-      const overlays = Array.from(doc.querySelectorAll(".next-overlay-inner, .next-overlay-wrapper")).filter((node) => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info) && !node.contains(info.root) && Boolean(node.querySelector(".next-calendar, .next-calendar2, .next-date-picker-panel-input, .next-month-picker-panel-input, .next-year-picker-panel-input, .next-range-picker-panel-input, .next-date-picker2-panel-input, .next-range-picker2-panel-input")));
-      const outerOverlays = overlays.filter((node) => !overlays.some((other) => other !== node && other.contains(node)));
-      return outerOverlays.length === 1 ? outerOverlays[0] : null;
+    function pickFusionDate2(ctx, raw, h) {
+      return pickFusionDate(ctx, raw, h, driverDeps());
     }
-    function fusionConfirmButton(layer, h) {
-      const footer = layer.querySelector(".next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer, .next-range-picker2-footer");
-      if (!footer || !h.visible(footer)) return null;
-      const buttons = Array.from(footer.querySelectorAll('button, [role="button"]')).filter((btn) => h.visible(btn) && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" && CONFIRM_TEXT.test(trim(btn.textContent).replace(/\s/g, "")));
-      return buttons.length === 1 ? buttons[0] : null;
-    }
-    function fusionDateMode(root, layer, placeholder = "", hintMode = "") {
-      const ph = String(placeholder || "").trim();
-      if (/^y{4}\s*[-/.]\s*m{1,2}\s*[-/.]\s*d{1,2}$/i.test(ph)) return "date";
-      if (/^y{4}\s*[-/.]\s*m{1,2}$/i.test(ph)) return "month";
-      if (/^y{4}$/i.test(ph)) return "year";
-      const hasShown = (selector) => Boolean(layer && Array.from(layer.querySelectorAll(selector)).some(shown));
-      if (hintMode === "year" || root?.matches?.(".next-year-picker, .next-date-picker2-year") || layer?.matches?.(".next-year-picker-body, .next-year-picker-panel") || hasShown(".next-calendar2-panel-year")) return "year";
-      if (hintMode === "month" || root?.matches?.(".next-month-picker, .next-date-picker2-month") || layer?.matches?.(".next-month-picker-body, .next-month-picker-panel") || hasShown(".next-calendar2-panel-month")) return "month";
-      if (/选择?年(?:份)?$|^\s*year\s*$/i.test(ph)) return "year";
-      if (/选择?月(?:份)?$|年月|^\s*month\s*$/i.test(ph)) return "month";
-      return "date";
-    }
-    function formatFusionDate(date, mode, placeholder = "") {
-      const ph = String(placeholder || "");
-      const sep = ph.includes("/") ? "/" : ph.includes(".") ? "." : "-";
-      if (mode === "year") return String(date.y);
-      if (mode === "month") return `${date.y}${sep}${pad2(date.m)}`;
-      return `${date.y}${sep}${pad2(date.m)}${sep}${pad2(date.d || 1)}`;
-    }
-    function pressEnter(input) {
-      const View = input?.ownerDocument?.defaultView;
-      if (!View?.KeyboardEvent) return;
-      for (const type of ["keydown", "keypress", "keyup"]) {
-        input.dispatchEvent(new View.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      }
-    }
-    function ensureFocus(el, h) {
-      let entered = false;
-      const seen = () => {
-        entered = true;
-      };
-      el.addEventListener("focusin", seen, true);
-      try {
-        h.focus(el);
-      } finally {
-        el.removeEventListener("focusin", seen, true);
-      }
-      const View = el.ownerDocument?.defaultView;
-      if (!entered && View?.FocusEvent) {
-        el.dispatchEvent(new View.FocusEvent("focus"));
-        el.dispatchEvent(new View.FocusEvent("focusin", { bubbles: true }));
-      }
-    }
-    function ensureBlur(el, h) {
-      let left = false;
-      const seen = () => {
-        left = true;
-      };
-      el.addEventListener("focusout", seen, true);
-      try {
-        h.blur(el);
-      } finally {
-        el.removeEventListener("focusout", seen, true);
-      }
-      const View = el.ownerDocument?.defaultView;
-      if (!left && View?.FocusEvent) {
-        el.dispatchEvent(new View.FocusEvent("blur"));
-        el.dispatchEvent(new View.FocusEvent("focusout", { bubbles: true }));
-      }
-    }
-    const fusionYield = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
-    async function typeFusionPanelInput(ctx, input, formatted, h, { clickFirst = true, blurAfter = true } = {}) {
-      const stopped = h.stop(ctx, true);
-      if (stopped) return stopped;
-      if (clickFirst) {
-        const clicked = h.click(input, ctx);
-        if (clicked) return clicked;
-      }
-      if (!input.isConnected) return "element_disconnected";
-      ensureFocus(input, h);
-      await fusionYield(30);
-      const afterFocus = h.stop(ctx, true);
-      if (afterFocus) return afterFocus;
-      if (!input.isConnected) return "element_disconnected";
-      h.write(input, formatted, ctx);
-      h.input(input);
-      await fusionYield(30);
-      const afterWrite = h.stop(ctx, true);
-      if (afterWrite) return afterWrite;
-      if (input.isConnected && !fusionOverlayClosing(input) && trim(input.value) !== trim(formatted)) {
-        ensureFocus(input, h);
-        await fusionYield(30);
-        const afterRetryFocus = h.stop(ctx, true);
-        if (afterRetryFocus) return afterRetryFocus;
-        if (!input.isConnected) return "element_disconnected";
-        h.write(input, formatted, ctx);
-        h.input(input);
-        await fusionYield(30);
-        const afterRetryWrite = h.stop(ctx, true);
-        if (afterRetryWrite) return afterRetryWrite;
-      }
-      if (input.isConnected && !fusionOverlayClosing(input)) {
-        pressEnter(input);
-        await fusionYield(30);
-      }
-      const afterEnter = h.stop(ctx, true);
-      if (afterEnter) return afterEnter;
-      if (blurAfter && input.isConnected && h.visible(input) && !fusionOverlayClosing(input)) {
-        const active = input.ownerDocument.activeElement;
-        const movedToSibling = active && active !== input && Boolean(active.closest?.(".next-range-picker-panel-input"));
-        if (!movedToSibling) {
-          ensureBlur(input, h);
-          await fusionYield(30);
-        }
-      }
-      return h.stop(ctx, true);
-    }
-    async function pickFusionDate(ctx, raw, h) {
-      const el = ctx.el, doc = el.ownerDocument, root = ctx.entry.root;
-      raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
-      if (isPresentDate(raw)) return { reason: "no_option_match" };
-      const target = dateTarget(raw, h.helpers);
-      if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
-      const info = { el, root, library: "fusion", before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
-      let layer = fusionDatePanel(info, h);
-      if (!layer) {
-        const reason = h.click(el, ctx);
-        if (reason) return { reason };
-        const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
-        if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
-        layer = opened.value;
-      }
-      ctx.observed = { ...ctx.observed, library: "fusion", popupRole: "calendar" };
-      ctx.popup = layer;
-      info.popup = layer;
-      const closed = () => fusionLayerClosed(layer, h);
-      const cleanup = async (outcome2) => {
-        if (outcome2.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, el, root, layer, h);
-        return outcome2;
-      };
-      if (Array.from(layer.querySelectorAll(".next-time-picker-panel, .next-date-picker-panel-input-time")).some(h.visible)) {
-        return cleanup({ reason: "unsupported_control" });
-      }
-      const panelInput = Array.from(layer.querySelectorAll(".next-date-picker-panel-input input, .next-month-picker-panel-input input, .next-year-picker-panel-input input")).find((node) => h.visible(node) && !node.readOnly && !node.disabled);
-      if (panelInput) {
-        const ph = panelInput.getAttribute("placeholder") || "";
-        const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
-        if (mode !== "year" && !target.m) return cleanup({ reason: "invalid_date" });
-        const formatted = formatFusionDate(target, mode, ph);
-        const expected = mode === "year" ? String(target.y) : mode === "month" ? `${target.y}-${pad2(target.m)}` : `${target.y}-${pad2(target.m)}-${pad2(target.d || 1)}`;
-        const dayDefaulted = mode === "date" && !target.d;
-        const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
-        if (err) return cleanup({ reason: err });
-        const read = (text) => shownDate(h.helpers.numericDateText?.(text) ?? text, mode);
-        const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h) || read(el.value) === expected, Boolean, 300);
-        if (ready.reason && ready.reason !== "verification_timeout") return cleanup({ reason: ready.reason });
-        if (!closed()) {
-          const confirm = fusionConfirmButton(layer, h);
-          if (confirm) {
-            const why = h.click(confirm, ctx, true);
-            if (why) return cleanup({ reason: why });
-          } else if (read(el.value) === expected) {
-            await leaveCalendar(ctx, panelInput.isConnected ? panelInput : el, root, layer, h);
-          }
-        }
-        const done = await h.waitUntil(ctx, doc.documentElement, () => read(el.value) === expected && closed(), Boolean);
-        if (done.reason) return cleanup({ reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason });
-        return { accepted: () => read(el.value) === expected, expected, mode, dayDefaulted };
-      }
-      const outcome = await pickDate(ctx, raw, h, layer, info);
-      return cleanup(outcome);
-    }
-    async function pickFusionRange(ctx, want, boxes, h) {
-      const doc = ctx.el.ownerDocument, root = ctx.entry.root;
-      const info = { el: boxes[0], root, library: "fusion", before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
-      let layer = fusionDatePanel(info, h);
-      if (!layer) {
-        const reason = h.click(boxes[0], ctx);
-        if (reason) return { reason };
-        const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
-        if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
-        layer = opened.value;
-      }
-      ctx.observed = { ...ctx.observed, library: "fusion", popupRole: "calendar" };
-      ctx.popup = layer;
-      info.popup = layer;
-      const closed = () => fusionLayerClosed(layer, h);
-      const cleanup = async (outcome2) => {
-        if (outcome2.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, boxes[0], root, layer, h);
-        return outcome2;
-      };
-      if (Array.from(layer.querySelectorAll(".next-time-picker-panel, .next-range-picker-panel-input-start-time, .next-range-picker-panel-input-end-time")).some(h.visible)) {
-        return cleanup({ reason: "unsupported_control" });
-      }
-      const rangePanelInput = (index) => {
-        const specific = layer.querySelector(index === 0 ? ".next-range-picker-panel-input-start-date input" : ".next-range-picker-panel-input-end-date input");
-        if (specific && h.visible(specific) && !specific.readOnly && !specific.disabled) return specific;
-        const inputs = Array.from(layer.querySelectorAll(".next-range-picker-panel-input input")).filter((node) => h.visible(node) && !node.readOnly && !node.disabled);
-        return inputs.length === 2 ? inputs[index] : null;
-      };
-      if (rangePanelInput(0) && rangePanelInput(1)) {
-        const modes = ["date", "date"];
-        for (let i = 0; i < 2; i += 1) {
-          const panelInput = rangePanelInput(i);
-          if (!panelInput) return cleanup({ reason: "element_disconnected" });
-          const ph = panelInput.getAttribute("placeholder") || "";
-          const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
-          modes[i] = mode;
-          const formatted = formatFusionDate(want[i], mode, ph);
-          const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
-          if (err) return cleanup({ reason: err });
-        }
-        const matchesEnd = (index) => {
-          const mode = modes[index];
-          const date = want[index];
-          const expected = mode === "year" ? String(date.y) : mode === "month" ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
-          return shownDate(h.helpers.numericDateText?.(boxes[index].value) ?? boxes[index].value, mode) === expected;
-        };
-        const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h), Boolean, 400);
-        if (ready.reason && ready.reason !== "verification_timeout") return cleanup({ reason: ready.reason });
-        if (!closed()) {
-          const confirm = fusionConfirmButton(layer, h);
-          if (confirm) {
-            const why = h.click(confirm, ctx, true);
-            if (why) return cleanup({ reason: why });
-          } else if (matchesEnd(0) && matchesEnd(1)) {
-            await leaveCalendar(ctx, boxes[0], root, layer, h);
-          }
-        }
-        const done = await h.waitUntil(ctx, doc.documentElement, closed, Boolean);
-        if (done.reason) return cleanup({ reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason });
-        if (!matchesEnd(0) || !matchesEnd(1)) {
-          const settled = await h.waitUntil(ctx, doc.documentElement, () => matchesEnd(0) && matchesEnd(1), Boolean, 100);
-          if (settled.reason) return cleanup({ reason: settled.reason === "verification_timeout" ? "selection_not_committed" : settled.reason });
-        }
-        return {};
-      }
-      let outcome;
-      try {
-        outcome = await clickRange(ctx, want, h, layer, { confirmOf: fusionConfirmButton });
-      } catch {
-        outcome = { reason: "operation_failed" };
-      }
-      return cleanup(outcome);
-    }
-    function rangePanels(layer, h) {
-      const tables = Array.from(layer.querySelectorAll("table")).filter((table) => h.visible(table));
-      if (tables.length !== 2) return null;
-      const panelOf = (table, other) => {
-        let node = table;
-        while (node.parentElement && node.parentElement !== layer && !node.parentElement.contains(other)) node = node.parentElement;
-        return node;
-      };
-      return [panelOf(tables[0], tables[1]), panelOf(tables[1], tables[0])];
+    function pickFusionRange2(ctx, want, boxes, h) {
+      return pickFusionRange(ctx, want, boxes, h, driverDeps());
     }
     async function pickRange(ctx, want, boxes, h) {
       const doc = ctx.el.ownerDocument;
@@ -1769,10 +2603,10 @@
       if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, boxes[0], ctx.entry.root, layer, h);
       return outcome;
     }
-    async function clickRange(ctx, want, h, layer, { panelsOf = rangePanels, dateOnly = false, confirmOf = null } = {}) {
+    async function clickRange(ctx, want, h, layer, { panelsOf = rangePanels, dateOnly = false, confirmOf = null, parseView = calendarView } = {}) {
       const doc = ctx.el.ownerDocument;
       const panels = () => layer.isConnected && h.visible(layer) ? panelsOf(layer, h) : null;
-      const views = () => panels()?.map((panel) => ({ panel, view: calendarView(panel, h) })) || null;
+      const views = () => panels()?.map((panel) => ({ panel, view: parseView(panel, h) })) || null;
       if (Array.from(layer.querySelectorAll('[class*="time-picker" i], [class*="time-header" i]')).some(h.visible)) return { reason: "unsupported_control" };
       const ready = (seen) => Boolean(seen && (dateOnly ? seen.every(({ view }) => view.dayCells >= 28) : seen[0].view.dayCells >= 28 || seen[0].view.months.length >= 12));
       const shown2 = await h.waitUntil(ctx, doc.documentElement, views, ready, 1500);
@@ -1795,7 +2629,7 @@
           const diff = Math.abs(goal - at(moving.view));
           const levels = mode === "month" ? ["year"] : diff >= 12 ? ["year", "month"] : ["month"];
           const pick = (view) => levels.map((level) => view.button(level, dir)).find(Boolean);
-          const button = pick(moving.view) || pick(calendarView(layer, h));
+          const button = pick(moving.view) || pick(parseView(layer, h));
           if (!button) return { reason: "no_option_match" };
           const before = signature();
           const reason2 = h.click(button, ctx);
@@ -1826,6 +2660,9 @@
       return Boolean(layer?.isConnected && h.visible(layer));
     }
     async function leaveCalendar(ctx, el, root, layer, h) {
+      if (fusionDriver.matchesPopup(layer) || fusionDriver.detect(root, { includeDisabled: true })) {
+        return await dismissFusionLayer(ctx, el, root, layer, h, driverDeps());
+      }
       const doc = el.ownerDocument, gone = () => fusionLayerClosed(layer, h);
       if (gone()) return;
       const dialog = dialogOf(root);
@@ -1858,7 +2695,7 @@
       return added.length === 1 && added[0].matches(".el-select__popper, .el-select-dropdown, .el-cascader__dropdown");
     }
     function clickTrigger(ctx, info, h) {
-      const trigger = info.cascade ? info.el : info.library === "antd" ? info.root.querySelector(antd(info.root, ".ant-select-selector, .ant-select-content, .ant-select-selection")) || info.root : info.library === "element" ? info.root.querySelector(".el-select__wrapper, .el-input") || info.root : info.library === "fusion" ? info.root.querySelector(".next-select-inner, .next-input") || info.root : info.library === "arco" ? info.root.querySelector(".arco-select-view") || info.root : info.combo;
+      const trigger = info.cascade ? info.el : info.library === "antd" ? info.root.querySelector(antd(info.root, ".ant-select-selector, .ant-select-content, .ant-select-selection")) || info.root : info.library === "element" ? info.root.querySelector(".el-select__wrapper, .el-input") || info.root : info.library === "fusion" ? fusionTrigger(info) : info.library === "iview" ? iviewSelectTrigger(info) : info.library === "arco" ? info.root.querySelector(".arco-select-view") || info.root : info.combo;
       if (info.library === "element" && !info.cascade) {
         const MouseEventCtor = info.el.ownerDocument.defaultView?.MouseEvent;
         if (typeof MouseEventCtor !== "function") return h.click(trigger, ctx);
@@ -1880,7 +2717,7 @@
       if (iviewPicker) {
         info.root = iviewPicker;
         info.library = "iview";
-        return await pickIviewDate(ctx, raw, h, info, state);
+        return await pickIviewDate2(ctx, raw, h, info, state);
       }
       info.requireCommitSignal = info.library === "aria" && ctx.startedEditable;
       info.requireCascadeSignal = info.library === "element" && info.cascade && ctx.startedEditable;
@@ -1914,7 +2751,7 @@
       state.safeSearch = safeSearch;
       if (info.library === "hc") return pickHcSelector(ctx, desired[0], h, info, state);
       if (info.library === "yui") return await pickYui(ctx, desired[0], h, info, state);
-      const dateWanted = info.library === "generic" && !info.cascade && (ctx.kind === "date" || DATE_VALUE.test(desired[0]) || isPresentDate(desired[0]));
+      const dateWanted = info.library === "generic" && !info.cascade && (ctx.kind === "date" || DATE_VALUE.test(desired[0]) || isPresentDate2(desired[0]));
       const firstDate = h.helpers.rangeDateParts?.(desired[0])?.[0] ?? desired[0];
       const calendarWanted = dateWanted || info.library === "generic" && !info.cascade && DATE_VALUE.test(h.helpers.numericDateText?.(firstDate) ?? firstDate);
       const bossLabel = String(ctx.entry?.binding?.label || "").trim();
@@ -1972,7 +2809,7 @@
       const initiallyOwned = ownedPopup(info, h.visible);
       const ariaInput = info.library === "aria" && !info.cascade && initiallyOwned.hasIds ? queryInput(info) : null;
       const ariaTypeAhead = ariaInput && [info.combo, ariaInput].some((node) => ["list", "both"].includes(node.getAttribute("aria-autocomplete"))) ? ariaInput : null;
-      const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList() || info.library === "boss" && info.root.classList.contains("ui-select-visible");
+      const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList() || info.library === "boss" && info.root.classList.contains("ui-select-visible") || info.library === "iview" && iviewSelectOpen(info.root);
       const beforeDialogs = !alreadyOpen && !calendarWanted && !info.freeText ? new Set(visibleDialogs(info, h)) : null;
       state.clickedAt = Date.now();
       if (!alreadyOpen) {
@@ -1981,6 +2818,7 @@
       }
       const findOpened = () => {
         if (info.library === "boss") return bossPopup(info, h);
+        if (info.library === "iview") return iviewSelectPopup(info, h, staleLayer);
         if (info.library === "generic") {
           if (isUdSelect(info)) {
             const ud = udPopup(info, h);
@@ -2043,7 +2881,7 @@
         }
         typedAt = Date.now();
       };
-      const typeInto = info.library === "boss" ? info.combo.querySelector("input.ui-select-input") : info.library === "generic" || info.freeText ? info.el : ariaTypeAhead ? ariaTypeAhead : ["antd", "element", "fusion"].includes(info.library) && !info.cascade && !info.root.matches(antd(info.root, ".ant-select-auto-complete, .ant-select-combobox, .next-select-auto-complete")) ? Array.from(info.root.querySelectorAll("input")).find((input) => safeSearch(input) && h.visible(input)) : null;
+      const typeInto = info.library === "boss" ? info.combo.querySelector("input.ui-select-input") : info.library === "generic" || info.freeText ? info.el : ariaTypeAhead ? ariaTypeAhead : ["antd", "element", "fusion"].includes(info.library) && !info.cascade && !antdAutoComplete(info) && !fusionAutoComplete(info) ? Array.from(info.root.querySelectorAll("input")).find((input) => safeSearch(input) && h.visible(input)) : null;
       if (typeInto && !dateWanted && opened.reason === "verification_timeout" && safeSearch(typeInto) && h.visible(typeInto)) {
         for (const query of searchPlan(desired[0]).queries) {
           if (opened.reason !== "verification_timeout" || !typeInto.isConnected || !safeSearch(typeInto) || !h.visible(typeInto)) break;
@@ -2099,7 +2937,7 @@
       const candidates = info.library === "generic" ? [...ctx.popup.querySelectorAll("input"), info.combo, ...info.root.querySelectorAll("input")] : [info.combo, ...info.root.querySelectorAll("input"), ...popup.querySelectorAll("input")];
       const linkedSearch = ariaTypeAhead && safeSearch(ariaTypeAhead) && h.visible(ariaTypeAhead) ? ariaTypeAhead : null;
       const searchInput = linkedSearch || candidates.find((input) => safeSearch(input) && h.visible(input) && (info.library !== "boss" || input.matches("input.ui-select-input, .select-dropdown-search input")));
-      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || info.library === "element" && info.root.contains(searchInput) && safeSearch(searchInput) || info.library === "fusion" && info.root.contains(searchInput) && safeSearch(searchInput) && (info.root.matches(".next-has-search, .next-select-auto-complete, .next-select-tag") || !info.root.matches(".next-no-search")) || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || info.root.matches(antd(info.root, ".ant-select-show-search")) || Boolean(info.root.querySelector(".el-select__wrapper.is-filterable")));
+      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || info.library === "element" && info.root.contains(searchInput) && safeSearch(searchInput) || fusionIsSearchable(info, searchInput) && safeSearch(searchInput) || info.library === "iview" && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches("input.ivu-select-input") || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || info.root.matches(antd(info.root, ".ant-select-show-search")) || Boolean(info.root.querySelector(".el-select__wrapper.is-filterable")));
       let searchDone = typedFirst;
       state.searchable = Boolean(searchable || typedFirst);
       const optionKey = (option) => option.full ?? option.text;
@@ -2107,6 +2945,13 @@
       const readOptions = (level) => {
         if (info.library === "boss") {
           const current = bossPopup(info, h)?.popup;
+          if (!current) return [];
+          popup = current;
+          ctx.popup = current;
+          info.popup = current;
+        }
+        if (info.library === "iview") {
+          const current = iviewSelectPopup(info, h, staleLayer)?.popup;
           if (!current) return [];
           popup = current;
           ctx.popup = current;
@@ -2166,7 +3011,7 @@
         return h.visible(node) && !faded(node);
       });
       const loading = () => {
-        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "boss" && Array.from(popup.querySelectorAll(".ui-dropdown-loading")).some(h.visible);
+        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "iview" && iviewSelectLoading(popup, h) || info.library === "boss" && Array.from(popup.querySelectorAll(".ui-dropdown-loading")).some(h.visible);
         if (now) state.sawLoading = true;
         return now;
       };
@@ -2204,6 +3049,7 @@
       const accepted = (picking = true) => {
         if (info.library === "boss" && info.cascade && info.combo.getAttribute("aria-expanded") === "true") return false;
         if (info.library === "boss" && (info.root.classList.contains("ui-select-visible") || state.searchInput && info.combo.contains(state.searchInput) && (!bossValueInput(info)?.value || bossValueInput(info).value === bossBefore))) return false;
+        if (info.library === "iview" && !info.cascade && (iviewSelectOpen(info.root) || state.searchInput && info.combo.contains(state.searchInput) && iviewHiddenInput(info.root) && !iviewHiddenInput(info.root).value)) return false;
         const values = selectedTexts(info);
         if (dialog) {
           if (picking && dialog.isConnected && h.visible(dialog) || !values?.length || !chosenLabels.length) return false;
@@ -2830,7 +3676,7 @@
         const added = popups(doc, h.visible).filter((node) => !before.has(node) && !staleLayer(node, info));
         return added.length > 1 ? { reason: "ambiguous_popup" } : added.length === 1 ? { popup: added[0] } : null;
       };
-      const isFusionTag = info.library === "fusion" && info.root.matches(".next-select-tag");
+      const isFusionTag = fusionIsTagMode(info);
       const searchInput = () => [...info.root.querySelectorAll("input"), ...popup?.querySelectorAll("input") || []].find((node) => safeSearch(node) && h.visible(node));
       const openPopup = async (initialQuery = "") => {
         const clickedAt = Date.now();
@@ -3527,7 +4373,9 @@
               ctx.options.beforeDismiss?.();
               await dismissPickerDialog(dialog, ctx, h);
             }
-          } else if ((["generic", "element", "boss", "iview", "fusion", "aria"].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === "cascade_unsupported") && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+          } else if (info?.library === "fusion" && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+            await dismissFusionLayer(ctx, info.el, info.root, ctx.popup, h, driverDeps());
+          } else if ((["generic", "element", "boss", "iview", "aria"].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === "cascade_unsupported") && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
             const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
             const dialog = dialogOf(info.root);
             const leaveLimit = info?.library === "aria" ? Math.min(ESC_LEAVE_MS, h.timeoutMs ?? ESC_LEAVE_MS) : ESC_LEAVE_MS;
@@ -3535,7 +4383,7 @@
               const spot = pressSpot(info.root, dialog);
               if (spot) press(spot);
             } else {
-              (info.library === "boss" ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+              (["boss", "iview"].includes(info.library) ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
               const left = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h), Boolean, leaveLimit);
               if (left.reason === "verification_timeout" && !fusionLayerClosed(layer, h) && !h.stop(ctx)) press(doc.body);
             }
@@ -3584,8 +4432,8 @@
       pickRange,
       leaveRange,
       pickBossDate,
-      pickFusionDate,
-      pickFusionRange,
+      pickFusionDate: pickFusionDate2,
+      pickFusionRange: pickFusionRange2,
       matchOption: match,
       sameOption,
       dismissLayer: leaveCalendar,
@@ -4181,8 +5029,8 @@
               defaultedDay = Boolean(dateRetry.dayDefaulted);
             } else if (deps.parseDateText) {
               const sourceDate = deps.parseDateText(value);
-              const shownDate = deps.parseDateText(current);
-              defaultedDay = Boolean(sourceDate && !sourceDate.d && shownDate?.d);
+              const shownDate2 = deps.parseDateText(current);
+              defaultedDay = Boolean(sourceDate && !sourceDate.d && shownDate2?.d);
             } else {
               defaultedDay = Boolean(dateRetry.dayDefaulted && dateParts(current)?.d);
             }
@@ -4632,9 +5480,9 @@
           for (const node of watched) for (const type2 of ["input", "change", "keydown", "pointerdown"]) node.removeEventListener?.(type2, track, true);
         }
       }
-      const dateHint = (ctx) => [ctx.entry?.binding?.label, ctx.el?.getAttribute?.("placeholder"), ctx.el?.getAttribute?.("aria-label")].filter(Boolean).join(" ");
+      const dateHint2 = (ctx) => [ctx.entry?.binding?.label, ctx.el?.getAttribute?.("placeholder"), ctx.el?.getAttribute?.("aria-label")].filter(Boolean).join(" ");
       const presentHint = (ctx) => {
-        const base = dateHint(ctx);
+        const base = dateHint2(ctx);
         if (helpers?.spanSide?.(base)) return base;
         const part = ctx.entry?.binding?.rangePart || ctx.entry?.rangePart || "";
         return part ? `${base} ${part}`.trim() : base;
@@ -4651,7 +5499,7 @@
           idAttr: ctx.el?.getAttribute?.("id") || ""
         };
         if (helpers?.askedSpanSide) return helpers.askedSpanSide(field) === "end";
-        return helpers?.spanSide?.(dateHint(ctx)) === "end";
+        return helpers?.spanSide?.(dateHint2(ctx)) === "end";
       };
       const isPresentTarget = (ctx, raw) => {
         const value = helpers?.rangeDateValue?.(raw, presentHint(ctx)) ?? raw;
@@ -4815,7 +5663,7 @@
         const ranged = boxes ? await operateRange(ctx, raw, boxes) : null;
         if (ranged && !ranged.single) return ranged;
         if (ranged?.single && !editablePicker(ctx)) focus(ctx.el);
-        raw = helpers?.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
+        raw = helpers?.rangeDateValue?.(raw, dateHint2(ctx)) ?? raw;
         if (["date", "month", "datetime-local", "time", "week"].includes(ctx.el.type)) {
           const expected = helpers?.normalizeDateValue?.(raw, ctx.el.type) ?? String(raw ?? "");
           const ok = ctx.el.type === "date" ? /^\d{4}-\d{2}-\d{2}$/.test(expected) && Boolean(dateParts(expected)?.d) : ctx.el.type === "month" ? /^\d{4}-\d{2}$/.test(expected) && Boolean(dateParts(expected)) : ctx.el.type === "datetime-local" ? /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(expected) && Boolean(dateParts(expected.slice(0, 10))?.d) : ctx.el.type === "time" ? /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(expected) : validIsoWeek(expected);
@@ -4980,8 +5828,8 @@
         const boxes = Array.from(root.querySelectorAll("input")).filter((box) => !["hidden", "checkbox", "radio"].includes(box.type) && visible(box));
         return boxes.length === 2 && boxes.includes(ctx.el) ? boxes : null;
       }
-      const pad2 = (value) => String(value).padStart(2, "0");
-      const dateInputValue = (date, mode) => mode === "month" ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
+      const pad22 = (value) => String(value).padStart(2, "0");
+      const dateInputValue = (date, mode) => mode === "month" ? `${date.y}-${pad22(date.m)}` : `${date.y}-${pad22(date.m)}-${pad22(date.d || 1)}`;
       function dateParts(value) {
         const text2 = String(value ?? "").trim();
         const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers?.normalizeDateValue?.(text2, "date") ?? text2);
@@ -5065,7 +5913,7 @@
               ctx.observed = { library: "antd", popupRole: "calendar" };
             }
             if (popup.querySelector(antd(popup, ".ant-picker-time-panel"))) return { reason: "unsupported_control" };
-            const one = await antDatePick(ctx, `${want[index].y}-${pad2(want[index].m)}-${pad2(want[index].d || 1)}`, popup, true);
+            const one = await antDatePick(ctx, `${want[index].y}-${pad22(want[index].m)}-${pad22(want[index].d || 1)}`, popup, true);
             if (one.reason) return one;
             if (index === 0 && want[1]) {
               const turned = await waitUntil(ctx, doc.documentElement, () => !visible(popup) || active(boxes[1]), Boolean);
@@ -5373,192 +6221,6 @@
     scope2.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)), DATE_DEBOUNCE_WAIT_MS };
   }
 
-  // src/controls/core/driver.js
-  var EVIDENCE_TIERS = Object.freeze({
-    OWNED: "owned-structure",
-    WIRED_ARIA: "wired-aria",
-    GENERIC: "generic"
-  });
-  var EVIDENCE_TIER_ORDER = Object.freeze([
-    EVIDENCE_TIERS.OWNED,
-    EVIDENCE_TIERS.WIRED_ARIA,
-    EVIDENCE_TIERS.GENERIC
-  ]);
-  var VALID_TIERS = new Set(EVIDENCE_TIER_ORDER);
-  var CONTROL_KINDS = Object.freeze([
-    "text",
-    "textarea",
-    "native-select",
-    "radio",
-    "checkbox",
-    "date",
-    "custom-select",
-    "cascader",
-    "contenteditable"
-  ]);
-  var VALID_KINDS = new Set(CONTROL_KINDS);
-  var FAILURE_REASONS = Object.freeze({
-    AMBIGUOUS_CONTROL: "ambiguous_control",
-    UNSUPPORTED_CONTROL: "unsupported_control",
-    DISABLED_CONTROL: "disabled_control",
-    NO_OPTION_MATCH: "no_option_match",
-    OPTIONS_NOT_RENDERED: "options_not_rendered",
-    SELECTION_NOT_COMMITTED: "selection_not_committed",
-    VALUE_REVERTED: "value_reverted",
-    VALUE_NOT_COMMITTED: "value_not_committed",
-    VALUE_CHANGED: "value_changed",
-    ELEMENT_DISCONNECTED: "element_disconnected",
-    CANCELLED: "cancelled",
-    POPUP_NOT_OPENED: "popup_not_opened",
-    TIMEOUT: "timeout"
-  });
-  var OPTIONAL_DRIVER_METHODS = Object.freeze([
-    "describe",
-    "read",
-    "operate",
-    "cleanup",
-    "matchesPopup",
-    "parseCalendarView"
-  ]);
-  var DRIVER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
-  var ALWAYS_FORBIDDEN_INPUT_TYPES = /* @__PURE__ */ new Set([
-    "password",
-    "file",
-    "hidden",
-    "submit",
-    "reset",
-    "image"
-  ]);
-  var POPUP_HASPOPUP_VALUES = /* @__PURE__ */ new Set([
-    "true",
-    "listbox",
-    "tree",
-    "grid",
-    "dialog",
-    "menu"
-  ]);
-  function isElementNode(node) {
-    return Boolean(
-      node && typeof node === "object" && node.nodeType === 1 && typeof node.tagName === "string"
-    );
-  }
-  function safeMatches(node, selector) {
-    if (typeof node.matches !== "function") return false;
-    try {
-      return Boolean(node.matches(selector));
-    } catch {
-      return false;
-    }
-  }
-  function hasExplicitPopupTrigger(node) {
-    const role = String(node.getAttribute?.("role") || "").trim().toLowerCase();
-    if (role === "combobox") return true;
-    const hasPopup = String(node.getAttribute?.("aria-haspopup") || "").trim().toLowerCase();
-    return POPUP_HASPOPUP_VALUES.has(hasPopup);
-  }
-  function isDisabledControl(node) {
-    if (!isElementNode(node)) return false;
-    if (Boolean(node.disabled)) return true;
-    if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
-    if (safeMatches(node, ":disabled")) return true;
-    for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
-      if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
-        return true;
-      }
-    }
-    return false;
-  }
-  function isForbiddenControl(node, { includeDisabled = true } = {}) {
-    if (!isElementNode(node)) return true;
-    const tag = node.tagName.toUpperCase();
-    if (tag === "INPUT") {
-      const rawType = node.getAttribute?.("type") ?? node.type ?? "text";
-      const type = String(rawType).trim().toLowerCase();
-      if (ALWAYS_FORBIDDEN_INPUT_TYPES.has(type)) return true;
-      if (type === "button" && !hasExplicitPopupTrigger(node)) return true;
-    } else if (tag === "BUTTON") {
-      const rawAttr = node.getAttribute?.("type");
-      const attrType = rawAttr == null ? "" : String(rawAttr).trim().toLowerCase();
-      const propType = typeof node.type === "string" ? node.type.trim().toLowerCase() : "";
-      const effectiveType = propType || (attrType === "button" || attrType === "submit" || attrType === "reset" ? attrType : "submit");
-      if (effectiveType !== "button") return true;
-      if (!hasExplicitPopupTrigger(node)) return true;
-    }
-    if (includeDisabled && isDisabledControl(node)) return true;
-    return false;
-  }
-  function validateDriver(driver) {
-    if (!driver || typeof driver !== "object" || Array.isArray(driver)) {
-      throw new TypeError("ControlDriver must be a non-null plain object");
-    }
-    if (typeof driver.id !== "string" || !DRIVER_ID_PATTERN.test(driver.id)) {
-      throw new TypeError(
-        `ControlDriver "id" must be a non-empty identifier matching ${DRIVER_ID_PATTERN}; got ${JSON.stringify(driver.id)}`
-      );
-    }
-    if (!Array.isArray(driver.kinds) || driver.kinds.length === 0) {
-      throw new TypeError(`ControlDriver "${driver.id}" must declare a non-empty "kinds" array`);
-    }
-    const seenKinds = /* @__PURE__ */ new Set();
-    for (const kind of driver.kinds) {
-      if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
-        throw new TypeError(
-          `ControlDriver "${driver.id}" contains an invalid kind entry ${JSON.stringify(kind)}; expected one of: ${CONTROL_KINDS.join(", ")}`
-        );
-      }
-      if (seenKinds.has(kind)) {
-        throw new TypeError(`ControlDriver "${driver.id}" declares duplicate kind "${kind}"`);
-      }
-      seenKinds.add(kind);
-    }
-    if (typeof driver.tier !== "string" || !VALID_TIERS.has(driver.tier)) {
-      throw new TypeError(
-        `ControlDriver "${driver.id}" has invalid tier ${JSON.stringify(driver.tier)}; expected one of: ${EVIDENCE_TIER_ORDER.join(", ")}`
-      );
-    }
-    if (typeof driver.detect !== "function") {
-      throw new TypeError(`ControlDriver "${driver.id}" must implement a detect(node, env) function`);
-    }
-    for (const method of OPTIONAL_DRIVER_METHODS) {
-      if (driver[method] !== void 0 && typeof driver[method] !== "function") {
-        throw new TypeError(
-          `ControlDriver "${driver.id}" optional member "${method}" must be a function when provided`
-        );
-      }
-    }
-    return driver;
-  }
-  function validateDetection(detection, driver) {
-    const prefix = driver?.id ? `ControlDriver "${driver.id}" detection` : "Control detection";
-    if (!detection || typeof detection !== "object" || Array.isArray(detection)) {
-      throw new TypeError(`${prefix} must be a non-null object or null`);
-    }
-    if (!isElementNode(detection.root)) {
-      throw new TypeError(`${prefix} must provide a DOM Element "root"`);
-    }
-    if (typeof detection.kind !== "string" || detection.kind.trim().length === 0) {
-      throw new TypeError(`${prefix} must provide a non-empty string "kind"`);
-    }
-    if (driver && Array.isArray(driver.kinds) && !driver.kinds.includes(detection.kind)) {
-      throw new TypeError(
-        `${prefix} returned undeclared kind "${detection.kind}" (declared: ${driver.kinds.join(", ")})`
-      );
-    }
-    const validEvidence = typeof detection.evidence === "string" && detection.evidence.trim().length > 0 || Array.isArray(detection.evidence) && detection.evidence.length > 0 && detection.evidence.every((item) => typeof item === "string" && item.trim().length > 0);
-    if (!validEvidence) {
-      throw new TypeError(
-        `${prefix} must provide non-empty string or string[] "evidence"`
-      );
-    }
-    if (typeof detection.disabled !== "boolean") {
-      throw new TypeError(`${prefix} must provide boolean "disabled"`);
-    }
-    if (typeof detection.multiple !== "boolean") {
-      throw new TypeError(`${prefix} must provide boolean "multiple"`);
-    }
-    return detection;
-  }
-
   // src/controls/core/registry.js
   function elementContains(container, target) {
     if (!isElementNode(container) || !isElementNode(target)) return false;
@@ -5756,6 +6418,11 @@
   initCustomControls(host);
   initControlAdapters(host);
   var defaultRegistry = createDefaultRegistry();
+  defaultRegistry.register(fusionDriver).register(iviewDriver);
+  var drivers = Object.freeze({
+    fusion: fusionDriver,
+    iview: iviewDriver
+  });
   host.ResumeProControlRegistry = Object.freeze({
     EVIDENCE_TIERS,
     EVIDENCE_TIER_ORDER,
@@ -5769,7 +6436,8 @@
     validateDetection,
     createRegistry,
     createDefaultRegistry,
-    defaultRegistry
+    defaultRegistry,
+    drivers
   });
   if (host !== scope) {
     scope.ResumeProCustomControls = host.ResumeProCustomControls;

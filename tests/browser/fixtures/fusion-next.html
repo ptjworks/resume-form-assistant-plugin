@@ -138,9 +138,6 @@ function Demo() {
           value: birthDate,
           onChange: setBirthDate,
           defaultVisibleMonth: () => moment('2000-01-01'),
-          // Workaround until src/controls/legacy/custom-controls.js leaveCalendar() handles Fusion Overlay v1's
-          // 300ms enter animation window (manager.isCurrentOverlay false until onEntered) + click outside listener.
-          popupProps: { animation: false },
         })
       ),
       e(
@@ -150,7 +147,6 @@ function Demo() {
           value: gradMonth,
           onChange: setGradMonth,
           defaultVisibleMonth: () => moment('2025-01-01'),
-          popupProps: { animation: false },
         })
       ),
       e(
@@ -160,7 +156,6 @@ function Demo() {
           value: enrollYear,
           onChange: setEnrollYear,
           defaultVisibleYear: () => moment('2025-01-01'),
-          popupProps: { animation: false },
         })
       ),
       e(
