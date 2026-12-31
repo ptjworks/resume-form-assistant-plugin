@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Mixed-Library Cross-Isolation Matrix (AntD 4 + Fusion + iView + ARIA + Decoy)</title>
+<link rel="stylesheet" href="/vendor/antd/dist/antd.min.css">
+<link rel="stylesheet" href="/vendor/@alifd/next/dist/next-noreset.min.css">
+<link rel="stylesheet" href="/vendor/view-design/dist/styles/iview.css">
+<style>
+  body { font-family: sans-serif; padding: 24px; }
+  .panel { border: 1px solid #d9d9d9; border-radius: 6px; padding: 16px; margin-bottom: 18px; }
+  .panel h2 { margin: 0 0 12px; font-size: 16px; }
+  .row { margin-bottom: 14px; display: flex; align-items: center; gap: 12px; }
+  .row > label { width: 140px; font-weight: 600; }
+  .ant-select, .ant-picker, .next-select, .next-month-picker, .ivu-date-picker { width: 250px; }
+  #aria-city-list { position: fixed; top: 320px; left: 460px; background: #fff; border: 1px solid #999; padding: 4px; z-index: 9999; }
+  #aria-city-list [role="option"] { padding: 6px 12px; cursor: pointer; }
+  pre { white-space: pre-wrap; margin-top: 16px; }
+</style>
+<script src="/vendor/react/umd/react.development.js"></script>
+<script src="/vendor/react-dom/umd/react-dom.development.js"></script>
+<script src="/vendor/moment/min/moment.min.js"></script>
+<script src="/vendor/moment/locale/zh-cn.js"></script>
+<script src="/vendor/antd/dist/antd-with-locales.min.js"></script>
+<script src="/vendor/@alifd/next/dist/next-with-locales.min.js"></script>
+<script src="/vendor/vue2/dist/vue.min.js"></script>
+<script src="/vendor/view-design/dist/iview.min.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/custom-controls.js"></script>
+<script src="/extension/control-adapters.js"></script>
+<script src="/extension/field-scan.js"></script>
+<body>
+<h1>Cross-Library Anti-Overfitting Isolation Matrix</h1>
+<p>Real AntD 4 + Fusion (@alifd/next) + iView (view-design) + ARIA combobox + decoy .next-year-btn on one page.</p>
+
+<div id="react-root"></div>
+
+<div id="vue-root" class="panel">
+  <h2>Vue 2 / iView (view-design 4.7.0)</h2>
+  <div class="row" data-control-id="iviewDate">
+    <label for="iview-date">iView 毕业日期</label>
+    <date-picker
+      id="iview-date"
+      v-model="iviewDate"
+      type="date"
+      transfer
+      :editable="false"
+      :start-date="new Date(2020, 0, 1)"
+      placeholder="请选择日期"
+    ></date-picker>
+  </div>
+</div>
+
+<div id="native-panel" class="panel">
+  <h2>Decoy &amp; ARIA Combobox</h2>
+  <div class="row" data-control-id="decoy">
+    <label>普通干扰按钮</label>
+    <button type="button" id="decoy-next-year" class="next-year-btn">下一年 decoy</button>
+    <span id="decoy-count">0</span>
+  </div>
+  <div class="row" data-control-id="ariaCity">
+    <label for="aria-city">ARIA 意向城市</label>
+    <button
+      id="aria-city"
+      type="button"
+      role="combobox"
+      aria-controls="aria-city-list"
+      aria-expanded="false"
+      aria-haspopup="listbox"
+    >请选择</button>
+  </div>
+</div>
+
+<button type="button" id="blank">空白焦点目标</button>
+<pre id="results"></pre>
+
+<script>
+const e = React.createElement;
+moment.locale('zh-cn');
+const pad = (n) => String(n).padStart(2, '0');
+const fmtMoment = (m, f) => (m && typeof m.format === 'function' ? m.format(f) : null);
+const fmtDate = (d) => {
+  if (!d) return null;
+  if (typeof d === 'string') return d || null;
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return null;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+window.__models = {
+  antdSelect: null,
+  antdDate: null,
+  fusionSelect: null,
+  fusionMonth: null,
+  iviewDate: null,
+  ariaCity: null,
+};
+
+window.__clicks = {
+  antdSelect: 0,
+  antdDate: 0,
+  fusionSelect: 0,
+  fusionMonth: 0,
+  iviewDate: 0,
+  ariaCity: 0,
+  decoy: 0,
+};
+
+function ReactPanel() {
+  const [antdSelect, setAntdSelect] = React.useState(null);
+  const [antdDate, setAntdDate] = React.useState(null);
+  const [fusionSelect, setFusionSelect] = React.useState(null);
+  const [fusionMonth, setFusionMonth] = React.useState(null);
+
+  window.__models.antdSelect = antdSelect;
+  window.__models.antdDate = fmtMoment(antdDate, 'YYYY-MM-DD');
+  window.__models.fusionSelect = fusionSelect;
+  window.__models.fusionMonth = fmtMoment(fusionMonth, 'YYYY-MM');
+
+  return e(
+    'div',
+    null,
+    e(
+      antd.ConfigProvider,
+      { locale: antd.locales.zh_CN },
+      e(
+        'div',
+        { className: 'panel' },
+        e('h2', null, 'React 17 / Ant Design 4.24.16'),
+        e(
+          'div',
+          { className: 'row', 'data-control-id': 'antdSelect' },
+          e('label', null, 'AntD 学历'),
+          e(antd.Select, {
+            id: 'antd-select',
+            value: antdSelect,
+            onChange: setAntdSelect,
+            showSearch: true,
+            placeholder: '请选择学历',
+            options: [
+              { value: 'bachelor', label: '本科' },
+              { value: 'master', label: '硕士' },
+              { value: 'phd', label: '博士' },
+            ],
+          })
+        ),
+        e(
+          'div',
+          { className: 'row', 'data-control-id': 'antdDate' },
+          e('label', null, 'AntD 出生日期'),
+          e(antd.DatePicker, {
+            id: 'antd-date',
+            value: antdDate,
+            onChange: setAntdDate,
+            inputReadOnly: true,
+            defaultPickerValue: moment('2001-01-01'),
+          })
+        )
+      )
+    ),
+    e(
+      Next.ConfigProvider,
+      { locale: Next.locales['zh-cn'] },
+      e(
+        'div',
+        { className: 'panel' },
+        e('h2', null, 'React 17 / Fusion (@alifd/next 1.27.34)'),
+        e(
+          'div',
+          { className: 'row', 'data-control-id': 'fusionSelect' },
+          e('label', null, 'Fusion 政治面貌'),
+          e(Next.Select, {
+            value: fusionSelect,
+            onChange: setFusionSelect,
+            showSearch: true,
+            placeholder: '请选择政治面貌',
+            dataSource: [
+              { value: 'party', label: '中共党员' },
+              { value: 'league', label: '共青团员' },
+              { value: 'masses', label: '群众' },
+            ],
+          })
+        ),
+        e(
+          'div',
+          { className: 'row', 'data-control-id': 'fusionMonth' },
+          e('label', null, 'Fusion 入学年月'),
+          e(Next.DatePicker.MonthPicker, {
+            value: fusionMonth,
+            onChange: setFusionMonth,
+            defaultVisibleMonth: () => moment('2025-01-01'),
+          })
+        )
+      )
+    )
+  );
+}
+
+ReactDOM.render(e(ReactPanel), document.getElementById('react-root'));
+
+const vueVm = new Vue({
+  el: '#vue-root',
+  data() {
+    return { iviewDate: '' };
+  },
+  watch: {
+    iviewDate(val) {
+      window.__models.iviewDate = fmtDate(val);
+    },
+  },
+});
+window.__vueVm = vueVm;
+
+// Wire decoy button click counter
+document.getElementById('decoy-next-year').addEventListener('click', () => {
+  window.__clicks.decoy += 1;
+  document.getElementById('decoy-count').textContent = String(window.__clicks.decoy);
+});
+
+// Wire ARIA combobox
+const ariaBtn = document.getElementById('aria-city');
+ariaBtn.addEventListener('click', () => {
+  document.getElementById('aria-city-list')?.remove();
+  ariaBtn.setAttribute('aria-expanded', 'true');
+  const popup = document.createElement('div');
+  popup.id = 'aria-city-list';
+  popup.setAttribute('role', 'listbox');
+  for (const city of ['北京', '上海', '深圳']) {
+    const opt = document.createElement('div');
+    opt.setAttribute('role', 'option');
+    opt.setAttribute('aria-selected', String(window.__models.ariaCity === city));
+    opt.textContent = city;
+    opt.addEventListener('click', () => {
+      window.__models.ariaCity = city;
+      ariaBtn.textContent = city;
+      ariaBtn.setAttribute('aria-expanded', 'false');
+      popup.hidden = true;
+    });
+    popup.appendChild(opt);
+  }
+  document.body.appendChild(popup);
+});
+ariaBtn.addEventListener('blur', () => {
+  const popup = document.getElementById('aria-city-list');
+  if (popup) popup.hidden = true;
+  ariaBtn.setAttribute('aria-expanded', 'false');
+});
+
+// Track clicks inside every control row (capture phase) so we detect ANY stray click on an unrelated control.
+for (const row of document.querySelectorAll('[data-control-id]')) {
+  const id = row.getAttribute('data-control-id');
+  if (id === 'decoy') continue;
+  row.addEventListener('click', () => {
+    window.__clicks[id] += 1;
+  }, true);
+}
+
+function visible(el) {
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function toTarget(binding, isDate) {
+  return {
+    kind: 'element',
+    element: binding.element,
+    elements: binding.elements,
+    root: binding.root,
+    controlKind: isDate ? 'date' : binding.controlKind,
+    pickerType: binding.pickerType,
+    pickerInputType: binding.pickerInputType,
+    binding,
+    hints: {},
+  };
+}
+
+function snapshotModels() {
+  window.__models.iviewDate = fmtDate(vueVm.iviewDate);
+  return { ...window.__models };
+}
+
+function snapshotClicks() {
+  return { ...window.__clicks };
+}
+
+function blurAndSettle(ms = 80) {
+  document.getElementById('blank').focus();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+window.runIsolationMatrix = async () => {
+  const operator = ResumeProControls.create();
+  const scanned = ResumeProFieldScan.scanPage(document, { isVisible: visible });
+  const findByLabel = (label) => {
+    const found = scanned.controls.find((c) => c.label === label);
+    if (!found) {
+      throw new Error('Field not scanned: ' + label + ' (have: ' + scanned.controls.map((c) => c.label).join(', ') + ')');
+    }
+    return found;
+  };
+
+  const plan = [
+    { key: 'antdSelect', label: 'AntD 学历', value: '硕士', expectedModel: 'master', isDate: false },
+    { key: 'antdDate', label: 'AntD 出生日期', value: '1998-06-17', expectedModel: '1998-06-17', isDate: true },
+    { key: 'fusionSelect', label: 'Fusion 政治面貌', value: '中共党员', expectedModel: 'party', isDate: false },
+    { key: 'fusionMonth', label: 'Fusion 入学年月', value: '2022-09', expectedModel: '2022-09', isDate: true },
+    { key: 'iviewDate', label: 'iView 毕业日期', value: '2025-06-18', expectedModel: '2025-06-18', isDate: true },
+    { key: 'ariaCity', label: 'ARIA 意向城市', value: '深圳', expectedModel: '深圳', isDate: false },
+  ];
+
+  const steps = {};
+  for (const item of plan) {
+    const beforeModels = snapshotModels();
+    const beforeClicks = snapshotClicks();
+    const target = toTarget(findByLabel(item.label), item.isDate);
+    const result = await operator.operate(target, item.value);
+    await blurAndSettle();
+    const finalCheck = operator.check(target);
+    const afterModels = snapshotModels();
+    const afterClicks = snapshotClicks();
+
+    const unrelatedMutations = {};
+    for (const [k, prevVal] of Object.entries(beforeModels)) {
+      if (k !== item.key && afterModels[k] !== prevVal) {
+        unrelatedMutations[k] = { before: prevVal, after: afterModels[k] };
+      }
+    }
+
+    const unrelatedClicks = {};
+    for (const [k, prevCount] of Object.entries(beforeClicks)) {
+      if (k !== item.key && afterClicks[k] !== prevCount) {
+        unrelatedClicks[k] = afterClicks[k] - prevCount;
+      }
+    }
+
+    steps[item.key] = {
+      result,
+      finalCheck,
+      modelValue: afterModels[item.key],
+      expectedModel: item.expectedModel,
+      unrelatedMutations,
+      unrelatedClicks,
+    };
+  }
+
+  const summary = {
+    steps,
+    finalModels: snapshotModels(),
+    decoyClicks: window.__clicks.decoy,
+    scan: scanned.controls.map((c) => ({
+      label: c.label,
+      kind: c.controlKind,
+      pickerType: c.pickerType || null,
+    })),
+  };
+  document.getElementById('results').textContent = JSON.stringify(summary, null, 2);
+  return summary;
+};
+</script>
+</body>
+</html>

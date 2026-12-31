@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Fusion (@alifd/next 1.27.34) real components</title>
+<link rel="stylesheet" href="/vendor/@alifd/next/dist/next.min.css">
+<style>
+  body { font-family: sans-serif; padding: 24px; }
+  .field-row { margin-bottom: 18px; }
+  .next-form-item-label { display: inline-block; width: 120px; font-weight: 600; }
+  .next-select, .next-date-picker, .next-month-picker, .next-year-picker { width: 260px; }
+  .next-range-picker { width: 320px; }
+  pre { white-space: pre-wrap; margin-top: 20px; }
+</style>
+<script src="/vendor/react/umd/react.development.js"></script>
+<script src="/vendor/react-dom/umd/react-dom.development.js"></script>
+<script src="/vendor/moment/min/moment.min.js"></script>
+<script src="/vendor/moment/locale/zh-cn.js"></script>
+<script src="/vendor/@alifd/next/dist/next-with-locales.min.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/custom-controls.js"></script>
+<script src="/extension/control-adapters.js"></script>
+<script src="/extension/field-scan.js"></script>
+<body>
+<h1>Fusion (@alifd/next 1.27.34) — fictitious data, no submission</h1>
+<div id="app"></div>
+<button type="button" id="blank">空白焦点目标</button>
+<pre id="results"></pre>
+<script>
+const e = React.createElement;
+moment.locale('zh-cn');
+
+const formatMoment = (m, fmt) => (m && typeof m.format === 'function' ? m.format(fmt) : null);
+
+window.__state = {
+  degree: null,
+  languages: [],
+  skills: [],
+  birthDate: null,
+  gradMonth: null,
+  enrollYear: null,
+  schoolRange: [null, null],
+  firstCity: null,
+  secondCity: null,
+  staleOverlayClicks: 0,
+};
+
+function FormItem(props) {
+  return e(
+    'div',
+    { className: 'next-form-item field-row', 'data-field': props.fieldKey },
+    e('div', { className: 'next-form-item-label' }, e('label', null, props.label)),
+    e('div', { className: 'next-form-item-control' }, props.children)
+  );
+}
+
+function Demo() {
+  const [degree, setDegree] = React.useState(null);
+  const [languages, setLanguages] = React.useState([]);
+  const [skills, setSkills] = React.useState([]);
+  const [birthDate, setBirthDate] = React.useState(null);
+  const [gradMonth, setGradMonth] = React.useState(null);
+  const [enrollYear, setEnrollYear] = React.useState(null);
+  const [schoolRange, setSchoolRange] = React.useState([]);
+  const [firstCity, setFirstCity] = React.useState(null);
+  const [secondCity, setSecondCity] = React.useState(null);
+
+  window.__state.degree = degree;
+  window.__state.languages = Array.isArray(languages) ? [...languages] : [];
+  window.__state.skills = Array.isArray(skills) ? [...skills] : [];
+  window.__state.birthDate = formatMoment(birthDate, 'YYYY-MM-DD');
+  window.__state.gradMonth = formatMoment(gradMonth, 'YYYY-MM');
+  window.__state.enrollYear = formatMoment(enrollYear, 'YYYY');
+  window.__state.schoolRange = Array.isArray(schoolRange)
+    ? [formatMoment(schoolRange[0], 'YYYY-MM-DD'), formatMoment(schoolRange[1], 'YYYY-MM-DD')]
+    : [null, null];
+  window.__state.firstCity = firstCity;
+  window.__state.secondCity = secondCity;
+
+  return e(
+    Next.ConfigProvider,
+    { locale: Next.locales['zh-cn'] },
+    e(
+      'form',
+      null,
+      e(
+        FormItem,
+        { label: '学历', fieldKey: 'degree' },
+        e(Next.Select, {
+          value: degree,
+          onChange: setDegree,
+          showSearch: true,
+          placeholder: '请选择学历',
+          dataSource: [
+            { value: 'bachelor', label: '本科' },
+            { value: 'master', label: '硕士' },
+            { value: 'phd', label: '博士', disabled: true },
+          ],
+        })
+      ),
+      e(
+        FormItem,
+        { label: '外语语种', fieldKey: 'languages' },
+        e(Next.Select, {
+          mode: 'multiple',
+          showSearch: true,
+          value: languages,
+          onChange: setLanguages,
+          placeholder: '请选择外语语种',
+          dataSource: [
+            { value: 'en', label: '英语' },
+            { value: 'ja', label: '日语' },
+            { value: 'ko', label: '韩语' },
+            { value: 'fr', label: '法语' },
+          ],
+        })
+      ),
+      e(
+        FormItem,
+        { label: '技能标签', fieldKey: 'skills' },
+        e(Next.Select, {
+          mode: 'tag',
+          value: skills,
+          onChange: setSkills,
+          placeholder: '请输入或选择技能',
+          dataSource: [
+            { value: 'Python', label: 'Python' },
+            { value: 'TypeScript', label: 'TypeScript' },
+            { value: 'Go', label: 'Go' },
+          ],
+        })
+      ),
+      e(
+        FormItem,
+        { label: '出生日期', fieldKey: 'birthDate' },
+        e(Next.DatePicker, {
+          value: birthDate,
+          onChange: setBirthDate,
+          defaultVisibleMonth: () => moment('2000-01-01'),
+          // Workaround until extension/custom-controls.js leaveCalendar() handles Fusion Overlay v1's
+          // 300ms enter animation window (manager.isCurrentOverlay false until onEntered) + click outside listener.
+          popupProps: { animation: false },
+        })
+      ),
+      e(
+        FormItem,
+        { label: '毕业年月', fieldKey: 'gradMonth' },
+        e(Next.DatePicker.MonthPicker, {
+          value: gradMonth,
+          onChange: setGradMonth,
+          defaultVisibleMonth: () => moment('2025-01-01'),
+          popupProps: { animation: false },
+        })
+      ),
+      e(
+        FormItem,
+        { label: '入学年份', fieldKey: 'enrollYear' },
+        e(Next.DatePicker.YearPicker, {
+          value: enrollYear,
+          onChange: setEnrollYear,
+          defaultVisibleYear: () => moment('2025-01-01'),
+          popupProps: { animation: false },
+        })
+      ),
+      e(
+        FormItem,
+        { label: '在校时间', fieldKey: 'schoolRange' },
+        e(Next.DatePicker.RangePicker, {
+          value: schoolRange,
+          onChange: setSchoolRange,
+          defaultVisibleMonth: () => moment('2022-01-01'),
+        })
+      ),
+      e(
+        FormItem,
+        { label: '第一意向城市', fieldKey: 'firstCity' },
+        e(Next.Select, {
+          value: firstCity,
+          onChange: setFirstCity,
+          placeholder: '请选择第一意向城市',
+          dataSource: [
+            { value: 'sh', label: '上海' },
+            { value: 'bj', label: '北京' },
+            { value: 'hz', label: '杭州' },
+          ],
+        })
+      ),
+      e(
+        FormItem,
+        { label: '第二意向城市', fieldKey: 'secondCity' },
+        e(Next.Select, {
+          value: secondCity,
+          onChange: setSecondCity,
+          placeholder: '请选择第二意向城市',
+          dataSource: [
+            { value: 'sz', label: '深圳' },
+            { value: 'gz', label: '广州' },
+            { value: 'cd', label: '成都' },
+          ],
+        })
+      )
+    )
+  );
+}
+
+ReactDOM.render(e(Demo), document.getElementById('app'));
+
+function visible(el) {
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function toTarget(binding, overrides = {}) {
+  return {
+    kind: 'element',
+    element: binding.element,
+    elements: binding.elements,
+    root: binding.root,
+    controlKind: binding.controlKind === 'date-picker' ? 'date' : binding.controlKind,
+    pickerType: binding.pickerType,
+    pickerInputType: binding.pickerInputType,
+    binding,
+    hints: {},
+    ...overrides,
+  };
+}
+
+function blurAndSettle(ms = 60) {
+  document.getElementById('blank').focus();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+window.runCases = async () => {
+  const operator = ResumeProControls.create();
+  const scanned = ResumeProFieldScan.scanPage(document, { isVisible: visible });
+  const findByLabel = (label) => {
+    const found = scanned.controls.find((c) => c.label === label);
+    if (!found) {
+      throw new Error('Field not scanned: ' + label + ' (have: ' + scanned.controls.map((c) => c.label).join(', ') + ')');
+    }
+    return found;
+  };
+
+  const results = {};
+
+  // 1. Controlled Select (single, searchable)
+  const degreeTarget = toTarget(findByLabel('学历'));
+  results.degree = await operator.operate(degreeTarget, '硕士');
+  await blurAndSettle();
+  results.degree.finalCheck = operator.check(degreeTarget);
+  results.degree.modelValue = window.__state.degree;
+
+  // 2. Controlled Multi-Select
+  const langTarget = toTarget(findByLabel('外语语种'));
+  results.languages = await operator.operate(langTarget, '英语、日语');
+  await blurAndSettle();
+  results.languages.finalCheck = operator.check(langTarget);
+  results.languages.modelValue = [...window.__state.languages];
+
+  // 3. Controlled Tag-Mode Select
+  const skillTarget = toTarget(findByLabel('技能标签'));
+  results.skills = await operator.operate(skillTarget, 'Python、Rust');
+  await blurAndSettle();
+  results.skills.finalCheck = operator.check(skillTarget);
+  results.skills.modelValue = [...window.__state.skills];
+
+  // 4. Controlled DatePicker
+  const birthTarget = toTarget(findByLabel('出生日期'));
+  results.birthDate = await operator.operate(birthTarget, '1998-06-17');
+  await blurAndSettle();
+  results.birthDate.finalCheck = operator.check(birthTarget);
+  results.birthDate.modelValue = window.__state.birthDate;
+
+  // 5. Controlled MonthPicker (no footer confirm button)
+  const gradTarget = toTarget(findByLabel('毕业年月'));
+  results.gradMonth = await operator.operate(gradTarget, '2023-06');
+  await blurAndSettle();
+  results.gradMonth.finalCheck = operator.check(gradTarget);
+  results.gradMonth.modelValue = window.__state.gradMonth;
+
+  // 6. Controlled YearPicker
+  const yearTarget = toTarget(findByLabel('入学年份'));
+  results.enrollYear = await operator.operate(yearTarget, '2019');
+  await blurAndSettle();
+  results.enrollYear.finalCheck = operator.check(yearTarget);
+  results.enrollYear.modelValue = window.__state.enrollYear;
+
+  // 7. Controlled RangePicker (async active-input switch)
+  const rangeStartTarget = toTarget(findByLabel('在校时间（开始）'));
+  const rangeEndTarget = toTarget(findByLabel('在校时间（结束）'));
+  results.schoolRangeStart = await operator.operate(rangeStartTarget, '2019-09-01', {
+    range: { entry: rangeEndTarget, value: '2023-06-01' },
+  });
+  results.schoolRangeEnd = await operator.operate(rangeEndTarget, '2023-06-01');
+  await blurAndSettle();
+  results.schoolRangeStart.finalCheck = operator.check(rangeStartTarget);
+  results.schoolRangeEnd.finalCheck = operator.check(rangeEndTarget);
+  results.schoolRangeModel = [...window.__state.schoolRange];
+
+  // 8. Closing .fadeOutDown overlay followed immediately by operating a second Select
+  const firstCityTarget = toTarget(findByLabel('第一意向城市'));
+  const secondCityTarget = toTarget(findByLabel('第二意向城市'));
+  results.firstCity = await operator.operate(firstCityTarget, '上海');
+
+  // Inject a realistic persistent closing .fadeOutDown Fusion overlay containing a decoy matching option
+  // (simulating a still-animating Fusion select overlay left in DOM right as the next Select opens).
+  const staleOverlay = document.createElement('div');
+  staleOverlay.className = 'next-overlay-wrapper';
+  staleOverlay.innerHTML =
+    '<div class="next-overlay-inner fadeOutDown next-select-popup-wrap" style="position:fixed;top:10px;left:500px;width:200px;height:100px;">'
+    + '<ul role="listbox" class="next-menu next-select-menu">'
+    + '<li role="option" class="next-menu-item next-select-menu-item"><div class="next-menu-item-inner"><span class="next-menu-item-text">深圳</span></div></li>'
+    + '</ul></div>';
+  staleOverlay.addEventListener('click', () => { window.__state.staleOverlayClicks += 1; });
+  document.body.appendChild(staleOverlay);
+
+  // Immediately operate secondCity (no delay) while firstCity's exit animation & stale .fadeOutDown exist.
+  results.secondCity = await operator.operate(secondCityTarget, '深圳');
+  await blurAndSettle();
+  results.firstCity.finalCheck = operator.check(firstCityTarget);
+  results.firstCity.modelValue = window.__state.firstCity;
+  results.secondCity.finalCheck = operator.check(secondCityTarget);
+  results.secondCity.modelValue = window.__state.secondCity;
+  results.staleOverlayClicks = window.__state.staleOverlayClicks;
+
+  results.scan = scanned.controls.map((c) => ({
+    label: c.label,
+    kind: c.controlKind,
+    pickerType: c.pickerType || null,
+  }));
+  document.getElementById('results').textContent = JSON.stringify(results, null, 2);
+  return results;
+};
+</script>
+</body>
+</html>

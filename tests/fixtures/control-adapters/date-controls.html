@@ -11,7 +11,13 @@
 <label>原生单选 <input name="radio" id="radio-a" type="radio" value="A"><input name="radio" id="radio-b" type="radio" value="B"></label>
 <label>原生复选 <input id="checkbox" type="checkbox"></label>
 <button type="button" id="blank">空白焦点目标</button><pre id="results"></pre>
-<script src="../../../extension/ai-helpers.js"></script><script src="../../../extension/boss-campus.js"></script><script src="../../../extension/control-adapters.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/custom-controls.js"></script>
+<script src="/extension/control-adapters.js"></script>
+<script src="/extension/field-scan.js"></script>
 <script>
 reverted.addEventListener('blur', () => setTimeout(() => { reverted.value = ''; }, 60));
 removed.addEventListener('blur', () => setTimeout(() => { removed.replaceWith(removed.cloneNode()); }, 60));
@@ -21,14 +27,32 @@ window.runCases = async () => {
   const result = {};
   for (const id of ['accepted', 'reverted', 'removed', 'readonly']) {
     const el = document.getElementById(id);
-    result[id] = await operator.operate(id === 'readonly' ? {kind:'element',element:el,pickerType:'generic',pickerInputType:'month'} : el, '1998-06');
+    const target = id === 'readonly' ? { kind: 'element', element: el, pickerType: 'generic', pickerInputType: 'month' } : el;
+    result[id] = await operator.operate(target, '1998-06');
   }
-  result.select = await operator.operate(document.getElementById('select'), '虚构选项');
-  result.radio = await operator.operate({kind:'radio',elements:[document.getElementById('radio-a'),document.getElementById('radio-b')]}, 'B');
-  result.checkbox = await operator.operate(document.getElementById('checkbox'), true);
+  const selectEl = document.getElementById('select');
+  const radioTarget = { kind: 'radio', elements: [document.getElementById('radio-a'), document.getElementById('radio-b')] };
+  const checkboxEl = document.getElementById('checkbox');
+  result.select = await operator.operate(selectEl, '虚构选项');
+  result.radio = await operator.operate(radioTarget, 'B');
+  result.checkbox = await operator.operate(checkboxEl, true);
   document.getElementById('blank').focus();
   result.acceptedAfterFocusChange = document.getElementById('accepted').value === '1998-06';
-  document.getElementById('results').textContent = JSON.stringify(result,null,2);
+  result.finalChecks = {
+    accepted: operator.check(document.getElementById('accepted')),
+    select: operator.check(selectEl),
+    radio: operator.check(radioTarget),
+    checkbox: operator.check(checkboxEl),
+  };
+  result.values = {
+    accepted: document.getElementById('accepted').value,
+    reverted: document.getElementById('reverted').value,
+    readonly: document.getElementById('readonly').value,
+    select: selectEl.value,
+    radioB: document.getElementById('radio-b').checked,
+    checkbox: checkboxEl.checked,
+  };
+  document.getElementById('results').textContent = JSON.stringify(result, null, 2);
   return result;
 };
 </script></html>

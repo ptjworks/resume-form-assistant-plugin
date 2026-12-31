@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>iView / View Design 4.7.0 (Vue 2.7.16) real components</title>
+<link rel="stylesheet" href="/vendor/view-design/dist/styles/iview.css">
+<style>
+  body { font-family: sans-serif; padding: 24px; }
+  .field-row { margin-bottom: 20px; display: flex; align-items: center; gap: 12px; }
+  .field-row > label { width: 110px; font-weight: 600; }
+  .ivu-date-picker, .ivu-select { width: 260px; }
+  pre { white-space: pre-wrap; margin-top: 20px; }
+</style>
+<script src="/vendor/vue2/dist/vue.min.js"></script>
+<script src="/vendor/view-design/dist/iview.min.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/custom-controls.js"></script>
+<script src="/extension/control-adapters.js"></script>
+<script src="/extension/field-scan.js"></script>
+<body>
+<h1>View Design 4.7.0 / Vue 2.7.16 — fictitious data, no submission</h1>
+<div id="app">
+  <form>
+    <div class="field-row">
+      <label for="grad-date">毕业时间</label>
+      <date-picker
+        id="grad-date"
+        v-model="gradDate"
+        type="date"
+        transfer
+        :editable="false"
+        :start-date="new Date(2024, 4, 1)"
+        placeholder="请选择毕业时间"
+      ></date-picker>
+    </div>
+    <div class="field-row">
+      <label for="avail-date">可到岗日期</label>
+      <date-picker
+        id="avail-date"
+        v-model="availDate"
+        type="date"
+        transfer
+        :editable="false"
+        :start-date="new Date(2018, 0, 1)"
+        placeholder="请选择可到岗日期"
+      ></date-picker>
+    </div>
+    <div class="field-row">
+      <label for="enroll-month">入学年月</label>
+      <date-picker
+        id="enroll-month"
+        v-model="enrollMonth"
+        type="month"
+        transfer
+        :editable="false"
+        :start-date="new Date(2024, 0, 1)"
+        placeholder="请选择入学年月"
+      ></date-picker>
+    </div>
+    <div class="field-row">
+      <label>学历</label>
+      <i-select v-model="degree" filterable transfer placeholder="请选择学历">
+        <i-option value="bachelor">本科</i-option>
+        <i-option value="master">硕士</i-option>
+        <i-option value="phd" disabled>博士</i-option>
+      </i-select>
+    </div>
+    <div class="field-row">
+      <label>拒绝选择</label>
+      <i-select ref="rejectSelect" v-model="rejectedValue" filterable transfer placeholder="请选择" @on-change="onRejectChange">
+        <i-option value="master">硕士</i-option>
+      </i-select>
+    </div>
+  </form>
+</div>
+<button type="button" id="blank">空白焦点目标</button>
+<pre id="results"></pre>
+<script>
+const pad = (n) => String(n).padStart(2, '0');
+const formatDate = (value, precision) => {
+  if (!value) return null;
+  if (typeof value === 'string') return value || null;
+  if (!(value instanceof Date) || Number.isNaN(value.getTime())) return null;
+  const y = value.getFullYear();
+  const m = pad(value.getMonth() + 1);
+  const d = pad(value.getDate());
+  return precision === 'month' ? `${y}-${m}` : `${y}-${m}-${d}`;
+};
+
+const vm = new Vue({
+  el: '#app',
+  data() {
+    return {
+      gradDate: '',
+      availDate: '',
+      enrollMonth: '',
+      degree: '',
+      rejectedValue: '',
+    };
+  },
+  methods: {
+    onRejectChange(val) {
+      if (!val) return;
+      this.$nextTick(() => {
+        this.rejectedValue = '';
+        if (this.$refs.rejectSelect && typeof this.$refs.rejectSelect.clearSingleSelect === 'function') {
+          this.$refs.rejectSelect.clearSingleSelect();
+        }
+      });
+    },
+  },
+});
+window.__vm = vm;
+
+function visible(el) {
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function toTarget(binding) {
+  return {
+    kind: 'element',
+    element: binding.element,
+    elements: binding.elements,
+    root: binding.root,
+    controlKind: binding.controlKind === 'date-picker' ? 'date' : binding.controlKind,
+    pickerType: binding.pickerType,
+    pickerInputType: binding.pickerInputType,
+    binding,
+    hints: {},
+  };
+}
+
+function blurAndSettle(ms = 80) {
+  document.getElementById('blank').focus();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+window.runCases = async () => {
+  const operator = ResumeProControls.create();
+  const scanned = ResumeProFieldScan.scanPage(document, { isVisible: visible });
+  const findByLabel = (label) => {
+    const found = scanned.controls.find((c) => c.label === label);
+    if (!found) {
+      throw new Error('Field not scanned: ' + label + ' (have: ' + scanned.controls.map((c) => c.label).join(', ') + ')');
+    }
+    return found;
+  };
+
+  const results = {};
+
+  // 1. Backward pagination DatePicker (2024 -> 2014-06-23) with transfer popup
+  const gradTarget = toTarget(findByLabel('毕业时间'));
+  results.gradDate = await operator.operate(gradTarget, '2014-06-23');
+  await blurAndSettle();
+  results.gradDate.finalCheck = operator.check(gradTarget);
+  results.gradDate.inputValue = gradTarget.element.value;
+  results.gradDate.modelValue = formatDate(vm.gradDate, 'date');
+
+  // 2. Forward pagination DatePicker (2018 -> 2026-08-15) with transfer popup
+  const availTarget = toTarget(findByLabel('可到岗日期'));
+  results.availDate = await operator.operate(availTarget, '2026-08-15');
+  await blurAndSettle();
+  results.availDate.finalCheck = operator.check(availTarget);
+  results.availDate.inputValue = availTarget.element.value;
+  results.availDate.modelValue = formatDate(vm.availDate, 'date');
+
+  // 3. Controlled Month DatePicker (2024 -> 2019-09) with transfer popup
+  const monthTarget = toTarget(findByLabel('入学年月'));
+  results.enrollMonth = await operator.operate(monthTarget, '2019-09');
+  await blurAndSettle();
+  results.enrollMonth.finalCheck = operator.check(monthTarget);
+  results.enrollMonth.inputValue = monthTarget.element.value;
+  results.enrollMonth.modelValue = formatDate(vm.enrollMonth, 'month');
+
+  // 4. Controlled iView Select
+  const degreeTarget = toTarget(findByLabel('学历'));
+  results.degree = await operator.operate(degreeTarget, '硕士');
+  await blurAndSettle();
+  results.degree.finalCheck = operator.check(degreeTarget);
+  results.degree.modelValue = vm.degree;
+
+  // 5. Controlled iView Select that rejects selection
+  const rejectTarget = toTarget(findByLabel('拒绝选择'));
+  results.reject = await operator.operate(rejectTarget, '硕士');
+  await blurAndSettle();
+  results.reject.finalCheck = operator.check(rejectTarget);
+
+  results.scan = scanned.controls.map((c) => ({
+    label: c.label,
+    kind: c.controlKind,
+    pickerType: c.pickerType || null,
+  }));
+  document.getElementById('results').textContent = JSON.stringify(results, null, 2);
+  return results;
+};
+</script>
+</body>
+</html>
