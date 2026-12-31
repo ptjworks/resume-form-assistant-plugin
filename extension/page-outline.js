@@ -289,7 +289,10 @@
     const fieldScan = ctx.fieldScan;
     const items = [];
     const anchor = new Map();
+    // #798 展示卡片里的标题、标签和按钮文字都不进入深度分析大纲。
+    const viewCardRoots = new Set();
     const add = (el, item) => {
+      for (const card of viewCardRoots) if (card.contains(el) || el.contains(card)) return;
       if (!anchor.has(el)) anchor.set(el, []);
       anchor.get(el).push(item);
     };
@@ -304,7 +307,7 @@
 
     let controls = [];
     try {
-      controls = fieldScan?.outlineControls ? fieldScan.outlineControls(root, { isVisible: ctx.isVisible, exclude: ctx.exclude }) : [];
+      controls = fieldScan?.outlineControls ? fieldScan.outlineControls(root, { isVisible: ctx.isVisible, exclude: ctx.exclude, viewCardRoots }) : [];
     } catch {
       controls = [];
     }

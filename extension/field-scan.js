@@ -1,5 +1,5 @@
 // #228 网页字段扫描：一键填写和「加到我的信息」共用。
-// 只读页面结构，不读也不记字段值。先把控件归并成逻辑控件（自定义下拉连同内部输入算一个），
+// 不读输入值。已保存经历的展示文字只在本机判定条目号。先把控件归并成逻辑控件（自定义下拉连同内部输入算一个），
 // 再找每个控件所在的最小表单项，题目只从明确关联或这一项里取，不跨到别的题目借字。
 // 占位文字、字数计数器、帮助说明、校验错误都不能当字段名；对不上题目的控件直接跳过。
 (function attachResumeProFieldScan(globalScope) {
@@ -1599,7 +1599,14 @@
     // 一题多框的框按整道题找区块：同一题里的另一个框不算别的字段。
     const start = control.question || control.item;
     const own = control.question || control.root;
-    let depth = 0;
+    // 有年份的普通标题仍可用；只有找到外层经历标题时才跳过疑似展示卡片。
+    let depth = 0, fallback;
+    const useHeading = (text, el) => {
+      if (!text) return false;
+      if (experienceHeading(recordSection({ section: text })) || !fallback && !viewCardText(el, ctx)) return true;
+      fallback ||= { text, root: el.parentElement };
+      return false;
+    };
     for (let node = start; node && node !== ctx.body && node.tagName !== "HTML" && depth < 14; node = node.parentElement, depth += 1) {
       if (node.tagName === "FIELDSET" && node !== start) {
         const legend = node.querySelector("legend");
@@ -1612,7 +1619,7 @@
         const heading = isHeadingLike(prev) ? prev : prev.querySelector("h1, h2, h3, h4, h5, h6, legend, [role='heading']");
         if (!heading) continue;
         const text = headingText(heading, ctx, control);
-        if (text) return { text, root: node.parentElement };
+        if (useHeading(text, prev)) return { text, root: node.parentElement };
       }
       if (!hasForeignControl(node, own, ctx)) continue;
       const run = [];
@@ -1636,10 +1643,10 @@
       }
       for (const candidate of run.reverse()) {
         const text = headingText(candidate, ctx, control);
-        if (text) return { text, root: node.parentElement };
+        if (useHeading(text, candidate)) return { text, root: node.parentElement };
       }
     }
-    return { text: "", root: null };
+    return fallback || { text: "", root: null };
   }
 
   function sameShape(a, b) {
@@ -1653,6 +1660,53 @@
   const RECORD_SECTION = /^(?:家庭(?:主要)?成员(?:信息|情况)?|家属(?:信息|情况)?|familymembers?|(?:教育|工作|任职|实习|实习[/／及与]工作|工作[/／及与]实习|项目)(?:经历|经验|背景)|(?:work|project|education)experience|internships?)$/;
   const RECORD_CLASS = /(?:^|[-_\s])(?:row|record|entry|card|item)(?:$|[-_\s])/i;
   const FORM_ITEM_CLASS = /(?:^|[-_\s])(?:form|field)[-_]?item(?:$|[-_\s])/i;
+
+  const experienceHeading = key => !/^(?:家|family)/.test(key) && (RECORD_SECTION.test(key) || /^(?:education|work|projects?)$/.test(key));
+  function viewCardText(node, ctx) {
+    const text = joinSegments(textSegments(node, ctx, new Set()));
+    const key = normalizeKey(text).replace(/(?:编辑|修改|删除)+$/, "");
+    if (!key || ADD_ENTRY.test(key) || experienceHeading(recordSection({ section: key }))) return "";
+    const action = Array.from(node.querySelectorAll("button,a,[role=button],[onclick],span,i,div"))
+      .some(el => /^(?:编辑|修改|删除)$/.test(squash(el.textContent) || attr(el, "aria-label")) && ctx.isVisible(el));
+    if (key.length + (action ? 2 : 0) < 6) return "";
+    const form = "input,select,textarea";
+    const hiddenForm = el => el && !ctx.isVisible(el) && (el.matches(form) || el.querySelector(form));
+    return action || /(?:19|20)\d{2}/.test(text) || Array.from(node.querySelectorAll(form)).some(input => !ctx.isVisible(input))
+      || hiddenForm(node.nextElementSibling) || hiddenForm(node.previousElementSibling) ? text : "";
+  }
+
+  // 展示文字只留在按区块根节点索引的本地 Map，控件、字段描述和诊断均不带它。
+  function collectSingleCardViewContext(controls, ctx, viewRoots) {
+    const sections = new Map(), contexts = new Map();
+    for (const control of controls) {
+      const root = control.sectionRoot;
+      if (!root || !experienceHeading(recordSection(control))) continue;
+      if (!sections.has(root)) sections.set(root, []);
+      sections.get(root).push(control);
+    }
+    for (const [root, list] of sections) {
+      const section = list[0].section;
+      if (list.some(c => c.recordIndex || c.section !== section) || new Set(list.map(c => normalizeKey(c.label))).size !== list.length) continue;
+      const edit = lowestCommonAncestor(list.map(c => c.root));
+      if (!edit || edit === root || !root.contains(edit)) continue;
+      const visit = node => {
+        if (node === edit || !ctx.isVisible(node) || ctx.excluded(node)) return [];
+        if (node.contains(edit)) return Array.from(node.children).flatMap(visit);
+        if (containsBoundary(node, ctx)) return [];
+        const text = viewCardText(node, ctx);
+        if (!text) return [];
+        // 多张卡片共用一层列表容器时分开数；一张卡片里的日期、操作栏不重复计数。
+        const nested = Array.from(node.children).flatMap(visit);
+        return nested.length > 1 && nested.every(card => /[a-z\u4e00-\u9fff]/i.test(card.text)) ? nested : [{ node, text }];
+      };
+      const cards = Array.from(root.children).flatMap(visit).map(({ node, text }) => {
+        viewRoots?.add(node);
+        return { text, beforeEditCard: isBefore(node, edit) };
+      });
+      if (cards.length) contexts.set(root, { section, cards, priorCount: cards.filter(card => card.beforeEditCard).length });
+    }
+    return contexts;
+  }
 
   // 同一真实条目里的字段共用条目号。每道题各自数第几次出现，会让缺「职位」或「联系电话」的那一行把后面的字段错位。
   function markRecordRows(controls) {
@@ -1905,6 +1959,7 @@
     markWorkTitleRows(kept);
     markRecordRows(kept);
     markRecordRuns(kept);
+    const viewCards = collectSingleCardViewContext(kept, ctx);
     // #408 控件一个都没读出来：出错的之外，只剩页头导航、站内搜索、表单外的控件和文件框（这些本来就不填）。
     // 有读出来、只是禁用或对不上题目的控件时不算，没填的原因在它们身上。
     const unreadable = Boolean(fault) && !kept.length
@@ -1973,6 +2028,7 @@
       .filter(Boolean);
     return {
       controls: kept.map((control) => publicControl(control, idCounts)),
+      viewCards,
       droppedNodes,
       skipped,
       sources,
@@ -2212,10 +2268,11 @@
     });
     const region = regionRoot(controls);
     const claimed = new Set(controls.map((control) => control.labelEl).filter(Boolean));
-    return controls.flatMap((control) => {
+    const outlined = controls.flatMap((control) => {
       let found;
       try {
         found = control.label ? findSection(control, ctx, claimed) : { text: "", root: null };
+        Object.assign(control, { section: found.text, sectionRoot: found.root });
       } catch {
         return [];
       }
@@ -2243,6 +2300,8 @@
         placeholder: attr(control.element, "placeholder")
       }];
     });
+    if (options.viewCardRoots) collectSingleCardViewContext(controls.filter(c => c.fillable), ctx, options.viewCardRoots);
+    return outlined;
   }
 
   // --- 同源框架 ---------------------------------------------------------------

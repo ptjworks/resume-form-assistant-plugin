@@ -2579,6 +2579,7 @@
       const scannedControl = sameElement?.get(entry.rangePart || "") || (sameElement?.size === 1 ? [...sameElement.values()][0] : null);
       const known = scannedControl?.entry;
       if (!known?.binding) continue;
+      // #798 深度填写沿用同一份 binding，保留本机的展示卡片关联，字段描述里不放展示文字。
       Object.assign(entry, { binding: known.binding, offerable: known.offerable, offerLabel: known.offerLabel });
       const descriptor = scannedControl.field;
       // #301 小米：AI 给的分组只写「实习经历」，不带第几条；扫描认得这个框，分组带着序号（「实习经历 1」）。
@@ -4142,6 +4143,29 @@
     try { return self.ResumeProFormAgent?.pageSections?.(document, isVisibleInOwnDocument) || []; } catch { return []; }
   }
 
+  // #798 按本地绑定查，即使深度分析只选了空题，也用整张编辑卡的现值核对。
+  const viewCardContexts = new WeakMap();
+  function applySingleCardIndexes({ fields, fieldMap }, resumeFields) {
+    const resolve = self.ResumeProAIHelpers?.resolveSingleCardRecordIndex;
+    if (!resolve) return;
+    const indexes = new Map();
+    for (const field of fields) {
+      const binding = fieldMap.get(field.fieldId)?.binding;
+      const context = viewCardContexts.get(binding);
+      if (!context || field.recordIndex || field.bossEducation || field.bossWork) continue;
+      if (!indexes.has(context)) {
+        const { cards, priorCount, section, entries } = context;
+        const values = entries.map(readProfileEntry);
+        const currentValues = values.map(item => item.value);
+        const index = resolve({ section, cards, currentValues, resumeFields, pageSections: pageExperienceSections(),
+          priorCount: values.every(item => item.state === "ready") ? priorCount : 0 });
+        indexes.set(context, index);
+      }
+      const index = indexes.get(context);
+      if (index) Object.assign(field, { recordIndex: index, group: binding.group });
+    }
+  }
+
   // 只在本次填写期间比较网页值，不保存或发送到桌面/AI。
   function fillValueSnapshot(entry) {
     if (entry.kind === "radio") return entry.elements.every(el => el.isConnected)
@@ -4407,6 +4431,7 @@
         : templateFields;
       const ownBirth = self.ResumeProAIHelpers?.completeBirthDay?.(mergedFields) || { fields: mergedFields, date: "", month: "" };
       const resumeFields = ownBirth.fields;
+      applySingleCardIndexes(scanned, resumeFields);
       // #429：页面上有问到对方公司的题，才去读这个网站记住的回答，并进资料（本网站回答组，只按题目原样比）。
       // 辅助新增不收起上一轮的保存候选，候选按的那份网站回答也留着用。
       if (!assisted) state.siteAnswers = null;
@@ -4910,6 +4935,7 @@
           return key && !known.has(key) && !knownNodes.has(nodeOf(entry)) && isFieldBindingCurrent(entry) && !hasExistingValue(entry);
         });
         if (!added.length) return;
+        applySingleCardIndexes(fresh, resumeFields);
         for (const field of added) {
           const entry = fresh.fieldMap.get(field.fieldId);
           const fieldId = `field-new-${newFieldIds.size}`;
@@ -7153,7 +7179,14 @@
           : []
       });
     });
-    attachGpaPairs(scan.controls, fields.slice(start), prefix);
+    const added = fields.slice(start);
+    for (const [root, context] of scan.viewCards || []) {
+      const entries = added.map(field => fieldMap.get(field.fieldId))
+        .filter(entry => entry.binding.section === context.section && root.contains(entry.binding.root));
+      const local = { ...context, entries };
+      for (const entry of entries) viewCardContexts.set(entry.binding, local);
+    }
+    attachGpaPairs(scan.controls, added, prefix);
   }
 
   // 诊断漏斗（#215 / #228）：页面上全部输入框按「为什么没进入匹配」分开数。只数数，不读值。
@@ -11781,6 +11814,7 @@
       formatFillDiagnostics,
       getHighlightTargets,
       handleAiFillClick,
+      withScanBindings,
       runOneClickFill,
       setUploadClock(clock) {
         uploadClock = clock;

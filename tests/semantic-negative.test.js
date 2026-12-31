@@ -7,6 +7,30 @@ const { JSDOM } = require("jsdom");
 const helpers = require("../extension/ai-helpers.js");
 const profile = require("../extension/profile-fields.js");
 
+test("#798 similar section titles cannot turn a saved work card into a row number", () => {
+  const resumeFields = ["星河科技", "绿洲集团"].map((value, i) =>
+    ({ group: "工作经历", key: `工作经历${i + 1}-公司`, value }));
+  for (const section of ["家庭成员工作经历", "工作经历说明", "项目经历要求", "实习意向"]) {
+    assert.equal(helpers.resolveSingleCardRecordIndex({
+      section, resumeFields, cards: [{ text: "星河科技 2024" }], priorCount: 1
+    }), 0, section);
+  }
+});
+
+test("#798 a year, degree or contradictory clues cannot identify a saved record", () => {
+  const resumeFields = ["本科", "硕士"].flatMap((level, i) => [
+    { group: "教育经历", key: `教育经历${i + 1}-学校`, value: "清河大学" },
+    { group: "教育经历", key: `教育经历${i + 1}-学历`, value: level },
+    { group: "教育经历", key: `教育经历${i + 1}-专业`, value: i ? "材料科学" : "电气工程" },
+    { group: "教育经历", key: `教育经历${i + 1}-毕业日期`, value: i ? "2026-06" : "2023-06" }
+  ]);
+  for (const text of ["其他学校 硕士 2026", "清河大学 硕士 电气工程", "清河大学 本科 2026"]) {
+    assert.equal(helpers.resolveSingleCardRecordIndex({
+      section: "教育经历", resumeFields, cards: [{ text }], priorCount: 0
+    }), 0, text);
+  }
+});
+
 function page(t, html, { withHelpers = true, configure } = {}) {
   const { window } = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   t.after(() => window.close());
