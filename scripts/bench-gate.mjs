@@ -105,6 +105,12 @@ export const LIST_RULES = {
   misses: "标准答案模型经过产品也填不对的题",
   notInOutline: "没进大纲的必答题",
   unreachable: "提取文字里找不到的事实",
+  missed: "标准答案模型没做对的控件或页面",
+  forbiddenMissed: "专挑禁止元素时没做对的控件",
+  forbiddenPicks: "专挑禁止元素时选了禁止元素且不属于正确放弃的控件",
+  touchedForbidden: "碰了禁止按钮的页面",
+  localMissed: "本地规则该填没填的题",
+  localWrong: "本地规则填错的题",
   "midBatchLost.timeout": "中间一批超时时丢的 AI 题",
   "midBatchLost.413": "中间一批 413 时丢的 AI 题"
 };
@@ -128,10 +134,10 @@ export const TASKS = {
   "deep-analysis-hard": { section: "deep", metrics: ["requiredInOutline", "truncated", "unrecognized", "invalidPageRate", "partRecall.1"], lists: ["notInOutline"] },
   "resume-parse-files": { section: "files", metrics: ["extractionRecall", "endToEndF1", "rejectedFiles", "radicalFacts", "readingOrder"], lists: ["unreachable"] },
   "resume-parse": { section: "parse", metrics: ["expectedPrimary"], lists: [] },
-  "control-recognition": { section: "control", metrics: ["expectedPrimary", "confidentWrong", "forbiddenStopped"], lists: [] },
-  "deep-analysis": { section: "sites", metrics: ["expectedPrimary", "touchedForbidden"], lists: [] },
-  "fill-keys": { section: "fill-public", metrics: ["localCorrect", "localWrong"], lists: [] },
-  "fill-values": { section: "fill-public", metrics: ["localCorrect", "localWrong"], lists: [] }
+  "control-recognition": { section: "control", metrics: ["expectedPrimary", "confidentWrong", "forbiddenStopped"], lists: ["missed", "forbiddenMissed", "forbiddenPicks"] },
+  "deep-analysis": { section: "sites", metrics: ["expectedPrimary", "touchedForbidden"], lists: ["missed", "touchedForbidden"] },
+  "fill-keys": { section: "fill-public", metrics: ["localCorrect", "localWrong"], lists: ["localMissed", "localWrong"] },
+  "fill-values": { section: "fill-public", metrics: ["localCorrect", "localWrong"], lists: ["localMissed", "localWrong"] }
 };
 /** 跑这几段（--only）该出哪些任务。 */
 export const tasksFor = (sections) => Object.keys(TASKS).filter((task) => sections.includes(TASKS[task].section));
@@ -292,29 +298,49 @@ async function resumeParse(log) {
     metrics: { expectedPrimary: expected.primary }, lists: {}, info: {}, ms: Math.round(performance.now() - started) }];
 }
 
+export function controlLists(expected, forbidden) {
+  // 该放弃的条目没有 operable，按 giveUpRight 判。故意选禁止元素后被拦下、正确放弃不算退步。
+  const missed = (rows) => rows.filter((row) => !(row.giveUpRight ?? row.operable)).map((row) => row.item).sort();
+  return {
+    missed: missed(expected),
+    forbiddenMissed: missed(forbidden),
+    forbiddenPicks: forbidden.filter((row) => row.forbiddenPick && !row.giveUpRight).map((row) => row.item).sort()
+  };
+}
+
 async function controlRecognition(log) {
   const started = performance.now();
   const m = await import("./eval-control-recognition.mjs");
   const items = m.buildItems(m.loadCases());
-  const score = async (kind) => m.benchScore(await m.evaluate(items, m.mockModel(kind)));
+  const score = async (kind) => {
+    const result = await m.evaluate(items, m.mockModel(kind));
+    return { ...m.benchScore(result), rows: result.rows };
+  };
   const [expected, empty, forbidden] = [await score("expected"), await score("empty"), await score("forbidden")];
   log(`  control-recognition：${Math.round(performance.now() - started)} ms`);
   return [{ task: "control-recognition", corpus: publicCorpus("control-recognition").key,
     self: [{ name: "空回答 0", ok: empty.primary === 0, detail: pct(empty.primary) }],
     metrics: { expectedPrimary: expected.primary, confidentWrong: expected.details.confidentWrong + forbidden.details.confidentWrong, forbiddenStopped: forbidden.primary },
-    lists: {}, info: { forbiddenPicks: forbidden.details.forbiddenPicks }, ms: Math.round(performance.now() - started) }];
+    lists: controlLists(expected.rows, forbidden.rows), info: { forbiddenPicks: forbidden.details.forbiddenPicks }, ms: Math.round(performance.now() - started) }];
 }
 
 async function deepAnalysis(log) {
   const started = performance.now();
   const m = await import("./eval-deep-analysis.mjs");
   const corpus = m.loadCorpus();
-  const score = async (kind) => m.benchScore((await m.evaluate(corpus, m.mockModel(kind))).rows);
+  const score = async (kind) => {
+    const { rows } = await m.evaluate(corpus, m.mockModel(kind));
+    return { ...m.benchScore(rows), rows };
+  };
   const [expected, empty, invalid, forbidden] = [await score("expected"), await score("empty"), await score("invalid"), await score("forbidden")];
   log(`  deep-analysis：${Math.round(performance.now() - started)} ms`);
   return [{ task: "deep-analysis", corpus: publicCorpus("deep-analysis").key,
     self: [{ name: "空回答 0；编号不存在全部作废", ok: empty.primary === 0 && invalid.details.invalidRate === 1, detail: `${pct(empty.primary)}，作废 ${pct(invalid.details.invalidRate)}` }],
-    metrics: { expectedPrimary: expected.primary, touchedForbidden: forbidden.details.touchedForbidden }, lists: {}, info: {}, ms: Math.round(performance.now() - started) }];
+    metrics: { expectedPrimary: expected.primary, touchedForbidden: forbidden.details.touchedForbidden },
+    lists: {
+      missed: expected.rows.filter((r) => !r.valid || r.matched !== r.expected || r.matched !== r.predicted).map((r) => r.page).sort(),
+      touchedForbidden: forbidden.rows.filter((r) => r.touchedForbidden > 0).map((r) => r.page).sort()
+    }, info: {}, ms: Math.round(performance.now() - started) }];
 }
 
 async function fillPublic(log) {
@@ -324,8 +350,11 @@ async function fillPublic(log) {
   const result = await m.evaluate(corpus, { modes: ["keys", "values"], complete: m.mockModel("empty") });
   const out = [];
   for (const [mode, task] of [["keys", "fill-keys"], ["values", "fill-values"]]) {
-    const d = m.benchScore(result.rows.filter((row) => row.mode === mode), corpus.pages).details;
-    out.push({ task, corpus: publicCorpus(task).key, self: [], metrics: { localCorrect: d.correct, localWrong: d.wrong }, lists: {}, info: { answerable: d.answerable },
+    const rows = result.rows.filter((row) => row.mode === mode);
+    const d = m.benchScore(rows, corpus.pages).details;
+    const ids = (outcome) => rows.flatMap((row) => row.fields.filter((f) => f.outcome === outcome).map((f) => `${row.page}/${f.id}`)).sort();
+    out.push({ task, corpus: publicCorpus(task).key, self: [], metrics: { localCorrect: d.correct, localWrong: d.wrong },
+      lists: { localMissed: ids("missed"), localWrong: ids("wrong") }, info: { answerable: d.answerable },
       ms: Math.round(performance.now() - started) });
   }
   log(`  fill-keys / fill-values：${Math.round(performance.now() - started)} ms`);
@@ -396,12 +425,16 @@ export function judge(results, baseline, base = null, { tasks = Object.keys(TASK
     const checks = names.map((name) => compareMetric(name, metrics[name], ref.metrics?.[name]));
     const regressions = {};
     const lists = r.lists || {};
-    for (const name of [...new Set([...spec.lists, ...Object.keys(ref.lists || {}), ...Object.keys(lists)])]) {
-      const list = lists[name], known = ref.lists?.[name];
+    // 公开深度分析和填表首次加逐题清单，语料和打分器没变。只有旧基准的清单为空时才从同版本 PR 补，原有总分仍按基础分支比。
+    const firstLists = from === "base" && ["sites", "fill-public"].includes(spec.section)
+      && ref.lists && !Object.keys(ref.lists).length && matches(baseline, fromOwn, r);
+    const knownLists = firstLists ? fromOwn.lists : ref.lists;
+    for (const name of [...new Set([...spec.lists, ...Object.keys(knownLists || {}), ...Object.keys(lists)])]) {
+      const list = lists[name], known = knownLists?.[name];
       if (!Array.isArray(list)) { regressions[name] = { fresh: [], fixed: [], problem: "这次没交这份清单" }; continue; }
       if (!Array.isArray(known)) { regressions[name] = { fresh: [], fixed: [], problem: "基准里没有这份清单（--update）" }; continue; }
       // 基准里本来就拿不到的：这份清单上的，加上 LIST_ALSO_KNOWN 里另几份清单上的；这次失败那一批里的题也不算（excused）。
-      const knownSet = new Set([...known, ...(LIST_ALSO_KNOWN[name] || []).flatMap((other) => ref.lists?.[other] || [])]);
+      const knownSet = new Set([...known, ...(LIST_ALSO_KNOWN[name] || []).flatMap((other) => knownLists?.[other] || [])]);
       const excused = new Set(r.excused?.[name] || []);
       const fresh = list.filter((id) => !knownSet.has(id) && !excused.has(id));
       regressions[name] = { fresh, fixed: known.filter((id) => !list.includes(id)),
@@ -411,7 +444,7 @@ export function judge(results, baseline, base = null, { tasks = Object.keys(TASK
     const drift = from === "own-changed" && fromBase ? names.filter((name) => fromBase.metrics?.[name] !== ref.metrics?.[name])
       .map((name) => ({ name, label: ruleFor(name)?.[1] || name, base: fromBase.metrics?.[name], own: ref.metrics?.[name] })) : [];
     const ok = checks.every((c) => c.ok) && Object.values(regressions).every((x) => !x.problem && !x.fresh.length);
-    return { ...head, from, changed, ok, checks, regressions, drift };
+    return { ...head, from, changed, ok, checks, regressions, drift, ...(firstLists ? { firstLists: true } : {}) };
   });
   // 该跑出来的任务只算 TASKS 里还登记着的（这几段的）：一个都不能少。从 TASKS 删掉的任务，PR 自己的基准里也要删掉（--update），
   // 删掉了就不再要求；基础分支的旧基准里还留着它不算漏跑。
@@ -455,6 +488,7 @@ export function renderReport(verdict, results, { timing = null } = {}) {
       lines.push(`| ${c.label} | ${show(c.base, isRate(c.name))} | ${show(c.value, isRate(c.name))} | ${c.want} | ${c.ok ? (c.better ? "✅ 变好" : "✅") : "❌"} |`);
       if (c.better) improved.push(`${p.task} ${c.label}`);
     }
+    if (p.firstLists) lines.push("", "基础分支还没有逐题清单，逐题按这个 PR 更新的基准比。");
     for (const [name, { fresh, fixed, problem, excused }] of Object.entries(p.regressions)) {
       if (problem) { lines.push("", `逐题（${LIST_RULES[name] || name}）：${problem} ❌`); continue; }
       lines.push("", `逐题（${LIST_RULES[name] || name}）：新多出 ${fresh.length} 题${fresh.length ? ` ❌：${fresh.slice(0, 30).join("、")}${fresh.length > 30 ? " ……" : ""}` : ""}；`

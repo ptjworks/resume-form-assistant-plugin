@@ -1,0 +1,16 @@
+{
+  "source": "合成的 Alibaba Fusion（@alifd/next）只读日期控件，在 2026 年 2 月的日历上点 15 日",
+  "family": "generic",
+  "anchor": "#graduation",
+  "kind": ["date"],
+  "trigger": ["~.next-date-picker"],
+  "input": [null],
+  "options": ".next-calendar-panel .next-calendar-cell",
+  "display": ["#graduation", ".next-input", ".next-date-picker"],
+  "dateMethod": ["grid"],
+  "variant": { "style": "hash", "note": "类名全部换成散列，保留日历网格的 role" },
+  "sim": { "value": "2026-02-15", "steps": [
+    { "on": "click", "within": "~.next-date-picker" },
+    { "on": "click", "within": ".next-calendar-table tr:nth-child(3) td:first-child" }
+  ] }
+}
