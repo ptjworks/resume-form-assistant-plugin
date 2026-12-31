@@ -95,6 +95,7 @@
     cascade_unsupported: "两级选择暂不支持",
     control_disabled: "字段不可操作",
     invalid_date: "日期格式或范围不符",
+    relative_date: "此栏需具体日期，请手动选择",
     invalid_id_number: "证件号码格式不符",
     ai_conflict: "AI 对同一题给了不同的值",
     too_many_items: "AI 给的资料项太多",
@@ -5738,7 +5739,7 @@
           if (["selection_not_committed", "verification_timeout", "validation_not_cleared", "value_not_committed", "value_reverted"].includes(reason)) {
             return "verify_failed";
           }
-          if (["no_option_match", "ambiguous_option", "invalid_date", "cascade_timeout", "unsupported_control", "operation_failed", "element_disconnected"].includes(reason)) {
+          if (["no_option_match", "ambiguous_option", "invalid_date", "relative_date", "cascade_timeout", "unsupported_control", "operation_failed", "element_disconnected"].includes(reason)) {
             return "operate_failed";
           }
           return "other";

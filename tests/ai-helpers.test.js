@@ -1913,6 +1913,90 @@ test("#301 exactProfileMatches matches unique 成绩排名 and 计算机 in basi
   );
 });
 
+test("isRelativeArrival recognizes relative arrival phrases outside experience sections only", () => {
+  const arrivalFields = [
+    { label: "到岗时间", group: "基本信息" },
+    { label: "最早到岗时间", group: "求职意向" },
+    { label: "可到岗时间", group: "" },
+    { label: "预计入职时间", group: "申请信息" },
+    { label: "可以实习入职时间", group: "实习意向" },
+    { label: "实习入职时间", section: "基本信息" },
+    { label: "入职时间", group: "求职意向" },
+    { label: "Available Start Date", group: "Application" }
+  ];
+  const relativeValues = [
+    "随时", "随时到岗", "立即可到", "立即到岗", "马上", "即刻", "尽快",
+    "一周内", "1周内", "两周内", "2周内", "半个月内", "一个月内", "1个月内", "三个月内",
+    "7天内", "1-2周内", "面议", "可商议", "待定", "ASAP", "immediately", "within 2 weeks", "within a month"
+  ];
+  for (const field of arrivalFields) {
+    for (const value of relativeValues) {
+      assert.equal(helpers.isRelativeArrival(field, value), true, `${field.label} + ${value}`);
+    }
+  }
+  // 经历区块里的入职时间、起止日期、非到岗字段都不触发。
+  const excludedFields = [
+    { label: "入职时间", group: "工作经历" },
+    { label: "入职时间", group: "工作经历 1" },
+    { label: "入职时间", group: "实习经历" },
+    { label: "入职时间", group: "项目经历" },
+    { label: "入职时间", group: "教育经历" },
+    { label: "入职时间", section: "Work Experience" },
+    { label: "入职时间", group: "", bossWork: { role: "start" } },
+    { label: "入职时间", group: "", recordIndex: 1 },
+    { label: "入职时间", group: "基本信息", section: "工作经历" },
+    { label: "入职时间", group: "工作经历", section: "基本信息" },
+    { label: "最早到岗时间", group: "工作经历/求职意向" },
+    { label: "最早到岗时间", group: "工作/求职意向" },
+    { label: "最早到岗时间", group: "基本信息", sectionRepeatable: true },
+    { label: "入职时间", group: "", sectionRepeatable: true },
+    { label: "入职时间", group: "", rangePart: "开始" },
+    { label: "出生日期", group: "基本信息" },
+    { label: "毕业时间", group: "基本信息" },
+    { label: "离职时间", group: "求职意向" },
+    { label: "可实习时长", group: "求职意向" }
+  ];
+  for (const field of excludedFields) {
+    assert.equal(helpers.isRelativeArrival(field, "随时"), false, JSON.stringify(field));
+  }
+  // field-scan.js 给非记录控件标 recordIndex: 0；意向区块内因其他题重复标 sectionRepeatable: true 时，纯意向区块的到岗题仍放行。
+  for (const field of [
+    { label: "最早到岗时间", group: "基本信息", recordIndex: 0 },
+    { label: "最早到岗时间", group: "求职意向", section: "求职意向", sectionRepeatable: true },
+    { label: "可以实习入职时间", section: "实习意向", sectionRepeatable: true }
+  ]) {
+    assert.equal(helpers.isRelativeArrival(field, "随时"), true, JSON.stringify(field));
+  }
+  // 具体日期、非法日期、至今、纯时长都不算相对到岗时间。
+  for (const bad of ["2026-07-01", "2026-07", "2026.07", "2026年7月", "Sep 2026", "2026-13-45", "至今", "现在", "present", "3个月", "随时联系我"]) {
+    assert.equal(helpers.isRelativeArrival({ label: "最早到岗时间", group: "基本信息" }, bad), false, bad);
+  }
+});
+
+test("localRuleMatches dateChecked blocks relative arrival on date pickers as relative_date while keeping text and select unchanged", () => {
+  const profile = require("../extension/profile-fields.js");
+  const resume = [
+    { group: "补充字段", key: "最早到岗时间", value: "随时" },
+    { group: "补充字段", key: "到岗时间", value: "一周内" },
+    { group: "基本信息", key: "出生日期", value: "2001.05" }
+  ];
+  const datePicker = { fieldId: "dp", label: "最早到岗时间", group: "基本信息", inputType: "date-picker", options: [] };
+  const nativeDate = { fieldId: "nd", label: "到岗时间", group: "求职意向", inputType: "date", options: [] };
+  const birthDate = { fieldId: "bd", label: "出生日期", group: "基本信息", inputType: "date", options: [] };
+  assert.deepEqual(helpers.localRuleMatches([datePicker, nativeDate, birthDate], resume, profile), [
+    { fieldId: "bd", value: "", blocked: "invalid_date" },
+    { fieldId: "dp", value: "", blocked: "relative_date" },
+    { fieldId: "nd", value: "", blocked: "relative_date" }
+  ]);
+  // 普通文本框和提供相对到岗选项的下拉照常填写。
+  const plainText = { fieldId: "txt", label: "最早到岗时间", group: "基本信息", inputType: "text", options: [] };
+  const optionSelect = { fieldId: "sel", label: "到岗时间", group: "求职意向", inputType: "select", options: options(["请选择", "随时", "一周内", "一个月内"]) };
+  assert.deepEqual(helpers.localRuleMatches([plainText, optionSelect], resume, profile), [
+    { fieldId: "txt", value: "随时" },
+    { fieldId: "sel", value: "一周内" }
+  ]);
+});
+
 test("declarations are never answered and checkbox labels cannot consume personal details", () => {
   const checkbox = label => ({ fieldId: label, label, inputType: "checkbox" });
   const profile = require("../extension/profile-fields.js");
