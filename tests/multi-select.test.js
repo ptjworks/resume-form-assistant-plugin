@@ -450,3 +450,142 @@ test("native multiple select: every part chooses one option, any unmatched part 
   assert.deepEqual(helpers.filterValidMatches([{ fieldId: "skill", label: "技能", inputType: "select", multiple: true, options: ["Java、C++", "Go"] }],
     [{ fieldId: "skill", value: "Java、C++" }]), [{ fieldId: "skill", value: "Java、C++" }]);
 });
+
+// #785 Fusion (@alifd/next) mode="multiple" & mode="tag" selects.
+function fusionMulti(choices, { mode = "multiple", selected = [], maxTagCount = Infinity, compact = false, dialog = false } = {}) {
+  const modeClass = mode === "tag" ? "next-select-tag" : "next-select-multiple";
+  const h = load("技能标签", `<span class="next-select next-select-trigger ${modeClass} next-medium next-has-search" aria-haspopup="true" aria-expanded="false">
+    <span class="next-input next-medium next-select-inner">
+      <span class="next-select-values next-input-text-field">
+        <span class="next-select-trigger-search"><input role="combobox" autocomplete="off" value="" placeholder="请选择"></span>
+      </span>
+    </span>
+    <span class="next-sr-only" aria-live="polite"></span>
+  </span>`, { wrap: dialog ? (html) => `<div class="next-dialog" role="dialog" aria-modal="true">${html}</div>` : undefined });
+  const { doc } = h;
+  const root = doc.querySelector(".next-select");
+  const input = root.querySelector("input");
+  const valuesBox = root.querySelector(".next-select-values");
+  const searchWrap = root.querySelector(".next-select-trigger-search");
+  const state = { values: [...selected], clicks: [], removed: [], open: false, escapes: 0 };
+  let overlay = null;
+
+  const renderTags = () => {
+    valuesBox.querySelectorAll(".next-tag, .next-select-tag-compact").forEach((n) => n.remove());
+    if (compact && state.values.length) {
+      const sum = doc.createElement("div");
+      sum.className = "next-select-tag-compact";
+      sum.textContent = `已选择 ${state.values.length}/${Math.max(choices.length, state.values.length)} 项`;
+      searchWrap.before(sum);
+      return;
+    }
+    const visibleVals = state.values.slice(0, maxTagCount);
+    for (const text of visibleVals) {
+      const tag = doc.createElement("div");
+      tag.className = "next-tag next-tag-closable next-tag-normal next-medium";
+      tag.innerHTML = `<span class="next-tag-body">${text}</span><span class="next-tag-close-btn" role="button" aria-label="删除"><i class="next-icon next-icon-close"></i></span>`;
+      tag.querySelector(".next-tag-close-btn").addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.removed.push(text);
+        state.values = state.values.filter((v) => v !== text);
+        renderTags();
+        renderList();
+      });
+      searchWrap.before(tag);
+    }
+    if (state.values.length > maxTagCount) {
+      const collapsed = doc.createElement("div");
+      collapsed.className = "next-tag next-tag-normal next-medium";
+      collapsed.innerHTML = `<span class="next-tag-body">已选择 ${state.values.length}/${Math.max(choices.length, state.values.length)} 项</span>`;
+      searchWrap.before(collapsed);
+    }
+  };
+  const renderList = () => {
+    if (!overlay) return;
+    const ul = overlay.querySelector("ul[role='listbox']");
+    ul.innerHTML = "";
+    const q = input.value.trim();
+    const list = choices.filter((t) => !q || t.includes(q));
+    if (mode === "tag" && q && !list.includes(q)) list.unshift(q);
+    for (const text of list) {
+      const on = state.values.includes(text);
+      const li = doc.createElement("li");
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", String(on));
+      li.className = `next-menu-item next-select-menu-item${on ? " next-selected" : ""}`;
+      li.innerHTML = `<div class="next-menu-item-inner"><span class="next-menu-item-text">${text}</span></div>`;
+      li.addEventListener("click", () => {
+        state.clicks.push(text);
+        state.values = state.values.includes(text) ? state.values.filter((v) => v !== text) : [...state.values, text];
+        input.value = "";
+        renderTags();
+        renderList();
+      });
+      ul.append(li);
+    }
+  };
+  const open = () => {
+    if (state.open) return;
+    state.open = true;
+    root.setAttribute("aria-expanded", "true");
+    if (!overlay) {
+      overlay = doc.createElement("div");
+      overlay.className = "next-overlay-wrapper opened";
+      overlay.innerHTML = `<div class="next-overlay-inner next-select-popup-wrap">
+        <div class="next-select-menu-wrapper"><ul role="listbox" aria-multiselectable="true" class="next-menu next-select-menu"></ul></div></div>`;
+      doc.body.append(overlay);
+    }
+    overlay.hidden = false;
+    renderList();
+  };
+  const close = () => { state.open = false; root.setAttribute("aria-expanded", "false"); if (overlay) overlay.hidden = true; };
+  root.querySelector(".next-select-inner").addEventListener("click", open);
+  input.addEventListener("input", () => setTimeout(renderList, 10));
+  doc.addEventListener("keydown", (event) => { if (event.key === "Escape" && state.open) { state.escapes += 1; close(); } });
+  doc.addEventListener("mouseup", (event) => { if (state.open && !root.contains(event.target) && !overlay?.contains(event.target)) close(); });
+  renderTags();
+  return { ...h, root, input, state, isOpen: () => state.open };
+}
+
+test("#785 Fusion multiple select picks values, removes unwanted tags and closes with Escape", async () => {
+  const h = fusionMulti(LANGS, { mode: "multiple", selected: ["俄语", "英语"] });
+  assert.equal(h.w.ResumeProCustomControls.describe(h.target).library, "fusion");
+  assert.equal(h.w.ResumeProCustomControls.describe(h.target).multiple, true);
+  const result = await h.api.operate(h.target, "英语、日语");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.state.clicks, ["日语"]);
+  assert.deepEqual(h.state.removed, ["俄语"]);
+  assert.deepEqual(h.state.values, ["英语", "日语"]);
+  assert.equal(h.isOpen(), false);
+  assert.equal(h.state.escapes, 1);
+  assert.equal(h.api.check(h.target).ok, true);
+});
+
+test("#785 Fusion tag mode select searches on an empty listbox to create and pick tags", async () => {
+  const h = fusionMulti([], { mode: "tag" });
+  const result = await h.api.operate(h.target, "Python、Rust");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.state.values, ["Python", "Rust"]);
+  assert.equal(h.isOpen(), false);
+  assert.equal(h.api.check(h.target).ok, true);
+});
+
+test("#785 Fusion multiple select in a dialog closes without Escape", async () => {
+  const h = fusionMulti(LANGS, { mode: "multiple", dialog: true });
+  let escapes = 0;
+  h.doc.addEventListener("keydown", (event) => { if (event.key === "Escape") escapes += 1; });
+  const result = await h.api.operate(h.target, "英语");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(escapes, 0);
+  assert.equal(h.isOpen(), false);
+});
+
+test("#785 Fusion collapsed summary tags fail closed with unsupported_control", async () => {
+  for (const opts of [{ maxTagCount: 1, selected: ["英语", "日语", "法语"] }, { compact: true, selected: ["英语", "日语"] }]) {
+    const h = fusionMulti(LANGS, opts);
+    assert.equal(h.w.ResumeProCustomControls.readSelection(h.target), null);
+    const result = await h.api.operate(h.target, "英语、德语");
+    assert.equal(result.reason, "unsupported_control");
+    assert.deepEqual(h.state.clicks, []);
+  }
+});
