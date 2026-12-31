@@ -22,7 +22,7 @@ const AI_SYSTEM_PROMPT = [
   "1. 仅返回 JSON 数组，不含任何解释或 markdown 代码块",
   '2. 格式：[{"fieldId":"xxx","ref":"r1"}]；不要返回 value，不要自己写值',
   "3. 只给能确定对应的字段，不确定的跳过",
-  "每个 fieldId 最多回答一次。经历栏只有一张卡片时，整张卡片统一使用资料中第一条匹配的经历，明确问最近经历时用最近一条。",
+  "每个 fieldId 最多回答一次。经历栏只有一张卡片时，若带 recordIndex，整张卡片按该行号取资料中对应的经历；未带 recordIndex 时统一用第一条匹配的经历，明确问最近经历时用最近一条。",
   "4. 基本信息字段优先精确对应，不要把教育背景、经历、技能的资料给姓名、邮箱、手机号、出生日期等基础字段",
   "5. 带 fits 的字段（下拉框、单选框）只能从 fits 里挑一项，没有合适的就跳过",
   "6. 紧急联系人、父亲、母亲、配偶、家庭成员等字段只能用对应那个人的资料；不要把本人的资料给他们，也不要把一个人的资料给另一个人",
@@ -1127,7 +1127,7 @@ function promptFields(fields, catalog, withValues = false) {
   const sent = [];
   let noFit = 0;
   const noFitIds = new Set();
-  for (const { workTitleRow, gpaPair, genericSelect, ...field } of fields) {
+  for (const { workTitleRow, gpaPair, genericSelect, viewCardContext, ...field } of fields) {
     // #466 无法唯一确认同一条教育记录时，两端都留空，不能分别让模型挑两条资料。
     if (field.educationRange || field.bossEducation || field.bossWork || field.bossCet?.role === "score") { noFit += 1; noFitIds.add(field.fieldId); continue; }
     const choice = (field.inputType === "select" || field.inputType === "radio") && field.cascadeGroup === undefined

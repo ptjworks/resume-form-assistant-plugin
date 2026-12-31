@@ -7,6 +7,43 @@ const { JSDOM } = require("jsdom");
 const helpers = require("../extension/ai-helpers.js");
 const profile = require("../extension/profile-fields.js");
 
+test("#798 similar section titles cannot turn a saved work card into a row number", () => {
+  const resumeFields = ["星河科技", "绿洲集团"].map((value, i) =>
+    ({ group: "工作经历", key: `工作经历${i + 1}-公司`, value }));
+  for (const section of ["家庭成员工作经历", "工作经历说明", "项目经历要求", "实习意向"]) {
+    assert.equal(helpers.resolveSingleCardRecordIndex({
+      section, resumeFields, cards: [{ text: "星河科技 2024" }], priorCount: 1
+    }), 0, section);
+  }
+});
+
+test("#798 a year, degree or contradictory clues cannot identify a saved record", () => {
+  const resumeFields = ["本科", "硕士"].flatMap((level, i) => [
+    { group: "教育经历", key: `教育经历${i + 1}-学校`, value: "清河大学" },
+    { group: "教育经历", key: `教育经历${i + 1}-学历`, value: level },
+    { group: "教育经历", key: `教育经历${i + 1}-专业`, value: i ? "材料科学" : "电气工程" },
+    { group: "教育经历", key: `教育经历${i + 1}-毕业日期`, value: i ? "2026-06" : "2023-06" }
+  ]);
+  for (const text of ["其他学校 硕士 2026", "清河大学 硕士 电气工程", "清河大学 本科 2026"]) {
+    assert.equal(helpers.resolveSingleCardRecordIndex({
+      section: "教育经历", resumeFields, cards: [{ text }], priorCount: 0
+    }), 0, text);
+  }
+});
+
+test("#798 ambiguous and conflicting company clues cannot trigger a positional fallback", () => {
+  const resumeFields = ["助理", "主管"].flatMap((role, i) => [
+    { group: "工作经历", key: `工作${i + 1}公司`, value: "星河科技" },
+    { group: "工作经历", key: `工作${i + 1}职位`, value: role },
+    { group: "工作经历", key: `工作${i + 1}开始时间`, value: i ? "2024" : "2021" }
+  ]);
+  for (const text of ["星河科技", "星河科技 助理 2024", "星河科技 主管 2021"]) {
+    assert.equal(helpers.resolveSingleCardRecordIndex({
+      section: "工作经历", resumeFields, cards: [{ text }], priorCount: 1
+    }), 0, text);
+  }
+});
+
 function page(t, html, { withHelpers = true, configure } = {}) {
   const { window } = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   t.after(() => window.close());

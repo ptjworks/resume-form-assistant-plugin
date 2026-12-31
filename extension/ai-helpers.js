@@ -293,6 +293,7 @@
     writeCheck,
     mixedRecordFields,
     resumeRecords,
+    resolveSingleCardRecordIndex,
     recordOfKey,
     askedSpanSide,
     bossEducationOptionMatches,
@@ -1180,7 +1181,7 @@
     return [...new Set(fragments.slice().sort((a, b) => a.order - b.order).map(part => part.value))].join("\n");
   }
 
-  function workRecords(resume, kind = "work") {
+  function workRecords(resume, kind = "work", forViewCard = false) {
     const grouped = resume.flatMap(field => {
       const group = /^(工作经历|实习经历)\s*(\d*)$/.exec(String(field.group ?? "").normalize("NFKC").trim());
       return group && String(field.value ?? "").trim() ? [{ field, category: group[1], groupIndex: group[2] }] : [];
@@ -1202,7 +1203,8 @@
       if (groupIndex && fieldIndex && groupIndex !== fieldIndex) continue;
       const index = groupIndex || fieldIndex || "1";
       // 没有明确经历归属的编号描述，不能按段落拼到第一条。
-      const role = order === 0 || (hasRecord && order !== null) ? "description" : suffixRole || workRole(detail.trim());
+      const label = forViewCard ? detail.trim().replace(/^(?:担任)?角色$/, "职位").replace(/^(开始|结束)日期$/, "$1时间") : detail.trim();
+      const role = order === 0 || (hasRecord && order !== null) ? "description" : suffixRole || workRole(label);
       if (!role) continue;
       const id = named ? `${category}:name:${groupIndex}:${normalizeText(named[1])}:${named[3] || "1"}` : `${category}:number:${index}`;
       if (!records.has(id)) records.set(id, { parts: new Map(), descriptions: new Map(), from: new Map() });
@@ -1216,7 +1218,9 @@
       };
       const value = String(field.value).trim();
       if (named) add("companyHint", named[1].trim());
-      if (role === "description") {
+      else if (forViewCard) add("index", Number(index));
+      if (forViewCard && ["range", "start", "end"].includes(role)) add("period", value);
+      else if (role === "description") {
         const descriptionOrder = suffixRole ? 0 : order;
         if (!descriptions.has(descriptionOrder)) descriptions.set(descriptionOrder, new Set());
         descriptions.get(descriptionOrder).add(value);
@@ -1236,6 +1240,7 @@
       parts.delete("companyHint");
       parts.set("company", new Set(new Map([...companies].map(value => [normalizeText(value), value])).values()));
       const record = Object.fromEntries([...parts].flatMap(([role, values]) => values.size === 1 ? [[role, [...values][0]]] : []));
+      if (forViewCard) record.period = [...(parts.get("period") || [])].join(" ");
       if (descriptions.size && [...descriptions.values()].every(values => values.size === 1)) {
         record.description = joinExperienceDescription([...descriptions].map(([order, values]) => ({ order, value: [...values][0] })));
       }
@@ -1243,6 +1248,115 @@
       addSource(record, "company", ...companyFrom);
       return record;
     });
+  }
+
+  // #798 用目录里的条目号配对，兼容把编号写在分组名里的旧模板。
+  function singleCardRecords(section, resume, pageSections) {
+    const key = String(section ?? "").normalize("NFKC").replace(/\s/g, "").replace(/[(【\[][^()【】\[\]]*[)】\]]$/, "").toLowerCase();
+    if (/^(?:教育(?:经历|背景|经验)|education(?:experience)?)$/.test(key)) {
+      const catalog = resumeRecords(resume);
+      const rows = educationRowsForFilling(resume, catalog.recordKeys).sort((a, b) => a.index - b.index);
+      if (catalog.counts.get("教育经历") > rows.length || rows.some((row, i) => row.index !== i + 1)) return [];
+      // 只有年份的日期不能直接写入日期框，但足以区分同一所学校的两段经历。
+      for (const [i, field] of resume.entries()) {
+        const numbered = EDUCATION_NUMBERED.exec(catalog.recordKeys[i]);
+        const index = numbered?.[1] || EDUCATION_GROUP.exec(field.group)?.[2];
+        const label = numbered?.[2] || field.key;
+        const row = rows[Number(index) - 1];
+        if (row && (EDUCATION_START.test(label) || EDUCATION_END.test(label) || EDUCATION_PERIOD.test(label))) {
+          row.period = [row.period, field.value].join(" ");
+        }
+      }
+      return rows.map(row => ({ ...row, primary: row.school, detail: row.major,
+        level: educationLevelKind(row.level, true) || degreeLevel(educationDegreeCore(row.degree)?.[2]) }));
+    }
+    const internship = /^(?:实习(?:经历|经验|背景)|internships?)$/.test(key);
+    const combined = /^(?:实习[/及与]工作|工作[/及与]实习)(?:经历|经验|背景)$/.test(key);
+    if (internship || combined || /^(?:(?:工作|任职)(?:经历|经验|背景)|work(?:experience)?|employment)$/.test(key)) {
+      const kind = internship ? "internship" : combined || !new Set(pageSections).has("internship") ? "combined" : "work";
+      const rows = workRecords(resume, kind, true);
+      if (rows.length < 2) return [];
+      // 目录会给只有「收获」等未知字段的经历编号，workRecords 却会跳过它。逐条核对来源，不能把后面的条目往前移。
+      const catalog = resumeRecords(resume);
+      const labels = kind === "combined" ? ["工作经历", "实习经历"] : [internship ? "实习经历" : "工作经历"];
+      const count = labels.reduce((sum, label) => sum + (catalog.counts.get(label) || 0), 0);
+      if (count) {
+        if (count !== rows.length) return [];
+        const seen = new Set();
+        for (const row of rows) {
+          const fields = [...RECORD_SOURCES.get(row).values()].flatMap(items => [...items]);
+          const records = fields.map(field => catalog.records.get(field)).filter(Boolean);
+          const first = records[0];
+          if (!first || !labels.includes(first.label) || !first.index || first.index > catalog.counts.get(first.label)) return [];
+          if (row.index && row.index !== first.index) return [];
+          if (records.some(r => r.label !== first.label || r.index !== first.index)) return [];
+          const id = first.label + first.index;
+          if (seen.has(id)) return [];
+          seen.add(id);
+          row.index = first.index;
+        }
+      }
+      // 工作、实习分别编号时，合并栏沿用目录顺序。
+      if (rows.every(row => row.index) && new Set(rows.map(row => row.index)).size === rows.length) {
+        rows.sort((a, b) => a.index - b.index);
+        if (rows.some((row, i) => row.index !== i + 1)) return [];
+      }
+      return rows.map(row => ({ ...row, primary: row.company, detail: row.position }));
+    }
+    if (!/^(?:项目(?:经历|经验|背景)|projects?|projectexperience)$/.test(key)) return [];
+    const catalog = resumeRecords(resume), projects = new Map();
+    for (const [i, field] of resume.entries()) {
+      const record = catalog.records.get(field);
+      const group = /^项目(?:经历|经验)?\s*(\d+)$/.exec(String(field.group ?? "").trim());
+      const index = record?.label === "项目经历" ? record.index : Number(group?.[1]);
+      if (!index) continue;
+      if (!projects.has(index)) projects.set(index, {});
+      const row = projects.get(index);
+      const label = normalizeText(catalog.recordKeys[i].replace(RECORD_KEY, ""));
+      if (/^(?:项目名称|项目名|名称|projectname|projecttitle)$/.test(label)) row.primary = field.value;
+      else if (/^(?:项目|担任)?(?:角色|职务|职位|岗位|role)$/.test(label)) row.detail = field.value;
+      else if (/^(?:项目)?(?:开始|起始|结束|截止|起止)?(?:时间段?|日期)$/.test(label)) {
+        row.period = [row.period, field.value].join(" ");
+      }
+    }
+    if (catalog.counts.get("项目经历") > projects.size) return [];
+    const rows = Array.from({ length: projects.size }, (_, i) => projects.get(i + 1));
+    return rows.every(Boolean) ? rows : [];
+  }
+
+  // 展示文字、编辑框现值都只在网页本机比较。返回 0 时沿用原来的单卡处理。
+  function resolveSingleCardRecordIndex({ section, cards, priorCount, currentValues = [], resumeFields, pageSections }) {
+    if (!cards?.length || !resumeFields?.length) return 0;
+    const rows = singleCardRecords(section, resumeFields, pageSections);
+    if (rows.length < 2) return 0;
+    const clean = value => normalizeText(String(value ?? "").normalize("NFKC"));
+    const anchors = rows.map(({ primary, detail, level, start, end, period }, i) => {
+      const years = [start, end, period].join(" ").match(/(?:19|20)\d{2}/g) || [];
+      const clues = [clean(detail), level, ...years].filter(value => value?.length >= 2);
+      return { index: i + 1, primary: clean(primary), clues: new Set(clues) };
+    });
+    const identify = value => {
+      const text = clean(value);
+      const matches = anchors.filter(row => row.primary.length >= 2 && text.includes(row.primary));
+      if (matches.length < 2 || matches.some(row => row.primary !== matches[0].primary)) return matches;
+      // 同校本硕可能共用毕业/入学年份。线索冲突时，保留所有可能的记录。
+      const evidence = matches.flatMap(row => [...row.clues]).filter(clue =>
+        text.includes(clue) || clue === "本科" && text.includes("学士") || clue === "大专" && text.includes("专科"));
+      const narrowed = matches.filter(row => evidence.every(clue => row.clues.has(clue)));
+      return narrowed.length ? narrowed : matches;
+    };
+    const current = currentValues.map(value => String(value ?? "").trim()).filter(Boolean);
+    const editing = identify(current.join("|"));
+    if (editing.length === 1) return editing[0].index;
+    // 不能确定是哪一段的展示卡也会占用候选项。只有完全对不上资料时才按位置推断。
+    const occupied = new Set(), ambiguous = new Set();
+    for (const card of cards) {
+      const candidates = identify(card.text);
+      const target = candidates.length === 1 ? occupied : ambiguous;
+      for (const row of candidates) target.add(row.index);
+    }
+    if (occupied.size || ambiguous.size) return anchors.find(row => !occupied.has(row.index) && !ambiguous.has(row.index))?.index || 0;
+    return !current.length && Number.isInteger(priorCount) && priorCount >= 1 && priorCount < rows.length ? priorCount + 1 : 0;
   }
 
   function bossWorkMatches(fields, resume) {
