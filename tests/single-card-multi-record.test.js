@@ -169,9 +169,21 @@ test("saved records are recognized by content in either order and on either side
 test("same-school records use degree, major or distinct years and never claim both on an ambiguous match", t => {
   for (const clue of ["硕士 | 2023.09-2026.06", "硕士", "应用数学", "2023.09-2026.06", ""]) {
     const { context } = scan(t, section(view("清河大学" + clue) + edit()));
-    assert.equal(resolve(context, sameSchool), clue ? 1 : 2, clue);
+    assert.equal(resolve(context, sameSchool), clue ? 1 : 0, clue);
     if (!clue) assert.equal(resolve(context, sameSchool, ["已有内容"]), 0);
   }
+});
+
+test("an ambiguous saved card blocks every plausible record but leaves unrelated records available", t => {
+  const fields = records("教育经历", [
+    { 学校: "清河大学", 学历: "本科" }, { 学校: "白沙大学", 学历: "硕士" }, { 学校: "白沙大学", 学历: "博士" }
+  ]);
+  const ambiguous = view("白沙大学");
+  const both = scan(t, section(saved + ambiguous + edit())).context;
+  assert.equal(both.cards.length, 2);
+  assert.equal(resolve(both, fields), 0);
+  assert.equal(resolve(scan(t, section(ambiguous + edit())).context, fields), 1);
+  assert.equal(resolve(scan(t, section(saved + view("白沙大学 硕士") + edit())).context, fields), 3);
 });
 
 test("editing an existing record takes precedence over occupancy and position", async t => {
@@ -195,8 +207,27 @@ test("#797 no saved entries, unrelated headings, add buttons and hidden actions 
   assert.ok(ordinary.controls.every(c => c.group === "2026 年个人信息"));
 });
 
-test("an empty editor can use preceding cards with an action, year or adjacent hidden form", t => {
+test("numbered entry headers with edit or delete actions are never saved cards", t => {
+  for (const title of ["教育经历 1", "工作经历2", "Education 1"]) {
+    const header = `<div class="sc-entry-head"><span>${title}</span><span>删除</span><button>编辑</button></div>`;
+    assert.equal(scan(t, section(edit() + header)).viewCards.size, 0, title);
+  }
+});
+
+test("instructions and standalone years before the first editor do not advance it", t => {
+  for (const hint of ["请填写 2019 年之后的学习情况", "本栏仅填写 2019 年之后的学习情况",
+    "请按 2019-2023 的格式填写", "Note: 2019–2023", "例如：2019.09 至今", "毕业年月示例 2023-06", "最早入学年份为<span>2019</span>"]) {
+    const { controls, context } = scan(t, section(`<p>${hint}</p>${edit()}`));
+    assert.equal(controls.length, 6);
+    assert.ok(controls.every(c => !c.recordIndex), hint);
+    assert.equal(context, undefined, hint);
+  }
+});
+
+test("an empty editor can use preceding cards with actions, structured dates or adjacent hidden forms", t => {
   for (const block of ["<div>某校本科毕业<a>修改</a></div>", "<div>某校本科 2023</div>",
+    "<div>某校 2019.09–2023.06</div>", "<div>某校 2023年9月至今</div>",
+    "<div><span>某学院</span><span>2023</span></div>",
     "<div>某校本科毕业</div><div hidden><input></div>", "<div>某校本科毕业<div hidden><textarea></textarea></div></div>"]) {
     const { context } = scan(t, section(block + edit()));
     assert.equal(context.priorCount, 1);
@@ -231,6 +262,24 @@ test("work, internships and projects share the same guard, deduplication and sep
   assert.equal(resolve(context, combined), 2);
   assert.equal(resolve(context, combined, [], new Set(["internship"])), 0);
   assert.equal(resolve({ ...context, section: "实习经历" }, combined), 0);
+});
+
+test("omitted work and internship records cannot shift either numbered or named catalog entries", () => {
+  for (const section of ["工作经历", "实习经历"]) {
+    const context = { section, cards: [{ text: "星河科技 助理" }], priorCount: 1 };
+    for (const named of [false, true]) {
+      const fields = ["初创公司", "星河科技", "绿洲集团"].flatMap((company, i) => {
+        const prefix = named ? company + section + "-" : section.slice(0, 2) + (i + 1);
+        const parts = i ? { 公司: company, 职位: i === 1 ? "助理" : "主管" } : { 收获: "沟通技巧" };
+        return Object.entries(parts).map(([key, value]) => ({ group: section, key: prefix + key, value }));
+      });
+      const catalog = helpers.resumeRecords(fields);
+      assert.equal(catalog.counts.get(section), 3);
+      assert.equal(catalog.records.get(fields[1]).index, 2);
+      assert.equal(resolve(context, fields), 0);
+      if (named) assert.equal(resolve(context, fields.slice(1)), 2);
+    }
+  }
 });
 
 test("year-only dates and role clues distinguish records without depending on their display order", () => {

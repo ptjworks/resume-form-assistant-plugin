@@ -31,6 +31,19 @@ test("#798 a year, degree or contradictory clues cannot identify a saved record"
   }
 });
 
+test("#798 ambiguous and conflicting company clues cannot trigger a positional fallback", () => {
+  const resumeFields = ["助理", "主管"].flatMap((role, i) => [
+    { group: "工作经历", key: `工作${i + 1}公司`, value: "星河科技" },
+    { group: "工作经历", key: `工作${i + 1}职位`, value: role },
+    { group: "工作经历", key: `工作${i + 1}开始时间`, value: i ? "2024" : "2021" }
+  ]);
+  for (const text of ["星河科技", "星河科技 助理 2024", "星河科技 主管 2021"]) {
+    assert.equal(helpers.resolveSingleCardRecordIndex({
+      section: "工作经历", resumeFields, cards: [{ text }], priorCount: 1
+    }), 0, text);
+  }
+});
+
 function page(t, html, { withHelpers = true, configure } = {}) {
   const { window } = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   t.after(() => window.close());

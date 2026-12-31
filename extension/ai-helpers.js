@@ -1275,6 +1275,27 @@
     if (internship || combined || /^(?:(?:工作|任职)(?:经历|经验|背景)|work(?:experience)?|employment)$/.test(key)) {
       const kind = internship ? "internship" : combined || !new Set(pageSections).has("internship") ? "combined" : "work";
       const rows = workRecords(resume, kind, true);
+      if (rows.length < 2) return [];
+      // 目录会给只有「收获」等未知字段的经历编号，workRecords 却会跳过它。逐条核对来源，不能把后面的条目往前移。
+      const catalog = resumeRecords(resume);
+      const labels = kind === "combined" ? ["工作经历", "实习经历"] : [internship ? "实习经历" : "工作经历"];
+      const count = labels.reduce((sum, label) => sum + (catalog.counts.get(label) || 0), 0);
+      if (count) {
+        if (count !== rows.length) return [];
+        const seen = new Set();
+        for (const row of rows) {
+          const fields = [...RECORD_SOURCES.get(row).values()].flatMap(items => [...items]);
+          const records = fields.map(field => catalog.records.get(field)).filter(Boolean);
+          const first = records[0];
+          if (!first || !labels.includes(first.label) || !first.index || first.index > catalog.counts.get(first.label)) return [];
+          if (row.index && row.index !== first.index) return [];
+          if (records.some(r => r.label !== first.label || r.index !== first.index)) return [];
+          const id = first.label + first.index;
+          if (seen.has(id)) return [];
+          seen.add(id);
+          row.index = first.index;
+        }
+      }
       // 工作、实习分别编号时，合并栏沿用目录顺序。
       if (rows.every(row => row.index) && new Set(rows.map(row => row.index)).size === rows.length) {
         rows.sort((a, b) => a.index - b.index);
@@ -1317,19 +1338,24 @@
     const identify = value => {
       const text = clean(value);
       const matches = anchors.filter(row => row.primary.length >= 2 && text.includes(row.primary));
-      if (matches.length === 1) return matches[0].index;
-      if (!matches.length || matches.some(row => row.primary !== matches[0].primary)) return 0;
-      // 同校本硕可能共用毕业/入学年份。只接受能同时解释所有命中线索的唯一一段。
+      if (matches.length < 2 || matches.some(row => row.primary !== matches[0].primary)) return matches;
+      // 同校本硕可能共用毕业/入学年份。线索冲突时，保留所有可能的记录。
       const evidence = matches.flatMap(row => [...row.clues]).filter(clue =>
         text.includes(clue) || clue === "本科" && text.includes("学士") || clue === "大专" && text.includes("专科"));
-      const unique = matches.filter(row => evidence.every(clue => row.clues.has(clue)));
-      return unique.length === 1 ? unique[0].index : 0;
+      const narrowed = matches.filter(row => evidence.every(clue => row.clues.has(clue)));
+      return narrowed.length ? narrowed : matches;
     };
     const current = currentValues.map(value => String(value ?? "").trim()).filter(Boolean);
     const editing = identify(current.join("|"));
-    if (editing) return editing;
-    const occupied = new Set(cards.map(card => identify(card.text)).filter(Boolean));
-    if (occupied.size) return anchors.find(row => !occupied.has(row.index))?.index || 0;
+    if (editing.length === 1) return editing[0].index;
+    // 不能确定是哪一段的展示卡也会占用候选项。只有完全对不上资料时才按位置推断。
+    const occupied = new Set(), ambiguous = new Set();
+    for (const card of cards) {
+      const candidates = identify(card.text);
+      const target = candidates.length === 1 ? occupied : ambiguous;
+      for (const row of candidates) target.add(row.index);
+    }
+    if (occupied.size || ambiguous.size) return anchors.find(row => !occupied.has(row.index) && !ambiguous.has(row.index))?.index || 0;
     return !current.length && Number.isInteger(priorCount) && priorCount >= 1 && priorCount < rows.length ? priorCount + 1 : 0;
   }
 

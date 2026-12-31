@@ -1663,15 +1663,24 @@
 
   const experienceHeading = key => !/^(?:家|family)/.test(key) && (RECORD_SECTION.test(key) || /^(?:education|work|projects?)$/.test(key));
   function viewCardText(node, ctx) {
-    const text = joinSegments(textSegments(node, ctx, new Set()));
+    const segments = textSegments(node, ctx, new Set());
+    const text = joinSegments(segments);
     const key = normalizeKey(text).replace(/(?:编辑|修改|删除)+$/, "");
-    if (!key || ADD_ENTRY.test(key) || experienceHeading(recordSection({ section: key }))) return "";
+    // 带删除按钮的「教育经历 1」仍是条目标题，保留它自己的分组。
+    if (!key || ADD_ENTRY.test(key) || experienceHeading(recordSection({ section: key.replace(/\d+$/, "") }))) return "";
+    if (/^[*＊\s]*(?:请|提示|注意|说明|备注|例如|如\s*[:：]|tips?\b|note\b|please\b)/i.test(text)) return "";
     const action = Array.from(node.querySelectorAll("button,a,[role=button],[onclick],span,i,div"))
       .some(el => /^(?:编辑|修改|删除)$/.test(squash(el.textContent) || attr(el, "aria-label")) && ctx.isVisible(el));
     if (key.length + (action ? 2 : 0) < 6) return "";
     const form = "input,select,textarea";
     const hiddenForm = el => el && !ctx.isVisible(el) && (el.matches(form) || el.querySelector(form));
-    return action || /(?:19|20)\d{2}/.test(text) || Array.from(node.querySelectorAll(form)).some(input => !ctx.isVisible(input))
+    // 单个年份也可能是填写说明。只认起止区间，或单列、紧跟学历的年份。
+    const period = /(?:19|20)\d{2}(?:[./年-]\d{1,2}(?:[./月-]\d{1,2}日?)?)?[年月]?(?:[-–—~～至到/](?:19|20)\d{2}|[-–—~～/]?(?:至今|present))/.test(key);
+    const last = segments.at(-1);
+    const yearColumn = /^(?:19|20)\d{2}年?$/.test(last.text)
+      && segments.some(({ el }) => el !== last.el && !el.contains(last.el) && !last.el.contains(el));
+    const degreeYear = /(?:大专|专科|本科|学士|硕士|博士)[\s|｜·]+(?:19|20)\d{2}年?$/.test(text);
+    return action || period || yearColumn || degreeYear || Array.from(node.querySelectorAll(form)).some(input => !ctx.isVisible(input))
       || hiddenForm(node.nextElementSibling) || hiddenForm(node.previousElementSibling) ? text : "";
   }
 
