@@ -29,6 +29,7 @@ export const IVIEW_SELECT_TRANSFER = '.ivu-select-dropdown-transfer[data-transfe
 export const IVIEW_OPTION_SELECTOR = ".ivu-select-dropdown-list .ivu-select-item";
 export const IVIEW_CALENDAR_CELL = ".ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)";
 export const IVIEW_CALENDAR_DISABLED_CELL = ".disabled, .ivu-date-picker-cells-cell-disabled";
+export const IVIEW_DIALOG_SELECTORS = ".ivu-modal-wrap, .ivu-drawer-wrap";
 export const IVIEW_FLOATING_LAYERS = `${IVIEW_DATE_TRANSFER}, .ivu-select-dropdown-transfer[data-transfer="true"]`;
 
 const IVIEW_POPUP_CONTAINER = ".ivu-select-dropdown, .ivu-date-picker-transfer";

@@ -228,488 +228,981 @@
     return [panelOf(tables[0], tables[1]), panelOf(tables[1], tables[0])];
   }
 
-  // src/controls/legacy/custom-controls.js
-  function initCustomControls(scope2, { drivers: drivers2 = {} } = {}) {
-    const {
-      FUSION_COLLAPSED_TAG: FUSION_COLLAPSED_TAG2 = /(?!)/,
-      FUSION_FLOATING_LAYERS: FUSION_FLOATING_LAYERS2 = "",
-      FUSION_OPTION_LABEL_SELECTOR: FUSION_OPTION_LABEL_SELECTOR2 = "",
-      FUSION_OPTION_SELECTOR: FUSION_OPTION_SELECTOR2 = "",
-      FUSION_POPUP_SHELL: FUSION_POPUP_SHELL2 = "",
-      dismissFusionLayer: dismissFusionLayer2 = async () => {
-      },
-      fusionAutoComplete: fusionAutoComplete2 = () => false,
-      fusionConfirmButton: fusionConfirmButton2 = () => null,
-      fusionDatePanel: fusionDatePanel2 = () => null,
-      fusionDriver: fusionDriver3 = null,
-      fusionIsSearchable: fusionIsSearchable2 = () => false,
-      fusionIsTagMode: fusionIsTagMode2 = () => false,
-      fusionLayerClosed: fusionLayerClosed2 = (layer, h) => !layer?.isConnected || !h.visible(layer),
-      fusionListLimit: fusionListLimit2 = (base) => base,
-      fusionMultiTags: fusionMultiTags2 = () => null,
-      fusionOverlayClosing: fusionOverlayClosing2 = () => false,
-      fusionSingleValues: fusionSingleValues2 = () => [],
-      fusionTrigger: fusionTrigger2 = (info) => info.root,
-      isFusionSrOnly: isFusionSrOnly2 = () => false,
-      parseFusionCalendarView: parseFusionCalendarView2 = parseCalendarView,
-      pickFusionDate: runPickFusionDate = async () => ({ reason: "unsupported_control" }),
-      pickFusionRange: runPickFusionRange = async () => ({ reason: "unsupported_control" })
-    } = drivers2.fusion || {};
-    const {
-      IVIEW_CALENDAR_CELL: IVIEW_CALENDAR_CELL2 = "",
-      IVIEW_DATE_PICKER: IVIEW_DATE_PICKER2 = "",
-      IVIEW_FLOATING_LAYERS: IVIEW_FLOATING_LAYERS2 = "",
-      iviewCalendarNear: iviewCalendarNear2 = () => null,
-      iviewDriver: iviewDriver3 = null,
-      iviewHiddenInput: iviewHiddenInput2 = () => null,
-      iviewSelectLoading: iviewSelectLoading2 = () => false,
-      iviewSelectOpen: iviewSelectOpen2 = () => false,
-      iviewSelectOptionDisabled: iviewSelectOptionDisabled2 = () => false,
-      iviewSelectOptionNodes: iviewSelectOptionNodes2 = () => [],
-      iviewSelectPopup: iviewSelectPopup2 = () => null,
-      iviewSelectTrigger: iviewSelectTrigger2 = (info) => info.combo || info.root,
-      iviewSelectedTexts: iviewSelectedTexts2 = () => [],
-      iviewSelection: iviewSelection2 = () => null,
-      parseIviewCalendarView: parseIviewCalendarView2 = parseCalendarView,
-      pickIviewDate: runPickIviewDate = async () => ({ reason: "unsupported_control" })
-    } = drivers2.iview || {};
-    const {
-      ANTD_CASCADERS: ANTD_CASCADERS2 = "",
-      ANTD_FLOATING_LAYERS: ANTD_FLOATING_LAYERS2 = "",
-      ANTD_OPTION_LABEL_SELECTOR: ANTD_OPTION_LABEL_SELECTOR2 = "",
-      ANTD_OPTION_SELECTOR: ANTD_OPTION_SELECTOR2 = "",
-      ANTD_POPUPS: ANTD_POPUPS2 = "",
-      ANTD_POPUP_SHELLS: ANTD_POPUP_SHELLS2 = "",
-      ANTD_ROOTS: ANTD_ROOTS2 = "",
-      antdAutoComplete: driverAntdAutoComplete = () => false,
-      antdCascaderActive: antdCascaderActive2 = () => false,
-      antdCss: driverAntdCss = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector,
-      antdDriver: antdDriver3 = null,
-      antdHas: driverAntdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains?.(name)),
-      antdIsEmptyPopup: antdIsEmptyPopup2 = () => false,
-      antdIsSearchableRoot: antdIsSearchableRoot2 = () => false,
-      antdLibraryVersion: antdLibraryVersion2 = () => "",
-      antdMultiTags: antdMultiTags2 = () => null,
-      antdNotFound: driverAntdNotFound = () => false,
-      antdPeriodShown: antdPeriodShown2 = () => "",
-      antdSelectTrigger: antdSelectTrigger2 = (info) => info.root,
-      antdSelectedValues: antdSelectedValues2 = () => [],
-      antdTreeOptionMarked: antdTreeOptionMarked2 = () => false,
-      antdTreeOptionNodes: antdTreeOptionNodes2 = () => [],
-      antdTreeOptions: antdTreeOptions2 = () => [],
-      isAntdCalendarFollowsTyping: isAntdCalendarFollowsTyping2 = () => false,
-      isAntdTreePopup: driverIsAntdTreePopup = () => false,
-      pickAntdPeriod: pickAntdPeriod2 = async () => ({ reason: "unsupported_control" })
-    } = drivers2.antd || {};
-    const {
-      ELEMENT_AUTOCOMPLETE_ROOT: ELEMENT_AUTOCOMPLETE_ROOT2 = "",
-      ELEMENT_CASCADER_LABEL_SELECTOR: ELEMENT_CASCADER_LABEL_SELECTOR2 = "",
-      ELEMENT_CASCADER_MENU_SELECTOR: ELEMENT_CASCADER_MENU_SELECTOR2 = "",
-      ELEMENT_CASCADER_NODE_SELECTOR: ELEMENT_CASCADER_NODE_SELECTOR2 = "",
-      ELEMENT_CASCADER_ROOT: ELEMENT_CASCADER_ROOT2 = "",
-      ELEMENT_DIALOG_CLOSE_SELECTOR: ELEMENT_DIALOG_CLOSE_SELECTOR2 = "",
-      ELEMENT_DIALOG_SELECTORS: ELEMENT_DIALOG_SELECTORS2 = "",
-      ELEMENT_FLOATING_LAYERS: ELEMENT_FLOATING_LAYERS2 = "",
-      ELEMENT_OPTION_SELECTOR: ELEMENT_OPTION_SELECTOR2 = "",
-      ELEMENT_POPUP_SHELLS: ELEMENT_POPUP_SHELLS2 = "",
-      ELEMENT_ROOTS: ELEMENT_ROOTS2 = "",
-      ELEMENT_VIRTUAL_LIST_SELECTOR: ELEMENT_VIRTUAL_LIST_SELECTOR2 = "",
-      elementCascaderActive: elementCascaderActive2 = () => false,
-      elementCascaderStrictRadio: elementCascaderStrictRadio2 = () => null,
-      elementCascadeChecked: elementCascadeChecked2 = () => false,
-      elementDriver: elementDriver3 = null,
-      elementIsSearchable: elementIsSearchable2 = () => false,
-      elementLibraryVersion: elementLibraryVersion2 = () => "",
-      elementMultiTags: elementMultiTags2 = () => null,
-      elementSelectTrigger: elementSelectTrigger2 = (info) => info.root,
-      elementSelectedValues: elementSelectedValues2 = () => [],
-      hasElementCascaderHoverZone: hasElementCascaderHoverZone2 = () => false,
-      hasOpenElementPopup: hasOpenElementPopup2 = () => false,
-      hoverElementTrigger: hoverElementTrigger2 = () => null,
-      isElementCascaderBranch: isElementCascaderBranch2 = () => false,
-      isElementMultiplePopup: isElementMultiplePopup2 = () => false
-    } = drivers2.element || {};
-    const {
-      ARCO_CASCADER_LABEL_SELECTOR: ARCO_CASCADER_LABEL_SELECTOR2 = "",
-      ARCO_CASCADER_MENU_SELECTOR: ARCO_CASCADER_MENU_SELECTOR2 = "",
-      ARCO_CASCADER_NODE_SELECTOR: ARCO_CASCADER_NODE_SELECTOR2 = "",
-      ARCO_CASCADER_ROOT: ARCO_CASCADER_ROOT2 = "",
-      ARCO_DIALOG_SELECTORS: ARCO_DIALOG_SELECTORS2 = "",
-      ARCO_DISABLED_OPTION_SELECTOR: ARCO_DISABLED_OPTION_SELECTOR2 = "",
-      ARCO_OPTION_SELECTOR: ARCO_OPTION_SELECTOR2 = "",
-      ARCO_POPUP_SHELLS: ARCO_POPUP_SHELLS2 = "",
-      ARCO_ROOTS: ARCO_ROOTS2 = "",
-      arcoCascaderActivation: arcoCascaderActivation2 = (node) => node,
-      arcoCascaderActive: arcoCascaderActive2 = () => false,
-      arcoDriver: arcoDriver3 = null,
-      arcoSelectTrigger: arcoSelectTrigger2 = (info) => info.root,
-      arcoSelectedValues: arcoSelectedValues2 = () => []
-    } = drivers2.arco || {};
-    const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
-    const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
-    const ROOTS = joinSelectors(ANTD_ROOTS2, ELEMENT_ROOTS2, ARCO_ROOTS2, ".layui-form-select");
-    const SHELLS = joinSelectors(ANTD_POPUP_SHELLS2, ELEMENT_POPUP_SHELLS2, ARCO_POPUP_SHELLS2, FUSION_POPUP_SHELL2);
-    const POPUPS = joinSelectors(SHELLS, ANTD_POPUPS2, '[role="listbox"], [role="tree"]');
-    const BOSS_POPUP = ".ui-select-dropdown";
-    const BOSS_CALENDAR = ".ui-picker-panel.ui-date-picker.ui-popper";
-    const BOSS_CASCADE = ".ui-cascader2__dropdown";
-    const HC_INNER = ":scope > .component-container > .component-input-inner";
-    const MOKA_MENU = '.sd-Dropdown-dropdown, [class*="sd-Dropdown-dropdown-"]';
-    const UD_ROOT = ".ud__select";
-    const UD_DROPDOWN = ".ud__select__dropdown";
-    const UD_ITEM = ".ud__select__list__item";
-    const CALENDAR_CELL = joinSelectors(DEFAULT_CALENDAR_CELL, IVIEW_CALENDAR_CELL2);
-    const antdEnv = () => ({ antdPrefix: scope2.ResumeProAntdPrefix });
-    const antd = (node, selector) => driverAntdCss(node, selector, antdEnv());
-    const antdHas2 = (el, name) => driverAntdHas(el, name, antdEnv());
-    const isUdSelect = (info) => Boolean(info?.root?.matches?.(UD_ROOT) || info?.el?.closest?.(UD_ROOT));
-    const isAntdTreePopup2 = (popup, info) => driverIsAntdTreePopup(popup, info, antdEnv());
-    const trim = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
-    function shown(node) {
-      for (let current = node; current; current = current.parentElement) {
-        if (current.hidden || current.getAttribute("aria-hidden") === "true" || isFusionSrOnly2(current)) return false;
-        const css = current.ownerDocument.defaultView.getComputedStyle(current);
-        if (css.display === "none" || css.visibility === "hidden") return false;
-      }
-      return true;
-    }
-    const NOT_VALUE_TOKEN = /(?:^|[-_])(?:title|placeholder)$/i;
-    const ARIA_POPUP_CONTENT = '[role="listbox"], [role="tree"], [role="menu"], [role="option"], [role="treeitem"], [role="menuitem"]';
-    function innerPopup(node, root, el) {
-      const frame = el?.closest?.("label");
-      if (!frame || !root.contains(frame) || node === root || !root.contains(node) || node.contains(frame) || frame.contains(node)) return false;
-      for (let current = node; current && current !== root; current = current.parentElement) {
-        if (current.ownerDocument.defaultView.getComputedStyle(current).position === "fixed") return true;
-      }
+  // src/controls/core/dom.js
+  function safeMatches(node, selector) {
+    if (!node || typeof node.matches !== "function" || !selector) return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
       return false;
     }
-    function shownText(root, el, ariaSelection = false) {
-      const parts = [];
-      const notValue = (node) => {
-        for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
-          if (!ariaSelection && current.tagName === "LABEL" && !(el && current.contains(el))) return true;
-          if (ariaSelection && current.matches(ARIA_POPUP_CONTENT)) return true;
-          if (String(current.getAttribute?.("class") || "").split(/\s+/).some((token) => NOT_VALUE_TOKEN.test(token))) return true;
-          if (current.matches?.(UD_DROPDOWN)) return true;
-          if (innerPopup(current, root, el)) return true;
-        }
-        return false;
-      };
-      const walker = root.ownerDocument.createTreeWalker(root, 4);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const parent = node.parentElement;
-        if (parent && !["SCRIPT", "STYLE", "TEMPLATE"].includes(parent.tagName) && trim(node.data) && shown(parent) && !notValue(parent)) parts.push(trim(node.data));
-      }
-      return trim(parts.join(" "));
+  }
+  function safeClosest(node, selector) {
+    if (!node || typeof node.closest !== "function" || !selector) return null;
+    try {
+      return node.closest(selector);
+    } catch {
+      return null;
     }
-    const ARIA_SIGNALS = '[role="combobox"], [aria-haspopup]:not([aria-haspopup="false"]), [aria-controls], [aria-owns], [aria-autocomplete]';
-    const ARIA_WIRING = '[aria-haspopup]:not([aria-haspopup="false"]), [aria-controls], [aria-owns], [aria-expanded]';
-    const GENERIC_EMPTY = /^(?:暂无数据|无匹配数据|没有数据|无数据|这里什么都没有|暂无搜索结果|加载中|搜索中|no data|no results?|loading)/i;
-    const GENERIC_LOADING = /^(?:加载中|搜索中|loading)/i;
-    const GENERIC_ACTION = /^(?:确定|确认|完成|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
-    const GENERIC_NOISE = /(?:^|[-_])(?:error|message|tip|tips|tooltip|help|hint|feedback)(?:$|[-_])/i;
-    const GENERIC_COUNTER = /^已选[\u4e00-\u9fff]{0,4}\s*\d+\s*\/\s*\d+$/;
-    const GENERIC_PROMPT = /^请(?:在|从)左(?:侧|边)选择/;
-    const GENERIC_RESULT_COUNT = /^搜索结果\s*\d+\s*个$/;
-    const BREADCRUMB_CLASS = /breadcrumb|(?:^|[\s_-])(?:label[-_]path|path[-_]item)(?:$|[\s_-])/i;
-    const REGION_TABS = '[role="tab"], .ant-tabs-tab';
+  }
+  function trim(value) {
+    return String(value ?? "").replace(/\s+/g, " ").trim();
+  }
+  function defaultShown(node, isExtraHidden = null) {
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true" || typeof isExtraHidden === "function" && isExtraHidden(current)) {
+        return false;
+      }
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+    }
+    return true;
+  }
+  var NOT_VALUE_TOKEN = /(?:^|[-_])(?:title|placeholder)$/i;
+  var ARIA_POPUP_CONTENT = '[role="listbox"], [role="tree"], [role="menu"], [role="option"], [role="treeitem"], [role="menuitem"]';
+  function innerPopup(node, root, el) {
+    const frame = el?.closest?.("label");
+    if (!frame || !root.contains(frame) || node === root || !root.contains(node) || node.contains(frame) || frame.contains(node)) {
+      return false;
+    }
+    for (let current = node; current && current !== root; current = current.parentElement) {
+      if (current.ownerDocument?.defaultView?.getComputedStyle?.(current)?.position === "fixed") return true;
+    }
+    return false;
+  }
+  function shownText(root, el, { ariaSelection = false, shown = defaultShown, extraSkipSelector = "" } = {}) {
+    if (!root?.ownerDocument) return "";
+    const parts = [];
+    const notValue = (node) => {
+      for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
+        if (!ariaSelection && current.tagName === "LABEL" && !(el && current.contains(el))) return true;
+        if (ariaSelection && safeMatches(current, ARIA_POPUP_CONTENT)) return true;
+        if (String(current.getAttribute?.("class") || "").split(/\s+/).some((token) => NOT_VALUE_TOKEN.test(token))) {
+          return true;
+        }
+        if (extraSkipSelector && safeMatches(current, extraSkipSelector)) return true;
+        if (innerPopup(current, root, el)) return true;
+      }
+      return false;
+    };
+    const walker = root.ownerDocument.createTreeWalker(root, 4);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent && !["SCRIPT", "STYLE", "TEMPLATE"].includes(parent.tagName) && trim(node.data) && shown(parent) && !notValue(parent)) {
+        parts.push(trim(node.data));
+      }
+    }
+    return trim(parts.join(" "));
+  }
+  var DIALOG_WORD = /^(?:modal|dialog|drawer)$/i;
+  var PREFIXED_DIALOG = /^[A-Z][a-z]*(?:Modal|Dialog|Drawer)$/;
+  var DIALOG_PART = /^(?:wrap|wrapper|container|root|mask|content|body|box|panel|paper|inner|main|layer|popup)$/i;
+  var HASH_PART = /^(?=.*\d|.[^A-Z]*[A-Z])(?![A-Za-z][a-z]+(?:[A-Z][a-z]+)+$)[A-Za-z0-9]{1,10}$/;
+  function dialogWord(token) {
+    const parts = token.split(/[-_]+/).filter(Boolean);
+    const at = parts.findIndex((part) => DIALOG_WORD.test(part) || PREFIXED_DIALOG.test(part));
+    const next = parts[at + 1];
+    return at >= 0 && (next === void 0 || DIALOG_PART.test(next) || HASH_PART.test(next)) ? parts[at] : "";
+  }
+  function dialogOf(node, { dialogSelector = "", expandSelector = null } = {}) {
+    const body = node?.ownerDocument?.body;
+    const View = node?.ownerDocument?.defaultView;
+    const floating = (el) => {
+      for (let current = el; current && current !== body; current = current.parentElement) {
+        if (View?.getComputedStyle?.(current)?.position === "fixed") return true;
+      }
+      return false;
+    };
+    for (let current = node?.parentElement; current && current !== body; current = current.parentElement) {
+      const sel = dialogSelector ? typeof expandSelector === "function" ? expandSelector(current, dialogSelector) : dialogSelector : "";
+      if (sel && safeMatches(current, sel)) return current;
+      const words = String(current.getAttribute?.("class") || "").split(/\s+/).map(dialogWord).filter(Boolean);
+      if (words.some((word) => !/drawer$/i.test(word)) || words.length && floating(current)) return current;
+    }
+    return null;
+  }
+  function visibleDialogs(info, h, { dialogSelector = "", expandSelector = null } = {}) {
+    const doc = info.el.ownerDocument;
+    const selector = dialogSelector ? typeof expandSelector === "function" ? expandSelector(doc, dialogSelector) : dialogSelector : 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .modal';
+    const candidates = doc.querySelectorAll(
+      `${selector}, [class*="modal" i], [class*="dialog" i], [class*="drawer" i]`
+    );
+    return Array.from(candidates).filter(
+      (node) => !node.contains(info.root) && (safeMatches(node, selector) || node.firstElementChild && doc.defaultView?.getComputedStyle?.(node)?.position === "fixed" && dialogOf(node.firstElementChild, { dialogSelector, expandSelector }) === node) && h.visible(node)
+    );
+  }
+  function pressSpot(root, dialog) {
+    for (let current = root.parentElement; current && dialog.contains(current); current = current.parentElement) {
+      if (!safeMatches(
+        current,
+        'input, textarea, select, button, a[href], label, summary, [role="button"], [role="link"], [contenteditable="true"]'
+      )) {
+        return current;
+      }
+    }
+    return null;
+  }
+  function press(target) {
+    const View = target?.ownerDocument?.defaultView;
+    if (!View) return;
+    for (const [type, EventCtor] of [
+      ["pointerdown", View.PointerEvent],
+      ["mousedown", View.MouseEvent],
+      ["pointerup", View.PointerEvent],
+      ["mouseup", View.MouseEvent]
+    ]) {
+      if (EventCtor) target.dispatchEvent(new EventCtor(type, { bubbles: true }));
+    }
+  }
+  var PATH_SEPARATORS = /[\s\u3000/／>＞→\-－—·•,，、|｜]+/g;
+  var COUNTRY_NAMES = /^(?:中国|中国大陆|中华人民共和国)$/;
+  function domesticGroup(text) {
+    return text === "国内" || COUNTRY_NAMES.test(text);
+  }
+  function dialogRegionMatches(values, chosen, reached, regions) {
+    const parts = values.join("/").split(PATH_SEPARATORS).filter(Boolean);
+    if (domesticGroup(parts[0])) parts.shift();
+    const named = reached.filter((part) => !part.placeholder);
+    if (!parts.length || !named.length) return false;
+    const labels = chosen.join("/").split(PATH_SEPARATORS).filter(Boolean);
+    if (domesticGroup(labels[0])) labels.shift();
+    if (labels.length >= named.length && parts.length === labels.length && parts.every((part, index) => part === labels[index])) {
+      return true;
+    }
+    const matches = (path) => parts.length === path.length && parts.every((part, index) => regions.matches(part, path[index]));
+    return matches(reached) || matches(named);
+  }
+
+  // src/controls/core/options.js
+  var INLINE_TAGS = /* @__PURE__ */ new Set(["MARK", "SPAN", "B", "EM", "STRONG", "I"]);
+  var MARK_CLASS = /radio|checkbox|check-?box|checked|unchecked/i;
+  var MARK_INPUTS = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
+  var DISABLED_CLASS = /(?:^|[\s_-])disabled(?:$|[\s_-])/i;
+  var CHECKED_TOKEN = /(?:^|[-_])checked$/i;
+  var CONFIRM_TEXT = /^(?:确定|确认|完成|ok|confirm|done)$/i;
+  function highlightedText(node) {
+    const children = Array.from(node.children);
+    return children.some((child) => child.tagName === "MARK") && children.every((child) => INLINE_TAGS.has(child.tagName) && !child.children.length);
+  }
+  function splitBilingualSlashLabel(full) {
+    if (!full.includes("/")) return { text: full };
+    if (/^[\x20-\x7e]+$/.test(full)) return { text: full, asciiSlash: true };
+    const [first, ...rest] = full.split(/\s*\/\s*/);
+    const translation = rest.join("/");
+    return /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(translation) ? { text: first, translation } : { text: full };
+  }
+  function bilingualAlternatives(option) {
+    return option.translation ? [option.full, option.translation] : [];
+  }
+  function clickTarget(node, hasText) {
+    let target = node;
+    for (let inner = target.firstElementChild; inner; inner = target.firstElementChild) {
+      const texty = Array.from(target.children).filter(hasText);
+      if (texty.length !== 1 || Array.from(target.childNodes).some((child) => child.nodeType === 3 && trim(child.data))) {
+        break;
+      }
+      target = texty[0];
+    }
+    return target;
+  }
+  function markBeside(node, hasText, items, popup) {
+    const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & 4);
+    for (let up = node.parentElement, depth = 0; up && up !== popup && depth < 2; up = up.parentElement, depth += 1) {
+      const others = items.filter((other) => other !== node && up.contains(other));
+      if (others.some((other) => follows(other, node))) return null;
+      const marks = Array.from(up.children).filter((child) => !child.contains(node) && !hasText(child)).flatMap((child) => [child, ...child.querySelectorAll("*")]).filter((el) => safeMatches(el, MARK_INPUTS) || MARK_CLASS.test(String(el.getAttribute?.("class") || ""))).filter((el) => !(follows(node, el) && others.some((other) => follows(el, other))));
+      const outer = marks.filter((el) => !marks.some((other) => other !== el && other.contains(el)));
+      if (outer.length) return outer.length === 1 ? outer[0] : null;
+    }
+    return null;
+  }
+  function optionMark(node, hasText, items, popup) {
+    const marks = Array.from(
+      node.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class]')
+    ).filter(
+      (el) => safeMatches(el, 'input, [role="radio"], [role="checkbox"]') || !hasText(el) && MARK_CLASS.test(String(el.getAttribute?.("class") || ""))
+    );
+    const outer = marks.filter((el) => !marks.some((other) => other !== el && other.contains(el)));
+    const picked = outer.length === 1 ? outer[0] : !outer.length && items ? markBeside(node, hasText, items, popup) : null;
+    if (!picked || safeMatches(picked, "input")) return picked;
+    const inputs = picked.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+    return inputs.length === 1 ? inputs[0] : picked;
+  }
+  function disabledMark(mark, limit) {
+    if (!mark) return false;
+    for (let current = mark; current && current !== limit; current = current.parentElement) {
+      if (current.disabled || current.getAttribute?.("aria-disabled") === "true" || DISABLED_CLASS.test(String(current.getAttribute?.("class") || ""))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function hiddenMark(mark, limit) {
+    if (!mark || safeMatches(mark, "input")) return false;
+    for (let current = mark; current && current !== limit; current = current.parentElement) {
+      if (current.hidden) return true;
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return true;
+    }
+    return false;
+  }
+  function markLimit(option, popup) {
+    return option?.node && option.mark && option.node.contains(option.mark) ? option.node.parentElement : popup;
+  }
+  function activeMark(option, popup) {
+    return option?.mark && !hiddenMark(option.mark, markLimit(option, popup)) ? option.mark : null;
+  }
+  function activationTarget(option, popup) {
+    const mark = activeMark(option, popup);
+    if (mark) return mark;
+    return option.mark ? clickTarget(option.node, (el) => Boolean(trim(el.textContent))) : option.target || option.node;
+  }
+  function confirmText(el) {
+    return trim(el.textContent).replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "$1");
+  }
+  function confirmButton(layer, h) {
+    const found = Array.from(layer.querySelectorAll("*")).filter(
+      (el) => h.visible(el) && CONFIRM_TEXT.test(confirmText(el)) && !Array.from(el.children).some((child) => CONFIRM_TEXT.test(confirmText(child)))
+    );
+    return found.length === 1 ? found[0] : null;
+  }
+  function optionTarget(node) {
+    const hasText = (el) => Boolean(trim(el.textContent));
+    return optionMark(node, hasText) || clickTarget(node, hasText);
+  }
+  function isChecked(node) {
+    const InputCtor = node?.ownerDocument?.defaultView?.HTMLInputElement;
+    if (InputCtor && node instanceof InputCtor) return node.checked;
+    return [node, ...node.querySelectorAll("[aria-checked], [class]")].some(
+      (el) => el.getAttribute("aria-checked") === "true" || String(el.getAttribute("class") || "").split(/\s+/).some((token) => CHECKED_TOKEN.test(token))
+    );
+  }
+  function unmatchedOptionReason(list, value, helpers, partial) {
+    if (partial) return "no_option_match";
+    const target = helpers.normalizeText(value);
+    const possible = list.filter((option) => {
+      if (helpers.isPlaceholderOption(option)) return false;
+      const text = helpers.normalizeText(option.text);
+      return text.includes(target) || target.includes(text);
+    });
+    return possible.length > 1 ? "ambiguous_option" : "no_option_match";
+  }
+  function countryOption(list, value, binding, helpers, partial = false) {
+    const wanted = helpers.controlChoiceValue(binding, list, value);
+    if (wanted === null || partial && !helpers.isSameOptionText(wanted, value)) return { reason: "no_option_match" };
+    if (wanted === "") return { reason: "ambiguous_option" };
+    const hits = list.filter((option) => !helpers.isPlaceholderOption(option) && helpers.isSameOptionText(option.text, wanted));
+    if (!hits.length) return { reason: unmatchedOptionReason(list, wanted, helpers, partial) };
+    return hits.length === 1 ? { option: hits[0] } : { reason: "ambiguous_option" };
+  }
+  function matchOption(list, value, helpers, partial = false, englishLevel = false, scanned = false) {
+    const original = list;
+    if (list.some((option) => option.translation)) {
+      const target = trim(value).toLowerCase();
+      list = list.map(
+        (option) => option.translation?.toLowerCase() === target ? { ...option, text: option.translation } : option
+      );
+    }
+    const allowEnglishSynonyms = englishLevel && (!partial || scanned);
+    const same = (option) => [option.value, option.text].some(
+      (text) => trim(text) === trim(value) || (helpers.isSameOptionText ? helpers.isSameOptionText(text, value, allowEnglishSynonyms) : helpers.normalizeText(text) === helpers.normalizeText(value))
+    );
+    const index = helpers.findSelectOptionIndex(list, value, englishLevel);
+    if (index >= 0 && (partial || list[index].asciiSlash) && !same(list[index])) return { reason: "no_option_match" };
+    if (index < 0) {
+      if (allowEnglishSynonyms && list.filter((option) => !helpers.isPlaceholderOption(option) && same(option)).length > 1) {
+        return { reason: "ambiguous_option" };
+      }
+      return { reason: unmatchedOptionReason(list, value, helpers, partial) };
+    }
+    const remaining = list.map((option, at) => at === index ? { ...option, disabled: true } : option);
+    const another = helpers.findSelectOptionIndex(remaining, value, englishLevel);
+    if (another >= 0) {
+      const exact = (option) => [trim(option.value), trim(option.text)].includes(trim(value));
+      const normalized = (option) => [option.value, option.text].some((text) => helpers.normalizeText(text) === helpers.normalizeText(value));
+      if (exact(list[index]) && exact(list[another]) || !exact(list[index]) && normalized(list[index]) && normalized(list[another])) {
+        return { reason: "ambiguous_option" };
+      }
+    }
+    return { option: original[index] };
+  }
+  function sameOption(list, value, helpers) {
+    const usable = list.filter((option) => !option.disabled);
+    const texts = (option) => [option.text, option.value, option.full, option.translation].filter((text) => text != null).map(String);
+    const exact = usable.filter((option) => texts(option).some((text) => trim(text) === trim(value)));
+    const pool = exact.length ? exact : usable.filter((option) => texts(option).some((text) => helpers.normalizeText(text) === helpers.normalizeText(value)));
+    return pool.length === 1 ? { option: pool[0] } : { reason: pool.length > 1 ? "ambiguous_option" : "no_option_match" };
+  }
+  function optionSearchPlan(helpers, value, label, englishLevel) {
+    const terms = label && helpers.educationSearchTerms?.(label, value);
+    const education = Boolean(terms) || Boolean(label && helpers.isEducationLevelLabel?.(label));
+    if (terms) {
+      const text = String(value).trim();
+      const original = helpers.normalizeText(text.normalize("NFKC")) !== helpers.normalizeText(terms[0]) ? text : void 0;
+      return { queries: original ? [original, ...terms] : terms, original, education };
+    }
+    const first = helpers.optionSearchText?.(value) ?? value;
+    const alternate = englishLevel && helpers.englishLevelSearchAlternative?.(value);
+    return { queries: [first, alternate].filter(Boolean), education };
+  }
+
+  // src/controls/core/virtual-list.js
+  var BASE_VIRTUAL_MARKS = '[class*="virtual" i]:not(.rc-virtual-list):not(.rc-virtual-list-holder):not(.rc-virtual-list-holder-inner), [class*="recycle-scroller" i]';
+  var SCAN_SCREENS = 50;
+  var SCAN_STEADY_MS = 80;
+  var SCAN_MS = 8e3;
+  var SCAN_TAIL_MS = 500;
+  var SCAN_SETTLE_MS = 400;
+  function listScroller(nodes, limit) {
+    const View = limit.ownerDocument.defaultView;
+    let box = nodes[0].parentElement;
+    while (box && box !== limit && !nodes.every((node) => box.contains(node))) box = box.parentElement;
+    for (let node = limit.contains(box) ? box : null; node; node = node === limit ? null : node.parentElement) {
+      const overflow = View.getComputedStyle(node).overflowY;
+      if (!overflow || overflow === "visible") continue;
+      if (node.scrollHeight > node.clientHeight + 1) return node;
+      if (/^(?:auto|scroll|overlay)$/.test(overflow)) return null;
+    }
+    return null;
+  }
+  function layoutTops(scroller) {
+    const View = scroller.ownerDocument.defaultView;
+    const shifts = /* @__PURE__ */ new Map();
+    const shift = (node) => {
+      if (!node || node === scroller) return 0;
+      if (!shifts.has(node)) {
+        const matrix = /^matrix(3d)?\(([^)]*)\)/.exec(View.getComputedStyle(node).transform || "");
+        const values = matrix ? matrix[2].split(",").map(Number) : [];
+        shifts.set(node, (values[matrix?.[1] ? 13 : 5] || 0) + shift(node.parentElement));
+      }
+      return shifts.get(node);
+    };
+    return (el) => {
+      let y = shift(el);
+      for (let node = el; node; node = node.offsetParent) y += node.offsetTop || 0;
+      return y;
+    };
+  }
+  function partialList(list, popup, layer, { virtualMarks = BASE_VIRTUAL_MARKS, listLimit = null } = {}) {
+    const nodes = list.map((option) => option.node).filter((node) => node?.isConnected);
+    if (!nodes.length || !popup?.isConnected) return false;
+    const marked = [popup, layer].some(
+      (node) => node?.isConnected && (safeMatches(node, virtualMarks) || Boolean(node.querySelector(virtualMarks)))
+    );
+    const rows = nodes.map((node) => node.offsetHeight).filter((height) => height > 0).sort((a, b) => a - b);
+    if (!rows.length) return marked;
+    const limit = typeof listLimit === "function" ? listLimit(popup, layer) : layer?.isConnected && layer.contains(popup) ? layer : popup;
+    const scroller = listScroller(nodes, limit);
+    if (!scroller) return false;
+    const parts = [
+      ...nodes,
+      ...Array.from(scroller.querySelectorAll("*")).filter(
+        (el) => safeMatches(el, "input, textarea, select") || trim(el.textContent) && !Array.from(el.children).some((child) => trim(child.textContent))
+      )
+    ];
+    const layoutTop = layoutTops(scroller);
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const el of parts) {
+      if (!(el.offsetHeight > 0)) continue;
+      const y = layoutTop(el);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y + el.offsetHeight);
+    }
+    if (!(bottom > top)) return marked;
+    const css = scroller.ownerDocument.defaultView.getComputedStyle(scroller);
+    const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
+    return scroller.scrollHeight - padding - (bottom - top) > Math.max(rows[Math.floor(rows.length / 2)] * 0.8, 20);
+  }
+  async function scanList(ctx, h, read, popup, layer, value, englishLevel, { listLimit = null } = {}) {
+    if (!popup?.isConnected) return { reason: "no_option_match" };
+    const started = Date.now();
+    const left = () => SCAN_MS - (Date.now() - started);
+    const keyOf = (option) => `${option.value}\0${option.text}`;
+    const settle = (limit2) => {
+      let last = null;
+      let since = Date.now();
+      return h.waitUntil(
+        ctx,
+        popup.ownerDocument.documentElement,
+        () => {
+          const list = read();
+          const key = list.map(keyOf).join("\n");
+          if (key !== last) {
+            last = key;
+            since = Date.now();
+          }
+          return list;
+        },
+        () => Date.now() - since >= SCAN_STEADY_MS,
+        Math.max(0, limit2)
+      );
+    };
+    const limit = typeof listLimit === "function" ? listLimit(popup, layer) : layer?.isConnected && layer.contains(popup) ? layer : popup;
+    const measure = (list) => {
+      const nodes = list.map((option) => option.node).filter((node) => node?.isConnected);
+      const heights = nodes.map((node) => node.offsetHeight).filter((height) => height > 0).sort((a, b) => a - b);
+      return {
+        scroller: nodes.length ? listScroller(nodes, limit) : null,
+        row: heights[Math.floor(heights.length / 2)] || 0
+      };
+    };
+    let { scroller, row } = measure(read());
+    if (!scroller || !row) {
+      const settled = await settle(SCAN_SETTLE_MS);
+      if (settled.reason && settled.reason !== "verification_timeout") return { reason: settled.reason };
+      ({ scroller, row } = measure(read()));
+      if (!scroller || !row) return { reason: "no_option_match" };
+    }
+    const home = scroller.scrollTop;
+    const placed = (list) => {
+      const top = layoutTops(scroller);
+      const base = top(scroller);
+      return list.filter((option) => option.node?.isConnected && scroller.contains(option.node)).map((option) => ({ option, at: top(option.node) - base }));
+    };
+    let found = null;
+    try {
+      const seen = [];
+      let previous = -1;
+      for (let screen = 0, target = 0; ; screen++) {
+        if (screen >= SCAN_SCREENS || left() < SCAN_STEADY_MS) return { reason: "no_option_match" };
+        scroller.scrollTop = target;
+        const settled = await settle(Math.min(h.timeoutMs ?? 2e3, left()));
+        if (settled.reason) {
+          return { reason: settled.reason === "verification_timeout" ? "no_option_match" : settled.reason };
+        }
+        const shown2 = placed(settled.value);
+        if (!shown2.length) return { reason: "options_not_rendered" };
+        const view = scroller.scrollTop;
+        const bottom = Math.min(view + scroller.clientHeight, scroller.scrollHeight);
+        if (view <= previous) return { reason: "no_option_match" };
+        previous = view;
+        if (Math.min(...shown2.map((item) => item.at)) > view + row || Math.max(...shown2.map((item) => item.at + (item.option.node.offsetHeight || row))) < bottom - row) {
+          return { reason: "no_option_match" };
+        }
+        for (const { option, at } of shown2) {
+          if (!seen.some((entry) => entry.key === keyOf(option) && Math.abs(entry.at - at) < row / 2)) {
+            seen.push({
+              key: keyOf(option),
+              at,
+              text: option.text,
+              value: option.value,
+              full: option.full,
+              disabled: option.disabled
+            });
+          }
+        }
+        target = view + Math.max(scroller.clientHeight - row, row);
+        if (bottom < scroller.scrollHeight - 1) continue;
+        const height = scroller.scrollHeight;
+        const tail = await h.waitUntil(
+          ctx,
+          scroller.ownerDocument.documentElement,
+          () => scroller.scrollHeight,
+          (now) => now > height,
+          Math.max(0, Math.min(SCAN_TAIL_MS, left()))
+        );
+        if (tail.reason && tail.reason !== "verification_timeout") return { reason: tail.reason };
+        if (tail.value > height) continue;
+        break;
+      }
+      const list = seen.sort((a, b) => a.at - b.at);
+      const matched = ctx.entry?.binding?.mainlandChina !== void 0 ? countryOption(list, value, ctx.entry.binding, h.helpers) : matchOption(list, value, h.helpers, true, englishLevel, true);
+      if (!matched.option) return { reason: matched.reason };
+      const wanted = matched.option;
+      const locate = (listNow) => placed(listNow).find(({ option, at }) => keyOf(option) === wanted.key && Math.abs(at - wanted.at) < row / 2)?.option || null;
+      const settledHit = async () => {
+        const settled = await settle(SCAN_SETTLE_MS);
+        if (settled.reason && settled.reason !== "verification_timeout") return { reason: settled.reason };
+        const hit = locate(settled.value || read());
+        return hit ? { option: hit } : { reason: "options_not_rendered" };
+      };
+      scroller.scrollTop = Math.max(0, wanted.at - (scroller.clientHeight - row) / 2);
+      const shown = await settledHit();
+      if (!shown.option) return shown;
+      found = {
+        option: shown.option,
+        again: async () => {
+          const now = locate(read());
+          const checked = now ? { option: now } : await settledHit();
+          if (!checked.option) scroller.scrollTop = home;
+          return checked;
+        }
+      };
+      return found;
+    } finally {
+      if (!found) scroller.scrollTop = home;
+    }
+  }
+
+  // src/controls/legacy/custom-controls.js
+  function initCustomControls(scope2, { drivers: drivers2 = {} } = {}) {
+    const F = {
+      FUSION_COLLAPSED_TAG: /(?!)/,
+      FUSION_FLOATING_LAYERS: "",
+      FUSION_OPTION_LABEL_SELECTOR: "",
+      FUSION_OPTION_SELECTOR: "",
+      FUSION_POPUP_SHELL: "",
+      FUSION_DISABLED_CLASS: "",
+      dismissFusionLayer: async () => {
+      },
+      fusionAutoComplete: () => false,
+      fusionConfirmButton: () => null,
+      fusionDatePanel: () => null,
+      fusionDriver: null,
+      fusionIsSearchable: () => false,
+      fusionIsTagMode: () => false,
+      fusionLayerClosed: (layer, h) => !layer?.isConnected || !h.visible(layer),
+      fusionListLimit: (base) => base,
+      fusionMultiTags: () => null,
+      fusionOverlayClosing: () => false,
+      fusionSingleValues: () => [],
+      fusionTrigger: (info) => info.root,
+      isFusionSrOnly: () => false,
+      parseFusionCalendarView: parseCalendarView,
+      pickFusionDate: async () => ({ reason: "unsupported_control" }),
+      pickFusionRange: async () => ({ reason: "unsupported_control" }),
+      ...drivers2.fusion || {}
+    };
+    const I = {
+      IVIEW_CALENDAR_CELL: "",
+      IVIEW_DATE_PICKER: "",
+      IVIEW_DIALOG_SELECTORS: "",
+      IVIEW_FLOATING_LAYERS: "",
+      iviewCalendarNear: () => null,
+      iviewDriver: null,
+      iviewFilterInput: () => null,
+      iviewHiddenInput: () => null,
+      iviewSelectLoading: () => false,
+      iviewSelectOpen: () => false,
+      iviewSelectOptionDisabled: () => false,
+      iviewSelectOptionNodes: () => [],
+      iviewSelectPopup: () => null,
+      iviewSelectTrigger: (info) => info.combo || info.root,
+      iviewSelectedTexts: () => [],
+      iviewSelection: () => null,
+      parseIviewCalendarView: parseCalendarView,
+      pickIviewDate: async () => ({ reason: "unsupported_control" }),
+      ...drivers2.iview || {}
+    };
+    const A = {
+      ANTD_CASCADER_ITEM_SELECTOR: "",
+      ANTD_CASCADER_MENU_SELECTOR: "",
+      ANTD_CASCADERS: "",
+      ANTD_DIALOG_CLOSE_SELECTOR: "",
+      ANTD_DIALOG_SELECTORS: "",
+      ANTD_DISABLED_OPTION_SELECTOR: "",
+      ANTD_EMPTY_SELECTOR: "",
+      ANTD_FLOATING_LAYERS: "",
+      ANTD_MODAL_TITLE_SELECTOR: "",
+      ANTD_OPTION_LABEL_SELECTOR: "",
+      ANTD_OPTION_SELECTOR: "",
+      ANTD_POPUPS: "",
+      ANTD_POPUP_SHELLS: "",
+      ANTD_ROOTS: "",
+      ANTD_SPIN_SELECTOR: "",
+      ANTD_TABS_ACTIVE_DISABLED_SELECTOR: "",
+      ANTD_TABS_TAB_SELECTOR: "",
+      antdAutoComplete: () => false,
+      antdCascaderActive: () => false,
+      antdCss: (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector,
+      antdDriver: null,
+      antdIsEmptyPopup: () => false,
+      antdIsSearchableRoot: () => false,
+      antdLibraryVersion: () => "",
+      antdMultiTags: () => null,
+      antdNotFound: () => false,
+      antdPeriodShown: () => "",
+      antdSelectTrigger: (info) => info.combo || info.root,
+      antdSelectedValues: () => [],
+      antdTreeOptionMarked: () => false,
+      antdTreeOptionNodes: () => [],
+      antdTreeOptions: () => [],
+      isAntdCalendarFollowsTyping: () => false,
+      isAntdTreePopup: () => false,
+      pickAntdPeriod: async () => ({ reason: "unsupported_control" }),
+      ...drivers2.antd || {}
+    };
+    const E = {
+      ELEMENT_AUTOCOMPLETE_ROOT: "",
+      ELEMENT_CASCADER_LABEL_SELECTOR: "",
+      ELEMENT_CASCADER_MENU_SELECTOR: "",
+      ELEMENT_CASCADER_NODE_SELECTOR: "",
+      ELEMENT_CASCADER_ROOT: "",
+      ELEMENT_DIALOG_CLOSE_SELECTOR: "",
+      ELEMENT_DIALOG_SELECTORS: "",
+      ELEMENT_FLOATING_LAYERS: "",
+      ELEMENT_OPTION_SELECTOR: "",
+      ELEMENT_POPUP_SHELLS: "",
+      ELEMENT_ROOTS: "",
+      ELEMENT_VIRTUAL_LIST_SELECTOR: "",
+      elementCascadeChecked: () => false,
+      elementCascaderActive: () => false,
+      elementCascaderStrictRadio: () => null,
+      elementDriver: null,
+      elementIsSearchable: () => false,
+      elementLibraryVersion: () => "",
+      elementMultiTags: () => null,
+      elementSelectTrigger: (info) => info.combo || info.root,
+      elementSelectedValues: () => [],
+      hasElementCascaderHoverZone: () => false,
+      hasOpenElementPopup: () => false,
+      hoverElementTrigger: () => null,
+      isElementCascaderBranch: () => false,
+      isElementMultiplePopup: () => false,
+      ...drivers2.element || {}
+    };
+    const R = {
+      ARCO_CASCADER_LABEL_SELECTOR: "",
+      ARCO_CASCADER_MENU_SELECTOR: "",
+      ARCO_CASCADER_NODE_SELECTOR: "",
+      ARCO_CASCADER_ROOT: "",
+      ARCO_DIALOG_SELECTORS: "",
+      ARCO_DISABLED_OPTION_SELECTOR: "",
+      ARCO_OPTION_SELECTOR: "",
+      ARCO_POPUP_SHELLS: "",
+      ARCO_ROOTS: "",
+      arcoCascaderActivation: (node) => node,
+      arcoCascaderActive: () => false,
+      arcoDriver: null,
+      arcoSelectTrigger: (info) => info.combo || info.root,
+      arcoSelectedValues: () => [],
+      ...drivers2.arco || {}
+    };
+    const L = {
+      LAYUI_DIALOG_SELECTORS: "",
+      LAYUI_DISABLED_OPTION_SELECTOR: "",
+      LAYUI_SELECT_ROOT: "",
+      layuiDriver: null,
+      layuiOptionNodes: () => [],
+      layuiPopup: () => null,
+      layuiSelectedTexts: () => [],
+      ...drivers2.layui || {}
+    };
+    const B = {
+      BOSS_CASCADER_LABEL_SELECTOR: "",
+      BOSS_FLOATING_LAYERS: "",
+      BOSS_SEARCH_INPUT_SELECTOR: "",
+      BOSS_SELECT_ROOT: "",
+      BOSS_SELECTION_INPUT_SELECTOR: "",
+      bossCalendar: () => null,
+      bossDriver: null,
+      bossOption: (list, value, _label, helpers) => sameOption(list, value, helpers),
+      bossOptionNodes: () => [],
+      bossPopup: () => null,
+      bossSchoolRegion: () => null,
+      bossSelectLoading: () => false,
+      bossSelectedTexts: () => [],
+      bossSelection: () => null,
+      bossValueInput: () => null,
+      isBossOptionDisabled: () => false,
+      isBossSelectOpen: () => false,
+      pickBossDate: async () => ({ reason: "unsupported_control" }),
+      ...drivers2.boss || {}
+    };
+    const U = {
+      UD_DROPDOWN: "",
+      UD_ITEM: "",
+      isUdFreeText: () => false,
+      isUdMultiple: () => false,
+      isUdOption: () => false,
+      isUdSelect: () => false,
+      udDriver: null,
+      udMultiTags: () => null,
+      udOptions: () => [],
+      udPopup: () => null,
+      ...drivers2.ud || {}
+    };
+    const AR = {
+      ARIA_POPUP_ROLES: '[role="listbox"], [role="tree"]',
+      ARIA_WIRING: '[aria-haspopup]:not([aria-haspopup="false"]), [aria-controls], [aria-owns], [aria-expanded]',
+      ariaOwnedPopup: () => ({ hasIds: false, popup: null, ambiguous: false }),
+      ariaQueryInput: (info) => info?.el?.tagName === "INPUT" ? info.el : null,
+      ariaSelectedTexts: () => [],
+      ariaTreeOptionNodes: () => [],
+      ariaTypeAheadInput: () => null,
+      hasAriaSignals: () => false,
+      hasAriaWiring: () => false,
+      ...drivers2.aria || {}
+    };
+    const G = {
+      AUTOCOMPLETE_TOKEN: /(?:^|[-_])auto-?complete$/i,
+      BREADCRUMB_CLASS: /breadcrumb|(?:^|[\s_-])(?:label[-_]path|path[-_]item)(?:$|[\s_-])/i,
+      DATE_VALUE: /^\s*\d{4}\s*[-./年]\s*\d{1,2}/,
+      EXPAND_CAMEL: /[a-z](?:Arrow|Caret|Expand)/,
+      EXPAND_CLASS: /(?:^|[-_\s])(?:arrow|caret)|(?:^|[-_\s])(?:expand|expandable|has-?children|submenu|postfix)(?:$|[-_\s])/i,
+      FLOATING_WORDS: "",
+      GENERIC_EMPTY: /^(?:暂无数据|无匹配数据|没有数据|无数据|这里什么都没有|暂无搜索结果|加载中|搜索中|no data|no results?|loading)/i,
+      GENERIC_LOADING: /^(?:加载中|搜索中|loading)/i,
+      HC_INNER: ":scope > .component-container > .component-input-inner",
+      LOADING_TOKEN: /(?:^|[-_])loading$/i,
+      coverOf: () => null,
+      dialogTrigger: () => false,
+      dialogValueMatches: () => false,
+      dismissPickerDialog: async () => {
+      },
+      genericOptions: () => [],
+      genericPopupFrom: () => null,
+      hcAlreadySelected: () => false,
+      hcDialogs: () => [],
+      hcValue: () => "",
+      hintLayer: () => false,
+      layerWord: () => false,
+      looksCalendar: () => false,
+      pickDialog: async () => null,
+      pickHcSelector: async () => ({ reason: "unsupported_control" }),
+      pickYui: async () => ({ reason: "unsupported_control" }),
+      yuiBox: () => null,
+      ...drivers2.generic || {}
+    };
+    const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
+    const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
+    const ROOTS = joinSelectors(A.ANTD_ROOTS, E.ELEMENT_ROOTS, R.ARCO_ROOTS, L.LAYUI_SELECT_ROOT);
+    const SHELLS = joinSelectors(A.ANTD_POPUP_SHELLS, E.ELEMENT_POPUP_SHELLS, R.ARCO_POPUP_SHELLS, F.FUSION_POPUP_SHELL);
+    const POPUPS = joinSelectors(SHELLS, A.ANTD_POPUPS, AR.ARIA_POPUP_ROLES);
+    const MOKA_MENU = '.sd-Dropdown-dropdown, [class*="sd-Dropdown-dropdown-"]';
+    const MOKA_TRIGGER = '.sd-Select-container, [class*="sd-Select-container-"]';
+    const MOKA_ITEM = '.sd-Menu-content-item, [class*="sd-Menu-content-item-"]';
+    const CALENDAR_CELL = joinSelectors(DEFAULT_CALENDAR_CELL, I.IVIEW_CALENDAR_CELL);
+    const DIALOGS = joinSelectors(
+      'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+      A.ANTD_DIALOG_SELECTORS,
+      E.ELEMENT_DIALOG_SELECTORS,
+      R.ARCO_DIALOG_SELECTORS,
+      L.LAYUI_DIALOG_SELECTORS,
+      I.IVIEW_DIALOG_SELECTORS,
+      ".modal"
+    );
+    const REGION_TABS = joinSelectors('[role="tab"]', A.ANTD_TABS_TAB_SELECTOR);
+    const VIRTUAL_MARKS = joinSelectors(BASE_VIRTUAL_MARKS, E.ELEMENT_VIRTUAL_LIST_SELECTOR);
+    const FLOATING = joinSelectors(
+      E.ELEMENT_FLOATING_LAYERS,
+      A.ANTD_FLOATING_LAYERS,
+      I.IVIEW_FLOATING_LAYERS,
+      MOKA_MENU,
+      U.UD_DROPDOWN,
+      F.FUSION_FLOATING_LAYERS
+    );
+    const LAYERS = joinSelectors(
+      DIALOGS,
+      POPUPS,
+      '[class*="popover" i], [class*="popper" i], [class*="popup" i], [class*="dropdown" i], [class*="picker-panel" i]'
+    );
     const DIALOG_SETTLE_MS = 150;
-    const LOADING_TOKEN = /(?:^|[-_])loading$/i;
-    const DATE_VALUE = /^\s*\d{4}\s*[-./年]\s*\d{1,2}/;
-    const POPUP_LEAVE_MS = 1e3;
+    const POPUP_LEAVE_MS2 = 1e3;
     const GENERIC_LOADING_WAITS = 4;
     const ESC_LEAVE_MS = 600;
-    const DIALOGS = joinSelectors('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ant-modal-wrap, .ant-modal, .ant-drawer', ELEMENT_DIALOG_SELECTORS2, ARCO_DIALOG_SELECTORS2, ".layui-layer, .ivu-modal-wrap, .ivu-drawer-wrap, .modal");
-    const DIALOG_WORD = /^(?:modal|dialog|drawer)$/i;
-    const PREFIXED_DIALOG = /^[A-Z][a-z]*(?:Modal|Dialog|Drawer)$/;
-    const DIALOG_PART = /^(?:wrap|wrapper|container|root|mask|content|body|box|panel|paper|inner|main|layer|popup)$/i;
-    const HASH_PART = /^(?=.*\d|.[^A-Z]*[A-Z])(?![A-Za-z][a-z]+(?:[A-Z][a-z]+)+$)[A-Za-z0-9]{1,10}$/;
-    function dialogWord(token) {
-      const parts = token.split(/[-_]+/).filter(Boolean);
-      const at = parts.findIndex((part) => DIALOG_WORD.test(part) || PREFIXED_DIALOG.test(part));
-      const next = parts[at + 1];
-      return at >= 0 && (next === void 0 || DIALOG_PART.test(next) || HASH_PART.test(next)) ? parts[at] : "";
-    }
-    function dialogOf(node) {
-      const body = node?.ownerDocument?.body, View = node?.ownerDocument?.defaultView;
-      const floating = (el) => {
-        for (let current = el; current && current !== body; current = current.parentElement) if (View.getComputedStyle(current).position === "fixed") return true;
-        return false;
-      };
-      for (let current = node?.parentElement; current && current !== body; current = current.parentElement) {
-        if (current.matches(antd(current, DIALOGS))) return current;
-        const words = String(current.getAttribute("class") || "").split(/\s+/).map(dialogWord).filter(Boolean);
-        if (words.some((word) => !/drawer$/i.test(word)) || words.length && floating(current)) return current;
-      }
-      return null;
-    }
-    function visibleDialogs(info, h) {
-      const doc = info.el.ownerDocument, selector = antd(doc, DIALOGS);
-      const candidates = doc.querySelectorAll(`${selector}, [class*="modal" i], [class*="dialog" i], [class*="drawer" i]`);
-      return Array.from(candidates).filter((node) => !node.contains(info.root) && (node.matches(selector) || node.firstElementChild && doc.defaultView.getComputedStyle(node).position === "fixed" && dialogOf(node.firstElementChild) === node) && h.visible(node));
-    }
-    function pressSpot(root, dialog) {
-      for (let current = root.parentElement; current && dialog.contains(current); current = current.parentElement) {
-        if (!current.matches('input, textarea, select, button, a[href], label, summary, [role="button"], [role="link"], [contenteditable="true"]')) return current;
-      }
-      return null;
-    }
-    function press(target) {
-      const View = target?.ownerDocument?.defaultView;
-      if (!View) return;
-      for (const [type, Event2] of [["pointerdown", View.PointerEvent], ["mousedown", View.MouseEvent], ["pointerup", View.PointerEvent], ["mouseup", View.MouseEvent]]) {
-        if (Event2) target.dispatchEvent(new Event2(type, { bubbles: true }));
-      }
-    }
     const NEXT_LEVEL_MS = 300;
-    const PATH_SEPARATORS = /[\s\u3000/／>＞→\-－—·•,，、|｜]+/g;
-    const COUNTRY_NAMES = /^(?:中国|中国大陆|中华人民共和国)$/;
-    const domesticGroup = (text) => text === "国内" || COUNTRY_NAMES.test(text);
-    function dialogRegionMatches(values, chosen, reached, regions) {
-      const parts = values.join("/").split(PATH_SEPARATORS).filter(Boolean);
-      if (domesticGroup(parts[0])) parts.shift();
-      const named = reached.filter((part) => !part.placeholder);
-      if (!parts.length || !named.length) return false;
-      const labels = chosen.join("/").split(PATH_SEPARATORS).filter(Boolean);
-      if (domesticGroup(labels[0])) labels.shift();
-      if (labels.length >= named.length && parts.length === labels.length && parts.every((part, index) => part === labels[index])) return true;
-      const matches = (path) => parts.length === path.length && parts.every((part, index) => regions.matches(part, path[index]));
-      return matches(reached) || matches(named);
-    }
     const DRILL_STEADY_MS = 120;
-    const EXPAND_CLASS = /(?:^|[-_\s])(?:arrow|caret)|(?:^|[-_\s])(?:expand|expandable|has-?children|submenu|postfix)(?:$|[-_\s])/i;
-    const EXPAND_CAMEL = /[a-z](?:Arrow|Caret|Expand)/;
     const FREE_TEXT_OPEN_MS = 600;
     const FREE_TEXT_STEADY_MS = 500;
     const FREE_TEXT_SETTLE_MS = 1e3;
     const FREE_TEXT_TYPED_MS = 1500;
     const SUGGEST_MS = 2e3;
-    function yuiBox(el, tag = el?.tagName) {
-      if (tag !== "INPUT" || !el.classList?.contains("yui-ac-input")) return null;
-      const boxes = el.closest(".yui-ac")?.querySelectorAll(".yui-ac-container") || [];
-      return boxes.length === 1 ? boxes[0] : null;
+    const TYPED_DATE_MS = 300;
+    const LAYER_NODES_MAX = 5e3;
+    const COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+    const SPINNER_TOKEN = /(?:^|[-_])(?:loading|spin|spinner|spinning)$/i;
+    const antdEnv = () => ({ antdPrefix: scope2.ResumeProAntdPrefix });
+    const antd = (node, selector) => selector ? A.antdCss(node, selector, antdEnv()) : "";
+    const isUdSelect2 = (info) => U.isUdSelect(info);
+    const isAntdTreePopup2 = (popup, info) => A.isAntdTreePopup(popup, info, antdEnv());
+    const antdAutoComplete2 = (info) => A.antdAutoComplete(info, antdEnv());
+    const shown = (node) => defaultShown(node, F.isFusionSrOnly);
+    const shownText2 = (root, el, ariaSelection = false) => shownText(root, el, { ariaSelection, shown, extraSkipSelector: U.UD_DROPDOWN });
+    const dialogOf2 = (node) => dialogOf(node, { dialogSelector: DIALOGS, expandSelector: antd });
+    const visibleDialogs2 = (info, h) => visibleDialogs(info, h, { dialogSelector: DIALOGS, expandSelector: antd });
+    const isPresentDate2 = (text) => isPresentDate(text, scope2.ResumeProAIHelpers);
+    const collapsedTag = (tag) => !tag.remove && (COLLAPSED_TAG.test(tag.text) || F.FUSION_COLLAPSED_TAG.test(tag.text));
+    const outerPopup = (node) => SHELLS && node?.closest?.(antd(node, SHELLS)) || node;
+    const ownedPopup = (info, visible) => AR.ariaOwnedPopup(info, visible, outerPopup);
+    const queryInput = (info) => AR.ariaQueryInput(info, shown, B.BOSS_SELECTION_INPUT_SELECTOR);
+    const listLimit = (popup, layer) => F.fusionListLimit(layer?.isConnected && layer.contains(popup) ? layer : popup);
+    const partialList2 = (list, popup, layer) => partialList(list, popup, layer, { virtualMarks: VIRTUAL_MARKS, listLimit });
+    const scanList2 = (ctx, h, read, popup, layer, value, englishLevel) => scanList(ctx, h, read, popup, layer, value, englishLevel, { listLimit });
+    function isMokaOption(info, option, h) {
+      if (!info.el.closest(MOKA_TRIGGER)) return false;
+      const row = option.node.closest(MOKA_ITEM) || option.node.querySelector(MOKA_ITEM);
+      return Boolean(row?.closest(MOKA_MENU) && h.visible(row) && trim(row.textContent) === option.full);
     }
+    const isStructuredSingleOption = (info, option, h) => isMokaOption(info, option, h) || U.isUdOption(info, option, h);
+    const genericPopupFrom2 = (node, info, h, minOptions = 2) => G.genericPopupFrom(node, info, h, minOptions, isStructuredSingleOption);
     function describe(target) {
       const el = target?.element || target;
       const tag = el?.tagName;
-      if (tag === "HC-SUPER-SELECTOR") return { el, root: el, combo: el.querySelector(HC_INNER), library: "hc", cascade: false, multiple: false };
-      if (yuiBox(el, tag)) return { el, root: target?.root || el, combo: el, library: "yui", cascade: false, multiple: false };
-      const cascadeRoot = isBossCampus(el?.ownerDocument?.location?.hostname) ? el.closest?.("form.ui-form .form-item .ui-cascader2") : null;
-      if (cascadeRoot) return {
-        el,
-        root: cascadeRoot,
-        combo: el,
-        library: "boss",
-        cascade: true,
-        multiple: Boolean(cascadeRoot.querySelector(".ui-cascader2__tags"))
-      };
-      const rootCandidate = target?.root || el?.closest?.(".ui-select");
-      const boss = rootCandidate?.matches?.(".ui-select") && rootCandidate.contains(el) ? rootCandidate : null;
-      const triggers = boss?.querySelectorAll(":scope > .ui-select-selection");
-      const bossTrigger = triggers?.length === 1 ? triggers[0] : null;
-      if (bossTrigger) return {
-        el,
-        root: boss,
-        combo: bossTrigger,
-        library: "boss",
-        cascade: false,
-        multiple: boss.classList.contains("ui-select-multiple")
-      };
-      const iviewDet = el ? iviewDriver3?.detect?.(el, { includeDisabled: true }) : null;
+      if (tag === "HC-SUPER-SELECTOR") {
+        return { el, root: el, combo: el.querySelector(G.HC_INNER), library: "hc", cascade: false, multiple: false };
+      }
+      if (G.yuiBox(el, tag)) {
+        return { el, root: target?.root || el, combo: el, library: "yui", cascade: false, multiple: false };
+      }
+      const bossEnv = { includeDisabled: true, isBossCampus };
+      const bossDet = el ? B.bossDriver?.detect?.(el, bossEnv) : null;
+      if (bossDet && bossDet.kind === "cascader") {
+        return { el, root: bossDet.root, combo: el, library: "boss", cascade: true, multiple: bossDet.multiple };
+      }
+      const bossNode = target?.root ? B.BOSS_SELECT_ROOT && target.root.matches?.(B.BOSS_SELECT_ROOT) ? target.root : null : el;
+      const bossSelectDet = bossNode ? B.bossDriver?.detect?.(bossNode, bossEnv) : null;
+      if (bossSelectDet && bossSelectDet.kind === "custom-select" && bossSelectDet.root.contains(el)) {
+        return {
+          el,
+          root: bossSelectDet.root,
+          combo: B.bossSelection(bossSelectDet.root) || el,
+          library: "boss",
+          cascade: false,
+          multiple: bossSelectDet.multiple
+        };
+      }
+      const iviewDet = el ? I.iviewDriver?.detect?.(el, { includeDisabled: true }) : null;
       if (iviewDet && iviewDet.kind !== "date") {
         return {
           el,
           root: iviewDet.root,
-          combo: iviewSelection2(iviewDet.root) || el,
+          combo: I.iviewSelection(iviewDet.root) || el,
           library: "iview",
           cascade: iviewDet.kind === "cascader" || target?.controlKind === "cascader",
           multiple: iviewDet.multiple
         };
       }
-      const ownedDrivers = [fusionDriver3, antdDriver3, elementDriver3, arcoDriver3].filter(Boolean);
+      const ownedSelectDrivers = [F.fusionDriver, A.antdDriver, E.elementDriver, R.arcoDriver, L.layuiDriver].filter(Boolean);
       const detectEnv = { includeDisabled: true, fusionDateSelector: "", antdPrefix: scope2.ResumeProAntdPrefix };
-      for (const driver of el ? ownedDrivers : []) {
+      for (const driver of el ? ownedSelectDrivers : []) {
         const det = driver.detect?.(el, detectEnv);
         if (det && (det.kind === "custom-select" || det.kind === "cascader")) {
           const dRoot = det.root;
           const dCombo = dRoot.matches('[role="combobox"]') ? dRoot : dRoot.querySelector('[role="combobox"]') || el;
-          return { el, root: dRoot, combo: dCombo, library: driver.id, cascade: det.kind === "cascader" || target?.controlKind === "cascader", multiple: det.multiple };
+          return {
+            el,
+            root: dRoot,
+            combo: dCombo,
+            library: driver.id,
+            cascade: det.kind === "cascader" || target?.controlKind === "cascader",
+            multiple: det.multiple
+          };
         }
       }
-      const udRoot = el?.closest?.(UD_ROOT);
-      const root = el?.closest?.(antd(el, ROOTS)) || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root) || target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))) ? udRoot : target?.root) || el;
-      let library = ANTD_ROOTS2 && root?.matches?.(antd(root, ANTD_ROOTS2)) ? "antd" : ELEMENT_ROOTS2 && root?.matches?.(ELEMENT_ROOTS2) ? "element" : ARCO_ROOTS2 && root?.matches?.(ARCO_ROOTS2) ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : "aria";
-      if (library === "aria" && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = "generic";
-      if (library === "aria" && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = "generic";
-      const udMultiple = Boolean(root?.matches?.(UD_ROOT) && (root.matches(".ud__select-multiple") || root.querySelector(".ud__select__selector-multiple")));
+      const udDet = el ? U.udDriver?.detect?.(el, { includeDisabled: true }) : null;
+      const udRoot = udDet?.root || null;
+      const outerGuardSel = joinSelectors(ROOTS, AR.ARIA_WIRING);
+      const root = (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root) || target.root.contains(udRoot) && !(outerGuardSel && target.root.matches?.(antd(target.root, outerGuardSel)))) ? udRoot : target?.root) || el;
+      let library = "aria";
+      if (root && (!AR.hasAriaSignals(root, el) || !AR.hasAriaWiring(root, el))) library = "generic";
+      const udMultiple = Boolean(udRoot && U.isUdMultiple(root));
       if (library === "generic") {
         return { el, root, combo: el, library, cascade: target?.controlKind === "cascader", multiple: udMultiple };
       }
-      const cascadeSel = joinSelectors(ANTD_CASCADERS2, ELEMENT_CASCADER_ROOT2, ARCO_CASCADER_ROOT2);
-      const cascade = target?.controlKind === "cascader" || Boolean(cascadeSel && root?.matches?.(antd(root, cascadeSel)));
+      const cascade = target?.controlKind === "cascader";
       const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
-      const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true" || root?.matches?.(antd(root, ".ant-select-multiple")) || Boolean(root?.querySelector?.(antd(root, ".ant-select-selection-overflow, .ant-select-selection--multiple")));
+      const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true";
       return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
     }
-    function bossValueInput(info) {
-      return info.combo.querySelector(':scope > input[type="hidden"]');
-    }
-    function bossSchoolRegion(info) {
-      if (!info.root.matches(".combo-input-container > .content > .ui-select")) return null;
-      return trim(info.root.parentElement.parentElement.querySelector(":scope > .ui-dropmenu > .ui-dropmenu-label")?.textContent);
-    }
-    const AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
-    const antdAutoComplete2 = (info) => driverAntdAutoComplete(info, antdEnv());
     function acceptsFreeText(ctx) {
-      const el = ctx.el, info = describe(ctx.entry);
+      const el = ctx.el;
+      const info = describe(ctx.entry);
       if (ctx.kind !== "custom-select" || el?.tagName !== "INPUT" || el.readOnly || el.disabled) return false;
       if (!["text", "search"].includes(el.type)) return false;
-      if (antdAutoComplete2(info) || fusionAutoComplete2(info)) return true;
+      if (antdAutoComplete2(info) || F.fusionAutoComplete(info)) return true;
       if (!["aria", "generic"].includes(info.library)) return false;
-      if (isUdSelect(info) && !info.multiple && !info.cascade && el.closest(".ud__input") && !info.root.querySelector(".ud__select__selector") && info.root.querySelectorAll('input:not([type="hidden"])').length <= 1) return true;
-      const autocomplete = (node2) => String(node2?.className || "").split(/\s+/).some((token) => AUTOCOMPLETE_TOKEN.test(token)) && node2.querySelectorAll('input:not([type="hidden"])').length <= 1;
+      if (U.isUdFreeText(info, el)) return true;
+      const autocomplete = (node2) => String(node2?.className || "").split(/\s+/).some((token) => G.AUTOCOMPLETE_TOKEN.test(token)) && node2.querySelectorAll('input:not([type="hidden"])').length <= 1;
       if (autocomplete(info.root)) return true;
       let node = el.parentElement;
-      for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
+      for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
         if (autocomplete(node)) return true;
       }
       return false;
     }
-    const COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-    const collapsedTag = (tag) => !tag.remove && (COLLAPSED_TAG.test(tag.text) || FUSION_COLLAPSED_TAG2.test(tag.text));
     function multiTags(info) {
       const { root, library } = info;
       if (!root?.isConnected) return null;
-      if (library === "antd") return antdMultiTags2(root, collapsedTag, antdEnv());
-      if (library === "element") return elementMultiTags2(root, collapsedTag);
-      if (library === "fusion") return fusionMultiTags2(root, shown, collapsedTag);
-      if (isUdSelect(info)) {
-        const holder = root.querySelector(".ud__select__selector") || root;
-        const rest = holder.querySelector(".ud__overflow__rest, .ud__select__selector__rest");
-        if (rest && shown(rest) && parseFloat(rest.ownerDocument?.defaultView?.getComputedStyle?.(rest)?.opacity ?? "1") !== 0 && /^\+\s*\d/.test(trim(rest.textContent))) return null;
-        const found = Array.from(holder.querySelectorAll(".ud__tag, .ud__select__selector__tag, .ud__select__selector__selectItem")).filter((node) => !node.closest(UD_DROPDOWN) && shown(node));
-        const outer = found.filter((node) => !found.some((other) => other !== node && other.contains(node)));
-        const tags = outer.map((node) => {
-          const remove = node.querySelector('.ud__tag__close, .ud__select__selector__tag__close, .ud__tag__close-icon, [class*="close" i]');
-          const textEl = node.querySelector(".ud__tag__content, .ud__tag__text, .ud__select__selector__tag__content, .ud__textOverflow");
-          const text = trim(textEl ? textEl.textContent : Array.from(node.childNodes).filter((child) => !remove || child !== remove && !child.contains?.(remove)).map((child) => child.textContent).join(""));
-          return { node, text, remove };
-        }).filter((tag) => tag.text);
-        return tags.some(collapsedTag) ? null : tags;
-      }
+      if (library === "antd") return A.antdMultiTags(root, collapsedTag, antdEnv());
+      if (library === "element") return E.elementMultiTags(root, collapsedTag);
+      if (library === "fusion") return F.fusionMultiTags(root, shown, collapsedTag);
+      if (isUdSelect2(info)) return U.udMultiTags(root, shown, collapsedTag);
       return null;
     }
     function selectedTexts(info) {
       const { root, el, library, cascade } = info;
       if (!root?.isConnected) return null;
-      if (library === "hc") return [hcValue(root)].filter(Boolean);
-      if (library === "iview") return iviewSelectedTexts2(root, el, shown);
-      if (library === "element") return elementSelectedValues2(info, { shown, ownedPopup, collapsedTag, shownText, helpers: scope2.ResumeProAIHelpers });
-      if (library === "arco") return arcoSelectedValues2(root, { cascade, shown });
-      if (library === "boss") {
-        if (cascade) return trim(el.value).split(/\s*[/／>→]\s*/).filter(Boolean);
-        const labels = Array.from(info.combo.querySelectorAll(".ui-select-selected-value")).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
-        if (labels.length) return labels;
-        const input = info.combo.querySelector("input.ui-select-input");
-        return input && trim(input.value) && bossValueInput(info)?.value ? [trim(input.value)] : [];
+      if (library === "hc") return [G.hcValue(root)].filter(Boolean);
+      if (library === "iview") return I.iviewSelectedTexts(root, el, shown);
+      if (library === "element") {
+        return E.elementSelectedValues(info, { shown, ownedPopup, collapsedTag, shownText: shownText2, helpers: scope2.ResumeProAIHelpers });
       }
-      if (info.multiple && !cascade && (["antd", "fusion"].includes(library) || isUdSelect(info))) {
+      if (library === "arco") return R.arcoSelectedValues(root, { cascade, shown });
+      if (library === "boss") return B.bossSelectedTexts(info, shown);
+      if (library === "layui") return L.layuiSelectedTexts(root, el, scope2.ResumeProAIHelpers);
+      if (info.multiple && !cascade && (["antd", "fusion"].includes(library) || isUdSelect2(info))) {
         const tags = multiTags(info);
         return tags ? tags.map((tag) => tag.text) : null;
       }
-      if (library === "antd") return antdSelectedValues2(root, el, { cascade, multiple: info.multiple, shown, collapsedTag }, antdEnv());
-      if (fusionAutoComplete2(info)) {
+      if (library === "antd") return A.antdSelectedValues(root, el, { cascade, multiple: info.multiple, shown, collapsedTag }, antdEnv());
+      if (F.fusionAutoComplete(info)) {
         const text = trim(el.tagName === "INPUT" ? el.value : "");
         return text ? [text] : [];
       }
-      if (library === "fusion" && !cascade) return fusionSingleValues2(root, el, scope2.ResumeProAIHelpers);
+      if (library === "fusion" && !cascade) return F.fusionSingleValues(root, el, scope2.ResumeProAIHelpers);
       if (library === "generic") {
-        const text = trim(el.tagName === "INPUT" ? el.value : "") || shownText(root, el);
+        const text = trim(el.tagName === "INPUT" ? el.value : "") || shownText2(root, el);
         if (!text || scope2.ResumeProAIHelpers?.isPlaceholderOption(text) || text === trim(el.getAttribute?.("placeholder"))) return [];
         return [text];
       }
       if (library === "aria") {
-        const explicit = trim(info.combo.getAttribute("aria-valuetext"));
-        if (explicit) return [explicit];
+        return AR.ariaSelectedTexts(info, { shown, helpers: scope2.ResumeProAIHelpers, extraSkipSelector: U.UD_DROPDOWN });
       }
-      if (library === "aria" && el.tagName === "INPUT" && (!el.readOnly || info.requireCommitSignal)) {
-        const hidden = root.querySelectorAll('input[type="hidden"]');
-        if (hidden.length === 1) return hidden[0].value ? [String(hidden[0].value)] : [];
-        return el.value ? null : [];
-      }
-      const value = el.tagName === "INPUT" ? trim(el.value) : el.getAttribute("role") === "combobox" ? shownText(el, el, true) : "";
+      const value = el.tagName === "INPUT" ? trim(el.value) : el.getAttribute("role") === "combobox" ? shownText2(el, el, true) : "";
       if (!value || scope2.ResumeProAIHelpers?.isPlaceholderOption(value)) return [];
       return cascade ? value.split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : [value];
-    }
-    function queryInput(info) {
-      if (info.el?.tagName === "INPUT") return info.el;
-      if (info.library !== "aria" || !info.root) return null;
-      const inputs = Array.from(info.root.querySelectorAll('input[aria-autocomplete="list"], input[aria-autocomplete="both"], input[role="searchbox"], input[type="search"], .ui-select-selection input.ui-select-input')).filter((input) => !input.readOnly && !input.disabled && shown(input));
-      return inputs.length === 1 ? inputs[0] : null;
     }
     function snapshot(target) {
       const info = describe(target);
       if (!info.root?.isConnected || !info.el?.isConnected) return null;
       return JSON.stringify({
         selection: selectedTexts(info),
-        ...info.library === "boss" && !info.cascade ? { committed: bossValueInput(info)?.value ?? null, region: bossSchoolRegion(info) } : {},
-        ...info.library === "iview" && !info.cascade ? { committed: iviewHiddenInput2(info.root)?.value ?? null } : {},
+        ...info.library === "boss" && !info.cascade ? { committed: B.bossValueInput(info)?.value ?? null, region: B.bossSchoolRegion(info) } : {},
+        ...info.library === "iview" && !info.cascade ? { committed: I.iviewHiddenInput(info.root)?.value ?? null } : {},
         query: info.library !== "element" ? queryInput(info)?.value ?? null : null
       });
     }
     function hasExistingValue(target) {
-      const info = describe(target), values = selectedTexts(info);
+      const info = describe(target);
+      const values = selectedTexts(info);
       const query = queryInput(info);
       return values === null || values.length > 0 || Boolean(query && !query.readOnly && query.value);
     }
     function readSelection(target) {
-      const info = describe(target), texts = selectedTexts(info);
+      const info = describe(target);
+      const texts = selectedTexts(info);
       return texts === null ? null : { texts, cascade: info.cascade };
     }
-    function outerPopup(node) {
-      return node?.closest?.(antd(node, SHELLS)) || node;
-    }
     function popups(doc, visible) {
-      const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup))).filter((node) => visible(node) && !fusionOverlayClosing2(node));
+      if (!POPUPS) return [];
+      const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup))).filter(
+        (node) => visible(node) && !F.fusionOverlayClosing(node)
+      );
       return all.filter((node) => !all.some((other) => other !== node && other.contains(node)));
     }
-    const FLOATING = joinSelectors(
-      ELEMENT_FLOATING_LAYERS2,
-      ANTD_FLOATING_LAYERS2,
-      IVIEW_FLOATING_LAYERS2,
-      MOKA_MENU,
-      UD_DROPDOWN,
-      FUSION_FLOATING_LAYERS2
-    );
-    const FLOATING_WORDS = ["popper", "popover", "popup", "dropdown", "picker-panel", "suggest", "calendar", "datepicker", "date-picker"].map((word) => `[class*="${word}" i]`).join(", ");
     const layerNodes = /* @__PURE__ */ new WeakMap();
-    const LAYER_NODES_MAX = 5e3;
     function shownLayers(doc, visible, structuredSelect = false) {
       const View = doc.defaultView;
       const floating = (node) => ["absolute", "fixed"].includes(View?.getComputedStyle(node).position);
-      const shells = /* @__PURE__ */ new Set([...popups(doc, visible), ...Array.from(doc.querySelectorAll(antd(doc, FLOATING))).filter(visible)]);
-      if (structuredSelect || isBossCampus(doc?.location?.hostname)) doc.querySelectorAll(`${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE}`).forEach((node) => {
-        if (visible(node)) shells.add(node);
-      });
-      const worded = Array.from(doc.querySelectorAll(FLOATING_WORDS)).filter((node) => !shells.has(node) && trim(node.textContent) && visible(node) && floating(node));
+      const shells = /* @__PURE__ */ new Set([
+        ...popups(doc, visible),
+        ...FLOATING ? Array.from(doc.querySelectorAll(antd(doc, FLOATING))).filter(visible) : []
+      ]);
+      if ((structuredSelect || isBossCampus?.(doc?.location?.hostname)) && B.BOSS_FLOATING_LAYERS) {
+        doc.querySelectorAll(B.BOSS_FLOATING_LAYERS).forEach((node) => {
+          if (visible(node)) shells.add(node);
+        });
+      }
+      const worded = G.FLOATING_WORDS ? Array.from(doc.querySelectorAll(G.FLOATING_WORDS)).filter(
+        (node) => !shells.has(node) && trim(node.textContent) && visible(node) && floating(node)
+      ) : [];
       for (const layer of worded) {
         const nodes = layer.querySelectorAll("*");
         if (nodes.length <= LAYER_NODES_MAX) layerNodes.set(layer, new WeakSet(nodes));
       }
       return /* @__PURE__ */ new Set([...shells, ...worded]);
-    }
-    function bossPopup(info, h) {
-      if (info.cascade ? info.combo.getAttribute("aria-expanded") !== "true" : !info.root.classList.contains("ui-select-visible")) return null;
-      const selector = info.cascade ? BOSS_CASCADE : BOSS_POPUP;
-      const owner = info.cascade ? ".ui-cascader2" : ".ui-select";
-      const local = Array.from(info.root.querySelectorAll(selector)).filter((node) => node.closest(owner) === info.root && h.visible(node));
-      const nearby = (node) => {
-        const a = info.combo.getBoundingClientRect(), b = node.getBoundingClientRect();
-        return a.width > 0 && b.width > 0 && a.left < b.right && a.right > b.left && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 24;
-      };
-      const transferred = info.cascade ? selector : '.ui-select-dropdown-transfer[data-transfer="true"]';
-      const layers = local.length ? local : Array.from(info.el.ownerDocument.querySelectorAll(transferred)).filter((node) => !node.closest(owner) && h.visible(node) && !staleLayer(node, info) && nearby(node));
-      return layers.length > 1 ? { reason: "ambiguous_popup" } : layers.length === 1 ? { popup: layers[0] } : null;
     }
     function staleLayer(node, info) {
       return Array.from(info.before || []).some((old) => {
@@ -720,487 +1213,96 @@
         return !known || known.has(node);
       });
     }
-    function ownedPopup(info, visible) {
-      const sources = [info.combo, info.el, info.root, ...info.root.querySelectorAll("[aria-controls], [aria-owns]")];
-      const ids = new Set(sources.flatMap((node) => `${node.getAttribute("aria-controls") || ""} ${node.getAttribute("aria-owns") || ""}`.split(/\s+/).filter(Boolean)));
-      const escaped = (id) => id.replace(/[\u0000-\u001f\u007f"\\]/g, (character) => `\\${character.codePointAt(0).toString(16)} `);
-      const referenced = Array.from(ids).flatMap((id) => Array.from(info.el.ownerDocument.querySelectorAll(`[id="${escaped(id)}"]`)));
-      const layers = Array.from(new Set(referenced.map(outerPopup).filter(visible)));
-      const owned = layers.filter((node) => !layers.some((other) => other !== node && other.contains(node) && !other.contains(info.root)));
-      return { hasIds: ids.size > 0, popup: owned.length === 1 ? owned[0] : null, ambiguous: owned.length > 1 };
-    }
+    const CASCADE_MENU_SELECTOR = joinSelectors(
+      A.ANTD_CASCADER_MENU_SELECTOR,
+      E.ELEMENT_CASCADER_MENU_SELECTOR,
+      R.ARCO_CASCADER_MENU_SELECTOR,
+      '[role="group"]'
+    );
+    const CASCADE_ITEM_SELECTOR = joinSelectors(
+      A.ANTD_CASCADER_ITEM_SELECTOR,
+      E.ELEMENT_CASCADER_NODE_SELECTOR,
+      R.ARCO_CASCADER_NODE_SELECTOR,
+      '[role="treeitem"]',
+      '[role="option"]'
+    );
+    const OPTION_LABEL_SELECTOR = joinSelectors(
+      A.ANTD_OPTION_LABEL_SELECTOR,
+      E.ELEMENT_CASCADER_LABEL_SELECTOR,
+      R.ARCO_CASCADER_LABEL_SELECTOR,
+      B.BOSS_CASCADER_LABEL_SELECTOR,
+      F.FUSION_OPTION_LABEL_SELECTOR
+    );
+    const DISABLED_OPTION_SELECTOR = joinSelectors(
+      A.ANTD_DISABLED_OPTION_SELECTOR,
+      ".is-disabled",
+      R.ARCO_DISABLED_OPTION_SELECTOR,
+      L.LAYUI_DISABLED_OPTION_SELECTOR,
+      F.FUSION_DISABLED_CLASS
+    );
     function optionNodes(popup, info, level) {
       if (info.cascade) {
-        if (info.library === "boss") {
-          const column2 = Array.from(popup.querySelectorAll(".ui-cascader2-menu__list"))[level];
-          return column2 ? Array.from(column2.querySelectorAll(".ui-cascader2-node")) : [];
-        }
-        if (info.library === "aria" && popup.getAttribute("role") === "tree") {
-          const parent = level === 0 ? popup : info.pathNodes?.[level - 1];
-          if (!parent?.isConnected) return [];
-          return Array.from(parent.querySelectorAll('[role="treeitem"]')).filter((node) => {
-            const ancestor = node.parentElement.closest('[role="treeitem"]');
-            return level === 0 ? !ancestor : ancestor === parent;
-          });
-        }
-        const columns = popup.querySelectorAll(antd(popup, joinSelectors(".ant-cascader-menu", ELEMENT_CASCADER_MENU_SELECTOR2, ARCO_CASCADER_MENU_SELECTOR2, '[role="group"]')));
+        if (info.library === "boss") return B.bossOptionNodes(popup, info, level);
+        if (info.library === "aria" && popup.getAttribute("role") === "tree") return AR.ariaTreeOptionNodes(popup, info, level);
+        const columns = popup.querySelectorAll(antd(popup, CASCADE_MENU_SELECTOR));
         const column = columns[level];
-        return column ? Array.from(column.querySelectorAll(antd(popup, joinSelectors(".ant-cascader-menu-item", ELEMENT_CASCADER_NODE_SELECTOR2, ARCO_CASCADER_NODE_SELECTOR2, '[role="treeitem"], [role="option"]')))) : [];
+        return column ? Array.from(column.querySelectorAll(antd(popup, CASCADE_ITEM_SELECTOR))) : [];
       }
-      if (info.library === "antd" && isAntdTreePopup2(popup, info)) return antdTreeOptionNodes2(popup, antdEnv());
-      if (info.library === "iview") return iviewSelectOptionNodes2(popup);
-      const realSelector = info.library === "antd" ? ANTD_OPTION_SELECTOR2 ? antd(popup, ANTD_OPTION_SELECTOR2) : "" : info.library === "element" ? ELEMENT_OPTION_SELECTOR2 : info.library === "arco" ? ARCO_OPTION_SELECTOR2 : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? FUSION_OPTION_SELECTOR2 : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
+      if (info.library === "antd" && isAntdTreePopup2(popup, info)) return A.antdTreeOptionNodes(popup, antdEnv());
+      if (info.library === "iview") return I.iviewSelectOptionNodes(popup);
+      if (info.library === "layui") return L.layuiOptionNodes(popup);
+      if (info.library === "boss") return B.bossOptionNodes(popup, info, level);
+      const realSelector = info.library === "antd" ? antd(popup, A.ANTD_OPTION_SELECTOR) : info.library === "element" ? E.ELEMENT_OPTION_SELECTOR : info.library === "arco" ? R.ARCO_OPTION_SELECTOR : info.library === "fusion" ? F.FUSION_OPTION_SELECTOR : "";
       const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
       return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
     }
-    const INLINE_TAGS = /* @__PURE__ */ new Set(["MARK", "SPAN", "B", "EM", "STRONG", "I"]);
-    function highlightedText(node) {
-      const children = Array.from(node.children);
-      return children.some((child) => child.tagName === "MARK") && children.every((child) => INLINE_TAGS.has(child.tagName) && !child.children.length);
-    }
-    function splitBilingualSlashLabel(full) {
-      if (!full.includes("/")) return { text: full };
-      if (/^[\x20-\x7e]+$/.test(full)) return { text: full, asciiSlash: true };
-      const [first, ...rest] = full.split(/\s*\/\s*/);
-      const translation = rest.join("/");
-      return /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(translation) ? { text: first, translation } : { text: full };
-    }
-    function bilingualAlternatives(option) {
-      return option.translation ? [option.full, option.translation] : [];
-    }
-    function genericOptions(popup, h) {
-      const hasText = (node) => Boolean(trim(node.textContent));
-      const marked = Array.from(popup.querySelectorAll('[role="option"]')).filter((node) => h.visible(node) && hasText(node));
-      const leaves = marked.length ? [] : Array.from(popup.querySelectorAll("*")).filter((node) => h.visible(node) && hasText(node) && (!Array.from(node.children).some(hasText) || highlightedText(node)) && !(node.parentElement && highlightedText(node.parentElement)) && trim(node.textContent).length <= 40 && !node.closest('input, textarea, select, button[type="submit"]'));
-      const items = marked.slice();
-      const beside = Boolean(popup.querySelector(`${MARK_INPUTS}, [class*="radio" i], [class*="check" i]`)) ? items : null;
-      for (const leaf of leaves) {
-        let item = leaf;
-        while (item.parentElement && item.parentElement !== popup && leaves.filter((other) => item.parentElement.contains(other)).length === 1) item = item.parentElement;
-        if (!items.includes(item) && !item.querySelector("input, textarea, select")) items.push(item);
-      }
-      return items.map((node) => {
-        const full = trim(node.textContent);
-        const disabled = node.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(node.getAttribute("class") || ""));
-        const mark = optionMark(node, hasText, beside, popup);
-        return { node, target: mark || clickTarget(node, hasText), mark, ...splitBilingualSlashLabel(full), value: full, full, disabled };
-      }).filter((option) => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full) && !option.node.closest('button, [role="button"], [class*="footer" i]'));
-    }
-    function looksCalendar(layer, popup, h) {
-      const nodes = [popup, layer, ...layer.querySelectorAll("[class]")];
-      if (nodes.some((node) => CALENDAR_CLASS.test(String(node.className || "")))) return true;
-      const list = genericOptions(popup, h);
-      if (!(list.length >= 20 && list.filter((option) => /^\d{1,2}$/.test(option.full)).length >= list.length * 0.6)) return false;
-      const view = calendarView(layer, h);
-      return Boolean(view.headYear || view.headMonth);
-    }
-    const MARK_CLASS = /radio|checkbox|check-?box|checked|unchecked/i;
-    const MARK_INPUTS = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
-    const DISABLED_CLASS = /(?:^|[\s_-])disabled(?:$|[\s_-])/i;
-    function optionMark(node, hasText, items, popup) {
-      const marks = Array.from(node.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class]')).filter((el) => el.matches('input, [role="radio"], [role="checkbox"]') || !hasText(el) && MARK_CLASS.test(String(el.getAttribute("class") || "")));
-      const outer = marks.filter((el) => !marks.some((other) => other !== el && other.contains(el)));
-      const picked = outer.length === 1 ? outer[0] : !outer.length && items ? markBeside(node, hasText, items, popup) : null;
-      if (!picked || picked.matches("input")) return picked;
-      const inputs = picked.querySelectorAll('input[type="radio"], input[type="checkbox"]');
-      return inputs.length === 1 ? inputs[0] : picked;
-    }
-    function disabledMark(mark, limit) {
-      if (!mark) return false;
-      for (let current = mark; current && current !== limit; current = current.parentElement) {
-        if (current.disabled || current.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(current.getAttribute("class") || ""))) return true;
-      }
-      return false;
-    }
-    function hiddenMark(mark, limit) {
-      if (!mark || mark.matches("input")) return false;
-      for (let current = mark; current && current !== limit; current = current.parentElement) {
-        if (current.hidden) return true;
-        const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
-        if (css && (css.display === "none" || css.visibility === "hidden")) return true;
-      }
-      return false;
-    }
-    const markLimit = (option, popup) => option?.node && option.mark && option.node.contains(option.mark) ? option.node.parentElement : popup;
-    const activeMark = (option, popup) => option?.mark && !hiddenMark(option.mark, markLimit(option, popup)) ? option.mark : null;
-    const activationTarget = (option, popup) => {
-      const mark = activeMark(option, popup);
-      if (mark) return mark;
-      return option.mark ? clickTarget(option.node, (el) => Boolean(trim(el.textContent))) : option.target || option.node;
-    };
-    function clickTarget(node, hasText) {
-      let target = node;
-      for (let inner = target.firstElementChild; inner; inner = target.firstElementChild) {
-        const texty = Array.from(target.children).filter(hasText);
-        if (texty.length !== 1 || Array.from(target.childNodes).some((child) => child.nodeType === 3 && trim(child.data))) break;
-        target = texty[0];
-      }
-      return target;
-    }
-    function markBeside(node, hasText, items, popup) {
-      const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & 4);
-      for (let up = node.parentElement, depth = 0; up && up !== popup && depth < 2; up = up.parentElement, depth += 1) {
-        const others = items.filter((other) => other !== node && up.contains(other));
-        if (others.some((other) => follows(other, node))) return null;
-        const marks = Array.from(up.children).filter((child) => !child.contains(node) && !hasText(child)).flatMap((child) => [child, ...child.querySelectorAll("*")]).filter((el) => el.matches(MARK_INPUTS) || MARK_CLASS.test(String(el.getAttribute("class") || ""))).filter((el) => !(follows(node, el) && others.some((other) => follows(el, other))));
-        const outer = marks.filter((el) => !marks.some((other) => other !== el && other.contains(el)));
-        if (outer.length) return outer.length === 1 ? outer[0] : null;
-      }
-      return null;
-    }
-    const CONFIRM_TEXT = /^(?:确定|确认|完成|ok|confirm|done)$/i;
-    const confirmText = (el) => trim(el.textContent).replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "$1");
-    function confirmButton(layer, h) {
-      const found = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && CONFIRM_TEXT.test(confirmText(el)) && !Array.from(el.children).some((child) => CONFIRM_TEXT.test(confirmText(child))));
-      return found.length === 1 ? found[0] : null;
-    }
-    const CHOICE_SELECTOR = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="radiogroup"], [class*="radio-group" i], [class*="radiogroup" i], [class*="checkbox-group" i]';
-    const MOKA_TRIGGER = '.sd-Select-container, [class*="sd-Select-container-"]';
-    const MOKA_ITEM = '.sd-Menu-content-item, [class*="sd-Menu-content-item-"]';
-    function isMokaOption(info, option, h) {
-      if (!info.el.closest(MOKA_TRIGGER)) return false;
-      const row = option.node.closest(MOKA_ITEM) || option.node.querySelector(MOKA_ITEM);
-      return Boolean(row?.closest(MOKA_MENU) && h.visible(row) && trim(row.textContent) === option.full);
-    }
-    function isUdOption(info, option, h) {
-      if (!isUdSelect(info)) return false;
-      const row = option.node.closest(UD_ITEM) || option.node.querySelector(UD_ITEM);
-      return Boolean(row?.closest(UD_DROPDOWN) && h.visible(row) && trim(row.textContent) === option.full);
-    }
-    function udPopup(info, h) {
-      if (!isUdSelect(info)) return null;
-      const doc = info.el.ownerDocument;
-      const local = Array.from(info.root.querySelectorAll(UD_DROPDOWN)).filter((node) => node.closest(UD_ROOT) === info.root && h.visible(node) && !staleLayer(node, info));
-      if (local.length) {
-        const outer2 = local.filter((node) => !local.some((other) => other !== node && other.contains(node)));
-        return outer2.length > 1 ? { reason: "ambiguous_popup" } : outer2.length === 1 ? { popup: outer2[0], layer: outer2[0] } : null;
-      }
-      const c = info.root.getBoundingClientRect();
-      const near = (node) => {
-        const r = node.getBoundingClientRect();
-        return r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
-      };
-      const fresh = Array.from(doc.querySelectorAll(UD_DROPDOWN)).filter((node) => !node.closest(UD_ROOT) && h.visible(node) && !info.before?.has(node) && !staleLayer(node, info));
-      const outer = fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
-      if (!outer.length) return null;
-      const nearby = outer.filter(near);
-      const picked = nearby.length ? nearby : outer;
-      return picked.length > 1 ? { reason: "ambiguous_popup" } : picked.length === 1 ? { popup: picked[0], layer: picked[0] } : null;
-    }
-    function udOptions(popup, h) {
-      const items = Array.from(popup.querySelectorAll(UD_ITEM)).filter((node) => h.visible(node) && trim(node.textContent));
-      return items.map((node) => {
-        const full = trim(node.textContent);
-        const disabled = node.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(node.getAttribute("class") || "")) || Boolean(node.querySelector("input[disabled]"));
-        const label = node.querySelector(".ud__textOverflow") || node;
-        return {
-          node,
-          target: clickTarget(label, (el) => Boolean(trim(el.textContent))),
-          mark: null,
-          ...splitBilingualSlashLabel(full),
-          value: node.getAttribute("data-value") ?? full,
-          full,
-          disabled
-        };
-      }).filter((option) => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full));
-    }
-    function neighbourQuestion(node, h) {
-      if (!Array.from(node.querySelectorAll(CHOICE_SELECTOR)).some((el) => h.visible(el) || el.closest('label, [class*="radio" i], [class*="checkbox" i]'))) return false;
-      for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
-        const position = current.ownerDocument.defaultView.getComputedStyle(current).position;
-        if (position === "absolute" || position === "fixed") return false;
-      }
-      return true;
-    }
-    function genericPopupFrom(node, info, h, minOptions = 2) {
-      if (!node?.isConnected || node.nodeType !== 1 || !h.visible(node) || node.contains(info.root) || info.root.contains(node) && !innerPopup(node, info.root, info.el)) return null;
-      if (node.getAttribute("role") === "alert" || GENERIC_NOISE.test(String(node.className || ""))) return null;
-      if (neighbourQuestion(node, h)) return null;
-      const list = genericOptions(node, h);
-      if (list.length < minOptions && !(list.length === 1 && (isMokaOption(info, list[0], h) || isUdOption(info, list[0], h)))) return null;
-      let box = list[0].node.parentElement;
-      while (box && box !== node && !list.every((option) => box.contains(option.node))) box = box.parentElement;
-      box = box || node;
-      const c = info.root.getBoundingClientRect();
-      const near = (el) => {
-        const r = el.getBoundingClientRect();
-        return r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
-      };
-      return near(box) || near(node) ? box : null;
-    }
-    const antdNotFound2 = (popup, nodes) => driverAntdNotFound(popup, nodes, GENERIC_EMPTY, antdEnv());
-    function layerWord(option, popup) {
-      if (GENERIC_PROMPT.test(option.full) || GENERIC_RESULT_COUNT.test(option.full) || /^[/／>＞→]+$/.test(option.full)) return true;
-      const crumb = Array.from(option.node.querySelectorAll("[class]")).find((node) => BREADCRUMB_CLASS.test(node.getAttribute("class") || ""));
-      if (crumb && trim(crumb.textContent) === option.full) return true;
-      for (let node = option.mark ? option.node : option.target; node && node !== popup; node = node.parentElement) {
-        if (BREADCRUMB_CLASS.test(node.getAttribute("class") || "") || GENERIC_COUNTER.test(trim(node.textContent))) return true;
-      }
-      return false;
-    }
     function options(popup, info, level, h) {
       if (info.library === "generic") {
-        if (isUdSelect(info) && (popup.matches?.(UD_DROPDOWN) || popup.querySelector?.(UD_ITEM))) {
-          const ud = udOptions(popup, h);
+        if (isUdSelect2(info) && (U.UD_DROPDOWN && popup.matches?.(U.UD_DROPDOWN) || U.UD_ITEM && popup.querySelector?.(U.UD_ITEM))) {
+          const ud = U.udOptions(popup, h);
           if (ud.length) return ud;
         }
-        return genericOptions(popup, h).filter((option) => !layerWord(option, popup));
+        return G.genericOptions(popup, h).filter((option) => !G.layerWord(option, popup));
       }
-      if (info.library === "aria" && !info.cascade && isUdSelect(info) && (popup.matches?.(UD_DROPDOWN) || popup.querySelector?.(UD_ITEM)) && !popup.querySelector?.('[role="option"]')) {
-        const ud = udOptions(popup, h);
+      if (info.library === "aria" && !info.cascade && isUdSelect2(info) && (U.UD_DROPDOWN && popup.matches?.(U.UD_DROPDOWN) || U.UD_ITEM && popup.querySelector?.(U.UD_ITEM)) && !popup.querySelector?.('[role="option"]')) {
+        const ud = U.udOptions(popup, h);
         if (ud.length) return ud;
       }
       const nodes = optionNodes(popup, info, level).filter(h.visible);
-      if (info.library === "antd" && !info.cascade && antdNotFound2(popup, nodes)) return [];
+      if (info.library === "antd" && !info.cascade && A.antdNotFound(popup, nodes, G.GENERIC_EMPTY, antdEnv())) return [];
       if (info.library === "antd" && !info.cascade && isAntdTreePopup2(popup, info)) {
-        return antdTreeOptions2(popup, nodes, h, antdEnv());
+        return A.antdTreeOptions(popup, nodes, h, antdEnv());
       }
       return nodes.map((node) => {
-        const label = node.querySelector(antd(node, joinSelectors(ANTD_OPTION_LABEL_SELECTOR2, ELEMENT_CASCADER_LABEL_SELECTOR2, ARCO_CASCADER_LABEL_SELECTOR2, ".ui-cascader2-node__label", FUSION_OPTION_LABEL_SELECTOR2))) || node;
-        const text = info.library === "aria" && info.cascade ? trim(node.getAttribute("aria-label") || Array.from(node.childNodes).filter((child) => child.nodeType !== 1 || !child.matches('[role="group"]')).map((child) => child.textContent).join(" ")) : trim(label.textContent);
+        const label = OPTION_LABEL_SELECTOR && node.querySelector(antd(node, OPTION_LABEL_SELECTOR)) || node;
+        const text = info.library === "aria" && info.cascade ? trim(
+          node.getAttribute("aria-label") || Array.from(node.childNodes).filter((child) => child.nodeType !== 1 || !child.matches('[role="group"]')).map((child) => child.textContent).join(" ")
+        ) : trim(label.textContent);
         return {
           node,
           text,
           value: node.getAttribute("data-value") ?? node.getAttribute("value") ?? text,
-          disabled: node.getAttribute("aria-disabled") === "true" || node.matches(antd(node, joinSelectors(".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled", ARCO_DISABLED_OPTION_SELECTOR2, ".layui-disabled, .next-disabled"))) || info.library === "boss" && node.classList.contains("ui-select-item-disabled") || info.library === "iview" && iviewSelectOptionDisabled2(node) || Boolean(node.disabled)
+          disabled: node.getAttribute("aria-disabled") === "true" || Boolean(DISABLED_OPTION_SELECTOR && node.matches(antd(node, DISABLED_OPTION_SELECTOR))) || info.library === "boss" && B.isBossOptionDisabled(node) || info.library === "iview" && I.iviewSelectOptionDisabled(node) || Boolean(node.disabled)
         };
       });
     }
-    const VIRTUAL_MARKS = joinSelectors('[class*="virtual" i]:not(.rc-virtual-list):not(.rc-virtual-list-holder):not(.rc-virtual-list-holder-inner)', ELEMENT_VIRTUAL_LIST_SELECTOR2, '[class*="recycle-scroller" i]');
-    function listScroller(nodes, limit) {
-      const View = limit.ownerDocument.defaultView;
-      let box = nodes[0].parentElement;
-      while (box && box !== limit && !nodes.every((node) => box.contains(node))) box = box.parentElement;
-      for (let node = limit.contains(box) ? box : null; node; node = node === limit ? null : node.parentElement) {
-        const overflow = View.getComputedStyle(node).overflowY;
-        if (!overflow || overflow === "visible") continue;
-        if (node.scrollHeight > node.clientHeight + 1) return node;
-        if (/^(?:auto|scroll|overlay)$/.test(overflow)) return null;
-      }
-      return null;
-    }
-    function layoutTops(scroller) {
-      const View = scroller.ownerDocument.defaultView;
-      const shifts = /* @__PURE__ */ new Map();
-      const shift = (node) => {
-        if (!node || node === scroller) return 0;
-        if (!shifts.has(node)) {
-          const matrix = /^matrix(3d)?\(([^)]*)\)/.exec(View.getComputedStyle(node).transform || "");
-          const values = matrix ? matrix[2].split(",").map(Number) : [];
-          shifts.set(node, (values[matrix?.[1] ? 13 : 5] || 0) + shift(node.parentElement));
-        }
-        return shifts.get(node);
-      };
-      return (el) => {
-        let y = shift(el);
-        for (let node = el; node; node = node.offsetParent) y += node.offsetTop || 0;
-        return y;
-      };
-    }
-    const listLimit = (popup, layer) => {
-      const base = layer?.isConnected && layer.contains(popup) ? layer : popup;
-      return fusionListLimit2(base);
-    };
-    function partialList(list, popup, layer) {
-      const nodes = list.map((option) => option.node).filter((node) => node?.isConnected);
-      if (!nodes.length || !popup?.isConnected) return false;
-      const marked = [popup, layer].some((node) => node?.isConnected && (node.matches(VIRTUAL_MARKS) || Boolean(node.querySelector(VIRTUAL_MARKS))));
-      const rows = nodes.map((node) => node.offsetHeight).filter((height) => height > 0).sort((a, b) => a - b);
-      if (!rows.length) return marked;
-      const scroller = listScroller(nodes, listLimit(popup, layer));
-      if (!scroller) return false;
-      const parts = [...nodes, ...Array.from(scroller.querySelectorAll("*")).filter((el) => el.matches("input, textarea, select") || trim(el.textContent) && !Array.from(el.children).some((child) => trim(child.textContent)))];
-      const layoutTop = layoutTops(scroller);
-      let top = Infinity, bottom = -Infinity;
-      for (const el of parts) {
-        if (!(el.offsetHeight > 0)) continue;
-        const y = layoutTop(el);
-        top = Math.min(top, y);
-        bottom = Math.max(bottom, y + el.offsetHeight);
-      }
-      if (!(bottom > top)) return marked;
-      const css = scroller.ownerDocument.defaultView.getComputedStyle(scroller);
-      const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
-      return scroller.scrollHeight - padding - (bottom - top) > Math.max(rows[Math.floor(rows.length / 2)] * 0.8, 20);
-    }
-    const SCAN_SCREENS = 50, SCAN_STEADY_MS = 80, SCAN_MS = 8e3, SCAN_TAIL_MS = 500, SCAN_SETTLE_MS = 400;
-    async function scanList(ctx, h, read, popup, layer, value, englishLevel) {
-      if (!popup?.isConnected) return { reason: "no_option_match" };
-      const started = Date.now();
-      const left = () => SCAN_MS - (Date.now() - started);
-      const keyOf = (option) => `${option.value}\0${option.text}`;
-      const settle = (limit) => {
-        let last = null, since = Date.now();
-        return h.waitUntil(ctx, popup.ownerDocument.documentElement, () => {
-          const list = read(), key = list.map(keyOf).join("\n");
-          if (key !== last) {
-            last = key;
-            since = Date.now();
-          }
-          return list;
-        }, () => Date.now() - since >= SCAN_STEADY_MS, Math.max(0, limit));
-      };
-      const measure = (list) => {
-        const nodes = list.map((option) => option.node).filter((node) => node?.isConnected);
-        const heights = nodes.map((node) => node.offsetHeight).filter((height) => height > 0).sort((a, b) => a - b);
-        return { scroller: nodes.length ? listScroller(nodes, listLimit(popup, layer)) : null, row: heights[Math.floor(heights.length / 2)] || 0 };
-      };
-      let { scroller, row } = measure(read());
-      if (!scroller || !row) {
-        const settled = await settle(SCAN_SETTLE_MS);
-        if (settled.reason && settled.reason !== "verification_timeout") return { reason: settled.reason };
-        ({ scroller, row } = measure(read()));
-        if (!scroller || !row) return { reason: "no_option_match" };
-      }
-      const home = scroller.scrollTop;
-      const placed = (list) => {
-        const top = layoutTops(scroller), base = top(scroller);
-        return list.filter((option) => option.node?.isConnected && scroller.contains(option.node)).map((option) => ({ option, at: top(option.node) - base }));
-      };
-      let found = null;
-      try {
-        const seen = [];
-        let previous = -1;
-        for (let screen = 0, target = 0; ; screen++) {
-          if (screen >= SCAN_SCREENS || left() < SCAN_STEADY_MS) return { reason: "no_option_match" };
-          scroller.scrollTop = target;
-          const settled = await settle(Math.min(h.timeoutMs ?? 2e3, left()));
-          if (settled.reason) return { reason: settled.reason === "verification_timeout" ? "no_option_match" : settled.reason };
-          const shown3 = placed(settled.value);
-          if (!shown3.length) return { reason: "options_not_rendered" };
-          const view = scroller.scrollTop, bottom = Math.min(view + scroller.clientHeight, scroller.scrollHeight);
-          if (view <= previous) return { reason: "no_option_match" };
-          previous = view;
-          if (Math.min(...shown3.map((item) => item.at)) > view + row || Math.max(...shown3.map((item) => item.at + (item.option.node.offsetHeight || row))) < bottom - row) return { reason: "no_option_match" };
-          for (const { option, at } of shown3) {
-            if (!seen.some((entry) => entry.key === keyOf(option) && Math.abs(entry.at - at) < row / 2)) {
-              seen.push({ key: keyOf(option), at, text: option.text, value: option.value, full: option.full, disabled: option.disabled });
-            }
-          }
-          target = view + Math.max(scroller.clientHeight - row, row);
-          if (bottom < scroller.scrollHeight - 1) continue;
-          const height = scroller.scrollHeight;
-          const tail = await h.waitUntil(ctx, scroller.ownerDocument.documentElement, () => scroller.scrollHeight, (now) => now > height, Math.max(0, Math.min(SCAN_TAIL_MS, left())));
-          if (tail.reason && tail.reason !== "verification_timeout") return { reason: tail.reason };
-          if (tail.value > height) continue;
-          break;
-        }
-        const list = seen.sort((a, b) => a.at - b.at);
-        const matched = ctx.entry?.binding?.mainlandChina !== void 0 ? countryOption(list, value, ctx.entry.binding, h.helpers) : match(list, value, h.helpers, true, englishLevel, true);
-        if (!matched.option) return { reason: matched.reason };
-        const wanted = matched.option;
-        const locate = (list2) => placed(list2).find(({ option, at }) => keyOf(option) === wanted.key && Math.abs(at - wanted.at) < row / 2)?.option || null;
-        const settledHit = async () => {
-          const settled = await settle(SCAN_SETTLE_MS);
-          if (settled.reason && settled.reason !== "verification_timeout") return { reason: settled.reason };
-          const hit = locate(settled.value || read());
-          return hit ? { option: hit } : { reason: "options_not_rendered" };
-        };
-        scroller.scrollTop = Math.max(0, wanted.at - (scroller.clientHeight - row) / 2);
-        const shown2 = await settledHit();
-        if (!shown2.option) return shown2;
-        found = { option: shown2.option, again: async () => {
-          const now = locate(read());
-          const checked = now ? { option: now } : await settledHit();
-          if (!checked.option) scroller.scrollTop = home;
-          return checked;
-        } };
-        return found;
-      } finally {
-        if (!found) scroller.scrollTop = home;
-      }
-    }
-    function unmatchedOptionReason(list, value, helpers, partial) {
-      if (partial) return "no_option_match";
-      const target = helpers.normalizeText(value);
-      const possible = list.filter((option) => {
-        if (helpers.isPlaceholderOption(option)) return false;
-        const text = helpers.normalizeText(option.text);
-        return text.includes(target) || target.includes(text);
-      });
-      return possible.length > 1 ? "ambiguous_option" : "no_option_match";
-    }
-    function countryOption(list, value, binding, helpers, partial = false) {
-      const wanted = helpers.controlChoiceValue(binding, list, value);
-      if (wanted === null || partial && !helpers.isSameOptionText(wanted, value)) return { reason: "no_option_match" };
-      if (wanted === "") return { reason: "ambiguous_option" };
-      const hits = list.filter((option) => !helpers.isPlaceholderOption(option) && helpers.isSameOptionText(option.text, wanted));
-      if (!hits.length) return { reason: unmatchedOptionReason(list, wanted, helpers, partial) };
-      return hits.length === 1 ? { option: hits[0] } : { reason: "ambiguous_option" };
-    }
-    function match(list, value, helpers, partial = false, englishLevel = false, scanned = false) {
-      const original = list;
-      if (list.some((option) => option.translation)) {
-        const target = trim(value).toLowerCase();
-        list = list.map((option) => option.translation?.toLowerCase() === target ? { ...option, text: option.translation } : option);
-      }
-      const allowEnglishSynonyms = englishLevel && (!partial || scanned);
-      const same = (option) => [option.value, option.text].some((text) => trim(text) === trim(value) || (helpers.isSameOptionText ? helpers.isSameOptionText(text, value, allowEnglishSynonyms) : helpers.normalizeText(text) === helpers.normalizeText(value)));
-      const index = helpers.findSelectOptionIndex(list, value, englishLevel);
-      if (index >= 0 && (partial || list[index].asciiSlash) && !same(list[index])) return { reason: "no_option_match" };
-      if (index < 0) {
-        if (allowEnglishSynonyms && list.filter((option) => !helpers.isPlaceholderOption(option) && same(option)).length > 1) {
-          return { reason: "ambiguous_option" };
-        }
-        return { reason: unmatchedOptionReason(list, value, helpers, partial) };
-      }
-      const remaining = list.map((option, at) => at === index ? { ...option, disabled: true } : option);
-      const another = helpers.findSelectOptionIndex(remaining, value, englishLevel);
-      if (another >= 0) {
-        const exact = (option) => [trim(option.value), trim(option.text)].includes(trim(value));
-        const normalized = (option) => [option.value, option.text].some((text) => helpers.normalizeText(text) === helpers.normalizeText(value));
-        if (exact(list[index]) && exact(list[another]) || !exact(list[index]) && normalized(list[index]) && normalized(list[another])) return { reason: "ambiguous_option" };
-      }
-      return { option: original[index] };
-    }
-    function sameOption(list, value, helpers) {
-      const usable = list.filter((option) => !option.disabled);
-      const texts = (option) => [option.text, option.value, option.full, option.translation].filter((text) => text != null).map(String);
-      const exact = usable.filter((option) => texts(option).some((text) => trim(text) === trim(value)));
-      const pool = exact.length ? exact : usable.filter((option) => texts(option).some((text) => helpers.normalizeText(text) === helpers.normalizeText(value)));
-      return pool.length === 1 ? { option: pool[0] } : { reason: pool.length > 1 ? "ambiguous_option" : "no_option_match" };
-    }
-    function bossOption(list, value, label, helpers) {
-      const exact = sameOption(list, value, helpers);
-      if (exact.reason !== "no_option_match") return exact;
-      const education = list.filter((option) => !option.disabled && helpers.bossEducationOptionMatches(option.text, value, label));
-      if (education.length) return education.length === 1 ? { option: education[0] } : { reason: "ambiguous_option" };
-      if (/^英语(?:能力)?等级$/.test(label)) {
-        const level = helpers.cetLevel(trim(value).replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*分?\s*[）)]$/, ""));
-        if (level) {
-          const hits = list.filter((option) => !option.disabled && helpers.cetLevel(option.text) === level);
-          if (hits.length) return hits.length === 1 ? { option: hits[0] } : { reason: "ambiguous_option" };
-        }
-      }
-      return exact;
-    }
-    const isPresentDate2 = (text) => isPresentDate(text, scope2.ResumeProAIHelpers);
-    const TYPED_DATE_MS = 300;
     function calendarView(layer, h, info = null) {
-      if (info?.library === "fusion") return parseFusionCalendarView2(layer, h);
-      if (info?.library === "iview") return parseIviewCalendarView2(layer, h);
+      if (info?.library === "fusion") return F.parseFusionCalendarView(layer, h);
+      if (info?.library === "iview") return I.parseIviewCalendarView(layer, h);
       return parseCalendarView(layer, h);
     }
-    function coverOf(trigger, info) {
-      const doc = trigger.ownerDocument;
-      if (typeof doc.elementFromPoint !== "function") return null;
-      const r = trigger.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return null;
-      const top = doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (!top || top === trigger || trigger.contains(top) || top.contains(trigger)) return null;
-      let scope3 = info.root;
-      for (let depth = 0; depth < 3 && scope3.parentElement; depth += 1) scope3 = scope3.parentElement;
-      if (!scope3.contains(top) || top.closest('input, textarea, select, button, a[href], [role="button"]') || trim(top.textContent)) return null;
-      return top;
-    }
     function calendarNear(info, h) {
-      if (info.library === "iview") return iviewCalendarNear2(info, h, staleLayer);
-      const doc = info.el.ownerDocument, c = info.root.getBoundingClientRect();
+      if (info.library === "iview") return I.iviewCalendarNear(info, h, staleLayer);
+      const doc = info.el.ownerDocument;
+      const c = info.root.getBoundingClientRect();
       const near = (r) => r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
-      const found = Array.from(doc.querySelectorAll("[class]")).filter((el) => CALENDAR_CLASS.test(String(el.getAttribute("class"))) && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el)) && !staleLayer(el, info));
+      const found = Array.from(doc.querySelectorAll("[class]")).filter(
+        (el) => CALENDAR_CLASS.test(String(el.getAttribute("class"))) && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el)) && !staleLayer(el, info)
+      );
       const outermost = (panels) => panels.filter((el) => !panels.some((other) => other !== el && other.contains(el)));
       const isNear = (el) => near(el.getBoundingClientRect());
-      const marked = [], unmarked = [];
+      const marked = [];
+      const unmarked = [];
       for (const el of found) (el.querySelector(CALENDAR_CELL) ? marked : unmarked).push(el);
       const known = outermost(marked).filter(isNear);
       const nearby = known.length ? known : outermost(unmarked.filter((el) => isNear(el) && calendarView(el, h, info).mode));
@@ -1213,52 +1315,23 @@
       pickDate,
       clickRange,
       leaveCalendar,
-      dialogOf,
+      dialogOf: dialogOf2,
       pressSpot,
       press,
+      isBossCampus,
       escLeaveMs: ESC_LEAVE_MS,
-      popupLeaveMs: POPUP_LEAVE_MS
+      popupLeaveMs: POPUP_LEAVE_MS2
     });
-    function pickIviewDate2(ctx, raw, h, info, state) {
-      return runPickIviewDate(ctx, raw, h, info, state, driverDeps());
-    }
-    function bossCalendar(info, h) {
-      const local = Array.from(info.root.querySelectorAll(BOSS_CALENDAR)).filter(h.visible);
-      if (local.length) return local.length === 1 ? local[0] : null;
-      const a = info.el.getBoundingClientRect();
-      const near = Array.from(info.el.ownerDocument.querySelectorAll(BOSS_CALENDAR)).filter((node) => {
-        if (!h.visible(node) || staleLayer(node, info) || node.closest(".ui-date-editor")) return false;
-        const b = node.getBoundingClientRect();
-        if (a.width <= 0 || b.width <= 0) return false;
-        const alignedX = a.left < b.right && a.right > b.left;
-        const alignedY = a.top < b.bottom && a.bottom > b.top;
-        return alignedX && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 24 || alignedY && Math.min(Math.abs(a.right - b.left), Math.abs(a.left - b.right)) <= 24;
-      });
-      return near.length === 1 ? near[0] : null;
-    }
-    async function pickBossDate(ctx, raw, h) {
-      const el = ctx.el;
-      const root = isBossCampus(el.ownerDocument?.location?.hostname) ? el.closest(".ui-date-editor-date, .ui-date-editor-month") : null;
-      if (!root) return { reason: "unsupported_control" };
-      const info = { el, root, library: "boss-date", before: ctx.popupsBeforeFocus || shownLayers(el.ownerDocument, h.visible) };
-      if (!bossCalendar(info, h)) {
-        const reason = h.click(el, ctx);
-        if (reason) return { reason };
-        const stopped = h.stop(ctx, true);
-        if (stopped) return { reason: stopped };
-        h.focus(el);
-      }
-      const opened = await h.waitUntil(ctx, el.ownerDocument.documentElement, () => bossCalendar(info, h), Boolean, 1500);
-      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
-      const layer = opened.value;
-      const outcome = await pickDate(ctx, raw, h, layer, info);
-      if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, el, root, layer, h);
-      return outcome;
-    }
-    const periodShown = (entry) => antdPeriodShown2(entry, antdEnv());
-    const pickPeriod = (ctx, raw, h) => pickAntdPeriod2(ctx, raw, h, { leaveCalendar }, antdEnv());
+    const pickIviewDate2 = (ctx, raw, h, info, state) => I.pickIviewDate(ctx, raw, h, info, state, driverDeps());
+    const pickBossDate2 = (ctx, raw, h) => B.pickBossDate(ctx, raw, h, driverDeps());
+    const pickFusionDate2 = (ctx, raw, h) => F.pickFusionDate(ctx, raw, h, driverDeps());
+    const pickFusionRange2 = (ctx, want, boxes, h) => F.pickFusionRange(ctx, want, boxes, h, driverDeps());
+    const periodShown = (entry) => A.antdPeriodShown(entry, antdEnv());
+    const pickPeriod = (ctx, raw, h) => A.pickAntdPeriod(ctx, raw, h, { leaveCalendar }, antdEnv());
     async function pickPresent(ctx, h, layer, info) {
-      const marks = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && isPresentDate2(el.textContent) && !Array.from(el.children).some((child) => isPresentDate2(child.textContent)));
+      const marks = Array.from(layer.querySelectorAll("*")).filter(
+        (el) => h.visible(el) && isPresentDate2(el.textContent) && !Array.from(el.children).some((child) => isPresentDate2(child.textContent))
+      );
       if (marks.length !== 1) return { reason: "no_option_match" };
       const target = marks[0].closest("label") || marks[0];
       const reason = h.click(optionTarget(target), ctx, true);
@@ -1274,7 +1347,7 @@
       ctx.popup = layer;
       const current = () => {
         if (info.library !== "boss-date" && layer.isConnected && h.visible(layer)) return layer;
-        const again = info.library === "boss-date" ? bossCalendar(info, h) : info.library === "fusion" ? fusionDatePanel2(info, h, staleLayer) : calendarNear(info, h);
+        const again = info.library === "boss-date" ? B.bossCalendar(info, h, staleLayer) : info.library === "fusion" ? F.fusionDatePanel(info, h, staleLayer) : calendarNear(info, h);
         if (again) {
           layer = again;
           info.popup = again;
@@ -1286,7 +1359,8 @@
       if (isPresentDate2(raw)) return pickPresent(ctx, h, layer, info);
       const target = dateTarget(raw, h.helpers);
       if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
-      let emptySince, sawContent = false;
+      let emptySince;
+      let sawContent = false;
       const ready = (view2) => {
         if (view2?.mode) return true;
         if (info.library !== "generic" || sawContent) return false;
@@ -1301,9 +1375,9 @@
         emptySince ??= Date.now();
         return Date.now() - emptySince >= 500;
       };
-      const shown2 = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), ready, 1500);
-      if (shown2.reason) return { reason: shown2.reason === "verification_timeout" ? "unsupported_control" : shown2.reason };
-      let view = shown2.value;
+      const shownView = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), ready, 1500);
+      if (shownView.reason) return { reason: shownView.reason === "verification_timeout" ? "unsupported_control" : shownView.reason };
+      let view = shownView.value;
       const mode = view.mode;
       if (!mode) return { reason: "unsupported_control" };
       if (mode !== "year" && !target.m) return { reason: "invalid_date" };
@@ -1313,7 +1387,7 @@
       const preciseCells = info.library === "boss-date" || info.library === "iview";
       const numeric = (text) => h.helpers.numericDateText?.(text) ?? text;
       const read = (text) => shownDate(numeric(text), mode);
-      const accepted = () => info.library === "boss-date" ? read(info.el.value) === expected && (!layer.isConnected || !h.visible(layer)) : info.library === "iview" ? read(info.el.value) === expected && !current() : info.library === "fusion" ? read(info.el.value) === expected && fusionLayerClosed2(layer, h) : (selectedTexts(info) || []).some((text) => read(text) === expected) || info.el.tagName === "INPUT" && read(info.el.value) === expected;
+      const accepted = () => info.library === "boss-date" ? read(info.el.value) === expected && (!layer.isConnected || !h.visible(layer)) : info.library === "iview" ? read(info.el.value) === expected && !current() : info.library === "fusion" ? read(info.el.value) === expected && F.fusionLayerClosed(layer, h) : (selectedTexts(info) || []).some((text) => read(text) === expected) || info.el.tagName === "INPUT" && read(info.el.value) === expected;
       ctx.observed = { ...ctx.observed, calendarMode: mode };
       const shownNow = () => info.library === "boss-date" ? info.el.value : [...selectedTexts(info) || [], info.el.tagName === "INPUT" ? info.el.value : ""].map(numeric).join(" ");
       const original = read(shownNow());
@@ -1323,10 +1397,12 @@
         return { reason: "selection_not_committed" };
       };
       if (mode === "date" && view.input && !ctx.noCalendarTyping) {
-        const input = view.input, sep = input.value.includes("/") ? "/" : "-";
+        const input = view.input;
+        const sep = input.value.includes("/") ? "/" : "-";
         const reason = h.stop(ctx, true);
         if (reason) return { reason };
-        const face = (seen) => `${seen.head}|${seen.picked.join(",")}`, untyped = face(view);
+        const face = (seen) => `${seen.head}|${seen.picked.join(",")}`;
+        const untyped = face(view);
         h.write(input, [want.y, pad2(want.m), pad2(want.d)].join(sep), ctx);
         h.input(input);
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1336,7 +1412,7 @@
           if (seen.picked.length && seen.headYear && seen.headMonth) return seen.picked.includes(want.d);
           return face(seen) !== untyped && (!seen.picked.length || seen.picked.includes(want.d));
         };
-        const followsTyping = isAntdCalendarFollowsTyping2(input);
+        const followsTyping = A.isAntdCalendarFollowsTyping(input);
         const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), caughtUp, TYPED_DATE_MS) : {};
         if (caught.reason && caught.reason !== "verification_timeout") return { reason: caught.reason };
         const stopped = h.stop(ctx, true);
@@ -1344,36 +1420,48 @@
         const still = caught.reason ? current() && calendarView(layer, h, info) : null;
         if (!caught.reason || !(still && (still.headYear && still.headMonth || still.picked.length))) {
           const View = doc.defaultView;
-          if (input.isConnected) for (const type of ["keydown", "keypress", "keyup"]) input.dispatchEvent(new View.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+          if (input.isConnected) {
+            for (const type of ["keydown", "keypress", "keyup"]) {
+              input.dispatchEvent(new View.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+            }
+          }
           const typed = await h.waitUntil(ctx, doc.documentElement, () => accepted() && !current(), Boolean, 600);
           if (!typed.reason) return { accepted, dayDefaulted, typedDate: true };
           if (typed.reason !== "verification_timeout") return { reason: typed.reason };
         }
         if (!current()) return missed();
       }
-      for (let step = 0; step < 40; step++) {
+      for (let step = 0; step < 40; step += 1) {
         if (!current()) return missed();
         view = calendarView(layer, h, info);
-        let node = null, last = false;
+        let node = null;
+        let last = false;
         if (view.mode === "date") {
           if (view.headYear === want.y && view.headMonth === want.m) {
             const hits = view.days.filter((cell) => cell.value === want.d);
             node = hits.length === 1 ? hits[0].node : null;
             last = true;
-          } else if (view.headYearNode && view.headYear !== want.y) node = view.headYearNode;
-          else node = view.button("month", want.y * 12 + want.m < view.headYear * 12 + view.headMonth ? -1 : 1) || view.headMonthNode || view.headYearNode;
+          } else if (view.headYearNode && view.headYear !== want.y) {
+            node = view.headYearNode;
+          } else {
+            node = view.button("month", want.y * 12 + want.m < view.headYear * 12 + view.headMonth ? -1 : 1) || view.headMonthNode || view.headYearNode;
+          }
         } else if (view.mode === "month") {
           if (!view.headYear || view.headYear === want.y) {
             const hits = view.months.filter((cell) => cell.value === want.m && (!preciseCells || !cell.disabled));
             node = hits.length === 1 ? hits[0].node : null;
             last = mode === "month";
-          } else node = view.button("year", want.y < view.headYear ? -1 : 1) || view.headYearNode;
+          } else {
+            node = view.button("year", want.y < view.headYear ? -1 : 1) || view.headYearNode;
+          }
         } else if (view.mode === "year") {
           const hits = view.years.filter((cell) => cell.value === want.y);
           if (hits.length === 1 && (!preciseCells || !hits[0].disabled)) {
             node = hits[0].node;
             last = mode === "year";
-          } else if (!hits.length) node = view.button("year", want.y < Math.min(...view.years.map((cell) => cell.value)) ? -1 : 1);
+          } else if (!hits.length) {
+            node = view.button("year", want.y < Math.min(...view.years.map((cell) => cell.value)) ? -1 : 1);
+          }
         }
         if (!node) return { reason: "no_option_match" };
         const looks = () => {
@@ -1396,10 +1484,10 @@
         const moved = await h.waitUntil(ctx, doc.documentElement, looks, (seen) => seen !== null && seen !== before, 1e3);
         if (moved.reason) return moved.reason === "verification_timeout" ? missed() : { reason: moved.reason };
       }
-      if (info.library === "fusion" && !fusionLayerClosed2(layer, h)) {
-        const readyConfirm = await h.waitUntil(ctx, doc.documentElement, () => accepted() || fusionConfirmButton2(layer, h), Boolean, 200);
+      if (info.library === "fusion" && !F.fusionLayerClosed(layer, h)) {
+        const readyConfirm = await h.waitUntil(ctx, doc.documentElement, () => accepted() || F.fusionConfirmButton(layer, h), Boolean, 200);
         if (readyConfirm.reason && readyConfirm.reason !== "verification_timeout") return { reason: readyConfirm.reason };
-        const confirm = !accepted() && !fusionLayerClosed2(layer, h) ? fusionConfirmButton2(layer, h) : null;
+        const confirm = !accepted() && !F.fusionLayerClosed(layer, h) ? F.fusionConfirmButton(layer, h) : null;
         if (confirm) {
           const why = h.click(confirm, ctx, true);
           if (why) return { reason: why };
@@ -1408,12 +1496,6 @@
       const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
       if (done.reason) return done.reason === "verification_timeout" ? missed() : { reason: done.reason };
       return { accepted, dayDefaulted };
-    }
-    function pickFusionDate2(ctx, raw, h) {
-      return runPickFusionDate(ctx, raw, h, driverDeps());
-    }
-    function pickFusionRange2(ctx, want, boxes, h) {
-      return runPickFusionRange(ctx, want, boxes, h, driverDeps());
     }
     async function pickRange(ctx, want, boxes, h) {
       const doc = ctx.el.ownerDocument;
@@ -1437,11 +1519,13 @@
       const doc = ctx.el.ownerDocument;
       const panels = () => layer.isConnected && h.visible(layer) ? panelsOf(layer, h) : null;
       const views = () => panels()?.map((panel) => ({ panel, view: parseView(panel, h) })) || null;
-      if (Array.from(layer.querySelectorAll('[class*="time-picker" i], [class*="time-header" i]')).some(h.visible)) return { reason: "unsupported_control" };
+      if (Array.from(layer.querySelectorAll('[class*="time-picker" i], [class*="time-header" i]')).some(h.visible)) {
+        return { reason: "unsupported_control" };
+      }
       const ready = (seen) => Boolean(seen && (dateOnly ? seen.every(({ view }) => view.dayCells >= 28) : seen[0].view.dayCells >= 28 || seen[0].view.months.length >= 12));
-      const shown2 = await h.waitUntil(ctx, doc.documentElement, views, ready, 1500);
-      if (shown2.reason) return { reason: shown2.reason === "verification_timeout" ? "unsupported_control" : shown2.reason };
-      const mode = shown2.value[0].view.dayCells >= 28 ? "date" : "month";
+      const shownRange = await h.waitUntil(ctx, doc.documentElement, views, ready, 1500);
+      if (shownRange.reason) return { reason: shownRange.reason === "verification_timeout" ? "unsupported_control" : shownRange.reason };
+      const mode = shownRange.value[0].view.dayCells >= 28 ? "date" : "month";
       const at = (view) => view?.headYear && (mode === "month" || view.headMonth) ? view.headYear * 12 + (mode === "month" ? 0 : view.headMonth) : 0;
       const signature = () => (views() || []).map(({ view }) => at(view)).join("|");
       for (const date of want) {
@@ -1472,16 +1556,16 @@
         const reason = h.click(hits[0].node, ctx, true);
         if (reason) return { reason };
       }
-      if (confirmOf && !fusionLayerClosed2(layer, h)) {
-        const ready2 = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed2(layer, h) || confirmOf(layer, h), Boolean, 200);
-        if (ready2.reason && ready2.reason !== "verification_timeout") return { reason: ready2.reason };
-        const confirm = !fusionLayerClosed2(layer, h) ? confirmOf(layer, h) : null;
+      if (confirmOf && !F.fusionLayerClosed(layer, h)) {
+        const readyConfirm = await h.waitUntil(ctx, doc.documentElement, () => F.fusionLayerClosed(layer, h) || confirmOf(layer, h), Boolean, 200);
+        if (readyConfirm.reason && readyConfirm.reason !== "verification_timeout") return { reason: readyConfirm.reason };
+        const confirm = !F.fusionLayerClosed(layer, h) ? confirmOf(layer, h) : null;
         if (confirm) {
           const why = h.click(confirm, ctx, true);
           if (why) return { reason: why };
         }
       }
-      const closed = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed2(layer, h), Boolean);
+      const closed = await h.waitUntil(ctx, doc.documentElement, () => F.fusionLayerClosed(layer, h), Boolean);
       return closed.reason ? { reason: closed.reason === "verification_timeout" ? "selection_not_committed" : closed.reason } : {};
     }
     async function leaveRange(ctx, boxes, h, before = /* @__PURE__ */ new Set()) {
@@ -1490,12 +1574,13 @@
       return Boolean(layer?.isConnected && h.visible(layer));
     }
     async function leaveCalendar(ctx, el, root, layer, h) {
-      if (fusionDriver3?.matchesPopup?.(layer) || fusionDriver3?.detect?.(root, { includeDisabled: true })) {
-        return await dismissFusionLayer2(ctx, el, root, layer, h, driverDeps());
+      if (F.fusionDriver?.matchesPopup?.(layer) || F.fusionDriver?.detect?.(root, { includeDisabled: true })) {
+        return await F.dismissFusionLayer(ctx, el, root, layer, h, driverDeps());
       }
-      const doc = el.ownerDocument, gone = () => fusionLayerClosed2(layer, h);
+      const doc = el.ownerDocument;
+      const gone = () => F.fusionLayerClosed(layer, h);
       if (gone()) return;
-      const dialog = dialogOf(root);
+      const dialog = dialogOf2(root);
       if (dialog) {
         const spot = pressSpot(root, dialog);
         if (spot) press(spot);
@@ -1504,34 +1589,22 @@
         const left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
         if (left.reason === "verification_timeout" && !gone() && !h.stop(ctx)) press(doc.body);
       }
-      if (!h.stop(ctx)) await h.waitUntil(ctx, doc.documentElement, gone, Boolean, POPUP_LEAVE_MS);
-    }
-    function optionSearchPlan(helpers, value, label, englishLevel) {
-      const terms = label && helpers.educationSearchTerms?.(label, value);
-      const education = Boolean(terms) || Boolean(label && helpers.isEducationLevelLabel?.(label));
-      if (terms) {
-        const text = String(value).trim();
-        const original = helpers.normalizeText(text.normalize("NFKC")) !== helpers.normalizeText(terms[0]) ? text : void 0;
-        return { queries: original ? [original, ...terms] : terms, original, education };
-      }
-      const first = helpers.optionSearchText?.(value) ?? value;
-      const alternate = englishLevel && helpers.englishLevelSearchAlternative?.(value);
-      return { queries: [first, alternate].filter(Boolean), education };
+      if (!h.stop(ctx)) await h.waitUntil(ctx, doc.documentElement, gone, Boolean, POPUP_LEAVE_MS2);
     }
     function hasOpenPopup(ctx, info, h, owned = ownedPopup(info, h.visible)) {
       if (info.combo.getAttribute("aria-expanded") === "true" && (owned.popup || info.library === "boss")) return true;
-      return hasOpenElementPopup2(ctx, info, h, { popups, staleLayer });
+      return E.hasOpenElementPopup(ctx, info, h, { popups, staleLayer });
     }
     function clickTrigger(ctx, info, h) {
-      const trigger = info.cascade ? info.el : info.library === "antd" ? antdSelectTrigger2(info, antdEnv()) : info.library === "element" ? elementSelectTrigger2(info) : info.library === "fusion" ? fusionTrigger2(info) : info.library === "iview" ? iviewSelectTrigger2(info) : info.library === "arco" ? arcoSelectTrigger2(info) : info.combo;
-      const hovered = hoverElementTrigger2(ctx, info, trigger, h, () => hasOpenPopup(ctx, info, h));
+      const trigger = info.cascade ? info.el : info.library === "antd" ? A.antdSelectTrigger(info, antdEnv()) : info.library === "element" ? E.elementSelectTrigger(info) : info.library === "fusion" ? F.fusionTrigger(info) : info.library === "iview" ? I.iviewSelectTrigger(info) : info.library === "arco" ? R.arcoSelectTrigger(info) : info.combo;
+      const hovered = E.hoverElementTrigger(ctx, info, trigger, h, () => hasOpenPopup(ctx, info, h));
       if (hovered !== null) return hovered;
-      return h.click(info.library === "generic" ? coverOf(trigger, info) || trigger : trigger, ctx);
+      return h.click(info.library === "generic" ? G.coverOf(trigger, info) || trigger : trigger, ctx);
     }
     async function perform(ctx, raw, h, state) {
       const info = describe(ctx.entry);
       state.info = info;
-      const iviewPicker = ctx.kind === "date" && IVIEW_DATE_PICKER2 && info.el?.closest(IVIEW_DATE_PICKER2);
+      const iviewPicker = ctx.kind === "date" && I.IVIEW_DATE_PICKER && info.el?.closest(I.IVIEW_DATE_PICKER);
       if (iviewPicker) {
         info.root = iviewPicker;
         info.library = "iview";
@@ -1544,7 +1617,7 @@
       const englishLevel = !info.cascade && !info.freeText && h.helpers.isEnglishLevelLabel?.(ctx.entry?.binding?.label);
       if (englishLevel && h.helpers.controlChoiceValue) raw = h.helpers.controlChoiceValue(ctx.entry.binding, [], raw);
       if (info.multiple || ctx.hints.multiple === true) {
-        return info.multiple && !info.cascade && (["antd", "element", "fusion"].includes(info.library) || isUdSelect(info)) ? await pickMultiple(ctx, raw, h, info, state) : { reason: "unsupported_control" };
+        return info.multiple && !info.cascade && (["antd", "element", "fusion"].includes(info.library) || isUdSelect2(info)) ? await pickMultiple(ctx, raw, h, info, state) : { reason: "unsupported_control" };
       }
       const regions = scope2.ResumeProRegions;
       const wholeValue = Array.isArray(raw) ? raw.map(trim).join("/") : trim(raw);
@@ -1567,29 +1640,32 @@
       if (!desired.length || desired.length > 8 || desired.some((value) => !value)) return { reason: "no_option_match" };
       const safeSearch = (input) => input?.tagName === "INPUT" && !input.readOnly && !input.disabled && ["text", "search", "email", "tel", "url"].includes(input.type);
       state.safeSearch = safeSearch;
-      if (info.library === "hc") return pickHcSelector(ctx, desired[0], h, info, state);
-      if (info.library === "yui") return await pickYui(ctx, desired[0], h, info, state);
-      const dateWanted = info.library === "generic" && !info.cascade && (ctx.kind === "date" || DATE_VALUE.test(desired[0]) || isPresentDate2(desired[0]));
+      if (info.library === "hc") return G.pickHcSelector(ctx, desired[0], h, info, state);
+      if (info.library === "yui") return await G.pickYui(ctx, desired[0], h, info, state);
+      const dateWanted = info.library === "generic" && !info.cascade && (ctx.kind === "date" || G.DATE_VALUE.test(desired[0]) || isPresentDate2(desired[0]));
       const firstDate = h.helpers.rangeDateParts?.(desired[0])?.[0] ?? desired[0];
-      const calendarWanted = dateWanted || info.library === "generic" && !info.cascade && DATE_VALUE.test(h.helpers.numericDateText?.(firstDate) ?? firstDate);
+      const calendarWanted = dateWanted || info.library === "generic" && !info.cascade && G.DATE_VALUE.test(h.helpers.numericDateText?.(firstDate) ?? firstDate);
       const bossLabel = String(ctx.entry?.binding?.label || "").trim();
-      if (info.library === "boss" && !info.cascade && !info.root.classList.contains("ui-select-visible")) {
+      if (info.library === "boss" && !info.cascade && !B.isBossSelectOpen(info.root)) {
         const accepted2 = () => {
           const selected = selectedTexts(info);
-          return !info.root.classList.contains("ui-select-visible") && selected?.length === 1 && Boolean(bossOption([{ text: selected[0] }], desired[0], bossLabel, h.helpers).option);
+          return !B.isBossSelectOpen(info.root) && selected?.length === 1 && Boolean(B.bossOption([{ text: selected[0] }], desired[0], bossLabel, h.helpers).option);
         };
         if (accepted2()) return { accepted: accepted2 };
       }
       if (info.library === "generic" && !dateWanted) {
         const sameAsWanted = (text) => {
-          const full = trim(text), [first, ...rest] = full.split(/\s*\/\s*/);
+          const full = trim(text);
+          const [first, ...rest] = full.split(/\s*\/\s*/);
           const primary = rest.length && /^[\x20-\x7e]+$/.test(rest.join("/")) ? first : full;
           const shownRegion = region && regions.resolve(full);
           const names = (path) => path.filter((part) => !part.placeholder).map((part) => part.name).join("/");
           return [full, primary].some((value) => sameText(value, wholeValue)) || Boolean(shownRegion && names(shownRegion.path) === names(region.path));
         };
         const shownNow = selectedTexts(info);
-        if (shownNow?.length === 1 && sameAsWanted(shownNow[0])) return { accepted: () => (selectedTexts(info) || []).length === 1 && sameAsWanted(selectedTexts(info)[0]) };
+        if (shownNow?.length === 1 && sameAsWanted(shownNow[0])) {
+          return { accepted: () => (selectedTexts(info) || []).length === 1 && sameAsWanted(selectedTexts(info)[0]) };
+        }
       }
       const doc = info.el.ownerDocument;
       const before = ctx.popupsBeforeFocus || shownLayers(doc, h.visible, info.library === "boss");
@@ -1610,7 +1686,7 @@
       const genericOpened = (minOptions = 2) => {
         const layers = /* @__PURE__ */ new Map();
         for (const node of touched) {
-          const box = genericPopupFrom(node, info, h, minOptions);
+          const box = genericPopupFrom2(node, info, h, minOptions);
           if (box && !staleLayer(box, info) && (!layers.has(box) || node.contains(layers.get(box)))) layers.set(box, node);
         }
         const found = Array.from(layers.keys());
@@ -1620,29 +1696,27 @@
         const inputs = Array.from(layer.querySelectorAll("input")).filter((input) => state.safeSearch(input) && h.visible(input));
         return { popup: outer[0], layer: inputs.length <= 1 ? layer : outer[0] };
       };
-      const layuiList = () => {
-        const list = info.library === "layui" ? info.root.querySelector(":scope > dl") : null;
-        return list && h.visible(list) ? list : null;
-      };
+      const layuiList = () => info.library === "layui" ? L.layuiPopup(info.root, h.visible) : null;
       const initiallyOwned = ownedPopup(info, h.visible);
-      const ariaInput = info.library === "aria" && !info.cascade && initiallyOwned.hasIds ? queryInput(info) : null;
-      const ariaTypeAhead = ariaInput && [info.combo, ariaInput].some((node) => ["list", "both"].includes(node.getAttribute("aria-autocomplete"))) ? ariaInput : null;
-      const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList() || info.library === "boss" && info.root.classList.contains("ui-select-visible") || info.library === "iview" && iviewSelectOpen2(info.root);
-      const beforeDialogs = !alreadyOpen && !calendarWanted && !info.freeText ? new Set(visibleDialogs(info, h)) : null;
+      const ariaTypeAhead = AR.ariaTypeAheadInput(info, initiallyOwned, queryInput);
+      const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList() || info.library === "boss" && B.isBossSelectOpen(info.root) || info.library === "iview" && I.iviewSelectOpen(info.root);
+      const beforeDialogs = !alreadyOpen && !calendarWanted && !info.freeText ? new Set(visibleDialogs2(info, h)) : null;
       state.clickedAt = Date.now();
       if (!alreadyOpen) {
         const reason = clickTrigger(ctx, info, h);
         if (reason) return { reason };
       }
       const findOpened = () => {
-        if (info.library === "boss") return bossPopup(info, h);
-        if (info.library === "iview") return iviewSelectPopup2(info, h, staleLayer);
+        if (info.library === "boss") return B.bossPopup(info, h, staleLayer);
+        if (info.library === "iview") return I.iviewSelectPopup(info, h, staleLayer);
         if (info.library === "generic") {
-          if (isUdSelect(info)) {
-            const ud = udPopup(info, h);
+          if (isUdSelect2(info)) {
+            const ud = U.udPopup(info, h, staleLayer);
             if (ud) return ud;
           }
-          const marked = popups(doc, h.visible).filter((node) => !before.has(node) && !node.contains(info.root) && node.querySelector('[role="option"]'));
+          const marked = popups(doc, h.visible).filter(
+            (node) => !before.has(node) && !node.contains(info.root) && node.querySelector('[role="option"]')
+          );
           return marked.length > 1 ? { reason: "ambiguous_popup" } : marked.length === 1 ? { popup: marked[0] } : genericOpened();
         }
         if (info.library === "layui") {
@@ -1653,14 +1727,17 @@
         if (owned.ambiguous) return { reason: "ambiguous_popup" };
         if (owned.popup) return { popup: owned.popup };
         if (owned.hasIds && info.library === "aria") return null;
-        const added = popups(doc, h.visible).filter((node) => !before.has(node) && (!["element", "fusion", "aria"].includes(info.library) || !staleLayer(node, info)));
+        const added = popups(doc, h.visible).filter(
+          (node) => !before.has(node) && (!["element", "fusion", "aria"].includes(info.library) || !staleLayer(node, info))
+        );
         return added.length > 1 ? { reason: "ambiguous_popup" } : added.length === 1 ? { popup: added[0] } : null;
       };
-      let pendingDialog = null, dialogSince = 0;
+      let pendingDialog = null;
+      let dialogSince = 0;
       const findLayer = () => {
         const opened2 = findOpened();
         if (!beforeDialogs || opened2?.reason || opened2 && !opened2.layer && !opened2.popup.matches(antd(doc, DIALOGS))) return opened2;
-        const added = visibleDialogs(info, h).filter((node) => !beforeDialogs.has(node));
+        const added = visibleDialogs2(info, h).filter((node) => !beforeDialogs.has(node));
         if (opened2 && !added.some((node) => node.contains(opened2.popup))) return opened2;
         const outer = added.filter((node) => !added.some((other) => other !== node && other.contains(node)));
         const candidate = outer.length > 1 ? { reason: "ambiguous_popup" } : outer.length ? { popup: outer[0], dialog: true } : null;
@@ -1681,12 +1758,12 @@
         if (open) opened = { value: { popup: open, layer: open } };
       }
       if (calendarWanted && opened.reason === "verification_timeout" && !h.stop(ctx, true)) {
-        const View2 = doc.defaultView;
-        info.el.dispatchEvent(new View2.FocusEvent("focus"));
-        info.el.dispatchEvent(new View2.FocusEvent("focusin", { bubbles: true }));
+        info.el.dispatchEvent(new doc.defaultView.FocusEvent("focus"));
+        info.el.dispatchEvent(new doc.defaultView.FocusEvent("focusin", { bubbles: true }));
         opened = await h.waitUntil(ctx, doc.documentElement, () => genericOpened(), Boolean);
       }
-      let typedFirst = false, typedAt = 0;
+      let typedFirst = false;
+      let typedAt = 0;
       const typeSearch = (input, query) => {
         if (state.searchInput !== input) state.searchBefore = input.value;
         state.searchInput = input;
@@ -1699,7 +1776,7 @@
         }
         typedAt = Date.now();
       };
-      const typeInto = info.library === "boss" ? info.combo.querySelector("input.ui-select-input") : info.library === "generic" || info.freeText ? info.el : ariaTypeAhead ? ariaTypeAhead : ["antd", "element", "fusion"].includes(info.library) && !info.cascade && !antdAutoComplete2(info) && !fusionAutoComplete2(info) ? Array.from(info.root.querySelectorAll("input")).find((input) => safeSearch(input) && h.visible(input)) : null;
+      const typeInto = info.library === "boss" ? B.BOSS_SELECTION_INPUT_SELECTOR && info.combo.querySelector(B.BOSS_SELECTION_INPUT_SELECTOR) || info.combo.querySelector("input") : info.library === "generic" || info.freeText ? info.el : ariaTypeAhead ? ariaTypeAhead : ["antd", "element", "fusion"].includes(info.library) && !info.cascade && !antdAutoComplete2(info) && !F.fusionAutoComplete(info) ? Array.from(info.root.querySelectorAll("input")).find((input) => safeSearch(input) && h.visible(input)) : null;
       if (typeInto && !dateWanted && opened.reason === "verification_timeout" && safeSearch(typeInto) && h.visible(typeInto)) {
         for (const query of searchPlan(desired[0]).queries) {
           if (opened.reason !== "verification_timeout" || !typeInto.isConnected || !safeSearch(typeInto) || !h.visible(typeInto)) break;
@@ -1710,7 +1787,7 @@
           opened = await h.waitUntil(
             ctx,
             doc.documentElement,
-            info.library === "generic" ? () => isUdSelect(info) && udPopup(info, h) || genericOpened(1) : findOpened,
+            info.library === "generic" ? () => isUdSelect2(info) && U.udPopup(info, h, staleLayer) || genericOpened(1) : findOpened,
             Boolean,
             info.freeText ? Math.min(FREE_TEXT_TYPED_MS, h.timeoutMs ?? FREE_TEXT_TYPED_MS) : void 0
           );
@@ -1729,7 +1806,7 @@
         state.openedDialog = dialog;
         if (!region) region = regions?.resolve?.(wholeValue);
       }
-      const multiplePopup = () => popup.getAttribute("aria-multiselectable") === "true" || Boolean(popup.querySelector('[aria-multiselectable="true"]')) || info.library === "element" && isElementMultiplePopup2(popup);
+      const multiplePopup = () => popup.getAttribute("aria-multiselectable") === "true" || Boolean(popup.querySelector('[aria-multiselectable="true"]')) || info.library === "element" && E.isElementMultiplePopup(popup);
       if (!dialog && multiplePopup()) {
         if (!info.cascade && !typedFirst && ["antd", "element", "fusion"].includes(info.library)) {
           info.multiple = true;
@@ -1737,7 +1814,7 @@
         }
         return { reason: "unsupported_control" };
       }
-      if (!dialog && info.library === "generic" && looksCalendar(ctx.popup, popup, h)) {
+      if (!dialog && info.library === "generic" && G.looksCalendar(ctx.popup, popup, h, calendarView)) {
         if (calendarWanted) return await pickDate(ctx, desired[0], h, ctx.popup, info);
         ctx.observed.popupRole = "calendar";
         const meta = ctx.entry?.binding || ctx.entry;
@@ -1754,29 +1831,31 @@
       if (dateWanted) return { reason: "unsupported_control" };
       const candidates = info.library === "generic" ? [...ctx.popup.querySelectorAll("input"), info.combo, ...info.root.querySelectorAll("input")] : [info.combo, ...info.root.querySelectorAll("input"), ...popup.querySelectorAll("input")];
       const linkedSearch = ariaTypeAhead && safeSearch(ariaTypeAhead) && h.visible(ariaTypeAhead) ? ariaTypeAhead : null;
-      const searchInput = linkedSearch || candidates.find((input) => safeSearch(input) && h.visible(input) && (info.library !== "boss" || input.matches("input.ui-select-input, .select-dropdown-search input")));
-      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || elementIsSearchable2(info, searchInput) && safeSearch(searchInput) || fusionIsSearchable2(info, searchInput) && safeSearch(searchInput) || info.library === "iview" && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches("input.ivu-select-input") || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || antdIsSearchableRoot2(info.root, antdEnv()));
+      const searchInput = linkedSearch || candidates.find(
+        (input) => safeSearch(input) && h.visible(input) && (info.library !== "boss" || B.BOSS_SEARCH_INPUT_SELECTOR && input.matches(B.BOSS_SEARCH_INPUT_SELECTOR))
+      );
+      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || E.elementIsSearchable(info, searchInput) && safeSearch(searchInput) || F.fusionIsSearchable(info, searchInput) && safeSearch(searchInput) || info.library === "iview" && info.root.contains(searchInput) && safeSearch(searchInput) && I.iviewFilterInput(info.root, h.visible) === searchInput || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || Boolean(B.BOSS_SELECTION_INPUT_SELECTOR && searchInput.matches(B.BOSS_SELECTION_INPUT_SELECTOR)) || A.antdIsSearchableRoot(info.root, antdEnv()));
       let searchDone = typedFirst;
       state.searchable = Boolean(searchable || typedFirst);
       const optionKey = (option) => option.full ?? option.text;
       const seenOptions = /* @__PURE__ */ new Set();
       const readOptions = (level) => {
         if (info.library === "boss") {
-          const current = bossPopup(info, h)?.popup;
+          const current = B.bossPopup(info, h, staleLayer)?.popup;
           if (!current) return [];
           popup = current;
           ctx.popup = current;
           info.popup = current;
         }
         if (info.library === "iview") {
-          const current = iviewSelectPopup2(info, h, staleLayer)?.popup;
+          const current = I.iviewSelectPopup(info, h, staleLayer)?.popup;
           if (!current) return [];
           popup = current;
           ctx.popup = current;
           info.popup = current;
         }
-        if (info.library === "generic" && (!popup.isConnected || isUdSelect(info) && !h.visible(popup))) {
-          const again = isUdSelect(info) && udPopup(info, h) || genericOpened(searchDone ? 1 : 2);
+        if (info.library === "generic" && (!popup.isConnected || isUdSelect2(info) && !h.visible(popup))) {
+          const again = isUdSelect2(info) && U.udPopup(info, h, staleLayer) || genericOpened(searchDone ? 1 : 2);
           if (again?.popup) {
             popup = again.popup;
             ctx.popup = again.layer || popup;
@@ -1792,7 +1871,7 @@
           }
         }
         if (info.library === "generic" && ctx.popup !== popup && ctx.popup?.isConnected && ctx.popup.contains(popup)) {
-          const grown = genericPopupFrom(ctx.popup, info, h, searchDone ? 1 : 2);
+          const grown = genericPopupFrom2(ctx.popup, info, h, searchDone ? 1 : 2);
           if (grown && grown !== popup && grown.contains(popup)) {
             popup = grown;
             info.popup = popup;
@@ -1812,7 +1891,9 @@
         }
         return false;
       };
-      const spinnerShown = () => info.library === "generic" && Boolean(ctx.popup?.isConnected) && Array.from(ctx.popup.querySelectorAll("[class]")).some((node) => !trim(node.textContent) && String(node.getAttribute("class")).split(/\s+/).some((token) => LOADING_TOKEN.test(token)) && h.visible(node) && !faded(node));
+      const spinnerShown = () => info.library === "generic" && Boolean(ctx.popup?.isConnected) && Array.from(ctx.popup.querySelectorAll("[class]")).some(
+        (node) => !trim(node.textContent) && String(node.getAttribute("class")).split(/\s+/).some((token) => G.LOADING_TOKEN.test(token)) && h.visible(node) && !faded(node)
+      );
       const ACTIVE_SPINNER_TOKEN = /(?:^|[-_])(?:spinner|spinning)$/i;
       const IDLE_SPIN_WRAPPER = /(?:^|[-_])nested[-_]loading$/i;
       const PASSIVE_LOADING_TOKEN = /(?:^|[-_])(?:loading|spin)$/i;
@@ -1821,30 +1902,38 @@
         if (!busy) {
           const tokens = Array.from(node.classList);
           if (!tokens.some((token) => ACTIVE_SPINNER_TOKEN.test(token))) {
-            if (tokens.some((token) => IDLE_SPIN_WRAPPER.test(token)) || !tokens.some((token) => PASSIVE_LOADING_TOKEN.test(token))) return false;
+            if (tokens.some((token) => IDLE_SPIN_WRAPPER.test(token)) || !tokens.some((token) => PASSIVE_LOADING_TOKEN.test(token))) {
+              return false;
+            }
             const text = trim(node.textContent);
-            if (text && !GENERIC_LOADING.test(text)) return false;
+            if (text && !G.GENERIC_LOADING.test(text)) return false;
           }
         }
         return h.visible(node) && !faded(node);
       });
       const loading = () => {
-        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "iview" && iviewSelectLoading2(popup, h) || info.library === "boss" && Array.from(popup.querySelectorAll(".ui-dropdown-loading")).some(h.visible);
+        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "iview" && I.iviewSelectLoading(popup, h) || info.library === "boss" && B.bossSelectLoading(popup, h);
         if (now) state.sawLoading = true;
         return now;
       };
       const remainingLoadingWait = (from) => Math.max(0, (h.timeoutMs ?? 2e3) * GENERIC_LOADING_WAITS - (Date.now() - from));
-      const emptyShown = () => [popup, ctx.popup].some((layer) => layer?.isConnected && Array.from(layer.querySelectorAll("*")).some((node) => {
-        const text = trim(node.textContent);
-        return GENERIC_EMPTY.test(text) && !GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
-      }));
+      const emptyShown = () => [popup, ctx.popup].some(
+        (layer) => layer?.isConnected && Array.from(layer.querySelectorAll("*")).some((node) => {
+          const text = trim(node.textContent);
+          return G.GENERIC_EMPTY.test(text) && !G.GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
+        })
+      );
       const layerOptions = () => {
         if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
         if (!dialog) return options(ctx.popup, info, 0, h);
-        const excluded = antd(dialog, `${REGION_TABS}, [role="tablist"], header, footer, [role="heading"], .ant-modal-title, button, [role="button"]`);
-        return genericOptions(dialog, h).filter((option) => !layerWord(option, dialog) && !option.target.closest(excluded));
+        const excluded = antd(
+          dialog,
+          joinSelectors(REGION_TABS, '[role="tablist"], header, footer, [role="heading"]', A.ANTD_MODAL_TITLE_SELECTOR, 'button, [role="button"]')
+        );
+        return G.genericOptions(dialog, h).filter((option) => !G.layerWord(option, dialog) && !option.target.closest(excluded));
       };
-      let shownBefore = null, freshSince = 0;
+      let shownBefore = null;
+      let freshSince = 0;
       const freshLevel = () => {
         if (!shownBefore) return false;
         const list = layerOptions() || [];
@@ -1861,13 +1950,18 @@
       };
       const collapsed = () => ![info.combo, info.el].some((node) => node.getAttribute("aria-expanded") === "true");
       const noSuggestions = (list) => info.freeText && !list.length && collapsed() && (!popup.isConnected || !h.visible(popup)) && Date.now() - typedAt >= FREE_TEXT_SETTLE_MS;
-      const chosenLabels = [], chosenValues = [];
+      const chosenLabels = [];
+      const chosenValues = [];
       let singleAlternatives = [];
-      const bossBefore = info.library === "boss" && !info.cascade ? bossValueInput(info)?.value : null;
+      const bossBefore = info.library === "boss" && !info.cascade ? B.bossValueInput(info)?.value : null;
       const accepted = (picking = true) => {
         if (info.library === "boss" && info.cascade && info.combo.getAttribute("aria-expanded") === "true") return false;
-        if (info.library === "boss" && (info.root.classList.contains("ui-select-visible") || state.searchInput && info.combo.contains(state.searchInput) && (!bossValueInput(info)?.value || bossValueInput(info).value === bossBefore))) return false;
-        if (info.library === "iview" && !info.cascade && (iviewSelectOpen2(info.root) || state.searchInput && info.combo.contains(state.searchInput) && iviewHiddenInput2(info.root) && !iviewHiddenInput2(info.root).value)) return false;
+        if (info.library === "boss" && (B.isBossSelectOpen(info.root) || state.searchInput && info.combo.contains(state.searchInput) && (!B.bossValueInput(info)?.value || B.bossValueInput(info).value === bossBefore))) {
+          return false;
+        }
+        if (info.library === "iview" && !info.cascade && (I.iviewSelectOpen(info.root) || state.searchInput && info.combo.contains(state.searchInput) && I.iviewHiddenInput(info.root) && !I.iviewHiddenInput(info.root).value)) {
+          return false;
+        }
         const values = selectedTexts(info);
         if (dialog) {
           if (picking && dialog.isConnected && h.visible(dialog) || !values?.length || !chosenLabels.length) return false;
@@ -1878,14 +1972,15 @@
         }
         if (elementRegion && values?.length === 1 && chosenLabels.length > 1) {
           const flat = (text) => h.helpers.normalizeText(text.replace(PATH_SEPARATORS, ""));
-          const shown2 = flat(values[0]);
-          return shown2 === flat(chosenLabels.join("")) || shown2 === flat(chosenLabels.at(-1)) && elementCascadeChecked2(info);
+          const shownStr = flat(values[0]);
+          return shownStr === flat(chosenLabels.join("")) || shownStr === flat(chosenLabels.at(-1)) && E.elementCascadeChecked(info);
         }
         if (region && ["generic", "boss"].includes(info.library) && (info.cascade || info.library === "generic")) {
           if (!values?.length || !chosenLabels.length) return false;
           const flat = (text) => h.helpers.normalizeText(String(text ?? "").replace(PATH_SEPARATORS, ""));
-          const shown2 = flat(values.join(""));
-          const reached = region.path.slice(0, regionAt), named = reached.filter((part) => !part.placeholder);
+          const shownStr = flat(values.join(""));
+          const reached = region.path.slice(0, regionAt);
+          const named = reached.filter((part) => !part.placeholder);
           const forms = [
             chosenLabels[chosenLabels.length - 1],
             chosenLabels.join(""),
@@ -1894,7 +1989,9 @@
             named.map((part) => part.name).join(""),
             reached.map((part) => part.name).join("")
           ];
-          if (!forms.some((form) => flat(form) === shown2) && !(named.length && regions.matches(values.join(""), named[named.length - 1]))) return false;
+          if (!forms.some((form) => flat(form) === shownStr) && !(named.length && regions.matches(values.join(""), named[named.length - 1]))) {
+            return false;
+          }
           return !(state.searchInput && info.root.contains(state.searchInput) && popup.isConnected && h.visible(popup));
         }
         if (!values || values.length !== chosenLabels.length) return false;
@@ -1906,10 +2003,14 @@
           return expected.some((text) => h.helpers.normalizeText(value) === h.helpers.normalizeText(text));
         };
         if (!values.every(same)) return false;
-        if (info.library === "generic" && state.searchInput && info.root.contains(state.searchInput) && popup.isConnected && h.visible(popup)) return false;
+        if (info.library === "generic" && state.searchInput && info.root.contains(state.searchInput) && popup.isConnected && h.visible(popup)) {
+          return false;
+        }
         return true;
       };
-      let regionAt = 0, repeatMunicipality = false, elementRadio = null;
+      let regionAt = 0;
+      let repeatMunicipality = false;
+      let elementRadio = null;
       const regionStep = (list, k, level) => {
         const usable = list.filter((option) => !option.disabled && !h.helpers.isPlaceholderOption(option));
         const one = (test) => {
@@ -1922,7 +2023,7 @@
           return hit2?.option ? { option: hit2.option, next: 1 } : hit2 || { reason: "no_option_match" };
         }
         let at = k;
-        for (; at < parts.length && parts[at].placeholder; at++) {
+        for (; at < parts.length && parts[at].placeholder; at += 1) {
           const hit2 = one((text) => regions.placeholderLike(text, parts[at]) || regions.matches(text, parts[at]));
           if (hit2) return hit2.option ? { option: hit2.option, next: at + 1 } : hit2;
         }
@@ -1930,7 +2031,7 @@
         const hit = one((text) => regions.matches(text, parts[at]) || sameText(text, parts[at].name));
         if (hit) return hit.option ? { option: hit.option, next: at + 1 } : hit;
         for (const name of [parts[at].name, ...parts[at].aliases]) {
-          const loose = match(usable, name, h.helpers, Boolean(dialog));
+          const loose = matchOption(usable, name, h.helpers, Boolean(dialog));
           if (loose.option) return { option: loose.option, next: at + 1 };
           if (loose.reason === "ambiguous_option") return loose;
         }
@@ -1943,14 +2044,18 @@
       const markChecked = (mark, node) => checkedNode(mark) || checkedNode(node);
       const dialogBreadcrumb = () => {
         if (!dialog?.isConnected) return [];
-        const nodes = Array.from(dialog.querySelectorAll("[class]")).filter((node) => BREADCRUMB_CLASS.test(node.getAttribute("class") || "") && h.visible(node));
+        const nodes = Array.from(dialog.querySelectorAll("[class]")).filter(
+          (node) => G.BREADCRUMB_CLASS.test(node.getAttribute("class") || "") && h.visible(node)
+        );
         const outer = nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
         const textOf = (root) => {
           const chunks = [];
           const walker = root.ownerDocument.createTreeWalker(root, 4);
           for (let node = walker.nextNode(); node; node = walker.nextNode()) {
             const parent = node.parentElement;
-            if (parent && !["SCRIPT", "STYLE", "TEMPLATE"].includes(parent.tagName) && trim(node.data) && h.visible(parent)) chunks.push(trim(node.data));
+            if (parent && !["SCRIPT", "STYLE", "TEMPLATE"].includes(parent.tagName) && trim(node.data) && h.visible(parent)) {
+              chunks.push(trim(node.data));
+            }
           }
           return chunks.join(" ");
         };
@@ -1982,12 +2087,16 @@
             return crumb.length >= namedBefore.length && crumb.length <= named.length && namedBefore.every((item, i) => regions.matches(crumb[i], item.part));
           }
           if (active.length) {
-            if (namedBefore.some((item) => usable.some((option) => fits(option, item.part)) && !active.some((option) => fits(option, item.part)))) return false;
+            if (namedBefore.some((item) => usable.some((option) => fits(option, item.part)) && !active.some((option) => fits(option, item.part)))) {
+              return false;
+            }
             if (active.some((option) => {
               if (namedBefore.some((item) => fits(option, item.part))) return false;
               const level = optionLevel(option);
               return level !== null && level < part.level;
-            })) return false;
+            })) {
+              return false;
+            }
           }
           return true;
         };
@@ -2007,11 +2116,14 @@
           target = texty[0];
         }
       };
-      const expandable = (option) => [option.node, ...option.node.querySelectorAll("[class], [aria-expanded], [aria-haspopup]")].some((el) => el.hasAttribute("aria-expanded") || el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false" || EXPAND_CLASS.test(String(el.getAttribute("class") || "")) || EXPAND_CAMEL.test(String(el.getAttribute("class") || "")));
+      const expandable = (option) => [option.node, ...option.node.querySelectorAll("[class], [aria-expanded], [aria-haspopup]")].some(
+        (el) => el.hasAttribute("aria-expanded") || el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false" || G.EXPAND_CLASS.test(String(el.getAttribute("class") || "")) || G.EXPAND_CAMEL.test(String(el.getAttribute("class") || ""))
+      );
       const searchRegion = async () => {
         if (!safeSearch(searchInput) || !searchInput.isConnected) return { reason: "no_option_match" };
         const named = region.path.map((part, at) => ({ part, at })).filter((item) => !item.part.placeholder);
-        const whole = wholeValue, leaf = named[named.length - 1];
+        const whole = wholeValue;
+        const leaf = named[named.length - 1];
         const upper = named[named.length - 2];
         const municipality = region.path[1]?.placeholder && ["市辖区", "县"].includes(region.path[1].name);
         const cityTerm = leaf.part.level === 2 && upper && (upper.part.level === 1 || municipality) ? [upper] : [];
@@ -2027,18 +2139,27 @@
           h.write(searchInput, state.query, ctx);
           h.input(searchInput);
           searchDone = true;
-          let lastSignature = signature, stableSince = Date.now();
-          const updated = await h.waitUntil(ctx, doc.documentElement, () => {
-            const list2 = layerList(), next = list2.map((option) => option.full).join("\n");
-            if (next !== lastSignature) {
-              lastSignature = next;
-              stableSince = Date.now();
-            }
-            return list2;
-          }, (list2) => !loading() && lastSignature !== signature && list2.length > 0 && Date.now() - stableSince >= 80);
+          let lastSignature = signature;
+          let stableSince = Date.now();
+          const updated = await h.waitUntil(
+            ctx,
+            doc.documentElement,
+            () => {
+              const list2 = layerList();
+              const next = list2.map((option) => option.full).join("\n");
+              if (next !== lastSignature) {
+                lastSignature = next;
+                stableSince = Date.now();
+              }
+              return list2;
+            },
+            (list2) => !loading() && lastSignature !== signature && list2.length > 0 && Date.now() - stableSince >= 80
+          );
           if (updated.reason && updated.reason !== "verification_timeout") return { reason: updated.reason };
           const list = updated.value || layerList();
-          const same = list.filter((option) => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some((text) => text != null && sameText(String(text), whole)));
+          const same = list.filter(
+            (option) => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some((text) => text != null && sameText(String(text), whole))
+          );
           if (same.length === 1) return { option: same[0], next: region.path.length, final: true };
           if (same.length > 1) return { reason: "ambiguous_option" };
           if (term.whole) continue;
@@ -2047,15 +2168,19 @@
             const found = regions.resolve(text);
             return Boolean(found) && found.path.filter((one) => !one.placeholder).map((one) => one.name).join("/") === upTo;
           };
-          let hits = list.filter((option) => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some((text) => text != null && (regions.matches(String(text), part) || samePlace(String(text)))));
+          let hits = list.filter(
+            (option) => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some((text) => text != null && (regions.matches(String(text), part) || samePlace(String(text))))
+          );
           if (hits.length > 1) {
             const above = named.filter((item) => item.at < at).map((item) => item.part);
             const row = (option) => {
               let node = option.node;
-              while (node.parentElement && node.parentElement !== ctx.popup && !hits.some((other) => other !== option && node.parentElement.contains(other.node))) node = node.parentElement;
+              while (node.parentElement && node.parentElement !== ctx.popup && !hits.some((other) => other !== option && node.parentElement.contains(other.node))) {
+                node = node.parentElement;
+              }
               return String(node.textContent || "").replace(/\s+/g, "");
             };
-            hits = hits.filter((option) => above.every((upper2) => upper2.aliases.some((alias) => row(option).includes(alias))));
+            hits = hits.filter((option) => above.every((u) => u.aliases.some((alias) => row(option).includes(alias))));
             if (!hits.length) return { reason: "ambiguous_option" };
           }
           if (hits.length === 1) return { option: hits[0], next: at + 1, final: index > 0 };
@@ -2064,7 +2189,9 @@
         return { reason: "no_option_match" };
       };
       const startDrill = (first) => {
-        const whole = first.filter((option) => !option.disabled && [option.text, option.value].some((text) => text != null && sameText(String(text), wholeValue)));
+        const whole = first.filter(
+          (option) => !option.disabled && [option.text, option.value].some((text) => text != null && sameText(String(text), wholeValue))
+        );
         return whole.length === 1 ? { option: whole[0], next: region.path.length, final: true } : whole.length ? { reason: "ambiguous_option" } : regionStart(first);
       };
       const unsupportedDialog = () => !region || multiplePopup() || dialog.matches('[role="alertdialog"]') || dialog.querySelector('[role="alertdialog"], input[type="checkbox"], [role="checkbox"], select[multiple]');
@@ -2072,8 +2199,9 @@
         const selector = antd(dialog, REGION_TABS);
         const province = region.path[0];
         const special = /^(?:香港|澳门|台湾)/.test(province.name);
+        const skipTabSel = joinSelectors('[aria-selected="true"], [aria-disabled="true"]', A.ANTD_TABS_ACTIVE_DISABLED_SELECTOR);
         return Array.from(dialog.querySelectorAll(selector)).filter((tab) => {
-          if (!h.visible(tab) || tab.querySelector(selector) || tab.closest(antd(tab, '[aria-selected="true"], .ant-tabs-tab-active, [aria-disabled="true"], .ant-tabs-tab-disabled'))) return false;
+          if (!h.visible(tab) || tab.querySelector(selector) || tab.closest(antd(tab, skipTabSel))) return false;
           const label = trim(tab.textContent);
           return regions.matches(label, province) || (special ? label === "港澳台" : domesticGroup(label));
         });
@@ -2081,17 +2209,22 @@
       const switchRegionTab = async (first) => {
         const tabs = switchableRegionTabs();
         if (tabs.length !== 1) return { reason: tabs.length ? "ambiguous_option" : "no_option_match" };
-        const before2 = first.map(optionKey).join("\n");
+        const beforeKey = first.map(optionKey).join("\n");
         const reason = h.click(tabs[0], ctx);
         if (reason) return { reason };
-        const next = await h.waitUntil(ctx, doc.documentElement, () => {
-          if (loading()) return null;
-          if (unsupportedDialog()) return { reason: "unsupported_control" };
-          const list = layerList();
-          if (!list.length || list.map(optionKey).join("\n") === before2) return null;
-          const step = startDrill(list);
-          return step.reason === "no_option_match" ? null : step;
-        }, Boolean);
+        const next = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          () => {
+            if (loading()) return null;
+            if (unsupportedDialog()) return { reason: "unsupported_control" };
+            const list = layerList();
+            if (!list.length || list.map(optionKey).join("\n") === beforeKey) return null;
+            const step = startDrill(list);
+            return step.reason === "no_option_match" ? null : step;
+          },
+          Boolean
+        );
         return next.reason === "verification_timeout" ? { reason: "no_option_match" } : next.value || next;
       };
       const drillGeneric = async (first) => {
@@ -2100,13 +2233,13 @@
         if (!step.option && step.reason !== "ambiguous_option" && searchable && !searchDone) step = await searchRegion();
         if (!step.option) return { reason: step.reason || "no_option_match" };
         const itemSig = (item) => `${item.full}\0${Boolean(activeMark(item, ctx.popup))}\0${disabledMark(item.mark, markLimit(item, ctx.popup))}`;
-        const freshList = (beforeItems, before2, beforeTexts, beforeSigs, clickedOption, allowSameNameChild) => {
+        const freshList = (beforeItems, beforeMap, beforeTexts, beforeSigs, clickedOption, allowSameNameChild) => {
           const all = layerList();
           const allNodes = new Set(all.map((item) => item.node));
           const keptAll = beforeItems.length > 0 && beforeItems.every((item) => allNodes.has(item.node));
-          const added = all.filter((item) => !before2.has(item.node));
+          const added = all.filter((item) => !beforeMap.has(item.node));
           if (keptAll && added.length) {
-            const changed = all.filter((item) => !before2.has(item.node) || before2.get(item.node).full !== item.full);
+            const changed = all.filter((item) => !beforeMap.has(item.node) || beforeMap.get(item.node).full !== item.full);
             const copiesOnly = Boolean(clickedOption) && changed.every((item) => optionKey(item) === optionKey(clickedOption));
             if (copiesOnly && !allowSameNameChild) return [];
             return changed;
@@ -2114,18 +2247,21 @@
           const allTexts = new Set(all.map(optionKey));
           const sameTexts = all.length >= beforeItems.length && all.every((item) => beforeTexts.has(optionKey(item))) && beforeItems.every((item) => allTexts.has(optionKey(item)));
           if (sameTexts && (beforeItems.length > 1 || all.every((item) => beforeSigs.has(itemSig(item))))) return [];
-          return all.filter((item) => before2.get(item.node)?.sig !== itemSig(item));
+          return all.filter((item) => beforeMap.get(item.node)?.sig !== itemSig(item));
         };
         const targetEnd = municipalityOnly ? 1 : region.path.length;
-        for (let clicks = 0; !step.final && step.next < targetEnd; clicks++) {
+        for (let clicks = 0; !step.final && step.next < targetEnd; clicks += 1) {
           if (clicks >= 8) return { reason: "cascade_unsupported" };
-          const option2 = step.option, beforeItems = layerList();
-          const before2 = new Map(beforeItems.map((item) => [item.node, { full: item.full, sig: itemSig(item) }]));
+          const option2 = step.option;
+          const beforeItems = layerList();
+          const beforeMap = new Map(beforeItems.map((item) => [item.node, { full: item.full, sig: itemSig(item) }]));
           const beforeTexts = new Set(beforeItems.map(optionKey));
           const beforeSigs = new Set(beforeItems.map(itemSig));
           const clickedPart = !step.pass ? region.path[step.next - 1] : null;
           const nextPart = !step.pass ? region.path[step.next] : null;
-          const allowSameName = Boolean(clickedPart && (Boolean(regions.resolve(`${clickedPart.name}/市辖区`)) || nextPart && (sameText(nextPart.name, clickedPart.name) || nextPart.placeholder && ["市辖区", "县"].includes(nextPart.name))));
+          const allowSameName = Boolean(
+            clickedPart && (Boolean(regions.resolve(`${clickedPart.name}/市辖区`)) || nextPart && (sameText(nextPart.name, clickedPart.name) || nextPart.placeholder && ["市辖区", "县"].includes(nextPart.name)))
+          );
           state.activated = true;
           info.lastChoice = option2.node;
           const reason2 = h.click(nameTarget(option2), ctx, true);
@@ -2133,10 +2269,12 @@
           chosenLabels.push(option2.text);
           chosenValues.push(String(option2.value));
           regionAt = step.next;
-          let lastKey = null, steadySince = 0;
+          let lastKey = null;
+          let steadySince = 0;
           const fresh = () => {
             if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
-            const list = freshList(beforeItems, before2, beforeTexts, beforeSigs, option2, allowSameName), key = list.map((item) => item.full).join("\n");
+            const list = freshList(beforeItems, beforeMap, beforeTexts, beforeSigs, option2, allowSameName);
+            const key = list.map((item) => item.full).join("\n");
             if (key !== lastKey) {
               lastKey = key;
               steadySince = Date.now();
@@ -2173,7 +2311,7 @@
         const markOff = disabledMark(option.mark, markLimit(option, ctx.popup));
         if (municipalityOnly && !searchDone && (markOff || !mark)) {
           const beforeItems = layerList();
-          const before2 = new Map(beforeItems.map((item) => [item.node, { full: item.full, sig: itemSig(item) }]));
+          const beforeMap = new Map(beforeItems.map((item) => [item.node, { full: item.full, sig: itemSig(item) }]));
           const beforeTexts = new Set(beforeItems.map(optionKey));
           const beforeSigs = new Set(beforeItems.map(itemSig));
           state.activated = true;
@@ -2183,10 +2321,12 @@
           chosenLabels.push(option.text);
           chosenValues.push(String(option.value));
           regionAt = step.next;
-          let lastKey = null, steadySince = 0;
+          let lastKey = null;
+          let steadySince = 0;
           const fresh = () => {
             if (!ctx.popup?.isConnected || !h.visible(ctx.popup) || accepted()) return null;
-            const list = freshList(beforeItems, before2, beforeTexts, beforeSigs, option, true), key = list.map((item) => item.full).join("\n");
+            const list = freshList(beforeItems, beforeMap, beforeTexts, beforeSigs, option, true);
+            const key = list.map((item) => item.full).join("\n");
             if (key !== lastKey) {
               lastKey = key;
               steadySince = Date.now();
@@ -2202,11 +2342,13 @@
           );
           if (next.reason && next.reason !== "verification_timeout") return { reason: next.reason };
           if (next.value === null) return {};
-          if (next.reason) {
-            return markOff ? { reason: loading() ? "cascade_timeout" : "no_option_match" } : {};
-          }
+          if (next.reason) return markOff ? { reason: loading() ? "cascade_timeout" : "no_option_match" } : {};
           const placeholder = { name: "市辖区", placeholder: true };
-          const hits = next.value.filter((item) => !item.disabled && !disabledMark(item.mark, markLimit(item, ctx.popup)) && [item.text, item.value].some((text) => text != null && (regions.matches(String(text), municipalityOnly) || regions.placeholderLike(String(text), placeholder))));
+          const hits = next.value.filter(
+            (item) => !item.disabled && !disabledMark(item.mark, markLimit(item, ctx.popup)) && [item.text, item.value].some(
+              (text) => text != null && (regions.matches(String(text), municipalityOnly) || regions.placeholderLike(String(text), placeholder))
+            )
+          );
           if (hits.length !== 1) return { reason: hits.length > 1 ? "ambiguous_option" : "no_option_match" };
           const leaf = hits[0];
           if (!markChecked(activeMark(leaf, ctx.popup), leaf.node)) {
@@ -2232,14 +2374,19 @@
         regionAt = step.next;
         return {};
       };
-      for (let level = 0; region ? regionAt < region.path.length && level < 8 : level < desired.length; level++) {
+      for (let level = 0; region ? regionAt < region.path.length && level < 8 : level < desired.length; level += 1) {
         if (dialog) {
-          const ready2 = await h.waitUntil(ctx, doc.documentElement, () => {
-            if (loading()) return null;
-            if (unsupportedDialog()) return { reason: "unsupported_control" };
-            const list2 = layerList();
-            return list2.length || switchableRegionTabs().length ? { list: list2 } : null;
-          }, Boolean);
+          const ready2 = await h.waitUntil(
+            ctx,
+            doc.documentElement,
+            () => {
+              if (loading()) return null;
+              if (unsupportedDialog()) return { reason: "unsupported_control" };
+              const list2 = layerList();
+              return list2.length || switchableRegionTabs().length ? { list: list2 } : null;
+            },
+            Boolean
+          );
           if (ready2.reason) return { reason: ready2.reason === "verification_timeout" ? "options_timeout" : ready2.reason };
           if (ready2.value.reason) return ready2.value;
           ctx.observed.hasOptions = ready2.value.list.length > 0;
@@ -2249,9 +2396,11 @@
         }
         const generic = info.library === "generic";
         const eagerSearch = searchable && !searchDone && !generic;
-        let lastSeen = null, steadySince = Date.now();
+        let lastSeen = null;
+        let steadySince = Date.now();
         const watchOptions = () => {
-          const list2 = readOptions(level), seen = list2.map((option) => option.full ?? option.text).join("\n");
+          const list2 = readOptions(level);
+          const seen = list2.map((option) => option.full ?? option.text).join("\n");
           if (seen !== lastSeen) {
             lastSeen = seen;
             steadySince = Date.now();
@@ -2263,14 +2412,16 @@
         const { queries: planned, original, education } = searchPlan(desired[level]);
         const laterQueries = searchable ? planned.slice(1).filter((query) => query !== state.query) : [];
         const canTryAlternate = laterQueries.length > 0;
-        const partial = (current) => partialList(current, popup, ctx.popup);
+        const partial = (current) => partialList2(current, popup, ctx.popup);
         const insistOriginal = (items) => education && (partial(items) || Boolean(original) && state.query === original);
         const country = (items) => countryOption(items, desired[level], ctx.entry.binding, h.helpers, partial(items));
         const wanted = (items) => insistOriginal(items) ? desired[level] : wantedIn(items, level);
         const sameName = (list2) => {
           if (mainland !== void 0) return Boolean(country(list2).option);
           const value = wanted(list2);
-          return list2.some((option) => !option.disabled && [option.text, option.value, option.translation].some((text) => text != null && sameText(text, value)));
+          return list2.some(
+            (option) => !option.disabled && [option.text, option.value, option.translation].some((text) => text != null && sameText(text, value))
+          );
         };
         const typedSettled = (since) => info.freeText && Date.now() - since >= FREE_TEXT_STEADY_MS && Date.now() - typedAt >= FREE_TEXT_SETTLE_MS;
         const pick = (items) => {
@@ -2279,9 +2430,13 @@
           const value = wanted(items);
           if (value === null) return { reason: "no_option_match" };
           if (!value) return { reason: "ambiguous_option" };
-          if (ariaTypeAhead && state.searchInput === ariaTypeAhead || generic && items.length === 1 && isMokaOption(info, items[0], h)) return sameOption(items, value, h.helpers);
-          if (info.library === "boss") return insistOriginal(items) ? sameOption(items, value, h.helpers) : bossOption(items, value, bossLabel, h.helpers);
-          return match(items, value, h.helpers, typedGeneric || insistOriginal(items) || partial(items), englishLevel);
+          if (ariaTypeAhead && state.searchInput === ariaTypeAhead || generic && items.length === 1 && isMokaOption(info, items[0], h)) {
+            return sameOption(items, value, h.helpers);
+          }
+          if (info.library === "boss") {
+            return insistOriginal(items) ? sameOption(items, value, h.helpers) : B.bossOption(items, value, bossLabel, h.helpers);
+          }
+          return matchOption(items, value, h.helpers, typedGeneric || insistOriginal(items) || partial(items), englishLevel);
         };
         const listReady = (list2) => !loading() && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || typedAntd && noSuggestions(list2);
         const waitedFrom = Date.now();
@@ -2297,8 +2452,12 @@
             return { reason: info.cascade ? "cascade_timeout" : "options_timeout" };
           }
         }
-        if (ready.reason === "verification_timeout" && (generic && (searchable && !searchDone || lastSeen) || typedAntd && lastSeen || canTryAlternate && !loading())) ready = { value: readOptions(level) };
-        if (ready.reason) return { reason: ready.reason === "verification_timeout" ? info.cascade ? "cascade_timeout" : "options_not_rendered" : ready.reason };
+        if (ready.reason === "verification_timeout" && (generic && (searchable && !searchDone || lastSeen) || typedAntd && lastSeen || canTryAlternate && !loading())) {
+          ready = { value: readOptions(level) };
+        }
+        if (ready.reason) {
+          return { reason: ready.reason === "verification_timeout" ? info.cascade ? "cascade_timeout" : "options_not_rendered" : ready.reason };
+        }
         let list = ready.value;
         if (level === 0 && !searchDone) {
           ctx.observed.hasOptions = list.length > 0;
@@ -2318,12 +2477,15 @@
           const reason2 = h.stop(ctx, true);
           if (reason2) return { reason: reason2 };
           if (!safeSearch(searchInput)) return { reason: "unsupported_control" };
-          if (!searchInput.isConnected || !info.root.contains(searchInput) && !popup.contains(searchInput) && !ctx.popup.contains(searchInput)) return { reason: "element_disconnected" };
+          if (!searchInput.isConnected || !info.root.contains(searchInput) && !popup.contains(searchInput) && !ctx.popup.contains(searchInput)) {
+            return { reason: "element_disconnected" };
+          }
           const signature = list.map((option) => `${option.value}:${option.text}`).join("\n");
           info.requireCommitSignal = info.library === "aria";
           typeSearch(searchInput, query);
           searchDone = true;
-          let lastSignature = signature, stableSince = Date.now();
+          let lastSignature = signature;
+          let stableSince = Date.now();
           const readUpdated = () => {
             const current = readOptions(level);
             const next = current.map((option) => `${option.value}:${option.text}`).join("\n");
@@ -2354,7 +2516,7 @@
         }
         let scanned = false;
         if (!searchable && !region && !info.cascade && !info.freeText && ["antd", "element", "fusion"].includes(info.library) && found.reason === "no_option_match" && partial(list)) {
-          found = await scanList(ctx, h, () => readOptions(level), popup, ctx.popup, desired[level], englishLevel);
+          found = await scanList2(ctx, h, () => readOptions(level), popup, ctx.popup, desired[level], englishLevel);
           scanned = Boolean(found.option);
         }
         if (found.reason) return found;
@@ -2364,9 +2526,11 @@
         if (!info.pathNodes) info.pathNodes = [];
         info.pathNodes[level] = latest.option.node;
         const previousChildren = info.cascade ? readOptions(level + 1) : [];
-        const parentActive = latest.option.node.getAttribute("aria-expanded") === "true" || antdCascaderActive2(latest.option.node, antdEnv()) || elementCascaderActive2(latest.option.node) || arcoCascaderActive2(latest.option.node);
-        const activation = info.library === "arco" && info.cascade ? arcoCascaderActivation2(latest.option.node) : info.library === "generic" ? activationTarget(latest.option, ctx.popup) : latest.option.target || latest.option.node;
-        if (info.library === "generic" && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) return { reason: "no_option_match" };
+        const parentActive = latest.option.node.getAttribute("aria-expanded") === "true" || A.antdCascaderActive(latest.option.node, antdEnv()) || E.elementCascaderActive(latest.option.node) || R.arcoCascaderActive(latest.option.node);
+        const activation = info.library === "arco" && info.cascade ? R.arcoCascaderActivation(latest.option.node) : info.library === "generic" ? activationTarget(latest.option, ctx.popup) : latest.option.target || latest.option.node;
+        if (info.library === "generic" && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) {
+          return { reason: "no_option_match" };
+        }
         if (!info.cascade && !info.freeText) shownBefore = /* @__PURE__ */ new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
         state.activated = true;
         info.lastChoice = latest.option.node;
@@ -2376,9 +2540,9 @@
         }
         if (elementRegion) {
           const node = info.lastChoice;
-          const branch = isElementCascaderBranch2(node);
+          const branch = E.isElementCascaderBranch(node);
           if (latest.next === region.path.length || !branch) {
-            elementRadio = elementCascaderStrictRadio2(node);
+            elementRadio = E.elementCascaderStrictRadio(node);
             if (elementRadio) info.requireCascadeSignal = true;
           }
           repeatMunicipality = level === 0 && branch && !elementRadio && latest.next === 1 && region.path.length === 1 && ["北京市", "天津市", "上海市", "重庆市"].includes(region.path[0].name);
@@ -2391,13 +2555,20 @@
         if (elementRadio) break;
         if (region) regionAt = repeatMunicipality ? 0 : latest.next;
         if (info.cascade && (region ? regionAt < region.path.length : level < desired.length - 1)) {
-          if (elementRegion && hasElementCascaderHoverZone2(activation)) {
+          if (elementRegion && E.hasElementCascaderHoverZone(activation)) {
             const stopped = h.stop(ctx, true);
             if (stopped) return { reason: stopped };
             activation.dispatchEvent(new doc.defaultView.MouseEvent("mouseenter"));
           }
           const leafCommitted = () => Boolean(region) && (!popup.isConnected || !h.visible(popup)) && accepted();
-          const next = await h.waitUntil(ctx, doc.documentElement, () => leafCommitted() ? null : readOptions(level + 1), (children) => children === null || !loading() && children.length > 0 && (parentActive || children.length !== previousChildren.length || children.some((child, index) => child.node !== previousChildren[index]?.node || child.value !== previousChildren[index]?.value || child.text !== previousChildren[index]?.text)));
+          const next = await h.waitUntil(
+            ctx,
+            doc.documentElement,
+            () => leafCommitted() ? null : readOptions(level + 1),
+            (children) => children === null || !loading() && children.length > 0 && (parentActive || children.length !== previousChildren.length || children.some(
+              (child, index) => child.node !== previousChildren[index]?.node || child.value !== previousChildren[index]?.value || child.text !== previousChildren[index]?.text
+            ))
+          );
           if (next.reason) return { reason: next.reason === "verification_timeout" ? "cascade_timeout" : next.reason };
           if (next.value === null) break;
         }
@@ -2421,7 +2592,8 @@
       return { accepted: () => accepted(false), closeSuggestions: Boolean(info.freeText && searchDone || elementRadio && !collapsed()) };
     }
     async function pickMultiple(ctx, raw, h, info, state, openedPopup = null) {
-      const doc = info.el.ownerDocument, helpers = h.helpers;
+      const doc = info.el.ownerDocument;
+      const helpers = h.helpers;
       const norm = (text) => helpers.normalizeText(text);
       const wantedFrom = (knownTexts) => helpers.splitMultipleValues ? helpers.splitMultipleValues(raw, knownTexts) : [trim(raw)].filter(Boolean);
       const searchLabel = ctx.entry?.binding?.label;
@@ -2437,10 +2609,10 @@
         }
         state.searchInput = null;
       };
-      const gone = () => fusionLayerClosed2(popup, h);
+      const gone = () => F.fusionLayerClosed(popup, h);
       const close = async () => {
         if (!popup || gone() || h.stop(ctx)) return;
-        const dialog = dialogOf(info.root);
+        const dialog = dialogOf2(info.root);
         const treePopup = isAntdTreePopup2(popup, info);
         let left = { reason: "verification_timeout" };
         if (info.library === "antd" && !treePopup) {
@@ -2475,7 +2647,9 @@
       };
       const tags = multiTags(info);
       if (!tags) return fail({ reason: "unsupported_control" });
-      let wanted, kept, pending;
+      let wanted;
+      let kept;
+      let pending;
       const plan = (values) => {
         wanted = values;
         kept = new Set(wanted.map((value) => tagOf(tags, value)).filter(Boolean));
@@ -2487,14 +2661,14 @@
       const before = info.before || ctx.popupsBeforeFocus || shownLayers(doc, h.visible);
       info.before = before;
       const findPopup = () => {
-        if (isUdSelect(info)) return udPopup(info, h);
+        if (isUdSelect2(info)) return U.udPopup(info, h, staleLayer);
         const owned = ownedPopup(info, h.visible);
         if (owned.ambiguous) return { reason: "ambiguous_popup" };
         if (owned.popup) return { popup: owned.popup };
         const added = popups(doc, h.visible).filter((node) => !before.has(node) && !staleLayer(node, info));
         return added.length > 1 ? { reason: "ambiguous_popup" } : added.length === 1 ? { popup: added[0] } : null;
       };
-      const isFusionTag = fusionIsTagMode2(info);
+      const isFusionTag = F.fusionIsTagMode(info);
       const searchInput = () => [...info.root.querySelectorAll("input"), ...popup?.querySelectorAll("input") || []].find((node) => safeSearch(node) && h.visible(node));
       const openPopup = async (initialQuery = "") => {
         const clickedAt = Date.now();
@@ -2541,7 +2715,7 @@
         if (searchInput()) state.searchable = true;
       }
       const listOf = () => {
-        if (fusionLayerClosed2(popup, h)) {
+        if (F.fusionLayerClosed(popup, h)) {
           const again = findPopup();
           if (again?.popup) {
             popup = again.popup;
@@ -2550,7 +2724,7 @@
             if (searchInput()) state.searchable = true;
           }
         }
-        return !fusionLayerClosed2(popup, h) ? options(popup, info, 0, h) : [];
+        return !F.fusionLayerClosed(popup, h) ? options(popup, info, 0, h) : [];
       };
       let firstRecorded = false;
       const recordFirstList = (list) => {
@@ -2560,18 +2734,21 @@
         state.firstList = list.slice(0, 40).map((option) => trim(option.text));
         state.firstTotal = list.length;
       };
-      const emptyShown = () => Boolean(popup?.isConnected && (info.library === "antd" && antdIsEmptyPopup2(popup, antdEnv()) || Array.from(popup.querySelectorAll("*")).some((node) => {
-        const text = trim(node.textContent);
-        return GENERIC_EMPTY.test(text) && !GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
-      })));
+      const emptyShown = () => Boolean(
+        popup?.isConnected && (info.library === "antd" && A.antdIsEmptyPopup(popup, antdEnv()) || Array.from(popup.querySelectorAll("*")).some((node) => {
+          const text = trim(node.textContent);
+          return G.GENERIC_EMPTY.test(text) && !G.GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
+        }))
+      );
       const signature = (list) => list.map((option) => `${option.value}:${option.text}`).join("\n");
       const search = async (text, list) => {
         const input = searchInput();
         if (!input) return { none: true };
         const reason = h.stop(ctx, true);
         if (reason) return { reason };
-        const before2 = signature(list);
-        let last = before2, since = Date.now();
+        const beforeSig = signature(list);
+        let last = beforeSig;
+        let since = Date.now();
         if (state.searchInput !== input) state.searchBefore = input.value;
         state.searchInput = input;
         state.query = text;
@@ -2581,14 +2758,20 @@
           h.write(input, text, ctx);
           h.input(input);
         }
-        const updated = await h.waitUntil(ctx, doc.documentElement, () => {
-          const current = listOf(), next = signature(current);
-          if (next !== last) {
-            last = next;
-            since = Date.now();
-          }
-          return current;
-        }, (current) => last !== before2 && Date.now() - since >= 80);
+        const updated = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          () => {
+            const current = listOf();
+            const next = signature(current);
+            if (next !== last) {
+              last = next;
+              since = Date.now();
+            }
+            return current;
+          },
+          () => last !== beforeSig && Date.now() - since >= 80
+        );
         if (updated.reason && updated.reason !== "verification_timeout") return { reason: updated.reason };
         return { list: listOf() };
       };
@@ -2601,7 +2784,7 @@
           initialList = first.value;
           recordFirstList(first.value);
           if (!plan(wantedFrom(first.value.map((option) => option.text)))) return fail({ reason: "unsupported_control" });
-          if (wanted.length > 1 && partialList(first.value, popup, ctx.popup)) {
+          if (wanted.length > 1 && partialList2(first.value, popup, ctx.popup)) {
             const whole = await search(trim(raw), first.value);
             if (whole.reason) return fail(whole);
             if (whole.list && !plan(wantedFrom(whole.list.map((option) => option.text)))) return fail({ reason: "unsupported_control" });
@@ -2619,14 +2802,14 @@
         if (node.getAttribute("aria-selected") === "true" || node.getAttribute("aria-checked") === "true") return true;
         if (String(node.getAttribute("class") || "").split(/\s+/).some((token) => SELECTED_TOKEN.test(token))) return true;
         if (info.library === "antd") {
-          if (antdTreeOptionMarked2(option, antdEnv())) return true;
+          if (A.antdTreeOptionMarked(option, antdEnv())) return true;
         } else if (!option.tree && Boolean(node.querySelector('input[type="checkbox"]:checked'))) return true;
         return false;
       };
       const regions = scope2.ResumeProRegions;
       const chosen = Array.from(kept, (tag) => tag.text);
       for (const value of pending) {
-        if (fusionLayerClosed2(popup, h)) {
+        if (F.fusionLayerClosed(popup, h)) {
           initialList = null;
           const again = findPopup();
           if (again?.reason) return fail(again);
@@ -2643,7 +2826,9 @@
         const { queries: planned, original, education } = optionSearchPlan(helpers, value, searchLabel, englishLevel);
         const shortRegion = regions?.shortName ? regions.shortName(value) : "";
         const queries = [...planned];
-        if (shortRegion && shortRegion.length >= 2 && shortRegion !== trim(value) && !queries.includes(shortRegion)) queries.push(shortRegion);
+        if (shortRegion && shortRegion.length >= 2 && shortRegion !== trim(value) && !queries.includes(shortRegion)) {
+          queries.push(shortRegion);
+        }
         const hasSearch = Boolean(searchInput());
         if (hasSearch) state.searchable = true;
         const tagSearch = isFusionTag && hasSearch;
@@ -2657,9 +2842,9 @@
         const hadInitialOptions = !ready.reason && Boolean(ready.value?.length);
         recordFirstList(ready.value || []);
         const pick = (items, exact) => {
-          const partial = exact || partialList(items, popup, ctx.popup);
-          const wanted2 = !partial && education && helpers.controlChoiceValue ? helpers.controlChoiceValue(ctx.entry?.binding, items, value) : value;
-          return wanted2 ? match(items, wanted2, helpers, partial, englishLevel) : { reason: "ambiguous_option" };
+          const partial = exact || partialList2(items, popup, ctx.popup);
+          const wantedVal = !partial && education && helpers.controlChoiceValue ? helpers.controlChoiceValue(ctx.entry?.binding, items, value) : value;
+          return wantedVal ? matchOption(items, wantedVal, helpers, partial, englishLevel) : { reason: "ambiguous_option" };
         };
         let list = ready.value ?? listOf();
         let found = pick(list);
@@ -2671,8 +2856,8 @@
             list = searched.list;
             found = pick(list, query === original);
           } else {
-            if (["antd", "element", "fusion"].includes(info.library) && partialList(list, popup, ctx.popup)) {
-              found = await scanList(ctx, h, listOf, popup, ctx.popup, value, englishLevel);
+            if (["antd", "element", "fusion"].includes(info.library) && partialList2(list, popup, ctx.popup)) {
+              found = await scanList2(ctx, h, listOf, popup, ctx.popup, value, englishLevel);
               if (found.option) found = await found.again();
             }
             break;
@@ -2689,13 +2874,18 @@
           state.activated = true;
         }
         const labels = [option.text, ...bilingualAlternatives(option)].map(norm);
-        const shown2 = await h.waitUntil(ctx, doc.documentElement, () => {
-          const list2 = multiTags(info);
-          return list2 && list2.find((tag) => labels.includes(norm(tag.text)));
-        }, (tag) => tag !== void 0);
-        if (shown2.reason) return fail({ reason: shown2.reason === "verification_timeout" ? "selection_not_committed" : shown2.reason });
-        if (shown2.value === null) return fail({ reason: "unsupported_control" });
-        if (!chosen.some((label) => norm(label) === norm(shown2.value.text))) chosen.push(shown2.value.text);
+        const shownTag = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          () => {
+            const listNow = multiTags(info);
+            return listNow && listNow.find((tag) => labels.includes(norm(tag.text)));
+          },
+          (tag) => tag !== void 0
+        );
+        if (shownTag.reason) return fail({ reason: shownTag.reason === "verification_timeout" ? "selection_not_committed" : shownTag.reason });
+        if (shownTag.value === null) return fail({ reason: "unsupported_control" });
+        if (!chosen.some((label) => norm(label) === norm(shownTag.value.text))) chosen.push(shownTag.value.text);
         clearSearch();
       }
       for (; ; ) {
@@ -2707,7 +2897,12 @@
         const reason = h.click(extra.remove, ctx, true);
         if (reason) return fail({ reason });
         state.activated = true;
-        const removed = await h.waitUntil(ctx, doc.documentElement, () => multiTags(info), (list) => Boolean(list) && !list.some((tag) => norm(tag.text) === norm(extra.text)));
+        const removed = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          () => multiTags(info),
+          (list) => Boolean(list) && !list.some((tag) => norm(tag.text) === norm(extra.text))
+        );
         if (removed.reason) return fail({ reason: removed.reason === "verification_timeout" ? "selection_not_committed" : removed.reason });
       }
       const accepted = () => {
@@ -2716,83 +2911,19 @@
       };
       await close();
       const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
-      if (done.reason) return { reason: done.reason !== "verification_timeout" ? done.reason : multiTags(info) === null ? "unsupported_control" : "selection_not_committed" };
+      if (done.reason) {
+        return { reason: done.reason !== "verification_timeout" ? done.reason : multiTags(info) === null ? "unsupported_control" : "selection_not_committed" };
+      }
       return { accepted };
     }
-    async function pickYui(ctx, wanted, h, info, state) {
-      const el = info.el, doc = el.ownerDocument, View = doc.defaultView;
-      const content = yuiBox(el).querySelector(".yui-ac-content") || yuiBox(el);
-      const items = () => content.isConnected && h.visible(content) ? Array.from(content.querySelectorAll("li")).filter((li) => h.visible(li) && trim(li.textContent)) : [];
-      const collapsed = () => el.getAttribute("aria-expanded") !== "true" && !items().length;
-      if (!doc.hasFocus?.()) el.dispatchEvent(new View.FocusEvent("focus"));
-      const lookup = async (text) => {
-        const reason2 = h.stop(ctx, true);
-        if (reason2) return { reason: reason2 };
-        const same = (li) => h.helpers.normalizeText(li.textContent) === h.helpers.normalizeText(text);
-        const texts = (list2) => list2.map((li) => trim(li.textContent)).join("\n");
-        const stale = texts(items());
-        h.type(el, text, ctx);
-        let lastSeen = "", steadySince = Date.now();
-        const read = () => {
-          const list2 = items(), seen = texts(list2);
-          if (seen !== lastSeen) {
-            lastSeen = seen;
-            steadySince = Date.now();
-          }
-          return list2;
-        };
-        const shown2 = await h.waitUntil(
-          ctx,
-          doc.documentElement,
-          read,
-          (list2) => list2.length > 0 && lastSeen !== stale && (list2.some(same) || Date.now() - steadySince >= 200)
-        );
-        if (shown2.reason && !(shown2.reason === "verification_timeout" && lastSeen)) {
-          return { reason: shown2.reason === "verification_timeout" ? "options_not_rendered" : shown2.reason };
-        }
-        const list = content.querySelector("ul");
-        ctx.observed = { library: "yui", popupRole: list?.getAttribute("role") === "listbox" ? "listbox" : "component" };
-        return sameOption(items().map((li) => ({ node: li, text: trim(li.textContent), value: trim(li.textContent), disabled: false })), text, h.helpers);
-      };
-      const choose = async (option) => {
-        const clicked = h.click(option.node, ctx, true);
-        if (clicked) return { reason: clicked };
-        const accepted = () => h.helpers.normalizeText(el.value) === h.helpers.normalizeText(option.text) && collapsed();
-        const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
-        return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
-      };
-      const reason = h.stop(ctx, true);
-      if (reason) return { reason };
-      const before = String(el.value ?? "");
-      state.searchInput = el;
-      state.searchBefore = before;
-      state.query = wanted;
-      ctx.popup = content;
-      const found = await lookup(wanted);
-      if (found.option) {
-        state.activated = true;
-        return await choose(found.option);
-      }
-      if (trim(before) && trim(before) !== trim(wanted) && !h.stop(ctx)) {
-        const back = await lookup(before);
-        if (back.option) await choose(back.option);
-      }
-      return { reason: found.reason };
-    }
-    const HINT_ROLES = /* @__PURE__ */ new Set(["alert", "alertdialog", "tooltip", "status", "log"]);
-    const HINT_TOKEN = /(?:^|[-_])(?:explain|error|errors|invalid|validate|validation|warning|tooltip|tip|tips|message|help|hint|feedback)(?:$|[-_])/i;
-    function hintLayer(node, el) {
-      if (node.querySelector('[role="alert"], [role="tooltip"]')) return true;
-      for (let current = node; current && current.nodeType === 1 && !current.contains(el); current = current.parentElement) {
-        if (HINT_ROLES.has(current.getAttribute("role")) || current.hasAttribute("aria-live")) return true;
-        if (String(current.getAttribute("class") || "").split(/\s+/).some((token) => HINT_TOKEN.test(token))) return true;
-      }
-      return false;
-    }
     async function suggest(ctx, raw, h, { afterRollback = false } = {}) {
-      const el = ctx.el, doc = el?.ownerDocument, View = doc?.defaultView;
+      const el = ctx.el;
+      const doc = el?.ownerDocument;
+      const View = doc?.defaultView;
       const wanted = trim(raw);
-      if (el?.tagName !== "INPUT" || el.readOnly || el.disabled || !["text", "search"].includes(el.type) || !wanted || !View?.MutationObserver) return {};
+      if (el?.tagName !== "INPUT" || el.readOnly || el.disabled || !["text", "search"].includes(el.type) || !wanted || !View?.MutationObserver) {
+        return {};
+      }
       const info = { el, root: el, combo: el, library: "generic", cascade: false, multiple: false, before: shownLayers(doc, h.visible) };
       const listSelector = 'ul, ol, [role="listbox"]';
       if (afterRollback) doc.querySelectorAll(listSelector).forEach((node) => {
@@ -2809,31 +2940,35 @@
       });
       watch.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
       const before = String(el.value ?? "");
-      const dialog = dialogOf(el);
-      let layer = null, undo = false;
+      const dialog = dialogOf2(el);
+      let layer = null;
+      let undo = false;
       try {
         h.focus(el);
         await new Promise((resolve) => setTimeout(resolve, 0));
         const reason = h.stop(ctx, true);
         if (reason) return { reason };
         h.type(el, wanted, ctx);
-        let lastSeen = null, steadySince = Date.now();
+        let lastSeen = null;
+        let steadySince = Date.now();
         const look = () => {
           const layers = /* @__PURE__ */ new Map();
           const foreignDialog = (node) => {
-            const owner = dialogOf(node);
+            const owner = dialogOf2(node);
             return node.matches(antd(node, DIALOGS)) || owner && owner !== dialog;
           };
           for (const node of touched) {
-            if (!node.isConnected || hintLayer(node, el) || foreignDialog(node)) continue;
-            const box = genericPopupFrom(node, info, h, 1);
-            if (!box || hintLayer(box, el) || staleLayer(box, info) || foreignDialog(box) || looksCalendar(node, box, h)) continue;
+            if (!node.isConnected || G.hintLayer(node, el) || foreignDialog(node)) continue;
+            const box = genericPopupFrom2(node, info, h, 1);
+            if (!box || G.hintLayer(box, el) || staleLayer(box, info) || foreignDialog(box) || G.looksCalendar(node, box, h, calendarView)) continue;
             if (afterRollback && !box.matches(listSelector) && !box.querySelector('[role="option"]')) {
-              const positioned = (el2) => ["absolute", "fixed"].includes(View.getComputedStyle(el2).position);
+              const positioned = (elNode) => ["absolute", "fixed"].includes(View.getComputedStyle(elNode).position);
               if (!positioned(node) && !positioned(box)) continue;
-              const list2 = genericOptions(box, h).filter((option) => !layerWord(option, box));
-              const repeated = list2.some((item, index) => index > 0 && item.node.parentElement === list2[index - 1].node.parentElement && item.node.tagName === list2[index - 1].node.tagName);
-              const popupWord = (el2) => /(?:popup|popper|popover|dropdown|suggest|autocomplete|menu|listbox|option|select)/i.test(String(el2?.getAttribute?.("class") || ""));
+              const list2 = G.genericOptions(box, h).filter((option) => !G.layerWord(option, box));
+              const repeated = list2.some(
+                (item, index) => index > 0 && item.node.parentElement === list2[index - 1].node.parentElement && item.node.tagName === list2[index - 1].node.tagName
+              );
+              const popupWord = (elNode) => /(?:popup|popper|popover|dropdown|suggest|autocomplete|menu|listbox|option|select)/i.test(String(elNode?.getAttribute?.("class") || ""));
               const singleExact = list2.length === 1 && Boolean(sameOption(list2, wanted, h.helpers).option) && (popupWord(box) || popupWord(node) || popupWord(list2[0].node));
               if (!repeated && !singleExact) continue;
             }
@@ -2845,7 +2980,7 @@
             lastSeen = null;
             return outer.length > 1 ? { reason: "ambiguous_popup" } : null;
           }
-          const list = genericOptions(outer[0], h).filter((option) => !layerWord(option, outer[0]));
+          const list = G.genericOptions(outer[0], h).filter((option) => !G.layerWord(option, outer[0]));
           const seen2 = list.map((option) => option.full).join("\n");
           if (seen2 !== lastSeen) {
             lastSeen = seen2;
@@ -2872,18 +3007,18 @@
         if (!found.option) return { reason: found.reason };
         undo = false;
         if (h.click(activationTarget(found.option, layer), ctx, true)) {
-          const reason2 = h.stop(ctx);
-          return reason2 ? { reason: reason2 } : { typed: true };
+          const reasonStop = h.stop(ctx);
+          return reasonStop ? { reason: reasonStop } : { typed: true };
         }
-        const shown2 = await h.waitUntil(
+        const shownVal = await h.waitUntil(
           ctx,
           doc.documentElement,
           () => String(el.value ?? ""),
           (value) => h.helpers.normalizeText(value) === h.helpers.normalizeText(found.option.text),
-          POPUP_LEAVE_MS
+          POPUP_LEAVE_MS2
         );
-        if (shown2.reason && shown2.reason !== "verification_timeout") return { reason: shown2.reason };
-        return shown2.reason ? { typed: true } : { accepted: true };
+        if (shownVal.reason && shownVal.reason !== "verification_timeout") return { reason: shownVal.reason };
+        return shownVal.reason ? { typed: true } : { accepted: true };
       } finally {
         watch.disconnect();
         if (undo && !h.stop(ctx)) {
@@ -2897,214 +3032,34 @@
         }
       }
     }
-    function dialogTrigger(el) {
-      return el?.tagName === "INPUT" && el.type === "text" && !el.readOnly && !el.disabled && (el.getAttribute?.("aria-haspopup") === "dialog" || /选择|选取|\b(?:choose|select|pick)\b/i.test(el.placeholder)) && !el.closest(antd(el, joinSelectors(ROOTS, ELEMENT_AUTOCOMPLETE_ROOT2, '[role="combobox"], [aria-autocomplete]')));
-    }
-    function dialogButton(dialog, action, h) {
-      const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]')).filter((node) => {
-        const label = (trim(node.textContent) || node.getAttribute("aria-label") || "").replace(/\s/g, "");
-        if (action === "close") return (node.matches(antd(node, joinSelectors(".ant-modal-close", ELEMENT_DIALOG_CLOSE_SELECTOR2))) || /^(?:关闭|close|×)$/i.test(label)) && h.visible(node);
-        return (action === "ok" ? CONFIRM_TEXT : /^(?:取消|cancel)$/i).test(label) && h.visible(node);
+    const dialogTrigger2 = (el) => G.dialogTrigger(el, antd(el, joinSelectors(ROOTS, E.ELEMENT_AUTOCOMPLETE_ROOT, '[role="combobox"], [aria-autocomplete]')));
+    const dialogCloseSelector = (node) => antd(node, joinSelectors(A.ANTD_DIALOG_CLOSE_SELECTOR, E.ELEMENT_DIALOG_CLOSE_SELECTOR));
+    const pickDialog2 = (ctx, raw, h) => {
+      const doc = ctx.el.ownerDocument;
+      return G.pickDialog(ctx, raw, h, {
+        dialogSelector: antd(doc, joinSelectors('dialog[open], [role="dialog"], [aria-modal="true"]', A.ANTD_DIALOG_SELECTORS, E.ELEMENT_DIALOG_SELECTORS, ".modal")),
+        closeSelector: dialogCloseSelector(doc),
+        busySelector: antd(doc, joinSelectors('[aria-busy="true"]', A.ANTD_SPIN_SELECTOR)),
+        emptySelector: antd(doc, joinSelectors(A.ANTD_EMPTY_SELECTOR, '.empty, [role="status"]')),
+        isKnownEmpty: (node) => Boolean(A.ANTD_EMPTY_SELECTOR && node.matches(antd(node, A.ANTD_EMPTY_SELECTOR)))
       });
-      return buttons.length === 1 ? buttons[0] : null;
-    }
-    async function dismissPickerDialog(dialog, ctx, h) {
-      const gone = () => !dialog.isConnected || !h.visible(dialog);
-      for (const action of ["cancel", "close"]) {
-        if (gone() || h.stop(ctx)) break;
-        const dismiss = dialogButton(dialog, action, h);
-        if (dismiss && !h.click(dismiss, ctx)) await h.waitUntil(ctx, dialog.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
-      }
-    }
-    function dialogOptions(dialog, h) {
-      const rows = dialog.querySelectorAll('[role="option"], .school-list > .school-item, ul > li, ol > li, .search-results > .item, .result-list > .item');
-      return Array.from(rows).filter((node) => h.visible(node) && !node.closest('a[href], button, [role="button"]')).map((node) => ({ node, text: node.textContent.trim() })).filter((item) => item.text && !GENERIC_EMPTY.test(item.text));
-    }
-    function dialogValueMatches(text, wanted) {
-      const name = String(wanted ?? "").trim();
-      const shown2 = text.trim();
-      if (!name || !shown2.startsWith(name)) return false;
-      if (shown2 === name) return true;
-      const suffix = shown2.slice(name.length).trim();
-      return Boolean(suffix.slice(1, -1).trim()) && /^(?:\([^()（）]+\)|（[^()（）]+）)$/.test(suffix);
-    }
-    function dialogMatch(rows, wanted) {
-      const exact = rows.filter((row) => row.text === wanted);
-      const matches = exact.length ? exact : rows.filter((row) => dialogValueMatches(row.text, wanted));
-      return matches.length === 1 ? matches[0] : { reason: matches.length ? "ambiguous_option" : "no_option_match" };
-    }
-    async function openPickerDialog(ctx, h, trigger, opened) {
-      const page = trigger.ownerDocument.documentElement;
-      const cleanup = { el: page, nodes: [page], options: {} };
-      const reason = h.click(trigger, ctx);
-      const opening = await h.waitUntil(cleanup, page, opened, (list) => list.length || reason, POPUP_LEAVE_MS);
-      const until = (read, limit, failure = "options_not_rendered") => h.waitUntil(ctx, opening.value[0], read, Boolean, limit).then((answer) => answer.reason === "verification_timeout" ? { reason: failure } : answer);
-      return { cleanup, reason, opening, until };
-    }
-    function hcValue(root) {
-      return root.querySelector(HC_INNER + ":not(.placeholder)")?.textContent.trim() || "";
-    }
-    function hcAlreadySelected(el, wanted) {
-      return el?.tagName === "HC-SUPER-SELECTOR" && dialogValueMatches(hcValue(el), wanted);
-    }
-    function hcDialogVisible(dialog, visible) {
-      return dialog.isConnected && !dialog.classList.contains("ng-hide") && visible(dialog.querySelector(".hc-dialog-window") || dialog);
-    }
-    function hcDialogs(doc, visible) {
-      return Array.from(doc.querySelectorAll('hc-dialog[name="hc-super-selector"]')).filter((dialog) => hcDialogVisible(dialog, visible));
-    }
-    async function pickHcSelector(ctx, wanted, h, info, state) {
-      const { root, combo } = info, doc = root.ownerDocument;
-      if (!combo) return { reason: "unsupported_control" };
-      const previous = hcValue(root);
-      if (dialogValueMatches(previous, wanted)) return { accepted: () => hcValue(root) === previous };
-      const opened = () => hcDialogs(doc, h.visible).filter((dialog) => !ctx.popupsBeforeFocus.has(dialog));
-      const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, combo, opened);
-      if (opening.reason) return { reason: opening.reason === "verification_timeout" ? "options_not_rendered" : opening.reason };
-      const gone = (layer) => !hcDialogVisible(layer, h.visible);
-      try {
-        if (reason) return { reason };
-        if (opening.value.length !== 1) return { reason: "ambiguous_popup" };
-        const dialog = opening.value[0];
-        ctx.popup = dialog;
-        ctx.observed = { library: info.library, popupRole: "component" };
-        const hasFooter = () => dialog.querySelector(".hc-dialog-window > footer");
-        const ready = await until(() => {
-          const panel2 = dialog.querySelector(".selector-panel:not(.ng-hide):not(#child-list)");
-          if (!panel2?.querySelector(".selector-list") || !h.visible(panel2) || panel2.querySelector(".wait")) return null;
-          return (hasFooter() || dialog.querySelector(".hc-dialog-content.no-footer")) && panel2;
-        }, POPUP_LEAVE_MS);
-        if (ready.reason) return ready;
-        if (hasFooter()) return { reason: "unsupported_control" };
-        const panel = ready.value;
-        const rows = () => Array.from(panel.querySelectorAll(".selector-list > .selector-item:not(.is_disabled)")).filter(h.visible).map((node) => ({ node, text: node.querySelector("span.ellipsis-text")?.textContent.trim() })).filter((row) => row.text);
-        const inputs = Array.from(panel.querySelectorAll('.selector-search:not(.ng-hide) input[type="search"]')).filter(h.visible);
-        if (inputs.length > 1) return { reason: "ambiguous_popup" };
-        const search = inputs[0];
-        let options2 = rows();
-        if (search) {
-          if (!state.safeSearch(search)) return { reason: "control_disabled" };
-          state.searchable = true;
-          h.focus(search);
-          const stopped = h.stop(ctx, true);
-          if (stopped) return { reason: stopped };
-          h.type(search, wanted);
-          const typedAt = Date.now();
-          const results = await until(() => {
-            if (Date.now() - typedAt < 500 || search.value !== wanted || panel.querySelector(".wait")) return null;
-            const current = rows();
-            const changed = current.length !== options2.length || current.some(({ node, text }, i) => node !== options2[i].node || text !== options2[i].text);
-            return changed ? current : null;
-          }, 2e3);
-          if (results.reason) return results;
-          options2 = results.value;
-        }
-        if (hasFooter()) return { reason: "unsupported_control" };
-        const match2 = dialogMatch(options2, wanted);
-        if (match2.reason) return match2;
-        if (hcValue(root) !== previous) return { reason: "value_changed" };
-        const pick = h.click(match2.node, ctx, true, () => {
-          const current = dialogMatch(rows(), wanted);
-          return !gone(dialog) && hcValue(root) === previous && current.node === match2.node && current.text === match2.text;
-        });
-        if (pick) return { reason: pick };
-        const accepted = () => gone(dialog) && hcValue(root) === match2.text;
-        const saved = await until(accepted, POPUP_LEAVE_MS, "selection_not_committed");
-        return saved.reason ? saved : { accepted };
-      } finally {
-        for (const layer of opening.value) {
-          if (gone(layer)) continue;
-          const mask = layer.querySelector(".hc-dialog-mask.mask_close");
-          if (mask && !h.click(mask, cleanup)) await h.waitUntil(cleanup, doc.documentElement, () => gone(layer), Boolean, POPUP_LEAVE_MS);
-        }
-      }
-    }
-    async function pickDialog(ctx, raw, h) {
-      const el = ctx.el, doc = el.ownerDocument, previous = el.value, wanted = raw.trim();
-      const selector = antd(doc, 'dialog[open], [role="dialog"], [aria-modal="true"], .ant-modal-wrap, .el-dialog, .modal');
-      const dialogs = () => Array.from(doc.querySelectorAll(selector)).filter(h.visible);
-      const before = new Set(dialogs());
-      const opened = () => {
-        const fresh = dialogs().filter((node) => !before.has(node) && !node.contains(el));
-        return fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
-      };
-      const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, el, opened);
-      if (reason && !opening.value?.length) return { reason };
-      if (opening.reason) return opening.reason === "verification_timeout" ? null : opening;
-      const dialog = opening.value[0];
-      const gone = (layer = dialog) => !layer.isConnected || !h.visible(layer);
-      const button = (action) => dialogButton(dialog, action, h);
-      try {
-        if (opening.value.length !== 1) return { reason: "ambiguous_popup" };
-        if (reason) return { reason };
-        const ready = await until(() => {
-          const inputs = Array.from(dialog.querySelectorAll("input")).filter((input) => ["text", "search"].includes(input.type) && !input.readOnly && !input.disabled && h.visible(input));
-          const search2 = inputs[0];
-          if (inputs.length !== 1 || !(search2.matches('input[type="search"], [role="searchbox"]') || search2.closest('.search-bar, [role="search"], .school-wrap') || /搜索|查询|search/i.test(search2.placeholder))) return null;
-          return button("ok") && (button("cancel") || button("close")) && search2;
-        }, POPUP_LEAVE_MS, "options_not_rendered");
-        if (ready.reason) return ready;
-        const search = ready.value;
-        const initial = new Map(dialogOptions(dialog, h).map((row) => [row.node, row.text]));
-        const lists = () => Array.from(dialog.querySelectorAll('.school-list, [role="listbox"], .search-results, .result-list, ul, ol')).filter(h.visible);
-        const beforeSearch = new Set(lists());
-        h.focus(search);
-        const stopped = h.stop(ctx);
-        if (stopped || el.value !== previous) return { reason: stopped || "value_changed" };
-        h.type(search, wanted, ctx);
-        let emptyList = false;
-        const results = await until(() => {
-          emptyList = false;
-          if (gone() || search.value !== wanted || Array.from(dialog.querySelectorAll(antd(
-            dialog,
-            '[aria-busy="true"], .ant-spin-spinning'
-          ))).some(h.visible)) return null;
-          const rows = dialogOptions(dialog, h);
-          if (rows.some((row) => initial.get(row.node) !== row.text)) return rows;
-          emptyList = !rows.length && lists().some((node) => !beforeSearch.has(node));
-          if (emptyList && Array.from(dialog.querySelectorAll(antd(dialog, '.ant-empty, .empty, [role="status"]'))).some((node) => h.visible(node) && (node.matches(antd(node, ".ant-empty")) || GENERIC_EMPTY.test(trim(node.textContent))))) return [];
-          return null;
-        }, 3e3, "options_not_rendered");
-        if (results.reason === "options_not_rendered" && emptyList) return { reason: "no_option_match" };
-        if (results.reason) return results;
-        const match2 = dialogMatch(results.value, wanted);
-        if (match2.reason) return match2;
-        const marked = (node) => node.matches('[aria-selected="true"], [aria-checked="true"]') || !node.hasAttribute("aria-selected") && !node.hasAttribute("aria-checked") && node.matches(".active, .selected, .is-selected");
-        if (marked(match2.node)) return { reason: "selection_not_committed" };
-        const pick = h.click(match2.node, ctx);
-        if (pick) return { reason: pick };
-        const selected = () => {
-          const rows = dialogOptions(dialog, h);
-          const active = rows.filter((row) => marked(row.node));
-          return !gone() && active.length === 1 && active[0].text === match2.text && dialogMatch(rows, wanted) === active[0];
-        };
-        const checked = await until(selected, POPUP_LEAVE_MS, "selection_not_committed");
-        if (checked.reason) return checked;
-        const ok = button("ok");
-        if (!ok || el.value !== previous) return { reason: ok ? "value_changed" : "selection_not_committed" };
-        ctx.options.beforeDismiss?.();
-        const commit = h.click(ok, ctx, true, () => el.value === previous && selected());
-        if (commit) return { reason: commit };
-        const saved = await until(() => gone() && el.value === match2.text, POPUP_LEAVE_MS, "selection_not_committed");
-        return saved.reason ? saved : { text: match2.text };
-      } finally {
-        if (opening.value.some((layer) => !gone(layer))) ctx.options.beforeDismiss?.();
-        for (const layer of opening.value) await dismissPickerDialog(layer, cleanup, h);
-      }
-    }
-    const LAYERS = `${DIALOGS}, ${POPUPS}, [class*="popover" i], [class*="popper" i], [class*="popup" i], [class*="dropdown" i], [class*="picker-panel" i]`;
+    };
     function openLayers(doc, visible) {
       return doc?.querySelectorAll ? new Set(Array.from(doc.querySelectorAll(antd(doc, LAYERS))).filter(visible)) : null;
     }
     async function dismissOpened(ctx, before, h) {
-      const el = ctx.el, doc = el?.ownerDocument;
+      const el = ctx.el;
+      const doc = el?.ownerDocument;
       if (!before || !doc || h.stop(ctx)) return;
       const fresh = Array.from(openLayers(doc, h.visible) || []).filter((node) => !before.has(node) && !node.contains(el));
       const outer = fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
       if (outer.length !== 1) return;
-      const layer = outer[0], gone = () => !layer.isConnected || !h.visible(layer);
-      const dialog = dialogOf(el);
-      if (!dialog && Array.from(before).some((node) => node.isConnected && h.visible(node) && node.matches(antd(node, DIALOGS)) && !node.contains(el))) return;
+      const layer = outer[0];
+      const gone = () => !layer.isConnected || !h.visible(layer);
+      const dialog = dialogOf2(el);
+      if (!dialog && Array.from(before).some((node) => node.isConnected && h.visible(node) && node.matches(antd(node, DIALOGS)) && !node.contains(el))) {
+        return;
+      }
       if (dialog) {
         let near = el;
         while (!near.contains(layer) && near.parentElement && dialog.contains(near.parentElement)) near = near.parentElement;
@@ -3119,15 +3074,18 @@
     function libraryVersion(info) {
       const root = info?.root;
       if (!root?.matches) return "";
-      if (info.library === "antd") return antdLibraryVersion2(root, antdEnv());
-      if (info.library === "element") return elementLibraryVersion2(root);
+      if (info.library === "antd") return A.antdLibraryVersion(root, antdEnv());
+      if (info.library === "element") return E.elementLibraryVersion(root);
       return "";
     }
-    const SPINNER_TOKEN = /(?:^|[-_])(?:loading|spin|spinner|spinning)$/i;
     function spinnerShowing(state, ctx, h) {
       const info = state.info;
       if (info?.combo?.getAttribute?.("aria-busy") === "true") return true;
-      return [info?.popup, ctx.popup].some((layer) => layer?.isConnected && h.visible(layer) && (layer.getAttribute("aria-busy") === "true" || Array.from(layer.querySelectorAll("[class], [aria-busy]")).slice(0, 500).some((node) => h.visible(node) && (node.getAttribute("aria-busy") === "true" || String(node.getAttribute("class") || "").split(/\s+/).some((token) => SPINNER_TOKEN.test(token)) || node.children.length === 0 && GENERIC_LOADING.test(trim(node.textContent))))));
+      return [info?.popup, ctx.popup].some(
+        (layer) => layer?.isConnected && h.visible(layer) && (layer.getAttribute("aria-busy") === "true" || Array.from(layer.querySelectorAll("[class], [aria-busy]")).slice(0, 500).some(
+          (node) => h.visible(node) && (node.getAttribute("aria-busy") === "true" || String(node.getAttribute("class") || "").split(/\s+/).some((token) => SPINNER_TOKEN.test(token)) || node.children.length === 0 && G.GENERIC_LOADING.test(trim(node.textContent)))
+        ))
+      );
     }
     async function run(ctx, raw, h) {
       const state = { startedAt: Date.now() };
@@ -3140,17 +3098,20 @@
       try {
         const info = state.info;
         if (info) {
-          ctx.observed = { ...ctx.observed || {}, shape: {
-            search: Boolean(state.searchable),
-            remote: Boolean(state.sawLoading || state.lateOptions),
-            multi: Boolean(info.multiple),
-            freeText: Boolean(info.freeText),
-            version: libraryVersion(info),
-            waitMs: Date.now() - state.startedAt,
-            ...Number.isInteger(state.openMs) ? { openMs: state.openMs } : {},
-            spinner: outcome?.reason ? spinnerShowing(state, ctx, h) : false,
-            ...Array.isArray(state.firstList) ? { options: state.firstList, optionTotal: state.firstTotal } : {}
-          } };
+          ctx.observed = {
+            ...ctx.observed || {},
+            shape: {
+              search: Boolean(state.searchable),
+              remote: Boolean(state.sawLoading || state.lateOptions),
+              multi: Boolean(info.multiple),
+              freeText: Boolean(info.freeText),
+              version: libraryVersion(info),
+              waitMs: Date.now() - state.startedAt,
+              ...Number.isInteger(state.openMs) ? { openMs: state.openMs } : {},
+              spinner: outcome?.reason ? spinnerShowing(state, ctx, h) : false,
+              ...Array.isArray(state.firstList) ? { options: state.firstList, optionTotal: state.firstTotal } : {}
+            }
+          };
         }
       } catch {
       }
@@ -3167,48 +3128,47 @@
           const info = state.info;
           const active = info?.el?.ownerDocument?.activeElement;
           if (info?.root?.contains(active) && !h.stop(ctx)) h.blur(active);
-          if (info?.library === "yui" && ctx.popup?.isConnected && h.visible(ctx.popup) && !h.stop(ctx)) info.el.dispatchEvent(new info.el.ownerDocument.defaultView.FocusEvent("blur"));
+          if (info?.library === "yui" && ctx.popup?.isConnected && h.visible(ctx.popup) && !h.stop(ctx)) {
+            info.el.dispatchEvent(new info.el.ownerDocument.defaultView.FocusEvent("blur"));
+          }
           if (state.openedDialog) {
             const dialog = state.openedDialog;
             if (dialog.isConnected && h.visible(dialog) && !h.stop(ctx)) {
               ctx.options.beforeDismiss?.();
-              await dismissPickerDialog(dialog, ctx, h);
+              await G.dismissPickerDialog(dialog, ctx, h, dialogCloseSelector(dialog));
             }
-          } else if (info?.library === "fusion" && !fusionLayerClosed2(ctx.popup, h) && !h.stop(ctx)) {
-            await dismissFusionLayer2(ctx, info.el, info.root, ctx.popup, h, driverDeps());
-          } else if ((["generic", "element", "boss", "iview", "aria"].includes(info?.library) || isAntdTreePopup2(ctx.popup, info) || outcome.reason === "cascade_unsupported") && !fusionLayerClosed2(ctx.popup, h) && !h.stop(ctx)) {
-            const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
-            const dialog = dialogOf(info.root);
+          } else if (info?.library === "fusion" && !F.fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+            await F.dismissFusionLayer(ctx, info.el, info.root, ctx.popup, h, driverDeps());
+          } else if ((["generic", "element", "boss", "iview", "aria"].includes(info?.library) || isAntdTreePopup2(ctx.popup, info) || outcome.reason === "cascade_unsupported") && !F.fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+            const doc = info.el.ownerDocument;
+            const View = doc.defaultView;
+            const layer = ctx.popup;
+            const dialog = dialogOf2(info.root);
             const leaveLimit = info?.library === "aria" ? Math.min(ESC_LEAVE_MS, h.timeoutMs ?? ESC_LEAVE_MS) : ESC_LEAVE_MS;
             if (dialog) {
               const spot = pressSpot(info.root, dialog);
               if (spot) press(spot);
             } else {
-              (["boss", "iview"].includes(info.library) ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
-              const left = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed2(layer, h), Boolean, leaveLimit);
-              if (left.reason === "verification_timeout" && !fusionLayerClosed2(layer, h) && !h.stop(ctx)) press(doc.body);
+              (["boss", "iview"].includes(info.library) ? info.combo : info.el).dispatchEvent(
+                new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true })
+              );
+              const left = await h.waitUntil(ctx, doc.documentElement, () => F.fusionLayerClosed(layer, h), Boolean, leaveLimit);
+              if (left.reason === "verification_timeout" && !F.fusionLayerClosed(layer, h) && !h.stop(ctx)) press(doc.body);
             }
           }
         }
         const own = ["generic", "boss", "iview", "fusion"].includes(state.info?.library) || outcome?.reason && ["antd", "element"].includes(state.info?.library) ? state.info.popup : null;
-        const gone = () => fusionLayerClosed2(own, h);
-        if (!state.openedDialog && own && !gone()) await h.waitUntil(ctx, state.info.el.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+        const gone = () => F.fusionLayerClosed(own, h);
+        if (!state.openedDialog && own && !gone()) {
+          await h.waitUntil(ctx, state.info.el.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS2);
+        }
       }
     }
     function visiblePopups(target, visible) {
       const info = describe(target);
       const doc = info.el?.ownerDocument;
-      if (info.library === "hc") return new Set(hcDialogs(doc, visible));
+      if (info.library === "hc") return new Set(G.hcDialogs(doc, visible));
       return doc?.querySelectorAll ? shownLayers(doc, visible, info.library === "boss") : null;
-    }
-    const CHECKED_TOKEN = /(?:^|[-_])checked$/i;
-    function optionTarget(node) {
-      const hasText = (el) => Boolean(trim(el.textContent));
-      return optionMark(node, hasText) || clickTarget(node, hasText);
-    }
-    function isChecked(node) {
-      if (node instanceof node.ownerDocument.defaultView.HTMLInputElement) return node.checked;
-      return [node, ...node.querySelectorAll("[aria-checked], [class]")].some((el) => el.getAttribute("aria-checked") === "true" || String(el.getAttribute("class") || "").split(/\s+/).some((token) => CHECKED_TOKEN.test(token)));
     }
     scope2.ResumeProCustomControls = {
       describe,
@@ -3226,16 +3186,16 @@
       libraryVersion,
       openLayers,
       dismissOpened,
-      dialogTrigger,
-      dialogValueMatches,
-      hcAlreadySelected,
-      pickDialog,
+      dialogTrigger: dialogTrigger2,
+      dialogValueMatches: G.dialogValueMatches,
+      hcAlreadySelected: G.hcAlreadySelected,
+      pickDialog: pickDialog2,
       pickRange,
       leaveRange,
-      pickBossDate,
+      pickBossDate: pickBossDate2,
       pickFusionDate: pickFusionDate2,
       pickFusionRange: pickFusionRange2,
-      matchOption: match,
+      matchOption,
       sameOption,
       dismissLayer: leaveCalendar,
       shownDate,
@@ -3315,7 +3275,7 @@
       node && typeof node === "object" && node.nodeType === 1 && typeof node.tagName === "string"
     );
   }
-  function safeMatches(node, selector) {
+  function safeMatches2(node, selector) {
     if (typeof node.matches !== "function") return false;
     try {
       return Boolean(node.matches(selector));
@@ -3333,7 +3293,7 @@
     if (!isElementNode(node)) return false;
     if (Boolean(node.disabled)) return true;
     if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
-    if (safeMatches(node, ":disabled")) return true;
+    if (safeMatches2(node, ":disabled")) return true;
     for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
       if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
         return true;
@@ -3578,6 +3538,7 @@
       ANTD_DATE_FLOATING_LAYERS: ANTD_DATE_FLOATING_LAYERS2 = "",
       ANTD_DATE_PRESENT_EXTRA: ANTD_DATE_PRESENT_EXTRA2 = "",
       ANTD_DISABLED_ROOT_SELECTOR: ANTD_DISABLED_ROOT_SELECTOR2 = "",
+      ANTD_MODAL_SELECTORS: ANTD_MODAL_SELECTORS2 = "",
       ANTD_PICKER_DROPDOWN: ANTD_PICKER_DROPDOWN2 = "",
       ANTD_PICKER_DROPDOWN_HIDDEN: ANTD_PICKER_DROPDOWN_HIDDEN2 = "",
       ANTD_RADIO_GROUP_SELECTOR: ANTD_RADIO_GROUP_SELECTOR2 = "",
@@ -3595,19 +3556,25 @@
     } = drivers2.antd || {};
     const { ELEMENT_DATE_PANEL: ELEMENT_DATE_PANEL2 = "", ELEMENT_MODAL_SELECTORS: ELEMENT_MODAL_SELECTORS2 = "", isElementCascaderStrictRadioInput: isElementCascaderStrictRadioInput2 = () => false, isElementDateEditor: isElementDateEditor2 = () => false } = drivers2.element || {};
     const { ARCO_DISABLED_OPTION_SELECTOR: ARCO_DISABLED_OPTION_SELECTOR2 = "", ARCO_DISABLED_ROOT_SELECTOR: ARCO_DISABLED_ROOT_SELECTOR2 = "" } = drivers2.arco || {};
+    const { FUSION_DATE_PANELS: FUSION_DATE_PANELS2 = "", FUSION_DISABLED_CLASS: FUSION_DISABLED_CLASS2 = "", fusionOverlayClosing: fusionOverlayClosing2 = () => false } = drivers2.fusion || {};
+    const { IVIEW_DATE_PICKER: IVIEW_DATE_PICKER2 = "" } = drivers2.iview || {};
+    const { LAYUI_DISABLED_ROOT_SELECTOR: LAYUI_DISABLED_ROOT_SELECTOR2 = "" } = drivers2.layui || {};
+    const { BOSS_DATE_PICKER_SELECTOR: BOSS_DATE_PICKER_SELECTOR2 = "", BOSS_DISABLED_OPTION_SELECTOR: BOSS_DISABLED_OPTION_SELECTOR2 = "", BOSS_DISABLED_ROOT_SELECTOR: BOSS_DISABLED_ROOT_SELECTOR2 = "", isBossLockedFormItem: isBossLockedFormItem2 = () => false } = drivers2.boss || {};
+    const { UD_DISABLED_ROOT_SELECTOR: UD_DISABLED_ROOT_SELECTOR2 = "", UD_DISABLED_SELECTOR_CHILD: UD_DISABLED_SELECTOR_CHILD2 = "", UD_ROOT: UD_ROOT2 = "" } = drivers2.ud || {};
     const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
     const KINDS = /* @__PURE__ */ new Set(["text", "textarea", "native-select", "radio", "checkbox", "date", "custom-select", "cascader", "contenteditable"]);
     const DATE_DEBOUNCE_WAIT_MS = 1e3;
-    const MODAL_DIALOG_SELECTOR = joinSelectors('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], .ant-modal-wrap, .ant-modal, .ant-modal-confirm, .ant-drawer-open', ELEMENT_MODAL_SELECTORS2);
+    const MODAL_DIALOG_SELECTOR = joinSelectors('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]', ANTD_MODAL_SELECTORS2, ELEMENT_MODAL_SELECTORS2);
     const MAX_PRESENT_SCOPE_DEPTH = 8;
-    const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors(".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker", ANTD_DATE_PRESENT_EXTRA2);
+    const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors(BOSS_DATE_PICKER_SELECTOR2, IVIEW_DATE_PICKER2, ANTD_DATE_PRESENT_EXTRA2);
+    const DISABLED_ROOT_SELECTOR = joinSelectors(ANTD_DISABLED_ROOT_SELECTOR2, ".is-disabled", ARCO_DISABLED_ROOT_SELECTOR2, LAYUI_DISABLED_ROOT_SELECTOR2, FUSION_DISABLED_CLASS2, UD_DISABLED_ROOT_SELECTOR2);
+    const DISABLED_OPTION_SELECTOR = joinSelectors(".is-disabled", ARCO_DISABLED_OPTION_SELECTOR2, FUSION_DISABLED_CLASS2);
     const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
     const PRESENT_DATE_TYPES = /* @__PURE__ */ new Set(["date", "month", "datetime-local", "time", "week"]);
     const PRESENT_NON_CONTROL_TYPES = /* @__PURE__ */ new Set(["hidden", "button", "submit", "reset", "image"]);
     const PRESENT_DATE_HINT = /时间|日期|年月|起止|期间|开始|起始|入学|入职|结束|截止|毕业|离职|\b(?:date|month|year|start|end|from|until)\b/i;
     const PRESENT_NON_DATE_HINT = /时长|年限|年龄|薪资|工资|手机|电话|邮箱|姓名|公司|学校|专业|学历|职位|岗位|地址|城市|籍贯|民族|性别|证件|身份证|绩点|gpa|salary|phone|email|name|company|school|major/i;
-    const squashText = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
     function cleanHints(hints) {
       const clean = {};
       if (!hints || typeof hints !== "object") return clean;
@@ -3695,15 +3662,15 @@
         if (ctx.kind === "checkbox" && ctx.el.type !== "checkbox") return "unsupported_control";
         if (ctx.kind === "radio" && ctx.nodes.some((el) => ctx.customRadio ? isInput(el) : el.type !== "radio")) return "unsupported_control";
         if (ctx.kind !== "radio" && ctx.nodes.some((el) => el.disabled)) return "control_disabled";
-        if (isBossCampus(ctx.el.ownerDocument?.location?.hostname) && ctx.el.closest("form.ui-form .form-item.lock")) return "control_disabled";
+        if (isBossLockedFormItem2(ctx.el, { isBossCampus })) return "control_disabled";
         if (["custom-select", "cascader"].includes(ctx.kind)) {
           const info = scope2.ResumeProCustomControls?.describe(ctx.entry);
           const root = info?.root;
           if (!(ctx.fallback && !scope2.ResumeProCustomControls)) {
             if (!root?.isConnected || !root.contains(ctx.el)) return "element_disconnected";
-            if (root.getAttribute("aria-disabled") === "true" || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR2, ".is-disabled", ARCO_DISABLED_ROOT_SELECTOR2, ".layui-select-disabled, .next-disabled, .ud__select-disabled")))) return "control_disabled";
-            if (root.matches(".ud__select") && root.querySelector(":scope > .ud__select__selector-disabled")) return "control_disabled";
-            if (info.library === "boss" && root.classList.contains("ui-select-disabled")) return "control_disabled";
+            if (root.getAttribute("aria-disabled") === "true" || DISABLED_ROOT_SELECTOR && root.matches(antd(root, DISABLED_ROOT_SELECTOR))) return "control_disabled";
+            if (UD_ROOT2 && root.matches(UD_ROOT2) && UD_DISABLED_SELECTOR_CHILD2 && root.querySelector(UD_DISABLED_SELECTOR_CHILD2)) return "control_disabled";
+            if (info.library === "boss" && BOSS_DISABLED_ROOT_SELECTOR2 && root.matches(BOSS_DISABLED_ROOT_SELECTOR2)) return "control_disabled";
             if (info.library === "hc") {
               const reason = scope2.ResumeProFieldScan?.hcSelectorBlockReason(root);
               if (reason) return reason;
@@ -3759,7 +3726,7 @@
         if (reason) return reason;
         const disabled = () => {
           const antdState = antdClickTargetState2(el, antdEnv());
-          return el.disabled || antdState.disabled || Boolean(el.closest?.(joinSelectors(".is-disabled", ARCO_DISABLED_OPTION_SELECTOR2, ".next-disabled"))) || Boolean(el.closest?.(".ui-select-item-disabled")) && scope2.ResumeProCustomControls?.describe(ctx.entry).library === "boss";
+          return el.disabled || antdState.disabled || Boolean(DISABLED_OPTION_SELECTOR && el.closest?.(DISABLED_OPTION_SELECTOR)) || Boolean(BOSS_DISABLED_OPTION_SELECTOR2 && el.closest?.(BOSS_DISABLED_OPTION_SELECTOR2)) && scope2.ResumeProCustomControls?.describe(ctx.entry).library === "boss";
         };
         if (disabled()) return "control_disabled";
         const submits = () => ["BUTTON", "INPUT"].includes(el.tagName) && ["submit", "reset", "image"].includes(el.type) && !(el.tagName === "BUTTON" && !el.hasAttribute("type") && !el.form);
@@ -4596,13 +4563,13 @@
         if (wrapping) {
           const others = Array.from(wrapping.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter((c) => c !== el && isRelevantControl(c));
           if (!others.length) {
-            const labelText = squashText(wrapping.textContent);
+            const labelText = trim(wrapping.textContent);
             if (labelText) return isPresentToggleText(labelText);
           }
         }
         const explicitLabels = Array.from(el.labels || []).filter((lbl) => lbl !== wrapping);
         if (explicitLabels.length) {
-          const texts = explicitLabels.map((lbl) => squashText(lbl.textContent)).filter(Boolean);
+          const texts = explicitLabels.map((lbl) => trim(lbl.textContent)).filter(Boolean);
           if (texts.length) return texts.some(isPresentToggleText);
         }
         let node = el.parentElement;
@@ -4610,17 +4577,17 @@
           if (["FORM", "BODY", "HTML"].includes(node.tagName)) break;
           const others = Array.from(node.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter((c) => c !== el && isRelevantControl(c));
           if (others.length) break;
-          const holderText = squashText(node.textContent);
+          const holderText = trim(node.textContent);
           if (holderText) return isPresentToggleText(holderText);
         }
         for (const sib of [el.nextSibling, el.nextElementSibling]) {
           if (!sib) continue;
           if (sib.nodeType === 3) {
-            const text2 = squashText(sib.data);
+            const text2 = trim(sib.data);
             if (text2) return isPresentToggleText(text2);
           } else if (sib.nodeType === 1) {
             if (sib.matches?.(PRESENT_CONTROL_SELECTOR) || sib.querySelector?.(PRESENT_CONTROL_SELECTOR)) break;
-            const text2 = squashText(sib.textContent);
+            const text2 = trim(sib.textContent);
             if (text2) return isPresentToggleText(text2);
           }
         }
@@ -4640,7 +4607,7 @@
         const item = el.closest?.(".form-item, .el-form-item, .ant-form-item, label");
         if (item && !item.contains(ctx.el)) {
           const titleEl = item.querySelector?.(".form-item__title, .el-form-item__label, .ant-form-item-label, label");
-          const title = squashText(titleEl ? titleEl.textContent : item.textContent);
+          const title = trim(titleEl ? titleEl.textContent : item.textContent);
           if (title && title.length <= 40 && PRESENT_DATE_HINT.test(title) && !PRESENT_NON_DATE_HINT.test(title)) return true;
         }
         return false;
@@ -4650,7 +4617,7 @@
         const item = el.closest?.(".form-item, .el-form-item, .ant-form-item, label");
         const titleEl = item && !item.contains(ctx.el) ? item.querySelector?.(".form-item__title, .el-form-item__label, .ant-form-item-label, label") || item : null;
         const field = {
-          label: titleEl ? squashText(titleEl.textContent) : "",
+          label: titleEl ? trim(titleEl.textContent) : "",
           placeholder: el.getAttribute?.("placeholder") || "",
           ariaLabel: el.getAttribute?.("aria-label") || "",
           name: el.getAttribute?.("name") || "",
@@ -4808,8 +4775,7 @@
         const boxes = Array.from(root.querySelectorAll("input")).filter((box) => !["hidden", "checkbox", "radio"].includes(box.type) && visible(box));
         return boxes.length === 2 && boxes.includes(ctx.el) ? boxes : null;
       }
-      const pad22 = (value) => String(value).padStart(2, "0");
-      const dateInputValue = (date, mode) => mode === "month" ? `${date.y}-${pad22(date.m)}` : `${date.y}-${pad22(date.m)}-${pad22(date.d || 1)}`;
+      const dateInputValue = (date, mode) => mode === "month" ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
       function dateParts(value) {
         const text2 = String(value ?? "").trim();
         const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers?.normalizeDateValue?.(text2, "date") ?? text2);
@@ -4829,8 +4795,8 @@
         const shown = dateParts(box?.value);
         return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
       }
-      const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS2, ELEMENT_DATE_PANEL2, ".next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body");
-      const isFusionClosing = (node) => Boolean(node?.closest?.(".next-overlay-wrapper:not(.opened)") || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.(".next-overlay-inner") ? node : node?.closest?.(".next-overlay-inner"))?.getAttribute?.("class") || "")));
+      const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS2, ELEMENT_DATE_PANEL2, FUSION_DATE_PANELS2);
+      const isFusionClosing = (node) => fusionOverlayClosing2(node);
       async function operateRange(ctx, raw, boxes) {
         const own = boxes.indexOf(ctx.el), other = 1 - own;
         const hint = (entry, box) => [entry?.binding?.label, box.getAttribute("placeholder"), box.getAttribute("aria-label")].filter(Boolean).join(" ");
@@ -5395,7 +5361,7 @@
   var FUSION_PREFIX_STRIP = /(?:^|\s)next-(?=(?:calendar2?|date(?:-picker2?)?|month-picker|year-picker|range-picker2?|overlay|btn|icon|input|panel)\b)/g;
   var INTERACTIVE_OUTSIDE = 'input, textarea, select, button, a[href], label, summary, [role="button"], [role="link"], [contenteditable="true"]';
   var DEFAULT_CONFIRM_TEXT = /^(?:确定|确认|完成|ok|confirm|done)$/i;
-  function safeMatches2(node, selector) {
+  function safeMatches3(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;
     try {
       return Boolean(node.matches(selector));
@@ -5403,7 +5369,7 @@
       return false;
     }
   }
-  function safeClosest(node, selector) {
+  function safeClosest2(node, selector) {
     if (!node || typeof node.closest !== "function" || !selector) return null;
     try {
       return node.closest(selector);
@@ -5414,7 +5380,7 @@
   function isFusionSrOnly(node) {
     return Boolean(node?.classList?.contains("next-sr-only"));
   }
-  function defaultShown(node) {
+  function defaultShown2(node) {
     for (let current = node; current; current = current.parentElement) {
       if (current.hidden || current.getAttribute?.("aria-hidden") === "true" || isFusionSrOnly(current)) return false;
       const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
@@ -5424,33 +5390,33 @@
   }
   function fusionOverlayClosing(node) {
     if (!node) return false;
-    const wrapper = safeClosest(node, ".next-overlay-wrapper");
+    const wrapper = safeClosest2(node, ".next-overlay-wrapper");
     if (wrapper && !wrapper.classList.contains("opened")) return true;
-    const inner = safeMatches2(node, ".next-overlay-inner") ? node : safeClosest(node, ".next-overlay-inner");
+    const inner = safeMatches3(node, ".next-overlay-inner") ? node : safeClosest2(node, ".next-overlay-inner");
     return Boolean(inner && FUSION_FADE_OUT.test(String(inner.getAttribute("class") || "")));
   }
   function fusionLayerClosed(layer, h) {
-    const visible = typeof h?.visible === "function" ? h.visible : defaultShown;
+    const visible = typeof h?.visible === "function" ? h.visible : defaultShown2;
     return !layer?.isConnected || !visible(layer) || fusionOverlayClosing(layer);
   }
   function fusionAutoComplete(info) {
-    return info?.library === "fusion" && !info.cascade && safeMatches2(info.root, ".next-select-auto-complete");
+    return info?.library === "fusion" && !info.cascade && safeMatches3(info.root, ".next-select-auto-complete");
   }
   function fusionIsTagMode(info) {
-    return info?.library === "fusion" && safeMatches2(info.root, ".next-select-tag");
+    return info?.library === "fusion" && safeMatches3(info.root, ".next-select-tag");
   }
   function fusionTrigger(info) {
     return info?.root?.querySelector?.(".next-select-inner, .next-input") || info?.root;
   }
   function fusionListLimit(base) {
-    return safeClosest(base, ".next-select-menu-wrapper") || base;
+    return safeClosest2(base, ".next-select-menu-wrapper") || base;
   }
   function fusionIsSearchable(info, searchInput) {
     return Boolean(
-      info?.library === "fusion" && searchInput && info.root?.contains?.(searchInput) && (safeMatches2(info.root, ".next-has-search, .next-select-auto-complete, .next-select-tag") || !safeMatches2(info.root, ".next-no-search"))
+      info?.library === "fusion" && searchInput && info.root?.contains?.(searchInput) && (safeMatches3(info.root, ".next-has-search, .next-select-auto-complete, .next-select-tag") || !safeMatches3(info.root, ".next-no-search"))
     );
   }
-  function fusionTagText(node, shown = defaultShown) {
+  function fusionTagText(node, shown = defaultShown2) {
     const body = node.querySelector(".next-tag-body");
     if (body) return trimText(body.textContent);
     const parts = [];
@@ -5501,7 +5467,7 @@
     const text = trimText(parts.join(" "));
     return text && !helpers?.isPlaceholderOption?.(text) ? [text] : [];
   }
-  function fusionMultiTags(root, shown = defaultShown, isCollapsedTag = null) {
+  function fusionMultiTags(root, shown = defaultShown2, isCollapsedTag = null) {
     const collapsed = isCollapsedTag || ((tag) => !tag.remove && (FUSION_COLLAPSED_TAG.test(tag.text) || /^\+\s*\d+\s*(?:\.\.\.|…)?$/.test(tag.text)));
     const compact = root.querySelector(".next-select-tag-compact");
     const css = compact?.ownerDocument?.defaultView?.getComputedStyle?.(compact);
@@ -5541,24 +5507,24 @@
     const outerOverlays = overlays.filter((node) => !overlays.some((other) => other !== node && other.contains(node)));
     return outerOverlays.length === 1 ? outerOverlays[0] : null;
   }
-  function fusionConfirmButton(layer, h, confirmText = DEFAULT_CONFIRM_TEXT) {
+  function fusionConfirmButton(layer, h, confirmText2 = DEFAULT_CONFIRM_TEXT) {
     const footer = layer.querySelector(
       ".next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer, .next-range-picker2-footer"
     );
     if (!footer || !h.visible(footer)) return null;
     const buttons = Array.from(footer.querySelectorAll('button, [role="button"]')).filter(
-      (btn) => h.visible(btn) && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" && confirmText.test(trimText(btn.textContent).replace(/\s/g, ""))
+      (btn) => h.visible(btn) && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" && confirmText2.test(trimText(btn.textContent).replace(/\s/g, ""))
     );
     return buttons.length === 1 ? buttons[0] : null;
   }
-  function fusionDateMode(root, layer, placeholder = "", hintMode = "", shown = defaultShown) {
+  function fusionDateMode(root, layer, placeholder = "", hintMode = "", shown = defaultShown2) {
     const ph = String(placeholder || "").trim();
     if (/^y{4}\s*[-/.]\s*m{1,2}\s*[-/.]\s*d{1,2}$/i.test(ph)) return "date";
     if (/^y{4}\s*[-/.]\s*m{1,2}$/i.test(ph)) return "month";
     if (/^y{4}$/i.test(ph)) return "year";
     const hasShown = (selector) => Boolean(layer && Array.from(layer.querySelectorAll(selector)).some(shown));
-    if (hintMode === "year" || safeMatches2(root, ".next-year-picker, .next-date-picker2-year") || safeMatches2(layer, ".next-year-picker-body, .next-year-picker-panel") || hasShown(".next-calendar2-panel-year")) return "year";
-    if (hintMode === "month" || safeMatches2(root, ".next-month-picker, .next-date-picker2-month") || safeMatches2(layer, ".next-month-picker-body, .next-month-picker-panel") || hasShown(".next-calendar2-panel-month")) return "month";
+    if (hintMode === "year" || safeMatches3(root, ".next-year-picker, .next-date-picker2-year") || safeMatches3(layer, ".next-year-picker-body, .next-year-picker-panel") || hasShown(".next-calendar2-panel-year")) return "year";
+    if (hintMode === "month" || safeMatches3(root, ".next-month-picker, .next-date-picker2-month") || safeMatches3(layer, ".next-month-picker-body, .next-month-picker-panel") || hasShown(".next-calendar2-panel-month")) return "month";
     if (/选择?年(?:份)?$|^\s*year\s*$/i.test(ph)) return "year";
     if (/选择?月(?:份)?$|年月|^\s*month\s*$/i.test(ph)) return "month";
     return "date";
@@ -5620,7 +5586,7 @@
   }
   var fusionYield = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
   function isInertOutsideTarget(node) {
-    return Boolean(node && isElementNode(node) && !safeMatches2(node, INTERACTIVE_OUTSIDE));
+    return Boolean(node && isElementNode(node) && !safeMatches3(node, INTERACTIVE_OUTSIDE));
   }
   function dispatchInertClick(target) {
     const View = target?.ownerDocument?.defaultView;
@@ -5653,7 +5619,7 @@
     if (!doc) return;
     const escLeaveMs = deps.escLeaveMs ?? 600;
     const popupLeaveMs = deps.popupLeaveMs ?? 1e3;
-    const dialog = typeof deps.dialogOf === "function" ? deps.dialogOf(root) : safeClosest(root, 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
+    const dialog = typeof deps.dialogOf === "function" ? deps.dialogOf(root) : safeClosest2(root, 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
     if (dialog) {
       const pickSpot = () => {
         const candidate = typeof deps.pressSpot === "function" ? deps.pressSpot(root, dialog) : null;
@@ -5889,15 +5855,15 @@
     let current = node;
     const body = node?.ownerDocument?.body;
     for (let depth = 0; current && current !== body && depth < maxDepth; depth += 1, current = current.parentElement) {
-      if (safeMatches2(current, selector)) best = current;
+      if (safeMatches3(current, selector)) best = current;
     }
     return best;
   }
   function isFusionDisabled(root, node) {
     if (isDisabledControl(root) || isDisabledControl(node)) return true;
-    if (safeMatches2(root, ".next-disabled") || Boolean(safeClosest(node, ".next-disabled"))) return true;
+    if (safeMatches3(root, ".next-disabled") || Boolean(safeClosest2(node, ".next-disabled"))) return true;
     const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
-    return inputs.length > 0 && inputs.every((input) => input.disabled || Boolean(safeClosest(input, ".next-disabled")));
+    return inputs.length > 0 && inputs.every((input) => input.disabled || Boolean(safeClosest2(input, ".next-disabled")));
   }
   var fusionDriver = Object.freeze({
     id: "fusion",
@@ -5906,11 +5872,11 @@
     detect(node, env = {}) {
       if (!isElementNode(node)) return null;
       if (isForbiddenControl(node, { includeDisabled: false })) return null;
-      if (safeClosest(node, FUSION_POPUP_CONTAINER)) return null;
+      if (safeClosest2(node, FUSION_POPUP_CONTAINER)) return null;
       const hasCustomDateSel = Boolean(env && Object.prototype.hasOwnProperty.call(env, "fusionDateSelector"));
       const dateSelector = hasCustomDateSel ? env.fusionDateSelector : FUSION_DATE_PICKER_SELECTOR;
       const dateRoot = dateSelector ? outermostMatching(node, dateSelector) : null;
-      const selectRoot = safeClosest(node, FUSION_SELECT_ROOT);
+      const selectRoot = safeClosest2(node, FUSION_SELECT_ROOT);
       if (dateRoot && (!selectRoot || dateRoot.contains(selectRoot) === false)) {
         if (!selectRoot || selectRoot.contains(dateRoot)) {
           return {
@@ -5924,10 +5890,10 @@
         }
       }
       if (selectRoot) {
-        const isCascader = safeMatches2(selectRoot, FUSION_CASCADER_ROOT);
-        const combo = safeMatches2(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const isCascader = safeMatches3(selectRoot, FUSION_CASCADER_ROOT);
+        const combo = safeMatches3(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
         const multiple = Boolean(
-          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches2(selectRoot, ".next-select-multiple, .next-select-tag") || Boolean(selectRoot.querySelector(".next-select-values .next-tag")))
+          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches3(selectRoot, ".next-select-multiple, .next-select-tag") || Boolean(selectRoot.querySelector(".next-select-values .next-tag")))
         );
         return {
           root: selectRoot,
@@ -5959,11 +5925,11 @@
         return inputs.map((input2) => trimText(input2.value)).filter(Boolean);
       }
       if (detection.multiple && detection.kind !== "cascader") {
-        const tags = fusionMultiTags(root, env.shown || defaultShown);
+        const tags = fusionMultiTags(root, env.shown || defaultShown2);
         return tags ? tags.map((tag) => tag.text) : null;
       }
       const input = root.querySelector('input:not([type="hidden"])');
-      if (safeMatches2(root, ".next-select-auto-complete")) {
+      if (safeMatches3(root, ".next-select-auto-complete")) {
         const text = trimText(input?.value);
         return text ? [text] : [];
       }
@@ -5971,8 +5937,8 @@
     },
     matchesPopup(popup) {
       if (!isElementNode(popup) || fusionOverlayClosing(popup)) return false;
-      if (safeMatches2(popup, FUSION_FLOATING_LAYERS)) return true;
-      return safeMatches2(popup, ".next-overlay-inner, .next-overlay-wrapper") && Boolean(popup.querySelector(".next-select-popup-wrap, .next-menu, .next-calendar, .next-calendar2"));
+      if (safeMatches3(popup, FUSION_FLOATING_LAYERS)) return true;
+      return safeMatches3(popup, ".next-overlay-inner, .next-overlay-wrapper") && Boolean(popup.querySelector(".next-select-popup-wrap, .next-menu, .next-calendar, .next-calendar2"));
     },
     parseCalendarView(popup, _detection, env = {}) {
       return parseFusionCalendarView(popup, env);
@@ -6002,6 +5968,7 @@
     IVIEW_CASCADER_ROOT: () => IVIEW_CASCADER_ROOT,
     IVIEW_DATE_PICKER: () => IVIEW_DATE_PICKER,
     IVIEW_DATE_TRANSFER: () => IVIEW_DATE_TRANSFER,
+    IVIEW_DIALOG_SELECTORS: () => IVIEW_DIALOG_SELECTORS,
     IVIEW_FLOATING_LAYERS: () => IVIEW_FLOATING_LAYERS,
     IVIEW_OPTION_SELECTOR: () => IVIEW_OPTION_SELECTOR,
     IVIEW_SELECT_DROPDOWN: () => IVIEW_SELECT_DROPDOWN,
@@ -6036,9 +6003,10 @@
   var IVIEW_OPTION_SELECTOR = ".ivu-select-dropdown-list .ivu-select-item";
   var IVIEW_CALENDAR_CELL = ".ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)";
   var IVIEW_CALENDAR_DISABLED_CELL = ".disabled, .ivu-date-picker-cells-cell-disabled";
+  var IVIEW_DIALOG_SELECTORS = ".ivu-modal-wrap, .ivu-drawer-wrap";
   var IVIEW_FLOATING_LAYERS = `${IVIEW_DATE_TRANSFER}, .ivu-select-dropdown-transfer[data-transfer="true"]`;
   var IVIEW_POPUP_CONTAINER = ".ivu-select-dropdown, .ivu-date-picker-transfer";
-  function safeMatches3(node, selector) {
+  function safeMatches4(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;
     try {
       return Boolean(node.matches(selector));
@@ -6046,7 +6014,7 @@
       return false;
     }
   }
-  function safeClosest2(node, selector) {
+  function safeClosest3(node, selector) {
     if (!node || typeof node.closest !== "function" || !selector) return null;
     try {
       return node.closest(selector);
@@ -6054,7 +6022,7 @@
       return null;
     }
   }
-  function defaultShown2(node) {
+  function defaultShown3(node) {
     for (let current = node; current; current = current.parentElement) {
       if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
       const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
@@ -6070,7 +6038,7 @@
   function iviewHiddenInput(root) {
     return iviewSelection(root)?.querySelector(':scope > input[type="hidden"]') || null;
   }
-  function iviewFilterInput(root, shown = defaultShown2) {
+  function iviewFilterInput(root, shown = defaultShown3) {
     const selection = iviewSelection(root);
     if (!selection) return null;
     return Array.from(selection.querySelectorAll("input.ivu-select-input")).find((input) => shown(input)) || null;
@@ -6082,17 +6050,17 @@
     if (info.cascade) return info.el;
     const selection = iviewSelection(info.root);
     if (!selection) return info.combo || info.root;
-    const input = Array.from(selection.querySelectorAll("input.ivu-select-input")).find((el) => !el.disabled && defaultShown2(el));
+    const input = Array.from(selection.querySelectorAll("input.ivu-select-input")).find((el) => !el.disabled && defaultShown3(el));
     return input || selection;
   }
-  function iviewSelectedTexts(root, el, shown = defaultShown2) {
+  function iviewSelectedTexts(root, el, shown = defaultShown3) {
     if (!root?.isConnected) return null;
-    if (safeMatches3(root, IVIEW_DATE_PICKER)) {
+    if (safeMatches4(root, IVIEW_DATE_PICKER)) {
       const input2 = el?.tagName === "INPUT" ? el : root.querySelector('input:not([type="hidden"])');
       const text = trimText(input2?.value);
       return text ? [text] : [];
     }
-    if (safeMatches3(root, IVIEW_CASCADER_ROOT)) {
+    if (safeMatches4(root, IVIEW_CASCADER_ROOT)) {
       const input2 = el?.tagName === "INPUT" ? el : root.querySelector('input:not([type="hidden"])');
       return trimText(input2?.value).split(/\s*[/／>→]\s*/).filter(Boolean);
     }
@@ -6115,7 +6083,7 @@
   }
   function iviewSelectPopup(info, h, staleLayer = () => false) {
     const local = Array.from(info.root.querySelectorAll(IVIEW_SELECT_DROPDOWN)).filter(
-      (node) => safeClosest2(node, IVIEW_SELECT_ROOT) === info.root && !node.querySelector(".ivu-picker-panel-body-wrapper") && h.visible(node)
+      (node) => safeClosest3(node, IVIEW_SELECT_ROOT) === info.root && !node.querySelector(".ivu-picker-panel-body-wrapper") && h.visible(node)
     );
     if (local.length) {
       return local.length > 1 ? { reason: "ambiguous_popup" } : { popup: local[0] };
@@ -6129,7 +6097,7 @@
       return a.width > 0 && b.width > 0 && a.left < b.right + 16 && a.right > b.left - 16 && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 48;
     };
     const transferred = Array.from(info.el.ownerDocument.querySelectorAll(IVIEW_SELECT_TRANSFER)).filter(
-      (node) => !safeClosest2(node, `${IVIEW_SELECT_ROOT}, ${IVIEW_DATE_PICKER}`) && !node.classList.contains("ivu-date-picker-transfer") && !node.querySelector(".ivu-picker-panel-body-wrapper") && h.visible(node) && !staleLayer(node, info) && nearby(node)
+      (node) => !safeClosest3(node, `${IVIEW_SELECT_ROOT}, ${IVIEW_DATE_PICKER}`) && !node.classList.contains("ivu-date-picker-transfer") && !node.querySelector(".ivu-picker-panel-body-wrapper") && h.visible(node) && !staleLayer(node, info) && nearby(node)
     );
     return transferred.length > 1 ? { reason: "ambiguous_popup" } : transferred.length === 1 ? { popup: transferred[0] } : null;
   }
@@ -6150,11 +6118,11 @@
     const near = (r) => r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
     const shownPanel = (node) => h.visible(node) && Boolean(node.querySelector(".ivu-picker-panel-body-wrapper .ivu-date-picker-header"));
     const local = Array.from(info.root.querySelectorAll(IVIEW_SELECT_DROPDOWN)).filter(
-      (node) => safeClosest2(node, IVIEW_DATE_PICKER) === info.root && shownPanel(node)
+      (node) => safeClosest3(node, IVIEW_DATE_PICKER) === info.root && shownPanel(node)
     );
     if (local.length) return local.length === 1 ? local[0] : null;
     const transferred = Array.from(doc.querySelectorAll(IVIEW_DATE_TRANSFER)).filter((node) => {
-      if (safeClosest2(node, IVIEW_DATE_PICKER) || !shownPanel(node) || staleLayer(node, info)) return false;
+      if (safeClosest3(node, IVIEW_DATE_PICKER) || !shownPanel(node) || staleLayer(node, info)) return false;
       const rect = node.getBoundingClientRect();
       return c.width > 0 && rect.width > 0 && near(rect);
     });
@@ -6260,8 +6228,8 @@
     detect(node) {
       if (!isElementNode(node)) return null;
       if (isForbiddenControl(node, { includeDisabled: false })) return null;
-      if (safeClosest2(node, IVIEW_POPUP_CONTAINER)) return null;
-      const dateRoot = safeClosest2(node, IVIEW_DATE_PICKER);
+      if (safeClosest3(node, IVIEW_POPUP_CONTAINER)) return null;
+      const dateRoot = safeClosest3(node, IVIEW_DATE_PICKER);
       if (dateRoot) {
         const hasInput = node.tagName === "INPUT" || Boolean(dateRoot.querySelector('input:not([type="hidden"])'));
         if (!hasInput) return null;
@@ -6274,7 +6242,7 @@
           pickerType: "iview"
         };
       }
-      const cascaderRoot = safeClosest2(node, IVIEW_CASCADER_ROOT);
+      const cascaderRoot = safeClosest3(node, IVIEW_CASCADER_ROOT);
       if (cascaderRoot) {
         return {
           root: cascaderRoot,
@@ -6284,7 +6252,7 @@
           multiple: false
         };
       }
-      const selectRoot = safeClosest2(node, IVIEW_SELECT_ROOT);
+      const selectRoot = safeClosest3(node, IVIEW_SELECT_ROOT);
       if (selectRoot) {
         const selection = iviewSelection(selectRoot);
         if (!selection) return null;
@@ -6314,11 +6282,11 @@
       const root = detection.root;
       if (!root?.isConnected) return null;
       const el = root.querySelector('input.ivu-select-input, input:not([type="hidden"])') || root;
-      return iviewSelectedTexts(root, el, env.shown || defaultShown2);
+      return iviewSelectedTexts(root, el, env.shown || defaultShown3);
     },
     matchesPopup(popup) {
       if (!isElementNode(popup)) return false;
-      return safeMatches3(popup, `${IVIEW_SELECT_DROPDOWN}, ${IVIEW_DATE_TRANSFER}`);
+      return safeMatches4(popup, `${IVIEW_SELECT_DROPDOWN}, ${IVIEW_DATE_TRANSFER}`);
     },
     parseCalendarView(popup, _detection, env = {}) {
       return parseIviewCalendarView(popup, env);
@@ -6347,12 +6315,21 @@
     ANTD_CALENDAR_PICKER: () => ANTD_CALENDAR_PICKER,
     ANTD_CALENDAR_RANGE_INPUT: () => ANTD_CALENDAR_RANGE_INPUT,
     ANTD_CASCADERS: () => ANTD_CASCADERS,
+    ANTD_CASCADER_ITEM_SELECTOR: () => ANTD_CASCADER_ITEM_SELECTOR,
+    ANTD_CASCADER_MENU_SELECTOR: () => ANTD_CASCADER_MENU_SELECTOR,
     ANTD_DATE_FLOATING_LAYERS: () => ANTD_DATE_FLOATING_LAYERS,
     ANTD_DATE_POPUP_CONTAINERS: () => ANTD_DATE_POPUP_CONTAINERS,
     ANTD_DATE_PRESENT_EXTRA: () => ANTD_DATE_PRESENT_EXTRA,
+    ANTD_DIALOG_CLOSE_SELECTOR: () => ANTD_DIALOG_CLOSE_SELECTOR,
+    ANTD_DIALOG_SELECTORS: () => ANTD_DIALOG_SELECTORS,
     ANTD_DISABLED_OPTION_SELECTOR: () => ANTD_DISABLED_OPTION_SELECTOR,
     ANTD_DISABLED_ROOT_SELECTOR: () => ANTD_DISABLED_ROOT_SELECTOR,
+    ANTD_EMPTY_SELECTOR: () => ANTD_EMPTY_SELECTOR,
     ANTD_FLOATING_LAYERS: () => ANTD_FLOATING_LAYERS,
+    ANTD_MODAL_SELECTORS: () => ANTD_MODAL_SELECTORS,
+    ANTD_MODAL_TITLE_SELECTOR: () => ANTD_MODAL_TITLE_SELECTOR,
+    ANTD_MULTIPLE_OVERFLOW_SELECTOR: () => ANTD_MULTIPLE_OVERFLOW_SELECTOR,
+    ANTD_MULTIPLE_ROOT_SELECTOR: () => ANTD_MULTIPLE_ROOT_SELECTOR,
     ANTD_OPTION_LABEL_SELECTOR: () => ANTD_OPTION_LABEL_SELECTOR,
     ANTD_OPTION_SELECTOR: () => ANTD_OPTION_SELECTOR,
     ANTD_PERIOD_DROPDOWN: () => ANTD_PERIOD_DROPDOWN,
@@ -6369,6 +6346,9 @@
     ANTD_RADIO_WRAPPER_SELECTOR: () => ANTD_RADIO_WRAPPER_SELECTOR,
     ANTD_ROOTS: () => ANTD_ROOTS,
     ANTD_SELECT_ROOT: () => ANTD_SELECT_ROOT,
+    ANTD_SPIN_SELECTOR: () => ANTD_SPIN_SELECTOR,
+    ANTD_TABS_ACTIVE_DISABLED_SELECTOR: () => ANTD_TABS_ACTIVE_DISABLED_SELECTOR,
+    ANTD_TABS_TAB_SELECTOR: () => ANTD_TABS_TAB_SELECTOR,
     antDate: () => antDate,
     antDatePick: () => antDatePick,
     antRange: () => antRange,
@@ -6424,7 +6404,7 @@
   var ANTD_DATE_PRESENT_EXTRA = `${ANTD_CALENDAR_PICKER}, ${ANTD_PERIOD_PICKER}`;
   var ANTD_DATE_POPUP_CONTAINERS = `${ANTD_PICKER_DROPDOWN}, ${ANTD_CALENDAR_CONTAINER}, ${ANTD_PERIOD_DROPDOWN}`;
   var nowMs = () => typeof performance !== "undefined" ? performance.now() : Date.now();
-  function safeMatches4(node, selector) {
+  function safeMatches5(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;
     try {
       return Boolean(node.matches(selector));
@@ -6432,7 +6412,7 @@
       return false;
     }
   }
-  function safeClosest3(node, selector) {
+  function safeClosest4(node, selector) {
     if (!node || typeof node.closest !== "function" || !selector) return null;
     try {
       return node.closest(selector);
@@ -6471,7 +6451,7 @@
   }
   function isAntdPeriodRoot(root, env) {
     return Boolean(
-      root && safeMatches4(root, antdCss(root, ANTD_PERIOD_PICKER, env)) && antdPeriodLabels(root, env).length === 2
+      root && safeMatches5(root, antdCss(root, ANTD_PERIOD_PICKER, env)) && antdPeriodLabels(root, env).length === 2
     );
   }
   function periodText(label) {
@@ -6491,27 +6471,27 @@
   function isAntdDateDisabled(root, node, env) {
     if (isDisabledControl(root) || isDisabledControl(node)) return true;
     const disabledSel = antdCss(root, ".ant-picker-disabled, .ant-calendar-picker-disabled, .ant-date-picker-disabled", env);
-    if (safeMatches4(root, disabledSel) || Boolean(safeClosest3(node, disabledSel))) return true;
+    if (safeMatches5(root, disabledSel) || Boolean(safeClosest4(node, disabledSel))) return true;
     const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
     return inputs.length > 0 && inputs.every((input) => input.disabled || antdHas(input, "ant-input-disabled", env));
   }
   function isAntdDatePopup(popup, env) {
     if (!isElementNode(popup)) return false;
     if (antdHas(popup, ANTD_PICKER_DROPDOWN_HIDDEN, env)) return false;
-    return safeMatches4(popup, antdCss(popup, ANTD_DATE_POPUP_CONTAINERS, env));
+    return safeMatches5(popup, antdCss(popup, ANTD_DATE_POPUP_CONTAINERS, env));
   }
   function isAntdCalendarFollowsTyping(input) {
     if (!input?.classList) return false;
     return Array.from(input.classList).some((token) => {
       const prefix = /^([A-Za-z][\w-]*)-calendar-input$/.exec(token)?.[1];
-      return Boolean(prefix && safeClosest3(input, `.${prefix}-calendar`));
+      return Boolean(prefix && safeClosest4(input, `.${prefix}-calendar`));
     });
   }
   function detectAntdDate(node, env = {}) {
     if (!isElementNode(node)) return null;
     if (isForbiddenControl(node, { includeDisabled: false })) return null;
-    if (safeClosest3(node, antdCss(node, ANTD_DATE_POPUP_CONTAINERS, env))) return null;
-    const periodCandidate = safeClosest3(node, antdCss(node, ANTD_PERIOD_PICKER, env));
+    if (safeClosest4(node, antdCss(node, ANTD_DATE_POPUP_CONTAINERS, env))) return null;
+    const periodCandidate = safeClosest4(node, antdCss(node, ANTD_PERIOD_PICKER, env));
     if (periodCandidate && isAntdPeriodRoot(periodCandidate, env)) {
       return {
         root: periodCandidate,
@@ -6523,7 +6503,7 @@
         calendarVariant: "period"
       };
     }
-    const pickerRoot = safeClosest3(node, antdCss(node, ANTD_PICKER_SELECTOR, env));
+    const pickerRoot = safeClosest4(node, antdCss(node, ANTD_PICKER_SELECTOR, env));
     if (pickerRoot) {
       return {
         root: pickerRoot,
@@ -6535,10 +6515,10 @@
         calendarVariant: "picker"
       };
     }
-    const calendarRoot = safeClosest3(node, antdCss(node, ANTD_CALENDAR_PICKER, env));
+    const calendarRoot = safeClosest4(node, antdCss(node, ANTD_CALENDAR_PICKER, env));
     if (calendarRoot) {
       const rangeInputSel = antdCss(calendarRoot, ANTD_CALENDAR_RANGE_INPUT, env);
-      const isRange = safeMatches4(node, rangeInputSel) || Boolean(calendarRoot.querySelector(rangeInputSel));
+      const isRange = safeMatches5(node, rangeInputSel) || Boolean(calendarRoot.querySelector(rangeInputSel));
       return {
         root: calendarRoot,
         kind: "date",
@@ -6593,7 +6573,7 @@
     const year = Number(expected.slice(0, 4));
     if (year < 1900 || year > 2100) return { reason: "invalid_date" };
     const take = async (node, committing = false) => {
-      if (!node || node.disabled || safeClosest3(node, antdCss(node, ".ant-picker-cell-disabled", env))) {
+      if (!node || node.disabled || safeClosest4(node, antdCss(node, ".ant-picker-cell-disabled", env))) {
         return "no_option_match";
       }
       return h.click(node.querySelector?.(antdCss(node, ".ant-picker-cell-inner", env)) || node, ctx, committing);
@@ -6667,7 +6647,7 @@
     const popup = opened.value;
     ctx.observed = { library: "antd", popupRole: "calendar" };
     const timed = Boolean(popup.querySelector(antdCss(popup, ".ant-picker-time-panel", env)));
-    const range = Boolean(safeClosest3(ctx.el, antdCss(ctx.el, ANTD_PICKER_RANGE_SELECTOR, env)));
+    const range = Boolean(safeClosest4(ctx.el, antdCss(ctx.el, ANTD_PICKER_RANGE_SELECTOR, env)));
     const picked = timed ? { reason: "unsupported_control", typeText: !range } : await antDatePick(ctx, raw, popup, h, false, env).catch(() => ({ reason: "operation_failed" }));
     if (picked.reason && !before.has(popup) && !h.stop(ctx) && popup.isConnected && h.visible(popup)) {
       const gone = () => !popup.isConnected || !h.visible(popup);
@@ -6872,11 +6852,23 @@
   var ANTD_RADIO_WRAPPER_SELECTOR = "label.ant-radio-wrapper, label.ant-radio-button-wrapper";
   var ANTD_RADIO_GROUP_SELECTOR = ".ant-radio-group";
   var ANTD_RADIO_WAIT_MS = 800;
+  var ANTD_DIALOG_SELECTORS = ".ant-modal-wrap, .ant-modal, .ant-drawer";
+  var ANTD_MODAL_SELECTORS = ".ant-modal-wrap, .ant-modal, .ant-modal-confirm, .ant-drawer-open";
+  var ANTD_MODAL_TITLE_SELECTOR = ".ant-modal-title";
+  var ANTD_DIALOG_CLOSE_SELECTOR = ".ant-modal-close";
+  var ANTD_TABS_TAB_SELECTOR = ".ant-tabs-tab";
+  var ANTD_TABS_ACTIVE_DISABLED_SELECTOR = ".ant-tabs-tab-active, .ant-tabs-tab-disabled";
+  var ANTD_SPIN_SELECTOR = ".ant-spin-spinning";
+  var ANTD_EMPTY_SELECTOR = ".ant-empty";
+  var ANTD_MULTIPLE_ROOT_SELECTOR = ".ant-select-multiple";
+  var ANTD_MULTIPLE_OVERFLOW_SELECTOR = ".ant-select-selection-overflow, .ant-select-selection--multiple";
+  var ANTD_CASCADER_MENU_SELECTOR = ".ant-cascader-menu";
+  var ANTD_CASCADER_ITEM_SELECTOR = ".ant-cascader-menu-item";
   var ANTD_ALL_POPUPS = `${ANTD_POPUPS}, ${ANTD_DATE_POPUP_CONTAINERS}`;
   var ANTD_CALENDAR_DISABLED_CELL = ".disabled, .ant-picker-cell-disabled, .ant-calendar-disabled-cell";
   var CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
   var DEFAULT_COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-  function defaultShown3(node) {
+  function defaultShown4(node) {
     for (let current = node; current; current = current.parentElement) {
       if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
       const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
@@ -6889,13 +6881,13 @@
   }
   function antdAutoComplete(info, env) {
     return Boolean(
-      info?.library === "antd" && !info.cascade && safeMatches4(info.root, antdCss(info.root, ".ant-select-auto-complete, .ant-select-combobox", env))
+      info?.library === "antd" && !info.cascade && safeMatches5(info.root, antdCss(info.root, ".ant-select-auto-complete, .ant-select-combobox", env))
     );
   }
   function isAntdTreePopup(popup, info, env) {
     if (!popup || info?.library !== "antd") return false;
     const selector = antdCss(popup, ".ant-select-tree-dropdown, .ant-select-tree", env);
-    return safeMatches4(popup, selector) || Boolean(popup.querySelector?.(selector));
+    return safeMatches5(popup, selector) || Boolean(popup.querySelector?.(selector));
   }
   function antdSelectTrigger(info, env) {
     if (info?.cascade) return info.el;
@@ -6904,13 +6896,13 @@
     ) || info?.root;
   }
   function antdIsSearchableRoot(root, env) {
-    return safeMatches4(root, antdCss(root, ".ant-select-show-search", env));
+    return safeMatches5(root, antdCss(root, ".ant-select-show-search", env));
   }
   function antdIsEmptyPopup(popup, env) {
-    return safeMatches4(popup, antdCss(popup, ".ant-select-dropdown--empty", env));
+    return safeMatches5(popup, antdCss(popup, ".ant-select-dropdown--empty", env));
   }
   function antdCascaderActive(node, env) {
-    return safeMatches4(node, antdCss(node, ".ant-cascader-menu-item-active", env));
+    return safeMatches5(node, antdCss(node, ".ant-cascader-menu-item-active", env));
   }
   function antdMultiTags(root, isCollapsedTag = null, env) {
     if (!root?.isConnected) return null;
@@ -6932,13 +6924,13 @@
     })).filter((tag) => tag.text);
     return tags.some(collapsed) ? null : tags;
   }
-  function antdSelectedValues(root, el, { cascade = false, multiple = false, shown = defaultShown3, collapsedTag = null } = {}, env) {
+  function antdSelectedValues(root, el, { cascade = false, multiple = false, shown = defaultShown4, collapsedTag = null } = {}, env) {
     if (!root?.isConnected) return null;
     if (multiple && !cascade) {
       const tags = antdMultiTags(root, collapsedTag, env);
       return tags ? tags.map((tag) => tag.text) : null;
     }
-    if (!cascade && safeMatches4(root, antdCss(root, ".ant-select-auto-complete, .ant-select-combobox", env))) {
+    if (!cascade && safeMatches5(root, antdCss(root, ".ant-select-auto-complete, .ant-select-combobox", env))) {
       const text = trimText(el?.tagName === "INPUT" ? el.value : "");
       return text ? [text] : [];
     }
@@ -6950,7 +6942,7 @@
     const values = Array.from(root.querySelectorAll(selector)).filter(shown).map((node) => trimText(node.textContent)).filter(Boolean);
     if (!multiple && !values.length) {
       const content = root.querySelector(antdCss(root, ":scope > .ant-select-content", env));
-      const contentText = content && shown(content) ? trimText(Array.from(content.childNodes).filter((node) => node.nodeType === 3 || node.nodeType === 1 && !safeMatches4(node, antdCss(node, "input, .ant-select-placeholder", env))).map((node) => node.textContent).join("")) : "";
+      const contentText = content && shown(content) ? trimText(Array.from(content.childNodes).filter((node) => node.nodeType === 3 || node.nodeType === 1 && !safeMatches5(node, antdCss(node, "input, .ant-select-placeholder", env))).map((node) => node.textContent).join("")) : "";
       if (contentText) values.push(contentText);
     }
     if (values.length) {
@@ -6963,16 +6955,16 @@
     const only = nodes.length === 1 ? nodes[0] : null;
     const text = trimText(only?.textContent);
     return Boolean(
-      only && safeMatches4(only, antdCss(only, '[aria-disabled="true"], .ant-select-dropdown-menu-item-disabled', env)) && (only.querySelector(antdCss(only, ".ant-empty, .ant-spin", env)) || !text || Boolean(genericEmpty?.test?.(text)))
+      only && safeMatches5(only, antdCss(only, '[aria-disabled="true"], .ant-select-dropdown-menu-item-disabled', env)) && (only.querySelector(antdCss(only, ".ant-empty, .ant-spin", env)) || !text || Boolean(genericEmpty?.test?.(text)))
     );
   }
   function antdTreeOptionNodes(popup, env) {
     return Array.from(popup.querySelectorAll(antdCss(popup, 'li[role="treeitem"], .ant-select-tree-treenode', env)));
   }
   function antdTreeOptions(popup, nodes, h, env) {
-    const visible = typeof h?.visible === "function" ? h.visible : defaultShown3;
+    const visible = typeof h?.visible === "function" ? h.visible : defaultShown4;
     const treeItemSel = antdCss(popup, 'li[role="treeitem"], .ant-select-tree-treenode', env);
-    const ownPart = (node, sel) => Array.from(node.querySelectorAll(antdCss(node, sel, env))).find((el) => safeClosest3(el, treeItemSel) === node) || null;
+    const ownPart = (node, sel) => Array.from(node.querySelectorAll(antdCss(node, sel, env))).find((el) => safeClosest4(el, treeItemSel) === node) || null;
     const hasCheckboxes = Boolean(popup.querySelector(antdCss(popup, ".ant-select-tree-checkbox", env)));
     const mapped = [];
     for (const node of nodes) {
@@ -7032,13 +7024,13 @@
       const tokens = [root, ...root.querySelectorAll("[class]")].slice(0, 20).flatMap((node) => String(node.getAttribute("class") || "").split(/\s+/));
       return tokens.some((token) => CSSINJS_TOKEN.test(token)) ? "antd5" : "antd4";
     }
-    return has(antdCss(root, ".ant-select-selection, .ant-cascader-picker-label", env)) || safeMatches4(root, antdCss(root, ".ant-cascader-picker", env)) ? "antd3" : "";
+    return has(antdCss(root, ".ant-select-selection, .ant-cascader-picker-label", env)) || safeMatches5(root, antdCss(root, ".ant-cascader-picker", env)) ? "antd3" : "";
   }
   function antdClickTargetState(el, env) {
-    const treeNode = safeClosest3(el, antdCss(el, 'li[role="treeitem"], .ant-select-tree-treenode', env));
+    const treeNode = safeClosest4(el, antdCss(el, 'li[role="treeitem"], .ant-select-tree-treenode', env));
     let ariaDisabled = false;
     if (!treeNode) {
-      ariaDisabled = Boolean(safeClosest3(el, '[aria-disabled="true"]'));
+      ariaDisabled = Boolean(safeClosest4(el, '[aria-disabled="true"]'));
     } else {
       for (let current = el; current; current = current.parentElement) {
         if (current.getAttribute?.("aria-disabled") === "true") {
@@ -7048,7 +7040,7 @@
         if (current === treeNode) break;
       }
     }
-    const disabled = ariaDisabled || Boolean(safeClosest3(el, antdCss(el, ANTD_DISABLED_OPTION_SELECTOR, env))) || Boolean(treeNode && antdHas(treeNode, "ant-select-tree-treenode-disabled", env));
+    const disabled = ariaDisabled || Boolean(safeClosest4(el, antdCss(el, ANTD_DISABLED_OPTION_SELECTOR, env))) || Boolean(treeNode && antdHas(treeNode, "ant-select-tree-treenode-disabled", env));
     return { treeNode, disabled };
   }
   function antdRadioPrefix(wrapper) {
@@ -7058,12 +7050,12 @@
   }
   function antdRadioWrapper(node, env) {
     if (!isRadioInput(node) || typeof node.closest !== "function") return null;
-    const matched = safeClosest3(node, antdCss(node, ANTD_RADIO_WRAPPER_SELECTOR, env));
+    const matched = safeClosest4(node, antdCss(node, ANTD_RADIO_WRAPPER_SELECTOR, env));
     if (matched) return matched;
-    const label = safeClosest3(node, "label");
+    const label = safeClosest4(node, "label");
     const prefix = antdRadioPrefix(label);
     if (!label || !prefix) return null;
-    const hasInputMarker = node.classList?.contains(`${prefix}-radio-input`) || node.classList?.contains(`${prefix}-radio-button-input`) || Boolean(safeClosest3(node, `.${prefix}-radio, .${prefix}-radio-button`));
+    const hasInputMarker = node.classList?.contains(`${prefix}-radio-input`) || node.classList?.contains(`${prefix}-radio-button-input`) || Boolean(safeClosest4(node, `.${prefix}-radio, .${prefix}-radio-button`));
     return hasInputMarker ? label : null;
   }
   function isAntdRadioWrapperChecked(wrapper, env) {
@@ -7099,7 +7091,7 @@
   function isAntdSelectDisabled(root, node, env) {
     if (isDisabledControl(root) || isDisabledControl(node)) return true;
     const disabledSel = antdCss(root, ANTD_DISABLED_ROOT_SELECTOR, env);
-    if (safeMatches4(root, disabledSel) || Boolean(safeClosest3(node, disabledSel))) return true;
+    if (safeMatches5(root, disabledSel) || Boolean(safeClosest4(node, disabledSel))) return true;
     const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
     return inputs.length > 0 && inputs.every((input) => input.disabled);
   }
@@ -7129,16 +7121,16 @@
     detect(node, env = {}) {
       if (!isElementNode(node)) return null;
       if (isForbiddenControl(node, { includeDisabled: false })) return null;
-      if (safeClosest3(node, antdCss(node, ANTD_ALL_POPUPS, env))) return null;
+      if (safeClosest4(node, antdCss(node, ANTD_ALL_POPUPS, env))) return null;
       const candidates = [];
       const dateDetection = detectAntdDate(node, env);
       if (dateDetection) candidates.push(dateDetection);
-      const selectRoot = safeClosest3(node, antdCss(node, ANTD_ROOTS, env));
+      const selectRoot = safeClosest4(node, antdCss(node, ANTD_ROOTS, env));
       if (selectRoot) {
-        const isCascader = safeMatches4(selectRoot, antdCss(selectRoot, ANTD_CASCADERS, env));
-        const combo = safeMatches4(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const isCascader = safeMatches5(selectRoot, antdCss(selectRoot, ANTD_CASCADERS, env));
+        const combo = safeMatches5(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
         const multiple = Boolean(
-          combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches4(selectRoot, antdCss(selectRoot, ".ant-select-multiple, .ant-select-tags", env)) || Boolean(selectRoot.querySelector(antdCss(selectRoot, ".ant-select-selection-overflow, .ant-select-selection--multiple", env)))
+          combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches5(selectRoot, antdCss(selectRoot, ".ant-select-multiple, .ant-select-tags", env)) || Boolean(selectRoot.querySelector(antdCss(selectRoot, ".ant-select-selection-overflow, .ant-select-selection--multiple", env)))
         );
         candidates.push({
           root: selectRoot,
@@ -7148,7 +7140,7 @@
           multiple
         });
       }
-      const radioWrapper = safeClosest3(node, antdCss(node, ANTD_RADIO_WRAPPER_SELECTOR, env));
+      const radioWrapper = safeClosest4(node, antdCss(node, ANTD_RADIO_WRAPPER_SELECTOR, env));
       if (radioWrapper && radioWrapper.querySelector('input[type="radio"]')) {
         candidates.push({
           root: radioWrapper,
@@ -7191,7 +7183,7 @@
         {
           cascade: detection.kind === "cascader",
           multiple: detection.multiple,
-          shown: env.shown || defaultShown3
+          shown: env.shown || defaultShown4
         },
         env
       );
@@ -7201,7 +7193,7 @@
       if (antdHas(popup, ANTD_PICKER_DROPDOWN_HIDDEN, env) || antdHas(popup, "ant-select-dropdown-hidden", env)) {
         return false;
       }
-      return isAntdDatePopup(popup, env) || safeMatches4(popup, antdCss(popup, ANTD_POPUPS, env));
+      return isAntdDatePopup(popup, env) || safeMatches5(popup, antdCss(popup, ANTD_POPUPS, env));
     },
     parseCalendarView(popup, _detection, env = {}) {
       return parseCalendarView(popup, env, {
@@ -7295,7 +7287,7 @@
   var ELEMENT_DISABLED_SELECT_ANCESTOR = ".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .el-input.is-disabled";
   var DEFAULT_COLLAPSED_TAG2 = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
   var closedPlaceholder = /* @__PURE__ */ new WeakMap();
-  function safeMatches5(node, selector) {
+  function safeMatches6(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;
     try {
       return Boolean(node.matches(selector));
@@ -7303,7 +7295,7 @@
       return false;
     }
   }
-  function safeClosest4(node, selector) {
+  function safeClosest5(node, selector) {
     if (!node || typeof node.closest !== "function" || !selector) return null;
     try {
       return node.closest(selector);
@@ -7311,7 +7303,7 @@
       return null;
     }
   }
-  function defaultShown4(node) {
+  function defaultShown5(node) {
     for (let current = node; current; current = current.parentElement) {
       if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
       const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
@@ -7320,11 +7312,11 @@
     return true;
   }
   function isElementDateEditor(node) {
-    return Boolean(safeClosest4(node, ELEMENT_DATE_PICKER_SELECTOR));
+    return Boolean(safeClosest5(node, ELEMENT_DATE_PICKER_SELECTOR));
   }
   function isElementDateDisabled(root, node) {
     if (isDisabledControl(root) || isDisabledControl(node)) return true;
-    if (safeMatches5(root, ".is-disabled") || Boolean(safeClosest4(node, ".el-date-editor.is-disabled, .el-input.is-disabled, .el-range-editor.is-disabled"))) {
+    if (safeMatches6(root, ".is-disabled") || Boolean(safeClosest5(node, ".el-date-editor.is-disabled, .el-input.is-disabled, .el-range-editor.is-disabled"))) {
       return true;
     }
     if (root.querySelector?.(":scope > .el-input.is-disabled")) return true;
@@ -7333,7 +7325,7 @@
   }
   function isElementSelectDisabled(root, node) {
     if (isDisabledControl(root) || isDisabledControl(node)) return true;
-    if (safeMatches5(root, `${ELEMENT_DISABLED_SELECT_ANCESTOR}, .is-disabled`) || Boolean(safeClosest4(node, ELEMENT_DISABLED_SELECT_ANCESTOR))) {
+    if (safeMatches6(root, `${ELEMENT_DISABLED_SELECT_ANCESTOR}, .is-disabled`) || Boolean(safeClosest5(node, ELEMENT_DISABLED_SELECT_ANCESTOR))) {
       return true;
     }
     if (root.querySelector?.(":scope > .el-select__wrapper.is-disabled, :scope > .el-input.is-disabled")) {
@@ -7379,7 +7371,7 @@
     if (!prefix || prefix.classList.contains("is-loading") || prefix.querySelector(".is-loading")) return false;
     return prefix.classList.contains("el-icon-check") || prefix.matches("svg") || Boolean(prefix.querySelector("svg"));
   }
-  function elementSelectedValues(info, { shown = defaultShown4, ownedPopup = null, collapsedTag = null, shownText = null, helpers = null } = {}) {
+  function elementSelectedValues(info, { shown = defaultShown5, ownedPopup = null, collapsedTag = null, shownText: shownText2 = null, helpers = null } = {}) {
     const { root, el, cascade = false, multiple = false } = info || {};
     if (!root?.isConnected) return null;
     if (multiple && !cascade) {
@@ -7408,7 +7400,7 @@
       return cascade ? values.join(" / ").split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
     }
     if (!cascade && root.querySelector(ELEMENT_SELECT_WRAPPER)) return [];
-    const value = el?.tagName === "INPUT" ? trimText(el.value) : el?.getAttribute?.("role") === "combobox" && typeof shownText === "function" ? shownText(el, el, true) : "";
+    const value = el?.tagName === "INPUT" ? trimText(el.value) : el?.getAttribute?.("role") === "combobox" && typeof shownText2 === "function" ? shownText2(el, el, true) : "";
     if (!value || helpers?.isPlaceholderOption?.(value)) return [];
     return cascade ? value.split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : [value];
   }
@@ -7421,7 +7413,7 @@
     const added = popups(info.el.ownerDocument, h.visible).filter(
       (node) => !ctx.popupsBeforeFocus.has(node) && (!staleLayer || !staleLayer(node, info))
     );
-    return added.length === 1 && safeMatches5(added[0], ELEMENT_POPUP_SHELLS);
+    return added.length === 1 && safeMatches6(added[0], ELEMENT_POPUP_SHELLS);
   }
   function hoverElementTrigger(ctx, info, trigger, h, isAlreadyOpen) {
     if (info?.library !== "element" || info.cascade) return null;
@@ -7439,7 +7431,7 @@
   }
   function isElementMultiplePopup(popup) {
     return Boolean(
-      popup && (safeMatches5(popup, ".el-select-dropdown.is-multiple") || popup.querySelector?.(".el-select-dropdown.is-multiple"))
+      popup && (safeMatches6(popup, ".el-select-dropdown.is-multiple") || popup.querySelector?.(".el-select-dropdown.is-multiple"))
     );
   }
   function elementIsSearchable(info, searchInput) {
@@ -7448,7 +7440,7 @@
     );
   }
   function elementCascaderActive(node) {
-    return safeMatches5(node, ".el-cascader-node.is-active");
+    return safeMatches6(node, ".el-cascader-node.is-active");
   }
   function isElementCascaderBranch(node) {
     return Boolean(
@@ -7460,7 +7452,7 @@
     return node.querySelector?.(':scope > .el-radio input.el-radio__original[type="radio"]') || null;
   }
   function isElementCascaderStrictRadioInput(el) {
-    return safeMatches5(el, ELEMENT_STRICT_RADIO_SELECTOR);
+    return safeMatches6(el, ELEMENT_STRICT_RADIO_SELECTOR);
   }
   function hasElementCascaderHoverZone(activation) {
     return Boolean(
@@ -7512,9 +7504,9 @@
     detect(node) {
       if (!isElementNode(node)) return null;
       if (isForbiddenControl(node, { includeDisabled: false })) return null;
-      if (safeClosest4(node, ELEMENT_POPUP_CONTAINERS)) return null;
+      if (safeClosest5(node, ELEMENT_POPUP_CONTAINERS)) return null;
       const candidates = [];
-      const dateRoot = safeClosest4(node, ELEMENT_DATE_PICKER_SELECTOR);
+      const dateRoot = safeClosest5(node, ELEMENT_DATE_PICKER_SELECTOR);
       if (dateRoot) {
         candidates.push({
           root: dateRoot,
@@ -7525,12 +7517,12 @@
           pickerType: "element"
         });
       }
-      const selectRoot = safeClosest4(node, ELEMENT_ROOTS) || safeClosest4(node, ELEMENT_SELECT_WRAPPER);
+      const selectRoot = safeClosest5(node, ELEMENT_ROOTS) || safeClosest5(node, ELEMENT_SELECT_WRAPPER);
       if (selectRoot) {
-        const isCascader = safeMatches5(selectRoot, ELEMENT_CASCADER_ROOT);
-        const combo = safeMatches5(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const isCascader = safeMatches6(selectRoot, ELEMENT_CASCADER_ROOT);
+        const combo = safeMatches6(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
         const multiple = Boolean(
-          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches5(selectRoot, ".el-select--multiple") || Boolean(selectRoot.querySelector(".el-select__tags, .el-select__selection .el-tag")))
+          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches6(selectRoot, ".el-select--multiple") || Boolean(selectRoot.querySelector(".el-select__tags, .el-select__selection .el-tag")))
         );
         candidates.push({
           root: selectRoot,
@@ -7563,7 +7555,7 @@
         return inputs.map((input2) => trimText(input2.value)).filter(Boolean);
       }
       const input = root.querySelector('input:not([type="hidden"])');
-      const combo = safeMatches5(root, '[role="combobox"]') ? root : root.querySelector('[role="combobox"]') || input || root;
+      const combo = safeMatches6(root, '[role="combobox"]') ? root : root.querySelector('[role="combobox"]') || input || root;
       return elementSelectedValues(
         {
           root,
@@ -7573,7 +7565,7 @@
           multiple: detection.multiple
         },
         {
-          shown: env.shown || defaultShown4,
+          shown: env.shown || defaultShown5,
           ownedPopup: env.ownedPopup || null,
           helpers: env.helpers || null
         }
@@ -7581,7 +7573,7 @@
     },
     matchesPopup(popup) {
       if (!isElementNode(popup)) return false;
-      return safeMatches5(popup, `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}, .el-popper`);
+      return safeMatches6(popup, `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}, .el-popper`);
     },
     parseCalendarView(popup, _detection, env = {}) {
       return parseElementCalendarView(popup, env);
@@ -7651,7 +7643,7 @@
   var ARCO_POPUP_CONTAINERS = `${ARCO_POPUPS}, ${ARCO_DATE_POPUPS}`;
   var ARCO_VALUE_SELECTOR = ".arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value";
   var DEFAULT_COLLAPSED_TAG3 = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-  function safeMatches6(node, selector) {
+  function safeMatches7(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;
     try {
       return Boolean(node.matches(selector));
@@ -7659,7 +7651,7 @@
       return false;
     }
   }
-  function safeClosest5(node, selector) {
+  function safeClosest6(node, selector) {
     if (!node || typeof node.closest !== "function" || !selector) return null;
     try {
       return node.closest(selector);
@@ -7667,7 +7659,7 @@
       return null;
     }
   }
-  function defaultShown5(node) {
+  function defaultShown6(node) {
     for (let current = node; current; current = current.parentElement) {
       if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
       const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
@@ -7677,7 +7669,7 @@
   }
   function isArcoDateDisabled(root, node) {
     if (isDisabledControl(root) || isDisabledControl(node)) return true;
-    if (safeMatches6(root, ".arco-picker-disabled") || Boolean(safeClosest5(node, ".arco-picker-disabled"))) {
+    if (safeMatches7(root, ".arco-picker-disabled") || Boolean(safeClosest6(node, ".arco-picker-disabled"))) {
       return true;
     }
     const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
@@ -7685,7 +7677,7 @@
   }
   function isArcoSelectDisabled(root, node) {
     if (isDisabledControl(root) || isDisabledControl(node)) return true;
-    if (safeMatches6(root, ARCO_DISABLED_ROOT_SELECTOR) || Boolean(safeClosest5(node, ARCO_DISABLED_ROOT_SELECTOR))) {
+    if (safeMatches7(root, ARCO_DISABLED_ROOT_SELECTOR) || Boolean(safeClosest6(node, ARCO_DISABLED_ROOT_SELECTOR))) {
       return true;
     }
     if (root.querySelector?.(":scope > .arco-select-view-disabled, :scope > .arco-cascader-view-disabled")) {
@@ -7706,9 +7698,9 @@
     return node?.querySelector?.(ARCO_CASCADER_LABEL_SELECTOR) || node;
   }
   function arcoCascaderActive(node) {
-    return safeMatches6(node, ".arco-cascader-list-item-active");
+    return safeMatches7(node, ".arco-cascader-list-item-active");
   }
-  function arcoMultiTags(root, shown = defaultShown5, isCollapsedTag = null) {
+  function arcoMultiTags(root, shown = defaultShown6, isCollapsedTag = null) {
     if (!root?.isConnected) return null;
     const collapsed = isCollapsedTag || ((tag) => !tag.remove && DEFAULT_COLLAPSED_TAG3.test(tag.text));
     const tags = Array.from(root.querySelectorAll(".arco-select-view-tag")).filter(shown).map((node) => ({
@@ -7718,7 +7710,7 @@
     })).filter((tag) => tag.text);
     return tags.some(collapsed) ? null : tags;
   }
-  function arcoSelectedValues(root, { cascade = false, shown = defaultShown5 } = {}) {
+  function arcoSelectedValues(root, { cascade = false, shown = defaultShown6 } = {}) {
     if (!root?.isConnected) return null;
     const values = Array.from(root.querySelectorAll(ARCO_VALUE_SELECTOR)).filter(shown).map((node) => trimText(node.textContent)).filter(Boolean);
     if (!values.length) return [];
@@ -7744,9 +7736,9 @@
     detect(node) {
       if (!isElementNode(node)) return null;
       if (isForbiddenControl(node, { includeDisabled: false })) return null;
-      if (safeClosest5(node, ARCO_POPUP_CONTAINERS)) return null;
+      if (safeClosest6(node, ARCO_POPUP_CONTAINERS)) return null;
       const candidates = [];
-      const dateRoot = safeClosest5(node, ARCO_DATE_PICKER_SELECTOR);
+      const dateRoot = safeClosest6(node, ARCO_DATE_PICKER_SELECTOR);
       if (dateRoot) {
         candidates.push({
           root: dateRoot,
@@ -7757,12 +7749,12 @@
           pickerType: "arco"
         });
       }
-      const selectRoot = safeClosest5(node, ARCO_ROOTS) || safeClosest5(node, ARCO_SELECT_VIEW);
+      const selectRoot = safeClosest6(node, ARCO_ROOTS) || safeClosest6(node, ARCO_SELECT_VIEW);
       if (selectRoot) {
-        const isCascader = safeMatches6(selectRoot, ARCO_CASCADER_ROOT);
-        const combo = safeMatches6(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const isCascader = safeMatches7(selectRoot, ARCO_CASCADER_ROOT);
+        const combo = safeMatches7(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
         const multiple = Boolean(
-          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches6(selectRoot, ".arco-select-multiple, .arco-select-view-multiple") || Boolean(selectRoot.querySelector(".arco-select-view-multiple, .arco-select-view-tag")))
+          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches7(selectRoot, ".arco-select-multiple, .arco-select-view-multiple") || Boolean(selectRoot.querySelector(".arco-select-view-multiple, .arco-select-view-tag")))
         );
         candidates.push({
           root: selectRoot,
@@ -7795,12 +7787,12 @@
       }
       return arcoSelectedValues(root, {
         cascade: detection.kind === "cascader",
-        shown: env.shown || defaultShown5
+        shown: env.shown || defaultShown6
       });
     },
     matchesPopup(popup) {
       if (!isElementNode(popup)) return false;
-      return safeMatches6(popup, ARCO_POPUP_CONTAINERS);
+      return safeMatches7(popup, ARCO_POPUP_CONTAINERS);
     },
     parseCalendarView(popup, _detection, env = {}) {
       return parseArcoCalendarView(popup, env);
@@ -7822,31 +7814,1543 @@
     }
   });
 
+  // src/controls/drivers/layui.js
+  var layui_exports = {};
+  __export(layui_exports, {
+    LAYUI_DIALOG_SELECTORS: () => LAYUI_DIALOG_SELECTORS,
+    LAYUI_DISABLED_OPTION_SELECTOR: () => LAYUI_DISABLED_OPTION_SELECTOR,
+    LAYUI_DISABLED_ROOT_SELECTOR: () => LAYUI_DISABLED_ROOT_SELECTOR,
+    LAYUI_OPTION_SELECTOR: () => LAYUI_OPTION_SELECTOR,
+    LAYUI_POPUP_SELECTOR: () => LAYUI_POPUP_SELECTOR,
+    LAYUI_SELECT_ROOT: () => LAYUI_SELECT_ROOT,
+    isLayuiDisabled: () => isLayuiDisabled,
+    isLayuiOptionDisabled: () => isLayuiOptionDisabled,
+    layuiDriver: () => layuiDriver,
+    layuiOptionNodes: () => layuiOptionNodes,
+    layuiPopup: () => layuiPopup,
+    layuiSelectedTexts: () => layuiSelectedTexts
+  });
+  var LAYUI_SELECT_ROOT = ".layui-form-select";
+  var LAYUI_OPTION_SELECTOR = "dd:not(.layui-select-tips)";
+  var LAYUI_DISABLED_ROOT_SELECTOR = ".layui-select-disabled";
+  var LAYUI_DISABLED_OPTION_SELECTOR = ".layui-disabled";
+  var LAYUI_DIALOG_SELECTORS = ".layui-layer";
+  var LAYUI_POPUP_SELECTOR = ".layui-form-select > dl";
+  function isLayuiDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches(root, `${LAYUI_DISABLED_ROOT_SELECTOR}, ${LAYUI_DISABLED_OPTION_SELECTOR}`) || Boolean(safeClosest(node, `${LAYUI_DISABLED_ROOT_SELECTOR}, ${LAYUI_DISABLED_OPTION_SELECTOR}`))) {
+      return true;
+    }
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled || input.classList.contains("layui-disabled"));
+  }
+  function layuiPopup(root, visible) {
+    const list = root?.querySelector?.(":scope > dl") || null;
+    if (!list) return null;
+    return typeof visible === "function" ? visible(list) ? list : null : list;
+  }
+  function layuiOptionNodes(popup) {
+    if (!popup?.querySelectorAll) return [];
+    return Array.from(popup.querySelectorAll(LAYUI_OPTION_SELECTOR));
+  }
+  function isLayuiOptionDisabled(node) {
+    return Boolean(
+      node?.classList?.contains("layui-disabled") || node?.getAttribute?.("aria-disabled") === "true" || node?.disabled
+    );
+  }
+  function layuiSelectedTexts(root, el, helpers = null) {
+    if (!root?.isConnected) return null;
+    const input = el?.tagName === "INPUT" ? el : root.querySelector('.layui-select-title input:not([type="hidden"]), input:not([type="hidden"])');
+    const value = input ? trim(input.value) : "";
+    if (!value || helpers?.isPlaceholderOption?.(value)) return [];
+    return [value];
+  }
+  var layuiDriver = Object.freeze({
+    id: "layui",
+    kinds: Object.freeze(["custom-select"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest(node, LAYUI_POPUP_SELECTOR)) return null;
+      const root = safeClosest(node, LAYUI_SELECT_ROOT);
+      if (!root) return null;
+      return {
+        root,
+        kind: "custom-select",
+        evidence: "owned-structure",
+        disabled: isLayuiDisabled(root, node),
+        multiple: false
+      };
+    },
+    describe(detection) {
+      return {
+        library: "layui",
+        root: detection.root,
+        kind: detection.kind,
+        cascade: false,
+        multiple: false
+      };
+    },
+    read(detection, env = {}) {
+      if (!detection?.root?.isConnected) return null;
+      return layuiSelectedTexts(detection.root, null, env.helpers || null);
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches(popup, LAYUI_POPUP_SELECTOR);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isLayuiDisabled(detection.root, detection.root)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
+  // src/controls/drivers/boss.js
+  var boss_exports = {};
+  __export(boss_exports, {
+    BOSS_CALENDAR: () => BOSS_CALENDAR,
+    BOSS_CASCADER_LABEL_SELECTOR: () => BOSS_CASCADER_LABEL_SELECTOR,
+    BOSS_CASCADER_MENU_SELECTOR: () => BOSS_CASCADER_MENU_SELECTOR,
+    BOSS_CASCADER_NODE_SELECTOR: () => BOSS_CASCADER_NODE_SELECTOR,
+    BOSS_CASCADER_ROOT: () => BOSS_CASCADER_ROOT,
+    BOSS_CASCADER_SCOPED_ROOT: () => BOSS_CASCADER_SCOPED_ROOT,
+    BOSS_CASCADE_POPUP: () => BOSS_CASCADE_POPUP,
+    BOSS_DATE_PICKER_SELECTOR: () => BOSS_DATE_PICKER_SELECTOR,
+    BOSS_DISABLED_OPTION_SELECTOR: () => BOSS_DISABLED_OPTION_SELECTOR,
+    BOSS_DISABLED_ROOT_SELECTOR: () => BOSS_DISABLED_ROOT_SELECTOR,
+    BOSS_FLOATING_LAYERS: () => BOSS_FLOATING_LAYERS,
+    BOSS_LOCKED_ITEM_SELECTOR: () => BOSS_LOCKED_ITEM_SELECTOR,
+    BOSS_OPTION_SELECTOR: () => BOSS_OPTION_SELECTOR,
+    BOSS_POPUP: () => BOSS_POPUP,
+    BOSS_POPUP_TRANSFER: () => BOSS_POPUP_TRANSFER,
+    BOSS_SEARCH_INPUT_SELECTOR: () => BOSS_SEARCH_INPUT_SELECTOR,
+    BOSS_SELECTION_INPUT_SELECTOR: () => BOSS_SELECTION_INPUT_SELECTOR,
+    BOSS_SELECT_ROOT: () => BOSS_SELECT_ROOT,
+    BOSS_SELECT_STRUCTURED: () => BOSS_SELECT_STRUCTURED,
+    bossCalendar: () => bossCalendar,
+    bossDriver: () => bossDriver,
+    bossOption: () => bossOption,
+    bossOptionNodes: () => bossOptionNodes,
+    bossPopup: () => bossPopup,
+    bossSchoolRegion: () => bossSchoolRegion,
+    bossSelectLoading: () => bossSelectLoading,
+    bossSelectedTexts: () => bossSelectedTexts,
+    bossSelection: () => bossSelection,
+    bossValueInput: () => bossValueInput,
+    isBossCampusHost: () => isBossCampusHost,
+    isBossCascaderDisabled: () => isBossCascaderDisabled,
+    isBossDateDisabled: () => isBossDateDisabled,
+    isBossLockedFormItem: () => isBossLockedFormItem,
+    isBossOptionDisabled: () => isBossOptionDisabled,
+    isBossSelectDisabled: () => isBossSelectDisabled,
+    isBossSelectOpen: () => isBossSelectOpen,
+    pickBossDate: () => pickBossDate
+  });
+  var BOSS_SELECT_ROOT = ".ui-select";
+  var BOSS_SELECT_STRUCTURED = ".ui-select:has(> .ui-select-selection)";
+  var BOSS_CASCADER_ROOT = ".ui-cascader2";
+  var BOSS_CASCADER_SCOPED_ROOT = "form.ui-form .form-item .ui-cascader2";
+  var BOSS_DATE_PICKER_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month";
+  var BOSS_POPUP = ".ui-select-dropdown";
+  var BOSS_POPUP_TRANSFER = '.ui-select-dropdown-transfer[data-transfer="true"]';
+  var BOSS_CALENDAR = ".ui-picker-panel.ui-date-picker.ui-popper";
+  var BOSS_CASCADE_POPUP = ".ui-cascader2__dropdown";
+  var BOSS_FLOATING_LAYERS = `${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE_POPUP}`;
+  var BOSS_OPTION_SELECTOR = ".ui-dropdown-list .ui-select-item";
+  var BOSS_CASCADER_MENU_SELECTOR = ".ui-cascader2-menu__list";
+  var BOSS_CASCADER_NODE_SELECTOR = ".ui-cascader2-node";
+  var BOSS_CASCADER_LABEL_SELECTOR = ".ui-cascader2-node__label";
+  var BOSS_SEARCH_INPUT_SELECTOR = "input.ui-select-input, .select-dropdown-search input";
+  var BOSS_SELECTION_INPUT_SELECTOR = ".ui-select-selection input.ui-select-input";
+  var BOSS_DISABLED_ROOT_SELECTOR = ".ui-select-disabled";
+  var BOSS_DISABLED_OPTION_SELECTOR = ".ui-select-item-disabled";
+  var BOSS_LOCKED_ITEM_SELECTOR = "form.ui-form .form-item.lock";
+  var BOSS_POPUP_CONTAINERS = `${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE_POPUP}`;
+  var BOSS_CAMPUS_HOST = "xiaoyuan.zhipin.com";
+  function isBossCampusHost(nodeOrHostname, env = {}) {
+    if (typeof env?.bossCampus === "boolean") return env.bossCampus;
+    const hostname = typeof nodeOrHostname === "string" ? nodeOrHostname : nodeOrHostname?.ownerDocument?.location?.hostname || "";
+    if (typeof env?.isBossCampus === "function") return Boolean(env.isBossCampus(hostname));
+    if (typeof globalThis !== "undefined" && typeof globalThis.ResumeProIsBossCampus === "function") {
+      return Boolean(globalThis.ResumeProIsBossCampus(hostname));
+    }
+    return hostname === BOSS_CAMPUS_HOST;
+  }
+  function isBossLockedFormItem(node, env = {}) {
+    return Boolean(isBossCampusHost(node, env) && safeClosest(node, BOSS_LOCKED_ITEM_SELECTOR));
+  }
+  function bossSelection(root) {
+    if (!root || typeof root.querySelectorAll !== "function") return null;
+    const selections = root.querySelectorAll(":scope > .ui-select-selection");
+    return selections.length === 1 ? selections[0] : null;
+  }
+  function bossValueInput(info) {
+    return info?.combo?.querySelector?.(':scope > input[type="hidden"]') || null;
+  }
+  function bossSchoolRegion(info) {
+    if (!safeMatches(info?.root, ".combo-input-container > .content > .ui-select")) return null;
+    return trim(
+      info.root.parentElement?.parentElement?.querySelector?.(":scope > .ui-dropmenu > .ui-dropmenu-label")?.textContent
+    );
+  }
+  function isBossSelectOpen(root) {
+    return Boolean(root?.classList?.contains("ui-select-visible"));
+  }
+  function isBossSelectDisabled(root, node, env = {}) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (isBossLockedFormItem(node || root, env)) return true;
+    if (root.classList.contains("ui-select-disabled") || Boolean(safeClosest(node, BOSS_DISABLED_ROOT_SELECTOR))) {
+      return true;
+    }
+    const input = bossSelection(root)?.querySelector("input.ui-select-input");
+    return Boolean(input && input.disabled);
+  }
+  function isBossCascaderDisabled(root, node, env = {}) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (isBossLockedFormItem(node || root, env)) return true;
+    if (safeMatches(root, ".is-disabled")) return true;
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isBossDateDisabled(root, node, env = {}) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (isBossLockedFormItem(node || root, env)) return true;
+    if (safeMatches(root, ".is-disabled")) return true;
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isBossControlDisabled(detection, env = {}) {
+    if (!detection?.root) return false;
+    if (detection.kind === "date") return isBossDateDisabled(detection.root, detection.root, env);
+    if (detection.kind === "cascader") return isBossCascaderDisabled(detection.root, detection.root, env);
+    return isBossSelectDisabled(detection.root, detection.root, env);
+  }
+  function bossSelectedTexts(info, shown = defaultShown) {
+    if (!info?.root?.isConnected) return null;
+    if (info.cascade) {
+      const input2 = info.el?.tagName === "INPUT" ? info.el : info.root.querySelector('input:not([type="hidden"])');
+      return trim(input2?.value).split(/\s*[/／>→]\s*/).filter(Boolean);
+    }
+    const combo = info.combo || bossSelection(info.root);
+    if (!combo) return [];
+    const labels = Array.from(combo.querySelectorAll(".ui-select-selected-value")).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
+    if (labels.length) return labels;
+    const input = combo.querySelector("input.ui-select-input");
+    const hidden = combo.querySelector(':scope > input[type="hidden"]');
+    return input && trim(input.value) && hidden?.value ? [trim(input.value)] : [];
+  }
+  function bossPopup(info, h, staleLayer = () => false) {
+    if (info.cascade ? info.combo.getAttribute("aria-expanded") !== "true" : !isBossSelectOpen(info.root)) {
+      return null;
+    }
+    const selector = info.cascade ? BOSS_CASCADE_POPUP : BOSS_POPUP;
+    const owner = info.cascade ? BOSS_CASCADER_ROOT : BOSS_SELECT_ROOT;
+    const local = Array.from(info.root.querySelectorAll(selector)).filter(
+      (node) => safeClosest(node, owner) === info.root && h.visible(node)
+    );
+    const nearby = (node) => {
+      const a = info.combo.getBoundingClientRect();
+      const b = node.getBoundingClientRect();
+      return a.width > 0 && b.width > 0 && a.left < b.right && a.right > b.left && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 24;
+    };
+    const transferred = info.cascade ? selector : BOSS_POPUP_TRANSFER;
+    const layers = local.length ? local : Array.from(info.el.ownerDocument.querySelectorAll(transferred)).filter(
+      (node) => !safeClosest(node, owner) && h.visible(node) && !staleLayer(node, info) && nearby(node)
+    );
+    return layers.length > 1 ? { reason: "ambiguous_popup" } : layers.length === 1 ? { popup: layers[0] } : null;
+  }
+  function bossOptionNodes(popup, info, level) {
+    if (info.cascade) {
+      const column = Array.from(popup.querySelectorAll(BOSS_CASCADER_MENU_SELECTOR))[level];
+      return column ? Array.from(column.querySelectorAll(BOSS_CASCADER_NODE_SELECTOR)) : [];
+    }
+    return Array.from(popup.querySelectorAll(BOSS_OPTION_SELECTOR));
+  }
+  function isBossOptionDisabled(node) {
+    return Boolean(node?.classList?.contains("ui-select-item-disabled"));
+  }
+  function bossSelectLoading(popup, h) {
+    return Array.from(popup.querySelectorAll(".ui-dropdown-loading")).some(h.visible);
+  }
+  function bossOption(list, value, label, helpers) {
+    const exact = sameOption(list, value, helpers);
+    if (exact.reason !== "no_option_match") return exact;
+    const education = list.filter(
+      (option) => !option.disabled && helpers.bossEducationOptionMatches(option.text, value, label)
+    );
+    if (education.length) return education.length === 1 ? { option: education[0] } : { reason: "ambiguous_option" };
+    if (/^英语(?:能力)?等级$/.test(label)) {
+      const level = helpers.cetLevel(trim(value).replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*分?\s*[）)]$/, ""));
+      if (level) {
+        const hits = list.filter((option) => !option.disabled && helpers.cetLevel(option.text) === level);
+        if (hits.length) return hits.length === 1 ? { option: hits[0] } : { reason: "ambiguous_option" };
+      }
+    }
+    return exact;
+  }
+  function bossCalendar(info, h, staleLayer = () => false) {
+    const local = Array.from(info.root.querySelectorAll(BOSS_CALENDAR)).filter(h.visible);
+    if (local.length) return local.length === 1 ? local[0] : null;
+    const a = info.el.getBoundingClientRect();
+    const near = Array.from(info.el.ownerDocument.querySelectorAll(BOSS_CALENDAR)).filter((node) => {
+      if (!h.visible(node) || staleLayer(node, info) || safeClosest(node, ".ui-date-editor")) return false;
+      const b = node.getBoundingClientRect();
+      if (a.width <= 0 || b.width <= 0) return false;
+      const alignedX = a.left < b.right && a.right > b.left;
+      const alignedY = a.top < b.bottom && a.bottom > b.top;
+      return alignedX && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 24 || alignedY && Math.min(Math.abs(a.right - b.left), Math.abs(a.left - b.right)) <= 24;
+    });
+    return near.length === 1 ? near[0] : null;
+  }
+  async function pickBossDate(ctx, raw, h, deps = {}) {
+    const el = ctx.el;
+    const root = isBossCampusHost(el, deps) ? safeClosest(el, BOSS_DATE_PICKER_SELECTOR) : null;
+    if (!root) return { reason: "unsupported_control" };
+    const info = {
+      el,
+      root,
+      library: "boss-date",
+      before: ctx.popupsBeforeFocus || deps.shownLayers(el.ownerDocument, h.visible, true)
+    };
+    if (!bossCalendar(info, h, deps.staleLayer)) {
+      const reason = h.click(el, ctx);
+      if (reason) return { reason };
+      const stopped = h.stop(ctx, true);
+      if (stopped) return { reason: stopped };
+      h.focus(el);
+    }
+    const opened = await h.waitUntil(
+      ctx,
+      el.ownerDocument.documentElement,
+      () => bossCalendar(info, h, deps.staleLayer),
+      Boolean,
+      1500
+    );
+    if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+    const layer = opened.value;
+    const outcome = await deps.pickDate(ctx, raw, h, layer, info);
+    if (outcome.reason && !h.stop(ctx)) await deps.leaveCalendar(ctx, el, root, layer, h);
+    return outcome;
+  }
+  function pickNarrowestCandidate4(candidates) {
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+    const narrowest = candidates.find(
+      (candidate) => candidates.every(
+        (other) => other === candidate || other.root !== candidate.root && other.root.contains(candidate.root)
+      )
+    );
+    return narrowest || candidates[0];
+  }
+  var bossDriver = Object.freeze({
+    id: "boss",
+    kinds: Object.freeze(["custom-select", "cascader", "date"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node, env = {}) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest(node, BOSS_POPUP_CONTAINERS)) return null;
+      const candidates = [];
+      const onBossCampus = isBossCampusHost(node, env);
+      if (onBossCampus) {
+        const dateRoot = safeClosest(node, BOSS_DATE_PICKER_SELECTOR);
+        if (dateRoot) {
+          candidates.push({
+            root: dateRoot,
+            kind: "date",
+            evidence: "owned-structure",
+            disabled: isBossDateDisabled(dateRoot, node, env),
+            multiple: false,
+            pickerType: "boss"
+          });
+        }
+        const cascadeRoot = safeClosest(node, BOSS_CASCADER_SCOPED_ROOT);
+        if (cascadeRoot) {
+          candidates.push({
+            root: cascadeRoot,
+            kind: "cascader",
+            evidence: "owned-structure",
+            disabled: isBossCascaderDisabled(cascadeRoot, node, env),
+            multiple: Boolean(cascadeRoot.querySelector(".ui-cascader2__tags"))
+          });
+        }
+      }
+      const selectRoot = safeClosest(node, BOSS_SELECT_ROOT);
+      if (selectRoot && bossSelection(selectRoot)) {
+        candidates.push({
+          root: selectRoot,
+          kind: "custom-select",
+          evidence: "owned-structure",
+          disabled: isBossSelectDisabled(selectRoot, node, env),
+          multiple: selectRoot.classList.contains("ui-select-multiple")
+        });
+      }
+      return pickNarrowestCandidate4(candidates);
+    },
+    describe(detection) {
+      const isDate = detection.kind === "date";
+      return {
+        library: "boss",
+        root: detection.root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple,
+        pickerType: isDate ? "boss" : ""
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection?.root;
+      if (!root?.isConnected) return null;
+      if (detection.kind === "date") {
+        const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+        return inputs.map((input) => trim(input.value)).filter(Boolean);
+      }
+      const el = root.querySelector('input:not([type="hidden"])') || root;
+      const combo = detection.kind === "cascader" ? el : bossSelection(root) || el;
+      return bossSelectedTexts(
+        { root, el, combo, cascade: detection.kind === "cascader", multiple: detection.multiple },
+        env.shown || defaultShown
+      );
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches(popup, BOSS_POPUP_CONTAINERS);
+    },
+    parseCalendarView(popup, _detection, env = {}) {
+      return parseCalendarView(popup, env);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isBossControlDisabled(detection, env)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
+  // src/controls/drivers/ud.js
+  var ud_exports = {};
+  __export(ud_exports, {
+    UD_DISABLED_ROOT_SELECTOR: () => UD_DISABLED_ROOT_SELECTOR,
+    UD_DISABLED_SELECTOR_CHILD: () => UD_DISABLED_SELECTOR_CHILD,
+    UD_DROPDOWN: () => UD_DROPDOWN,
+    UD_ITEM: () => UD_ITEM,
+    UD_ROOT: () => UD_ROOT,
+    isUdDisabled: () => isUdDisabled,
+    isUdFreeText: () => isUdFreeText,
+    isUdMultiple: () => isUdMultiple,
+    isUdOption: () => isUdOption,
+    isUdSelect: () => isUdSelect,
+    udDriver: () => udDriver,
+    udMultiTags: () => udMultiTags,
+    udOptions: () => udOptions,
+    udPopup: () => udPopup,
+    udSelectedValues: () => udSelectedValues
+  });
+  var UD_ROOT = ".ud__select";
+  var UD_DROPDOWN = ".ud__select__dropdown";
+  var UD_ITEM = ".ud__select__list__item";
+  var UD_DISABLED_ROOT_SELECTOR = ".ud__select-disabled";
+  var UD_DISABLED_SELECTOR_CHILD = ":scope > .ud__select__selector-disabled";
+  var DEFAULT_COLLAPSED_TAG4 = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+  var DEFAULT_EMPTY = /^(?:暂无数据|无匹配数据|没有数据|无数据|这里什么都没有|暂无搜索结果|加载中|搜索中|no data|no results?|loading)/i;
+  var DEFAULT_ACTION = /^(?:确定|确认|完成|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
+  function isUdSelect(info) {
+    return Boolean(safeMatches(info?.root, UD_ROOT) || safeClosest(info?.el, UD_ROOT));
+  }
+  function isUdMultiple(root) {
+    return Boolean(
+      safeMatches(root, UD_ROOT) && (safeMatches(root, ".ud__select-multiple") || Boolean(root.querySelector(".ud__select__selector-multiple")))
+    );
+  }
+  function isUdDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches(root, UD_DISABLED_ROOT_SELECTOR) || Boolean(safeClosest(node, `${UD_DISABLED_ROOT_SELECTOR}, .ud__select__selector-disabled`)) || Boolean(root.querySelector?.(UD_DISABLED_SELECTOR_CHILD))) {
+      return true;
+    }
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isUdFreeText(info, el) {
+    return Boolean(
+      isUdSelect(info) && !info.multiple && !info.cascade && safeClosest(el, ".ud__input") && !info.root?.querySelector?.(".ud__select__selector") && (info.root?.querySelectorAll?.('input:not([type="hidden"])').length ?? 0) <= 1
+    );
+  }
+  function udMultiTags(root, shown = defaultShown, isCollapsedTag = null) {
+    if (!root?.isConnected) return null;
+    const collapsed = isCollapsedTag || ((tag) => !tag.remove && DEFAULT_COLLAPSED_TAG4.test(tag.text));
+    const holder = root.querySelector(".ud__select__selector") || root;
+    const rest = holder.querySelector(".ud__overflow__rest, .ud__select__selector__rest");
+    if (rest && shown(rest) && parseFloat(rest.ownerDocument?.defaultView?.getComputedStyle?.(rest)?.opacity ?? "1") !== 0 && /^\+\s*\d/.test(trim(rest.textContent))) {
+      return null;
+    }
+    const found = Array.from(
+      holder.querySelectorAll(".ud__tag, .ud__select__selector__tag, .ud__select__selector__selectItem")
+    ).filter((node) => !safeClosest(node, UD_DROPDOWN) && shown(node));
+    const outer = found.filter((node) => !found.some((other) => other !== node && other.contains(node)));
+    const tags = outer.map((node) => {
+      const remove = node.querySelector(
+        '.ud__tag__close, .ud__select__selector__tag__close, .ud__tag__close-icon, [class*="close" i]'
+      );
+      const textEl = node.querySelector(
+        ".ud__tag__content, .ud__tag__text, .ud__select__selector__tag__content, .ud__textOverflow"
+      );
+      const text = trim(
+        textEl ? textEl.textContent : Array.from(node.childNodes).filter((child) => !remove || child !== remove && !child.contains?.(remove)).map((child) => child.textContent).join("")
+      );
+      return { node, text, remove };
+    }).filter((tag) => tag.text);
+    return tags.some(collapsed) ? null : tags;
+  }
+  function isUdOption(info, option, h) {
+    if (!isUdSelect(info)) return false;
+    const row = safeClosest(option.node, UD_ITEM) || option.node?.querySelector?.(UD_ITEM);
+    return Boolean(safeClosest(row, UD_DROPDOWN) && h.visible(row) && trim(row.textContent) === option.full);
+  }
+  function udPopup(info, h, staleLayer = () => false) {
+    if (!isUdSelect(info)) return null;
+    const doc = info.el.ownerDocument;
+    const local = Array.from(info.root.querySelectorAll(UD_DROPDOWN)).filter(
+      (node) => safeClosest(node, UD_ROOT) === info.root && h.visible(node) && !staleLayer(node, info)
+    );
+    if (local.length) {
+      const outer2 = local.filter((node) => !local.some((other) => other !== node && other.contains(node)));
+      return outer2.length > 1 ? { reason: "ambiguous_popup" } : outer2.length === 1 ? { popup: outer2[0], layer: outer2[0] } : null;
+    }
+    const c = info.root.getBoundingClientRect();
+    const near = (node) => {
+      const r = node.getBoundingClientRect();
+      return r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
+    };
+    const fresh = Array.from(doc.querySelectorAll(UD_DROPDOWN)).filter(
+      (node) => !safeClosest(node, UD_ROOT) && h.visible(node) && !info.before?.has(node) && !staleLayer(node, info)
+    );
+    const outer = fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
+    if (!outer.length) return null;
+    const nearby = outer.filter(near);
+    const picked = nearby.length ? nearby : outer;
+    return picked.length > 1 ? { reason: "ambiguous_popup" } : picked.length === 1 ? { popup: picked[0], layer: picked[0] } : null;
+  }
+  function udOptions(popup, h, { emptyPattern = DEFAULT_EMPTY, actionPattern = DEFAULT_ACTION } = {}) {
+    const items = Array.from(popup.querySelectorAll(UD_ITEM)).filter(
+      (node) => h.visible(node) && trim(node.textContent)
+    );
+    return items.map((node) => {
+      const full = trim(node.textContent);
+      const disabled = node.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(node.getAttribute("class") || "")) || Boolean(node.querySelector("input[disabled]"));
+      const label = node.querySelector(".ud__textOverflow") || node;
+      return {
+        node,
+        target: clickTarget(label, (el) => Boolean(trim(el.textContent))),
+        mark: null,
+        ...splitBilingualSlashLabel(full),
+        value: node.getAttribute("data-value") ?? full,
+        full,
+        disabled
+      };
+    }).filter((option) => !emptyPattern.test(option.full) && !actionPattern.test(option.full));
+  }
+  function udSelectedValues(root, el, { multiple = false, shown = defaultShown, collapsedTag = null, helpers = null } = {}) {
+    if (!root?.isConnected) return null;
+    if (multiple) {
+      const tags = udMultiTags(root, shown, collapsedTag);
+      return tags ? tags.map((tag) => tag.text) : null;
+    }
+    const input = el?.tagName === "INPUT" ? el : root.querySelector('input:not([type="hidden"])');
+    const text = trim(input?.value) || shownText(root, input || root, { shown, extraSkipSelector: UD_DROPDOWN });
+    if (!text || helpers?.isPlaceholderOption?.(text) || text === trim(input?.getAttribute?.("placeholder"))) {
+      return [];
+    }
+    return [text];
+  }
+  var udDriver = Object.freeze({
+    id: "ud",
+    kinds: Object.freeze(["custom-select"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest(node, UD_DROPDOWN)) return null;
+      const root = safeClosest(node, UD_ROOT);
+      if (!root) return null;
+      return {
+        root,
+        kind: "custom-select",
+        evidence: "owned-structure",
+        disabled: isUdDisabled(root, node),
+        multiple: isUdMultiple(root)
+      };
+    },
+    describe(detection) {
+      return {
+        library: "ud",
+        root: detection.root,
+        kind: detection.kind,
+        cascade: false,
+        multiple: detection.multiple
+      };
+    },
+    read(detection, env = {}) {
+      if (!detection?.root?.isConnected) return null;
+      return udSelectedValues(detection.root, null, {
+        multiple: detection.multiple,
+        shown: env.shown || defaultShown,
+        helpers: env.helpers || null
+      });
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches(popup, UD_DROPDOWN);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isUdDisabled(detection.root, detection.root)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
+  // src/controls/drivers/aria.js
+  var aria_exports = {};
+  __export(aria_exports, {
+    ARIA_POPUP_ROLES: () => ARIA_POPUP_ROLES,
+    ARIA_QUERY_INPUT_SELECTOR: () => ARIA_QUERY_INPUT_SELECTOR,
+    ARIA_SIGNALS: () => ARIA_SIGNALS,
+    ARIA_WIRING: () => ARIA_WIRING,
+    ariaDriver: () => ariaDriver,
+    ariaOwnedPopup: () => ariaOwnedPopup,
+    ariaQueryInput: () => ariaQueryInput,
+    ariaSelectedTexts: () => ariaSelectedTexts,
+    ariaTreeOptionNodes: () => ariaTreeOptionNodes,
+    ariaTypeAheadInput: () => ariaTypeAheadInput,
+    hasAriaSignals: () => hasAriaSignals,
+    hasAriaWiring: () => hasAriaWiring,
+    isAriaDisabled: () => isAriaDisabled
+  });
+  var ARIA_SIGNALS = '[role="combobox"], [aria-haspopup]:not([aria-haspopup="false"]), [aria-controls], [aria-owns], [aria-autocomplete]';
+  var ARIA_WIRING = '[aria-haspopup]:not([aria-haspopup="false"]), [aria-controls], [aria-owns], [aria-expanded]';
+  var ARIA_POPUP_ROLES = '[role="listbox"], [role="tree"]';
+  var ARIA_QUERY_INPUT_SELECTOR = 'input[aria-autocomplete="list"], input[aria-autocomplete="both"], input[role="searchbox"], input[type="search"]';
+  var WIRED_HASPOPUP_VALUES = /* @__PURE__ */ new Set(["listbox", "tree", "menu", "true"]);
+  var NATIVE_REFUSED_TAGS = /* @__PURE__ */ new Set(["SELECT", "TEXTAREA", "A"]);
+  var NATIVE_REFUSED_INPUT_TYPES = /* @__PURE__ */ new Set(["radio", "checkbox"]);
+  function hasNonEmptyAttr(node, name) {
+    return Boolean(trim(node?.getAttribute?.(name)));
+  }
+  function hasSupportedPopupAttr(node) {
+    const value = trim(node?.getAttribute?.("aria-haspopup")).toLowerCase();
+    return WIRED_HASPOPUP_VALUES.has(value);
+  }
+  function hasExpandedAttr(node) {
+    const value = trim(node?.getAttribute?.("aria-expanded")).toLowerCase();
+    return value === "true" || value === "false";
+  }
+  function hasDirectWiring(node) {
+    if (!isElementNode(node)) return false;
+    return hasSupportedPopupAttr(node) || hasNonEmptyAttr(node, "aria-controls") || hasNonEmptyAttr(node, "aria-owns") || hasExpandedAttr(node);
+  }
+  function isAriaTriggerCandidate(node, target) {
+    if (!isElementNode(node)) return false;
+    const role = trim(node.getAttribute?.("role")).toLowerCase();
+    if (role === "combobox") return true;
+    if (hasSupportedPopupAttr(node)) return true;
+    if (node === target) {
+      const ac = trim(node.getAttribute?.("aria-autocomplete")).toLowerCase();
+      if (ac === "list" || ac === "both") return true;
+    }
+    return false;
+  }
+  function hasAriaSignals(root, el) {
+    return Boolean(
+      safeMatches(root, ARIA_SIGNALS) || safeMatches(el, ARIA_SIGNALS) || root?.querySelector?.(ARIA_SIGNALS)
+    );
+  }
+  function hasAriaWiring(root, el) {
+    return Boolean(
+      safeMatches(root, ARIA_WIRING) || safeMatches(el, ARIA_WIRING) || root?.querySelector?.(ARIA_WIRING)
+    );
+  }
+  function isAriaDisabled(root, combo, node) {
+    if (isDisabledControl(root) || isDisabledControl(combo) || isDisabledControl(node)) return true;
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function ariaOwnedPopup(info, visible, outerPopup = (node) => node) {
+    const sources = [info.combo, info.el, info.root, ...info.root.querySelectorAll("[aria-controls], [aria-owns]")];
+    const ids = new Set(
+      sources.flatMap(
+        (node) => `${node?.getAttribute?.("aria-controls") || ""} ${node?.getAttribute?.("aria-owns") || ""}`.split(/\s+/).filter(Boolean)
+      )
+    );
+    const escaped = (id) => id.replace(/[\u0000-\u001f\u007f"\\]/g, (character) => `\\${character.codePointAt(0).toString(16)} `);
+    const referenced = Array.from(ids).flatMap(
+      (id) => Array.from(info.el.ownerDocument.querySelectorAll(`[id="${escaped(id)}"]`))
+    );
+    const layers = Array.from(new Set(referenced.map(outerPopup).filter(visible)));
+    const owned = layers.filter(
+      (node) => !layers.some((other) => other !== node && other.contains(node) && !other.contains(info.root))
+    );
+    return { hasIds: ids.size > 0, popup: owned.length === 1 ? owned[0] : null, ambiguous: owned.length > 1 };
+  }
+  function ariaTreeOptionNodes(popup, info, level) {
+    const parent = level === 0 ? popup : info.pathNodes?.[level - 1];
+    if (!parent?.isConnected) return [];
+    return Array.from(parent.querySelectorAll('[role="treeitem"]')).filter((node) => {
+      const ancestor = node.parentElement?.closest?.('[role="treeitem"]');
+      return level === 0 ? !ancestor : ancestor === parent;
+    });
+  }
+  function ariaQueryInput(info, shown = defaultShown, extraSelector = "") {
+    if (info?.el?.tagName === "INPUT") return info.el;
+    if (info?.library !== "aria" || !info.root) return null;
+    const selector = extraSelector ? `${ARIA_QUERY_INPUT_SELECTOR}, ${extraSelector}` : ARIA_QUERY_INPUT_SELECTOR;
+    const inputs = Array.from(info.root.querySelectorAll(selector)).filter(
+      (input) => !input.readOnly && !input.disabled && shown(input)
+    );
+    return inputs.length === 1 ? inputs[0] : null;
+  }
+  function ariaTypeAheadInput(info, initiallyOwned, queryInputFn) {
+    const ariaInput = info?.library === "aria" && !info.cascade && initiallyOwned?.hasIds ? queryInputFn(info) : null;
+    return ariaInput && [info.combo, ariaInput].some((node) => ["list", "both"].includes(node?.getAttribute?.("aria-autocomplete"))) ? ariaInput : null;
+  }
+  function ariaSelectedTexts(info, { shown = defaultShown, helpers = null, extraSkipSelector = "" } = {}) {
+    const { root, el, combo, cascade = false } = info || {};
+    if (!root?.isConnected) return null;
+    const explicit = trim(combo?.getAttribute?.("aria-valuetext"));
+    if (explicit) return [explicit];
+    if (el?.tagName === "INPUT" && (!el.readOnly || info.requireCommitSignal)) {
+      const hidden = root.querySelectorAll('input[type="hidden"]');
+      if (hidden.length === 1) return hidden[0].value ? [String(hidden[0].value)] : [];
+      return el.value ? null : [];
+    }
+    const value = el?.tagName === "INPUT" ? trim(el.value) : el?.getAttribute?.("role") === "combobox" ? shownText(el, el, { ariaSelection: true, shown, extraSkipSelector }) : "";
+    if (!value || helpers?.isPlaceholderOption?.(value)) return [];
+    return cascade ? value.split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : [value];
+  }
+  function findWiredCombo(node) {
+    const body = node.ownerDocument?.body;
+    let current = node;
+    for (let depth = 0; current && current !== body && depth < 4; depth += 1, current = current.parentElement) {
+      if (current.tagName === "FORM" || current.tagName === "HTML") break;
+      if (isAriaTriggerCandidate(current, node)) {
+        if (isForbiddenControl(current, { includeDisabled: false })) return null;
+        if (NATIVE_REFUSED_TAGS.has(current.tagName) || safeClosest(current, "a[href], area[href]")) return null;
+        const wired = hasDirectWiring(current) || current !== node && hasDirectWiring(node);
+        if (!wired) return null;
+        return current;
+      }
+    }
+    return null;
+  }
+  var ariaDriver = Object.freeze({
+    id: "aria",
+    kinds: Object.freeze(["custom-select", "cascader"]),
+    tier: EVIDENCE_TIERS.WIRED_ARIA,
+    detect(node, env = {}) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (NATIVE_REFUSED_TAGS.has(node.tagName) || safeClosest(node, "a[href], area[href]")) return null;
+      if (node.tagName === "INPUT") {
+        const type = String(node.getAttribute?.("type") ?? node.type ?? "text").trim().toLowerCase();
+        if (NATIVE_REFUSED_INPUT_TYPES.has(type)) return null;
+      }
+      if (safeClosest(node, ARIA_POPUP_CONTENT)) return null;
+      const combo = findWiredCombo(node);
+      if (!combo) return null;
+      const root = isElementNode(env?.root) && env.root.contains(combo) ? env.root : combo;
+      const hasPopup = trim(combo.getAttribute?.("aria-haspopup") || node.getAttribute?.("aria-haspopup")).toLowerCase();
+      const isCascader = hasPopup === "tree";
+      const multiple = Boolean(
+        !isCascader && (combo.getAttribute?.("aria-multiselectable") === "true" || root.getAttribute?.("aria-multiselectable") === "true")
+      );
+      return {
+        root,
+        kind: isCascader ? "cascader" : "custom-select",
+        evidence: "wired-aria",
+        disabled: isAriaDisabled(root, combo, node),
+        multiple
+      };
+    },
+    describe(detection) {
+      return {
+        library: "aria",
+        root: detection.root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection?.root;
+      if (!root?.isConnected) return null;
+      const combo = safeMatches(root, '[role="combobox"]') ? root : root.querySelector('[role="combobox"]') || root;
+      const el = root.querySelector('input:not([type="hidden"])') || combo;
+      return ariaSelectedTexts(
+        { root, el, combo, cascade: detection.kind === "cascader", multiple: detection.multiple },
+        { shown: env.shown || defaultShown, helpers: env.helpers || null }
+      );
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches(popup, ARIA_POPUP_ROLES);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isAriaDisabled(detection.root, detection.root, detection.root)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
+  // src/controls/drivers/generic.js
+  var generic_exports = {};
+  __export(generic_exports, {
+    AUTOCOMPLETE_TOKEN: () => AUTOCOMPLETE_TOKEN,
+    BREADCRUMB_CLASS: () => BREADCRUMB_CLASS,
+    CHOICE_SELECTOR: () => CHOICE_SELECTOR,
+    DATE_VALUE: () => DATE_VALUE,
+    EXPAND_CAMEL: () => EXPAND_CAMEL,
+    EXPAND_CLASS: () => EXPAND_CLASS,
+    FLOATING_WORDS: () => FLOATING_WORDS,
+    GENERIC_ACTION: () => GENERIC_ACTION,
+    GENERIC_COUNTER: () => GENERIC_COUNTER,
+    GENERIC_EMPTY: () => GENERIC_EMPTY,
+    GENERIC_LOADING: () => GENERIC_LOADING,
+    GENERIC_NOISE: () => GENERIC_NOISE,
+    GENERIC_PROMPT: () => GENERIC_PROMPT,
+    GENERIC_RESULT_COUNT: () => GENERIC_RESULT_COUNT,
+    HC_INNER: () => HC_INNER,
+    HINT_ROLES: () => HINT_ROLES,
+    HINT_TOKEN: () => HINT_TOKEN,
+    LOADING_TOKEN: () => LOADING_TOKEN,
+    coverOf: () => coverOf,
+    dialogButton: () => dialogButton,
+    dialogMatch: () => dialogMatch,
+    dialogOptions: () => dialogOptions,
+    dialogTrigger: () => dialogTrigger,
+    dialogValueMatches: () => dialogValueMatches,
+    dismissPickerDialog: () => dismissPickerDialog,
+    genericDriver: () => genericDriver,
+    genericOptions: () => genericOptions,
+    genericPopupFrom: () => genericPopupFrom,
+    hcAlreadySelected: () => hcAlreadySelected,
+    hcDialogVisible: () => hcDialogVisible,
+    hcDialogs: () => hcDialogs,
+    hcSelectorBlockReason: () => hcSelectorBlockReason,
+    hcValue: () => hcValue,
+    hintLayer: () => hintLayer,
+    isGenericDisabled: () => isGenericDisabled,
+    layerWord: () => layerWord,
+    looksCalendar: () => looksCalendar,
+    neighbourQuestion: () => neighbourQuestion,
+    openPickerDialog: () => openPickerDialog,
+    pickDialog: () => pickDialog,
+    pickHcSelector: () => pickHcSelector,
+    pickYui: () => pickYui,
+    yuiBox: () => yuiBox
+  });
+  var GENERIC_EMPTY = /^(?:暂无数据|无匹配数据|没有数据|无数据|这里什么都没有|暂无搜索结果|加载中|搜索中|no data|no results?|loading)/i;
+  var GENERIC_LOADING = /^(?:加载中|搜索中|loading)/i;
+  var GENERIC_ACTION = /^(?:确定|确认|完成|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
+  var GENERIC_NOISE = /(?:^|[-_])(?:error|message|tip|tips|tooltip|help|hint|feedback)(?:$|[-_])/i;
+  var GENERIC_COUNTER = /^已选[\u4e00-\u9fff]{0,4}\s*\d+\s*\/\s*\d+$/;
+  var GENERIC_PROMPT = /^请(?:在|从)左(?:侧|边)选择/;
+  var GENERIC_RESULT_COUNT = /^搜索结果\s*\d+\s*个$/;
+  var BREADCRUMB_CLASS = /breadcrumb|(?:^|[\s_-])(?:label[-_]path|path[-_]item)(?:$|[\s_-])/i;
+  var LOADING_TOKEN = /(?:^|[-_])loading$/i;
+  var DATE_VALUE = /^\s*\d{4}\s*[-./年]\s*\d{1,2}/;
+  var EXPAND_CLASS = /(?:^|[-_\s])(?:arrow|caret)|(?:^|[-_\s])(?:expand|expandable|has-?children|submenu|postfix)(?:$|[-_\s])/i;
+  var EXPAND_CAMEL = /[a-z](?:Arrow|Caret|Expand)/;
+  var AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
+  var CHOICE_SELECTOR = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="radiogroup"], [class*="radio-group" i], [class*="radiogroup" i], [class*="checkbox-group" i]';
+  var HINT_ROLES = /* @__PURE__ */ new Set(["alert", "alertdialog", "tooltip", "status", "log"]);
+  var HINT_TOKEN = /(?:^|[-_])(?:explain|error|errors|invalid|validate|validation|warning|tooltip|tip|tips|message|help|hint|feedback)(?:$|[-_])/i;
+  var FLOATING_WORDS = [
+    "popper",
+    "popover",
+    "popup",
+    "dropdown",
+    "picker-panel",
+    "suggest",
+    "calendar",
+    "datepicker",
+    "date-picker"
+  ].map((word) => `[class*="${word}" i]`).join(", ");
+  var HC_INNER = ":scope > .component-container > .component-input-inner";
+  var GENERIC_DATE_TOKEN = /(?:^|[-_])(?:date-?picker|calendar-?picker|month-?picker|year-?picker)(?:$|[-_])/i;
+  var GENERIC_CASCADER_TOKEN = /(?:^|[-_])cascader(?:$|[-_])/i;
+  var GENERIC_SELECT_TOKEN = /(?:^|[-_])(?:select|selector|dropdown|treeselect|multiselect|combobox)(?:$|[-_])/i;
+  var NOT_GENERIC_SELECT_TOKEN = /^(?:user-)?select-(?:none|text|all|auto)$|(?:^|[-_])number-?picker(?:$|[-_])/i;
+  var GENERIC_REFUSED_TAGS = /* @__PURE__ */ new Set(["SELECT", "TEXTAREA", "A"]);
+  var GENERIC_REFUSED_INPUT_TYPES = /* @__PURE__ */ new Set([
+    "radio",
+    "checkbox",
+    "date",
+    "month",
+    "datetime-local",
+    "time",
+    "week",
+    "number",
+    "email",
+    "tel",
+    "url",
+    "range",
+    "color"
+  ]);
+  var POPUP_LEAVE_MS = 1e3;
+  function yuiBox(el, tag = el?.tagName) {
+    if (tag !== "INPUT" || !el?.classList?.contains("yui-ac-input")) return null;
+    const boxes = safeClosest(el, ".yui-ac")?.querySelectorAll(".yui-ac-container") || [];
+    return boxes.length === 1 ? boxes[0] : null;
+  }
+  function hcSelectorBlockReason(el) {
+    if (safeClosest(el, "hc-form-component.read-only") || safeMatches(el, "[disabled], [aria-disabled='true']") || Boolean(el?.querySelector?.(":scope > .component-container > .input-icon.ng-hide"))) {
+      return "control_disabled";
+    }
+    const opts = String(el?.getAttribute?.("options") || "");
+    if (safeMatches(el, "[multiple], [multi]:not([multi='false'])") || /(?:^|[{,])\s*["']?multi["']?\s*:\s*true\b/.test(opts)) {
+      return "unsupported_control";
+    }
+    return "";
+  }
+  function hcValue(root) {
+    return root?.querySelector?.(`${HC_INNER}:not(.placeholder)`)?.textContent?.trim() || "";
+  }
+  function hcAlreadySelected(el, wanted) {
+    return el?.tagName === "HC-SUPER-SELECTOR" && dialogValueMatches(hcValue(el), wanted);
+  }
+  function hcDialogVisible(dialog, visible) {
+    return Boolean(
+      dialog?.isConnected && !dialog.classList.contains("ng-hide") && visible(dialog.querySelector(".hc-dialog-window") || dialog)
+    );
+  }
+  function hcDialogs(doc, visible) {
+    if (!doc?.querySelectorAll) return [];
+    return Array.from(doc.querySelectorAll('hc-dialog[name="hc-super-selector"]')).filter(
+      (dialog) => hcDialogVisible(dialog, visible)
+    );
+  }
+  function genericOptions(popup, h) {
+    const hasText = (node) => Boolean(trim(node.textContent));
+    const marked = Array.from(popup.querySelectorAll('[role="option"]')).filter((node) => h.visible(node) && hasText(node));
+    const leaves = marked.length ? [] : Array.from(popup.querySelectorAll("*")).filter(
+      (node) => h.visible(node) && hasText(node) && (!Array.from(node.children).some(hasText) || highlightedText(node)) && !(node.parentElement && highlightedText(node.parentElement)) && trim(node.textContent).length <= 40 && !safeClosest(node, 'input, textarea, select, button[type="submit"]')
+    );
+    const items = marked.slice();
+    const beside = Boolean(popup.querySelector(`${MARK_INPUTS}, [class*="radio" i], [class*="check" i]`)) ? items : null;
+    for (const leaf of leaves) {
+      let item = leaf;
+      while (item.parentElement && item.parentElement !== popup && leaves.filter((other) => item.parentElement.contains(other)).length === 1) {
+        item = item.parentElement;
+      }
+      if (!items.includes(item) && !item.querySelector("input, textarea, select")) items.push(item);
+    }
+    return items.map((node) => {
+      const full = trim(node.textContent);
+      const disabled = node.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(node.getAttribute("class") || ""));
+      const mark = optionMark(node, hasText, beside, popup);
+      return {
+        node,
+        target: mark || clickTarget(node, hasText),
+        mark,
+        ...splitBilingualSlashLabel(full),
+        value: full,
+        full,
+        disabled
+      };
+    }).filter(
+      (option) => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full) && !safeClosest(option.node, 'button, [role="button"], [class*="footer" i]')
+    );
+  }
+  function looksCalendar(layer, popup, h, parseView = parseCalendarView) {
+    const nodes = [popup, layer, ...layer.querySelectorAll("[class]")];
+    if (nodes.some((node) => CALENDAR_CLASS.test(String(node.className || "")))) return true;
+    const list = genericOptions(popup, h);
+    if (!(list.length >= 20 && list.filter((option) => /^\d{1,2}$/.test(option.full)).length >= list.length * 0.6)) {
+      return false;
+    }
+    const view = parseView(layer, h);
+    return Boolean(view.headYear || view.headMonth);
+  }
+  function neighbourQuestion(node, h) {
+    if (!Array.from(node.querySelectorAll(CHOICE_SELECTOR)).some(
+      (el) => h.visible(el) || Boolean(safeClosest(el, 'label, [class*="radio" i], [class*="checkbox" i]'))
+    )) {
+      return false;
+    }
+    for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
+      const position = current.ownerDocument?.defaultView?.getComputedStyle?.(current)?.position;
+      if (position === "absolute" || position === "fixed") return false;
+    }
+    return true;
+  }
+  function genericPopupFrom(node, info, h, minOptions = 2, isStructuredSingleOption = null) {
+    if (!node?.isConnected || node.nodeType !== 1 || !h.visible(node) || node.contains(info.root) || info.root.contains(node) && !innerPopup(node, info.root, info.el)) {
+      return null;
+    }
+    if (node.getAttribute("role") === "alert" || GENERIC_NOISE.test(String(node.className || ""))) return null;
+    if (neighbourQuestion(node, h)) return null;
+    const list = genericOptions(node, h);
+    if (list.length < minOptions && !(list.length === 1 && typeof isStructuredSingleOption === "function" && isStructuredSingleOption(info, list[0], h))) {
+      return null;
+    }
+    let box = list[0].node.parentElement;
+    while (box && box !== node && !list.every((option) => box.contains(option.node))) box = box.parentElement;
+    box = box || node;
+    const c = info.root.getBoundingClientRect();
+    const near = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
+    };
+    return near(box) || near(node) ? box : null;
+  }
+  function layerWord(option, popup) {
+    if (GENERIC_PROMPT.test(option.full) || GENERIC_RESULT_COUNT.test(option.full) || /^[/／>＞→]+$/.test(option.full)) {
+      return true;
+    }
+    const crumb = Array.from(option.node.querySelectorAll("[class]")).find(
+      (node) => BREADCRUMB_CLASS.test(node.getAttribute("class") || "")
+    );
+    if (crumb && trim(crumb.textContent) === option.full) return true;
+    for (let node = option.mark ? option.node : option.target; node && node !== popup; node = node.parentElement) {
+      if (BREADCRUMB_CLASS.test(node.getAttribute("class") || "") || GENERIC_COUNTER.test(trim(node.textContent))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function hintLayer(node, el) {
+    if (node.querySelector('[role="alert"], [role="tooltip"]')) return true;
+    for (let current = node; current && current.nodeType === 1 && !current.contains(el); current = current.parentElement) {
+      if (HINT_ROLES.has(current.getAttribute("role")) || current.hasAttribute("aria-live")) return true;
+      if (String(current.getAttribute("class") || "").split(/\s+/).some((token) => HINT_TOKEN.test(token))) return true;
+    }
+    return false;
+  }
+  function coverOf(trigger, info) {
+    const doc = trigger.ownerDocument;
+    if (typeof doc.elementFromPoint !== "function") return null;
+    const r = trigger.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    const top = doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!top || top === trigger || trigger.contains(top) || top.contains(trigger)) return null;
+    let scope2 = info.root;
+    for (let depth = 0; depth < 3 && scope2.parentElement; depth += 1) scope2 = scope2.parentElement;
+    if (!scope2.contains(top) || safeClosest(top, 'input, textarea, select, button, a[href], [role="button"]') || trim(top.textContent)) {
+      return null;
+    }
+    return top;
+  }
+  function dialogTrigger(el, excludeSelector = '[role="combobox"], [aria-autocomplete]') {
+    return Boolean(
+      el?.tagName === "INPUT" && el.type === "text" && !el.readOnly && !el.disabled && (el.getAttribute?.("aria-haspopup") === "dialog" || /选择|选取|\b(?:choose|select|pick)\b/i.test(el.placeholder)) && !safeClosest(el, excludeSelector)
+    );
+  }
+  function dialogButton(dialog, action, h, closeSelector = "") {
+    const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]')).filter((node) => {
+      const label = (trim(node.textContent) || node.getAttribute("aria-label") || "").replace(/\s/g, "");
+      if (action === "close") {
+        return (closeSelector && safeMatches(node, closeSelector) || /^(?:关闭|close|×)$/i.test(label)) && h.visible(node);
+      }
+      return (action === "ok" ? CONFIRM_TEXT : /^(?:取消|cancel)$/i).test(label) && h.visible(node);
+    });
+    return buttons.length === 1 ? buttons[0] : null;
+  }
+  async function dismissPickerDialog(dialog, ctx, h, closeSelector = "") {
+    const gone = () => !dialog.isConnected || !h.visible(dialog);
+    for (const action of ["cancel", "close"]) {
+      if (gone() || h.stop(ctx)) break;
+      const dismiss = dialogButton(dialog, action, h, closeSelector);
+      if (dismiss && !h.click(dismiss, ctx)) {
+        await h.waitUntil(ctx, dialog.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+      }
+    }
+  }
+  function dialogOptions(dialog, h) {
+    const rows = dialog.querySelectorAll(
+      '[role="option"], .school-list > .school-item, ul > li, ol > li, .search-results > .item, .result-list > .item'
+    );
+    return Array.from(rows).filter((node) => h.visible(node) && !safeClosest(node, 'a[href], button, [role="button"]')).map((node) => ({ node, text: node.textContent.trim() })).filter((item) => item.text && !GENERIC_EMPTY.test(item.text));
+  }
+  function dialogValueMatches(text, wanted) {
+    const name = String(wanted ?? "").trim();
+    const shown = String(text ?? "").trim();
+    if (!name || !shown.startsWith(name)) return false;
+    if (shown === name) return true;
+    const suffix = shown.slice(name.length).trim();
+    return Boolean(suffix.slice(1, -1).trim()) && /^(?:\([^()（）]+\)|（[^()（）]+）)$/.test(suffix);
+  }
+  function dialogMatch(rows, wanted) {
+    const exact = rows.filter((row) => row.text === wanted);
+    const matches = exact.length ? exact : rows.filter((row) => dialogValueMatches(row.text, wanted));
+    return matches.length === 1 ? matches[0] : { reason: matches.length ? "ambiguous_option" : "no_option_match" };
+  }
+  async function openPickerDialog(ctx, h, trigger, opened) {
+    const page = trigger.ownerDocument.documentElement;
+    const cleanup = { el: page, nodes: [page], options: {} };
+    const reason = h.click(trigger, ctx);
+    const opening = await h.waitUntil(cleanup, page, opened, (list) => list.length || reason, POPUP_LEAVE_MS);
+    const until = (read, limit, failure = "options_not_rendered") => h.waitUntil(ctx, opening.value[0], read, Boolean, limit).then((answer) => answer.reason === "verification_timeout" ? { reason: failure } : answer);
+    return { cleanup, reason, opening, until };
+  }
+  async function pickHcSelector(ctx, wanted, h, info, state) {
+    const { root, combo } = info;
+    const doc = root.ownerDocument;
+    if (!combo) return { reason: "unsupported_control" };
+    const previous = hcValue(root);
+    if (dialogValueMatches(previous, wanted)) return { accepted: () => hcValue(root) === previous };
+    const opened = () => hcDialogs(doc, h.visible).filter((dialog) => !ctx.popupsBeforeFocus.has(dialog));
+    const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, combo, opened);
+    if (opening.reason) return { reason: opening.reason === "verification_timeout" ? "options_not_rendered" : opening.reason };
+    const gone = (layer) => !hcDialogVisible(layer, h.visible);
+    try {
+      if (reason) return { reason };
+      if (opening.value.length !== 1) return { reason: "ambiguous_popup" };
+      const dialog = opening.value[0];
+      ctx.popup = dialog;
+      ctx.observed = { library: info.library, popupRole: "component" };
+      const hasFooter = () => dialog.querySelector(".hc-dialog-window > footer");
+      const ready = await until(() => {
+        const panel2 = dialog.querySelector(".selector-panel:not(.ng-hide):not(#child-list)");
+        if (!panel2?.querySelector(".selector-list") || !h.visible(panel2) || panel2.querySelector(".wait")) return null;
+        return (hasFooter() || dialog.querySelector(".hc-dialog-content.no-footer")) && panel2;
+      }, POPUP_LEAVE_MS);
+      if (ready.reason) return ready;
+      if (hasFooter()) return { reason: "unsupported_control" };
+      const panel = ready.value;
+      const rows = () => Array.from(panel.querySelectorAll(".selector-list > .selector-item:not(.is_disabled)")).filter(h.visible).map((node) => ({ node, text: node.querySelector("span.ellipsis-text")?.textContent.trim() })).filter((row) => row.text);
+      const inputs = Array.from(panel.querySelectorAll('.selector-search:not(.ng-hide) input[type="search"]')).filter(
+        h.visible
+      );
+      if (inputs.length > 1) return { reason: "ambiguous_popup" };
+      const search = inputs[0];
+      let options = rows();
+      if (search) {
+        if (!state.safeSearch(search)) return { reason: "control_disabled" };
+        state.searchable = true;
+        h.focus(search);
+        const stopped = h.stop(ctx, true);
+        if (stopped) return { reason: stopped };
+        h.type(search, wanted);
+        const typedAt = Date.now();
+        const results = await until(() => {
+          if (Date.now() - typedAt < 500 || search.value !== wanted || panel.querySelector(".wait")) return null;
+          const current = rows();
+          const changed = current.length !== options.length || current.some(({ node, text }, i) => node !== options[i].node || text !== options[i].text);
+          return changed ? current : null;
+        }, 2e3);
+        if (results.reason) return results;
+        options = results.value;
+      }
+      if (hasFooter()) return { reason: "unsupported_control" };
+      const match = dialogMatch(options, wanted);
+      if (match.reason) return match;
+      if (hcValue(root) !== previous) return { reason: "value_changed" };
+      const pick = h.click(match.node, ctx, true, () => {
+        const current = dialogMatch(rows(), wanted);
+        return !gone(dialog) && hcValue(root) === previous && current.node === match.node && current.text === match.text;
+      });
+      if (pick) return { reason: pick };
+      const accepted = () => gone(dialog) && hcValue(root) === match.text;
+      const saved = await until(accepted, POPUP_LEAVE_MS, "selection_not_committed");
+      return saved.reason ? saved : { accepted };
+    } finally {
+      for (const layer of opening.value) {
+        if (gone(layer)) continue;
+        const mask = layer.querySelector(".hc-dialog-mask.mask_close");
+        if (mask && !h.click(mask, cleanup)) {
+          await h.waitUntil(cleanup, doc.documentElement, () => gone(layer), Boolean, POPUP_LEAVE_MS);
+        }
+      }
+    }
+  }
+  async function pickYui(ctx, wanted, h, info, state) {
+    const el = info.el;
+    const doc = el.ownerDocument;
+    const View = doc.defaultView;
+    const content = yuiBox(el).querySelector(".yui-ac-content") || yuiBox(el);
+    const items = () => content.isConnected && h.visible(content) ? Array.from(content.querySelectorAll("li")).filter((li) => h.visible(li) && trim(li.textContent)) : [];
+    const collapsed = () => el.getAttribute("aria-expanded") !== "true" && !items().length;
+    if (!doc.hasFocus?.()) el.dispatchEvent(new View.FocusEvent("focus"));
+    const lookup = async (text) => {
+      const reason2 = h.stop(ctx, true);
+      if (reason2) return { reason: reason2 };
+      const same = (li) => h.helpers.normalizeText(li.textContent) === h.helpers.normalizeText(text);
+      const texts = (list2) => list2.map((li) => trim(li.textContent)).join("\n");
+      const stale = texts(items());
+      h.type(el, text, ctx);
+      let lastSeen = "";
+      let steadySince = Date.now();
+      const read = () => {
+        const list2 = items();
+        const seen = texts(list2);
+        if (seen !== lastSeen) {
+          lastSeen = seen;
+          steadySince = Date.now();
+        }
+        return list2;
+      };
+      const shown = await h.waitUntil(
+        ctx,
+        doc.documentElement,
+        read,
+        (list2) => list2.length > 0 && lastSeen !== stale && (list2.some(same) || Date.now() - steadySince >= 200)
+      );
+      if (shown.reason && !(shown.reason === "verification_timeout" && lastSeen)) {
+        return { reason: shown.reason === "verification_timeout" ? "options_not_rendered" : shown.reason };
+      }
+      const list = content.querySelector("ul");
+      ctx.observed = { library: "yui", popupRole: list?.getAttribute("role") === "listbox" ? "listbox" : "component" };
+      return sameOption(
+        items().map((li) => ({ node: li, text: trim(li.textContent), value: trim(li.textContent), disabled: false })),
+        text,
+        h.helpers
+      );
+    };
+    const choose = async (option) => {
+      const clicked = h.click(option.node, ctx, true);
+      if (clicked) return { reason: clicked };
+      const accepted = () => h.helpers.normalizeText(el.value) === h.helpers.normalizeText(option.text) && collapsed();
+      const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
+      return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
+    };
+    const reason = h.stop(ctx, true);
+    if (reason) return { reason };
+    const before = String(el.value ?? "");
+    state.searchInput = el;
+    state.searchBefore = before;
+    state.query = wanted;
+    ctx.popup = content;
+    const found = await lookup(wanted);
+    if (found.option) {
+      state.activated = true;
+      return await choose(found.option);
+    }
+    if (trim(before) && trim(before) !== trim(wanted) && !h.stop(ctx)) {
+      const back = await lookup(before);
+      if (back.option) await choose(back.option);
+    }
+    return { reason: found.reason };
+  }
+  async function pickDialog(ctx, raw, h, deps = {}) {
+    const el = ctx.el;
+    const doc = el.ownerDocument;
+    const previous = el.value;
+    const wanted = raw.trim();
+    const baseSelector = deps.dialogSelector || 'dialog[open], [role="dialog"], [aria-modal="true"], .modal';
+    const closeSelector = deps.closeSelector || "";
+    const busySelector = deps.busySelector || '[aria-busy="true"]';
+    const emptySelector = deps.emptySelector || '.empty, [role="status"]';
+    const isKnownEmpty = deps.isKnownEmpty || (() => false);
+    const dialogs = () => Array.from(doc.querySelectorAll(baseSelector)).filter(h.visible);
+    const before = new Set(dialogs());
+    const opened = () => {
+      const fresh = dialogs().filter((node) => !before.has(node) && !node.contains(el));
+      return fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
+    };
+    const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, el, opened);
+    if (reason && !opening.value?.length) return { reason };
+    if (opening.reason) return opening.reason === "verification_timeout" ? null : opening;
+    const dialog = opening.value[0];
+    const gone = (layer = dialog) => !layer.isConnected || !h.visible(layer);
+    const button = (action) => dialogButton(dialog, action, h, closeSelector);
+    try {
+      if (opening.value.length !== 1) return { reason: "ambiguous_popup" };
+      if (reason) return { reason };
+      const ready = await until(
+        () => {
+          const inputs = Array.from(dialog.querySelectorAll("input")).filter(
+            (input) => ["text", "search"].includes(input.type) && !input.readOnly && !input.disabled && h.visible(input)
+          );
+          const search2 = inputs[0];
+          if (inputs.length !== 1 || !(safeMatches(search2, 'input[type="search"], [role="searchbox"]') || safeClosest(search2, ".search-bar, [role='search'], .school-wrap") || /搜索|查询|search/i.test(search2.placeholder))) {
+            return null;
+          }
+          return button("ok") && (button("cancel") || button("close")) && search2;
+        },
+        POPUP_LEAVE_MS,
+        "options_not_rendered"
+      );
+      if (ready.reason) return ready;
+      const search = ready.value;
+      const initial = new Map(dialogOptions(dialog, h).map((row) => [row.node, row.text]));
+      const lists = () => Array.from(dialog.querySelectorAll('.school-list, [role="listbox"], .search-results, .result-list, ul, ol')).filter(
+        h.visible
+      );
+      const beforeSearch = new Set(lists());
+      h.focus(search);
+      const stopped = h.stop(ctx);
+      if (stopped || el.value !== previous) return { reason: stopped || "value_changed" };
+      h.type(search, wanted, ctx);
+      let emptyList = false;
+      const results = await until(
+        () => {
+          emptyList = false;
+          if (gone() || search.value !== wanted || Array.from(dialog.querySelectorAll(busySelector)).some(h.visible)) {
+            return null;
+          }
+          const rows = dialogOptions(dialog, h);
+          if (rows.some((row) => initial.get(row.node) !== row.text)) return rows;
+          emptyList = !rows.length && lists().some((node) => !beforeSearch.has(node));
+          if (emptyList && Array.from(dialog.querySelectorAll(emptySelector)).some(
+            (node) => h.visible(node) && (isKnownEmpty(node) || GENERIC_EMPTY.test(trim(node.textContent)))
+          )) {
+            return [];
+          }
+          return null;
+        },
+        3e3,
+        "options_not_rendered"
+      );
+      if (results.reason === "options_not_rendered" && emptyList) return { reason: "no_option_match" };
+      if (results.reason) return results;
+      const match = dialogMatch(results.value, wanted);
+      if (match.reason) return match;
+      const marked = (node) => safeMatches(node, '[aria-selected="true"], [aria-checked="true"]') || !node.hasAttribute("aria-selected") && !node.hasAttribute("aria-checked") && safeMatches(node, ".active, .selected, .is-selected");
+      if (marked(match.node)) return { reason: "selection_not_committed" };
+      const pick = h.click(match.node, ctx);
+      if (pick) return { reason: pick };
+      const selected = () => {
+        const rows = dialogOptions(dialog, h);
+        const active = rows.filter((row) => marked(row.node));
+        return !gone() && active.length === 1 && active[0].text === match.text && dialogMatch(rows, wanted) === active[0];
+      };
+      const checked = await until(selected, POPUP_LEAVE_MS, "selection_not_committed");
+      if (checked.reason) return checked;
+      const ok = button("ok");
+      if (!ok || el.value !== previous) return { reason: ok ? "value_changed" : "selection_not_committed" };
+      ctx.options.beforeDismiss?.();
+      const commit = h.click(ok, ctx, true, () => el.value === previous && selected());
+      if (commit) return { reason: commit };
+      const saved = await until(() => gone() && el.value === match.text, POPUP_LEAVE_MS, "selection_not_committed");
+      return saved.reason ? saved : { text: match.text };
+    } finally {
+      if (opening.value.some((layer) => !gone(layer))) ctx.options.beforeDismiss?.();
+      for (const layer of opening.value) await dismissPickerDialog(layer, cleanup, h, closeSelector);
+    }
+  }
+  function classTokens(node) {
+    return String(node?.getAttribute?.("class") || "").split(/\s+/).filter(Boolean);
+  }
+  function nonHiddenInputs(container) {
+    return Array.from(container.querySelectorAll('input:not([type="hidden"])'));
+  }
+  function isSingleControlScope(container, maxInputs = 2) {
+    if (container.querySelector('select, textarea, input[type="radio"], input[type="checkbox"], input[type="file"]')) {
+      return false;
+    }
+    const inputs = nonHiddenInputs(container);
+    return inputs.length <= maxInputs;
+  }
+  function isGenericDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches(root, ".is-disabled, .disabled") || Boolean(safeClosest(node, ".is-disabled"))) return true;
+    const inputs = nonHiddenInputs(root);
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isGenericMultiple(root) {
+    return Boolean(
+      root.getAttribute?.("aria-multiselectable") === "true" || classTokens(root).some((token) => /(?:^|[-_])(?:multiple|multiselect)(?:$|[-_])/i.test(token))
+    );
+  }
+  var genericDriver = Object.freeze({
+    id: "generic",
+    kinds: Object.freeze(["custom-select", "cascader", "date"]),
+    tier: EVIDENCE_TIERS.GENERIC,
+    detect(node) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (GENERIC_REFUSED_TAGS.has(node.tagName) || safeClosest(node, "a[href], area[href]")) return null;
+      if (node.tagName === "INPUT") {
+        const type = String(node.getAttribute?.("type") ?? node.type ?? "text").trim().toLowerCase();
+        if (GENERIC_REFUSED_INPUT_TYPES.has(type)) return null;
+      }
+      if (safeClosest(node, `${ARIA_POPUP_CONTENT}, hc-dialog[name="hc-super-selector"]`)) return null;
+      const hcRoot = safeClosest(node, "hc-super-selector");
+      if (hcRoot && hcRoot.querySelector(":scope > .component-container")) {
+        const block = hcSelectorBlockReason(hcRoot);
+        return {
+          root: hcRoot,
+          kind: "custom-select",
+          evidence: "generic:custom-selector-element",
+          disabled: block === "control_disabled" || isDisabledControl(hcRoot) || isDisabledControl(node),
+          multiple: block === "unsupported_control"
+        };
+      }
+      const body = node.ownerDocument?.body;
+      let current = node;
+      for (let depth = 0; current && current !== body && depth < 4; depth += 1, current = current.parentElement) {
+        if (current.tagName === "FORM" || current.tagName === "HTML") break;
+        const tokens = classTokens(current);
+        if (tokens.some((token) => GENERIC_DATE_TOKEN.test(token) && !NOT_GENERIC_SELECT_TOKEN.test(token)) && isSingleControlScope(current, 2)) {
+          const inputs = nonHiddenInputs(current);
+          if (inputs.length > 0) {
+            return {
+              root: current,
+              kind: "date",
+              evidence: "generic:date-picker-container",
+              disabled: isGenericDisabled(current, node),
+              multiple: false
+            };
+          }
+        }
+        if (trim(current.getAttribute?.("role")).toLowerCase() === "combobox" && isSingleControlScope(current, 2)) {
+          return {
+            root: current,
+            kind: "custom-select",
+            evidence: "generic:unwired-combobox",
+            disabled: isGenericDisabled(current, node),
+            multiple: isGenericMultiple(current)
+          };
+        }
+        const isCascader = tokens.some((token) => GENERIC_CASCADER_TOKEN.test(token));
+        const isAutoComplete = tokens.some((token) => AUTOCOMPLETE_TOKEN.test(token));
+        const isSelect = tokens.some(
+          (token) => GENERIC_SELECT_TOKEN.test(token) && !NOT_GENERIC_SELECT_TOKEN.test(token)
+        );
+        if ((isCascader || isAutoComplete || isSelect) && isSingleControlScope(current, 2)) {
+          const inputs = nonHiddenInputs(current);
+          const hasCustomTriggerCue = isAutoComplete || inputs.length > 0 && inputs.some((input) => input.readOnly || input.type === "search") || inputs.length === 0 && (current.hasAttribute("tabindex") || Boolean(current.getAttribute("role")));
+          if (hasCustomTriggerCue) {
+            return {
+              root: current,
+              kind: isCascader ? "cascader" : "custom-select",
+              evidence: isCascader ? "generic:cascader-container" : "generic:select-container",
+              disabled: isGenericDisabled(current, node),
+              multiple: !isCascader && isGenericMultiple(current)
+            };
+          }
+        }
+      }
+      return null;
+    },
+    describe(detection) {
+      return {
+        library: detection.root?.tagName === "HC-SUPER-SELECTOR" ? "hc" : "generic",
+        root: detection.root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection?.root;
+      if (!root?.isConnected) return null;
+      if (root.tagName === "HC-SUPER-SELECTOR") {
+        return [hcValue(root)].filter(Boolean);
+      }
+      if (detection.kind === "date") {
+        return nonHiddenInputs(root).map((input2) => trim(input2.value)).filter(Boolean);
+      }
+      const input = root.querySelector('input:not([type="hidden"])');
+      const text = trim(input?.value) || shownText(root, input || root, { shown: env.shown || defaultShown });
+      if (!text || env.helpers?.isPlaceholderOption?.(text) || text === trim(input?.getAttribute?.("placeholder"))) {
+        return [];
+      }
+      return [text];
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches(popup, `${FLOATING_WORDS}, hc-dialog[name="hc-super-selector"]`);
+    },
+    parseCalendarView(popup, _detection, env = {}) {
+      return parseCalendarView(popup, env);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isGenericDisabled(detection.root, detection.root)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
   // src/controls/index.js
   var { fusionDriver: fusionDriver2 } = fusion_exports;
   var { iviewDriver: iviewDriver2 } = iview_exports;
   var { antdDriver: antdDriver2 } = antd_exports;
   var { elementDriver: elementDriver2 } = element_exports;
   var { arcoDriver: arcoDriver2 } = arco_exports;
+  var { layuiDriver: layuiDriver2 } = layui_exports;
+  var { bossDriver: bossDriver2 } = boss_exports;
+  var { udDriver: udDriver2 } = ud_exports;
+  var { ariaDriver: ariaDriver2 } = aria_exports;
+  var { genericDriver: genericDriver2 } = generic_exports;
   var scope = typeof globalThis !== "undefined" ? globalThis : self;
   var host = typeof self !== "undefined" ? self : scope;
-  var driverModules = {
+  var driverModules = Object.freeze({
     fusion: fusion_exports,
     iview: iview_exports,
     antd: antd_exports,
     element: element_exports,
-    arco: arco_exports
-  };
+    arco: arco_exports,
+    layui: layui_exports,
+    boss: boss_exports,
+    ud: ud_exports,
+    aria: aria_exports,
+    generic: generic_exports
+  });
   initCustomControls(host, { drivers: driverModules });
   initControlAdapters(host, { drivers: driverModules });
   var defaultRegistry = createDefaultRegistry();
-  defaultRegistry.register(fusionDriver2).register(iviewDriver2).register(antdDriver2).register(elementDriver2).register(arcoDriver2);
+  defaultRegistry.register(fusionDriver2).register(iviewDriver2).register(antdDriver2).register(elementDriver2).register(arcoDriver2).register(layuiDriver2).register(bossDriver2).register(udDriver2).register(ariaDriver2).register(genericDriver2);
   var drivers = Object.freeze({
     fusion: fusionDriver2,
     iview: iviewDriver2,
     antd: antdDriver2,
     element: elementDriver2,
-    arco: arcoDriver2
+    arco: arcoDriver2,
+    layui: layuiDriver2,
+    boss: bossDriver2,
+    ud: udDriver2,
+    aria: ariaDriver2,
+    generic: genericDriver2
   });
   host.ResumeProControlRegistry = Object.freeze({
     EVIDENCE_TIERS,

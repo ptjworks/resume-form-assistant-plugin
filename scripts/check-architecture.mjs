@@ -33,8 +33,8 @@ export const MONOLITH_LIMITS = Object.freeze({
   "extension/ai-helpers.js": { baseline: 3431, headroom: 120 },
   "extension/control-fallback.js": { baseline: 2423, headroom: 120 },
   "extension/field-scan.js": { baseline: 2273, headroom: 120 },
-  "src/controls/legacy/custom-controls.js": { baseline: 3966, headroom: 0 },
-  "src/controls/legacy/control-adapters.js": { baseline: 1943, headroom: 0 },
+  "src/controls/legacy/custom-controls.js": { baseline: 2889, headroom: 0 },
+  "src/controls/legacy/control-adapters.js": { baseline: 1717, headroom: 0 },
 });
 
 const ALLOWLIST_BASE = ["manifest.json", "background.js", "content.js", "content.css", "LICENSE"];
