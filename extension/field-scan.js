@@ -1360,7 +1360,7 @@
   // 题目问的是一段时间（「起止时间」「在校时间」「实习时间」「项目时间」），不是某一天（「出生日期」「到岗时间」「可面试日期」）。
   const SPAN_QUESTION = /起止|起讫|始末|期间|时段|时间段|区间|(?:在校|在读|就读|学习|实习|工作|任职|在职|项目|服役|培训|活动|经历)(?:时间|日期|年月)|\b(?:period|duration)\b/i;
   const SHORT_DATE_QUESTION = /^(?:时间|日期|年月)$/;
-  const EXPERIENCE_SECTION = /^(?:添加|新增|编辑|修改)?(?:工作|任职|实习|教育|在校|校园|项目|培训|社会实践)(?:经历|经验|背景)?(?:[-－_]?\d+)?$/;
+  const EXPERIENCE_SECTION = /^(?:添加|新增|编辑|修改)?(?:工作|任职|实习|实习[/／及]工作|工作[/／及]实习|教育|在校|校园|项目|培训|社会实践)(?:经历|经验|背景)?(?:[-－_]?\d+)?$/;
   // 日期框是哪一种：Element 的 el-date-editor--month、--date、--time 这类修饰类名。
   const PICKER_MODE = /--(?:dates?|datetime|time|time-select|months?|years?|week|quarter)$/i;
   function pickerMode(root) {
@@ -1570,7 +1570,7 @@
   const WORK_TITLE_SECTION = /^(?:(?:工作|任职|实习)(?:经历|经验)?|employment|workexperience|internships?)\d*$/;
   const WORK_TITLE_COMPANY = /^(?:(?:实习|工作|任职)?(?:公司|单位|机构)(?:名称)?|雇主|employer|company(?:name)?)$/;
   const WORK_TITLE_POSITION = /^(?:(?:实习|工作|担任)?(?:职位|岗位|职务|角色)(?:名称)?|jobtitle|position|role)$/;
-  const RECORD_SECTION = /^(?:家庭(?:主要)?成员(?:信息|情况)?|家属(?:信息|情况)?|familymembers?|(?:教育|工作|任职|实习|项目)(?:经历|经验|背景)|(?:work|project|education)experience|internships?)$/;
+  const RECORD_SECTION = /^(?:家庭(?:主要)?成员(?:信息|情况)?|家属(?:信息|情况)?|familymembers?|(?:教育|工作|任职|实习|实习[/／及]工作|工作[/／及]实习|项目)(?:经历|经验|背景)|(?:work|project|education)experience|internships?)$/;
   const RECORD_CLASS = /(?:^|[-_\s])(?:row|record|entry|card|item)(?:$|[-_\s])/i;
   const FORM_ITEM_CLASS = /(?:^|[-_\s])(?:form|field)[-_]?item(?:$|[-_\s])/i;
 

@@ -2074,3 +2074,69 @@ test("#543 the request tells the model when internship and work are separate sec
   assert.doesNotMatch(users[1], /分开的两栏/);
   assert.doesNotMatch(users.join("\n"), /pageSections/, "the request never names an internal field");
 });
+
+test("consent stays out of prompts and checkbox answers use only booleans or a present toggle's end date", async () => {
+  const formFields = ["同意向个人邮箱发送消息", "已阅读并同意隐私政策", "是否毕业", "至今", "是否接受调剂", "工作邮箱"]
+    .map((label, i) => ({ fieldId: "box" + i, label, inputType: "checkbox" }));
+  for (const [end, expected] of [["至今", "true"], ["2023.01-至今", "true"], ["2024-06", "false"],
+    ["2023-02-30", undefined], ["2024-09@example.org", undefined]]) {
+    const env = worker(() => formFields.map(({ fieldId }, i) => ({ fieldId, ref: ["r1", "r1", "r1", "r2", "r2", "r3"][i] })));
+    const result = await env.run({ formFields, resumeFields: [
+      { group: "基本信息", key: "毕业状态", value: "是" },
+      { group: "工作经历", key: "结束时间", value: end },
+      { group: "基本信息", key: "邮箱", value: "lin@example.org" }
+    ] });
+    assert.deepEqual(env.calls.flatMap(fieldsOf).map(field => field.fieldId), ["box2", "box3", "box4", "box5"]);
+    assert.equal(result.diagnostics.secretFormFields, 0);
+    assert.equal(valueOf(result, "box2"), "是");
+    assert.equal(valueOf(result, "box3"), expected, end);
+    for (const id of ["box0", "box1", "box4", "box5"]) assert.equal(valueOf(result, id), undefined);
+  }
+});
+
+test("one experience card takes the first catalog record only for consistent repeated answers", async () => {
+  const labels = ["工作单位", "入职时间", "离职时间", "职务"];
+  const rows = [["青屿研究室", "2022-08", "2023-05", "测试工程师"], ["远湾实验室", "2021-01", "2021-12", "助理工程师"],
+    ["春禾工作室", "2020-05", "2020-11", "产品助理"]];
+  const resumeFields = rows.flatMap((row, i) => row.map((value, j) => ({
+    group: "工作经历", key: "工作经历" + (i + 1) + "-" + labels[j], value
+  })));
+  const run = async (group, indices, extra = {}, resume = resumeFields) => {
+    const formFields = indices.map((_, i) => ({ group, fieldId: labels[i], label: labels[i],
+      inputType: labels[i].includes("时间") ? "month" : "text", ...extra }));
+    const env = worker(() => indices.flatMap((records, i) => records.map(record => ({
+      fieldId: labels[i], ref: "r" + (record * 4 + i + 1)
+    }))));
+    const result = await env.run({ formFields, resumeFields: resume });
+    return formFields.map(field => result.matches.find(match => match.fieldId === field.fieldId));
+  };
+  const consistent = [[1, 0], [0, 1], [1, 0], [1, 0]];
+  for (const group of ["实习/工作经历", "工作/实习经历", "实习及工作经历", "工作及实习经历", "工作经历"]) {
+    assert.deepEqual((await run(group, consistent)).map(m => m?.value), rows[0], group);
+  }
+  const legacy = resumeFields.map(({ value }, i) => ({
+    group: "实习经历 " + (3 - Math.floor(i / 4)), key: labels[i % 4], value
+  }));
+  assert.deepEqual((await run("工作/实习经历", consistent, {}, legacy)).map(m => m?.value), rows[0]);
+  const unknown = legacy.map(item => ({ ...item, group: "其他资料" }));
+  assert.ok((await run("工作经历", consistent, {}, unknown)).every(m => m.blocked === "ai_conflict"));
+  for (const [group, records, extra] of [
+    ["实习/工作经历", [[0, 1], [1, 2]]], ["工作经历", [[0, 1]]], ["工作经历", [[0, 1], [0, 1, 1]]],
+    ["工作经历 1", consistent], ["工作经历", consistent, { recordIndex: 1 }], ["工作经历", consistent, { repeatIndex: 1 }],
+    ["基本信息", consistent], ["工作经历", [[0, 1], [0, 1], [1]]]
+  ]) {
+    const answers = await run(group, records, extra);
+    answers.forEach((match, index) => {
+      if (records[index].length > 1) assert.equal(match?.blocked, "ai_conflict", group);
+    });
+  }
+});
+
+test("rank references use the local bucket even when an AI option suggests a better rank", async () => {
+  const formFields = [{ fieldId: "rank", group: "教育经历", label: "专业排名", inputType: "select", options: ["前5%", "前10%", "其他"] }];
+  for (const [value, expected] of [["8/100", "前10%"], ["12%", undefined], ["3", undefined]]) {
+    const env = worker(() => [{ fieldId: "rank", ref: "r1", option: "前5%" }]);
+    const result = await env.run({ formFields, sendValues: true, resumeFields: [{ group: "教育经历", key: "排名", value }] });
+    assert.equal(valueOf(result, "rank"), expected, value);
+  }
+});

@@ -621,3 +621,11 @@ test('the one-time notice shows only while enabled and unseen, hides on dismiss,
     assert.equal(off.doc.getElementById('feedback-notice').hidden, true, `${variant}: opted out`);
   }
 });
+
+test('consent to email contact is excluded from contact field diagnostics', () => {
+  for (const label of ['本人承诺所填电子邮箱准确', '已阅读并同意隐私政策，允许使用邮箱', '同意向电子邮箱发送招聘信息']) {
+    assert.equal(core.fieldKind(label), 'unknown');
+    assert.equal(core.fieldKindExcluded(label), true);
+  }
+  assert.equal(core.fieldKind('联系邮箱'), '邮箱');
+});

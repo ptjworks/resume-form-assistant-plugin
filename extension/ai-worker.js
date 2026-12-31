@@ -22,6 +22,7 @@ const AI_SYSTEM_PROMPT = [
   "1. 仅返回 JSON 数组，不含任何解释或 markdown 代码块",
   '2. 格式：[{"fieldId":"xxx","ref":"r1"}]；不要返回 value，不要自己写值',
   "3. 只给能确定对应的字段，不确定的跳过",
+  "每个 fieldId 最多回答一次。经历栏只有一张卡片时，整张卡片统一使用资料中第一条匹配的经历，明确问最近经历时用最近一条。",
   "4. 基本信息字段优先精确对应，不要把教育背景、经历、技能的资料给姓名、邮箱、手机号、出生日期等基础字段",
   "5. 带 fits 的字段（下拉框、单选框）只能从 fits 里挑一项，没有合适的就跳过",
   "6. 紧急联系人、父亲、母亲、配偶、家庭成员等字段只能用对应那个人的资料；不要把本人的资料给他们，也不要把一个人的资料给另一个人",
@@ -531,7 +532,8 @@ async function handleAiFill(message, controller = new AbortController()) {
   const tier = message.tier === "strong" || message.tier === "default" ? message.tier : undefined;
   // #224：深度分析共用一份调用预算。带了 maxCalls 就最多发这么多次，并如实报告实际次数。
   const maxCalls = Number.isInteger(message.maxCalls) && message.maxCalls >= 0 ? message.maxCalls : undefined;
-  const incomingFormFields = Array.isArray(message.formFields) ? message.formFields : [];
+  const incomingFormFields = Array.isArray(message.formFields)
+    ? message.formFields.filter(field => !ResumeProAIHelpers.isConsentCheckbox(field)) : [];
   const incomingResumeFields = Array.isArray(message.resumeFields) ? message.resumeFields : [];
   const formFields = incomingFormFields.filter(field => !isSecretField(field));
   const resumeFields = incomingResumeFields.filter(safeResumeField);
@@ -739,7 +741,8 @@ async function handleAiFill(message, controller = new AbortController()) {
     .map(match => ({ fieldId: match.fieldId, sources: acceptedSources.get(match) })).concat(education.local),
   { pageSections, sources: [...catalog.items].map(([ref, item]) => ({ ...item, record: catalog.records?.get(ref) || null })) });
   mixed.forEach(fieldId => rejectedReasons.set(fieldId, "wrong_record"));
-  const settled = settleAnswers(aiMatches.filter(match => !mixed.has(match.fieldId)));
+  const candidates = aiMatches.filter(match => !mixed.has(match.fieldId));
+  const settled = settleAnswers(resolveSingleCardAnswers(formFields, candidates, unsettled, acceptedSources, catalog));
   const answers = settled.filter(match => !(match.blocked && opinionIds.has(match.fieldId)));
   const matches = ResumeProAIHelpers.filterValidMatches(formFields, [...ruleMatches, ...answers])
     .filter(match => {
@@ -890,6 +893,7 @@ function buildCatalog(resumeFields) {
 }
 
 const EXPERIENCE_SECTIONS = [
+  [/^(?:实习[及／]?工作|工作[及／]?实习)(?:经历|经验)\d*$/, "combined"],
   [/^(?:实习(?:经历|经验)?|internships?)\d*$/, "internship"],
   [/^(?:(?:工作|任职)(?:经历|经验)?|employment|workexperience)\d*$/, "employment"],
   [/^(?:项目(?:经历|经验)?|projects?|projectexperience)\d*$/, "project"]
@@ -1175,7 +1179,7 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
   return source.flatMap(item => {
     if (!item || typeof item !== "object") return [];
     const field = byId.get(String(item.fieldId ?? "").trim());
-    if (!field) return [];
+    if (!field || ResumeProAIHelpers.isConsentCheckbox(field)) return [];
     if (item.value !== undefined) {
       noteReject(field.fieldId, "raw_value");
       return [];
@@ -1305,7 +1309,8 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
       const { value, coarse } = regionPrefix(joined, field);
       return coarse ? [{ fieldId: field.fieldId, value: "", blocked: "region_too_coarse" }] : accept(value);
     }
-    const value = ResumeProAIHelpers.choiceValue(field, joined, checkContext.resumeFields);
+    const value = field.inputType === "checkbox" ? helpers.checkboxValue(field, joined)
+      : helpers.choiceValue(field, joined, checkContext.resumeFields);
     if (!value) {
       noteReject(field.fieldId, "invalid_value");
       return [];
@@ -1322,6 +1327,8 @@ function optionMatch(item, field, refs, catalog, allowed) {
   const helpers = ResumeProAIHelpers;
   const choice = (field.inputType === "select" || field.inputType === "radio") && field.cascadeGroup === undefined && field.cascade !== true;
   if (!choice || !helpers.hasRealOptions(field)) return null;
+  // 排名档位由原始名次和人数核算，不能让模型指定一个更好的档位。
+  if (helpers.isRankField(field)) return null;
   // 有附加说明的学历按原资料走本地匹配，不能让模型直接改成一个不含说明的选项。
   if (refs.some(ref => helpers.hasQualifiedEducationValue(field, catalog.values.get(REF_TOKEN.exec(String(ref).trim())?.[1])))) return null;
   // 泛称中国时也要按本人的证件判断，不能由模型指定大陆。
@@ -1334,6 +1341,64 @@ function optionMatch(item, field, refs, catalog, allowed) {
   if (picked.some(text => typeof text !== "string" || !offered.has(text))) return null;
   if (refs.some(ref => !REF_TOKEN.test(String(ref ?? "").trim()) || (allowed && !allowed.has(REF_TOKEN.exec(String(ref).trim())?.[1])))) return null;
   return { fieldId: field.fieldId, value: field.multiple === true ? picked.join("、") : picked[0] };
+}
+
+// 单张经历卡被逐段重复回答：至少两道冲突题，各段各答一次，且候选段完全相同，才能按目录顺序取第一段。
+function resolveSingleCardAnswers(fields, matches, unsettled, sources, catalog) {
+  if (unsettled.size < 2) return matches;
+  const recordId = (group, record) => {
+    // 旧模板把编号放在分组名里，未编号的自定义资料不能当作独立记录。
+    if (!record) {
+      const numbered = /^(工作|实习|项目)经历\s*(\d+)$/.exec(String(group ?? "").trim());
+      if (!numbered) return null;
+      record = { label: numbered[1] + "经历", index: Number(numbered[2]) };
+    }
+    return JSON.stringify([group, record.label, record.index]);
+  };
+  const order = new Set();
+  for (const [ref, item] of catalog.items) order.add(recordId(item.group, catalog.records.get(ref)));
+  const cards = new Map();
+  for (const field of fields) {
+    const group = ResumeProAIHelpers.normalizeText(field.group || field.section);
+    const type = experienceSection(group);
+    if (!type) continue;
+    const key = group.replace(/\d+$/, "");
+    if (!cards.has(key)) cards.set(key, { type, fields: [] });
+    cards.get(key).fields.push(field);
+  }
+  const byField = new Map();
+  for (const match of matches) {
+    if (!byField.has(match.fieldId)) byField.set(match.fieldId, []);
+    byField.get(match.fieldId).push(match);
+  }
+  const chosen = new Map();
+  for (const card of cards.values()) {
+    if (card.fields.some(field => field.recordIndex || field.repeatIndex || /\d+\s*$/.test(field.group || field.section))) continue;
+    const conflicts = card.fields.filter(field => unsettled.has(field.fieldId));
+    if (conflicts.length < 2) continue;
+    const answerRecord = match => {
+      const items = sources.get(match) || [];
+      if (items.length !== 1) return null;
+      const { group, record } = items[0];
+      const type = experienceSection(record?.label || group);
+      if (!type || (card.type === "project") !== (type === "project")) return null;
+      return recordId(group, record);
+    };
+    const lists = conflicts.map(field => byField.get(field.fieldId) || []);
+    const ids = new Set(lists[0].map(answerRecord));
+    if (ids.size < 2 || ids.has(null) || !lists.every(list => {
+      const keys = list.map(answerRecord);
+      return keys.length === ids.size && new Set(keys).size === ids.size && keys.every(key => ids.has(key));
+    })) continue;
+    const first = [...order].find(id => ids.has(id));
+    // 其他已明确指向另一段的题不能和第一段拼在一起。
+    if (!first || card.fields.some(field => {
+      const keys = (byField.get(field.fieldId) || []).map(answerRecord).filter(Boolean);
+      return keys.length && !keys.includes(first);
+    })) continue;
+    for (const list of lists) chosen.set(list[0].fieldId, list.find(match => answerRecord(match) === first));
+  }
+  return matches.filter(match => !chosen.has(match.fieldId) || chosen.get(match.fieldId) === match);
 }
 
 // 同一个回复里对同一题给了几个不一样的回答（一题只进一批，不会跨批）：这一题不填，报原因。

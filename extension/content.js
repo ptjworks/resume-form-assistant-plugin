@@ -4341,10 +4341,12 @@
         throw scanned.fault;
       }
       let fieldMap = scanned.fieldMap;
-      let fields = assisted ? scanned.fields.filter(field => {
+      const fillable = field => !self.ResumeProAIHelpers?.isConsentCheckbox?.(field);
+      let fields = scanned.fields.filter(fillable);
+      if (assisted) fields = fields.filter(field => {
         const entry = fieldMap.get(field.fieldId);
         return entry?.kind === "element" && isAssistedField(entry, field) && assisted.scopes.some(scope => scope.contains(entry.element)) && !hasExistingValue(entry);
-      }) : scanned.fields;
+      });
       timing.scanMs = performance.now() - phaseStart;
       phase = null;
       scanDone = true;
@@ -4383,7 +4385,7 @@
         if (later) {
           scanned = later;
           fieldMap = scanned.fieldMap;
-          fields = scanned.fields;
+          fields = scanned.fields.filter(fillable);
           describeScan();
         }
       }
@@ -4719,11 +4721,29 @@
         const option = isSelectElement(el) ? el.options[el.selectedIndex]?.text || "" : "";
         return showsFilledValue(entry, value) && (!/\d{4}\D+\d/.test(option) || sameDateAsPage(option, value));
       };
-      // #727 生日题显示的是身份证号里的生日（网页按证件号码改的）：和资料要填的一致是 "same"（资料只到年月的比年月），
-      // 不一致是 "other"；显示的不是号码里的生日，是空的。
-      const idBirthShown = (entry, meta, value) => {
-        if (!ownBirth.date || self.ResumeProAIHelpers.inferFieldSemantic(meta) !== "birth_date" || !showsCarried(entry, ownBirth.date)) return "";
-        return sameDateAsPage(value, ownBirth.date) || showsCarried(entry, value) ? "same" : "other";
+      // #727 只在页面显示的确实是证件带出的值时区分资料一致和冲突。空白、无关选项仍按原规则复核。
+      const idDerivedShown = (entry, meta, value) => {
+        const helpers = self.ResumeProAIHelpers;
+        const semantic = helpers.inferFieldSemantic(meta);
+        if (semantic === "birth_date" && ownBirth.date && showsCarried(entry, ownBirth.date)) {
+          return sameDateAsPage(value, ownBirth.date) || showsCarried(entry, value) ? "same" : "other";
+        }
+        if (semantic !== "gender" || entry.kind !== "radio" || !helpers.personReferenceFits(meta, {})) return "";
+        const genders = new Set();
+        for (const item of verifiedControls) {
+          if (item.recheckFailed || helpers.inferFieldSemantic(item.fieldMeta) !== "id_number"
+            || !helpers.personReferenceFits(item.fieldMeta, {}) || helpers.idNumberInfo(item.value)?.kind !== "resident"
+            || !isFieldBindingCurrent(item.element) || !showsCarried(item.element, item.value)) continue;
+          const digit = String(item.value).replace(/\s/g, "")[16];
+          genders.add(Number(digit) % 2 ? "男" : "女");
+        }
+        if (genders.size !== 1) return "";
+        const selected = entry.elements.filter(radioChecked);
+        if (selected.length !== 1) return "";
+        const shown = getRadioOptionLabel(selected[0]);
+        const gender = helpers.choiceValue(meta, [...genders][0]);
+        if (!helpers.isSameOptionText(shown, gender)) return "";
+        return helpers.isSameOptionText(shown, helpers.choiceValue(meta, value)) ? "same" : "other";
       };
       // 内容已经核对过的，再看一眼页面有没有报错。单选的报错可能挂在任何一项上，每一项都看。
       const pageVerdict = (entry) => {
@@ -4731,14 +4751,14 @@
           .map((control) => inspectTextCommit(control, String(control.value ?? ""), true));
         return verdicts.find((verdict) => !verdict.ok) || verdicts[0];
       };
-      // 结束前只读复核。页面带出、插件没写的（#727）没有控件层的记录，按页面现在显示的比；生日被页面按证件号码改过的，
+      // 结束前只读复核。页面带出、插件没写的（#727）没有控件层的记录，按页面现在显示的比；生日或性别被页面按证件号码改过的，
       // 和资料一致算填上，不一致报「和证件号码对不上」。这两种都不是插件写的内容，再看一眼页面有没有报错。
       const recheckControl = (item) => {
         const checked = item.carried ? { ok: false, reason: 'value_reverted' } : controlOperator?.check(item.element);
         if (checked?.reason !== 'value_reverted') return checked;
-        const idBirth = idBirthShown(item.element, item.fieldMeta, item.value);
-        if (idBirth === "other") return { ...checked, reason: 'id_type_mismatch' };
-        if (idBirth !== "same" && !(item.carried && showsCarried(item.element, item.value))) return checked;
+        const derived = idDerivedShown(item.element, item.fieldMeta, item.value);
+        if (derived === "other") return { ...checked, reason: 'id_type_mismatch' };
+        if (derived !== "same" && !(item.carried && showsCarried(item.element, item.value))) return checked;
         return pageVerdict(item.element);
       };
       let controlsRechecked = false;
@@ -4881,6 +4901,7 @@
           return;
         }
         const added = fresh.fields.filter(field => {
+          if (!fillable(field)) return false;
           const entry = fresh.fieldMap.get(field.fieldId);
           if (cetRow && (field.bossCet?.role !== "score" || !cetRow.contains(entry?.element))) return false;
           const key = fieldBindingKey(entry?.binding);
@@ -5146,7 +5167,7 @@
         resumeFields,
         pageSections: pageExperienceSections(),
         // 辅助填写只发选中区域的字段：同名的题要和整张表一起数（#429）。
-        ...(assisted ? { pageLabels: scanned.fields.map(field => String(field.label ?? "")) } : {}),
+        ...(assisted ? { pageLabels: scanned.fields.filter(fillable).map(field => String(field.label ?? "")) } : {}),
         ...(filledIds.length ? { filledIds } : {}),
         // 深度分析按它自己的调用次数（maxCalls），日常档按这次填写的请求次数和时间上限。
         ...(deep?.tier ? { tier: deep.tier, maxCalls: deep.maxCalls } : { maxRequests: AI_PAGE_REQUESTS, timeLimitMs: AI_PAGE_MS })
@@ -5378,7 +5399,7 @@
           try {
             // pageLabels：页面上已知的全部题目（首轮扫到的整张表加上后来冒出来的），worker 数同名的题要和这一批以外的一起数（#429）。
             reply = await self.ResumeProAIClient.send({ type: "AI_FILL", requestId: catchUpRequestId, formFields: batch, resumeFields, pageSections: pageExperienceSections(),
-              pageLabels: [...scanned.fields, ...grownFields].map(field => String(field.label ?? "")),
+              pageLabels: [...scanned.fields.filter(fillable), ...grownFields].map(field => String(field.label ?? "")),
               maxRequests: requestsLeft, timeLimitMs: timeLeft, priorTimeouts: aiTimeoutsInRow, priorRequests: aiRequestsUsed, priorMs: timeUsed });
           } catch {
             reply = null;
@@ -5428,6 +5449,11 @@
           continue;
         }
         const fieldMeta = fieldMetaMap.get(match.fieldId);
+        if (fieldMeta?.inputType === "checkbox" && !match.blocked) {
+          const value = self.ResumeProAIHelpers.checkboxValue(fieldMeta, match.value);
+          if (value === "") continue;
+          match.value = value;
+        }
         if (assisted && (!isAssistedField(element, fieldMeta) || hasExistingValue(element) || !assisted.scopes.some(scope => scope.isConnected && scope.contains(element.element)))) continue;
         clearRetryPending(match.fieldId, true);
         let confirmedCompanyEntry = null;
@@ -5556,15 +5582,15 @@
           return done;
         };
         // #727 北森填了证件号码，会按号码改生日和性别。只有这两样可能是页面带出的：带出的正是要填的，算填上，不再写；
-        // 带出的生日和资料不一样，记下对不上。别的字段变了、变成别的内容，照旧当成用户改过，停下。
+        // 证件带出的值和资料不一样，记下对不上。别的字段变了、变成别的内容，照旧当成用户改过，停下。
         const linked = !assisted && !element.element?.multiple && fillValueSnapshot(element) !== approvedValues.get(element)
           && ["birth_date", "gender"].includes(self.ResumeProAIHelpers?.inferFieldSemantic(fieldMeta));
-        const idBirth = linked ? idBirthShown(element, fieldMeta, match.value) : "";
-        if (idBirth === "other") {
+        const derived = linked ? idDerivedShown(element, fieldMeta, match.value) : "";
+        if (derived === "other") {
           noteControlFailure(element, fieldMeta, match.value, "id_type_mismatch");
           continue;
         }
-        const carried = idBirth === "same" || (linked && showsCarried(element, match.value));
+        const carried = derived === "same" || (linked && showsCarried(element, match.value));
         let filled = carried || await writeField();
         stopInterruptedControl();
         // 展开或选完时网页重画（北森、智联）：旧字段已经不在了，看找回的新字段——

@@ -1802,3 +1802,24 @@ test("#301 a city select whose options the page rebuilds after the province is p
   assert.deepEqual(["province", "city"].map(p.value), ["江苏省", "南通市"]);
   assert.equal(p.value("school"), "示例大学");
 });
+
+test("gender radio rewritten after the ID is filled distinguishes an ID conflict from a genuine revert", async t => {
+  const radios = '<fieldset><legend>性别</legend><label><input type="radio" name="sex" id="f" value="f">女</label>'
+    + '<label><input type="radio" name="sex" id="m" value="m">男</label>'
+    + '<label><input type="radio" name="sex" id="other" value="other">其他</label></fieldset>';
+  for (const [shown, reason] of [["f", "和证件号码对不上"], ["other", "值被页面退回"], ["", "值被页面退回"]]) {
+    const p = page(t, radios + input("idNo", "证件号码") + input("school", "毕业院校"),
+      { resume: [["基本信息", "证件号码", "11010519491231002X"], ...RESUME] });
+    const doc = p.w.document;
+    let filledFirst = false;
+    doc.getElementById("idNo").addEventListener("input", () => {
+      filledFirst = doc.getElementById("m").checked;
+      if (shown) doc.getElementById(shown).checked = true;
+      else doc.getElementById("m").checked = false;
+    });
+    await runLinked(p);
+    assert.equal(filledFirst, true);
+    assert.ok(p.ui.status.textContent.includes("性别（" + reason + "）"), p.ui.status.textContent);
+    assert.equal(p.value("school"), "示例大学");
+  }
+});
