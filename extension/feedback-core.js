@@ -17,6 +17,10 @@
   // 「所在学院」「学院名称」这类在教育经历里和「学校」并列，问的是院系；「学院（系）」折叠后含「院系」。
   const COLLEGE_UNIT_WORDS = ["所在学院", "所属学院", "学院名称", "二级学院", "院系"];
   const FIELD_KINDS = [
+    ["unknown", ["本人承诺", "本人声明", "本人保证", "本人授权", "隐私政策", "隐私条款", "隐私声明", "隐私协议", "已阅读",
+      "阅读并同意", "同意声明", "同意协议", "同意条款", "同意政策", "同意授权", "同意收集", "同意处理", "同意发送", "同意接收",
+      "声明条款", "个人信息保护", "授权声明", "承诺书", "用户协议", "privacy policy", "privacy notice", "I agree",
+      "terms & conditions", "terms and conditions", "terms of use", "user agreement", "cookie policy"]],
     ["紧急联系人", ["紧急联系"]],
     ["家庭成员", ["家庭成员", "家庭主要成员", "父亲", "母亲", "配偶", "亲属", "家属", "监护人"]],
     ["拼音", ["拼音", "pinyin"]],
@@ -40,7 +44,7 @@
     // 能实习多久、每周几天这类可用性问题，简历里没有对应的一类：不借用实习经历、期望或起止时间。
     ["unknown", ["实习时长", "实习期限", "实习周期", "实习天数", "实习多久", "可实习", "出勤", "internshipduration"]],
     // 期望薪资归薪资，不和期望城市、期望职位算成一类。
-    ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"], SALARY_WORDS],
+    ["期望", ["期望", "意向", "意愿", "调剂", "服从分配", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"], SALARY_WORDS],
     ["薪资", SALARY_WORDS],
     ["现居住地", ["现居", "居住地", "居住城市", "当前城市", "所在城市", "所在地", "现住址", "currentcity", "location"]],
     ["个人主页", ["个人主页", "个人网站", "博客", "作品集", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "blog", "portfolio"], HOMEPAGE_EXCLUDE],
@@ -81,6 +85,8 @@
   function matchedKind(label) {
     const text = foldKind(String(label ?? "").slice(0, 200));
     if (!text) return "";
+    // 「同意向邮箱发送通知」不是邮箱题，「同意向其他岗位调剂」仍是求职意向。
+    if (/同意向.*发送/.test(text)) return "unknown";
     return FIELD_KINDS.find(([, words, exclude]) => words.some(word => text.includes(word))
       && !exclude.some(word => text.includes(word)))?.[0] || "";
   }
@@ -327,7 +333,7 @@
     + "baoming onboard onboarding entry m h5 mobile pc web wap app wx wechat mp en zh cn us api s p c u hr ats cms open public "
     + "static html htm shtml php jsp aspx asp do action").split(" "));
   // `generic`: custom selects the fill handled on its generic path (北森), which carry no library class.
-  const LIBRARY_NAMES = ["antd", "element", "arco", "iview", "semi", "vant", "layui", "mui", "yui", "ui5", "generic", "boss", "other"];
+  const LIBRARY_NAMES = ["antd", "element", "arco", "iview", "semi", "vant", "layui", "mui", "yui", "ui5", "fusion", "generic", "boss", "other"];
   // How a fill was started (#301): the side panel's 一键填写, a deep analysis (重新识别), the deep analysis that
   // follows a one-click fill with gaps (#674, auto_deep), a 本站配方 run, AI 辅助新增条目.
   const ENTRIES = ["panel", "deep", "auto_deep", "recipe", "assist", "other"];
@@ -405,7 +411,7 @@
   const VERSIONS = ["antd3", "antd4", "antd5", "antd6", "element-ui", "element-plus"];
   const CONTROL_TOKEN = new RegExp("^(?:(?:input|textarea|select|button|div|span)(?:\\[(?:text|date|month|number|radio|checkbox|email|tel|search)\\])?"
     + "|role=(?:textbox|combobox|listbox|button|radio|checkbox)|popup=(?:listbox|dialog|true)|readonly"
-    + `|(?:picker|lib)=(?:antd|element|arco|iview|semi|vant|layui|generic|mui|jiandaoyun|yui|ui5|boss)|opened=(?:${OPENED.join("|")})|options=(?:0|1\\+)`
+    + `|(?:picker|lib)=(?:antd|element|arco|iview|semi|vant|layui|generic|mui|jiandaoyun|yui|ui5|fusion|boss)|opened=(?:${OPENED.join("|")})|options=(?:0|1\\+)`
     + `|inputmode=(?:${INPUT_MODES.join("|")})|after=(?:${AFTER.join("|")})|overlay=(?:${OVERLAYS.join("|")})`
     + `|form=(?:${FORMS.join("|")})|(?:search|remote|multi|spinner)=(?:yes|no)|ver=(?:${VERSIONS.join("|")})|(?:open_ms|wait_ms)=\\d{1,6}`
     + `|reason=(?:${FILL_REASONS.join("|")}))$`);

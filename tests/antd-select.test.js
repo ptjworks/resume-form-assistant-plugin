@@ -692,3 +692,13 @@ test('#783 AntD 3 searchField nationality combobox with custom atsx- prefix sear
   assert.equal(blocked.reason, 'no_option_match');
   assert.deepEqual(withoutId.picked, []);
 });
+
+test('AntD 4 readonly rank selector maps the resume fraction after opening and verifies the bucket', async t => {
+  const h = antd4(['前5%', '前10%', '5%-10%', '10%-20%', '其他'], { label: '专业排名' });
+  t.after(() => h.w.close());
+  h.target.binding = h.found;
+  const result = await h.api.operate(h.target, '8/100');
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(h.picked, ['5%-10%']);
+  assert.equal(h.api.check(h.target).ok, true);
+});

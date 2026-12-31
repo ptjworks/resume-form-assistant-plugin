@@ -2017,3 +2017,51 @@ test("generic calendar popup reports opened=calendar and relative_date for relat
   assert.equal(directResult.reason, "relative_date");
   assert.equal(directResult.observed.popupRole, "calendar");
 });
+
+test("#793 polish: clipped 1px input falls back to visible root rect for offscreen scroll, ARIA-wired UD multiple sets multiple=true, and 2 distant UD popups return ambiguous_popup", async () => {
+  // B4: 1px 隐藏输入在视口 (0,0) 时，优先按可见根容器的屏外位置滚动。
+  const h1 = universeSelect(["本科", "硕士"]);
+  const input1 = h1.root.querySelector("input");
+  let rootScrolled = false;
+  let inputScrolled = false;
+  input1.getBoundingClientRect = () => ({ left: 0, right: 1, top: 0, bottom: 1, width: 1, height: 1 });
+  h1.root.getBoundingClientRect = () => (rootScrolled
+    ? { left: 20, right: 220, top: 300, bottom: 340, width: 200, height: 40 }
+    : { left: 20, right: 220, top: 1500, bottom: 1540, width: 200, height: 40 });
+  input1.scrollIntoView = () => { inputScrolled = true; };
+  h1.root.scrollIntoView = () => { rootScrolled = true; };
+  const res1 = await h1.api.operate(h1.target, "硕士");
+  assert.equal(res1.ok, true, JSON.stringify(res1));
+  assert.equal(rootScrolled, true);
+  assert.equal(inputScrolled, false);
+
+  // B5: 带 ARIA 接线的 .ud__select__selector-multiple 同样识别为 multiple=true。
+  const h2 = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>期望城市</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector ud__select__selector-multiple">
+      <input class="ud__select__selector__search__input ud__native-input" role="combobox" aria-haspopup="listbox" aria-expanded="false" type="search">
+    </div></div></div></div>`);
+  const t2 = scanned(h2.doc, "期望城市");
+  const desc2 = h2.w.ResumeProCustomControls.describe(t2);
+  assert.equal(desc2.library, "aria");
+  assert.equal(desc2.multiple, true);
+
+  // A7: 同时冒出 2 个偏离 60px 的新 body 级 .ud__select__dropdown 时直接报 ambiguous_popup 而非超时。
+  const h3 = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学历</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+      <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" type="search" readonly></div>
+    </div></div></div></div></div>`);
+  const root3 = h3.doc.querySelector(".ud__select");
+  root3.getBoundingClientRect = () => ({ left: 20, right: 220, top: 100, bottom: 140, width: 200, height: 40 });
+  root3.querySelector(".ud__select__selector").addEventListener("click", () => {
+    for (const top of [450, 620]) {
+      const dd = h3.doc.createElement("div");
+      dd.className = "ud__select__dropdown";
+      dd.innerHTML = '<div class="ud__select__list__item"><div class="ud__textOverflow">硕士</div></div>';
+      dd.getBoundingClientRect = () => ({ left: 20, right: 220, top, bottom: top + 100, width: 200, height: 100 });
+      h3.doc.body.append(dd);
+    }
+  });
+  const res3 = await h3.api.operate(scanned(h3.doc, "学历"), "硕士");
+  assert.equal(res3.ok, false);
+  assert.equal(res3.reason, "ambiguous_popup");
+});

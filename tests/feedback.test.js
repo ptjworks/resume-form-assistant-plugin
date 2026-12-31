@@ -621,3 +621,22 @@ test('the one-time notice shows only while enabled and unseen, hides on dismiss,
     assert.equal(off.doc.getElementById('feedback-notice').hidden, true, `${variant}: opted out`);
   }
 });
+
+test('consent to email contact is excluded from contact field diagnostics', () => {
+  for (const label of ['本人承诺所填电子邮箱准确', '已阅读并同意隐私政策，允许使用邮箱', '同意向电子邮箱发送招聘信息']) {
+    assert.equal(core.fieldKind(label), 'unknown');
+    assert.equal(core.fieldKindExcluded(label), true);
+  }
+  assert.equal(core.fieldKind('联系邮箱'), '邮箱');
+});
+
+test('job preferences stay distinct from legal consent in field diagnostics', () => {
+  for (const label of ['同意调剂', '是否同意服从分配', '本人同意服从调剂', '是否同意向其他岗位调剂']) {
+    assert.equal(core.fieldKind(label), '期望', label);
+    assert.equal(core.fieldKindExcluded(label), false);
+  }
+  for (const label of ['本人承诺以上信息真实有效', '我已阅读并同意隐私政策', '同意收集邮箱', 'Terms & Conditions', 'User Agreement']) {
+    assert.equal(core.fieldKind(label), 'unknown', label);
+    assert.equal(core.fieldKindExcluded(label), true);
+  }
+});

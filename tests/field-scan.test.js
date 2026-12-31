@@ -634,3 +634,14 @@ test("#301 小米: the period picker counts as visible by its labels even though
   assert.deepEqual(result.controls.filter((control) => control.pickerType === "period").map((control) => control.label), ["起止时间（开始）", "起止时间（结束）"]);
   assert.ok(!result.controls.some((control) => control.element.classList.contains("zero")));
 });
+
+test("combined internship and work sections keep an omitted job title on the correct card", t => {
+  for (const section of ["实习/工作经历", "工作/实习经历", "实习及工作经历", "工作及实习经历", "工作与实习经历", "实习与工作经历"]) {
+    const doc = load(`<form><section><h2>${section}</h2>
+      <div class="record"><label>工作单位<input></label><label>入职时间<input></label></div>
+      <div class="record"><label>工作单位<input></label><label>职务<input></label></div>
+      </section></form>`);
+    t.after(() => doc.defaultView.close());
+    assert.deepEqual(scan(doc).controls.map(field => field.recordIndex), [1, 1, 2, 2], section);
+  }
+});

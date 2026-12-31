@@ -4,8 +4,8 @@
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   const ANTD_CASCADERS = '.ant-cascader, .ant-cascader-picker';
   const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
-  const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select`;
-  const SHELLS = '.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup';
+  const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select, .next-select`;
+  const SHELLS = '.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, .next-select-popup-wrap';
   // antd 3 的弹层就是 menus，4 起外面还有 dropdown，交给 outerPopup 取外层。
   const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
   const BOSS_POPUP = '.ui-select-dropdown';
@@ -30,7 +30,7 @@
   const trim = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   function shown(node) {
     for(let current=node;current;current=current.parentElement){
-      if(current.hidden || current.getAttribute('aria-hidden')==='true') return false;
+      if(current.hidden || current.getAttribute('aria-hidden')==='true' || current.classList?.contains('next-sr-only')) return false;
       const css=current.ownerDocument.defaultView.getComputedStyle(current);
       if(css.display==='none' || css.visibility==='hidden') return false;
     }
@@ -220,21 +220,22 @@
     let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? 'antd'
       : root?.matches?.('.el-select, .el-cascader') ? 'element'
       : root?.matches?.('.arco-select, .arco-cascader') ? 'arco'
-      : root?.matches?.('.layui-form-select') ? 'layui' : 'aria';
+      : root?.matches?.('.layui-form-select') ? 'layui'
+      : root?.matches?.('.next-select') ? 'fusion' : 'aria';
     if (library === 'aria' && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = 'generic';
     // #301 只贴了 role=combobox、没有任何接线（aria-controls、aria-owns、aria-expanded、aria-haspopup）的下拉（飞书 Universe Design 的 .ud__select）：
     // 顺着 ARIA 找不到弹层，选项也没有 role=option。这样的标记不足以按 ARIA 操作，和没有标记一样走通用路径。
     if (library === 'aria' && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = 'generic';
+    const udMultiple = Boolean(root?.matches?.(UD_ROOT)
+      && (root.matches('.ud__select-multiple') || root.querySelector('.ud__select__selector-multiple')));
     if (library === 'generic') {
-      const udMultiple = Boolean(root?.matches?.(UD_ROOT)
-        && (root.matches('.ud__select-multiple') || root.querySelector('.ud__select__selector-multiple')));
       return { el, root, combo: el, library, cascade: target?.controlKind === 'cascader', multiple: udMultiple };
     }
-    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader`));
+    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader, .next-cascader-select`));
     const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
-    const multiple = combo?.getAttribute?.('aria-multiselectable') === 'true'
-      || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple'))
-      || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag')));
+    const multiple = udMultiple || combo?.getAttribute?.('aria-multiselectable') === 'true'
+      || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple, .next-select-multiple, .next-select-tag'))
+      || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag, .next-select-values .next-tag')));
     return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
   }
 
@@ -253,11 +254,12 @@
   const AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
   // #301 小米的学校名称是 antd 3 的 combobox 模式（ant-select-combobox）：框里的字就是值，下面只是建议，和 AutoComplete 一样按联想框填。
   const antdAutoComplete = info => info.library === 'antd' && !info.cascade && Boolean(info.root?.matches?.(antd(info.root, '.ant-select-auto-complete, .ant-select-combobox')));
+  const fusionAutoComplete = info => info.library === 'fusion' && !info.cascade && Boolean(info.root?.matches?.('.next-select-auto-complete'));
   function acceptsFreeText(ctx) {
     const el = ctx.el, info = describe(ctx.entry);
     if (ctx.kind !== 'custom-select' || el?.tagName !== 'INPUT' || el.readOnly || el.disabled) return false;
     if (!['text', 'search'].includes(el.type)) return false;
-    if (antdAutoComplete(info)) return true;
+    if (antdAutoComplete(info) || fusionAutoComplete(info)) return true;
     if (!['aria', 'generic'].includes(info.library)) return false;
     // #781 飞书 Universe Design 的学校等可编辑联想框：.ud__select 直接包着 .ud__input，不带 .ud__select__selector。
     if (isUdSelect(info) && !info.multiple && !info.cascade && el.closest('.ud__input')
@@ -282,7 +284,62 @@
   // 折起来的标签（antd 的 maxTagCount 留下「+ 2 ...」，Element 的 collapse-tags 留下「+ 2」）读不全，返回 null。
   // 折起来的那一格：写着「+ 2」「+ 2 ...」「+2…」，没有删除按钮（真组件上都是这样）。选项本身叫「+86」的标签带删除按钮，不算。
   const COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-  const collapsedTag = tag => !tag.remove && COLLAPSED_TAG.test(tag.text);
+  const FUSION_COLLAPSED_TAG = /^(?:已选(?:择)?\s*\d+\s*\/\s*\d+\s*项?|\d+\s*\/\s*\d+\s*项?)$/;
+  const collapsedTag = tag => !tag.remove && (COLLAPSED_TAG.test(tag.text) || FUSION_COLLAPSED_TAG.test(tag.text));
+  function fusionTagText(node) {
+    const body = node.querySelector('.next-tag-body');
+    if (body) return trim(body.textContent);
+    const parts = [];
+    const walker = node.ownerDocument.createTreeWalker(node, 4);
+    for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
+      const parent = textNode.parentElement;
+      if (parent && !parent.closest('.next-tag-close-btn, .next-sr-only, .next-icon') && shown(parent)) {
+        const chunk = trim(textNode.data);
+        if (chunk) parts.push(chunk);
+      }
+    }
+    return trim(parts.join(' '));
+  }
+  function fusionSingleValues(root, el) {
+    const box = root.querySelector('.next-select-values');
+    if (!box) {
+      const value = el?.tagName === 'INPUT' && el.readOnly ? trim(el.value) : '';
+      return value && !scope.ResumeProAIHelpers?.isPlaceholderOption(value) ? [value] : [];
+    }
+    // 外层容器临时折叠或隐藏时，组件根内未被自身隐藏的已选值（:scope > em 等）仍应读出，避免误判为空。
+    const locallyShown = node => {
+      for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
+        if (current.hidden || current.getAttribute?.('aria-hidden') === 'true' || current.classList?.contains('next-sr-only')) return false;
+        const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+        if (css && (css.display === 'none' || css.visibility === 'hidden')) return false;
+      }
+      return true;
+    };
+    if (!locallyShown(box)) return [];
+    const skip = '.next-sr-only, .next-select-placeholder, .next-select-trigger-search, input';
+    const ems = Array.from(box.querySelectorAll(':scope > em'))
+      .filter(node => locallyShown(node) && !node.closest(skip))
+      .map(node => trim(node.textContent)).filter(Boolean);
+    if (ems.length) return ems;
+    const parts = [];
+    for (const child of Array.from(box.childNodes)) {
+      if (child.nodeType === 3) {
+        const chunk = trim(child.data);
+        if (chunk) parts.push(chunk);
+      } else if (child.nodeType === 1 && !child.matches(`${skip}, .next-icon`) && locallyShown(child)) {
+        const walker = box.ownerDocument.createTreeWalker(child, 4);
+        for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
+          const parent = textNode.parentElement;
+          if (parent && !parent.closest(`${skip}, .next-icon`) && locallyShown(parent)) {
+            const chunk = trim(textNode.data);
+            if (chunk) parts.push(chunk);
+          }
+        }
+      }
+    }
+    const text = trim(parts.join(' '));
+    return text && !scope.ResumeProAIHelpers?.isPlaceholderOption(text) ? [text] : [];
+  }
   function multiTags(info) {
     const { root, library } = info;
     if (!root?.isConnected) return null;
@@ -304,6 +361,24 @@
       const tags = Array.from(root.querySelectorAll('.el-select__tags .el-tag, .el-select__selection .el-tag'), node => ({ node, text: trim((node.querySelector('.el-select__tags-text') || node).textContent),
         remove: node.querySelector('.el-tag__close') })).filter(tag => tag.text);
       return tags.some(collapsedTag) ? null : tags;
+    }
+    if (library === 'fusion') {
+      const compact = root.querySelector('.next-select-tag-compact');
+      const css = compact?.ownerDocument?.defaultView?.getComputedStyle?.(compact);
+      if (compact && !compact.hidden && css?.display !== 'none' && css?.visibility !== 'hidden' && parseFloat(css?.opacity ?? '1') !== 0
+        && trim(compact.textContent)) return null;
+      const tags = Array.from(root.querySelectorAll('.next-select-values .next-tag'))
+        .filter(node => shown(node) && !node.closest('.next-sr-only'))
+        .map(node => ({ node, text: fusionTagText(node), remove: node.querySelector('.next-tag-close-btn') }))
+        .filter(tag => tag.text);
+      if (tags.some(collapsedTag)) return null;
+      if (!tags.length) {
+        const summary = Array.from(root.querySelectorAll('.next-select-values > em'))
+          .filter(node => shown(node) && !node.closest('.next-sr-only'))
+          .map(node => trim(node.textContent));
+        if (summary.some(text => FUSION_COLLAPSED_TAG.test(text) || COLLAPSED_TAG.test(text))) return null;
+      }
+      return tags;
     }
     if (isUdSelect(info)) {
       const holder = root.querySelector('.ud__select__selector') || root;
@@ -359,8 +434,8 @@
       const input = info.combo.querySelector('input.ui-select-input');
       return input && trim(input.value) && bossValueInput(info)?.value ? [trim(input.value)] : [];
     }
-    // 多选（#429）：一个标签一项；读不全（「+ 2」这类折起来的）时返回 null。
-    if (info.multiple && !cascade && (['antd', 'element'].includes(library) || isUdSelect(info))) {
+    // 多选（#429 #785 #781）：一个标签一项；读不全（「+ 2」「已选择 n/m 项」这类折起来的）时返回 null。
+    if (info.multiple && !cascade && (['antd', 'element', 'fusion'].includes(library) || isUdSelect(info))) {
       const tags = multiTags(info);
       return tags ? tags.map(tag => tag.text) : null;
     }
@@ -368,10 +443,11 @@
       if (el.readOnly) closedPlaceholder.set(el, el.placeholder);
       else if (!el.value && closedPlaceholder.has(el) && trim(el.placeholder) && el.placeholder !== closedPlaceholder.get(el)) return [trim(el.placeholder)];
     }
-    if (antdAutoComplete(info)) {
+    if (antdAutoComplete(info) || fusionAutoComplete(info)) {
       const text = trim(el.tagName === 'INPUT' ? el.value : '');
       return text ? [text] : [];
     }
+    if (library === 'fusion' && !cascade) return fusionSingleValues(root, el);
     if (library === 'generic') {
       // 组件上显示的文字：输入框的值，没有就取组件根里看得见的文字；占位提示不算。
       const text = trim(el.tagName === 'INPUT' ? el.value : '') || shownText(root, el);
@@ -454,16 +530,28 @@
     const info = describe(target), texts = selectedTexts(info);
     return texts === null ? null : { texts, cascade: info.cascade };
   }
+  // #785 Fusion（@alifd/next）关闭弹层后会去掉 .opened 并给 .next-overlay-inner 加上 fadeOutDown / fadeOutUp，
+  // 动画期间或 cache 模式下节点会短暂/持续留在 DOM 里；这类退场中的浮层不算打开，也算已关闭。
+  const FUSION_FADE_OUT = /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/;
+  function fusionOverlayClosing(node) {
+    if (!node) return false;
+    const wrapper = node.closest?.('.next-overlay-wrapper');
+    if (wrapper && !wrapper.classList.contains('opened')) return true;
+    const inner = node.matches?.('.next-overlay-inner') ? node : node.closest?.('.next-overlay-inner');
+    return Boolean(inner && FUSION_FADE_OUT.test(String(inner.getAttribute('class') || '')));
+  }
+  const fusionLayerClosed = (layer, h) => !layer?.isConnected || !h.visible(layer) || fusionOverlayClosing(layer);
   function outerPopup(node) { return node?.closest?.(antd(node, SHELLS)) || node; }
   function popups(doc, visible) {
-    const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup))).filter(visible);
+    const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup)))
+      .filter(node => visible(node) && !fusionOverlayClosing(node));
     return all.filter(node => !all.some(other => other !== node && other.contains(node)));
   }
   // #301 点开之前就看得见的浮层：上一个下拉、联想框、日历没收起或正在退场的那一块（#417 智联、hotjob）。
   // 下一个控件认弹层时跳过它们（见 staleLayer）。组件库的弹层外壳按类名认；别的按类名里的词认，并且自己浮在页面上、里面有字
   // （网页放所有弹层的空外壳不算，不然里面新画的弹层也会被跳过）。
   const FLOATING = '.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown'
-    + `, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, ${UD_DROPDOWN}`;
+    + `, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, ${UD_DROPDOWN}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body`;
   const FLOATING_WORDS = ['popper', 'popover', 'popup', 'dropdown', 'picker-panel', 'suggest', 'calendar', 'datepicker', 'date-picker']
     .map(word => `[class*="${word}" i]`).join(', ');
   // 只按类名里的词认出的浮层，记下时里面有哪些元素（见 staleLayer）。一块里超过这么多的不记，按装着就算旧的。
@@ -552,6 +640,7 @@
       : info.library === 'element' ? '.el-select-dropdown__item'
       : info.library === 'arco' ? '.arco-select-option'
       : info.library === 'layui' ? 'dd:not(.layui-select-tips)'
+      : info.library === 'fusion' ? '.next-select-menu-item, .next-menu-item[role="option"]'
       : info.library === 'boss' ? '.ui-dropdown-list .ui-select-item' : '';
     const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
     return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
@@ -718,7 +807,7 @@
     const outer = fresh.filter(node => !fresh.some(other => other !== node && other.contains(node)));
     if (!outer.length) return null;
     const nearby = outer.filter(near);
-    const picked = nearby.length ? nearby : outer.length === 1 ? outer : [];
+    const picked = nearby.length ? nearby : outer;
     return picked.length > 1 ? { reason: 'ambiguous_popup' } : picked.length === 1 ? { popup: picked[0], layer: picked[0] } : null;
   }
   function udOptions(popup, h) {
@@ -798,6 +887,11 @@
       }
       return genericOptions(popup, h).filter(option => !layerWord(option, popup));
     }
+    if (info.library === 'aria' && !info.cascade && isUdSelect(info)
+      && (popup.matches?.(UD_DROPDOWN) || popup.querySelector?.(UD_ITEM)) && !popup.querySelector?.('[role="option"]')) {
+      const ud = udOptions(popup, h);
+      if (ud.length) return ud;
+    }
     const nodes = optionNodes(popup, info, level).filter(h.visible);
     // 这样的弹层还不是选项列表：按没有选项接着等。
     if (info.library === 'antd' && !info.cascade && antdNotFound(popup, nodes)) return [];
@@ -843,11 +937,11 @@
         ? { ...item, disabled: true } : item);
     }
     return nodes.map(node => {
-      const label = node.querySelector(antd(node, '.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label')) || node;
+      const label = node.querySelector(antd(node, '.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, .next-menu-item-text')) || node;
       const text = info.library === 'aria' && info.cascade ? trim(node.getAttribute('aria-label') || Array.from(node.childNodes)
         .filter(child => child.nodeType !== 1 || !child.matches('[role="group"]')).map(child => child.textContent).join(' ')) : trim(label.textContent);
       return { node, text, value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
-        disabled: node.getAttribute('aria-disabled') === 'true' || node.matches(antd(node, '.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled'))
+        disabled: node.getAttribute('aria-disabled') === 'true' || node.matches(antd(node, '.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled, .next-disabled'))
           || (info.library === 'boss' && node.classList.contains('ui-select-item-disabled')) || Boolean(node.disabled) };
     });
   }
@@ -889,7 +983,10 @@
     };
     return el => { let y = shift(el); for (let node = el; node; node = node.offsetParent) y += node.offsetTop || 0; return y; };
   }
-  const listLimit = (popup, layer) => layer?.isConnected && layer.contains(popup) ? layer : popup;
+  const listLimit = (popup, layer) => {
+    const base = layer?.isConnected && layer.contains(popup) ? layer : popup;
+    return base?.closest?.('.next-select-menu-wrapper') || base;
+  };
   function partialList(list, popup, layer) {
     const nodes = list.map(option => option.node).filter(node => node?.isConnected);
     if (!nodes.length || !popup?.isConnected) return false;
@@ -1212,7 +1309,7 @@
     const disabledCell = el => {
       for (let node = el; node && node !== layer; node = node.parentElement) {
         if (node.getAttribute?.('aria-disabled') === 'true' || node.hasAttribute?.('disabled')
-          || node.matches('.disabled, .ivu-date-picker-cells-cell-disabled')) return true;
+          || node.matches('.disabled, .ivu-date-picker-cells-cell-disabled, .next-disabled, .next-calendar-cell-disabled')) return true;
         if (node.matches?.(CALENDAR_CELL)) return false;
       }
       return false;
@@ -1226,7 +1323,10 @@
       return false;
     };
     const buttons = Array.from(layer.querySelectorAll('[class]')).filter(el => h.visible(el) && !inCell(el)).map(el => {
-      const cls = String(el.getAttribute('class')).toLowerCase();
+      // #785 Fusion 组件类名前缀都是 next-（next-calendar-panel-header-year-btn、next-calendar2-header-prev-btn、next-month-picker-panel），先去掉词首组件前缀再认翻页方向；
+      // 不能用 \b，否则会把 ivu-date-picker-next-btn-arrow 里中间的 -next-btn 误删。
+      const cls = String(el.getAttribute('class')).toLowerCase()
+        .replace(/(?:^|\s)next-(?=(?:calendar2?|date(?:-picker2?)?|month-picker|year-picker|range-picker2?|overlay|btn|icon|input|panel)\b)/g, ' ');
       const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
       const level = /year|decade|super|d-arrow|double/.test(cls) ? 'year' : /month|arrow/.test(cls) ? 'month' : '';
       // 上下月的灰格也常叫 prev-month / next-month，不是翻页按钮。
@@ -1494,7 +1594,8 @@
     // 日历切换年/月时整块重建的：旧面板不在了就在控件旁边重新找一次。
     const current = () => {
       if (info.library !== 'boss-date' && layer.isConnected && h.visible(layer)) return layer;
-      const again = info.library === 'boss-date' ? bossCalendar(info, h) : calendarNear(info, h);
+      const again = info.library === 'boss-date' ? bossCalendar(info, h)
+      : info.library === 'fusion' ? fusionDatePanel(info, h) : calendarNear(info, h);
       if (again) { layer = again; info.popup = again; ctx.popup = again; }
       return again;
     };
@@ -1535,6 +1636,7 @@
     const read = text => shownDate(numeric(text), mode);
     const accepted = () => info.library === 'boss-date' ? read(info.el.value) === expected && (!layer.isConnected || !h.visible(layer))
       : info.library === 'iview' ? read(info.el.value) === expected && !current()
+      : info.library === 'fusion' ? read(info.el.value) === expected && fusionLayerClosed(layer, h)
       : (selectedTexts(info) || []).some(text => read(text) === expected)
         || (info.el.tagName === 'INPUT' && read(info.el.value) === expected);
     ctx.observed = { ...ctx.observed, calendarMode: mode };
@@ -1625,9 +1727,257 @@
       const moved = await h.waitUntil(ctx, doc.documentElement, looks, seen => seen !== null && seen !== before, 1000);
       if (moved.reason) return moved.reason === 'verification_timeout' ? missed() : { reason: moved.reason };
     }
+    if (info.library === 'fusion' && !fusionLayerClosed(layer, h)) {
+      const readyConfirm = await h.waitUntil(ctx, doc.documentElement, () => accepted() || fusionConfirmButton(layer, h), Boolean, 200);
+      if (readyConfirm.reason && readyConfirm.reason !== 'verification_timeout') return { reason: readyConfirm.reason };
+      const confirm = !accepted() && !fusionLayerClosed(layer, h) ? fusionConfirmButton(layer, h) : null;
+      if (confirm) {
+        const why = h.click(confirm, ctx, true);
+        if (why) return { reason: why };
+      }
+    }
     const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
     if (done.reason) return done.reason === 'verification_timeout' ? missed() : { reason: done.reason };
     return { accepted, dayDefaulted };
+  }
+  // #785 Fusion（@alifd/next）日期/月/年与区间日期选择器。
+  const FUSION_DATE_PANELS = '.next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body';
+  function fusionDatePanel(info, h) {
+    const doc = info.el.ownerDocument;
+    const layers = Array.from(doc.querySelectorAll(FUSION_DATE_PANELS))
+      .filter(node => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info));
+    const outer = layers.filter(node => !layers.some(other => other !== node && other.contains(node)));
+    if (outer.length === 1) return outer[0];
+    if (outer.length > 1) return null;
+    const overlays = Array.from(doc.querySelectorAll('.next-overlay-inner, .next-overlay-wrapper')).filter(node =>
+      h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info) && !node.contains(info.root)
+      && Boolean(node.querySelector('.next-calendar, .next-calendar2, .next-date-picker-panel-input, .next-month-picker-panel-input, .next-year-picker-panel-input, .next-range-picker-panel-input, .next-date-picker2-panel-input, .next-range-picker2-panel-input')));
+    const outerOverlays = overlays.filter(node => !overlays.some(other => other !== node && other.contains(node)));
+    return outerOverlays.length === 1 ? outerOverlays[0] : null;
+  }
+  function fusionConfirmButton(layer, h) {
+    const footer = layer.querySelector('.next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer, .next-range-picker2-footer');
+    if (!footer || !h.visible(footer)) return null;
+    const buttons = Array.from(footer.querySelectorAll('button, [role="button"]')).filter(btn =>
+      h.visible(btn) && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'
+      && CONFIRM_TEXT.test(trim(btn.textContent).replace(/\s/g, '')));
+    return buttons.length === 1 ? buttons[0] : null;
+  }
+  function fusionDateMode(root, layer, placeholder = '', hintMode = '') {
+    const ph = String(placeholder || '').trim();
+    if (/^y{4}\s*[-/.]\s*m{1,2}\s*[-/.]\s*d{1,2}$/i.test(ph)) return 'date';
+    if (/^y{4}\s*[-/.]\s*m{1,2}$/i.test(ph)) return 'month';
+    if (/^y{4}$/i.test(ph)) return 'year';
+    const hasShown = selector => Boolean(layer && Array.from(layer.querySelectorAll(selector)).some(shown));
+    if (hintMode === 'year'
+      || root?.matches?.('.next-year-picker, .next-date-picker2-year')
+      || layer?.matches?.('.next-year-picker-body, .next-year-picker-panel')
+      || hasShown('.next-calendar2-panel-year')) return 'year';
+    if (hintMode === 'month'
+      || root?.matches?.('.next-month-picker, .next-date-picker2-month')
+      || layer?.matches?.('.next-month-picker-body, .next-month-picker-panel')
+      || hasShown('.next-calendar2-panel-month')) return 'month';
+    if (/选择?年(?:份)?$|^\s*year\s*$/i.test(ph)) return 'year';
+    if (/选择?月(?:份)?$|年月|^\s*month\s*$/i.test(ph)) return 'month';
+    return 'date';
+  }
+  function formatFusionDate(date, mode, placeholder = '') {
+    const ph = String(placeholder || '');
+    const sep = ph.includes('/') ? '/' : ph.includes('.') ? '.' : '-';
+    if (mode === 'year') return String(date.y);
+    if (mode === 'month') return `${date.y}${sep}${pad2(date.m)}`;
+    return `${date.y}${sep}${pad2(date.m)}${sep}${pad2(date.d || 1)}`;
+  }
+  function pressEnter(input) {
+    const View = input?.ownerDocument?.defaultView;
+    if (!View?.KeyboardEvent) return;
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      input.dispatchEvent(new View.KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    }
+  }
+  function ensureFocus(el, h) {
+    let entered = false;
+    const seen = () => { entered = true; };
+    el.addEventListener('focusin', seen, true);
+    try { h.focus(el); } finally { el.removeEventListener('focusin', seen, true); }
+    const View = el.ownerDocument?.defaultView;
+    if (!entered && View?.FocusEvent) {
+      el.dispatchEvent(new View.FocusEvent('focus'));
+      el.dispatchEvent(new View.FocusEvent('focusin', { bubbles: true }));
+    }
+  }
+  function ensureBlur(el, h) {
+    let left = false;
+    const seen = () => { left = true; };
+    el.addEventListener('focusout', seen, true);
+    try { h.blur(el); } finally { el.removeEventListener('focusout', seen, true); }
+    const View = el.ownerDocument?.defaultView;
+    if (!left && View?.FocusEvent) {
+      el.dispatchEvent(new View.FocusEvent('blur'));
+      el.dispatchEvent(new View.FocusEvent('focusout', { bubbles: true }));
+    }
+  }
+  const fusionYield = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
+  async function typeFusionPanelInput(ctx, input, formatted, h, { clickFirst = true, blurAfter = true } = {}) {
+    const stopped = h.stop(ctx, true); if (stopped) return stopped;
+    if (clickFirst) {
+      const clicked = h.click(input, ctx); if (clicked) return clicked;
+    }
+    if (!input.isConnected) return 'element_disconnected';
+    // @alifd/next RangePicker 靠 onFocus / onClick 切换 state.inputing（startDate / endDate）；
+    // 先聚焦并让一拍等 React 刷新 inputing 状态，再写值并派发 input/Enter/blur，避免写到旧一头或被忽略。
+    ensureFocus(input, h);
+    await fusionYield(30);
+    const afterFocus = h.stop(ctx, true); if (afterFocus) return afterFocus;
+    if (!input.isConnected) return 'element_disconnected';
+    h.write(input, formatted, ctx); h.input(input);
+    await fusionYield(30);
+    const afterWrite = h.stop(ctx, true); if (afterWrite) return afterWrite;
+    if (input.isConnected && !fusionOverlayClosing(input) && trim(input.value) !== trim(formatted)) {
+      ensureFocus(input, h);
+      await fusionYield(30);
+      const afterRetryFocus = h.stop(ctx, true); if (afterRetryFocus) return afterRetryFocus;
+      if (!input.isConnected) return 'element_disconnected';
+      h.write(input, formatted, ctx); h.input(input);
+      await fusionYield(30);
+      const afterRetryWrite = h.stop(ctx, true); if (afterRetryWrite) return afterRetryWrite;
+    }
+    if (input.isConnected && !fusionOverlayClosing(input)) {
+      pressEnter(input);
+      await fusionYield(30);
+    }
+    const afterEnter = h.stop(ctx, true); if (afterEnter) return afterEnter;
+    if (blurAfter && input.isConnected && h.visible(input) && !fusionOverlayClosing(input)) {
+      const active = input.ownerDocument.activeElement;
+      const movedToSibling = active && active !== input && Boolean(active.closest?.('.next-range-picker-panel-input'));
+      if (!movedToSibling) {
+        ensureBlur(input, h);
+        await fusionYield(30);
+      }
+    }
+    return h.stop(ctx, true);
+  }
+  async function pickFusionDate(ctx, raw, h) {
+    const el = ctx.el, doc = el.ownerDocument, root = ctx.entry.root;
+    raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
+    if (PRESENT.test(trim(raw))) return { reason: 'no_option_match' };
+    const target = dateTarget(raw, h.helpers);
+    if (!target || target.y < 1900 || target.y > 2100) return { reason: 'invalid_date' };
+    const info = { el, root, library: 'fusion', before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
+    let layer = fusionDatePanel(info, h);
+    if (!layer) {
+      const reason = h.click(el, ctx); if (reason) return { reason };
+      const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
+      if (opened.reason) return { reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason };
+      layer = opened.value;
+    }
+    ctx.observed = { ...ctx.observed, library: 'fusion', popupRole: 'calendar' };
+    ctx.popup = layer; info.popup = layer;
+    const closed = () => fusionLayerClosed(layer, h);
+    const cleanup = async outcome => {
+      if (outcome.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, el, root, layer, h);
+      return outcome;
+    };
+    if (Array.from(layer.querySelectorAll('.next-time-picker-panel, .next-date-picker-panel-input-time')).some(h.visible)) {
+      return cleanup({ reason: 'unsupported_control' });
+    }
+    const panelInput = Array.from(layer.querySelectorAll('.next-date-picker-panel-input input, .next-month-picker-panel-input input, .next-year-picker-panel-input input'))
+      .find(node => h.visible(node) && !node.readOnly && !node.disabled);
+    if (panelInput) {
+      const ph = panelInput.getAttribute('placeholder') || '';
+      const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
+      if (mode !== 'year' && !target.m) return cleanup({ reason: 'invalid_date' });
+      const formatted = formatFusionDate(target, mode, ph);
+      const expected = mode === 'year' ? String(target.y) : mode === 'month' ? `${target.y}-${pad2(target.m)}` : `${target.y}-${pad2(target.m)}-${pad2(target.d || 1)}`;
+      const dayDefaulted = mode === 'date' && !target.d;
+      const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
+      if (err) return cleanup({ reason: err });
+      const read = text => shownDate(h.helpers.numericDateText?.(text) ?? text, mode);
+      const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h) || read(el.value) === expected, Boolean, 300);
+      if (ready.reason && ready.reason !== 'verification_timeout') return cleanup({ reason: ready.reason });
+      if (!closed()) {
+        const confirm = fusionConfirmButton(layer, h);
+        if (confirm) {
+          const why = h.click(confirm, ctx, true);
+          if (why) return cleanup({ reason: why });
+        } else if (read(el.value) === expected) {
+          // @alifd/next MonthPicker / 无底部确认按钮的面板：回车或失焦已同步触发框和 React 状态，但弹层仍停在屏幕上，需要按 Esc/点外部收起。
+          await leaveCalendar(ctx, panelInput.isConnected ? panelInput : el, root, layer, h);
+        }
+      }
+      const done = await h.waitUntil(ctx, doc.documentElement, () => read(el.value) === expected && closed(), Boolean);
+      if (done.reason) return cleanup({ reason: done.reason === 'verification_timeout' ? 'selection_not_committed' : done.reason });
+      return { accepted: () => read(el.value) === expected, expected, mode, dayDefaulted };
+    }
+    const outcome = await pickDate(ctx, raw, h, layer, info);
+    return cleanup(outcome);
+  }
+  async function pickFusionRange(ctx, want, boxes, h) {
+    const doc = ctx.el.ownerDocument, root = ctx.entry.root;
+    const info = { el: boxes[0], root, library: 'fusion', before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
+    let layer = fusionDatePanel(info, h);
+    if (!layer) {
+      const reason = h.click(boxes[0], ctx); if (reason) return { reason };
+      const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
+      if (opened.reason) return { reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason };
+      layer = opened.value;
+    }
+    ctx.observed = { ...ctx.observed, library: 'fusion', popupRole: 'calendar' };
+    ctx.popup = layer; info.popup = layer;
+    const closed = () => fusionLayerClosed(layer, h);
+    const cleanup = async outcome => {
+      if (outcome.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, boxes[0], root, layer, h);
+      return outcome;
+    };
+    if (Array.from(layer.querySelectorAll('.next-time-picker-panel, .next-range-picker-panel-input-start-time, .next-range-picker-panel-input-end-time')).some(h.visible)) {
+      return cleanup({ reason: 'unsupported_control' });
+    }
+    const rangePanelInput = index => {
+      const specific = layer.querySelector(index === 0 ? '.next-range-picker-panel-input-start-date input' : '.next-range-picker-panel-input-end-date input');
+      if (specific && h.visible(specific) && !specific.readOnly && !specific.disabled) return specific;
+      const inputs = Array.from(layer.querySelectorAll('.next-range-picker-panel-input input')).filter(node => h.visible(node) && !node.readOnly && !node.disabled);
+      return inputs.length === 2 ? inputs[index] : null;
+    };
+    if (rangePanelInput(0) && rangePanelInput(1)) {
+      const modes = ['date', 'date'];
+      for (let i = 0; i < 2; i += 1) {
+        const panelInput = rangePanelInput(i);
+        if (!panelInput) return cleanup({ reason: 'element_disconnected' });
+        const ph = panelInput.getAttribute('placeholder') || '';
+        const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
+        modes[i] = mode;
+        const formatted = formatFusionDate(want[i], mode, ph);
+        const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
+        if (err) return cleanup({ reason: err });
+      }
+      const matchesEnd = index => {
+        const mode = modes[index];
+        const date = want[index];
+        const expected = mode === 'year' ? String(date.y) : mode === 'month' ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
+        return shownDate(h.helpers.numericDateText?.(boxes[index].value) ?? boxes[index].value, mode) === expected;
+      };
+      const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h), Boolean, 400);
+      if (ready.reason && ready.reason !== 'verification_timeout') return cleanup({ reason: ready.reason });
+      if (!closed()) {
+        const confirm = fusionConfirmButton(layer, h);
+        if (confirm) {
+          const why = h.click(confirm, ctx, true);
+          if (why) return cleanup({ reason: why });
+        } else if (matchesEnd(0) && matchesEnd(1)) {
+          await leaveCalendar(ctx, boxes[0], root, layer, h);
+        }
+      }
+      const done = await h.waitUntil(ctx, doc.documentElement, closed, Boolean);
+      if (done.reason) return cleanup({ reason: done.reason === 'verification_timeout' ? 'selection_not_committed' : done.reason });
+      if (!matchesEnd(0) || !matchesEnd(1)) {
+        const settled = await h.waitUntil(ctx, doc.documentElement, () => matchesEnd(0) && matchesEnd(1), Boolean, 100);
+        if (settled.reason) return cleanup({ reason: settled.reason === 'verification_timeout' ? 'selection_not_committed' : settled.reason });
+      }
+      return {};
+    }
+    let outcome;
+    try { outcome = await clickRange(ctx, want, h, layer, { confirmOf: fusionConfirmButton }); } catch { outcome = { reason: 'operation_failed' }; }
+    return cleanup(outcome);
   }
   // #429 区间日期的日历（antd 3、ant-design-vue 1.x 的 RangePicker，editable=false 的 Element daterange、monthrange，
   // 以及打字没收下的 Element 区间）：并排两个面板。点开始框打开日历，用翻年、翻月按钮把左边面板翻到开始那个月（选月的翻到那一年），
@@ -1659,7 +2009,7 @@
     if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, boxes[0], ctx.entry.root, layer, h);
     return outcome;
   }
-  async function clickRange(ctx, want, h, layer, { panelsOf = rangePanels, dateOnly = false } = {}) {
+  async function clickRange(ctx, want, h, layer, { panelsOf = rangePanels, dateOnly = false, confirmOf = null } = {}) {
     const doc = ctx.el.ownerDocument;
     const panels = () => (layer.isConnected && h.visible(layer) ? panelsOf(layer, h) : null);
     const views = () => panels()?.map(panel => ({ panel, view: calendarView(panel, h) })) || null;
@@ -1702,7 +2052,15 @@
       if (hits.length !== 1) return { reason: 'no_option_match' };
       const reason = h.click(hits[0].node, ctx, true); if (reason) return { reason };
     }
-    const closed = await h.waitUntil(ctx, doc.documentElement, () => !layer.isConnected || !h.visible(layer), Boolean);
+    if (confirmOf && !fusionLayerClosed(layer, h)) {
+      const ready = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h) || confirmOf(layer, h), Boolean, 200);
+      if (ready.reason && ready.reason !== 'verification_timeout') return { reason: ready.reason };
+      const confirm = !fusionLayerClosed(layer, h) ? confirmOf(layer, h) : null;
+      if (confirm) {
+        const why = h.click(confirm, ctx, true); if (why) return { reason: why };
+      }
+    }
+    const closed = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h), Boolean);
     return closed.reason ? { reason: closed.reason === 'verification_timeout' ? 'selection_not_committed' : closed.reason } : {};
   }
   // 打字没收下时收起这个区间的日历（见 control-adapters.js 的 typedRange），收法同 leaveCalendar。交回日历还开着没有。
@@ -1715,14 +2073,14 @@
   // 收起日历：在框上按 Esc（Element 收到后不往外传），没收再在页面空白处按下、松开（不派发 click）。
   // 框在对话框、抽屉里：不按 Esc，只在对话框里、框旁边按下、松开，和 run 失败时收起弹层一样。
   async function leaveCalendar(ctx, el, root, layer, h) {
-    const doc = el.ownerDocument, gone = () => !layer.isConnected || !h.visible(layer);
+    const doc = el.ownerDocument, gone = () => fusionLayerClosed(layer, h);
     if (gone()) return;
     const dialog = dialogOf(root);
     if (dialog) {
       const spot = pressSpot(root, dialog);
       if (spot) press(spot);
     } else {
-      el.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      el.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
       const left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
       if (left.reason === 'verification_timeout' && !gone() && !h.stop(ctx)) press(doc.body);
     }
@@ -1754,6 +2112,7 @@
   function clickTrigger(ctx, info, h) {
     const trigger = info.cascade ? info.el : info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content, .ant-select-selection')) || info.root
       : info.library === 'element' ? info.root.querySelector('.el-select__wrapper, .el-input') || info.root
+      : info.library === 'fusion' ? info.root.querySelector('.next-select-inner, .next-input') || info.root
       : info.library === 'arco' ? info.root.querySelector('.arco-select-view') || info.root : info.combo;
     // Element Plus 2.3/2.4 的 el-select 只有在鼠标移入后才响应展开点击。
     if (info.library === 'element' && !info.cascade) {
@@ -1785,9 +2144,9 @@
     if (!info.root) return { reason: 'unsupported_control' };
     const englishLevel = !info.cascade && !info.freeText && h.helpers.isEnglishLevelLabel?.(ctx.entry?.binding?.label);
     if (englishLevel && h.helpers.controlChoiceValue) raw = h.helpers.controlChoiceValue(ctx.entry.binding, [], raw);
-    // #429 多选：antd、Element 和飞书 Universe Design 的多选下拉一项一项选（见 pickMultiple），别的多选照旧不支持。
+    // #429 #785 #781 多选：antd、Element、Fusion 和飞书 Universe Design 的多选/标签下拉一项一项选（见 pickMultiple），别的多选照旧不支持。
     if (info.multiple || ctx.hints.multiple === true) {
-      return info.multiple && !info.cascade && (['antd', 'element'].includes(info.library) || isUdSelect(info))
+      return info.multiple && !info.cascade && (['antd', 'element', 'fusion'].includes(info.library) || isUdSelect(info))
         ? await pickMultiple(ctx, raw, h, info, state) : { reason: 'unsupported_control' };
     }
     // #429 地区（region-data.js）：「深圳」「广东省深圳市南山区」「北京/海淀区」认成从省开始的一条路径（含直辖市的「市辖区」这类占位的一级），
@@ -1926,7 +2285,7 @@
       // controls with explicit ids must never fall through to another popup.
       if (owned.hasIds && info.library === 'aria') return null;
       const added = popups(doc, h.visible).filter(node => !before.has(node)
-        && (info.library !== 'element' || !staleLayer(node, info)));
+        && (!['element', 'fusion', 'aria'].includes(info.library) || !staleLayer(node, info)));
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
     // 下拉优先。对话框的外壳和内容算同一层，等一小段时间，免得抢在异步下拉前面。
@@ -1976,7 +2335,8 @@
     const typeInto = info.library === 'boss' ? info.combo.querySelector('input.ui-select-input')
       : info.library === 'generic' || info.freeText ? info.el
       : ariaTypeAhead ? ariaTypeAhead
-      : ['antd', 'element'].includes(info.library) && !info.cascade && !info.root.matches(antd(info.root, '.ant-select-auto-complete, .ant-select-combobox'))
+      : ['antd', 'element', 'fusion'].includes(info.library) && !info.cascade
+        && !info.root.matches(antd(info.root, '.ant-select-auto-complete, .ant-select-combobox, .next-select-auto-complete'))
         ? Array.from(info.root.querySelectorAll('input')).find(input => safeSearch(input) && h.visible(input)) : null;
     if (typeInto && !dateWanted && opened.reason === 'verification_timeout' && safeSearch(typeInto) && h.visible(typeInto)) {
       for (const query of searchPlan(desired[0]).queries) {
@@ -2007,9 +2367,9 @@
       || Boolean(popup.querySelector('[aria-multiselectable="true"]'))
       || (info.library === 'element' && (popup.matches('.el-select-dropdown.is-multiple')
         || Boolean(popup.querySelector('.el-select-dropdown.is-multiple'))));
-    // Element Plus 的多选没选东西时组件上看不出是多选，点开才看得出（弹层带 is-multiple）：交给 pickMultiple，弹层已经开着。
+    // Element Plus / Fusion 的多选没选东西时组件上可能看不出是多选，点开才看得出（弹层带 is-multiple 或 aria-multiselectable）：交给 pickMultiple，弹层已经开着。
     if (!dialog && multiplePopup()) {
-      if (!info.cascade && !typedFirst && ['antd', 'element'].includes(info.library)) {
+      if (!info.cascade && !typedFirst && ['antd', 'element', 'fusion'].includes(info.library)) {
         info.multiple = true;
         return await pickMultiple(ctx, raw, h, info, state, popup);
       }
@@ -2040,6 +2400,8 @@
       || input.matches('input.ui-select-input, .select-dropdown-search input')));
     const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === 'generic' || info.library === 'boss'
       || (info.library === 'element' && info.root.contains(searchInput) && safeSearch(searchInput))
+      || (info.library === 'fusion' && info.root.contains(searchInput) && safeSearch(searchInput)
+        && (info.root.matches('.next-has-search, .next-select-auto-complete, .next-select-tag') || !info.root.matches('.next-no-search')))
       || info.combo.getAttribute('aria-autocomplete') === 'list' || searchInput.getAttribute('aria-autocomplete') === 'list'
       || searchInput.getAttribute('role') === 'searchbox' || searchInput.type === 'search'
       || searchInput.matches('.ui-select-selection input.ui-select-input')
@@ -2663,9 +3025,9 @@
         if (updated.reason) return { reason: updated.reason === 'verification_timeout' ? 'options_timeout' : updated.reason };
         list = updated.value; found = pick(list);
       }
-      // #429 不能搜索的虚拟列表：第一屏里没有同名的一项时滚着看完整张列表（见 scanList）。
+      // #429 #785 不能搜索的虚拟列表：第一屏里没有同名的一项时滚着看完整张列表（见 scanList）。
       let scanned = false;
-      if (!searchable && !region && !info.cascade && !info.freeText && ['antd', 'element'].includes(info.library)
+      if (!searchable && !region && !info.cascade && !info.freeText && ['antd', 'element', 'fusion'].includes(info.library)
         && found.reason === 'no_option_match' && partial(list)) {
         found = await scanList(ctx, h, () => readOptions(level), popup, ctx.popup, desired[level], englishLevel);
         scanned = Boolean(found.option);
@@ -2772,7 +3134,7 @@
     // 收起下拉：antd 普通下拉让输入框失焦；antd TreeSelect（rc-tree-select 忽略单独失焦）、Element 和 Universe Design
     // 不在对话框里时在框上按 Esc，在对话框里只在框旁边按下、松开（#409）。
     // 选完、没选成都在这里收（run 收尾时看到已经收了就不再动）。
-    const gone = () => !popup?.isConnected || !h.visible(popup);
+    const gone = () => fusionLayerClosed(popup, h);
     const close = async () => {
       if (!popup || gone() || h.stop(ctx)) return;
       const dialog = dialogOf(info.root);
@@ -2828,15 +3190,26 @@
       const added = popups(doc, h.visible).filter(node => !before.has(node) && !staleLayer(node, info));
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
+    const isFusionTag = info.library === 'fusion' && info.root.matches('.next-select-tag');
     const searchInput = () => [...info.root.querySelectorAll('input'), ...(popup?.querySelectorAll('input') || [])]
       .find(node => safeSearch(node) && h.visible(node));
-    const openPopup = async () => {
+    const openPopup = async (initialQuery = '') => {
       const clickedAt = Date.now();
       const alreadyOpen = info.library === 'element' && hasOpenPopup(ctx, info, h);
       if (!alreadyOpen) {
         const reason = clickTrigger(ctx, info, h); if (reason) return { reason };
       }
-      const opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
+      let opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
+      if (isFusionTag && opened.reason === 'verification_timeout' && initialQuery) {
+        const input = [...info.root.querySelectorAll('input')].find(node => safeSearch(node) && h.visible(node));
+        if (input) {
+          const stopped = h.stop(ctx, true); if (stopped) return { reason: stopped };
+          state.searchInput = input; state.searchBefore = input.value; state.query = initialQuery;
+          state.searchable = true;
+          h.write(input, initialQuery, ctx); h.input(input);
+          opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
+        }
+      }
       if (opened.reason) return { reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason };
       if (opened.value.reason) return opened.value;
       popup = opened.value.popup;
@@ -2848,7 +3221,7 @@
       return {};
     };
     if (pending.length && !popup) {
-      const opened = await openPopup();
+      const opened = await openPopup(pending[0]);
       if (opened.reason) return fail(opened);
     }
     if (popup) {
@@ -2859,14 +3232,14 @@
     }
     // 弹层重画、换了一块时按归属重新找。
     const listOf = () => {
-      if (!popup?.isConnected || !h.visible(popup)) {
+      if (fusionLayerClosed(popup, h)) {
         const again = findPopup();
         if (again?.popup) {
           popup = again.popup; ctx.popup = popup; info.popup = popup;
           if (searchInput()) state.searchable = true;
         }
       }
-      return popup?.isConnected && h.visible(popup) ? options(popup, info, 0, h) : [];
+      return !fusionLayerClosed(popup, h) ? options(popup, info, 0, h) : [];
     };
     let firstRecorded = false;
     const recordFirstList = list => {
@@ -2906,9 +3279,10 @@
       return { list: listOf() };
     };
     // 整段正好是列表里的一项（选项文字里本来就带顿号）：当这一项，不拆。列表不全时整段可能在屏外，先在搜索框里搜一次整段。
+    const emptyTagWait = isFusionTag && Boolean(searchInput()) ? Math.min(300, h.timeoutMs ?? 300) : undefined;
     let initialList = null;
     if (popup && wanted.length > 1) {
-      const first = await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0);
+      const first = await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0, emptyTagWait);
       if (first.reason && first.reason !== 'verification_timeout') return fail({ reason: first.reason });
       if (first.value) {
         initialList = first.value;
@@ -2942,7 +3316,7 @@
     const chosen = Array.from(kept, tag => tag.text);
     for (const value of pending) {
       // 选完一项后弹层若被组件主动收起或卸载，重新打开弹层而不是在已断开的节点上空等。
-      if (!popup?.isConnected || !h.visible(popup)) {
+      if (fusionLayerClosed(popup, h)) {
         initialList = null;
         const again = findPopup();
         if (again?.reason) return fail(again);
@@ -2950,7 +3324,7 @@
           popup = again.popup; ctx.popup = popup; info.popup = popup;
           if (searchInput()) state.searchable = true;
         } else {
-          const reopened = await openPopup();
+          const reopened = await openPopup(value);
           if (reopened.reason) return fail(reopened);
         }
       }
@@ -2960,11 +3334,12 @@
       if (shortRegion && shortRegion.length >= 2 && shortRegion !== trim(value) && !queries.includes(shortRegion)) queries.push(shortRegion);
       const hasSearch = Boolean(searchInput());
       if (hasSearch) state.searchable = true;
+      const tagSearch = isFusionTag && hasSearch;
       const reuseInitial = initialList;
       initialList = null;
       const ready = reuseInitial !== null
         ? (reuseInitial.length > 0 ? { value: reuseInitial } : { reason: 'verification_timeout' })
-        : await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0);
+        : await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0, tagSearch ? emptyTagWait : undefined);
       if (ready.reason && !(hasSearch && ready.reason === 'verification_timeout')) {
         if (ready.reason === 'verification_timeout') recordFirstList([]);
         return fail({ reason: ready.reason === 'verification_timeout' ? 'options_not_rendered' : ready.reason });
@@ -2990,7 +3365,7 @@
           found = pick(list, query === original);
         } else {
           // 没有能打字的搜索框：滚着看完整张列表（见 scanList），点之前按文字和位置再认一次。
-          if (['antd', 'element'].includes(info.library) && partialList(list, popup, ctx.popup)) {
+          if (['antd', 'element', 'fusion'].includes(info.library) && partialList(list, popup, ctx.popup)) {
             found = await scanList(ctx, h, listOf, popup, ctx.popup, value, englishLevel);
             if (found.option) found = await found.again();
           }
@@ -3517,26 +3892,27 @@
             ctx.options.beforeDismiss?.();
             await dismissPickerDialog(dialog, ctx, h);
           }
-        } else if ((['generic', 'element', 'boss', 'iview'].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === 'cascade_unsupported') && ctx.popup?.isConnected && h.visible(ctx.popup) && !h.stop(ctx)) {
+        } else if ((['generic', 'element', 'boss', 'iview', 'fusion', 'aria'].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === 'cascade_unsupported') && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
           const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
           const dialog = dialogOf(info.root);
+          const leaveLimit = info?.library === 'aria' ? Math.min(ESC_LEAVE_MS, h.timeoutMs ?? ESC_LEAVE_MS) : ESC_LEAVE_MS;
           if (dialog) {
             const spot = pressSpot(info.root, dialog);
             if (spot) press(spot);
           } else {
-            (info.library === 'boss' ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-            const left = await h.waitUntil(ctx, doc.documentElement, () => !layer.isConnected || !h.visible(layer), Boolean, ESC_LEAVE_MS);
-            if (left.reason === 'verification_timeout' && layer.isConnected && h.visible(layer) && !h.stop(ctx)) press(doc.body);
+            (info.library === 'boss' ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+            const left = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h), Boolean, leaveLimit);
+            if (left.reason === 'verification_timeout' && !fusionLayerClosed(layer, h) && !h.stop(ctx)) press(doc.body);
           }
         }
       }
       // 通用路径成功、失败都先等自己点开的弹层移除或隐藏（最多约 1 秒）再交还：弹层带退场动画时
       // 一边改 class 一边淡出，下一个相邻的下拉会把它也当成新出现的弹层，报「无法确定控件弹层」（#301 北森）。
       // 看装着选项的那一块：它不见了，外壳就算还在页面上也不会再被认成弹层。
-      // AntD、Element 的下拉失败时也等：AntD 失焦后过一会儿才开始收（#301 hotjob），收起还有动画。
-      const own = ['generic', 'boss', 'iview'].includes(state.info?.library)
+      // AntD、Element、Fusion 的下拉失败时也等：AntD 失焦后过一会儿才开始收（#301 hotjob），收起还有动画。
+      const own = ['generic', 'boss', 'iview', 'fusion'].includes(state.info?.library)
         || (outcome?.reason && ['antd', 'element'].includes(state.info?.library)) ? state.info.popup : null;
-      const gone = () => !own.isConnected || !h.visible(own);
+      const gone = () => fusionLayerClosed(own, h);
       if (!state.openedDialog && own && !gone()) await h.waitUntil(ctx, state.info.el.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
     }
   }
@@ -3556,6 +3932,6 @@
       || String(el.getAttribute('class') || '').split(/\s+/).some(token => CHECKED_TOKEN.test(token)));
   }
   scope.ResumeProCustomControls = { describe, acceptsFreeText, snapshot, hasExistingValue, pickPeriod, periodShown, readSelection, visiblePopups, optionTarget, isChecked, run, suggest, libraryVersion,
-    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, hcAlreadySelected, pickDialog, pickRange, leaveRange, pickBossDate,
+    openLayers, dismissOpened, dialogTrigger, dialogValueMatches, hcAlreadySelected, pickDialog, pickRange, leaveRange, pickBossDate, pickFusionDate, pickFusionRange,
     matchOption: match, sameOption, dismissLayer: leaveCalendar, shownDate, dateTarget, yearOf, monthOf, yearMonthOf };
 })(typeof self !== 'undefined' ? self : globalThis);

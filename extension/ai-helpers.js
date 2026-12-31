@@ -258,6 +258,10 @@
     isChinaChoice,
     hasMainlandId,
     buildRuleBasedMatches,
+    isConsentCheckbox,
+    checkboxValue,
+    isRankField,
+    hasRankPercentOptions,
     isSecretFormField,
     isSafeResumeField,
     localRuleMatches,
@@ -499,6 +503,8 @@
     };
 
     formFields.forEach((field) => {
+      // 复选框不是个人资料输入框，不能占用同页真正的邮箱、姓名等字段的资料。
+      if (field.inputType === "checkbox") return;
       const { type: semantic, idKinds = [] } = fieldMeaning(field);
 
       if (!strongTypes.has(semantic)) {
@@ -1248,8 +1254,8 @@
     });
   }
 
-  function localRuleMatches(formFields, resumeFields, profile, pageFields = formFields, { extraIds = new Set(), local } = {}) {
-    const safe = formFields.filter((field) => !isSecretFormField(field, profile));
+  function localRuleMatches(formFields, resumeFields, profile, pageFields = formFields, { extraIds = new Set(), local, singleCardSources } = {}) {
+    const safe = formFields.filter((field) => !isConsentCheckbox(field) && !isSecretFormField(field, profile));
     const resume = resumeFields.filter((field) => isSafeResumeField(field, profile));
     const cet = filterValidMatches(safe, cetMatches(safe, resume));
     const cetIds = new Set(cet.map(match => match.fieldId));
@@ -1305,8 +1311,16 @@
         return true;
       });
     });
-    const combined = [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
-    const completed = completeGpaMatches(safe, combined, new Set(combined.map((match) => match.fieldId)), context);
+    const combined = [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)];
+    // 空来源也要保留，区分已回答但无法确定记录的题和没有回答的题。
+    if (singleCardSources) {
+      for (const match of combined) {
+        if (match.blocked || recordRow(fieldById.get(match.fieldId))) continue;
+        singleCardSources.set(match.fieldId, (match.sources || []).filter(Boolean)
+          .map(source => ({ group: source.group, record: records?.records.get(source) })));
+      }
+    }
+    const completed = completeGpaMatches(safe, combined.map(withoutSources), new Set(combined.map((match) => match.fieldId)), context);
     return [...completed.matches, ...completed.added];
   }
 
@@ -1836,10 +1850,14 @@
     const isObject = (option) => typeof option === "object" && option !== null;
     const optionValue = (option) => String(isObject(option) ? option.value ?? "" : option ?? "").trim();
     const optionText = (option) => String(isObject(option) ? option.text ?? "" : option ?? "").trim();
+    // 排名的换档由 choiceValue 完成。不能再按内部编号、去小数点、子串匹配把 3、前12%、10% 选成前30%、前1.2%、<10%。
+    const compactTarget = compactRankText(target);
+    const numeric = /^(?:前|top)?\d+(?:\.\d+)?%?$/.test(compactTarget);
     // 占位项和禁用项每一步都不算：值恰好就是「请选择」也不能当成填上了。
     const usable = list
       .map((option, index) => ({ option, index }))
-      .filter(({ option }) => !isPlaceholderOption(option));
+      .filter(({ option }) => !isPlaceholderOption(option)
+        && (!numeric || !rankBucket(optionText(option)) || compactRankText(optionText(option)) === compactTarget));
     const findUsable = (test) => usable.find(({ option }) => test(option))?.index ?? -1;
 
     let index = findUsable((option) => optionValue(option) === target);
@@ -2382,7 +2400,75 @@
     return control && label ? label : value;
   }
 
+  const RANK_WORD = /排名|名次|(?<![a-z])rank(?:ing)?(?![a-z])/i;
+  function compactRankText(text) {
+    return String(text ?? "").normalize("NFKC").replace(/\s/g, "").toLowerCase();
+  }
+
+  function isRankField(field) {
+    return [field?.label, field?.ariaLabel, field?.placeholder].some(text => RANK_WORD.test(text));
+  }
+
+  function rankPercent(value) {
+    const text = String(value ?? "").normalize("NFKC").trim();
+    const percent = /^(?:前|top)?\s*(\d+(?:\.\d+)?)\s*%$/i.exec(text);
+    if (percent) return Number(percent[1]) <= 100 ? Number(percent[1]) : null;
+    const ratio = /^(?:第\s*)?(\d+)\s*名?\s*(?:\/\s*(?:共\s*)?(\d+)\s*人?|\(\s*共\s*(\d+)\s*人?\s*\))$/.exec(text);
+    if (!ratio) return null;
+    const rank = Number(ratio[1]), total = Number(ratio[2] || ratio[3]);
+    return Number.isSafeInteger(total) && rank >= 1 && rank <= total ? rank * 100 / total : null;
+  }
+
+  // 前 N% 含上界，分段用左开右闭；明确写着 < 的除外。
+  function rankBucket(text) {
+    if (!/[%％]/.test(text)) return null;
+    const key = text.normalize("NFKC").replace(/\s/g, "").replace(/\(含\)$/, "");
+    const range = /^(?:前)?(\d+(?:\.\d+)?)%[-~至–](\d+(?:\.\d+)?)%$/.exec(key);
+    if (range) return { low: Number(range[1]), high: Number(range[2]) };
+    const upper = /^(?:(前|top|≤|<)(\d+(?:\.\d+)?)%|(\d+(?:\.\d+)?)%以内)$/i.exec(key);
+    if (upper) return { low: 0, high: Number(upper[2] || upper[3]), strict: upper[1] === "<" };
+    const lower = /^(?:>(\d+(?:\.\d+)?)%|(\d+(?:\.\d+)?)%(?:以后|以上)|后(\d+(?:\.\d+)?)%)$/.exec(key);
+    if (lower) return { low: lower[3] ? 100 - Number(lower[3]) : Number(lower[1] || lower[2]), high: 100 };
+    return null;
+  }
+
+  function rankOptionText(option) {
+    return String(typeof option === "object" ? option?.text ?? "" : option).trim();
+  }
+
+  function hasRankPercentOptions(field) {
+    return Array.isArray(field?.options) && field.options.some(option => !isPlaceholderOption(option) && rankBucket(rankOptionText(option)));
+  }
+
+  function rankChoice(field, options, value) {
+    if (!isRankField(field)) return null;
+    // 已选出的档位再次经过控件层时保留原文，不能把「前10%」按第 10 百分位缩窄成「5%-10%」。
+    const target = compactRankText(value);
+    const labels = options.filter(option => !isPlaceholderOption(option)).map(rankOptionText);
+    const exact = labels.find(text => compactRankText(text) === target);
+    if (exact) return exact;
+    const percent = rankPercent(value);
+    if (percent === null) return null;
+    let best = null, width = Infinity;
+    for (const text of labels) {
+      const bucket = rankBucket(text);
+      if (!bucket) continue;
+      const { low, high, strict } = bucket;
+      if (low < 0 || high > 100 || low >= high || (low > 0 && percent <= low)
+        || percent > high || (strict && percent === high)) continue;
+      if (high - low < width) {
+        best = text;
+        width = high - low;
+      } else if (high - low === width) best = null;
+    }
+    return best;
+  }
+
   function choiceValue(field, value, resumeFields) {
+    if (Array.isArray(field?.options) && field.options.length) {
+      const rank = rankChoice(field, field.options, value);
+      if (rank) return rank;
+    }
     if (resumeFields && isChinaChoice(field, value) && hasRealOptions(field)) return chinaOption(field.options, value, hasMainlandId(resumeFields));
     if (isEnglishLevelLabel(field?.label) || isEnglishScoreLabel(field?.label)) {
       const result = cetResult(value);
@@ -2424,7 +2510,36 @@
       ariaLabel: attr("aria-label"), inputType: "select", options }, value);
   }
 
+  const CONSENT = /(?:本人|我)(?:承诺|声明|保证|授权|确认.*真实)|隐私(?:政策|条款|声明|协议)|已阅读|阅读并同意|同意.*(?:声明|协议|条款|政策|授权|发送|接收|收集|使用|处理)|声明条款|个人信息保护|授权声明|真实性声明|承诺书|用户协议|^(?:同意|声明|承诺)$|iagree|privacy(?:policy|notice)|terms(?:ofuse|(?:and|&)conditions)|useragreement|cookiepolicy/i;
+  function isConsentCheckbox(field) {
+    if (field?.inputType !== "checkbox") return false;
+    // DOM 标识里的 consent 也可能是调剂意愿，只在题目文字中单独认它。
+    const visible = [field.label, field.ariaLabel, field.placeholder].map(normalizeText);
+    return visible.some(text => CONSENT.test(text) || text.includes("consent"))
+      || [field.name, field.idAttr].some(text => CONSENT.test(normalizeText(text)));
+  }
+
+  const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
+  // 匹配和校验都按同一规则判断能否换成开关状态，实际写入仍只收布尔值。
+  function checkboxValue(field, value) {
+    if (field?.inputType !== "checkbox" || isConsentCheckbox(field)) return "";
+    if (isCheckboxBoolean(value)) return String(value).trim();
+    if (![field.label, field.ariaLabel].some(text => PRESENT_TOGGLE.test(String(text ?? "").trim()))) return "";
+    if (typeof value !== "string") return "";
+    const end = rangeDateParts(value)?.[1] || toHalfWidth(value).trim();
+    if (isPresentDate(end)) return "true";
+    // pickerDate 允许日期后面有备注。这里要整项都是日期，避免把以年月开头的邮箱等误当成离职日期。
+    return end.match(SPAN_DATE)?.[0] === end && pickerDate(field, end) ? "false" : "";
+  }
+
+  function isCheckboxBoolean(value) {
+    return ["boolean", "number", "string"].includes(typeof value) && /^(?:true|false|1|0|是|否)$/i.test(String(value).trim());
+  }
+
   function isValueValidForField(field, value, resumeFields = []) {
+    if (field?.inputType === "checkbox") {
+      return checkboxValue(field, value) !== "";
+    }
     const text = String(choiceValue(field, value, resumeFields) ?? "").trim();
     const { type: semantic, idKinds } = fieldMeaning(field);
 
@@ -3033,7 +3148,6 @@
   // #717 #718 绩点与满分拆写：识别「绩点 + 满分」合写（如 3.8/4.0、3.8／4、3.8（满分 4.0）、88.5/100），
   // 排除排名写法（3/120、前 10%、低数字/100）和日期写法（03/04、2024/09）。
   const GPA_WORD = /绩点|(?<![a-z])c?gpa(?![a-z])/i;
-  const GPA_RANK_WORD = /排名|名次|(?<![a-z])rank(?:ing)?(?![a-z])/i;
   // 括号里带具体分制数字的说明（「绩点（满分4.0，如3.8）」「GPA (out of 4.0, e.g. 3.8)」「平均绩点（4分制）」）是在说明本框分制，不是在问满分。
   const GPA_SCALE_CONTENT = /(?:满分(?:绩点|值)?|满)\s*(?:为|是)?\s*[:：]?\s*\d|(?<![a-z])(?:out\s+of|max(?:imum)?|scale)\s*[:：]?\s*\d|\d(?:\.\d+)?\s*(?:分?制|scale\b)|百分制/i;
   // 同时问绩点和满分的单框（「绩点/满分」「GPA/满分」）不当成满分框，也不在配对层主动拆。
@@ -3117,7 +3231,7 @@
     const aria = cleanGpaHint(field?.ariaLabel);
     const placeholder = cleanGpaHint(field?.placeholder);
     const classify = (text, isPlaceholder = false) => {
-      if (!text || GPA_RANK_WORD.test(text) || GPA_COMBINED_LABEL.test(text)) return "";
+      if (!text || RANK_WORD.test(text) || GPA_COMBINED_LABEL.test(text)) return "";
       const withoutNote = stripGpaScaleNotes(text);
       if (isPlaceholder) {
         const main = withoutNote.replace(/\([^()]*\)/g, " ").trim();
@@ -3146,7 +3260,7 @@
       if (phRole === "max" || phRole === "bare-max") return "max";
       return "gpa";
     }
-    if (label && (GPA_RANK_WORD.test(label) || GPA_COMBINED_LABEL.test(label))) return "";
+    if (label && (RANK_WORD.test(label) || GPA_COMBINED_LABEL.test(label))) return "";
     const fromAria = classify(aria, false);
     if (fromAria) return fromAria === "bare-max" && label ? "" : fromAria;
     const fromPlaceholder = classify(placeholder, true);

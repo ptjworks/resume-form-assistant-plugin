@@ -134,3 +134,94 @@ test("#756 disabled Element selects and cascaders are skipped even when their in
   assert.deepEqual(rows(doc), [["区号", "custom-select"]]);
   assert.deepEqual(scanner.outlineControls(doc).map(({ disabled }) => disabled), [true, true, true, false]);
 });
+
+test("#785 Fusion Form.Item label-for on prefix select hands the title to the number-picker input", (t) => {
+  const doc = form(t, `
+    <div class="next-form-item next-left next-medium">
+      <div class="next-form-item-label"><label for="mobile-code" required>手机</label></div>
+      <div class="next-form-item-control">
+        <span class="next-select next-select-trigger next-select-single next-medium" aria-haspopup="true" aria-expanded="false">
+          <span class="next-input next-medium next-select-inner">
+            <span class="next-select-values"><em>+86</em><span class="next-select-trigger-search"><input id="mobile-code" role="combobox" readonly value=""></span></span>
+          </span>
+          <span class="next-sr-only" aria-live="polite">当前选中：+86</span>
+        </span>
+        <span class="next-number-picker next-number-picker-normal next-medium">
+          <span class="next-input next-medium"><input role="spinbutton" aria-label="number picker" placeholder="请输入手机号"></span>
+        </span>
+      </div>
+    </div>
+    <div class="next-form-item">
+      <div class="next-form-item-label"><label for="age">年龄</label></div>
+      <div class="next-form-item-control">
+        <span class="next-number-picker"><span class="next-input"><input id="age" role="spinbutton" aria-label="number picker"></span></span>
+      </div>
+    </div>
+    <div class="next-form-item">
+      <div class="next-form-item-label"><label for="gender">性别</label></div>
+      <div class="next-form-item-control">
+        <span class="next-select next-select-single"><span class="next-input"><span class="next-select-values"><span class="next-select-placeholder">请选择</span><span class="next-select-trigger-search"><input id="gender" role="combobox" readonly value=""></span></span></span></span>
+      </div>
+    </div>
+    <div class="next-form-item">
+      <div class="next-form-item-label"><label for="id-type">证件号码</label></div>
+      <div class="next-form-item-control">
+        <span class="next-select next-select-single"><span class="next-input"><span class="next-select-values"><span class="next-select-trigger-search"><input id="id-type" role="combobox" readonly placeholder="证件类型"></span></span></span></span>
+        <span class="next-input"><input placeholder="请输入证件号码"></span>
+      </div>
+    </div>
+    <div class="next-form-item">
+      <div class="next-form-item-label"><label>禁用下拉</label></div>
+      <div class="next-form-item-control">
+        <span class="next-select next-select-single next-disabled"><span class="next-input"><input role="combobox" readonly></span></span>
+      </div>
+    </div>
+  `);
+  const { controls, skipped } = scanner.scanPage(doc);
+  assert.deepEqual(controls.map(({ label, controlKind }) => [label, controlKind]), [
+    ["手机", "text"],
+    ["年龄", "text"],
+    ["性别", "custom-select"],
+    ["证件号码 - 证件类型", "custom-select"],
+    ["证件号码", "text"]
+  ]);
+  assert.equal(controls[0].element, doc.querySelector('input[placeholder="请输入手机号"]'));
+  assert.equal(skipped.merged, 1);
+  assert.equal(skipped.noLabel, 0);
+  assert.ok(scanner.isBindingCurrent(controls[0], doc));
+  assert.equal(scanner.labelForElement(controls[0].element), "手机");
+  assert.equal(scanner.labelForElement(doc.getElementById("mobile-code")), "");
+  // Empty Fusion select with only placeholder + sr-only has no displayed value for write guard.
+  assert.equal(scanner.hasDisplayedValue(controls[2]), false);
+});
+
+test("#785 Fusion date, month, year and range pickers scan as date-picker with pickerType fusion", (t) => {
+  const doc = form(t, `
+    <div class="next-form-item"><div class="next-form-item-label"><label>在校时间</label></div>
+      <div class="next-form-item-control"><div class="next-range-picker next-medium"><div class="next-range-picker-trigger">
+        <span class="next-input next-range-picker-trigger-input"><input placeholder="开始日期"></span>
+        <span class="next-range-picker-trigger-separator">-</span>
+        <span class="next-input next-range-picker-trigger-input"><input placeholder="结束日期"></span>
+      </div></div></div>
+    </div>
+    <div class="next-form-item"><div class="next-form-item-label"><label>出生日期</label></div>
+      <div class="next-form-item-control"><div class="next-date-picker"><span class="next-input"><input placeholder="请选择日期"></span></div></div>
+    </div>
+    <div class="next-form-item"><div class="next-form-item-label"><label>毕业年月</label></div>
+      <div class="next-form-item-control"><div class="next-month-picker"><span class="next-input"><input placeholder="请选择月份"></span></div></div>
+    </div>
+    <div class="next-form-item"><div class="next-form-item-label"><label>入学年份</label></div>
+      <div class="next-form-item-control"><div class="next-year-picker"><span class="next-input"><input placeholder="请选择年份"></span></div></div>
+    </div>
+  `);
+  const { controls } = scanner.scanPage(doc);
+  assert.deepEqual(controls.map(({ label, controlKind, pickerType, rangePart }) => [label, controlKind, pickerType, rangePart]), [
+    ["在校时间（开始）", "date-picker", "fusion", "开始"],
+    ["在校时间（结束）", "date-picker", "fusion", "结束"],
+    ["出生日期", "date-picker", "fusion", ""],
+    ["毕业年月", "date-picker", "fusion", ""],
+    ["入学年份", "date-picker", "fusion", ""]
+  ]);
+  assert.equal(controls[0].root, doc.querySelector(".next-range-picker"));
+  assert.equal(controls[1].root, doc.querySelector(".next-range-picker"));
+});
