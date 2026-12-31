@@ -120,7 +120,8 @@
         const root = info?.root;
         if (!(ctx.fallback && !scope.ResumeProCustomControls)) {
           if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
-          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled'))) return 'control_disabled';
+          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled'))) return 'control_disabled';
+          if (root.matches('.ud__select') && root.querySelector(':scope > .ud__select__selector-disabled')) return 'control_disabled';
           if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
           if (info.library === 'hc') {
             const reason = scope.ResumeProFieldScan?.hcSelectorBlockReason(root);
@@ -169,8 +170,21 @@
     function click(el, ctx, committing = false, stillSelected) {
       const reason = stop(ctx, true);
       if (reason) return reason;
-      const disabled = () => el.disabled || Boolean(el.closest?.(antd(el, '[aria-disabled="true"], .ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled')))
-        || (Boolean(el.closest?.('.ui-select-item-disabled')) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
+      const disabled = () => {
+        const treeNode = el.closest?.(antd(el, 'li[role="treeitem"], .ant-select-tree-treenode'));
+        const ariaDisabled = () => {
+          if (!treeNode) return Boolean(el.closest?.('[aria-disabled="true"]'));
+          for (let current = el; current; current = current.parentElement) {
+            if (current.getAttribute?.('aria-disabled') === 'true') return true;
+            if (current === treeNode) break;
+          }
+          return false;
+        };
+        return el.disabled || ariaDisabled()
+          || Boolean(el.closest?.(antd(el, '.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .ant-select-tree-checkbox-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled')))
+          || Boolean(treeNode && antdHas(treeNode, 'ant-select-tree-treenode-disabled'))
+          || (Boolean(el.closest?.('.ui-select-item-disabled')) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
+      };
       if (disabled()) return 'control_disabled';
       // ARIA/component markup does not authorize form submission or reset.
       const submits = () => ['BUTTON', 'INPUT'].includes(el.tagName) && ['submit', 'reset', 'image'].includes(el.type)
@@ -834,11 +848,23 @@
       if (custom && ctx.el.ownerDocument) watched.push(ctx.el.ownerDocument);
       for (const node of watched) for (const type of ['input', 'change', 'keydown', 'pointerdown']) node.addEventListener?.(type, track, true);
       try {
-        const bossControl = ctx.entry?.pickerType === 'boss' || (custom && scope.ResumeProCustomControls.describe(ctx.entry).library === 'boss');
-        if (bossControl) {
-          const rect = ctx.el.getBoundingClientRect(), view = ctx.el.ownerDocument.defaultView;
-          if (view && (rect.top < 0 || rect.bottom > view.innerHeight || rect.left < 0 || rect.right > view.innerWidth)) {
-            ctx.el.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        const scrollControl = ctx.entry?.pickerType === 'boss' || custom;
+        if (scrollControl) {
+          const anchor = (custom ? scope.ResumeProCustomControls.describe(ctx.entry)?.root : null) || ctx.el;
+          const elRect = ctx.el.getBoundingClientRect?.();
+          const anchorRect = anchor && anchor !== ctx.el ? anchor.getBoundingClientRect?.() : null;
+          const hasBox = r => Boolean(r && r.width > 2 && r.height > 2);
+          const hasAnyRect = r => Boolean(r && (r.width > 0 || r.height > 0 || r.top !== 0 || r.bottom !== 0 || r.left !== 0 || r.right !== 0));
+          const preferAnchor = !hasBox(elRect) && hasBox(anchorRect);
+          const rect = preferAnchor ? anchorRect : (hasAnyRect(elRect) ? elRect : anchorRect);
+          const view = ctx.el.ownerDocument?.defaultView;
+          if (rect && view && (rect.top < 0 || rect.bottom > view.innerHeight || rect.left < 0 || rect.right > view.innerWidth)) {
+            const offscreen = r => Boolean(r && (r.top < 0 || r.bottom > view.innerHeight || r.left < 0 || r.right > view.innerWidth));
+            const scrollTarget = preferAnchor
+              ? (typeof anchor.scrollIntoView === 'function' ? anchor : ctx.el)
+              : (offscreen(elRect) && typeof ctx.el.scrollIntoView === 'function' ? ctx.el
+                : typeof anchor?.scrollIntoView === 'function' ? anchor : ctx.el);
+            scrollTarget?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' });
             await delay(0);
           }
         }

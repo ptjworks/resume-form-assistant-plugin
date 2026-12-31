@@ -482,6 +482,25 @@ test("#301 Feishu form: a prefix select plus number box shares one question, and
   assert.equal(result.skipped.noLabel, 0);
   assert.equal(result.skipped.merged, 2, "the two prefix selects are counted as merged, not as unlabelled");
   assert.ok(result.controls.every((control) => !control.elements.some((el) => el.closest(".ud__input-group > .ud__select"))));
+  // #781 深层嵌套的 .ud__select 多选（期望工作地点）与可编辑学校框（学校名称）根元素都精确归一到 .ud__select。
+  const city = result.controls.find((control) => control.label === "期望工作地点");
+  const school = result.controls.find((control) => control.label === "学校名称");
+  assert.equal(city.controlKind, "custom-select");
+  assert.equal(city.root.classList.contains("ud__select"), true, city.root.className);
+  assert.equal(school.controlKind, "custom-select");
+  assert.equal(school.root.classList.contains("ud__select"), true, school.root.className);
+});
+
+test("#781 deep .ud__select nesting beyond 5 levels still pins root to .ud__select", (t) => {
+  const doc = load(`<form><div class="ud-formily-item"><div class="ud-formily-item-label"><label>毕业院校</label></div>
+    <div class="ud-formily-item-control"><div class="ud__select"><div class="wrap-1"><div class="wrap-2"><div class="ud__input">
+      <label class="ud__input-input-wrap"><div class="ud__input-input__placeholder__wrapper"><input class="ud__native-input"></div></label>
+    </div></div></div></div></div></div></form>`);
+  t.after(() => doc.defaultView.close());
+  const [school] = scan(doc).controls;
+  assert.equal(school.label, "毕业院校");
+  assert.equal(school.controlKind, "custom-select");
+  assert.equal(school.root.classList.contains("ud__select"), true, school.root.className);
 });
 
 test("#301 Feishu form: the range date picker is two boxes, and the field description is not taken as the question", (t) => {

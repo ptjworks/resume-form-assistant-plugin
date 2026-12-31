@@ -593,6 +593,106 @@ test('#495 Element UI 2 automatic-dropdown select that opens on focus is not tog
   assert.equal(input2.value, '本科');
 });
 
+test('#783 AntD 3 searchField nationality combobox with custom atsx- prefix searches and selects mainland option', async (t) => {
+  const build = (choices, { mainlandChina = true, initialOptions = choices } = {}) => {
+    const dom = new JSDOM(`<form><div class="atsx-form-item"><div class="atsx-form-item-label"><label title="国籍(地区)">国籍(地区)</label></div>
+      <div class="atsx-form-item-control"><div class="atsx-select atsx-select-enabled atsx-select-show-search">
+        <div class="atsx-select-selection atsx-select-selection--single" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-controls="nat-menu" aria-expanded="false" tabindex="0">
+          <div class="atsx-select-selection__rendered">
+            <div class="atsx-select-selection__placeholder">请选择</div>
+            <div class="atsx-select-search atsx-select-search--inline" style="display: none;">
+              <div class="atsx-select-search__field__wrap"><input autocomplete="off" class="atsx-select-search__field" value=""></div>
+            </div>
+          </div>
+        </div>
+      </div></div></div></form>`, { runScripts: 'outside-only' });
+    const w = dom.window;
+    for (const file of ['antd-prefix.js', 'ai-helpers.js', 'boss-campus.js', 'custom-controls.js', 'control-adapters.js', 'field-scan.js']) {
+      w.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
+    }
+    const doc = w.document;
+    const isShown = (el) => {
+      for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+        if (node.hidden || w.getComputedStyle(node).display === 'none') return false;
+      }
+      return true;
+    };
+    const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: isShown });
+    const found = w.ResumeProFieldScan.scanPage(doc, { isVisible: isShown }).controls.find(item => item.label === '国籍(地区)');
+    assert.ok(found, 'scanned 国籍(地区)');
+    const root = doc.querySelector('.atsx-select');
+    const combo = root.querySelector('[role="combobox"]');
+    const searchWrap = root.querySelector('.atsx-select-search');
+    const input = root.querySelector('input');
+    const picked = [], searches = [];
+    let dropdown = null, open = false, items = initialOptions;
+    const close = () => {
+      open = false;
+      if (dropdown) dropdown.hidden = true;
+      combo.setAttribute('aria-expanded', 'false');
+      searchWrap.style.display = 'none';
+      input.value = '';
+    };
+    const render = () => {
+      if (!dropdown) {
+        dropdown = doc.createElement('div');
+        dropdown.className = 'atsx-select-dropdown atsx-select-dropdown--single';
+        dropdown.innerHTML = '<div id="nat-menu"><ul role="listbox" class="atsx-select-dropdown-menu"></ul></div>';
+        doc.body.append(dropdown);
+      }
+      dropdown.hidden = false;
+      dropdown.classList.toggle('atsx-select-dropdown--empty', items.length === 0);
+      const ul = dropdown.querySelector('ul');
+      ul.innerHTML = '';
+      for (const text of items) {
+        const li = doc.createElement('li');
+        li.setAttribute('role', 'option');
+        li.className = 'atsx-select-dropdown-menu-item';
+        li.textContent = text;
+        li.addEventListener('click', () => {
+          picked.push(text);
+          root.querySelector('.atsx-select-selection__placeholder').hidden = true;
+          let value = root.querySelector('.atsx-select-selection-selected-value');
+          if (!value) { value = doc.createElement('div'); value.className = 'atsx-select-selection-selected-value'; root.querySelector('.atsx-select-selection__rendered').append(value); }
+          value.textContent = text;
+          close();
+        });
+        ul.append(li);
+      }
+    };
+    combo.addEventListener('click', () => {
+      if (open) return;
+      open = true;
+      combo.setAttribute('aria-expanded', 'true');
+      searchWrap.style.display = 'block';
+      render();
+    });
+    input.addEventListener('input', () => {
+      const q = input.value;
+      searches.push(q);
+      setTimeout(() => { items = q ? choices.filter(text => text.toLowerCase().includes(q.toLowerCase())) : initialOptions; if (open) render(); }, 15);
+    });
+    const target = { kind: 'element', element: found.element, elements: found.elements, root: found.root, controlKind: found.controlKind, binding: { ...found, mainlandChina }, hints: {} };
+    return { w, api, target, picked, searches };
+  };
+
+  // 搜索框初始隐藏（display:none），展开后通过行内搜索框跨语言搜出 Mainland China。
+  const searched = build(['Mainland China', 'United States', 'Japan'], { mainlandChina: true, initialOptions: ['United States', 'Japan'] });
+  t.after(() => searched.w.close());
+  assert.equal(searched.w.ResumeProCustomControls.describe(searched.target).library, 'antd');
+  const ok = await searched.api.operate(searched.target, '中国');
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(searched.picked, ['Mainland China']);
+  assert.deepEqual(searched.searches, ['中国', 'China']);
+
+  const withoutId = build(['中国大陆', '美国', '日本'], { mainlandChina: false });
+  t.after(() => withoutId.w.close());
+  const blocked = await withoutId.api.operate(withoutId.target, '中国');
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, 'no_option_match');
+  assert.deepEqual(withoutId.picked, []);
+});
+
 test('AntD 4 readonly rank selector maps the resume fraction after opening and verifies the bucket', async t => {
   const h = antd4(['前5%', '前10%', '5%-10%', '10%-20%', '其他'], { label: '专业排名' });
   t.after(() => h.w.close());

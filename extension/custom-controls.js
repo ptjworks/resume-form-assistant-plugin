@@ -5,7 +5,7 @@
   const ANTD_CASCADERS = '.ant-cascader, .ant-cascader-picker';
   const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
   const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select, .next-select`;
-  const SHELLS = '.ant-select-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, .next-select-popup-wrap';
+  const SHELLS = '.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, .next-select-popup-wrap';
   // antd 3 的弹层就是 menus，4 起外面还有 dropdown，交给 outerPopup 取外层。
   const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
   const BOSS_POPUP = '.ui-select-dropdown';
@@ -15,8 +15,18 @@
   const IVIEW_DATE_PICKER = '.ivu-date-picker';
   const IVIEW_DATE_TRANSFER = '.ivu-date-picker-transfer[data-transfer="true"]';
   const MOKA_MENU = '.sd-Dropdown-dropdown, [class*="sd-Dropdown-dropdown-"]';
+  const UD_ROOT = '.ud__select';
+  const UD_DROPDOWN = '.ud__select__dropdown';
+  const UD_ITEM = '.ud__select__list__item';
   // #301 antd 换了类名前缀（飞书招聘 atsx-，见 antd-prefix.js）：选择器里的 .ant- 按节点所在文档的前缀展开。
   const antd = (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector;
+  const antdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
+  const isUdSelect = info => Boolean(info?.root?.matches?.(UD_ROOT) || info?.el?.closest?.(UD_ROOT));
+  function isAntdTreePopup(popup, info) {
+    if (!popup || info?.library !== 'antd') return false;
+    const selector = antd(popup, '.ant-select-tree-dropdown, .ant-select-tree');
+    return Boolean(popup.matches?.(selector) || popup.querySelector?.(selector));
+  }
   const trim = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   function shown(node) {
     for(let current=node;current;current=current.parentElement){
@@ -49,6 +59,7 @@
         if (!ariaSelection && current.tagName === 'LABEL' && !(el && current.contains(el))) return true;
         if (ariaSelection && current.matches(ARIA_POPUP_CONTENT)) return true;
         if (String(current.getAttribute?.('class') || '').split(/\s+/).some(token => NOT_VALUE_TOKEN.test(token))) return true;
+        if (current.matches?.(UD_DROPDOWN)) return true;
         // 根里展开的弹层：里面是选项，不是已选值。
         if (innerPopup(current, root, el)) return true;
       }
@@ -201,7 +212,11 @@
     const bossTrigger = triggers?.length === 1 ? triggers[0] : null;
     if (bossTrigger) return { el, root: boss, combo: bossTrigger, library: 'boss', cascade: false,
       multiple: boss.classList.contains('ui-select-multiple') };
-    const root = el?.closest?.(antd(el, ROOTS)) || target?.root || el;
+    const udRoot = el?.closest?.(UD_ROOT);
+    const root = el?.closest?.(antd(el, ROOTS))
+      || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root)
+        || (target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))))
+        ? udRoot : target?.root) || el;
     let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? 'antd'
       : root?.matches?.('.el-select, .el-cascader') ? 'element'
       : root?.matches?.('.arco-select, .arco-cascader') ? 'arco'
@@ -211,10 +226,14 @@
     // #301 只贴了 role=combobox、没有任何接线（aria-controls、aria-owns、aria-expanded、aria-haspopup）的下拉（飞书 Universe Design 的 .ud__select）：
     // 顺着 ARIA 找不到弹层，选项也没有 role=option。这样的标记不足以按 ARIA 操作，和没有标记一样走通用路径。
     if (library === 'aria' && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = 'generic';
-    if (library === 'generic') return { el, root, combo: el, library, cascade: target?.controlKind === 'cascader', multiple: false };
+    const udMultiple = Boolean(root?.matches?.(UD_ROOT)
+      && (root.matches('.ud__select-multiple') || root.querySelector('.ud__select__selector-multiple')));
+    if (library === 'generic') {
+      return { el, root, combo: el, library, cascade: target?.controlKind === 'cascader', multiple: udMultiple };
+    }
     const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader, .next-cascader-select`));
     const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
-    const multiple = combo?.getAttribute?.('aria-multiselectable') === 'true'
+    const multiple = udMultiple || combo?.getAttribute?.('aria-multiselectable') === 'true'
       || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple, .next-select-multiple, .next-select-tag'))
       || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag, .next-select-values .next-tag')));
     return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
@@ -242,6 +261,10 @@
     if (!['text', 'search'].includes(el.type)) return false;
     if (antdAutoComplete(info) || fusionAutoComplete(info)) return true;
     if (!['aria', 'generic'].includes(info.library)) return false;
+    // #781 飞书 Universe Design 的学校等可编辑联想框：.ud__select 直接包着 .ud__input，不带 .ud__select__selector。
+    if (isUdSelect(info) && !info.multiple && !info.cascade && el.closest('.ud__input')
+      && !info.root.querySelector('.ud__select__selector')
+      && info.root.querySelectorAll('input:not([type="hidden"])').length <= 1) return true;
     // Element Plus 在 el-input 里还套了一层 el-input__wrapper，扫描到的根可能只是输入框。
     // 只认单个输入框自己的外层，不能借同一行其他控件的类名放开自由输入。
     const autocomplete = node => String(node?.className || '').split(/\s+/).some(token => AUTOCOMPLETE_TOKEN.test(token))
@@ -357,6 +380,24 @@
       }
       return tags;
     }
+    if (isUdSelect(info)) {
+      const holder = root.querySelector('.ud__select__selector') || root;
+      const rest = holder.querySelector('.ud__overflow__rest, .ud__select__selector__rest');
+      if (rest && shown(rest) && parseFloat(rest.ownerDocument?.defaultView?.getComputedStyle?.(rest)?.opacity ?? '1') !== 0
+        && /^\+\s*\d/.test(trim(rest.textContent))) return null;
+      const found = Array.from(holder.querySelectorAll('.ud__tag, .ud__select__selector__tag, .ud__select__selector__selectItem'))
+        .filter(node => !node.closest(UD_DROPDOWN) && shown(node));
+      const outer = found.filter(node => !found.some(other => other !== node && other.contains(node)));
+      const tags = outer.map(node => {
+        const remove = node.querySelector('.ud__tag__close, .ud__select__selector__tag__close, .ud__tag__close-icon, [class*="close" i]');
+        const textEl = node.querySelector('.ud__tag__content, .ud__tag__text, .ud__select__selector__tag__content, .ud__textOverflow');
+        const text = trim(textEl ? textEl.textContent : Array.from(node.childNodes)
+          .filter(child => !remove || (child !== remove && !child.contains?.(remove)))
+          .map(child => child.textContent).join(''));
+        return { node, text, remove };
+      }).filter(tag => tag.text);
+      return tags.some(collapsedTag) ? null : tags;
+    }
     return null;
   }
   function elementCascadeChecked(info) {
@@ -393,8 +434,8 @@
       const input = info.combo.querySelector('input.ui-select-input');
       return input && trim(input.value) && bossValueInput(info)?.value ? [trim(input.value)] : [];
     }
-    // 多选（#429 #785）：一个标签一项；读不全（「+ 2」「已选择 n/m 项」这类折起来的）时返回 null。
-    if (info.multiple && !cascade && ['antd', 'element', 'fusion'].includes(library)) {
+    // 多选（#429 #785 #781）：一个标签一项；读不全（「+ 2」「已选择 n/m 项」这类折起来的）时返回 null。
+    if (info.multiple && !cascade && (['antd', 'element', 'fusion'].includes(library) || isUdSelect(info))) {
       const tags = multiTags(info);
       return tags ? tags.map(tag => tag.text) : null;
     }
@@ -510,7 +551,7 @@
   // 下一个控件认弹层时跳过它们（见 staleLayer）。组件库的弹层外壳按类名认；别的按类名里的词认，并且自己浮在页面上、里面有字
   // （网页放所有弹层的空外壳不算，不然里面新画的弹层也会被跳过）。
   const FLOATING = '.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown'
-    + `, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body`;
+    + `, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, ${UD_DROPDOWN}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body`;
   const FLOATING_WORDS = ['popper', 'popover', 'popup', 'dropdown', 'picker-panel', 'suggest', 'calendar', 'datepicker', 'date-picker']
     .map(word => `[class*="${word}" i]`).join(', ');
   // 只按类名里的词认出的浮层，记下时里面有哪些元素（见 staleLayer）。一块里超过这么多的不记，按装着就算旧的。
@@ -591,6 +632,9 @@
       const columns = popup.querySelectorAll(antd(popup, '.ant-cascader-menu, .el-cascader-menu, .arco-cascader-list, [role="group"]'));
       const column = columns[level];
       return column ? Array.from(column.querySelectorAll(antd(popup, '.ant-cascader-menu-item, .el-cascader-node, .arco-cascader-list-item, [role="treeitem"], [role="option"]'))) : [];
+    }
+    if (info.library === 'antd' && isAntdTreePopup(popup, info)) {
+      return Array.from(popup.querySelectorAll(antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode')));
     }
     const realSelector = info.library === 'antd' ? antd(popup, '.ant-select-item-option')
       : info.library === 'element' ? '.el-select-dropdown__item'
@@ -739,6 +783,54 @@
     const row = option.node.closest(MOKA_ITEM) || option.node.querySelector(MOKA_ITEM);
     return Boolean(row?.closest(MOKA_MENU) && h.visible(row) && trim(row.textContent) === option.full);
   }
+  function isUdOption(info, option, h) {
+    if (!isUdSelect(info)) return false;
+    const row = option.node.closest(UD_ITEM) || option.node.querySelector(UD_ITEM);
+    return Boolean(row?.closest(UD_DROPDOWN) && h.visible(row) && trim(row.textContent) === option.full);
+  }
+  function udPopup(info, h) {
+    if (!isUdSelect(info)) return null;
+    const doc = info.el.ownerDocument;
+    const local = Array.from(info.root.querySelectorAll(UD_DROPDOWN))
+      .filter(node => node.closest(UD_ROOT) === info.root && h.visible(node) && !staleLayer(node, info));
+    if (local.length) {
+      const outer = local.filter(node => !local.some(other => other !== node && other.contains(node)));
+      return outer.length > 1 ? { reason: 'ambiguous_popup' } : outer.length === 1 ? { popup: outer[0], layer: outer[0] } : null;
+    }
+    const c = info.root.getBoundingClientRect();
+    const near = node => {
+      const r = node.getBoundingClientRect();
+      return r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
+    };
+    const fresh = Array.from(doc.querySelectorAll(UD_DROPDOWN))
+      .filter(node => !node.closest(UD_ROOT) && h.visible(node) && !info.before?.has(node) && !staleLayer(node, info));
+    const outer = fresh.filter(node => !fresh.some(other => other !== node && other.contains(node)));
+    if (!outer.length) return null;
+    const nearby = outer.filter(near);
+    const picked = nearby.length ? nearby : outer;
+    return picked.length > 1 ? { reason: 'ambiguous_popup' } : picked.length === 1 ? { popup: picked[0], layer: picked[0] } : null;
+  }
+  function udOptions(popup, h) {
+    const items = Array.from(popup.querySelectorAll(UD_ITEM)).filter(node => h.visible(node) && trim(node.textContent));
+    return items.map(node => {
+      const full = trim(node.textContent);
+      const [first, ...rest] = full.split(/\s*\/\s*/);
+      const primary = rest.length && /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(rest.join('/')) ? first : full;
+      const disabled = node.getAttribute('aria-disabled') === 'true'
+        || DISABLED_CLASS.test(String(node.getAttribute('class') || ''))
+        || Boolean(node.querySelector('input[disabled]'));
+      const label = node.querySelector('.ud__textOverflow') || node;
+      return {
+        node,
+        target: clickTarget(label, el => Boolean(trim(el.textContent))),
+        mark: null,
+        text: primary,
+        value: node.getAttribute('data-value') ?? full,
+        full,
+        disabled
+      };
+    }).filter(option => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full));
+  }
   function neighbourQuestion(node, h) {
     if (!Array.from(node.querySelectorAll(CHOICE_SELECTOR)).some(el => h.visible(el) || el.closest('label, [class*="radio" i], [class*="checkbox" i]'))) return false;
     for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
@@ -753,8 +845,8 @@
     if (node.getAttribute('role') === 'alert' || GENERIC_NOISE.test(String(node.className || ''))) return null;
     if (neighbourQuestion(node, h)) return null;
     const list = genericOptions(node, h);
-    // Moka 的菜单和条目都能从组件结构确认。只有一个正式选项时也能认出弹层。
-    if (list.length < minOptions && !(list.length === 1 && isMokaOption(info, list[0], h))) return null;
+    // Moka / Universe Design 的菜单和条目都能从组件结构确认。只有一个正式选项时也能认出弹层。
+    if (list.length < minOptions && !(list.length === 1 && (isMokaOption(info, list[0], h) || isUdOption(info, list[0], h)))) return null;
     // 整页大小的外壳里只取装着全部条目的最小容器，再看它是不是贴着控件。
     let box = list[0].node.parentElement;
     while (box && box !== node && !list.every(option => box.contains(option.node))) box = box.parentElement;
@@ -788,10 +880,62 @@
     return false;
   }
   function options(popup, info, level, h) {
-    if (info.library === 'generic') return genericOptions(popup, h).filter(option => !layerWord(option, popup));
+    if (info.library === 'generic') {
+      if (isUdSelect(info) && (popup.matches?.(UD_DROPDOWN) || popup.querySelector?.(UD_ITEM))) {
+        const ud = udOptions(popup, h);
+        if (ud.length) return ud;
+      }
+      return genericOptions(popup, h).filter(option => !layerWord(option, popup));
+    }
+    if (info.library === 'aria' && !info.cascade && isUdSelect(info)
+      && (popup.matches?.(UD_DROPDOWN) || popup.querySelector?.(UD_ITEM)) && !popup.querySelector?.('[role="option"]')) {
+      const ud = udOptions(popup, h);
+      if (ud.length) return ud;
+    }
     const nodes = optionNodes(popup, info, level).filter(h.visible);
     // 这样的弹层还不是选项列表：按没有选项接着等。
     if (info.library === 'antd' && !info.cascade && antdNotFound(popup, nodes)) return [];
+    if (info.library === 'antd' && !info.cascade && isAntdTreePopup(popup, info)) {
+      const treeItemSel = antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode');
+      const ownPart = (node, sel) => Array.from(node.querySelectorAll(antd(node, sel)))
+        .find(el => el.closest(treeItemSel) === node) || null;
+      const hasCheckboxes = Boolean(popup.querySelector(antd(popup, '.ant-select-tree-checkbox')));
+      const mapped = [];
+      for (const node of nodes) {
+        const title = ownPart(node, '.ant-select-tree-title');
+        const wrapper = ownPart(node, '.ant-select-tree-node-content-wrapper');
+        const labelEl = title || wrapper;
+        if (!labelEl || !h.visible(labelEl)) continue;
+        const text = trim(labelEl.textContent);
+        if (!text) continue;
+        const checkbox = ownPart(node, '.ant-select-tree-checkbox');
+        const switcher = ownPart(node, '.ant-select-tree-switcher');
+        const childTree = ownPart(node, '.ant-select-tree-child-tree, [role="group"]');
+        const isBranch = Boolean(childTree || (switcher
+          && !antdHas(switcher, 'ant-select-tree-switcher-noop')
+          && !antdHas(node, 'ant-select-tree-treenode-switcher-noop')));
+        const checkboxVisible = Boolean(checkbox && h.visible(checkbox));
+        const checkboxDisabled = Boolean(checkbox && (checkbox.getAttribute('aria-disabled') === 'true'
+          || antdHas(checkbox, 'ant-select-tree-checkbox-disabled')));
+        const nodeDisabled = node.getAttribute('aria-disabled') === 'true'
+          || antdHas(node, 'ant-select-tree-treenode-disabled')
+          || antdHas(node, 'ant-select-tree-treenode-checkbox-disabled')
+          || Boolean(wrapper && (wrapper.getAttribute('aria-disabled') === 'true'
+            || antdHas(wrapper, 'ant-select-tree-node-content-wrapper-disabled')))
+          || Boolean(node.disabled);
+        const disabled = nodeDisabled || checkboxDisabled
+          || (isBranch && ((hasCheckboxes && !checkboxVisible) || (!wrapper && !checkboxVisible)));
+        const target = checkboxVisible && !checkboxDisabled ? checkbox : (wrapper || title || node);
+        mapped.push({
+          node, target, checkbox: checkbox || null, wrapper, text,
+          value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
+          disabled, leaf: !isBranch, tree: true
+        });
+      }
+      const leafTexts = new Set(mapped.filter(item => item.leaf && !item.disabled).map(item => trim(item.text)));
+      return mapped.map(item => !item.leaf && !item.disabled && leafTexts.has(trim(item.text))
+        ? { ...item, disabled: true } : item);
+    }
     return nodes.map(node => {
       const label = node.querySelector(antd(node, '.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, .next-menu-item-text')) || node;
       const text = info.library === 'aria' && info.cascade ? trim(node.getAttribute('aria-label') || Array.from(node.childNodes)
@@ -1966,7 +2110,7 @@
   }
 
   function clickTrigger(ctx, info, h) {
-    const trigger = info.cascade ? info.el : info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content')) || info.root
+    const trigger = info.cascade ? info.el : info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content, .ant-select-selection')) || info.root
       : info.library === 'element' ? info.root.querySelector('.el-select__wrapper, .el-input') || info.root
       : info.library === 'fusion' ? info.root.querySelector('.next-select-inner, .next-input') || info.root
       : info.library === 'arco' ? info.root.querySelector('.arco-select-view') || info.root : info.combo;
@@ -2000,9 +2144,10 @@
     if (!info.root) return { reason: 'unsupported_control' };
     const englishLevel = !info.cascade && !info.freeText && h.helpers.isEnglishLevelLabel?.(ctx.entry?.binding?.label);
     if (englishLevel && h.helpers.controlChoiceValue) raw = h.helpers.controlChoiceValue(ctx.entry.binding, [], raw);
-    // #429 #785 多选：antd、Element、Fusion 的多选/标签下拉一项一项选（见 pickMultiple），别的多选照旧不支持。
+    // #429 #785 #781 多选：antd、Element、Fusion 和飞书 Universe Design 的多选/标签下拉一项一项选（见 pickMultiple），别的多选照旧不支持。
     if (info.multiple || ctx.hints.multiple === true) {
-      return info.multiple && !info.cascade && ['antd', 'element', 'fusion'].includes(info.library) ? await pickMultiple(ctx, raw, h, info, state) : { reason: 'unsupported_control' };
+      return info.multiple && !info.cascade && (['antd', 'element', 'fusion'].includes(info.library) || isUdSelect(info))
+        ? await pickMultiple(ctx, raw, h, info, state) : { reason: 'unsupported_control' };
     }
     // #429 地区（region-data.js）：「深圳」「广东省深圳市南山区」「北京/海淀区」认成从省开始的一条路径（含直辖市的「市辖区」这类占位的一级），
     // 级联按它一级一级选（见 regionStep）。通用路径（北森分类选择器、Moka）只在至少到市时这样选，只有省的照原来整段选。认不出就照原来的写法拆。
@@ -2123,6 +2268,10 @@
     const findOpened = () => {
       if (info.library === 'boss') return bossPopup(info, h);
       if (info.library === 'generic') {
+        if (isUdSelect(info)) {
+          const ud = udPopup(info, h);
+          if (ud) return ud;
+        }
         // 新出现的弹层自己带 role=listbox 一类标记时直接用它，否则按位置和条目认。
         const marked = popups(doc, h.visible).filter(node => !before.has(node) && !node.contains(info.root) && node.querySelector('[role="option"]'));
         return marked.length > 1 ? { reason: 'ambiguous_popup' } : marked.length === 1 ? { popup: marked[0] } : genericOpened();
@@ -2195,7 +2344,8 @@
         const reason = h.stop(ctx, true); if (reason) return { reason };
         typeSearch(typeInto, query);
         typedFirst = true;
-        opened = await h.waitUntil(ctx, doc.documentElement, info.library === 'generic' ? () => genericOpened(1) : findOpened, Boolean,
+        opened = await h.waitUntil(ctx, doc.documentElement, info.library === 'generic'
+          ? () => (isUdSelect(info) && udPopup(info, h)) || genericOpened(1) : findOpened, Boolean,
           info.freeText ? Math.min(FREE_TEXT_TYPED_MS, h.timeoutMs ?? FREE_TEXT_TYPED_MS) : undefined);
       }
     }
@@ -2267,8 +2417,8 @@
         if (!current) return [];
         popup = current; ctx.popup = current; info.popup = current;
       }
-      if (info.library === 'generic' && !popup.isConnected) {
-        const again = genericOpened(searchDone ? 1 : 2);
+      if (info.library === 'generic' && (!popup.isConnected || (isUdSelect(info) && !h.visible(popup)))) {
+        const again = (isUdSelect(info) && udPopup(info, h)) || genericOpened(searchDone ? 1 : 2);
         if (again?.popup) { popup = again.popup; ctx.popup = again.layer || popup; info.popup = popup; }
       }
       if (!popup.isConnected) {
@@ -2898,7 +3048,7 @@
       // Every path activation can change component state, even before the leaf.
       const activation = info.library === 'arco' && info.cascade
         ? latest.option.node.querySelector('.arco-cascader-list-item-label') || latest.option.node
-        : info.library === 'generic' ? activationTarget(latest.option, ctx.popup) : latest.option.node;
+        : info.library === 'generic' ? activationTarget(latest.option, ctx.popup) : (latest.option.target || latest.option.node);
       if (info.library === 'generic' && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) return { reason: 'no_option_match' };
       if (!info.cascade && !info.freeText) shownBefore = new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
       state.activated = true;
@@ -2981,21 +3131,32 @@
       if (searched?.isConnected && searched.value && searched.value === state.query && safeSearch(searched) && !h.stop(ctx)) { h.write(searched, '', ctx); h.input(searched); }
       state.searchInput = null;
     };
-    // 收起下拉：antd 让输入框失焦；Element 失焦不收，不在对话框里时在框上按 Esc，在对话框里只在框旁边按下、松开（#409）。
+    // 收起下拉：antd 普通下拉让输入框失焦；antd TreeSelect（rc-tree-select 忽略单独失焦）、Element 和 Universe Design
+    // 不在对话框里时在框上按 Esc，在对话框里只在框旁边按下、松开（#409）。
     // 选完、没选成都在这里收（run 收尾时看到已经收了就不再动）。
     const gone = () => fusionLayerClosed(popup, h);
     const close = async () => {
       if (!popup || gone() || h.stop(ctx)) return;
       const dialog = dialogOf(info.root);
+      const treePopup = isAntdTreePopup(popup, info);
       let left = { reason: 'verification_timeout' };
-      if (info.library === 'antd') {
+      if (info.library === 'antd' && !treePopup) {
         const active = doc.activeElement;
         if (info.root.contains(active)) h.blur(active);
         left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
       }
       if (left.reason === 'verification_timeout' && !gone() && !h.stop(ctx)) {
-        if (dialog) { const spot = pressSpot(info.root, dialog); if (spot) press(spot); }
-        else info.el.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+        if (dialog) {
+          const active = doc.activeElement;
+          if (info.root.contains(active)) h.blur(active);
+          const spot = pressSpot(info.root, dialog);
+          if (spot) press(spot);
+        } else {
+          const active = doc.activeElement;
+          const escTarget = treePopup ? ((active && info.root.contains(active) ? active : searchInput()) || info.el) : info.el;
+          escTarget.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+          if (info.root.contains(active)) h.blur(active);
+        }
         left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
         if (left.reason === 'verification_timeout' && !dialog && !gone() && !h.stop(ctx)) press(doc.body);
       }
@@ -3022,6 +3183,7 @@
     const before = info.before || ctx.popupsBeforeFocus || shownLayers(doc, h.visible);
     info.before = before;
     const findPopup = () => {
+      if (isUdSelect(info)) return udPopup(info, h);
       const owned = ownedPopup(info, h.visible);
       if (owned.ambiguous) return { reason: 'ambiguous_popup' };
       if (owned.popup) return { popup: owned.popup };
@@ -3029,40 +3191,73 @@
       return added.length > 1 ? { reason: 'ambiguous_popup' } : added.length === 1 ? { popup: added[0] } : null;
     };
     const isFusionTag = info.library === 'fusion' && info.root.matches('.next-select-tag');
-    if (pending.length && !popup) {
-      if (info.library !== 'element' || !hasOpenPopup(ctx, info, h)) {
+    const searchInput = () => [...info.root.querySelectorAll('input'), ...(popup?.querySelectorAll('input') || [])]
+      .find(node => safeSearch(node) && h.visible(node));
+    const openPopup = async (initialQuery = '') => {
+      const clickedAt = Date.now();
+      const alreadyOpen = info.library === 'element' && hasOpenPopup(ctx, info, h);
+      if (!alreadyOpen) {
         const reason = clickTrigger(ctx, info, h); if (reason) return { reason };
       }
       let opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
-      if (isFusionTag && opened.reason === 'verification_timeout') {
+      if (isFusionTag && opened.reason === 'verification_timeout' && initialQuery) {
         const input = [...info.root.querySelectorAll('input')].find(node => safeSearch(node) && h.visible(node));
         if (input) {
-          const stopped = h.stop(ctx, true); if (stopped) return fail({ reason: stopped });
-          state.searchInput = input; state.searchBefore = input.value; state.query = pending[0];
-          h.write(input, pending[0], ctx); h.input(input);
+          const stopped = h.stop(ctx, true); if (stopped) return { reason: stopped };
+          state.searchInput = input; state.searchBefore = input.value; state.query = initialQuery;
+          state.searchable = true;
+          h.write(input, initialQuery, ctx); h.input(input);
           opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
         }
       }
-      if (opened.reason) return fail({ reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason });
-      if (opened.value.reason) return fail(opened.value);
+      if (opened.reason) return { reason: opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason };
+      if (opened.value.reason) return opened.value;
       popup = opened.value.popup;
+      if (!Number.isInteger(state.openMs)) state.openMs = alreadyOpen ? 0 : Date.now() - clickedAt;
+      ctx.popup = popup; info.popup = popup;
+      const role = popup.getAttribute('role');
+      ctx.observed = { ...(ctx.observed || {}), library: info.library, popupRole: ['listbox', 'tree', 'menu'].includes(role) ? role : 'component' };
+      if (searchInput()) state.searchable = true;
+      return {};
+    };
+    if (pending.length && !popup) {
+      const opened = await openPopup(pending[0]);
+      if (opened.reason) return fail(opened);
     }
     if (popup) {
       ctx.popup = popup; info.popup = popup;
       const role = popup.getAttribute('role');
-      ctx.observed = { library: info.library, popupRole: ['listbox', 'tree', 'menu'].includes(role) ? role : 'component' };
+      ctx.observed = { ...(ctx.observed || {}), library: info.library, popupRole: ['listbox', 'tree', 'menu'].includes(role) ? role : 'component' };
+      if (searchInput()) state.searchable = true;
     }
     // 弹层重画、换了一块时按归属重新找。
     const listOf = () => {
-      if (!popup?.isConnected || !h.visible(popup)) {
+      if (fusionLayerClosed(popup, h)) {
         const again = findPopup();
-        if (again?.popup) { popup = again.popup; ctx.popup = popup; info.popup = popup; }
+        if (again?.popup) {
+          popup = again.popup; ctx.popup = popup; info.popup = popup;
+          if (searchInput()) state.searchable = true;
+        }
       }
-      return popup?.isConnected && h.visible(popup) ? options(popup, info, 0, h) : [];
+      return !fusionLayerClosed(popup, h) ? options(popup, info, 0, h) : [];
     };
+    let firstRecorded = false;
+    const recordFirstList = list => {
+      if (firstRecorded || !ctx.observed) return;
+      firstRecorded = true;
+      ctx.observed.hasOptions = list.length > 0;
+      state.firstList = list.slice(0, 40).map(option => trim(option.text));
+      state.firstTotal = list.length;
+    };
+    const emptyShown = () => Boolean(popup?.isConnected && (
+      (info.library === 'antd' && popup.matches(antd(popup, '.ant-select-dropdown--empty')))
+      || Array.from(popup.querySelectorAll('*')).some(node => {
+        const text = trim(node.textContent);
+        return GENERIC_EMPTY.test(text) && !GENERIC_LOADING.test(text)
+          && !Array.from(node.children).some(child => trim(child.textContent)) && h.visible(node);
+      })
+    ));
     const signature = list => list.map(option => `${option.value}:${option.text}`).join('\n');
-    const searchInput = () => [...info.root.querySelectorAll('input'), ...(popup?.querySelectorAll('input') || [])]
-      .find(node => safeSearch(node) && h.visible(node));
     // 在组件自己的搜索框里打字，等列表换成这次的结果、停住 80ms。没有能打字的搜索框时返回 { none: true }。
     const search = async (text, list) => {
       const input = searchInput();
@@ -3072,7 +3267,9 @@
       let last = before, since = Date.now();
       if (state.searchInput !== input) state.searchBefore = input.value;
       state.searchInput = input; state.query = text;
-      h.write(input, text, ctx); h.input(input);
+      state.searchable = true;
+      if (info.library === 'generic') h.type(input, text, ctx);
+      else { h.write(input, text, ctx); h.input(input); }
       const updated = await h.waitUntil(ctx, doc.documentElement, () => {
         const current = listOf(), next = signature(current);
         if (next !== last) { last = next; since = Date.now(); }
@@ -3083,29 +3280,72 @@
     };
     // 整段正好是列表里的一项（选项文字里本来就带顿号）：当这一项，不拆。列表不全时整段可能在屏外，先在搜索框里搜一次整段。
     const emptyTagWait = isFusionTag && Boolean(searchInput()) ? Math.min(300, h.timeoutMs ?? 300) : undefined;
+    let initialList = null;
     if (popup && wanted.length > 1) {
       const first = await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0, emptyTagWait);
+      if (first.reason && first.reason !== 'verification_timeout') return fail({ reason: first.reason });
       if (first.value) {
+        initialList = first.value;
+        recordFirstList(first.value);
         if (!plan(wantedFrom(first.value.map(option => option.text)))) return fail({ reason: 'unsupported_control' });
         if (wanted.length > 1 && partialList(first.value, popup, ctx.popup)) {
           const whole = await search(trim(raw), first.value);
           if (whole.reason) return fail(whole);
           if (whole.list && !plan(wantedFrom(whole.list.map(option => option.text)))) return fail({ reason: 'unsupported_control' });
           clearSearch();
+          initialList = null;
         }
+      } else if (first.reason === 'verification_timeout') {
+        recordFirstList([]);
+        if (searchInput()) initialList = [];
+        else return fail({ reason: 'options_not_rendered' });
       }
     }
-    const marked = node => node.getAttribute('aria-selected') === 'true'
-      || String(node.getAttribute('class') || '').split(/\s+/).some(token => SELECTED_TOKEN.test(token));
+    const marked = option => {
+      const node = option.node;
+      if (node.getAttribute('aria-selected') === 'true' || node.getAttribute('aria-checked') === 'true') return true;
+      if (String(node.getAttribute('class') || '').split(/\s+/).some(token => SELECTED_TOKEN.test(token))) return true;
+      if (info.library === 'antd') {
+        if (antdHas(node, 'ant-select-tree-treenode-checkbox-checked') || antdHas(node, 'ant-select-tree-treenode-selected')) return true;
+        if (option.checkbox && (option.checkbox.getAttribute('aria-checked') === 'true' || antdHas(option.checkbox, 'ant-select-tree-checkbox-checked'))) return true;
+        if (option.wrapper && (option.wrapper.getAttribute('aria-selected') === 'true' || antdHas(option.wrapper, 'ant-select-tree-node-selected'))) return true;
+      } else if (!option.tree && Boolean(node.querySelector('input[type="checkbox"]:checked'))) return true;
+      return false;
+    };
+    const regions = scope.ResumeProRegions;
     const chosen = Array.from(kept, tag => tag.text);
     for (const value of pending) {
-      const { queries, original, education } = optionSearchPlan(helpers, value, searchLabel, englishLevel);
-      const educationSearch = education && Boolean(searchInput());
-      const tagSearch = isFusionTag && Boolean(searchInput());
-      const ready = await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0, tagSearch ? emptyTagWait : undefined);
-      if (ready.reason && !((educationSearch || tagSearch) && ready.reason === 'verification_timeout')) {
+      // 选完一项后弹层若被组件主动收起或卸载，重新打开弹层而不是在已断开的节点上空等。
+      if (fusionLayerClosed(popup, h)) {
+        initialList = null;
+        const again = findPopup();
+        if (again?.reason) return fail(again);
+        if (again?.popup) {
+          popup = again.popup; ctx.popup = popup; info.popup = popup;
+          if (searchInput()) state.searchable = true;
+        } else {
+          const reopened = await openPopup(value);
+          if (reopened.reason) return fail(reopened);
+        }
+      }
+      const { queries: planned, original, education } = optionSearchPlan(helpers, value, searchLabel, englishLevel);
+      const shortRegion = regions?.shortName ? regions.shortName(value) : '';
+      const queries = [...planned];
+      if (shortRegion && shortRegion.length >= 2 && shortRegion !== trim(value) && !queries.includes(shortRegion)) queries.push(shortRegion);
+      const hasSearch = Boolean(searchInput());
+      if (hasSearch) state.searchable = true;
+      const tagSearch = isFusionTag && hasSearch;
+      const reuseInitial = initialList;
+      initialList = null;
+      const ready = reuseInitial !== null
+        ? (reuseInitial.length > 0 ? { value: reuseInitial } : { reason: 'verification_timeout' })
+        : await h.waitUntil(ctx, doc.documentElement, listOf, list => list.length > 0, tagSearch ? emptyTagWait : undefined);
+      if (ready.reason && !(hasSearch && ready.reason === 'verification_timeout')) {
+        if (ready.reason === 'verification_timeout') recordFirstList([]);
         return fail({ reason: ready.reason === 'verification_timeout' ? 'options_not_rendered' : ready.reason });
       }
+      const hadInitialOptions = !ready.reason && Boolean(ready.value?.length);
+      recordFirstList(ready.value || []);
       // 学历：列表是全的交 controlChoiceValue 选，列表不全只认同名（与单选一致）。
       const pick = (items, exact) => {
         const partial = exact || partialList(items, popup, ctx.popup);
@@ -3132,10 +3372,13 @@
           break;
         }
       }
-      if (found.reason) return fail(found);
+      if (found.reason) {
+        if (!hadInitialOptions && !list.length && !emptyShown()) return fail({ reason: 'options_not_rendered' });
+        return fail(found);
+      }
       const option = found.option;
-      if (!marked(option.node)) {
-        const reason = h.click(option.node, ctx, true); if (reason) return fail({ reason });
+      if (!marked(option)) {
+        const reason = h.click(option.target || option.node, ctx, true); if (reason) return fail({ reason });
         state.activated = true;
       }
       if (!chosen.some(label => norm(label) === norm(option.text))) chosen.push(option.text);
@@ -3649,7 +3892,7 @@
             ctx.options.beforeDismiss?.();
             await dismissPickerDialog(dialog, ctx, h);
           }
-        } else if ((['generic', 'element', 'boss', 'iview', 'fusion', 'aria'].includes(info?.library) || outcome.reason === 'cascade_unsupported') && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+        } else if ((['generic', 'element', 'boss', 'iview', 'fusion', 'aria'].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === 'cascade_unsupported') && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
           const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
           const dialog = dialogOf(info.root);
           const leaveLimit = info?.library === 'aria' ? Math.min(ESC_LEAVE_MS, h.timeoutMs ?? ESC_LEAVE_MS) : ESC_LEAVE_MS;

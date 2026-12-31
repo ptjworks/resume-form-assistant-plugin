@@ -1680,6 +1680,249 @@ test("native radio inside an explicitly disabled wrapper is still rejected witho
   }
 });
 
+test("#781 Universe Design select: pins root to .ud__select, finds .ud__select__dropdown inside root or body, and accepts a single .ud__select__list__item", async () => {
+  for (const mount of ["body", "inside"]) {
+    const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学历</label></div><div class="ud-formily-item-control">
+      <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+        <div class="ud__select__selector__placeholder"></div>
+        <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" autocomplete="off" type="search" readonly></div>
+      </div></div></div></div></div>`);
+    const { doc } = h;
+    const root = doc.querySelector(".ud__select");
+    const selector = root.querySelector(".ud__select__selector");
+    const content = root.querySelector(".ud__select__selector__content");
+    const clicks = [];
+    selector.addEventListener("click", () => {
+      if (doc.querySelector(".ud__select__dropdown")) return;
+      const layer = doc.createElement("div");
+      layer.className = "ud__select__dropdown";
+      layer.innerHTML = `<div class="rc-virtual-list"><div class="rc-virtual-list-holder"><div><div class="ud__select__list__item"><div class="ud__textOverflow">硕士</div></div></div></div></div>`;
+      layer.querySelector(".ud__select__list__item").addEventListener("click", () => {
+        clicks.push("硕士");
+        const shown = doc.createElement("div");
+        shown.className = "ud__select__selector__selectItem";
+        shown.textContent = "硕士";
+        content.prepend(shown);
+        layer.remove();
+      });
+      (mount === "inside" ? root : doc.body).append(layer);
+    });
+    const target = scanned(doc, "学历");
+    assert.equal(target.root, root, mount);
+    // 即使调用方只传了内层 selector 作为 root，describe 仍归一到 .ud__select。
+    assert.equal(h.w.ResumeProCustomControls.describe({ ...target, root: selector }).root, root, mount);
+    const result = await h.api.operate(target, "硕士");
+    assert.equal(result.ok, true, `${mount}: ${JSON.stringify(result)}`);
+    assert.deepEqual(clicks, ["硕士"], mount);
+    assert.equal(h.api.check(target).ok, true, mount);
+  }
+});
+
+test("#781 Universe Design select: dropdown mounted inside .ud__select does not leak options into selectedTexts", () => {
+  const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学历</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+      <div class="ud__select__selector__placeholder">请选择</div>
+      <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" readonly></div>
+    </div></div><div class="ud__select__dropdown"><div class="ud__select__list__item"><div class="ud__textOverflow">本科</div></div></div></div></div></div>`);
+  const target = scanned(h.doc, "学历");
+  assert.equal(h.w.ResumeProCustomControls.hasExistingValue(target), false);
+  assert.deepEqual(Array.from(h.w.ResumeProCustomControls.readSelection(target).texts), []);
+});
+
+test("#781 offscreen custom-select scrolls into view before clicking trigger", async () => {
+  const h = universeSelect(["本科", "硕士"]);
+  const input = h.root.querySelector("input");
+  let scrolled = false;
+  let scrollArgs = null;
+  const offscreenRect = () => ({ left: 20, right: 220, top: 1400, bottom: 1440, width: 200, height: 40 });
+  const onscreenRect = () => ({ left: 20, right: 220, top: 300, bottom: 340, width: 200, height: 40 });
+  h.root.getBoundingClientRect = input.getBoundingClientRect = () => (scrolled ? onscreenRect() : offscreenRect());
+  input.scrollIntoView = (opts) => { scrolled = true; scrollArgs = opts; };
+  // 弹层紧贴滚动后的控件显示。
+  const origAppend = h.doc.body.append.bind(h.doc.body);
+  h.doc.body.append = (...nodes) => {
+    for (const node of nodes) {
+      if (node.classList?.contains("ud__select__dropdown")) {
+        node.getBoundingClientRect = () => (scrolled ? { left: 20, right: 220, top: 344, bottom: 444, width: 200, height: 100 } : { left: 20, right: 220, top: 20, bottom: 120, width: 200, height: 100 });
+      }
+    }
+    return origAppend(...nodes);
+  };
+  const result = await h.api.operate(h.target, "硕士");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(scrolled, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(scrollArgs)), { block: "center", inline: "nearest", behavior: "instant" });
+  assert.deepEqual(h.clicks, ["硕士"]);
+});
+
+test("#781 Universe Design editable .ud__select > .ud__input: picks suggestion when dropdown opens, and falls back to free text when no dropdown renders", async () => {
+  const build = ({ suggestions = null, revertOnBlur = false } = {}) => {
+    const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学校名称</label></div><div class="ud-formily-item-control">
+      <div class="ud__select"><div><div class="ud__input ud__input--size-lg"><label class="ud__input-input-wrap">
+        <div class="ud__input-input__placeholder__wrapper"><input class="ud__native-input" type="text"></div>
+      </label></div></div></div></div></div>`);
+    const { doc } = h;
+    const api = h.w.ResumeProControls.create({
+      timeoutMs: 200, settleMs: 35, isVisible: (el) => !el.closest("[hidden]"),
+      ...textDeps(h.w),
+      runTextLifecycle: async (el, value, sequential, guard, didWrite) => {
+        if (!guard()) return false;
+        didWrite(); el.value = value;
+        el.dispatchEvent(new h.w.Event("input", { bubbles: true }));
+        el.dispatchEvent(new h.w.Event("change", { bubbles: true }));
+        el.dispatchEvent(new h.w.FocusEvent("blur"));
+        return true;
+      },
+      inspectText: (el, expected, acceptedOnce) => ({
+        ok: el.value === expected,
+        reason: el.value === expected ? "" : (acceptedOnce ? "value_reverted" : "value_not_committed")
+      })
+    });
+    const root = doc.querySelector(".ud__select");
+    const input = root.querySelector("input");
+    const picked = [];
+    if (suggestions) {
+      input.addEventListener("input", () => {
+        setTimeout(() => {
+          doc.querySelector(".ud__select__dropdown")?.remove();
+          const matched = suggestions.filter((name) => input.value && name.includes(input.value));
+          if (!matched.length) return;
+          const layer = doc.createElement("div");
+          layer.className = "ud__select__dropdown";
+          layer.innerHTML = matched.map((name) => `<div class="ud__select__list__item"><div class="ud__textOverflow">${name}</div></div>`).join("");
+          layer.querySelectorAll(".ud__select__list__item").forEach((item) => item.addEventListener("click", () => {
+            picked.push(item.textContent);
+            input.value = item.textContent;
+            layer.remove();
+          }));
+          doc.body.append(layer);
+        }, 10);
+      });
+    }
+    if (revertOnBlur) {
+      input.addEventListener("blur", () => { if (!picked.length) setTimeout(() => { input.value = ""; }, 0); });
+    }
+    return { ...h, api, root, input, picked, target: scanned(doc, "学校名称") };
+  };
+
+  // 有建议弹层（即使仅 1 条）时，点选建议项。
+  const withSuggest = build({ suggestions: ["示例理工大学"] });
+  assert.equal(withSuggest.target.root, withSuggest.root);
+  assert.equal(withSuggest.w.ResumeProCustomControls.acceptsFreeText({ kind: "custom-select", el: withSuggest.input, entry: withSuggest.target }), true);
+  const res1 = await withSuggest.api.operate(withSuggest.target, "示例理工大学");
+  assert.equal(res1.ok, true, JSON.stringify(res1));
+  assert.deepEqual(withSuggest.picked, ["示例理工大学"]);
+  assert.equal(withSuggest.input.value, "示例理工大学");
+
+  // 无建议弹层且页面接受自由输入时，退回文本框填写并核对通过。
+  const free = build({ suggestions: null });
+  const res2 = await free.api.operate(free.target, "海外示例学院");
+  assert.equal(res2.ok, true, JSON.stringify(res2));
+  assert.equal(free.input.value, "海外示例学院");
+
+  // 无建议弹层且页面失焦清空时，如实报回滚不误判成功。
+  const strict = build({ suggestions: null, revertOnBlur: true });
+  const res3 = await strict.api.operate(strict.target, "海外示例学院");
+  assert.equal(res3.ok, false);
+  assert.ok(["value_reverted", "value_not_committed"].includes(res3.reason), JSON.stringify(res3));
+});
+
+test("#793 Universe Design select: preserves ASCII slash options like C/C++, N/A, Java/Go while keeping bilingual CJK/English matching", async () => {
+  for (const [choices, wanted, expected] of [
+    [["C/C++", "Java/Go", "N/A"], "C/C++", "C/C++"],
+    [["C/C++", "Java/Go", "N/A"], "N/A", "N/A"],
+    [["C/C++", "Java/Go", "N/A"], "Java/Go", "Java/Go"],
+    [["博士 / Doctor", "硕士 / Master", "本科 / Bachelor"], "硕士", "硕士 / Master"]
+  ]) {
+    const h = universeSelect(choices);
+    const result = await h.api.operate(h.target, wanted);
+    assert.equal(result.ok, true, `${wanted}: ${JSON.stringify(result)}`);
+    assert.deepEqual(h.clicks, [expected], wanted);
+  }
+});
+
+test("#793 Universe Design select: normalizes udRoot when target.root is an ancestor wrapper, and accepts a sole fresh body dropdown outside 60px proximity", async () => {
+  const h = universeSelect(["本科", "硕士"]);
+  const wrapper = h.doc.querySelector(".ud-formily-item-control");
+  const described = h.w.ResumeProCustomControls.describe({ ...h.target, root: wrapper });
+  assert.equal(described.root, h.root, "ancestor wrapper normalizes to .ud__select");
+  // 模拟多选传入外层包装时也能正确识别 multiple=true。
+  h.root.querySelector(".ud__select__selector").classList.add("ud__select__selector-multiple");
+  assert.equal(h.w.ResumeProCustomControls.describe({ ...h.target, root: wrapper }).multiple, true);
+  h.root.querySelector(".ud__select__selector").classList.remove("ud__select__selector-multiple");
+
+  // 唯一的新挂到 body 的非陈旧 .ud__select__dropdown 即使因 portal/fixed 坐标偏离超过 60px 也能被认出。
+  h.root.getBoundingClientRect = () => ({ left: 20, right: 220, top: 100, bottom: 140, width: 200, height: 40 });
+  const origAppend = h.doc.body.append.bind(h.doc.body);
+  h.doc.body.append = (...nodes) => {
+    for (const node of nodes) {
+      if (node.classList?.contains("ud__select__dropdown")) {
+        node.getBoundingClientRect = () => ({ left: 20, right: 220, top: 450, bottom: 550, width: 200, height: 100 });
+      }
+    }
+    return origAppend(...nodes);
+  };
+  const result = await h.api.operate({ ...h.target, root: wrapper }, "硕士");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.clicks, ["硕士"]);
+});
+
+test("#793 Universe Design single select: consecutive multi-query search replaces previous query without concatenating", async () => {
+  const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>国籍</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+      <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" autocomplete="off" type="search"></div>
+    </div></div></div></div></div>`);
+  const { doc } = h;
+  const root = doc.querySelector(".ud__select");
+  const content = root.querySelector(".ud__select__selector__content");
+  const input = root.querySelector("input");
+  const queries = [];
+  const clicks = [];
+  let dropdown = null;
+  const render = (list) => {
+    const holder = dropdown.querySelector(".list");
+    holder.innerHTML = "";
+    for (const text of list) {
+      const item = doc.createElement("div");
+      item.className = "ud__select__list__item";
+      item.innerHTML = `<div class="ud__textOverflow">${text}</div>`;
+      item.addEventListener("click", () => {
+        clicks.push(text);
+        const shown = doc.createElement("div");
+        shown.className = "ud__select__selector__selectItem";
+        shown.textContent = text;
+        content.prepend(shown);
+        input.value = "";
+        dropdown.remove();
+        dropdown = null;
+      });
+      holder.append(item);
+    }
+  };
+  root.querySelector(".ud__select__selector").addEventListener("click", () => {
+    if (dropdown) return;
+    dropdown = doc.createElement("div");
+    dropdown.className = "ud__select__dropdown";
+    dropdown.innerHTML = '<div class="list"></div>';
+    doc.body.append(dropdown);
+    render(["United States", "Japan"]);
+  });
+  input.addEventListener("input", () => {
+    const q = input.value;
+    queries.push(q);
+    setTimeout(() => {
+      if (!dropdown) return;
+      render(["Mainland China", "United States", "Japan"].filter((text) => q && text.toLowerCase().includes(q.toLowerCase())));
+    }, 10);
+  });
+  const control = scanner.scanPage(doc, { isVisible: () => true }).controls.find((item) => item.label === "国籍");
+  const target = { kind: "element", element: control.element, elements: control.elements, root: control.root, controlKind: control.controlKind, binding: { ...control, mainlandChina: true }, hints: {} };
+  const result = await h.api.operate(target, "中国");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(queries, ["中国", "China"]);
+  assert.deepEqual(clicks, ["Mainland China"]);
+});
+
 test("generic calendar popup reports opened=calendar and relative_date for relative arrival values, keeping unsupported_control elsewhere", async () => {
   const calendarPage = (section, label) => {
     const h = load(`<section class="form-section"><h3>${section}</h3><div class="item"><label class="title">备注</label><input type="text"></div>`
@@ -1773,4 +2016,52 @@ test("generic calendar popup reports opened=calendar and relative_date for relat
   assert.equal(directResult.ok, false);
   assert.equal(directResult.reason, "relative_date");
   assert.equal(directResult.observed.popupRole, "calendar");
+});
+
+test("#793 polish: clipped 1px input falls back to visible root rect for offscreen scroll, ARIA-wired UD multiple sets multiple=true, and 2 distant UD popups return ambiguous_popup", async () => {
+  // B4: 1px 隐藏输入在视口 (0,0) 时，优先按可见根容器的屏外位置滚动。
+  const h1 = universeSelect(["本科", "硕士"]);
+  const input1 = h1.root.querySelector("input");
+  let rootScrolled = false;
+  let inputScrolled = false;
+  input1.getBoundingClientRect = () => ({ left: 0, right: 1, top: 0, bottom: 1, width: 1, height: 1 });
+  h1.root.getBoundingClientRect = () => (rootScrolled
+    ? { left: 20, right: 220, top: 300, bottom: 340, width: 200, height: 40 }
+    : { left: 20, right: 220, top: 1500, bottom: 1540, width: 200, height: 40 });
+  input1.scrollIntoView = () => { inputScrolled = true; };
+  h1.root.scrollIntoView = () => { rootScrolled = true; };
+  const res1 = await h1.api.operate(h1.target, "硕士");
+  assert.equal(res1.ok, true, JSON.stringify(res1));
+  assert.equal(rootScrolled, true);
+  assert.equal(inputScrolled, false);
+
+  // B5: 带 ARIA 接线的 .ud__select__selector-multiple 同样识别为 multiple=true。
+  const h2 = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>期望城市</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector ud__select__selector-multiple">
+      <input class="ud__select__selector__search__input ud__native-input" role="combobox" aria-haspopup="listbox" aria-expanded="false" type="search">
+    </div></div></div></div>`);
+  const t2 = scanned(h2.doc, "期望城市");
+  const desc2 = h2.w.ResumeProCustomControls.describe(t2);
+  assert.equal(desc2.library, "aria");
+  assert.equal(desc2.multiple, true);
+
+  // A7: 同时冒出 2 个偏离 60px 的新 body 级 .ud__select__dropdown 时直接报 ambiguous_popup 而非超时。
+  const h3 = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学历</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+      <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" type="search" readonly></div>
+    </div></div></div></div></div>`);
+  const root3 = h3.doc.querySelector(".ud__select");
+  root3.getBoundingClientRect = () => ({ left: 20, right: 220, top: 100, bottom: 140, width: 200, height: 40 });
+  root3.querySelector(".ud__select__selector").addEventListener("click", () => {
+    for (const top of [450, 620]) {
+      const dd = h3.doc.createElement("div");
+      dd.className = "ud__select__dropdown";
+      dd.innerHTML = '<div class="ud__select__list__item"><div class="ud__textOverflow">硕士</div></div>';
+      dd.getBoundingClientRect = () => ({ left: 20, right: 220, top, bottom: top + 100, width: 200, height: 100 });
+      h3.doc.body.append(dd);
+    }
+  });
+  const res3 = await h3.api.operate(scanned(h3.doc, "学历"), "硕士");
+  assert.equal(res3.ok, false);
+  assert.equal(res3.reason, "ambiguous_popup");
 });
