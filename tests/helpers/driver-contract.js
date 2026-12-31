@@ -86,11 +86,27 @@ const MONITORED_EVENTS = Object.freeze([
   "blur"
 ]);
 
+function captureFormControlProperties(doc) {
+  const snapshots = new Map();
+  for (const el of doc.querySelectorAll("input, textarea, select")) {
+    const tag = el.tagName.toUpperCase();
+    snapshots.set(el, {
+      tag,
+      id: el.id || "",
+      name: el.name || "",
+      value: el.value,
+      checked: tag === "INPUT" ? Boolean(el.checked) : undefined,
+      selectedIndex: tag === "SELECT" ? el.selectedIndex : undefined
+    });
+  }
+  return snapshots;
+}
+
 /**
- * Attach a MutationObserver + event spy (capturing window listeners plus
- * EventTarget.prototype.dispatchEvent and HTMLElement.prototype.click wrappers)
- * to a JSDOM instance to enforce the strict read-only (zero-mutation,
- * zero-event) invariant.
+ * Attach a MutationObserver + live form-control property snapshot + event spy
+ * (capturing window listeners plus EventTarget.prototype.dispatchEvent and
+ * HTMLElement.prototype.click wrappers) to a JSDOM instance to enforce the
+ * strict read-only (zero-mutation, zero-property-write, zero-event) invariant.
  * @param {JSDOM} dom
  */
 function createReadOnlySpy(dom) {
@@ -98,6 +114,7 @@ function createReadOnlySpy(dom) {
   const mutations = [];
   const events = [];
   const seenEvents = new WeakSet();
+  const initialControlProps = captureFormControlProperties(window.document);
 
   const recordEvent = (type, target, bubbles, eventObj) => {
     if (eventObj && typeof eventObj === "object") {
@@ -154,6 +171,31 @@ function createReadOnlySpy(dom) {
     }
   }
 
+  function diffControlProperties() {
+    const changes = [];
+    for (const [el, before] of initialControlProps.entries()) {
+      const diffs = {};
+      if (el.value !== before.value) {
+        diffs.value = { before: before.value, after: el.value };
+      }
+      if (before.checked !== undefined && Boolean(el.checked) !== before.checked) {
+        diffs.checked = { before: before.checked, after: Boolean(el.checked) };
+      }
+      if (before.selectedIndex !== undefined && el.selectedIndex !== before.selectedIndex) {
+        diffs.selectedIndex = { before: before.selectedIndex, after: el.selectedIndex };
+      }
+      if (Object.keys(diffs).length > 0) {
+        changes.push({
+          tag: before.tag,
+          id: before.id,
+          name: before.name,
+          diffs
+        });
+      }
+    }
+    return changes;
+  }
+
   function snapshot() {
     drain();
     return {
@@ -164,6 +206,7 @@ function createReadOnlySpy(dom) {
         removedNodes: record.removedNodes?.length || 0,
         targetTag: record.target?.tagName || record.target?.nodeName || ""
       })),
+      propertyChanges: diffControlProperties(),
       events: [...events]
     };
   }
@@ -179,6 +222,11 @@ function createReadOnlySpy(dom) {
       state.mutations.length,
       0,
       `${label}: expected 0 DOM mutations in read-only mode, saw ${state.mutations.length}: ${JSON.stringify(state.mutations)}`
+    );
+    assert.equal(
+      state.propertyChanges.length,
+      0,
+      `${label}: expected 0 form-control property mutations in read-only mode, saw ${state.propertyChanges.length}: ${JSON.stringify(state.propertyChanges)}`
     );
   }
 
@@ -287,7 +335,14 @@ function runDriverContract(test, driver, spec) {
   });
 
   test(`[${driverLabel}] contract: detect/describe/read trigger 0 DOM events and 0 DOM mutations`, () => {
-    const allFixtures = [...(spec.positive || []), ...(spec.foreign || []), ...(spec.disabled || [])];
+    const allFixtures = [
+      ...(spec.positive || []),
+      ...(spec.foreign || []),
+      ...STANDARD_FORBIDDEN_FIXTURES,
+      ...(spec.forbidden || []),
+      ...STANDARD_DISABLED_FIXTURES,
+      ...(spec.disabled || [])
+    ];
     for (const fixture of allFixtures) {
       const ctx = mountFixture(fixture, defaultEnv);
       const spy = createReadOnlySpy(ctx.dom);

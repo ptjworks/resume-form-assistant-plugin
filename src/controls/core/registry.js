@@ -8,14 +8,20 @@
 // 3. Drivers are evaluated strictly by tier order:
 //      "owned-structure" -> "wired-aria" -> "generic"
 //    Every driver within a tier runs in read-only mode (`env.readOnly === true`).
-//    Lower tiers are ONLY consulted if the higher tier yields ZERO matches.
+//    Each driver's `detect()` + `validateDetection()` runs inside a per-driver
+//    exception boundary; throwing, malformed, or non-containing (`!root.contains(node)`)
+//    detections are rejected cleanly as non-matches so one faulty driver cannot
+//    crash `detect()` / `detectAll()` or claim an unrelated node.
+//    Lower tiers are ONLY consulted if the higher tier yields ZERO valid matches.
 // 4. Within a tier:
-//    - 1 match  -> `{ status: "matched", reason: "", driver, detection }` (or forbidden if disabled)
+//    - 1 match  -> `{ status: "matched", reason: "", driver, detection }`
+//      (unless `detection.root` is forbidden -> `unsupported_control`, or
+//      disabled without `includeDisabled` -> `disabled_control`)
 //    - >=2 matches -> fail-closed unless a SINGLE candidate owns a strictly narrower
 //      sub-root containing `node` that is strictly enclosed by every other candidate's root.
 //      Otherwise returns:
 //      `{ status: "ambiguous", reason: "ambiguous_control", driver: null, detection: null, candidates }`
-//      where `candidates` is deterministically sorted by `driverId`.
+//      where `candidates` is deterministically sorted by code-point order of `driverId`.
 //      Registration order NEVER breaks ties.
 // 5. If no tier matches -> `{ status: "unmatched", reason: "", driver: null, detection: null }`.
 //
@@ -66,7 +72,7 @@ function resolveStrictNarrowestMatch(node, matches) {
 
 function sortCandidatesDeterministically(matches) {
   return [...matches]
-    .sort((a, b) => a.driver.id.localeCompare(b.driver.id))
+    .sort((a, b) => (a.driver.id < b.driver.id ? -1 : a.driver.id > b.driver.id ? 1 : 0))
     .map(({ driver, detection }) => ({
       driverId: driver.id,
       driver,
@@ -87,7 +93,11 @@ export function createRegistry(initialDrivers = []) {
     if (driversById.has(validated.id)) {
       throw new Error(`ControlDriver "${validated.id}" is already registered`);
     }
-    driversById.set(validated.id, validated);
+    const frozenDriver = Object.freeze({
+      ...validated,
+      kinds: Object.freeze([...validated.kinds])
+    });
+    driversById.set(frozenDriver.id, frozenDriver);
     return registry;
   }
 
@@ -149,10 +159,18 @@ export function createRegistry(initialDrivers = []) {
 
       const matches = [];
       for (const driver of tierDrivers) {
-        const detection = driver.detect(node, readOnlyEnv);
-        if (detection != null) {
-          matches.push({ driver, detection: validateDetection(detection, driver) });
+        let validated;
+        try {
+          const detection = driver.detect(node, readOnlyEnv);
+          if (detection == null) continue;
+          validated = validateDetection(detection, driver);
+          if (!elementContains(validated.root, node)) continue;
+        } catch {
+          // Isolate throwing or malformed drivers so one broken driver cannot
+          // crash detection/detectAll; reject its faulty output cleanly.
+          continue;
         }
+        matches.push({ driver, detection: validated });
       }
 
       if (matches.length === 0) continue;
@@ -169,6 +187,15 @@ export function createRegistry(initialDrivers = []) {
           driver: null,
           detection: null,
           candidates: sortCandidatesDeterministically(matches)
+        };
+      }
+
+      if (isForbiddenControl(winner.detection.root, { includeDisabled: false })) {
+        return {
+          status: "forbidden",
+          reason: FAILURE_REASONS.UNSUPPORTED_CONTROL,
+          driver: winner.driver,
+          detection: winner.detection
         };
       }
 

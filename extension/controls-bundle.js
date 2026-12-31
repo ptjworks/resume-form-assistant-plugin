@@ -5396,6 +5396,7 @@
     "cascader",
     "contenteditable"
   ]);
+  var VALID_KINDS = new Set(CONTROL_KINDS);
   var FAILURE_REASONS = Object.freeze({
     AMBIGUOUS_CONTROL: "ambiguous_control",
     UNSUPPORTED_CONTROL: "unsupported_control",
@@ -5449,14 +5450,6 @@
       return false;
     }
   }
-  function safeClosest(node, selector) {
-    if (typeof node.closest !== "function") return null;
-    try {
-      return node.closest(selector);
-    } catch {
-      return null;
-    }
-  }
   function hasExplicitPopupTrigger(node) {
     const role = String(node.getAttribute?.("role") || "").trim().toLowerCase();
     if (role === "combobox") return true;
@@ -5467,9 +5460,12 @@
     if (!isElementNode(node)) return false;
     if (Boolean(node.disabled)) return true;
     if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
-    if (String(node.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") return true;
     if (safeMatches(node, ":disabled")) return true;
-    if (safeClosest(node, '[aria-disabled="true"]')) return true;
+    for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
+      if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
+        return true;
+      }
+    }
     return false;
   }
   function isForbiddenControl(node, { includeDisabled = true } = {}) {
@@ -5481,8 +5477,11 @@
       if (ALWAYS_FORBIDDEN_INPUT_TYPES.has(type)) return true;
       if (type === "button" && !hasExplicitPopupTrigger(node)) return true;
     } else if (tag === "BUTTON") {
-      const attrType = String(node.getAttribute?.("type") || "").trim().toLowerCase();
-      if (attrType === "submit" || attrType === "reset") return true;
+      const rawAttr = node.getAttribute?.("type");
+      const attrType = rawAttr == null ? "" : String(rawAttr).trim().toLowerCase();
+      const propType = typeof node.type === "string" ? node.type.trim().toLowerCase() : "";
+      const effectiveType = propType || (attrType === "button" || attrType === "submit" || attrType === "reset" ? attrType : "submit");
+      if (effectiveType !== "button") return true;
       if (!hasExplicitPopupTrigger(node)) return true;
     }
     if (includeDisabled && isDisabledControl(node)) return true;
@@ -5502,9 +5501,9 @@
     }
     const seenKinds = /* @__PURE__ */ new Set();
     for (const kind of driver.kinds) {
-      if (typeof kind !== "string" || kind.trim().length === 0) {
+      if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
         throw new TypeError(
-          `ControlDriver "${driver.id}" contains an invalid kind entry: ${JSON.stringify(kind)}`
+          `ControlDriver "${driver.id}" contains an invalid kind entry ${JSON.stringify(kind)}; expected one of: ${CONTROL_KINDS.join(", ")}`
         );
       }
       if (seenKinds.has(kind)) {
@@ -5580,7 +5579,7 @@
     return narrowest.length === 1 ? narrowest[0] : null;
   }
   function sortCandidatesDeterministically(matches) {
-    return [...matches].sort((a, b) => a.driver.id.localeCompare(b.driver.id)).map(({ driver, detection }) => ({
+    return [...matches].sort((a, b) => a.driver.id < b.driver.id ? -1 : a.driver.id > b.driver.id ? 1 : 0).map(({ driver, detection }) => ({
       driverId: driver.id,
       driver,
       detection
@@ -5593,7 +5592,11 @@
       if (driversById.has(validated.id)) {
         throw new Error(`ControlDriver "${validated.id}" is already registered`);
       }
-      driversById.set(validated.id, validated);
+      const frozenDriver = Object.freeze({
+        ...validated,
+        kinds: Object.freeze([...validated.kinds])
+      });
+      driversById.set(frozenDriver.id, frozenDriver);
       return registry;
     }
     function get(id) {
@@ -5645,10 +5648,16 @@
         if (tierDrivers.length === 0) continue;
         const matches = [];
         for (const driver of tierDrivers) {
-          const detection = driver.detect(node, readOnlyEnv);
-          if (detection != null) {
-            matches.push({ driver, detection: validateDetection(detection, driver) });
+          let validated;
+          try {
+            const detection = driver.detect(node, readOnlyEnv);
+            if (detection == null) continue;
+            validated = validateDetection(detection, driver);
+            if (!elementContains(validated.root, node)) continue;
+          } catch {
+            continue;
           }
+          matches.push({ driver, detection: validated });
         }
         if (matches.length === 0) continue;
         const winner = matches.length === 1 ? matches[0] : resolveStrictNarrowestMatch(node, matches);
@@ -5659,6 +5668,14 @@
             driver: null,
             detection: null,
             candidates: sortCandidatesDeterministically(matches)
+          };
+        }
+        if (isForbiddenControl(winner.detection.root, { includeDisabled: false })) {
+          return {
+            status: "forbidden",
+            reason: FAILURE_REASONS.UNSUPPORTED_CONTROL,
+            driver: winner.driver,
+            detection: winner.detection
           };
         }
         if (!includeDisabled && (winner.detection.disabled || isDisabledControl(winner.detection.root))) {

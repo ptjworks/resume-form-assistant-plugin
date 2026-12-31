@@ -151,6 +151,8 @@ test("validateDriver accepts valid minimal and full drivers and rejects malforme
     ["empty kinds", { id: "x", kinds: [], tier: EVIDENCE_TIERS.OWNED, detect: () => null }],
     ["duplicate kinds", { id: "x", kinds: ["date", "date"], tier: EVIDENCE_TIERS.OWNED, detect: () => null }],
     ["non-string kind", { id: "x", kinds: [123], tier: EVIDENCE_TIERS.OWNED, detect: () => null }],
+    ["unknown kind", { id: "x", kinds: ["unknown-widget"], tier: EVIDENCE_TIERS.OWNED, detect: () => null }],
+    ["untrimmed kind", { id: "x", kinds: [" date "], tier: EVIDENCE_TIERS.OWNED, detect: () => null }],
     ["invalid tier", { id: "x", kinds: ["date"], tier: "custom-tier", detect: () => null }],
     ["missing detect", { id: "x", kinds: ["date"], tier: EVIDENCE_TIERS.OWNED }],
     ["non-function optional operate", { id: "x", kinds: ["date"], tier: EVIDENCE_TIERS.OWNED, detect: () => null, operate: "nope" }],
@@ -195,6 +197,8 @@ test("isForbiddenControl deterministically refuses forbidden inputs/buttons whil
       <input id="btn-popup" type="button" aria-haspopup="listbox" value="Choose">
       <button id="b-submit" type="submit">Submit</button>
       <button id="b-submit-popup" type="submit" aria-haspopup="listbox">Submit Popup</button>
+      <button id="b-implicit-popup" aria-haspopup="listbox">Implicit Submit Popup</button>
+      <button id="b-invalid-type-popup" type="foo" aria-haspopup="listbox">Invalid Type Popup</button>
       <button id="b-reset" type="reset">Reset</button>
       <button id="b-plain" type="button">Cancel</button>
       <button id="b-combobox" type="button" role="combobox">Select</button>
@@ -202,11 +206,26 @@ test("isForbiddenControl deterministically refuses forbidden inputs/buttons whil
       <input id="text-ok" type="text">
       <input id="text-disabled" type="text" disabled>
       <div id="aria-disabled" aria-disabled="true"><input id="nested-in-aria-disabled" type="text"></div>
+      <div id="aria-disabled-upper" aria-disabled="TRUE"><input id="nested-in-aria-disabled-upper" type="text"></div>
     </form>
   `);
   const byId = (id) => dom.window.document.getElementById(id);
 
-  for (const id of ["pwd", "file", "hidden", "submit-in", "reset-in", "img-in", "btn-plain", "b-submit", "b-submit-popup", "b-reset", "b-plain"]) {
+  for (const id of [
+    "pwd",
+    "file",
+    "hidden",
+    "submit-in",
+    "reset-in",
+    "img-in",
+    "btn-plain",
+    "b-submit",
+    "b-submit-popup",
+    "b-implicit-popup",
+    "b-invalid-type-popup",
+    "b-reset",
+    "b-plain"
+  ]) {
     assert.equal(isForbiddenControl(byId(id)), true, `${id} must be forbidden`);
     assert.equal(isForbiddenControl(byId(id), { includeDisabled: false }), true, `${id} must be forbidden even ignoring disabled`);
   }
@@ -219,6 +238,9 @@ test("isForbiddenControl deterministically refuses forbidden inputs/buttons whil
   assert.equal(isForbiddenControl(byId("text-disabled"), { includeDisabled: false }), false);
   assert.equal(isForbiddenControl(byId("aria-disabled")), true);
   assert.equal(isForbiddenControl(byId("nested-in-aria-disabled")), true);
+  assert.equal(isDisabledControl(byId("aria-disabled-upper")), true);
+  assert.equal(isDisabledControl(byId("nested-in-aria-disabled-upper")), true);
+  assert.equal(isForbiddenControl(byId("nested-in-aria-disabled-upper")), true);
   assert.equal(isForbiddenControl(null), true);
   assert.equal(isForbiddenControl(dom.window.document.createTextNode("hi")), true);
 });
@@ -227,17 +249,30 @@ test("isForbiddenControl deterministically refuses forbidden inputs/buttons whil
 // 4. ControlRegistry: registration, tier precedence, fail-closed conflicts, detectAll
 // ---------------------------------------------------------------------------
 
-test("createRegistry supports registration APIs and rejects duplicate driver IDs", () => {
-  const d1 = makeSimpleDriver({ id: "lib-a", selector: ".lib-a" });
+test("createRegistry supports registration APIs, freezes snapshots, and rejects duplicate driver IDs", () => {
+  const mutableKinds = ["custom-select"];
+  const d1 = makeSimpleDriver({ id: "lib-a", kinds: mutableKinds, selector: ".lib-a" });
   const d2 = makeSimpleDriver({ id: "lib-b", selector: ".lib-b" });
   const reg = createRegistry([d1]);
 
   assert.equal(reg.has("lib-a"), true);
   assert.equal(reg.has("lib-b"), false);
-  assert.equal(reg.get("lib-a"), d1);
+  assert.equal(reg.get("lib-a").id, "lib-a");
+  assert.equal(Object.isFrozen(reg.get("lib-a")), true);
+  assert.equal(Object.isFrozen(reg.get("lib-a").kinds), true);
   assert.equal(reg.get("lib-b"), undefined);
   assert.equal(reg.register(d2), reg);
   assert.deepEqual(reg.list().map((d) => d.id), ["lib-a", "lib-b"]);
+
+  // Mutating caller's driver object or kinds array after register() must not affect the registry
+  d1.id = "corrupted";
+  d1.tier = "invalid-tier";
+  d1.detect = () => { throw new Error("corrupted"); };
+  mutableKinds.push("date");
+  assert.equal(reg.has("lib-a"), true);
+  assert.equal(reg.get("lib-a").id, "lib-a");
+  assert.equal(reg.get("lib-a").tier, EVIDENCE_TIERS.OWNED);
+  assert.deepEqual(reg.get("lib-a").kinds, ["custom-select"]);
 
   // list() returns a copy, not internal state
   const copy = reg.list();
@@ -366,9 +401,9 @@ test("registry.detect fails closed with ambiguous_control on equal-priority coll
     assert.deepEqual(res.candidates.map((c) => c.driverId), ["lib-one", "lib-three", "lib-two"]);
   }
 
-  // 4. Disjoint roots claimed for the same node -> ambiguous!
-  const dDisjointA = {
-    id: "disjoint-a",
+  // 4. Unrelated roots that do NOT contain `node` are rejected on both single and multi-driver registries
+  const dUnrelatedA = {
+    id: "unrelated-a",
     kinds: ["custom-select"],
     tier: EVIDENCE_TIERS.OWNED,
     detect(node) {
@@ -376,8 +411,8 @@ test("registry.detect fails closed with ambiguous_control on equal-priority coll
       return { root: node.ownerDocument.getElementById("sib-a"), kind: "custom-select", evidence: "sib-a", disabled: false, multiple: false };
     }
   };
-  const dDisjointB = {
-    id: "disjoint-b",
+  const dUnrelatedB = {
+    id: "unrelated-b",
     kinds: ["custom-select"],
     tier: EVIDENCE_TIERS.OWNED,
     detect(node) {
@@ -385,10 +420,66 @@ test("registry.detect fails closed with ambiguous_control on equal-priority coll
       return { root: node.ownerDocument.getElementById("sib-b"), kind: "custom-select", evidence: "sib-b", disabled: false, multiple: false };
     }
   };
-  const regDisjoint = createRegistry([dDisjointA, dDisjointB]);
-  const disjointRes = regDisjoint.detect(dom.window.document.getElementById("disjoint-in"));
-  assert.equal(disjointRes.status, "ambiguous");
-  assert.equal(disjointRes.reason, FAILURE_REASONS.AMBIGUOUS_CONTROL);
+  const disjointNode = dom.window.document.getElementById("disjoint-in");
+  const singleUnrelatedRes = createRegistry([dUnrelatedA]).detect(disjointNode);
+  assert.equal(singleUnrelatedRes.status, "unmatched", "single driver returning unrelated root must never return matched");
+  assert.equal(singleUnrelatedRes.driver, null);
+  const multiUnrelatedRes = createRegistry([dUnrelatedA, dUnrelatedB]).detect(disjointNode);
+  assert.equal(multiUnrelatedRes.status, "unmatched", "unrelated roots must be rejected rather than matched");
+});
+
+test("registry refuses forbidden winner.detection.root and isolates throwing/malformed drivers", (t) => {
+  const dom = makeDom(t, `
+    <form>
+      <button id="submit-btn" type="submit" class="claimed-btn"><span id="inner-span">提交</span></button>
+      <div id="good" class="alpha-select"><input readonly></div>
+      <div id="upper-dis" aria-disabled="TRUE"><div id="upper-dis-select" class="alpha-select"><input readonly></div></div>
+    </form>
+  `);
+
+  // 1. Driver matching inner <span> inside <button type="submit"> returns forbidden(unsupported_control)
+  const btnDriver = makeSimpleDriver({ id: "btn-claimer", selector: ".claimed-btn" });
+  const btnReg = createRegistry([btnDriver]);
+  const spanRes = btnReg.detect(dom.window.document.getElementById("inner-span"));
+  assert.equal(spanRes.status, "forbidden");
+  assert.equal(spanRes.reason, FAILURE_REASONS.UNSUPPORTED_CONTROL);
+  assert.equal(spanRes.driver.id, "btn-claimer");
+  assert.equal(spanRes.detection.root, dom.window.document.getElementById("submit-btn"));
+
+  // 2. Ancestor aria-disabled="TRUE" is rejected as disabled_control
+  const alphaOnlyReg = createRegistry([makeSimpleDriver({ id: "alpha", selector: ".alpha-select" })]);
+  const upperDisRes = alphaOnlyReg.detect(dom.window.document.querySelector("#upper-dis-select input"));
+  assert.equal(upperDisRes.status, "forbidden");
+  assert.equal(upperDisRes.reason, FAILURE_REASONS.DISABLED_CONTROL);
+
+  // 3. Throwing and malformed drivers never crash detect() or detectAll() for healthy drivers
+  const throwingDriver = {
+    id: "boom-driver",
+    kinds: ["custom-select"],
+    tier: EVIDENCE_TIERS.OWNED,
+    detect() {
+      throw new Error("boom inside detect");
+    }
+  };
+  const malformedDriver = {
+    id: "malformed-driver",
+    kinds: ["custom-select"],
+    tier: EVIDENCE_TIERS.OWNED,
+    detect() {
+      return { root: null, kind: "custom-select", evidence: "bad", disabled: false, multiple: false };
+    }
+  };
+  const healthyDriver = makeSimpleDriver({ id: "alpha", selector: ".alpha-select" });
+  const isolatedReg = createRegistry([throwingDriver, malformedDriver, healthyDriver]);
+
+  const goodRes = isolatedReg.detect(dom.window.document.querySelector("#good input"));
+  assert.equal(goodRes.status, "matched");
+  assert.equal(goodRes.driver.id, "alpha");
+
+  const all = isolatedReg.detectAll(dom.window.document);
+  assert.equal(all.length, 1);
+  assert.equal(all[0].driver.id, "alpha");
+  assert.equal(all[0].detection.root.id, "good");
 });
 
 test("registry enforces strict tier precedence: owned-structure > wired-aria > generic", (t) => {
@@ -546,6 +637,50 @@ test("createReadOnlySpy catches DOM mutations and dispatched click/input/change 
     try {
       dom.window.document.querySelector(".alpha-select").click();
       assert.throws(() => spy.assertClean("clicking driver"), /expected 0 DOM events.*"click"/);
+    } finally {
+      spy.dispose();
+    }
+  }
+
+  // 5d: Direct form-control property writes (value, checked, selectedIndex) invisible to MutationObserver
+  {
+    const dom = makeDom(
+      t,
+      '<form><input id="txt" value="orig"><input id="chk" type="checkbox"><select id="sel"><option>A</option><option>B</option></select></form>'
+    );
+    const spy = createReadOnlySpy(dom);
+    try {
+      dom.window.document.getElementById("txt").value = "hack";
+      assert.throws(
+        () => spy.assertClean("value-mutating driver"),
+        /expected 0 form-control property mutations.*"hack"/
+      );
+    } finally {
+      spy.dispose();
+    }
+  }
+  {
+    const dom = makeDom(t, '<form><input id="chk" type="checkbox"></form>');
+    const spy = createReadOnlySpy(dom);
+    try {
+      dom.window.document.getElementById("chk").checked = true;
+      assert.throws(
+        () => spy.assertClean("checkbox-mutating driver"),
+        /expected 0 form-control property mutations.*"checked"/
+      );
+    } finally {
+      spy.dispose();
+    }
+  }
+  {
+    const dom = makeDom(t, '<form><select id="sel"><option>A</option><option>B</option></select></form>');
+    const spy = createReadOnlySpy(dom);
+    try {
+      dom.window.document.getElementById("sel").selectedIndex = 1;
+      assert.throws(
+        () => spy.assertClean("select-mutating driver"),
+        /expected 0 form-control property mutations.*"selectedIndex"/
+      );
     } finally {
       spy.dispose();
     }

@@ -44,6 +44,8 @@ export const CONTROL_KINDS = Object.freeze([
   "contenteditable"
 ]);
 
+const VALID_KINDS = new Set(CONTROL_KINDS);
+
 /**
  * Canonical failure reasons returned by drivers and the registry.
  * @readonly
@@ -142,15 +144,6 @@ function safeMatches(node, selector) {
   }
 }
 
-function safeClosest(node, selector) {
-  if (typeof node.closest !== "function") return null;
-  try {
-    return node.closest(selector);
-  } catch {
-    return null;
-  }
-}
-
 function hasExplicitPopupTrigger(node) {
   const role = String(node.getAttribute?.("role") || "").trim().toLowerCase();
   if (role === "combobox") return true;
@@ -161,7 +154,7 @@ function hasExplicitPopupTrigger(node) {
 /**
  * Returns true if an Element is disabled via native disabled state,
  * `:disabled` matching (including disabled fieldset ancestors), or
- * `aria-disabled="true"` on the element or an ancestor.
+ * case-insensitive `aria-disabled="true"` on the element or any ancestor.
  * @param {any} node
  * @returns {boolean}
  */
@@ -169,9 +162,12 @@ export function isDisabledControl(node) {
   if (!isElementNode(node)) return false;
   if (Boolean(node.disabled)) return true;
   if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
-  if (String(node.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") return true;
   if (safeMatches(node, ":disabled")) return true;
-  if (safeClosest(node, '[aria-disabled="true"]')) return true;
+  for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
+    if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -180,8 +176,8 @@ export function isDisabledControl(node) {
  * fillable form targets:
  * - password, file, hidden, submit, reset, and image inputs (always refused);
  * - button inputs (`<input type="button">`) and `<button>` elements unless
- *   explicitly wired as a combobox or popup trigger (`role="combobox"` or
- *   supported `aria-haspopup`) and not a submit/reset button;
+ *   effective button type is explicitly `"button"` AND wired as a combobox or
+ *   popup trigger (`role="combobox"` or supported `aria-haspopup`);
  * - disabled controls (when `options.includeDisabled !== false`).
  *
  * @param {any} node
@@ -198,8 +194,13 @@ export function isForbiddenControl(node, { includeDisabled = true } = {}) {
     if (ALWAYS_FORBIDDEN_INPUT_TYPES.has(type)) return true;
     if (type === "button" && !hasExplicitPopupTrigger(node)) return true;
   } else if (tag === "BUTTON") {
-    const attrType = String(node.getAttribute?.("type") || "").trim().toLowerCase();
-    if (attrType === "submit" || attrType === "reset") return true;
+    const rawAttr = node.getAttribute?.("type");
+    const attrType = rawAttr == null ? "" : String(rawAttr).trim().toLowerCase();
+    const propType = typeof node.type === "string" ? node.type.trim().toLowerCase() : "";
+    const effectiveType =
+      propType ||
+      (attrType === "button" || attrType === "submit" || attrType === "reset" ? attrType : "submit");
+    if (effectiveType !== "button") return true;
     if (!hasExplicitPopupTrigger(node)) return true;
   }
 
@@ -231,9 +232,9 @@ export function validateDriver(driver) {
 
   const seenKinds = new Set();
   for (const kind of driver.kinds) {
-    if (typeof kind !== "string" || kind.trim().length === 0) {
+    if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
       throw new TypeError(
-        `ControlDriver "${driver.id}" contains an invalid kind entry: ${JSON.stringify(kind)}`
+        `ControlDriver "${driver.id}" contains an invalid kind entry ${JSON.stringify(kind)}; expected one of: ${CONTROL_KINDS.join(", ")}`
       );
     }
     if (seenKinds.has(kind)) {
