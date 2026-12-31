@@ -196,8 +196,8 @@ test("控件整条对的比例提高也不许丢掉一个原来能做的变体",
   }
 });
 
-test("公开语料首次补逐题清单时仍按基础分支比总分，已有清单不能被 PR 覆盖", async () => {
-  const { judge, renderReport, runSections, tasksFor } = await load();
+test("公开语料逐题清单按基础分支严格核对：基础分支缺清单直接不过，已有清单不能被 PR 覆盖", async () => {
+  const { judge, renderReport, runSections, tasksFor, TASKS } = await load();
   const sections = ["sites", "fill-public"];
   const opts = { tasks: tasksFor(sections) };
   const results = await runSections(sections);
@@ -210,15 +210,27 @@ test("公开语料首次补逐题清单时仍按基础分支比总分，已有�
     assert.deepEqual(localMissed, [...new Set(localMissed)].sort());
     assert.deepEqual(localWrong, []);
   }
-  const first = judge(results, own, old, opts);
-  assert.equal(first.ok, true);
-  assert.match(renderReport(first, results), /逐题按这个 PR 更新的基准比/);
+  assert.equal(judge(results, own, own, opts).ok, true);
+  // 基础分支缺清单必须 fail-closed，不能由 PR 自己的基准补齐。
+  const missingInBase = judge(results, own, old, opts);
+  assert.equal(missingInBase.ok, false);
+  for (const p of missingInBase.product) {
+    assert.equal(p.ok, false);
+    assert.equal(p.from, "base");
+    for (const listName of TASKS[p.task].lists) {
+      assert.equal(p.regressions[listName]?.problem, "基准里没有这份清单（--update）");
+    }
+  }
+  const missingReport = renderReport(missingInBase, results);
+  assert.match(missingReport, /基准里没有这份清单（--update）/);
+  assert.doesNotMatch(missingReport, /逐题按这个 PR 更新的基准比/);
   assert.equal(judge(results, old, old, opts).ok, false);
+  // 基础分支只缺其中一份清单时同样 fail-closed。
   const deep = own.tasks["deep-analysis"];
-  const lower = { ...deep, metrics: { ...deep.metrics, expectedPrimary: 0.9 } };
-  assert.equal(judge([lower], { tasks: { [lower.task]: lower } }, old, { tasks: [lower.task] }).ok, false);
-  const stale = { tasks: { [deep.task]: { ...deep, scorer: "old" } } };
-  assert.equal(judge([deep], stale, old, { tasks: [deep.task] }).ok, false);
+  const partialBase = { tasks: { [deep.task]: { ...deep, lists: { missed: deep.lists.missed } } } };
+  const partialVerdict = judge([deep], { tasks: { [deep.task]: deep } }, partialBase, { tasks: [deep.task] });
+  assert.equal(partialVerdict.ok, false);
+  assert.equal(partialVerdict.product[0].regressions.touchedForbidden?.problem, "基准里没有这份清单（--update）");
   for (const r of results) {
     for (const name of Object.keys(r.lists)) {
       const worse = { ...r, lists: { ...r.lists, [name]: ["new-id"] } };

@@ -425,16 +425,12 @@ export function judge(results, baseline, base = null, { tasks = Object.keys(TASK
     const checks = names.map((name) => compareMetric(name, metrics[name], ref.metrics?.[name]));
     const regressions = {};
     const lists = r.lists || {};
-    // 公开深度分析和填表首次加逐题清单，语料和打分器没变。只有旧基准的清单为空时才从同版本 PR 补，原有总分仍按基础分支比。
-    const firstLists = from === "base" && ["sites", "fill-public"].includes(spec.section)
-      && ref.lists && !Object.keys(ref.lists).length && matches(baseline, fromOwn, r);
-    const knownLists = firstLists ? fromOwn.lists : ref.lists;
-    for (const name of [...new Set([...spec.lists, ...Object.keys(knownLists || {}), ...Object.keys(lists)])]) {
-      const list = lists[name], known = knownLists?.[name];
+    for (const name of [...new Set([...spec.lists, ...Object.keys(ref.lists || {}), ...Object.keys(lists)])]) {
+      const list = lists[name], known = ref.lists?.[name];
       if (!Array.isArray(list)) { regressions[name] = { fresh: [], fixed: [], problem: "这次没交这份清单" }; continue; }
       if (!Array.isArray(known)) { regressions[name] = { fresh: [], fixed: [], problem: "基准里没有这份清单（--update）" }; continue; }
       // 基准里本来就拿不到的：这份清单上的，加上 LIST_ALSO_KNOWN 里另几份清单上的；这次失败那一批里的题也不算（excused）。
-      const knownSet = new Set([...known, ...(LIST_ALSO_KNOWN[name] || []).flatMap((other) => knownLists?.[other] || [])]);
+      const knownSet = new Set([...known, ...(LIST_ALSO_KNOWN[name] || []).flatMap((other) => ref.lists?.[other] || [])]);
       const excused = new Set(r.excused?.[name] || []);
       const fresh = list.filter((id) => !knownSet.has(id) && !excused.has(id));
       regressions[name] = { fresh, fixed: known.filter((id) => !list.includes(id)),
@@ -444,7 +440,7 @@ export function judge(results, baseline, base = null, { tasks = Object.keys(TASK
     const drift = from === "own-changed" && fromBase ? names.filter((name) => fromBase.metrics?.[name] !== ref.metrics?.[name])
       .map((name) => ({ name, label: ruleFor(name)?.[1] || name, base: fromBase.metrics?.[name], own: ref.metrics?.[name] })) : [];
     const ok = checks.every((c) => c.ok) && Object.values(regressions).every((x) => !x.problem && !x.fresh.length);
-    return { ...head, from, changed, ok, checks, regressions, drift, ...(firstLists ? { firstLists: true } : {}) };
+    return { ...head, from, changed, ok, checks, regressions, drift };
   });
   // 该跑出来的任务只算 TASKS 里还登记着的（这几段的）：一个都不能少。从 TASKS 删掉的任务，PR 自己的基准里也要删掉（--update），
   // 删掉了就不再要求；基础分支的旧基准里还留着它不算漏跑。
@@ -488,7 +484,6 @@ export function renderReport(verdict, results, { timing = null } = {}) {
       lines.push(`| ${c.label} | ${show(c.base, isRate(c.name))} | ${show(c.value, isRate(c.name))} | ${c.want} | ${c.ok ? (c.better ? "✅ 变好" : "✅") : "❌"} |`);
       if (c.better) improved.push(`${p.task} ${c.label}`);
     }
-    if (p.firstLists) lines.push("", "基础分支还没有逐题清单，逐题按这个 PR 更新的基准比。");
     for (const [name, { fresh, fixed, problem, excused }] of Object.entries(p.regressions)) {
       if (problem) { lines.push("", `逐题（${LIST_RULES[name] || name}）：${problem} ❌`); continue; }
       lines.push("", `逐题（${LIST_RULES[name] || name}）：新多出 ${fresh.length} 题${fresh.length ? ` ❌：${fresh.slice(0, 30).join("、")}${fresh.length > 30 ? " ……" : ""}` : ""}；`

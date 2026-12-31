@@ -250,6 +250,107 @@ test("isForbiddenControl deterministically refuses forbidden inputs/buttons whil
   assert.equal(isForbiddenControl(dom.window.document.createTextNode("hi")), true);
 });
 
+test("isDisabledControl and registry.detect enforce HTML <fieldset disabled> and first <legend> rules", (t) => {
+  const dom = makeDom(t, `
+    <form>
+      <fieldset id="fs-plain" disabled>
+        <div id="custom-in-fs" class="alpha-select" role="combobox" aria-haspopup="listbox">
+          <input id="input-in-fs" type="text" readonly>
+        </div>
+      </fieldset>
+
+      <fieldset id="fs-legends" disabled>
+        <legend id="first-legend">
+          <div id="custom-in-first-legend" class="alpha-select" role="combobox" aria-haspopup="listbox">
+            <input id="input-in-first-legend" type="text" readonly>
+          </div>
+        </legend>
+        <legend id="second-legend">
+          <div id="custom-in-second-legend" class="alpha-select" role="combobox" aria-haspopup="listbox">
+            <input id="input-in-second-legend" type="text" readonly>
+          </div>
+        </legend>
+      </fieldset>
+
+      <fieldset id="fs-indirect-legend" disabled>
+        <div>
+          <legend>
+            <div id="custom-in-indirect-legend" class="alpha-select">
+              <input id="input-in-indirect-legend" type="text" readonly>
+            </div>
+          </legend>
+        </div>
+      </fieldset>
+
+      <fieldset id="fs-outer" disabled>
+        <legend>Outer Legend</legend>
+        <fieldset id="fs-inner">
+          <legend id="inner-first-legend">
+            <div id="custom-in-nested-fs-legend" class="alpha-select">
+              <input id="input-in-nested-fs-legend" type="text" readonly>
+            </div>
+          </legend>
+        </fieldset>
+      </fieldset>
+    </form>
+  `);
+  const byId = (id) => dom.window.document.getElementById(id);
+  const reg = createRegistry([makeSimpleDriver({ id: "alpha", selector: ".alpha-select" })]);
+
+  // 1. Custom control <div> and <input> inside <fieldset disabled> -> disabled & rejected by detect()
+  for (const id of ["custom-in-fs", "input-in-fs"]) {
+    const el = byId(id);
+    assert.equal(isDisabledControl(el), true, `${id} must be disabled inside <fieldset disabled>`);
+    assert.equal(isForbiddenControl(el), true, `${id} must be forbidden by default`);
+    const writable = reg.detect(el);
+    assert.equal(writable.status, "forbidden");
+    assert.equal(writable.reason, FAILURE_REASONS.DISABLED_CONTROL);
+    const inspected = reg.detect(el, { includeDisabled: true });
+    assert.equal(inspected.status, "matched");
+    assert.equal(inspected.detection.disabled, true);
+  }
+
+  // 2. Control inside the FIRST <legend> direct child of <fieldset disabled> -> NOT disabled
+  for (const id of ["custom-in-first-legend", "input-in-first-legend"]) {
+    const el = byId(id);
+    assert.equal(isDisabledControl(el), false, `${id} inside first direct <legend> must NOT be disabled`);
+    assert.equal(isForbiddenControl(el), false, `${id} inside first direct <legend> must be allowed`);
+    const res = reg.detect(el);
+    assert.equal(res.status, "matched");
+    assert.equal(res.driver.id, "alpha");
+    assert.equal(res.detection.disabled, false);
+  }
+
+  // 3. Control inside a SECOND <legend> direct child (or non-direct <legend>) -> disabled
+  for (const id of [
+    "custom-in-second-legend",
+    "input-in-second-legend",
+    "custom-in-indirect-legend",
+    "input-in-indirect-legend"
+  ]) {
+    const el = byId(id);
+    assert.equal(isDisabledControl(el), true, `${id} must be disabled`);
+    const writable = reg.detect(el);
+    assert.equal(writable.status, "forbidden");
+    assert.equal(writable.reason, FAILURE_REASONS.DISABLED_CONTROL);
+    const inspected = reg.detect(el, { includeDisabled: true });
+    assert.equal(inspected.status, "matched");
+    assert.equal(inspected.detection.disabled, true);
+  }
+
+  // 4. Nested <fieldset disabled> wrapping an inner <fieldset> whose first <legend> contains the control -> disabled
+  for (const id of ["custom-in-nested-fs-legend", "input-in-nested-fs-legend"]) {
+    const el = byId(id);
+    assert.equal(isDisabledControl(el), true, `${id} must be disabled by outer <fieldset disabled>`);
+    const writable = reg.detect(el);
+    assert.equal(writable.status, "forbidden");
+    assert.equal(writable.reason, FAILURE_REASONS.DISABLED_CONTROL);
+    const inspected = reg.detect(el, { includeDisabled: true });
+    assert.equal(inspected.status, "matched");
+    assert.equal(inspected.detection.disabled, true);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 4. ControlRegistry: registration, tier precedence, fail-closed conflicts, detectAll
 // ---------------------------------------------------------------------------
