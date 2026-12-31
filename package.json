@@ -11,7 +11,13 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.js",
     "test:usage-metrics": "node --test tests/usage-download-metrics.test.js",
-    "usage:downloads": "node desktop/scripts/usage-metrics/snapshot.mjs"
+    "usage:downloads": "node desktop/scripts/usage-metrics/snapshot.mjs",
+    "acceptance:status": "node scripts/acceptance-browser.mjs status",
+    "acceptance:init": "node scripts/acceptance-browser.mjs init",
+    "acceptance:login": "node scripts/acceptance-browser.mjs login",
+    "acceptance:verify": "node scripts/acceptance-browser.mjs verify",
+    "acceptance:otp": "node scripts/acceptance-browser.mjs otp",
+    "acceptance:reset": "node scripts/acceptance-browser.mjs reset"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.278",

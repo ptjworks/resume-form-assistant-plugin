@@ -1,0 +1,1219 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const SESSION_LOCK_FILENAME = ".acceptance-session.json";
+export const SITES_FILENAME = "sites.json";
+export const LOCAL_CONFIG_FILENAME = "local-config.json";
+export const STARTER_HTML_FILENAME = "starter.html";
+export const ALLOWED_AUTH_METHODS = Object.freeze([
+  "gmail-otp",
+  "phone-sms",
+  "wechat-qr",
+  "email-password",
+]);
+
+const FORBIDDEN_EDGE_EXEC_RE = /msedge|microsoft\s*edge|microsoft[\\/]edge/i;
+const FORBIDDEN_PROFILE_PATTERNS = [
+  /microsoft[\\/]edge/i,
+  /msedge/i,
+  /edge[\\/]user data/i,
+  /google[\\/]chrome(?:[^\\/]*)[\\/]user data/i,
+  /application support[\\/]google[\\/]chrome/i,
+  /\.config[\\/](?:google-chrome|chromium|microsoft-edge)(?:[\\/]|$)/i,
+  /brave-browser/i,
+];
+const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/;
+
+function isWindows(platform = process.platform) {
+  return platform === "win32";
+}
+
+function normalizePath(targetPath, platform = process.platform) {
+  const resolved = path.resolve(targetPath);
+  const parsed = path.parse(resolved);
+  let normalized = resolved;
+  while (normalized.length > parsed.root.length && /[\\/]$/.test(normalized)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return isWindows(platform) ? normalized.toLowerCase() : normalized;
+}
+
+function isRootPath(targetPath, rawInput = "") {
+  const trimmed = String(rawInput || "").trim();
+  if (trimmed === "/" || trimmed === "\\" || /^[a-zA-Z]:[\\/]?$/.test(trimmed)) {
+    return true;
+  }
+  const resolved = path.resolve(targetPath);
+  const parsed = path.parse(resolved);
+  return resolved === parsed.root || path.dirname(resolved) === resolved;
+}
+
+function isSubPathOrEqual(candidate, parent, platform = process.platform) {
+  const normCandidate = normalizePath(candidate, platform);
+  const normParent = normalizePath(parent, platform);
+  if (normCandidate === normParent) return true;
+  const sep = normParent.endsWith(path.sep) ? "" : path.sep;
+  return normCandidate.startsWith(`${normParent}${sep}`);
+}
+
+function resolveThroughExistingAncestor(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const tail = [];
+  let cur = resolved;
+  while (!existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  let base = cur;
+  if (existsSync(cur)) {
+    try {
+      base = realpathSync(cur);
+    } catch {
+      base = cur;
+    }
+  }
+  return tail.length > 0 ? path.join(base, ...tail) : base;
+}
+
+function pathSegments(targetPath) {
+  return path.resolve(targetPath).split(/[\\/]+/).filter(Boolean);
+}
+
+function hasGitSegmentOrAncestor(targetPath, platform = process.platform) {
+  const resolved = path.resolve(targetPath);
+  const segs = pathSegments(resolved);
+  const gitSeg = segs.some((seg) => (isWindows(platform) ? seg.toLowerCase() === ".git" : seg === ".git"));
+  if (gitSeg) {
+    return { insideGit: true, reason: "path contains a .git segment" };
+  }
+  let cur = resolved;
+  while (true) {
+    try {
+      if (existsSync(path.join(cur, ".git"))) {
+        return { insideGit: true, reason: `inside git working tree (${cur})` };
+      }
+    } catch {
+      // Ignore permission errors on high-level directories.
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return { insideGit: false, reason: "" };
+}
+
+function matchesSystemBrowserProfile(targetPath) {
+  const raw = String(targetPath || "");
+  const posix = raw.replace(/\\/g, "/");
+  for (const pattern of FORBIDDEN_PROFILE_PATTERNS) {
+    if (pattern.test(raw) || pattern.test(posix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the main repository root (handling linked git worktrees via
+ * `git rev-parse --git-common-dir`, falling back safely to `startDir`).
+ */
+export function resolveMainRepoRoot(startDir = DEFAULT_REPO_ROOT) {
+  const resolvedStart = path.resolve(startDir || DEFAULT_REPO_ROOT);
+  try {
+    const rawCommon = execFileSync("git", ["rev-parse", "--git-common-dir"], {
+      cwd: resolvedStart,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    }).trim();
+    if (rawCommon) {
+      const absCommon = path.resolve(resolvedStart, rawCommon);
+      if (path.basename(absCommon).toLowerCase() === ".git") {
+        return path.dirname(absCommon);
+      }
+    }
+    const rawTop = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: resolvedStart,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    }).trim();
+    if (rawTop) {
+      return path.resolve(rawTop);
+    }
+  } catch {
+    // Not a git repo or git unavailable; fall back cleanly.
+  }
+  return resolvedStart;
+}
+
+/**
+ * Resolves the persistent isolated Chromium profile directory.
+ * Precedence: cliDir -> envDir (or RESUME_PRO_TEST_PROFILE_DIR) ->
+ * `<mainRepoRoot>/../.test-profiles/resume-pro-chromium`.
+ */
+export function resolveProfileDir({ cliDir, envDir, repoRoot } = {}) {
+  if (typeof cliDir === "string" && cliDir.trim()) {
+    return path.resolve(cliDir.trim());
+  }
+  const effectiveEnv = envDir === undefined ? process.env.RESUME_PRO_TEST_PROFILE_DIR : envDir;
+  if (typeof effectiveEnv === "string" && effectiveEnv.trim()) {
+    return path.resolve(effectiveEnv.trim());
+  }
+  const mainRepoRoot = resolveMainRepoRoot(repoRoot || DEFAULT_REPO_ROOT);
+  return path.resolve(mainRepoRoot, "..", ".test-profiles", "resume-pro-chromium");
+}
+
+/**
+ * Ensures a profile directory is safe: non-empty, not filesystem/home root,
+ * outside all git working trees and `.git` directories, and never pointing at
+ * Edge / Chrome / Brave system user-data profiles.
+ */
+export function assertSafeProfileDir(
+  profileDir,
+  { repoRoots = [], homeDir = os.homedir(), platform = process.platform } = {}
+) {
+  if (typeof profileDir !== "string" || !profileDir.trim()) {
+    throw new Error("Unsafe profile directory: path must be a non-empty string.");
+  }
+  const trimmed = profileDir.trim();
+  if (trimmed.includes("\0")) {
+    throw new Error("Unsafe profile directory: path contains a null byte.");
+  }
+  if (DRIVE_RELATIVE_RE.test(trimmed)) {
+    throw new Error(`Unsafe profile directory: drive-relative path is not allowed (${trimmed}).`);
+  }
+
+  const resolved = path.resolve(trimmed);
+  const realResolved = resolveThroughExistingAncestor(resolved);
+
+  if (isRootPath(resolved, trimmed) || isRootPath(realResolved)) {
+    throw new Error(`Unsafe profile directory: filesystem root is not allowed (${resolved}).`);
+  }
+
+  if (typeof homeDir === "string" && homeDir.trim()) {
+    const resolvedHome = path.resolve(homeDir.trim());
+    const realHome = resolveThroughExistingAncestor(resolvedHome);
+    if (
+      normalizePath(resolved, platform) === normalizePath(resolvedHome, platform) ||
+      normalizePath(realResolved, platform) === normalizePath(realHome, platform)
+    ) {
+      throw new Error(`Unsafe profile directory: user home root is not allowed (${resolved}).`);
+    }
+  }
+
+  if (matchesSystemBrowserProfile(trimmed) || matchesSystemBrowserProfile(resolved) || matchesSystemBrowserProfile(realResolved)) {
+    throw new Error(
+      `Unsafe profile directory: refuses to use a system browser profile (Edge/Chrome/Brave): ${resolved}`
+    );
+  }
+
+  for (const rawRoot of Array.isArray(repoRoots) ? repoRoots : []) {
+    if (typeof rawRoot !== "string" || !rawRoot.trim()) continue;
+    const resolvedRoot = path.resolve(rawRoot.trim());
+    const realRoot = resolveThroughExistingAncestor(resolvedRoot);
+    if (
+      isSubPathOrEqual(resolved, resolvedRoot, platform) ||
+      isSubPathOrEqual(realResolved, realRoot, platform)
+    ) {
+      throw new Error(
+        `Unsafe profile directory: must be outside git repository (${resolvedRoot}), got ${resolved}`
+      );
+    }
+  }
+
+  const gitCheck = hasGitSegmentOrAncestor(resolved, platform);
+  if (gitCheck.insideGit) {
+    throw new Error(`Unsafe profile directory: ${gitCheck.reason} (${resolved}).`);
+  }
+  const realGitCheck = hasGitSegmentOrAncestor(realResolved, platform);
+  if (realGitCheck.insideGit) {
+    throw new Error(`Unsafe profile directory: ${realGitCheck.reason} (${realResolved}).`);
+  }
+
+  return resolved;
+}
+
+/**
+ * Ensures screenshot / outline output paths stay outside git repositories unless
+ * explicitly allowed (`allowInRepo === true`), and never enter `.git` or system browser profiles.
+ */
+export function assertSafeOutputPath(
+  outputPath,
+  { repoRoots = [], allowInRepo = false, platform = process.platform } = {}
+) {
+  if (typeof outputPath !== "string" || !outputPath.trim()) {
+    throw new Error("Unsafe output path: path must be a non-empty string.");
+  }
+  const trimmed = outputPath.trim();
+  if (trimmed.includes("\0")) {
+    throw new Error("Unsafe output path: path contains a null byte.");
+  }
+  if (DRIVE_RELATIVE_RE.test(trimmed)) {
+    throw new Error(`Unsafe output path: drive-relative path is not allowed (${trimmed}).`);
+  }
+
+  const resolved = path.resolve(trimmed);
+  const realResolved = resolveThroughExistingAncestor(resolved);
+
+  if (isRootPath(resolved, trimmed) || isRootPath(realResolved)) {
+    throw new Error(`Unsafe output path: filesystem root is not allowed (${resolved}).`);
+  }
+
+  if (matchesSystemBrowserProfile(trimmed) || matchesSystemBrowserProfile(resolved) || matchesSystemBrowserProfile(realResolved)) {
+    throw new Error(`Unsafe output path: refuses writing inside system browser profile (${resolved}).`);
+  }
+
+  const hasDotGit = [resolved, realResolved].some((p) =>
+    pathSegments(p).some((seg) => (isWindows(platform) ? seg.toLowerCase() === ".git" : seg === ".git"))
+  );
+  if (hasDotGit) {
+    throw new Error(`Unsafe output path: writing inside .git is forbidden (${resolved}).`);
+  }
+
+  if (!allowInRepo) {
+    for (const rawRoot of Array.isArray(repoRoots) ? repoRoots : []) {
+      if (typeof rawRoot !== "string" || !rawRoot.trim()) continue;
+      const resolvedRoot = path.resolve(rawRoot.trim());
+      const realRoot = resolveThroughExistingAncestor(resolvedRoot);
+      if (
+        isSubPathOrEqual(resolved, resolvedRoot, platform) ||
+        isSubPathOrEqual(realResolved, realRoot, platform)
+      ) {
+        throw new Error(
+          `Unsafe output path: refuses writing real-site artifacts inside git repository (${resolvedRoot}): ${resolved}`
+        );
+      }
+    }
+
+    const gitCheck = hasGitSegmentOrAncestor(resolved, platform);
+    if (gitCheck.insideGit) {
+      throw new Error(
+        `Unsafe output path: refuses writing real-site artifacts ${gitCheck.reason}: ${resolved}`
+      );
+    }
+    const realGitCheck = hasGitSegmentOrAncestor(realResolved, platform);
+    if (realGitCheck.insideGit) {
+      throw new Error(
+        `Unsafe output path: refuses writing real-site artifacts ${realGitCheck.reason}: ${realResolved}`
+      );
+    }
+  }
+
+  return resolved;
+}
+
+function assertNotEdgeExecutable(execPath, sourceLabel) {
+  if (FORBIDDEN_EDGE_EXEC_RE.test(String(execPath || ""))) {
+    throw new Error(
+      `Forbidden browser executable (${sourceLabel}): Microsoft Edge / msedge is strictly prohibited. ` +
+        `Use standalone Playwright Chromium only (${execPath}).`
+    );
+  }
+}
+
+function parseRevisionFromPath(execPath) {
+  const match = /[\\/]chromium-(\d+)(?:[\\/]|$)/i.exec(String(execPath || ""));
+  return match ? Number(match[1]) : null;
+}
+
+function chromiumBinaryCandidatesForPlatform(platform) {
+  if (platform === "win32") {
+    return [
+      ["chrome-win64", "chrome.exe"],
+      ["chrome-win", "chrome.exe"],
+    ];
+  }
+  if (platform === "darwin") {
+    return [
+      ["chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"],
+      ["chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"],
+      ["chrome-mac", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"],
+      ["chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"],
+      ["chrome-mac-x64", "Chromium.app", "Contents", "MacOS", "Chromium"],
+      ["chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"],
+    ];
+  }
+  return [
+    ["chrome-linux64", "chrome"],
+    ["chrome-linux", "chrome"],
+  ];
+}
+
+function playwrightCacheDirs({ localAppData, homeDir, platform }) {
+  const dirs = [];
+  const customEnvOverride = localAppData !== undefined || homeDir !== undefined;
+  if (!customEnvOverride) {
+    const pwPath = process.env.PLAYWRIGHT_BROWSERS_PATH;
+    if (pwPath && pwPath !== "0") {
+      dirs.push(path.resolve(pwPath));
+    }
+  }
+
+  if (platform === "win32") {
+    if (typeof localAppData === "string" && localAppData.trim()) {
+      dirs.push(path.join(localAppData.trim(), "ms-playwright"));
+    } else if (typeof homeDir === "string" && homeDir.trim()) {
+      dirs.push(path.join(homeDir.trim(), "AppData", "Local", "ms-playwright"));
+    } else {
+      const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+      dirs.push(path.join(base, "ms-playwright"));
+    }
+  } else if (platform === "darwin") {
+    const h = typeof homeDir === "string" && homeDir.trim() ? homeDir.trim() : os.homedir();
+    dirs.push(path.join(h, "Library", "Caches", "ms-playwright"));
+  } else {
+    if (!customEnvOverride && process.env.XDG_CACHE_HOME) {
+      dirs.push(path.join(process.env.XDG_CACHE_HOME, "ms-playwright"));
+    }
+    const h = typeof homeDir === "string" && homeDir.trim() ? homeDir.trim() : os.homedir();
+    dirs.push(path.join(h, ".cache", "ms-playwright"));
+  }
+
+  return [...new Set(dirs)];
+}
+
+/**
+ * Locates standalone Playwright Chromium (never Edge/system browser).
+ * Order: envPath -> playwrightExecutable -> highest revision `chromium-*` in Playwright cache.
+ */
+export function findPlaywrightChromium({
+  envPath,
+  playwrightExecutable,
+  localAppData,
+  homeDir,
+  platform = process.platform,
+  existsFn = existsSync,
+  readdirFn = readdirSync,
+} = {}) {
+  const effectiveEnv = envPath !== undefined ? envPath : process.env.RESUME_PRO_CHROMIUM_PATH;
+  if (typeof effectiveEnv === "string" && effectiveEnv.trim()) {
+    const trimmed = effectiveEnv.trim();
+    assertNotEdgeExecutable(trimmed, "RESUME_PRO_CHROMIUM_PATH");
+    if (existsFn(trimmed)) {
+      return {
+        executablePath: trimmed,
+        source: "env",
+        revision: parseRevisionFromPath(trimmed),
+      };
+    }
+  }
+
+  if (typeof playwrightExecutable === "string" && playwrightExecutable.trim()) {
+    const trimmed = playwrightExecutable.trim();
+    assertNotEdgeExecutable(trimmed, "playwrightExecutable");
+    if (existsFn(trimmed)) {
+      return {
+        executablePath: trimmed,
+        source: "playwright",
+        revision: parseRevisionFromPath(trimmed),
+      };
+    }
+  }
+
+  const cacheDirs = playwrightCacheDirs({ localAppData, homeDir, platform });
+  const candidates = [];
+  for (const cacheDir of cacheDirs) {
+    let entries;
+    try {
+      entries = readdirFn(cacheDir);
+    } catch {
+      continue;
+    }
+    for (const rawEntry of entries) {
+      const name = typeof rawEntry === "string" ? rawEntry : rawEntry?.name;
+      if (!name) continue;
+      const match = /^chromium-(\d+)$/.exec(name);
+      if (!match) continue;
+      candidates.push({
+        revision: Number(match[1]),
+        dirPath: path.join(cacheDir, name),
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.revision - a.revision);
+  const relBinaries = chromiumBinaryCandidatesForPlatform(platform);
+
+  for (const candidate of candidates) {
+    for (const parts of relBinaries) {
+      const fullPath = path.join(candidate.dirPath, ...parts);
+      if (existsFn(fullPath)) {
+        assertNotEdgeExecutable(fullPath, "playwright-cache");
+        return {
+          executablePath: fullPath,
+          source: "playwright-cache",
+          revision: candidate.revision,
+        };
+      }
+    }
+  }
+
+  throw new Error(
+    "Playwright Chromium binary not found. Install standalone Playwright Chromium with:\n" +
+      "  npm run install:browsers --prefix tests/browser\n" +
+      "Or point RESUME_PRO_CHROMIUM_PATH to a standalone Playwright Chromium executable (never Edge)."
+  );
+}
+
+/** Checks whether a PID currently exists on the host OS. */
+export function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    if (err && err.code === "EPERM") return true;
+    return false;
+  }
+}
+
+export function readSessionLock(profileDir) {
+  const lockPath = path.join(path.resolve(profileDir), SESSION_LOCK_FILENAME);
+  if (!existsSync(lockPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(lockPath, "utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      pid: Number.isInteger(parsed.pid) ? parsed.pid : null,
+      startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : "",
+      mode: typeof parsed.mode === "string" ? parsed.mode : "",
+      profileDir: typeof parsed.profileDir === "string" ? parsed.profileDir : path.resolve(profileDir),
+      executablePath: typeof parsed.executablePath === "string" ? parsed.executablePath : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function acquireSessionLock(
+  profileDir,
+  {
+    pid = process.pid,
+    mode = "login",
+    executablePath = "",
+    startedAt = new Date().toISOString(),
+    isAlive = isProcessAlive,
+  } = {}
+) {
+  const resolvedDir = path.resolve(profileDir);
+  mkdirSync(resolvedDir, { recursive: true });
+  const lockPath = path.join(resolvedDir, SESSION_LOCK_FILENAME);
+
+  const existing = readSessionLock(resolvedDir);
+  if (existing && Number.isInteger(existing.pid) && isAlive(existing.pid)) {
+    throw new Error(
+      `Profile is already locked by active ${existing.mode || "acceptance"} session ` +
+        `(PID ${existing.pid}, started ${existing.startedAt || "unknown"}) at ${resolvedDir}. ` +
+        `Close that session before launching another.`
+    );
+  }
+
+  if (existsSync(lockPath)) {
+    try {
+      unlinkSync(lockPath);
+    } catch (err) {
+      if (err && err.code !== "ENOENT") throw err;
+    }
+  }
+
+  const record = {
+    pid,
+    startedAt,
+    mode: String(mode || "login"),
+    profileDir: resolvedDir,
+    executablePath: String(executablePath || ""),
+  };
+
+  try {
+    writeFileSync(lockPath, `${JSON.stringify(record, null, 2)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+    });
+  } catch (err) {
+    if (err && err.code === "EEXIST") {
+      const racing = readSessionLock(resolvedDir);
+      throw new Error(
+        `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${resolvedDir}.`
+      );
+    }
+    throw err;
+  }
+
+  return record;
+}
+
+export function releaseSessionLock(profileDir, { pid } = {}) {
+  const resolvedDir = path.resolve(profileDir);
+  const lockPath = path.join(resolvedDir, SESSION_LOCK_FILENAME);
+  if (!existsSync(lockPath)) return false;
+
+  if (pid !== undefined) {
+    const existing = readSessionLock(resolvedDir);
+    if (existing && Number.isInteger(existing.pid) && existing.pid !== pid) {
+      return false;
+    }
+  }
+
+  try {
+    unlinkSync(lockPath);
+    return true;
+  } catch (err) {
+    if (err && err.code === "ENOENT") return false;
+    throw err;
+  }
+}
+
+function sanitizeSiteRecord(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const host = String(raw.host || "").trim().toLowerCase();
+  if (!host) return null;
+  return {
+    host,
+    label: String(raw.label || host).trim(),
+    authMethod: ALLOWED_AUTH_METHODS.includes(raw.authMethod) ? raw.authMethod : String(raw.authMethod || "").trim(),
+    lastLoginAt: typeof raw.lastLoginAt === "string" ? raw.lastLoginAt : null,
+    lastVerifiedAt: typeof raw.lastVerifiedAt === "string" ? raw.lastVerifiedAt : null,
+    lastStatus: typeof raw.lastStatus === "string" ? raw.lastStatus : "",
+    notes: typeof raw.notes === "string" ? raw.notes.trim() : "",
+  };
+}
+
+export function readSitesRegistry(profileDir) {
+  const sitesPath = path.join(path.resolve(profileDir), SITES_FILENAME);
+  if (!existsSync(sitesPath)) {
+    return { version: 1, sites: [] };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(sitesPath, "utf8"));
+    const rawSites = Array.isArray(parsed?.sites) ? parsed.sites : Array.isArray(parsed) ? parsed : [];
+    const sites = rawSites.map(sanitizeSiteRecord).filter(Boolean);
+    return { version: 1, sites };
+  } catch {
+    return { version: 1, sites: [] };
+  }
+}
+
+export function recordSiteEvent(profileDir, event = {}) {
+  const resolvedDir = path.resolve(profileDir);
+  mkdirSync(resolvedDir, { recursive: true });
+
+  let host = String(event.host || "").trim().toLowerCase();
+  if (!host && event.url) {
+    const parsedUrl = new URL(String(event.url));
+    host = parsedUrl.hostname.toLowerCase();
+  }
+  if (!host) {
+    throw new Error("recordSiteEvent requires a valid host or url.");
+  }
+
+  const registry = readSitesRegistry(resolvedDir);
+  const timestamp = typeof event.timestamp === "string" && event.timestamp ? event.timestamp : new Date().toISOString();
+  const existingIdx = registry.sites.findIndex((s) => s.host.toLowerCase() === host);
+  const prior = existingIdx >= 0 ? registry.sites[existingIdx] : null;
+
+  const next = sanitizeSiteRecord({
+    host,
+    label: event.label || prior?.label || host,
+    authMethod: event.authMethod || prior?.authMethod || "",
+    lastLoginAt: event.eventType === "login" ? timestamp : (event.lastLoginAt ?? prior?.lastLoginAt ?? null),
+    lastVerifiedAt: event.eventType === "verify" ? timestamp : (event.lastVerifiedAt ?? prior?.lastVerifiedAt ?? null),
+    lastStatus: event.status !== undefined ? String(event.status) : (event.lastStatus ?? prior?.lastStatus ?? ""),
+    notes: event.notes !== undefined ? String(event.notes) : (prior?.notes ?? ""),
+  });
+
+  if (existingIdx >= 0) {
+    registry.sites[existingIdx] = next;
+  } else {
+    registry.sites.push(next);
+  }
+
+  const sitesPath = path.join(resolvedDir, SITES_FILENAME);
+  writeFileSync(sitesPath, `${JSON.stringify(registry, null, 2)}\n`, "utf8");
+  return { site: next, registry };
+}
+
+export function readLocalConfig(profileDir) {
+  const configPath = path.join(path.resolve(profileDir), LOCAL_CONFIG_FILENAME);
+  if (!existsSync(configPath)) {
+    return { testEmail: "", defaultSites: [] };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    return {
+      testEmail: typeof parsed?.testEmail === "string" ? parsed.testEmail.trim() : "",
+      defaultSites: Array.isArray(parsed?.defaultSites)
+        ? parsed.defaultSites
+            .filter((item) => item && typeof item === "object" && typeof item.url === "string")
+            .map((item) => ({
+              label: String(item.label || "").trim(),
+              url: String(item.url || "").trim(),
+              authMethod: String(item.authMethod || "").trim(),
+            }))
+        : [],
+    };
+  } catch {
+    return { testEmail: "", defaultSites: [] };
+  }
+}
+
+export function writeLocalConfig(profileDir, patch = {}) {
+  const resolvedDir = path.resolve(profileDir);
+  mkdirSync(resolvedDir, { recursive: true });
+  const current = readLocalConfig(resolvedDir);
+  const next = {
+    testEmail: patch.testEmail !== undefined ? String(patch.testEmail || "").trim() : current.testEmail,
+    defaultSites: Array.isArray(patch.defaultSites) ? patch.defaultSites : current.defaultSites,
+  };
+  const configPath = path.join(resolvedDir, LOCAL_CONFIG_FILENAME);
+  writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  return next;
+}
+
+/**
+ * Masks an email address for safe status display (e.g. `student@example.test` -> `stu***@example.test`).
+ */
+export function maskEmail(email) {
+  const trimmed = String(email || "").trim();
+  if (!trimmed) return "";
+  const atIndex = trimmed.lastIndexOf("@");
+  if (atIndex <= 0 || atIndex === trimmed.length - 1) return "";
+  const local = trimmed.slice(0, atIndex);
+  const domain = trimmed.slice(atIndex + 1);
+  if (local.length <= 1) return `***@${domain}`;
+  if (local.length <= 3) return `${local.slice(0, 1)}***@${domain}`;
+  return `${local.slice(0, 3)}***@${domain}`;
+}
+
+/**
+ * Guard for `reset --confirm`: refuses deletion unless confirmed, safe profile dir,
+ * located under `.test-profiles` or named with `resume-pro`, and unlocked.
+ */
+export function assertSafeResetTarget(
+  profileDir,
+  { repoRoots = [], confirm = false, homeDir = os.homedir(), platform = process.platform, isAlive = isProcessAlive } = {}
+) {
+  if (confirm !== true) {
+    throw new Error("Refusing to reset profile without explicit confirmation (--confirm).");
+  }
+
+  const resolved = assertSafeProfileDir(profileDir, { repoRoots, homeDir, platform });
+  const realResolved = resolveThroughExistingAncestor(resolved);
+  const segs = pathSegments(resolved).map((s) => (isWindows(platform) ? s.toLowerCase() : s));
+  const baseName = path.basename(resolved).toLowerCase();
+  const parentSegs = segs.slice(0, -1);
+
+  const hasTestProfilesParent = parentSegs.includes(".test-profiles");
+  const hasResumeProBasename = baseName.includes("resume-pro");
+  if (!hasTestProfilesParent && !hasResumeProBasename) {
+    throw new Error(
+      `Refusing to delete "${resolved}": reset targets must either reside inside a ".test-profiles" ` +
+        `directory or have a folder name containing "resume-pro".`
+    );
+  }
+
+  for (const checkDir of [resolved, realResolved]) {
+    const lock = readSessionLock(checkDir);
+    if (lock && Number.isInteger(lock.pid) && isAlive(lock.pid)) {
+      throw new Error(
+        `Refusing to reset active profile "${resolved}": live ${lock.mode || "acceptance"} session ` +
+          `(PID ${lock.pid}) currently holds the lock.`
+      );
+    }
+  }
+
+  return resolved;
+}
+
+// ============================================================================
+// OTP & Verification Link Extraction
+// ============================================================================
+
+const OTP_CUE_SOURCE =
+  "(?:验证码|动态码|校验码|安全码|登录码|注册码|确认码|激活码|动态口令|一次性密码|短信码|" +
+  "verification\\s+code|verify\\s+code|one[-\\s]?time\\s+(?:pass(?:word|code)|code)|" +
+  "security\\s+code|passcode|login\\s+code|sign[-\\s]?in\\s+code|confirmation\\s+code|" +
+  "auth(?:entication)?\\s+code|access\\s+code|\\botp\\b)";
+
+const OTP_CUE_RE = new RegExp(OTP_CUE_SOURCE, "gi");
+const HEADER_SKIP_LINE_RE =
+  /^\s*(?:From|To|Cc|Bcc|Date|Message-ID|In-Reply-To|References|Received|MIME-Version|Content-Type|Content-Transfer-Encoding|Return-Path|Delivered-To|DKIM-Signature|ARC-[A-Za-z-]+|X-[A-Za-z0-9-]+):/i;
+const URL_RE = /https?:\/\/[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF]+/gi;
+const HTTPS_URL_RE = /https:\/\/[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF]+/gi;
+const AUTH_LINK_INCLUDE_RE =
+  /verify|confirm|activate|auth|magic|sign-?in|log-?in|register|invite|token=|code=/i;
+const AUTH_LINK_EXCLUDE_RE =
+  /unsubscribe|opt-?out|privacy|terms|legal|policy|cookie|help|support|faq|feedback|preferences|manage-subscription|tracking\/open|pixel/i;
+const STATIC_ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|ico|bmp|woff2?|ttf|otf|eot|css|js|mp4|webm|pdf|zip)$/i;
+const LINK_CONTEXT_CUE_RE =
+  /点击|验证|激活|确认|登录|完成注册|verify|confirm|activate|sign[\s-]?in|log[\s-]?in|magic\s+link|complete\s+registration/i;
+
+function isYearNumber(token) {
+  if (!/^\d{4}$/.test(token)) return false;
+  const num = Number(token);
+  return num >= 1990 && num <= 2099;
+}
+
+function isValidOtpShape(token) {
+  if (/^\d{4,8}$/.test(token)) {
+    return !isYearNumber(token);
+  }
+  if (/^[A-Z0-9]{6}$/.test(token)) {
+    // Require both at least one uppercase ASCII letter and at least one digit
+    // so normal 6-letter English words (VERIFY, RESUME, SUBMIT) are never matched.
+    return /[A-Z]/.test(token) && /\d/.test(token);
+  }
+  return false;
+}
+
+function isTokenFalsePositive(token, lineText, matchStart, matchEnd) {
+  if (!isValidOtpShape(token)) return true;
+
+  const before = lineText.slice(Math.max(0, matchStart - 28), matchStart);
+  const after = lineText.slice(matchEnd, Math.min(lineText.length, matchEnd + 24));
+  const prevChar = matchStart > 0 ? lineText[matchStart - 1] : "";
+  const nextChar = matchEnd < lineText.length ? lineText[matchEnd] : "";
+
+  // Part of a longer alphanumeric/digit sequence (10+ digit IDs, phone numbers, hashes)
+  if (/[A-Za-z0-9_]/.test(prevChar) || /[A-Za-z0-9_]/.test(nextChar)) return true;
+
+  // CSS hex color or 0x hex literal
+  if (prevChar === "#" || /0x$/i.test(before) || /(?:color|background|border)\s*:\s*#?$/i.test(before)) {
+    return true;
+  }
+
+  // UUID or hyphenated phone / date / order number: e.g. 400-800-1234, 2026-05-12, 550e8400-e29b-...
+  if (
+    (prevChar === "-" && /[A-Za-z0-9]$/.test(before.slice(0, -1))) ||
+    (nextChar === "-" && /^[A-Za-z0-9]/.test(after.slice(1)))
+  ) {
+    return true;
+  }
+  if (/[/.]/.test(prevChar) && /\d$/.test(before.slice(0, -1))) return true;
+  if (/[/.]/.test(nextChar) && /^\d/.test(after.slice(1))) return true;
+
+  // Timezone offset (+0800 / -0500) or time (10:20:30)
+  if ((prevChar === "+" || prevChar === "-") && /^\d{4}$/.test(token)) return true;
+  if ((prevChar === ":" && /\d$/.test(before.slice(0, -1))) || (nextChar === ":" && /^\d/.test(after.slice(1)))) {
+    return true;
+  }
+
+  // Port numbers (host:8080, port 8080, 端口 8080)
+  if (prevChar === ":" && /[A-Za-z0-9.\]]$/.test(before.slice(0, -1))) return true;
+  if (/(?:port|端口)\s*[:：=]?\s*$/i.test(before)) return true;
+
+  // Copyright / date / duration / CSS units / currency / room / phone labels
+  if (/(?:©|copyright|版权(?:所有)?)\s*$/i.test(before)) return true;
+  if (/(?:电话|手机|客服|热线|座机|tel|phone|fax|order|订单|申请编号|编号|req|id)\s*[:：#=\s]*$/i.test(before)) {
+    return true;
+  }
+  if (/^\s*(?:年|月|日|届|分钟|分|秒|小时|天|px|em|rem|%|ms|mins?|minutes?|seconds?|hours?|days?)\b/i.test(after)) {
+    return true;
+  }
+
+  return false;
+}
+
+function maskUrlsInLine(line) {
+  return line.replace(URL_RE, (m) => " ".repeat(m.length));
+}
+
+function sanitizeContext(line) {
+  return String(line || "").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+function cleanUrlTrailingPunctuation(rawUrl) {
+  let cleaned = rawUrl;
+  while (cleaned.length > 0 && /[.,;:!?)】》」"'>\]]$/.test(cleaned)) {
+    const last = cleaned[cleaned.length - 1];
+    // Preserve balanced closing parenthesis if the URL actually opened one
+    if (last === ")" && (cleaned.match(/\(/g) || []).length >= (cleaned.match(/\)/g) || []).length) {
+      break;
+    }
+    cleaned = cleaned.slice(0, -1);
+  }
+  return cleaned;
+}
+
+/**
+ * Extracts OTP / verification codes and HTTPS verification/activation/magic-login links
+ * from plain-text email content, ranked by descending confidence.
+ */
+export function extractOtpAndLinks(text) {
+  const input = String(text || "");
+  if (!input.trim()) {
+    return { codes: [], links: [] };
+  }
+
+  const lines = input.replace(/\r\n?/g, "\n").split("\n");
+  const codeMap = new Map();
+  const addCode = (code, confidence, reason, context) => {
+    const existing = codeMap.get(code);
+    if (!existing || confidence > existing.confidence) {
+      codeMap.set(code, { code, confidence, reason, context: sanitizeContext(context) });
+    }
+  };
+
+  // Preprocess lines, skipping email transport headers (keep Subject:).
+  const bodyLines = lines.map((rawLine) => {
+    if (HEADER_SKIP_LINE_RE.test(rawLine)) return "";
+    return maskUrlsInLine(rawLine);
+  });
+
+  // Track which lines contain an OTP cue.
+  const cueLineIndices = [];
+  for (let idx = 0; idx < bodyLines.length; idx += 1) {
+    const line = bodyLines[idx];
+    if (!line) continue;
+    OTP_CUE_RE.lastIndex = 0;
+    if (OTP_CUE_RE.test(line)) {
+      cueLineIndices.push(idx);
+    }
+  }
+
+  const TOKEN_RE = /\b(\d{4,8}|[A-Z0-9]{6})\b/g;
+
+  // 1. Scan lines that directly contain an OTP cue.
+  for (const idx of cueLineIndices) {
+    const line = bodyLines[idx];
+    const cueMatches = [...line.matchAll(new RegExp(OTP_CUE_SOURCE, "gi"))];
+    if (cueMatches.length === 0) continue;
+
+    TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = TOKEN_RE.exec(line)) !== null) {
+      const token = m[1];
+      const start = m.index;
+      const end = start + token.length;
+      if (isTokenFalsePositive(token, line, start, end)) continue;
+
+      let bestConf = 0;
+      let bestReason = "";
+      for (const cue of cueMatches) {
+        const cueStart = cue.index ?? 0;
+        const cueEnd = cueStart + cue[0].length;
+        if (start >= cueEnd) {
+          const between = line.slice(cueEnd, start);
+          if (between.length <= 36 && !/[。！？;；]/.test(between)) {
+            const directSep = /^[\s:：=\-—–是为您如下【\[(*`'"“‘)\]）】]*(?:is|are|:|：|为|是)?[\s:：=\-—–【\[(*`'"“‘]*$/i.test(
+              between
+            );
+            const conf = directSep ? 0.96 : 0.9;
+            if (conf > bestConf) {
+              bestConf = conf;
+              bestReason = directSep ? "direct-after-cue" : "near-after-cue";
+            }
+          }
+        } else if (end <= cueStart) {
+          const between = line.slice(end, cueStart);
+          if (between.length <= 36 && !/[。！？;；]/.test(between)) {
+            const conf = 0.88;
+            if (conf > bestConf) {
+              bestConf = conf;
+              bestReason = "before-cue";
+            }
+          }
+        }
+      }
+
+      if (bestConf > 0) {
+        // Slightly prefer 6-digit numeric codes when tie-breaking
+        const lengthBonus = /^\d{6}$/.test(token) ? 0.02 : 0;
+        addCode(token, Math.min(0.99, Number((bestConf + lengthBonus).toFixed(2))), bestReason, line);
+      }
+    }
+
+    // 2. Look ahead up to 3 lines for standalone OTP lines after a cue line
+    //    (e.g. "Your verification code is:\n\n482916").
+    for (let offset = 1; offset <= 3 && idx + offset < bodyLines.length; offset += 1) {
+      const nextLine = bodyLines[idx + offset];
+      if (!nextLine || !nextLine.trim()) continue;
+      // Stop looking ahead if we hit a sentence that looks like footer/copyright/another cue
+      if (/(?:copyright|©|退订|unsubscribe)/i.test(nextLine)) break;
+
+      const standaloneMatch = /^\s*[\[*【(（"'`]*(\d{4,8}|[A-Z0-9]{6})[\]*】)）"'`]*\s*$/.exec(nextLine);
+      if (standaloneMatch) {
+        const token = standaloneMatch[1];
+        const tStart = nextLine.indexOf(token);
+        if (!isTokenFalsePositive(token, nextLine, tStart, tStart + token.length)) {
+          const conf = offset === 1 ? 0.93 : 0.87;
+          addCode(token, conf, "standalone-after-cue", `${line.trim()} | ${nextLine.trim()}`);
+          break;
+        }
+      } else {
+        // Non-empty non-standalone line: allow only if it looks like a short intro line
+        if (nextLine.trim().length > 60) break;
+      }
+    }
+  }
+
+  // 3. Extract HTTPS verification / activation / magic-login links.
+  const linkMap = new Map();
+  for (const rawLine of lines) {
+    if (HEADER_SKIP_LINE_RE.test(rawLine)) continue;
+    HTTPS_URL_RE.lastIndex = 0;
+    let m;
+    while ((m = HTTPS_URL_RE.exec(rawLine)) !== null) {
+      const candidate = cleanUrlTrailingPunctuation(m[0]);
+      let parsed;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== "https:") continue;
+      if (STATIC_ASSET_EXT_RE.test(parsed.pathname)) continue;
+
+      const fullTarget = `${parsed.hostname}${parsed.pathname}${parsed.search}${parsed.hash}`;
+      if (AUTH_LINK_EXCLUDE_RE.test(fullTarget)) continue;
+      if (!AUTH_LINK_INCLUDE_RE.test(fullTarget)) continue;
+
+      let confidence = 0.72;
+      const reasons = ["auth-url"];
+      if (/(?:^|[?&#])(?:token|code|ticket|sig|signature|key|nonce|oobcode|magic)=/i.test(`${parsed.search}${parsed.hash}`)) {
+        confidence += 0.14;
+        reasons.push("auth-param");
+      }
+      if (/\/(?:verify|confirm|activate|magic|email-verify|validate|auth|sign-?in|log-?in)/i.test(`${parsed.pathname}${parsed.hash}`)) {
+        confidence += 0.08;
+        reasons.push("auth-path");
+      }
+      const beforeContext = rawLine.slice(Math.max(0, m.index - 80), m.index);
+      if (LINK_CONTEXT_CUE_RE.test(beforeContext)) {
+        confidence += 0.04;
+        reasons.push("cue-context");
+      }
+      confidence = Math.min(0.99, Number(confidence.toFixed(2)));
+
+      const existing = linkMap.get(parsed.href);
+      if (!existing || confidence > existing.confidence) {
+        linkMap.set(parsed.href, {
+          url: parsed.href,
+          confidence,
+          reason: reasons.join("+"),
+        });
+      }
+    }
+  }
+
+  const codes = [...codeMap.values()].sort((a, b) => b.confidence - a.confidence);
+  const links = [...linkMap.values()].sort((a, b) => b.confidence - a.confidence);
+
+  return { codes, links };
+}
+
+/** Recursively calculates directory size and file count, tolerating transient locked files. */
+export function getDirectoryDiskUsage(dirPath) {
+  const resolved = path.resolve(dirPath);
+  if (!existsSync(resolved)) {
+    return { exists: false, bytes: 0, files: 0 };
+  }
+  let bytes = 0;
+  let files = 0;
+  const stack = [resolved];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(cur, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        try {
+          bytes += statSync(full).size;
+          files += 1;
+        } catch {
+          // Ignore transient Chromium lock files.
+        }
+      }
+    }
+  }
+  return { exists: true, bytes, files };
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeSiteHref(hostOrUrl) {
+  const raw = String(hostOrUrl || "").trim();
+  if (!raw) return "";
+  try {
+    const u = /^https?:\/\//i.test(raw) ? new URL(raw) : new URL(`https://${raw}`);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+/**
+ * Generates a self-contained local `<profileDir>/starter.html` page with zero external
+ * requests and zero user secrets.
+ */
+export function renderStarterHtml({ profileDir = "", sites = [], extensionDir = "" } = {}) {
+  const safeSites = Array.isArray(sites) ? sites : [];
+  const siteRows =
+    safeSites.length === 0
+      ? `<p class="empty">尚未登记站点。可使用 <code>npm run acceptance:login -- --url https://jobs.example.test --site 示例招聘 --auth wechat-qr</code> 打开目标招聘站并自动记录元数据。</p>`
+      : `<table>
+          <thead>
+            <tr>
+              <th>站点</th>
+              <th>域名</th>
+              <th>登录方式</th>
+              <th>最近登录</th>
+              <th>最近验证</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${safeSites
+              .map((site) => {
+                const href = safeSiteHref(site.host);
+                const label = escapeHtml(site.label || site.host);
+                const hostCell = href
+                  ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(site.host)}</a>`
+                  : escapeHtml(site.host);
+                return `<tr>
+                  <td>${label}</td>
+                  <td>${hostCell}</td>
+                  <td><code>${escapeHtml(site.authMethod || "-")}</code></td>
+                  <td>${escapeHtml(site.lastLoginAt || "-")}</td>
+                  <td>${escapeHtml(site.lastVerifiedAt || "-")}</td>
+                  <td>${escapeHtml(site.lastStatus || "-")}</td>
+                </tr>`;
+              })
+              .join("\n")}
+          </tbody>
+        </table>`;
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>网申快填 · 隔离验收浏览器 Profile</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      max-width: 920px;
+      margin: 32px auto;
+      padding: 0 20px 48px;
+      line-height: 1.6;
+      color: #1f2937;
+      background: #f8fafc;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 20px 24px;
+      margin-bottom: 18px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    h2 { font-size: 16px; margin: 0 0 12px; }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 10px;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #166534;
+      margin-bottom: 10px;
+    }
+    .warn {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #92400e;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      background: #f1f5f9;
+      padding: 2px 6px;
+      border-radius: 4px;
+      word-break: break-all;
+    }
+    ol { margin: 0; padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+    th { background: #f8fafc; font-weight: 600; }
+    .meta { font-size: 13px; color: #475569; margin: 4px 0; }
+    .empty { color: #64748b; margin: 0; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #0f172a; color: #e2e8f0; }
+      .card { background: #1e293b; border-color: #334155; }
+      .warn { background: #422006; border-color: #854d0e; color: #fef3c7; }
+      code { background: #0f172a; color: #e2e8f0; }
+      th { background: #0f172a; }
+      th, td { border-color: #334155; }
+      .meta, .empty { color: #94a3b8; }
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">Isolated Playwright Chromium · 非主浏览器</span>
+    <h1>网申快填 · 真站隔离验收环境</h1>
+    <p class="meta">Profile 目录：<code>${escapeHtml(profileDir)}</code></p>
+    <p class="meta">已加载扩展目录：<code>${escapeHtml(extensionDir || "(disabled)")}</code></p>
+  </div>
+
+  <div class="card">
+    <h2>首次登录与验收步骤</h2>
+    <ol>
+      <li>确认右上角工具栏已加载 <strong>网申快填</strong> 扩展图标（可在 <code>chrome://extensions</code> 检查扩展 ID 是否为 <code>diagjmploldedipjdenmecmjokckelkl</code>）。</li>
+      <li>在新标签页或下方站点列表中打开目标招聘站，手动完成一次登录（微信扫码、手机短信或测试邮箱 OTP）。</li>
+      <li>如遇到滑块或人机验证码，请由操作人员手动完成——本验收工具不会自动绕过任何验证码。</li>
+      <li>登录完成后直接关闭本浏览器窗口，登录态（Cookie / LocalStorage）会自动保留在此隔离目录内，供后续 <code>npm run acceptance:verify</code> 复用。</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>已登记验收站点</h2>
+    ${siteRows}
+  </div>
+
+  <div class="card warn">
+    <h2>隐私与安全提示</h2>
+    <ol>
+      <li>本 Profile 位于 git 仓库之外，切勿将此目录或真实页面截图提交到仓库。</li>
+      <li>仅使用虚构测试候选人资料（参见仓库 <code>tests/fixtures/real-site-persona.sample.json</code>），不要在此 Profile 中登录个人日常账号。</li>
+      <li>本工具仅启动独立 Playwright Chromium，绝不触碰系统主浏览器。</li>
+    </ol>
+  </div>
+</body>
+</html>
+`;
+}
