@@ -1918,6 +1918,7 @@ test("declarations are never answered and checkbox labels cannot consume persona
   const profile = require("../extension/profile-fields.js");
   const resume = [{ group: "基本信息", key: "电子邮箱", value: "lin@example.org" }];
   for (const label of ["本人承诺申请属实并允许通过电子邮箱联系", "已阅读并同意", "同意招聘声明", "声明条款",
+    "本人承诺所填信息真实有效", "我已阅读并同意隐私政策", "同意", "本人同意处理申请信息",
     "同意向我的邮箱发送活动通知", "个人信息保护", "授权声明", "隐私政策", "I agree to the terms of use"]) {
     const field = checkbox(label);
     assert.equal(helpers.isConsentCheckbox(field), true, label);
@@ -1928,8 +1929,9 @@ test("declarations are never answered and checkbox labels cannot consume persona
   const fields = [checkbox("电子邮箱"), checkbox("姓名"), { fieldId: "mail", label: "邮箱", inputType: "text" }];
   assert.deepEqual(helpers.buildRuleBasedMatches(fields, [...resume, { key: "姓名", value: "是" }]),
     [{ fieldId: "mail", value: "lin@example.org" }]);
-  for (const label of ["至今", "是否毕业", "无工作经历", "是否接受调剂", "是否服从分配", "是否有邮箱"]) {
+  for (const label of ["至今", "是否毕业", "无工作经历", "是否接受调剂", "是否服从分配", "我同意调剂", "本人同意服从调剂", "是否有邮箱"]) {
     const field = checkbox(label);
+    assert.equal(helpers.isConsentCheckbox(field), false, label);
     for (const value of [true, false, 0, 1, " True ", "FALSE", "是", "否"]) assert.equal(helpers.isValueValidForField(field, value), true, label);
     for (const value of ["lin@example.org", "13800138000", "林禾", "至今", "2023-05", "yes", "", null]) {
       assert.equal(helpers.isValueValidForField(field, value), false, label);
@@ -1941,9 +1943,13 @@ test("rank buckets use the narrowest containing interval without rounding or gue
   const choose = (value, choices, label = "专业排名") => helpers.choiceValue({ label, inputType: "select", options: choices }, value);
   const choices = ["前20%", "前5%", "前10%", "5%-10%", "10%-20%", "20%-50%", "其他"];
   for (const value of ["3/120", "第3名/共120人", "前5%"]) assert.equal(choose(value, choices), "前5%");
-  for (const value of ["8 / 100", "第8名(共100人)", "前8%", "Top 8%", "8%", "8.5%", "前 10%"]) {
+  for (const value of ["8 / 100", "第8名(共100人)", "前8%", "Top 8%", "8%", "8.5%", "10%"]) {
     assert.equal(choose(value, choices), "5%-10%", value);
   }
+  assert.equal(choose("前 10%", choices), "前10%");
+  assert.equal(choose("TOP １０％", ["Top 10%", "5%-10%"]), "Top 10%");
+  assert.equal(choose("前10%", [{ text: "前10%", disabled: true }, "5%-10%"]), "5%-10%");
+  assert.equal(choose("前15%", ["前10%", "前30%"], "年级排名"), "前30%");
   for (const bucket of ["前10%", "Top 10%", "10%以内", "≤10%", "<10%", "前10%(含)", "5%~10%", "5% - 10%", "前5%-10%", "5%-10%(含)"]) {
     assert.equal(choose("8%", [bucket, "前20%"], "年级排名"), bucket);
   }

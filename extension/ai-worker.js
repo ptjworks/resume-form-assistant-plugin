@@ -552,14 +552,14 @@ async function handleAiFill(message, controller = new AbortController()) {
   // #301 网页上有哪几种经历栏：网页带来的（还没有输入框的空栏也算，小米的实习经历），加上这次字段自己所在的栏。
   const pageSections = new Set([...(Array.isArray(message.pageSections) ? message.pageSections : []),
     ...formFields.map(field => experienceSection(String(field.group ?? "").replace(/\s*\d+$/, "")))].filter(type => type === "internship" || type === "employment"));
-  const education = { extraIds: new Set(), local: [] };
-  const ruleMatches = ResumeProAIHelpers.localRuleMatches(formFields, resumeFields, ResumeProProfile, pageFields, education);
+  const ruleContext = { extraIds: new Set(), local: [], singleCardSources: new Map() };
+  const ruleMatches = ResumeProAIHelpers.localRuleMatches(formFields, resumeFields, ResumeProProfile, pageFields, ruleContext);
   const matchedFieldIds = new Set(ruleMatches.map(match => match.fieldId));
   // #649 B：网页上已经有内容的字段（filledIds，网页按当时的样子算）照旧走本地规则，不交给 AI。
   // 一次没填完、用户再点一次一键填写时，AI 只收到还空着的题。
   const pageFilled = new Set(Array.isArray(message.filledIds) ? message.filledIds.filter(id => typeof id === "string") : []);
   const remainingFormFields = formFields.filter(field => !matchedFieldIds.has(field.fieldId) && !pageFilled.has(field.fieldId)
-    && !education.extraIds.has(field.fieldId));
+    && !ruleContext.extraIds.has(field.fieldId));
   const filledSkipped = formFields.filter(field => !matchedFieldIds.has(field.fieldId) && pageFilled.has(field.fieldId)).length;
   // 每批题数、请求次数和时间的上限只管日常档；深度分析（带 maxCalls）只按它自己的调用次数。
   const daily = maxCalls === undefined;
@@ -738,11 +738,11 @@ async function handleAiFill(message, controller = new AbortController()) {
   }
   const mixed = ResumeProAIHelpers.mixedRecordFields(formFields, aiMatches
     .filter(match => !match.blocked && !unsettled.has(match.fieldId) && acceptedSources.has(match))
-    .map(match => ({ fieldId: match.fieldId, sources: acceptedSources.get(match) })).concat(education.local),
+    .map(match => ({ fieldId: match.fieldId, sources: acceptedSources.get(match) })).concat(ruleContext.local),
   { pageSections, sources: [...catalog.items].map(([ref, item]) => ({ ...item, record: catalog.records?.get(ref) || null })) });
   mixed.forEach(fieldId => rejectedReasons.set(fieldId, "wrong_record"));
   const candidates = aiMatches.filter(match => !mixed.has(match.fieldId));
-  const settled = settleAnswers(resolveSingleCardAnswers(formFields, candidates, unsettled, acceptedSources, catalog));
+  const settled = settleAnswers(resolveSingleCardAnswers(formFields, candidates, unsettled, acceptedSources, catalog, ruleContext.singleCardSources));
   const answers = settled.filter(match => !(match.blocked && opinionIds.has(match.fieldId)));
   const matches = ResumeProAIHelpers.filterValidMatches(formFields, [...ruleMatches, ...answers])
     .filter(match => {
@@ -893,7 +893,7 @@ function buildCatalog(resumeFields) {
 }
 
 const EXPERIENCE_SECTIONS = [
-  [/^(?:实习[及／]?工作|工作[及／]?实习)(?:经历|经验)\d*$/, "combined"],
+  [/^(?:实习[及与／]?工作|工作[及与／]?实习)(?:经历|经验)\d*$/, "combined"],
   [/^(?:实习(?:经历|经验)?|internships?)\d*$/, "internship"],
   [/^(?:(?:工作|任职)(?:经历|经验)?|employment|workexperience)\d*$/, "employment"],
   [/^(?:项目(?:经历|经验)?|projects?|projectexperience)\d*$/, "project"]
@@ -1344,7 +1344,7 @@ function optionMatch(item, field, refs, catalog, allowed) {
 }
 
 // 单张经历卡被逐段重复回答：至少两道冲突题，各段各答一次，且候选段完全相同，才能按目录顺序取第一段。
-function resolveSingleCardAnswers(fields, matches, unsettled, sources, catalog) {
+function resolveSingleCardAnswers(fields, matches, unsettled, sources, catalog, localSources) {
   if (unsettled.size < 2) return matches;
   const recordId = (group, record) => {
     // 旧模板把编号放在分组名里，未编号的自定义资料不能当作独立记录。
@@ -1372,33 +1372,57 @@ function resolveSingleCardAnswers(fields, matches, unsettled, sources, catalog) 
     byField.get(match.fieldId).push(match);
   }
   const chosen = new Map();
+  const mixedAnswers = new Set();
   for (const card of cards.values()) {
     if (card.fields.some(field => field.recordIndex || field.repeatIndex || /\d+\s*$/.test(field.group || field.section))) continue;
     const conflicts = card.fields.filter(field => unsettled.has(field.fieldId));
     if (conflicts.length < 2) continue;
-    const answerRecord = match => {
-      const items = sources.get(match) || [];
-      if (items.length !== 1) return null;
-      const { group, record } = items[0];
-      const type = experienceSection(record?.label || group);
-      if (!type || (card.type === "project") !== (type === "project")) return null;
-      return recordId(group, record);
+    // 未编号的资料不提供记录线索；同一答案拼接了不同记录时，整张卡不能自动选段。
+    const incompatible = Symbol("incompatible");
+    const answerRecord = (items = []) => {
+      let id = null;
+      for (const { group, record } of items) {
+        const key = recordId(group, record);
+        if (!key) continue;
+        const type = experienceSection(record?.label || group);
+        if (!type || (card.type === "project") !== (type === "project") || (id && id !== key)) return incompatible;
+        id = key;
+      }
+      return id;
     };
+    const records = new Map();
+    let mixed = false;
+    for (const field of card.fields) {
+      for (const match of byField.get(field.fieldId) || []) {
+        const items = sources.get(match);
+        const id = answerRecord(items);
+        records.set(match, id);
+        if (id !== incompatible) continue;
+        mixed = true;
+        // 组合答案本身跨段时也不能写入，比如第一段的单位加第二段的职务。
+        if (items.length > 1) mixedAnswers.add(match);
+      }
+    }
+    if (mixed) continue;
+    const recordOf = match => records.get(match);
     const lists = conflicts.map(field => byField.get(field.fieldId) || []);
-    const ids = new Set(lists[0].map(answerRecord));
+    const ids = new Set(lists[0].map(recordOf));
     if (ids.size < 2 || ids.has(null) || !lists.every(list => {
-      const keys = list.map(answerRecord);
+      const keys = list.map(recordOf);
       return keys.length === ids.size && new Set(keys).size === ids.size && keys.every(key => ids.has(key));
     })) continue;
     const first = [...order].find(id => ids.has(id));
     // 其他已明确指向另一段的题不能和第一段拼在一起。
     if (!first || card.fields.some(field => {
-      const keys = (byField.get(field.fieldId) || []).map(answerRecord).filter(Boolean);
+      const local = answerRecord(localSources.get(field.fieldId));
+      if (local && local !== first) return true;
+      const keys = (byField.get(field.fieldId) || []).map(recordOf).filter(Boolean);
       return keys.length && !keys.includes(first);
     })) continue;
-    for (const list of lists) chosen.set(list[0].fieldId, list.find(match => answerRecord(match) === first));
+    for (const list of lists) chosen.set(list[0].fieldId, list.find(match => recordOf(match) === first));
   }
-  return matches.filter(match => !chosen.has(match.fieldId) || chosen.get(match.fieldId) === match);
+  return matches.filter(match => !chosen.has(match.fieldId) || chosen.get(match.fieldId) === match)
+    .map(match => mixedAnswers.has(match) ? { fieldId: match.fieldId, value: "", blocked: "ai_conflict" } : match);
 }
 
 // 同一个回复里对同一题给了几个不一样的回答（一题只进一批，不会跨批）：这一题不填，报原因。

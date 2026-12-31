@@ -617,7 +617,7 @@ test("#301 小米: the period picker counts as visible by its labels even though
 });
 
 test("combined internship and work sections keep an omitted job title on the correct card", t => {
-  for (const section of ["实习/工作经历", "工作/实习经历", "实习及工作经历", "工作及实习经历"]) {
+  for (const section of ["实习/工作经历", "工作/实习经历", "实习及工作经历", "工作及实习经历", "工作与实习经历", "实习与工作经历"]) {
     const doc = load(`<form><section><h2>${section}</h2>
       <div class="record"><label>工作单位<input></label><label>入职时间<input></label></div>
       <div class="record"><label>工作单位<input></label><label>职务<input></label></div>

@@ -780,7 +780,7 @@ function elementSelect({ cascader = false, dialog = false } = {}) {
 
 test("a failed Element UI el-select closes its dropdown with Esc on its own box", async () => {
   const h = elementSelect();
-  const result = await h.api.operate(h.target, "前15%");
+  const result = await h.api.operate(h.target, "前50%");
   assert.equal(result.reason, "no_option_match");
   assert.equal(h.dropdown.hidden, true, "the dropdown has closed");
   assert.equal(h.seen.escapes, 0, "the Esc did not go past the select");
@@ -788,7 +788,7 @@ test("a failed Element UI el-select closes its dropdown with Esc on its own box"
 
 test("a failed Element UI el-select inside a dialog sends no Esc and is closed with a press next to it", async () => {
   const h = elementSelect({ dialog: true });
-  const result = await h.api.operate(h.target, "前15%");
+  const result = await h.api.operate(h.target, "前50%");
   assert.equal(result.reason, "no_option_match");
   assert.equal(h.dropdown.hidden, true, "the dropdown has closed");
   assert.equal(h.seen.escapes, 0);
@@ -797,7 +797,7 @@ test("a failed Element UI el-select inside a dialog sends no Esc and is closed w
 
 test("a failed Element UI el-cascader inside a dialog keeps the dialog open and closes its dropdown", async () => {
   const h = elementSelect({ cascader: true, dialog: true });
-  const result = await h.api.operate(h.target, "前15%");
+  const result = await h.api.operate(h.target, "前50%");
   assert.equal(result.ok, false);
   assert.equal(h.seen.dialogClosed, 0, "the dialog is still open");
   assert.equal(h.dropdown.hidden, true, "the dropdown has closed");

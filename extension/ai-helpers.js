@@ -1252,7 +1252,7 @@
     });
   }
 
-  function localRuleMatches(formFields, resumeFields, profile, pageFields = formFields, { extraIds = new Set(), local } = {}) {
+  function localRuleMatches(formFields, resumeFields, profile, pageFields = formFields, { extraIds = new Set(), local, singleCardSources } = {}) {
     const safe = formFields.filter((field) => !isConsentCheckbox(field) && !isSecretFormField(field, profile));
     const resume = resumeFields.filter((field) => isSafeResumeField(field, profile));
     const cet = filterValidMatches(safe, cetMatches(safe, resume));
@@ -1305,6 +1305,10 @@
         if (writeCheck(field, [item], match.value, context)) return false;
         // 网页先填的答案已按行确定。worker 核对同卡的 AI 答案时也要知道它们取自哪一段。
         if (local && reserved.has(match.fieldId)) local.push({ fieldId: match.fieldId, local: true, sources: [item] });
+        // 未编号卡片的本地答案也会约束选段。保留所有来源的记录信息，不把资料值发回页面。
+        if (singleCardSources && !recordRow(field)) {
+          singleCardSources.set(match.fieldId, sources.map(source => ({ group: source.group, record: records.records.get(source) })));
+        }
         return true;
       });
     });
@@ -1840,14 +1844,13 @@
     const optionValue = (option) => String(isObject(option) ? option.value ?? "" : option ?? "").trim();
     const optionText = (option) => String(isObject(option) ? option.text ?? "" : option ?? "").trim();
     // 排名的换档由 choiceValue 完成。不能再按内部编号、去小数点、子串匹配把 3、前12%、10% 选成前30%、前1.2%、<10%。
-    const compact = text => text.normalize("NFKC").replace(/\s/g, "").toLowerCase();
-    const compactTarget = compact(target);
+    const compactTarget = compactRankText(target);
     const numeric = /^(?:前|top)?\d+(?:\.\d+)?%?$/.test(compactTarget);
     // 占位项和禁用项每一步都不算：值恰好就是「请选择」也不能当成填上了。
     const usable = list
       .map((option, index) => ({ option, index }))
       .filter(({ option }) => !isPlaceholderOption(option)
-        && (!numeric || !rankBucket(optionText(option)) || compact(optionText(option)) === compactTarget));
+        && (!numeric || !rankBucket(optionText(option)) || compactRankText(optionText(option)) === compactTarget));
     const findUsable = (test) => usable.find(({ option }) => test(option))?.index ?? -1;
 
     let index = findUsable((option) => optionValue(option) === target);
@@ -2391,6 +2394,10 @@
   }
 
   const RANK_WORD = /排名|名次|(?<![a-z])rank(?:ing)?(?![a-z])/i;
+  function compactRankText(text) {
+    return String(text ?? "").normalize("NFKC").replace(/\s/g, "").toLowerCase();
+  }
+
   function isRankField(field) {
     return [field?.label, field?.ariaLabel, field?.placeholder].some(text => RANK_WORD.test(text));
   }
@@ -2420,12 +2427,16 @@
 
   function rankChoice(field, options, value) {
     if (!isRankField(field)) return null;
+    // 已选出的档位再次经过控件层时保留原文，不能把「前10%」按第 10 百分位缩窄成「5%-10%」。
+    const target = compactRankText(value);
+    const labels = options.filter(option => !isPlaceholderOption(option))
+      .map(option => String(typeof option === "object" ? option?.text ?? "" : option).trim());
+    const exact = labels.find(text => compactRankText(text) === target);
+    if (exact) return exact;
     const percent = rankPercent(value);
     if (percent === null) return null;
     let best = null, width = Infinity;
-    for (const option of options) {
-      if (isPlaceholderOption(option)) continue;
-      const text = String(typeof option === "object" ? option?.text ?? "" : option).trim();
+    for (const text of labels) {
       const bucket = rankBucket(text);
       if (!bucket) continue;
       const { low, high, strict } = bucket;
@@ -2485,7 +2496,7 @@
       ariaLabel: attr("aria-label"), inputType: "select", options }, value);
   }
 
-  const CONSENT = /(?:本人|我)(?:承诺|声明|保证|授权|同意|确认.*真实)|隐私(?:政策|条款|声明|协议)|已阅读|阅读并同意|同意.*(?:声明|协议|条款|政策|授权|发送|接收|收集|使用|处理)|声明条款|个人信息保护|授权声明|真实性声明|承诺书|用户协议|^(?:同意|声明|承诺)$|iagree|privacy(?:policy|notice)|terms(?:ofuse|andconditions)|consent/i;
+  const CONSENT = /(?:本人|我)(?:承诺|声明|保证|授权|确认.*真实)|隐私(?:政策|条款|声明|协议)|已阅读|阅读并同意|同意.*(?:声明|协议|条款|政策|授权|发送|接收|收集|使用|处理)|声明条款|个人信息保护|授权声明|真实性声明|承诺书|用户协议|^(?:同意|声明|承诺)$|iagree|privacy(?:policy|notice)|terms(?:ofuse|andconditions)|consent/i;
   function isConsentCheckbox(field) {
     return field?.inputType === "checkbox" && [field.label, field.ariaLabel, field.placeholder, field.name, field.idAttr]
       .some(text => CONSENT.test(normalizeText(text)));

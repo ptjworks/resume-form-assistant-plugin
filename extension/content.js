@@ -4724,15 +4724,16 @@
       // #727 只在页面显示的确实是证件带出的值时区分资料一致和冲突。空白、无关选项仍按原规则复核。
       const idDerivedShown = (entry, meta, value) => {
         const helpers = self.ResumeProAIHelpers;
-        const semantic = helpers.inferFieldSemantic(meta);
+        const semantic = helpers?.inferFieldSemantic?.(meta);
+        if (!semantic) return "";
         if (semantic === "birth_date" && ownBirth.date && showsCarried(entry, ownBirth.date)) {
           return sameDateAsPage(value, ownBirth.date) || showsCarried(entry, value) ? "same" : "other";
         }
-        if (semantic !== "gender" || entry.kind !== "radio" || !helpers.personReferenceFits(meta, {})) return "";
+        if (semantic !== "gender" || entry.kind !== "radio" || !helpers.personReferenceFits?.(meta, {})) return "";
         const genders = new Set();
         for (const item of verifiedControls) {
           if (item.recheckFailed || helpers.inferFieldSemantic(item.fieldMeta) !== "id_number"
-            || !helpers.personReferenceFits(item.fieldMeta, {}) || helpers.idNumberInfo(item.value)?.kind !== "resident"
+            || !helpers.personReferenceFits(item.fieldMeta, {}) || helpers.idNumberInfo?.(item.value)?.kind !== "resident"
             || !isFieldBindingCurrent(item.element) || !showsCarried(item.element, item.value)) continue;
           const digit = String(item.value).replace(/\s/g, "")[16];
           genders.add(Number(digit) % 2 ? "男" : "女");
@@ -5450,7 +5451,7 @@
         }
         const fieldMeta = fieldMetaMap.get(match.fieldId);
         if (fieldMeta?.inputType === "checkbox" && !match.blocked) {
-          const value = self.ResumeProAIHelpers.checkboxValue(fieldMeta, match.value);
+          const value = self.ResumeProAIHelpers?.checkboxValue?.(fieldMeta, match.value) ?? "";
           if (value === "") continue;
           match.value = value;
         }
