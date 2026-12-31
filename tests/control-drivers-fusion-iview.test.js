@@ -574,6 +574,87 @@ test("Bug #1: Fusion dismissal inside a modal dialog never presses Escape or cli
   assert.ok(insideDialogClicks >= 1, "dismissed via inert spot inside the modal dialog");
 });
 
+test("Bug #1 (A4/B2): Fusion dismissal inside a modal dialog with no inert interior pressSpot never clicks the dialog backdrop itself", async (t) => {
+  const dom = new JSDOM(`<div role="dialog" aria-modal="true" id="modal">
+    <label id="interactive-wrap">
+      <div class="next-month-picker"><span class="next-input"><input id="grad" placeholder="请选择月份" readonly value=""></span></div>
+    </label>
+  </div>`, { runScripts: "outside-only", url: "https://jobs.example.test/apply" });
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  const doc = w.document;
+  const modal = doc.getElementById("modal");
+  const root = doc.querySelector(".next-month-picker");
+  const gradInput = doc.getElementById("grad");
+  const overlay = doc.createElement("div");
+  overlay.className = "next-overlay-wrapper opened";
+  overlay.innerHTML = `<div class="next-overlay-inner expandInDown next-month-picker-body"></div>`;
+  doc.body.append(overlay);
+
+  let backdropClicks = 0;
+  let bodyClicks = 0;
+  let escCount = 0;
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) backdropClicks += 1;
+  });
+  doc.addEventListener("click", (e) => {
+    if (e.target === doc.body) bodyClicks += 1;
+  });
+  doc.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") escCount += 1;
+  });
+
+  const ctx = {};
+  const h = {
+    visible: (el) => Boolean(el?.isConnected && !el.closest("[hidden]")),
+    stop: () => "",
+    waitUntil: async () => ({ reason: "verification_timeout" })
+  };
+
+  // Case A: pressSpot returns dialog itself (the only non-interactive ancestor).
+  await fusionDriver.cleanup({ root }, {
+    ctx,
+    el: gradInput,
+    layer: overlay,
+    h,
+    deps: {
+      dialogOf: () => modal,
+      pressSpot: () => modal,
+      popupLeaveMs: 20,
+      escLeaveMs: 20
+    }
+  });
+  // Case B: deps.dialogOf omitted — fallback detects [role="dialog"] and does not press Escape or click backdrop.
+  await fusionDriver.cleanup({ root }, {
+    ctx,
+    el: gradInput,
+    layer: overlay,
+    h,
+    deps: { popupLeaveMs: 20, escLeaveMs: 20 }
+  });
+
+  assert.equal(backdropClicks, 0, "must never click the modal dialog backdrop element itself");
+  assert.equal(bodyClicks, 0, "must never click document.body outside the modal dialog");
+  assert.equal(escCount, 0, "must never dispatch Escape inside a modal dialog");
+});
+
+test("DI safety (A1/B1): initCustomControls works safely when invoked without injected drivers", async (t) => {
+  const { initCustomControls } = await import("../src/controls/legacy/custom-controls.js");
+  const dom = new JSDOM(`<form><div class="plain-select"><input id="in" readonly></div></form>`, {
+    runScripts: "outside-only",
+    url: "https://jobs.example.test/apply"
+  });
+  t.after(() => dom.window.close());
+  const scope = { ResumeProIsBossCampus: () => false };
+  initCustomControls(scope);
+  const input = dom.window.document.getElementById("in");
+  const target = { kind: "element", element: input, root: input.parentElement, controlKind: "custom-select" };
+  assert.equal(scope.ResumeProCustomControls.describe(target).library, "generic");
+  assert.equal(scope.ResumeProCustomControls.visiblePopups(target, () => true) instanceof Set, true);
+  assert.deepEqual(await scope.ResumeProCustomControls.pickFusionDate({ el: input, entry: target }, "2024-06", {}), { reason: "unsupported_control" });
+  assert.deepEqual(await scope.ResumeProCustomControls.pickFusionRange({ el: input, entry: target }, [], [input], {}), { reason: "unsupported_control" });
+});
+
 // ---------------------------------------------------------------------------
 // 6. Bug #2 regression: view-design non-filterable <i-select> end-to-end
 // ---------------------------------------------------------------------------

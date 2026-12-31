@@ -23,7 +23,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     FUSION_OPTION_LABEL_SELECTOR = '',
     FUSION_OPTION_SELECTOR = '',
     FUSION_POPUP_SHELL = '',
-    dismissFusionLayer,
+    dismissFusionLayer = async () => {},
     fusionAutoComplete = () => false,
     fusionConfirmButton = () => null,
     fusionDatePanel = () => null,
@@ -38,8 +38,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     fusionTrigger = info => info.root,
     isFusionSrOnly = () => false,
     parseFusionCalendarView = parseCalendarView,
-    pickFusionDate: runPickFusionDate,
-    pickFusionRange: runPickFusionRange
+    pickFusionDate: runPickFusionDate = async () => ({ reason: 'unsupported_control' }),
+    pickFusionRange: runPickFusionRange = async () => ({ reason: 'unsupported_control' })
   } = drivers.fusion || {};
   const {
     IVIEW_CALENDAR_CELL = '',
@@ -57,7 +57,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     iviewSelectedTexts = () => [],
     iviewSelection = () => null,
     parseIviewCalendarView = parseCalendarView,
-    pickIviewDate: runPickIviewDate
+    pickIviewDate: runPickIviewDate = async () => ({ reason: 'unsupported_control' })
   } = drivers.iview || {};
   const joinSelectors = (...parts) => parts.filter(Boolean).join(', ');
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
@@ -270,7 +270,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     const bossTrigger = triggers?.length === 1 ? triggers[0] : null;
     if (bossTrigger) return { el, root: boss, combo: bossTrigger, library: 'boss', cascade: false,
       multiple: boss.classList.contains('ui-select-multiple') };
-    const iviewDet = el ? iviewDriver.detect(el, { includeDisabled: true }) : null;
+    const iviewDet = el ? iviewDriver?.detect?.(el, { includeDisabled: true }) : null;
     if (iviewDet && iviewDet.kind !== 'date') {
       return {
         el,
@@ -281,7 +281,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         multiple: iviewDet.multiple
       };
     }
-    const fusionDet = el ? fusionDriver.detect(el, { includeDisabled: true, fusionDateSelector: '' }) : null;
+    const fusionDet = el ? fusionDriver?.detect?.(el, { includeDisabled: true, fusionDateSelector: '' }) : null;
     if (fusionDet && fusionDet.kind !== 'date') {
       const fRoot = fusionDet.root;
       const fCombo = fRoot.matches('[role="combobox"]') ? fRoot : fRoot.querySelector('[role="combobox"]') || el;
@@ -549,8 +549,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   // #301 点开之前就看得见的浮层：上一个下拉、联想框、日历没收起或正在退场的那一块（#417 智联、hotjob）。
   // 下一个控件认弹层时跳过它们（见 staleLayer）。组件库的弹层外壳按类名认；别的按类名里的词认，并且自己浮在页面上、里面有字
   // （网页放所有弹层的空外壳不算，不然里面新画的弹层也会被跳过）。
-  const FLOATING = '.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown'
-    + `, ${IVIEW_FLOATING_LAYERS}, ${MOKA_MENU}, ${UD_DROPDOWN}, ${FUSION_FLOATING_LAYERS}`;
+  const FLOATING = joinSelectors('.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown',
+    IVIEW_FLOATING_LAYERS, MOKA_MENU, UD_DROPDOWN, FUSION_FLOATING_LAYERS);
   const FLOATING_WORDS = ['popper', 'popover', 'popup', 'dropdown', 'picker-panel', 'suggest', 'calendar', 'datepicker', 'date-picker']
     .map(word => `[class*="${word}" i]`).join(', ');
   // 只按类名里的词认出的浮层，记下时里面有哪些元素（见 staleLayer）。一块里超过这么多的不记，按装着就算旧的。
@@ -944,7 +944,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         ? { ...item, disabled: true } : item);
     }
     return nodes.map(node => {
-      const label = node.querySelector(antd(node, `.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, ${FUSION_OPTION_LABEL_SELECTOR}`)) || node;
+      const label = node.querySelector(antd(node, joinSelectors('.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label', FUSION_OPTION_LABEL_SELECTOR))) || node;
       const text = info.library === 'aria' && info.cascade ? trim(node.getAttribute('aria-label') || Array.from(node.childNodes)
         .filter(child => child.nodeType !== 1 || !child.matches('[role="group"]')).map(child => child.textContent).join(' ')) : trim(label.textContent);
       return { node, text, value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
@@ -1640,7 +1640,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   // 收起日历：在框上按 Esc（Element 收到后不往外传），没收再在页面空白处按下、松开（不派发 click）。
   // 框在对话框、抽屉里：不按 Esc，只在对话框里、框旁边按下、松开，和 run 失败时收起弹层一样。
   async function leaveCalendar(ctx, el, root, layer, h) {
-    if (fusionDriver.matchesPopup(layer) || fusionDriver.detect(root, { includeDisabled: true })) {
+    if (fusionDriver?.matchesPopup?.(layer) || fusionDriver?.detect?.(root, { includeDisabled: true })) {
       return await dismissFusionLayer(ctx, el, root, layer, h, driverDeps());
     }
     const doc = el.ownerDocument, gone = () => fusionLayerClosed(layer, h);
@@ -1703,7 +1703,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   async function perform(ctx, raw, h, state) {
     const info = describe(ctx.entry);
     state.info = info;
-    const iviewPicker = ctx.kind === 'date' && info.el?.closest(IVIEW_DATE_PICKER);
+    const iviewPicker = ctx.kind === 'date' && IVIEW_DATE_PICKER && info.el?.closest(IVIEW_DATE_PICKER);
     if (iviewPicker) {
       info.root = iviewPicker;
       info.library = 'iview';

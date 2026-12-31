@@ -44,7 +44,14 @@
     return outcome?.status === "matched" ? outcome : null;
   }
   function dateDetectEnv() {
-    return { fusionDateSelector: getHelpers()?.FUSION_DATE_PICKER_SELECTOR || "" };
+    const helpers = getHelpers();
+    // Preserve P0-2 late-loading contract (tests/semantic-negative.test.js):
+    // do not classify Fusion date pickers before ai-helpers.js loads; once loaded,
+    // fall back to fusionDriver's built-in selector if FUSION_DATE_PICKER_SELECTOR is unset.
+    if (!helpers) return { fusionDateSelector: "" };
+    return helpers.FUSION_DATE_PICKER_SELECTOR
+      ? { fusionDateSelector: helpers.FUSION_DATE_PICKER_SELECTOR }
+      : {};
   }
   const datePickerSelector = () => getHelpers()?.DATE_PICKER_SELECTOR ?? ".ant-picker, .el-date-editor, [class*='date-picker']";
   const SELECT_TOKEN = /(?:^|[-_])(?:select|selector|cascader|combobox|combo|dropdown|autocomplete|treeselect|multiselect|picker)(?:$|[-_])/i;

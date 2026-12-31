@@ -342,13 +342,17 @@ export async function dismissFusionLayer(ctx, el, root, layer, h, deps = {}) {
   if (!doc) return;
   const escLeaveMs = deps.escLeaveMs ?? 600;
   const popupLeaveMs = deps.popupLeaveMs ?? 1000;
-  const dialog = typeof deps.dialogOf === "function" ? deps.dialogOf(root) : null;
+  const dialog = typeof deps.dialogOf === "function"
+    ? deps.dialogOf(root)
+    : safeClosest(root, 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
 
   if (dialog) {
     const pickSpot = () => {
       const candidate = typeof deps.pressSpot === "function" ? deps.pressSpot(root, dialog) : null;
-      if (candidate && (!layer || !layer.contains(candidate)) && isInertOutsideTarget(candidate)) return candidate;
-      return isInertOutsideTarget(dialog) && (!layer || !layer.contains(dialog)) ? dialog : null;
+      if (candidate && candidate !== dialog && (!layer || !layer.contains(candidate)) && isInertOutsideTarget(candidate)) {
+        return candidate;
+      }
+      return null;
     };
     const spot = pickSpot();
     if (spot) {

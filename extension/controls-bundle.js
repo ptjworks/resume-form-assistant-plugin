@@ -236,7 +236,8 @@
       FUSION_OPTION_LABEL_SELECTOR: FUSION_OPTION_LABEL_SELECTOR2 = "",
       FUSION_OPTION_SELECTOR: FUSION_OPTION_SELECTOR2 = "",
       FUSION_POPUP_SHELL: FUSION_POPUP_SHELL2 = "",
-      dismissFusionLayer: dismissFusionLayer2,
+      dismissFusionLayer: dismissFusionLayer2 = async () => {
+      },
       fusionAutoComplete: fusionAutoComplete2 = () => false,
       fusionConfirmButton: fusionConfirmButton2 = () => null,
       fusionDatePanel: fusionDatePanel2 = () => null,
@@ -251,8 +252,8 @@
       fusionTrigger: fusionTrigger2 = (info) => info.root,
       isFusionSrOnly: isFusionSrOnly2 = () => false,
       parseFusionCalendarView: parseFusionCalendarView2 = parseCalendarView,
-      pickFusionDate: runPickFusionDate,
-      pickFusionRange: runPickFusionRange
+      pickFusionDate: runPickFusionDate = async () => ({ reason: "unsupported_control" }),
+      pickFusionRange: runPickFusionRange = async () => ({ reason: "unsupported_control" })
     } = drivers2.fusion || {};
     const {
       IVIEW_CALENDAR_CELL: IVIEW_CALENDAR_CELL2 = "",
@@ -270,7 +271,7 @@
       iviewSelectedTexts: iviewSelectedTexts2 = () => [],
       iviewSelection: iviewSelection2 = () => null,
       parseIviewCalendarView: parseIviewCalendarView2 = parseCalendarView,
-      pickIviewDate: runPickIviewDate
+      pickIviewDate: runPickIviewDate = async () => ({ reason: "unsupported_control" })
     } = drivers2.iview || {};
     const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
@@ -447,7 +448,7 @@
         cascade: false,
         multiple: boss.classList.contains("ui-select-multiple")
       };
-      const iviewDet = el ? iviewDriver3.detect(el, { includeDisabled: true }) : null;
+      const iviewDet = el ? iviewDriver3?.detect?.(el, { includeDisabled: true }) : null;
       if (iviewDet && iviewDet.kind !== "date") {
         return {
           el,
@@ -458,7 +459,7 @@
           multiple: iviewDet.multiple
         };
       }
-      const fusionDet = el ? fusionDriver3.detect(el, { includeDisabled: true, fusionDateSelector: "" }) : null;
+      const fusionDet = el ? fusionDriver3?.detect?.(el, { includeDisabled: true, fusionDateSelector: "" }) : null;
       if (fusionDet && fusionDet.kind !== "date") {
         const fRoot = fusionDet.root;
         const fCombo = fRoot.matches('[role="combobox"]') ? fRoot : fRoot.querySelector('[role="combobox"]') || el;
@@ -658,7 +659,13 @@
       const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup))).filter((node) => visible(node) && !fusionOverlayClosing2(node));
       return all.filter((node) => !all.some((other) => other !== node && other.contains(node)));
     }
-    const FLOATING = `.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown, ${IVIEW_FLOATING_LAYERS2}, ${MOKA_MENU}, ${UD_DROPDOWN}, ${FUSION_FLOATING_LAYERS2}`;
+    const FLOATING = joinSelectors(
+      ".el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown",
+      IVIEW_FLOATING_LAYERS2,
+      MOKA_MENU,
+      UD_DROPDOWN,
+      FUSION_FLOATING_LAYERS2
+    );
     const FLOATING_WORDS = ["popper", "popover", "popup", "dropdown", "picker-panel", "suggest", "calendar", "datepicker", "date-picker"].map((word) => `[class*="${word}" i]`).join(", ");
     const layerNodes = /* @__PURE__ */ new WeakMap();
     const LAYER_NODES_MAX = 5e3;
@@ -973,7 +980,7 @@
         return mapped.map((item) => !item.leaf && !item.disabled && leafTexts.has(trim(item.text)) ? { ...item, disabled: true } : item);
       }
       return nodes.map((node) => {
-        const label = node.querySelector(antd(node, `.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, ${FUSION_OPTION_LABEL_SELECTOR2}`)) || node;
+        const label = node.querySelector(antd(node, joinSelectors(".ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label", FUSION_OPTION_LABEL_SELECTOR2))) || node;
         const text = info.library === "aria" && info.cascade ? trim(node.getAttribute("aria-label") || Array.from(node.childNodes).filter((child) => child.nodeType !== 1 || !child.matches('[role="group"]')).map((child) => child.textContent).join(" ")) : trim(label.textContent);
         return {
           node,
@@ -1601,7 +1608,7 @@
       return Boolean(layer?.isConnected && h.visible(layer));
     }
     async function leaveCalendar(ctx, el, root, layer, h) {
-      if (fusionDriver3.matchesPopup(layer) || fusionDriver3.detect(root, { includeDisabled: true })) {
+      if (fusionDriver3?.matchesPopup?.(layer) || fusionDriver3?.detect?.(root, { includeDisabled: true })) {
         return await dismissFusionLayer2(ctx, el, root, layer, h, driverDeps());
       }
       const doc = el.ownerDocument, gone = () => fusionLayerClosed2(layer, h);
@@ -1654,7 +1661,7 @@
     async function perform(ctx, raw, h, state) {
       const info = describe(ctx.entry);
       state.info = info;
-      const iviewPicker = ctx.kind === "date" && info.el?.closest(IVIEW_DATE_PICKER2);
+      const iviewPicker = ctx.kind === "date" && IVIEW_DATE_PICKER2 && info.el?.closest(IVIEW_DATE_PICKER2);
       if (iviewPicker) {
         info.root = iviewPicker;
         info.library = "iview";
@@ -5850,12 +5857,14 @@
     if (!doc) return;
     const escLeaveMs = deps.escLeaveMs ?? 600;
     const popupLeaveMs = deps.popupLeaveMs ?? 1e3;
-    const dialog = typeof deps.dialogOf === "function" ? deps.dialogOf(root) : null;
+    const dialog = typeof deps.dialogOf === "function" ? deps.dialogOf(root) : safeClosest(root, 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
     if (dialog) {
       const pickSpot = () => {
         const candidate = typeof deps.pressSpot === "function" ? deps.pressSpot(root, dialog) : null;
-        if (candidate && (!layer || !layer.contains(candidate)) && isInertOutsideTarget(candidate)) return candidate;
-        return isInertOutsideTarget(dialog) && (!layer || !layer.contains(dialog)) ? dialog : null;
+        if (candidate && candidate !== dialog && (!layer || !layer.contains(candidate)) && isInertOutsideTarget(candidate)) {
+          return candidate;
+        }
+        return null;
       };
       const spot = pickSpot();
       if (spot) {
