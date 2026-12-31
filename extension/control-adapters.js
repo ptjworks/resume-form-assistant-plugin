@@ -8,7 +8,7 @@
   // #301 与 field-scan.js 一致的「至今」复选框词表及查找上限：结束时间日历不支持「至今」时自动联动同组唯一复选框。
   const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
   const MAX_PRESENT_SCOPE_DEPTH = 8;
-  const PRESENT_DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger";
+  const PRESENT_DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-range-picker2, .next-range-picker2-trigger";
   const PRESENT_EXTRA_DATE_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker, .ant-calendar-picker, .ant-date-picker-period-month";
   const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
   const PRESENT_DATE_TYPES = new Set(['date', 'month', 'datetime-local', 'time', 'week']);
@@ -1315,7 +1315,7 @@
       return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
     }
     // 页面上开着的日期弹层（antd 4/5、antd 3、Element、Fusion）：开着时框里的字可能还没提交。
-    const CALENDAR_LAYERS = '.ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper';
+    const CALENDAR_LAYERS = '.ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body';
     const isFusionClosing = node => Boolean(node?.closest?.('.next-overlay-wrapper:not(.opened)')
       || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.('.next-overlay-inner') ? node : node?.closest?.('.next-overlay-inner'))?.getAttribute?.('class') || '')));
     async function operateRange(ctx, raw, boxes) {

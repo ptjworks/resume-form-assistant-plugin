@@ -32,7 +32,7 @@
   const POPUP_TOKEN = /[-_](?:dropdown|popper|popover|popup)(?:[-_]?(?:menu|panel|content|wrapper|list|inner))?$|^(?:dropdown-menu|popper|popover)$/i;
   // #301 简道云表单的日期框：.fx-form-datetime 里的 .x-datetime（类名不带 date-picker）。
   // #785 Fusion（@alifd/next）的区间/月/年选择器类名不带 date-，单独列出以免落入 SELECT_TOKEN 的 picker 分支。
-  const FUSION_DATE_PICKER = ".next-date-picker, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-date-picker2";
+  const FUSION_DATE_PICKER = ".next-date-picker, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-date-picker2, .next-range-picker2, .next-range-picker2-trigger";
   const DATE_PICKER_SELECTOR = `.ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, ${FUSION_DATE_PICKER}`;
   const SELECT_TOKEN = /(?:^|[-_])(?:select|selector|cascader|combobox|combo|dropdown|autocomplete|treeselect|multiselect|picker)(?:$|[-_])/i;
   // #269 只有类名、没有别的信号时，只认明确是选择框的词（北森 phoenix-select、Moka sd-Select）；

@@ -20,7 +20,7 @@
   const trim = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   function shown(node) {
     for(let current=node;current;current=current.parentElement){
-      if(current.hidden || current.getAttribute('aria-hidden')==='true') return false;
+      if(current.hidden || current.getAttribute('aria-hidden')==='true' || current.classList?.contains('next-sr-only')) return false;
       const css=current.ownerDocument.defaultView.getComputedStyle(current);
       if(css.display==='none' || css.visibility==='hidden') return false;
     }
@@ -283,10 +283,19 @@
       const value = el?.tagName === 'INPUT' && el.readOnly ? trim(el.value) : '';
       return value && !scope.ResumeProAIHelpers?.isPlaceholderOption(value) ? [value] : [];
     }
-    if (!shown(box)) return [];
+    // 外层容器临时折叠或隐藏时，组件根内未被自身隐藏的已选值（:scope > em 等）仍应读出，避免误判为空。
+    const locallyShown = node => {
+      for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
+        if (current.hidden || current.getAttribute?.('aria-hidden') === 'true' || current.classList?.contains('next-sr-only')) return false;
+        const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+        if (css && (css.display === 'none' || css.visibility === 'hidden')) return false;
+      }
+      return true;
+    };
+    if (!locallyShown(box)) return [];
     const skip = '.next-sr-only, .next-select-placeholder, .next-select-trigger-search, input';
     const ems = Array.from(box.querySelectorAll(':scope > em'))
-      .filter(node => shown(node) && !node.closest(skip))
+      .filter(node => locallyShown(node) && !node.closest(skip))
       .map(node => trim(node.textContent)).filter(Boolean);
     if (ems.length) return ems;
     const parts = [];
@@ -294,11 +303,11 @@
       if (child.nodeType === 3) {
         const chunk = trim(child.data);
         if (chunk) parts.push(chunk);
-      } else if (child.nodeType === 1 && !child.matches(`${skip}, .next-icon`) && shown(child)) {
+      } else if (child.nodeType === 1 && !child.matches(`${skip}, .next-icon`) && locallyShown(child)) {
         const walker = box.ownerDocument.createTreeWalker(child, 4);
         for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
           const parent = textNode.parentElement;
-          if (parent && !parent.closest(`${skip}, .next-icon`) && shown(parent)) {
+          if (parent && !parent.closest(`${skip}, .next-icon`) && locallyShown(parent)) {
             const chunk = trim(textNode.data);
             if (chunk) parts.push(chunk);
           }
@@ -501,7 +510,7 @@
   // 下一个控件认弹层时跳过它们（见 staleLayer）。组件库的弹层外壳按类名认；别的按类名里的词认，并且自己浮在页面上、里面有字
   // （网页放所有弹层的空外壳不算，不然里面新画的弹层也会被跳过）。
   const FLOATING = '.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown'
-    + `, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper`;
+    + `, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body`;
   const FLOATING_WORDS = ['popper', 'popover', 'popup', 'dropdown', 'picker-panel', 'suggest', 'calendar', 'datepicker', 'date-picker']
     .map(word => `[class*="${word}" i]`).join(', ');
   // 只按类名里的词认出的浮层，记下时里面有哪些元素（见 staleLayer）。一块里超过这么多的不记，按装着就算旧的。
@@ -1170,10 +1179,10 @@
       return false;
     };
     const buttons = Array.from(layer.querySelectorAll('[class]')).filter(el => h.visible(el) && !inCell(el)).map(el => {
-      // #785 Fusion 组件类名前缀都是 next-（next-calendar-panel-header-year-btn、next-month-picker-panel），先去掉词首组件前缀再认翻页方向；
+      // #785 Fusion 组件类名前缀都是 next-（next-calendar-panel-header-year-btn、next-calendar2-header-prev-btn、next-month-picker-panel），先去掉词首组件前缀再认翻页方向；
       // 不能用 \b，否则会把 ivu-date-picker-next-btn-arrow 里中间的 -next-btn 误删。
       const cls = String(el.getAttribute('class')).toLowerCase()
-        .replace(/(?:^|\s)next-(?=(?:calendar|date|month-picker|year-picker|range-picker|overlay|btn|icon|input|panel)\b)/g, ' ');
+        .replace(/(?:^|\s)next-(?=(?:calendar2?|date(?:-picker2?)?|month-picker|year-picker|range-picker2?|overlay|btn|icon|input|panel)\b)/g, ' ');
       const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
       const level = /year|decade|super|d-arrow|double/.test(cls) ? 'year' : /month|arrow/.test(cls) ? 'month' : '';
       // 上下月的灰格也常叫 prev-month / next-month，不是翻页按钮。
@@ -1588,7 +1597,7 @@
     return { accepted, dayDefaulted };
   }
   // #785 Fusion（@alifd/next）日期/月/年与区间日期选择器。
-  const FUSION_DATE_PANELS = '.next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper';
+  const FUSION_DATE_PANELS = '.next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body';
   function fusionDatePanel(info, h) {
     const doc = info.el.ownerDocument;
     const layers = Array.from(doc.querySelectorAll(FUSION_DATE_PANELS))
@@ -1598,12 +1607,12 @@
     if (outer.length > 1) return null;
     const overlays = Array.from(doc.querySelectorAll('.next-overlay-inner, .next-overlay-wrapper')).filter(node =>
       h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info) && !node.contains(info.root)
-      && Boolean(node.querySelector('.next-calendar, .next-calendar2, .next-date-picker-panel-input, .next-month-picker-panel-input, .next-year-picker-panel-input, .next-range-picker-panel-input')));
+      && Boolean(node.querySelector('.next-calendar, .next-calendar2, .next-date-picker-panel-input, .next-month-picker-panel-input, .next-year-picker-panel-input, .next-range-picker-panel-input, .next-date-picker2-panel-input, .next-range-picker2-panel-input')));
     const outerOverlays = overlays.filter(node => !overlays.some(other => other !== node && other.contains(node)));
     return outerOverlays.length === 1 ? outerOverlays[0] : null;
   }
   function fusionConfirmButton(layer, h) {
-    const footer = layer.querySelector('.next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer');
+    const footer = layer.querySelector('.next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer, .next-range-picker2-footer');
     if (!footer || !h.visible(footer)) return null;
     const buttons = Array.from(footer.querySelectorAll('button, [role="button"]')).filter(btn =>
       h.visible(btn) && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'
@@ -1615,8 +1624,17 @@
     if (/^y{4}\s*[-/.]\s*m{1,2}\s*[-/.]\s*d{1,2}$/i.test(ph)) return 'date';
     if (/^y{4}\s*[-/.]\s*m{1,2}$/i.test(ph)) return 'month';
     if (/^y{4}$/i.test(ph)) return 'year';
-    if (root?.matches?.('.next-year-picker') || layer?.matches?.('.next-year-picker-body, .next-year-picker-panel')) return 'year';
-    if (root?.matches?.('.next-month-picker') || layer?.matches?.('.next-month-picker-body, .next-month-picker-panel') || hintMode === 'month') return 'month';
+    const hasShown = selector => Boolean(layer && Array.from(layer.querySelectorAll(selector)).some(shown));
+    if (hintMode === 'year'
+      || root?.matches?.('.next-year-picker, .next-date-picker2-year')
+      || layer?.matches?.('.next-year-picker-body, .next-year-picker-panel')
+      || hasShown('.next-calendar2-panel-year')) return 'year';
+    if (hintMode === 'month'
+      || root?.matches?.('.next-month-picker, .next-date-picker2-month')
+      || layer?.matches?.('.next-month-picker-body, .next-month-picker-panel')
+      || hasShown('.next-calendar2-panel-month')) return 'month';
+    if (/选择?年(?:份)?$|^\s*year\s*$/i.test(ph)) return 'year';
+    if (/选择?月(?:份)?$|年月|^\s*month\s*$/i.test(ph)) return 'month';
     return 'date';
   }
   function formatFusionDate(date, mode, placeholder = '') {
@@ -1671,6 +1689,15 @@
     h.write(input, formatted, ctx); h.input(input);
     await fusionYield(30);
     const afterWrite = h.stop(ctx, true); if (afterWrite) return afterWrite;
+    if (input.isConnected && !fusionOverlayClosing(input) && trim(input.value) !== trim(formatted)) {
+      ensureFocus(input, h);
+      await fusionYield(30);
+      const afterRetryFocus = h.stop(ctx, true); if (afterRetryFocus) return afterRetryFocus;
+      if (!input.isConnected) return 'element_disconnected';
+      h.write(input, formatted, ctx); h.input(input);
+      await fusionYield(30);
+      const afterRetryWrite = h.stop(ctx, true); if (afterRetryWrite) return afterRetryWrite;
+    }
     if (input.isConnected && !fusionOverlayClosing(input)) {
       pressEnter(input);
       await fusionYield(30);
@@ -1768,15 +1795,23 @@
       return inputs.length === 2 ? inputs[index] : null;
     };
     if (rangePanelInput(0) && rangePanelInput(1)) {
+      const modes = ['date', 'date'];
       for (let i = 0; i < 2; i += 1) {
         const panelInput = rangePanelInput(i);
         if (!panelInput) return cleanup({ reason: 'element_disconnected' });
         const ph = panelInput.getAttribute('placeholder') || '';
         const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
+        modes[i] = mode;
         const formatted = formatFusionDate(want[i], mode, ph);
         const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
         if (err) return cleanup({ reason: err });
       }
+      const matchesEnd = index => {
+        const mode = modes[index];
+        const date = want[index];
+        const expected = mode === 'year' ? String(date.y) : mode === 'month' ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
+        return shownDate(h.helpers.numericDateText?.(boxes[index].value) ?? boxes[index].value, mode) === expected;
+      };
       const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h), Boolean, 400);
       if (ready.reason && ready.reason !== 'verification_timeout') return cleanup({ reason: ready.reason });
       if (!closed()) {
@@ -1784,20 +1819,16 @@
         if (confirm) {
           const why = h.click(confirm, ctx, true);
           if (why) return cleanup({ reason: why });
-        } else {
-          const matchesEnd = (box, date) => {
-            const ph = box.getAttribute('placeholder') || '';
-            const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
-            const expected = mode === 'year' ? String(date.y) : mode === 'month' ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
-            return shownDate(h.helpers.numericDateText?.(box.value) ?? box.value, mode) === expected;
-          };
-          if (matchesEnd(boxes[0], want[0]) && matchesEnd(boxes[1], want[1])) {
-            await leaveCalendar(ctx, boxes[0], root, layer, h);
-          }
+        } else if (matchesEnd(0) && matchesEnd(1)) {
+          await leaveCalendar(ctx, boxes[0], root, layer, h);
         }
       }
       const done = await h.waitUntil(ctx, doc.documentElement, closed, Boolean);
       if (done.reason) return cleanup({ reason: done.reason === 'verification_timeout' ? 'selection_not_committed' : done.reason });
+      if (!matchesEnd(0) || !matchesEnd(1)) {
+        const settled = await h.waitUntil(ctx, doc.documentElement, () => matchesEnd(0) && matchesEnd(1), Boolean, 100);
+        if (settled.reason) return cleanup({ reason: settled.reason === 'verification_timeout' ? 'selection_not_committed' : settled.reason });
+      }
       return {};
     }
     let outcome;

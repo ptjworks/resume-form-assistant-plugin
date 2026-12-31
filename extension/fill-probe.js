@@ -26,7 +26,7 @@
     ["antd", /^ant-/], ["element", /^el-/], ["arco", /^arco-/], ["iview", /^ivu-/],
     ["semi", /^semi-/], ["vant", /^van-/], ["layui", /^layui-/], ["mui", /^Mui/],
     ["yui", /^yui-ac(?:-|$)/], ["ui5", /^(?:sapM|sapUi|ui5-)/],
-    ["fusion", /^next-(?:select|cascader|date-picker|month-picker|year-picker|range-picker|number-picker|input|form|radio|checkbox|tag|menu|calendar|overlay|dialog|drawer)(?:-|$)/]
+    ["fusion", /^next-(?:select|cascader|date-picker2?|month-picker|year-picker|range-picker2?|number-picker|input|form|radio|checkbox|tag|menu|calendar2?|overlay|dialog|drawer)(?:-|$)/]
   ];
   const TOKEN = /^[a-z][a-z0-9-]{0,23}$/;
   const MAX_ANCESTORS = 4;

@@ -608,3 +608,152 @@ test("#785 real @alifd/next RangePicker (.next-range-picker-body + active input 
   assert.equal(monthEscapes, 1);
   assert.equal(api.check(monthEntry).ok, true);
 });
+
+test("#785 Fusion DatePicker2/Calendar2 prev/next buttons, RangePicker2 scan+fill, footerless rejection, and slow inputing retry", async (t) => {
+  const dom = new JSDOM(`<form>
+    <div class="next-form-item"><div class="next-form-item-label"><label>毕业年月</label></div>
+      <div class="next-form-item-control"><div class="next-date-picker2 next-date-picker2-month"><span class="next-input"><input id="dp2-month" placeholder="请选择月" readonly value=""></span></div></div></div>
+    <div class="next-form-item"><div class="next-form-item-label"><label>在校时间</label></div>
+      <div class="next-form-item-control"><div class="next-range-picker2"><div class="next-range-picker2-trigger">
+        <span class="next-input"><input id="rp2-start" placeholder="开始日期" readonly value=""></span>
+        <span>-</span>
+        <span class="next-input"><input id="rp2-end" placeholder="结束日期" readonly value=""></span>
+      </div></div></div></div>
+    <div class="next-form-item"><div class="next-form-item-label"><label>实习时间</label></div>
+      <div class="next-form-item-control"><div class="next-range-picker"><div class="next-range-picker-trigger">
+        <span class="next-input"><input id="rej-start" placeholder="开始日期" readonly value=""></span>
+        <span>-</span>
+        <span class="next-input"><input id="rej-end" placeholder="结束日期" readonly value=""></span>
+      </div></div></div></div>
+  </form>`, { runScripts: "outside-only" });
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
+    w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  }
+  const scanner = require("../extension/field-scan.js");
+  const visible = (el) => !el.closest("[hidden]");
+  const api = w.ResumeProControls.create({ timeoutMs: 400, settleMs: 35, isVisible: visible });
+  const doc = w.document;
+  const scanned = scanner.scanPage(doc, { isVisible: visible }).controls;
+  assert.deepEqual(scanned.map(({ label, controlKind, pickerType }) => [label, controlKind, pickerType]), [
+    ["毕业年月", "date-picker", "fusion"],
+    ["在校时间（开始）", "date-picker", "fusion"],
+    ["在校时间（结束）", "date-picker", "fusion"],
+    ["实习时间（开始）", "date-picker", "fusion"],
+    ["实习时间（结束）", "date-picker", "fusion"]
+  ]);
+
+  // 1. Calendar2 with next-calendar2-header-prev-btn / next-calendar2-header-next-btn (must not misclassify prev as next).
+  const dp2Month = doc.getElementById("dp2-month");
+  let dp2Overlay = null;
+  let dp2Year = 2026;
+  const renderDp2 = () => {
+    const months = Array.from({ length: 12 }, (_, i) => `<td role="gridcell" class="next-calendar2-cell"><div class="next-calendar2-cell-inner">${i + 1}月</div></td>`);
+    dp2Overlay.innerHTML = `<div class="next-overlay-inner fadeInUp next-date-picker2-wrapper">
+      <div class="next-calendar2 next-calendar2-panel-month">
+        <div class="next-calendar2-header">
+          <button type="button" class="next-calendar2-header-prev-btn next-calendar2-header-year-prev-btn">«</button>
+          <button type="button" class="next-calendar2-header-year-btn">${dp2Year}年</button>
+          <button type="button" class="next-calendar2-header-next-btn next-calendar2-header-year-next-btn">»</button>
+        </div>
+        <table class="next-calendar2-table" role="grid"><tbody>
+          <tr>${months.slice(0, 3).join("")}</tr><tr>${months.slice(3, 6).join("")}</tr>
+          <tr>${months.slice(6, 9).join("")}</tr><tr>${months.slice(9, 12).join("")}</tr>
+        </tbody></table>
+      </div></div>`;
+    dp2Overlay.querySelector(".next-calendar2-header-prev-btn").addEventListener("click", () => { dp2Year -= 1; renderDp2(); });
+    dp2Overlay.querySelector(".next-calendar2-header-next-btn").addEventListener("click", () => { dp2Year += 1; renderDp2(); });
+    dp2Overlay.querySelectorAll(".next-calendar2-cell-inner").forEach((cell, idx) => {
+      cell.addEventListener("click", () => {
+        dp2Month.value = `${dp2Year}-${String(idx + 1).padStart(2, "0")}`;
+        dp2Overlay.remove();
+        dp2Overlay = null;
+      });
+    });
+  };
+  dp2Month.addEventListener("click", () => {
+    if (dp2Overlay) return;
+    dp2Overlay = doc.createElement("div");
+    dp2Overlay.className = "next-overlay-wrapper opened";
+    renderDp2();
+    doc.body.append(dp2Overlay);
+  });
+  const rDp2 = await api.operate({ kind: "element", element: dp2Month, root: scanned[0].root, pickerType: "fusion", binding: scanned[0] }, "2024-06");
+  assert.equal(rDp2.ok, true, JSON.stringify(rDp2));
+  assert.equal(dp2Month.value, "2024-06");
+
+  // 2. RangePicker2 (.next-range-picker2-body) where React resets endInput once during slow inputing switch.
+  const rp2Start = doc.getElementById("rp2-start");
+  const rp2End = doc.getElementById("rp2-end");
+  let rp2Overlay = null;
+  let endWrites = 0;
+  doc.querySelector(".next-range-picker2-trigger").addEventListener("click", () => {
+    if (rp2Overlay) return;
+    let draft = ["", ""];
+    rp2Overlay = doc.createElement("div");
+    rp2Overlay.className = "next-overlay-wrapper opened";
+    rp2Overlay.innerHTML = `<div class="next-overlay-inner fadeInUp next-range-picker2-body">
+      <div class="next-range-picker-panel-input">
+        <span class="next-input next-range-picker-panel-input-start-date"><input placeholder="YYYY-MM-DD" value=""></span>
+        <span class="next-input next-range-picker-panel-input-end-date"><input placeholder="YYYY-MM-DD" value=""></span>
+      </div>
+      <div class="next-range-picker2-footer"><button type="button" class="next-btn next-btn-primary"><span>确定</span></button></div>
+    </div>`;
+    const pStart = rp2Overlay.querySelector(".next-range-picker-panel-input-start-date input");
+    const pEnd = rp2Overlay.querySelector(".next-range-picker-panel-input-end-date input");
+    pStart.addEventListener("keydown", (e) => { if (e.key === "Enter") draft[0] = pStart.value; });
+    pEnd.addEventListener("input", () => {
+      endWrites += 1;
+      if (endWrites === 1) pEnd.value = "";
+    });
+    pEnd.addEventListener("keydown", (e) => { if (e.key === "Enter") draft[1] = pEnd.value; });
+    rp2Overlay.querySelector("button").addEventListener("click", () => {
+      if (draft[0] && draft[1]) {
+        rp2Start.value = draft[0];
+        rp2End.value = draft[1];
+        rp2Overlay.remove();
+        rp2Overlay = null;
+      }
+    });
+    doc.body.append(rp2Overlay);
+  });
+  const rp2StartEntry = { kind: "element", element: rp2Start, root: scanned[1].root, pickerType: "fusion", binding: scanned[1] };
+  const rp2EndEntry = { kind: "element", element: rp2End, root: scanned[2].root, pickerType: "fusion", binding: scanned[2] };
+  const rRp2 = await api.operate(rp2StartEntry, "2020-09-01", { range: { entry: rp2EndEntry, value: "2024-06-01" } });
+  assert.equal(rRp2.ok, true, JSON.stringify(rRp2));
+  assert.equal(endWrites, 2, "retried once after slow inputing reset");
+  assert.equal(rp2Start.value, "2020-09-01");
+  assert.equal(rp2End.value, "2024-06-01");
+
+  // 3. Footerless RangePicker that closes after Enter without committing both ends returns selection_not_committed.
+  const rejStart = doc.getElementById("rej-start");
+  const rejEnd = doc.getElementById("rej-end");
+  let rejOverlay = null;
+  doc.querySelector(".next-range-picker-trigger").addEventListener("click", () => {
+    if (rejOverlay) return;
+    rejOverlay = doc.createElement("div");
+    rejOverlay.className = "next-overlay-wrapper opened";
+    rejOverlay.innerHTML = `<div class="next-overlay-inner fadeInUp next-range-picker-body">
+      <div class="next-range-picker-panel-input">
+        <span class="next-input next-range-picker-panel-input-start-date"><input placeholder="YYYY-MM-DD" value=""></span>
+        <span class="next-input next-range-picker-panel-input-end-date"><input placeholder="YYYY-MM-DD" value=""></span>
+      </div></div>`;
+    const pEnd = rejOverlay.querySelector(".next-range-picker-panel-input-end-date input");
+    pEnd.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        // Closes on Enter, but only commits start (rejecting disabled end date).
+        rejStart.value = "2020-09-01";
+        rejOverlay.remove();
+        rejOverlay = null;
+      }
+    });
+    doc.body.append(rejOverlay);
+  });
+  const rejStartEntry = { kind: "element", element: rejStart, root: scanned[3].root, pickerType: "fusion", binding: scanned[3] };
+  const rejEndEntry = { kind: "element", element: rejEnd, root: scanned[4].root, pickerType: "fusion", binding: scanned[4] };
+  const rRej = await api.operate(rejStartEntry, "2020-09-01", { range: { entry: rejEndEntry, value: "2024-06-01" } });
+  assert.equal(rRej.ok, false);
+  assert.equal(rRej.reason, "selection_not_committed");
+});

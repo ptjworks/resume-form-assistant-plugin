@@ -839,11 +839,13 @@ test('#785 fill-probe and feedback-core recognize fusion library and picker toke
   const dom = new JSDOM(`<form>
     <span class="next-select next-select-single"><input id="s" role="combobox" readonly></span>
     <div class="next-range-picker"><input id="d" placeholder="开始日期"></div>
+    <div class="next-range-picker2"><input id="d2" placeholder="开始日期"></div>
   </form>`);
   t.after(() => dom.window.close());
   const doc = dom.window.document;
   assert.equal(probe.describeControl({ kind: 'element', element: doc.getElementById('s') }).library, 'fusion');
   assert.equal(probe.describeControl({ kind: 'element', element: doc.getElementById('d'), pickerType: 'fusion' }).picker, 'fusion');
+  assert.equal(probe.describeControl({ kind: 'element', element: doc.getElementById('d2'), pickerType: 'fusion' }).library, 'fusion');
   const report = core.fillReport({
     fieldCount: 2,
     probe: { host: 'example.test', frames: { total: 0, crossOrigin: 0, frameInputs: 0 },
@@ -854,4 +856,44 @@ test('#785 fill-probe and feedback-core recognize fusion library and picker toke
   assert.match(report, /^custom_libraries: fusion=1$/m);
   assert.match(report, /^- 起止时间: input\[text\] picker=fusion lib=fusion reason=range_incomplete$/m);
   assert.equal(core.diagnostics(report), report);
+});
+
+test('#785 Fusion .next-sr-only without CSS/aria-hidden is ignored, and hidden outer containers still read :scope > em', (t) => {
+  const dom = new JSDOM(`<form>
+    <span class="next-select next-select-single" id="empty-select">
+      <span class="next-input next-select-inner">
+        <span class="next-select-values">
+          <span class="next-select-placeholder">请选择</span>
+          <span class="next-sr-only">屏幕阅读器提示</span>
+          <span class="next-select-trigger-search"><input role="combobox" readonly value=""></span>
+        </span>
+      </span>
+      <span class="next-sr-only">未选择任何项</span>
+    </span>
+    <div style="display: none" id="collapsed-section">
+      <span class="next-select next-select-single" id="hidden-selected">
+        <span class="next-input next-select-inner">
+          <span class="next-select-values">
+            <em>博士</em>
+            <span class="next-select-trigger-search"><input role="combobox" readonly value=""></span>
+          </span>
+        </span>
+        <span class="next-sr-only">当前选中：博士</span>
+      </span>
+    </div>
+  </form>`, { runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  for (const file of ['ai-helpers.js', 'boss-campus.js', 'custom-controls.js']) {
+    w.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
+  }
+  const emptyRoot = w.document.getElementById('empty-select');
+  const emptyTarget = { kind: 'element', element: emptyRoot.querySelector('input'), root: emptyRoot, controlKind: 'custom-select' };
+  assert.equal(w.ResumeProCustomControls.hasExistingValue(emptyTarget), false);
+  assert.deepEqual(Array.from(w.ResumeProCustomControls.readSelection(emptyTarget).texts), []);
+
+  const hiddenRoot = w.document.getElementById('hidden-selected');
+  const hiddenTarget = { kind: 'element', element: hiddenRoot.querySelector('input'), root: hiddenRoot, controlKind: 'custom-select' };
+  assert.equal(w.ResumeProCustomControls.hasExistingValue(hiddenTarget), true);
+  assert.deepEqual(Array.from(w.ResumeProCustomControls.readSelection(hiddenTarget).texts), ['博士']);
 });
