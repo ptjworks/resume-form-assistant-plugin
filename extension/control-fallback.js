@@ -70,7 +70,7 @@
   const PRESENT = /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i;
 
   const outlineApi = () => scope.ResumeProPageOutline || (typeof require === "function" ? require("./page-outline.js") : null);
-  const customApi = () => scope.ResumeProCustomControls || (typeof require === "function" ? require("./custom-controls.js") : null);
+  const customApi = () => scope.ResumeProCustomControls || (typeof require === "function" ? require("./controls-bundle.js")?.customControls : null);
   const regionsApi = () => scope.ResumeProRegions || (typeof require === "function" ? require("./region-data.js") : null);
 
   const squash = (text) => String(text ?? "").replace(/\s+/g, " ").trim();

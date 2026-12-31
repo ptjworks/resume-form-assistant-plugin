@@ -104,19 +104,27 @@ jobs:
       - name: Install dev dependencies
         run: npm ci
 
+      - name: Check controls bundle
+        run: npm run check:controls
+
       - name: Check JavaScript syntax
         run: |
           set -euo pipefail
           shopt -s globstar nullglob
-          files=(extension/*.js extension/link/**/*.mjs)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "No extension JS/MJS files found to syntax-check." >&2
+          js_files=(extension/*.js)
+          mjs_files=(extension/link/**/*.mjs)
+          if [ "${#js_files[@]}" -eq 0 ]; then
+            echo "No extension/*.js files found to syntax-check." >&2
             exit 1
           fi
-          for file in "${files[@]}"; do
+          if [ "${#mjs_files[@]}" -eq 0 ]; then
+            echo "No extension/link/**/*.mjs files found to syntax-check." >&2
+            exit 1
+          fi
+          for file in "${js_files[@]}" "${mjs_files[@]}"; do
             node --check "$file"
           done
-          echo "Syntax check passed for ${#files[@]} files."
+          echo "Syntax check passed for $((${#js_files[@]} + ${#mjs_files[@]})) extension files."
 
       - name: Reject privileged Supabase credentials in client files
         run: |

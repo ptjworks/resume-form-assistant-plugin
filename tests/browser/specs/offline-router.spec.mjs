@@ -1,23 +1,26 @@
 import { test, expect } from "../harness/fixture-test.mjs";
 
-test("offline-router: blocks and records any unexpected external HTTP request immediately", async ({ offlineHarness }) => {
+test("offline-router: records malformed assets and blocks external requests including non-font CDN traffic", async ({ offlineHarness }) => {
   await offlineHarness.openFixture("/tests/fixtures/control-adapters/date-controls.html");
 
-  const blocked = await offlineHarness.page.evaluate(async () => {
-    try {
-      await fetch("https://unexpected-external.example/leak-check");
-      return false;
-    } catch {
-      return true;
-    }
-  });
+  const { page, routerState } = offlineHarness;
+  const status = await page.evaluate(async () => (await fetch("/extension/%ZZ.js")).status);
+  expect(status).toBe(404);
+  expect(routerState.missingAssets).toMatchObject([{ pathname: "/extension/%ZZ.js", resolved: null }]);
+  routerState.missingAssets.length = 0;
 
-  expect(blocked).toBe(true);
-  expect(offlineHarness.routerState.unexpectedRequests).toHaveLength(1);
-  expect(offlineHarness.routerState.unexpectedRequests[0].url).toBe(
-    "https://unexpected-external.example/leak-check"
-  );
-
-  // Clear the intentionally triggered test probe so teardown clean-network assertion succeeds.
-  offlineHarness.routerState.unexpectedRequests.length = 0;
+  for (const url of ["https://unexpected-external.example/leak-check", "https://i.alicdn.com/script.js"]) {
+    const blocked = await page.evaluate(async (url) => {
+      try {
+        await fetch(url);
+        return false;
+      } catch {
+        return true;
+      }
+    }, url);
+    expect(blocked).toBe(true);
+    expect(routerState.unexpectedRequests).toHaveLength(1);
+    expect(routerState.unexpectedRequests[0].url).toBe(url);
+    routerState.unexpectedRequests.length = 0;
+  }
 });

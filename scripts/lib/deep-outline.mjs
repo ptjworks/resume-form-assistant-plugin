@@ -23,7 +23,7 @@ const profileApi = require("../../extension/profile-fields.js");
 export const DEFAULT_CACHE_DIR = join(tmpdir(), "resume-pro-bench", "cache");
 // 决定大纲的代码。page-outline.js、field-scan.js 依赖 boss-campus.js 与 antd-prefix.js；ai-helpers.js、profile-fields.js 拼脱敏用的资料。
 export const OUTLINE_FILES = ["extension/page-outline.js", "extension/field-scan.js", "extension/antd-prefix.js",
-  "extension/boss-campus.js", "extension/ai-helpers.js", "extension/profile-fields.js", "scripts/lib/deep-outline.mjs"];
+  "extension/boss-campus.js", "extension/controls-bundle.js", "extension/ai-helpers.js", "extension/profile-fields.js", "scripts/lib/deep-outline.mjs"];
 // 大纲缓存的格式；存的东西变了（buildPageOutline 交回的字段）就改这里。
 const FORMAT = "deep-outline-v2";
 

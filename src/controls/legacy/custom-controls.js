@@ -1,6 +1,6 @@
 // DOM-only custom controls. No model-provided selectors, framework internals or
 // page code are executed. The host owns write guards, events, waits and verification.
-(function attachCustomControls(scope) {
+export function initCustomControls(scope) {
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   const ANTD_CASCADERS = '.ant-cascader, .ant-cascader-picker';
   const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
@@ -3963,4 +3963,4 @@
   scope.ResumeProCustomControls = { describe, acceptsFreeText, snapshot, hasExistingValue, pickPeriod, periodShown, readSelection, visiblePopups, optionTarget, isChecked, run, suggest, libraryVersion,
     openLayers, dismissOpened, dialogTrigger, dialogValueMatches, hcAlreadySelected, pickDialog, pickRange, leaveRange, pickBossDate, pickFusionDate, pickFusionRange,
     matchOption: match, sameOption, dismissLayer: leaveCalendar, shownDate, dateTarget, yearOf, monthOf, yearMonthOf };
-})(typeof self !== 'undefined' ? self : globalThis);
+}

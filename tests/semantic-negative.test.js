@@ -13,7 +13,7 @@ function page(t, html, { withHelpers = true, configure } = {}) {
   const load = file => window.eval(fs.readFileSync(path.join(__dirname, "../extension", file), "utf8"));
   if (withHelpers) load("ai-helpers.js");
   configure?.(window.ResumeProAIHelpers);
-  for (const file of ["boss-campus.js", "custom-controls.js", "control-adapters.js", "field-scan.js"]) load(file);
+  for (const file of ["boss-campus.js", "controls-bundle.js", "field-scan.js"]) load(file);
   const doc = window.document;
   const isVisible = el => !el.closest("[hidden]");
   const api = window.ResumeProControls.create({ isVisible, timeoutMs: 200, settleMs: 10 });

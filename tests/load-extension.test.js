@@ -16,8 +16,8 @@ test("getContentScripts reads manifest order and honors exclude without mutating
   const all = getContentScripts();
   assert.ok(all.includes("content.js"));
   assert.ok(all.includes("webmail.js"));
-  assert.ok(all.indexOf("boss-campus.js") < all.indexOf("control-adapters.js"));
-  assert.ok(all.indexOf("control-adapters.js") < all.indexOf("content.js"));
+  assert.ok(all.indexOf("boss-campus.js") < all.indexOf("controls-bundle.js"));
+  assert.ok(all.indexOf("controls-bundle.js") < all.indexOf("content.js"));
 
   all.push("mutated.js");
   assert.ok(!getContentScripts().includes("mutated.js"));
@@ -72,6 +72,27 @@ test("loadControlAdapters loads minimal control adapters into a plain VM context
   assert.equal(typeof scope.ResumeProIsBossCampus, "function");
   assert.equal(typeof scope.ResumeProControls?.create, "function");
   assert.equal(scope.ResumeProCustomControls, undefined);
+  assert.equal(context.ResumeProCustomControls, undefined);
+});
+
+test("the bundle exposes both facades with or without a separate VM self", () => {
+  for (const context of [{}, { self: {} }]) {
+    loadExtensionScripts(context, { scripts: ["boss-campus.js", "controls-bundle.js"] });
+    assert.equal(typeof context.ResumeProCustomControls.describe, "function");
+    assert.equal(typeof context.ResumeProControls.create, "function");
+    if (context.self) {
+      assert.equal(context.ResumeProCustomControls, context.self.ResumeProCustomControls);
+      assert.equal(context.ResumeProControls, context.self.ResumeProControls);
+    }
+  }
+});
+
+test("loadControlAdapters preserves an injected custom controls stub", () => {
+  const stub = { describe() {} };
+  const context = { self: { ResumeProCustomControls: stub } };
+  loadControlAdapters(context);
+  assert.equal(context.self.ResumeProCustomControls, stub);
+  assert.equal(context.ResumeProCustomControls, stub);
 });
 
 test("loadExtensionScripts supports JSDOM instances, VM contexts, prefixOrigin, and onError", (t) => {

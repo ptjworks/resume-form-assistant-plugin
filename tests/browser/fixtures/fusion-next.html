@@ -20,8 +20,7 @@
 <script src="/extension/ai-helpers.js"></script>
 <script src="/extension/antd-prefix.js"></script>
 <script src="/extension/region-data.js"></script>
-<script src="/extension/custom-controls.js"></script>
-<script src="/extension/control-adapters.js"></script>
+<script src="/extension/controls-bundle.js"></script>
 <script src="/extension/field-scan.js"></script>
 <body>
 <h1>Fusion (@alifd/next 1.27.34) — fictitious data, no submission</h1>
@@ -139,7 +138,7 @@ function Demo() {
           value: birthDate,
           onChange: setBirthDate,
           defaultVisibleMonth: () => moment('2000-01-01'),
-          // Workaround until extension/custom-controls.js leaveCalendar() handles Fusion Overlay v1's
+          // Workaround until src/controls/legacy/custom-controls.js leaveCalendar() handles Fusion Overlay v1's
           // 300ms enter animation window (manager.isCurrentOverlay false until onEntered) + click outside listener.
           popupProps: { animation: false },
         })

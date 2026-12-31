@@ -13,6 +13,7 @@ const CORE_CJS_SCRIPTS = [
   "feedback-core.js",
   "ai-helpers.js",
   "antd-prefix.js",
+  "controls-bundle.js",
   "profile-fields.js",
   "resume-data.js",
   "form-agent.js",
@@ -117,6 +118,8 @@ function assertStarted(page) {
   assert.deepEqual(page.thrown, [], "no content script throws at the top level");
   assert.deepEqual(page.missing(), [], "every helper global content.js reads is defined");
   assert.deepEqual(page.rejections, [], "no unhandled rejection");
+  assert.equal(page.win.globalThis.ResumeProControls, page.win.self.ResumeProControls);
+  assert.equal(page.win.globalThis.ResumeProCustomControls, page.win.self.ResumeProCustomControls);
   assert.equal(page.hosts(), 1);
 }
 
@@ -153,6 +156,11 @@ test("#275: the scripts with a CommonJS export still export their api under Node
     assert.equal(typeof api, "object", `${file} exports an object`);
     assert.ok(api && Object.keys(api).length > 0, `${file} exports its api`);
   }
+  const { controls, customControls } = require("../extension/controls-bundle.js");
+  assert.equal(typeof controls.create, "function");
+  assert.equal(typeof customControls.describe, "function");
+  assert.equal(controls, globalThis.ResumeProControls);
+  assert.equal(customControls, globalThis.ResumeProCustomControls);
   assert.equal(typeof require("../extension/sidebar-state.js").normalize, "function");
 });
 
