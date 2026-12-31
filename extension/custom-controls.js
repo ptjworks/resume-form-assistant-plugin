@@ -1170,9 +1170,10 @@
       return false;
     };
     const buttons = Array.from(layer.querySelectorAll('[class]')).filter(el => h.visible(el) && !inCell(el)).map(el => {
-      // #785 Fusion 组件类名前缀都是 next-（next-calendar-panel-header-year-btn、next-month-picker-panel），先去掉组件前缀再认翻页方向。
+      // #785 Fusion 组件类名前缀都是 next-（next-calendar-panel-header-year-btn、next-month-picker-panel），先去掉词首组件前缀再认翻页方向；
+      // 不能用 \b，否则会把 ivu-date-picker-next-btn-arrow 里中间的 -next-btn 误删。
       const cls = String(el.getAttribute('class')).toLowerCase()
-        .replace(/\bnext-(?=(?:calendar|date|month-picker|year-picker|range-picker|overlay|btn|icon|input|panel)\b)/g, '');
+        .replace(/(?:^|\s)next-(?=(?:calendar|date|month-picker|year-picker|range-picker|overlay|btn|icon|input|panel)\b)/g, ' ');
       const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
       const level = /year|decade|super|d-arrow|double/.test(cls) ? 'year' : /month|arrow/.test(cls) ? 'month' : '';
       // 上下月的灰格也常叫 prev-month / next-month，不是翻页按钮。
