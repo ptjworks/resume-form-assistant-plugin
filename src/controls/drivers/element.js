@@ -42,6 +42,15 @@ const ELEMENT_POPUP_CONTAINERS = `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}
 const ELEMENT_DISABLED_SELECT_ANCESTOR =
   ".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .el-input.is-disabled";
 const DEFAULT_COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+const ELEMENT_LOADING_TEXT = /^(?:加载中|搜索中|loading)\s*(?:\.{0,3}|…)?$/i;
+const ELEMENT_EMPTY_TEXT =
+  /^(?:无匹配数据|无数据|暂无数据|没有数据|暂无搜索结果|暂无匹配(?:数据|结果)?|no\s+matching\s+data|no\s+data|no\s+results?)$/i;
+const ELEMENT_EMPTY_SELECTOR = ".el-select-dropdown__empty";
+const ELEMENT_LOADING_SELECTOR = ".is-loading, .el-icon-loading, .el-select-dropdown__loading";
+const ELEMENT_LIST_SELECTOR = ".el-select-dropdown__list";
+const ELEMENT_CUSTOM_ITEM_SELECTOR = ':scope > li, :scope > [class*="item" i]';
+const ELEMENT_SKIP_CUSTOM_ITEM =
+  '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"]';
 
 // Element UI (Vue 2) filterable selects clear the input value while open and move
 // the committed label into the input placeholder. Remember the closed placeholder
@@ -245,6 +254,59 @@ export function elementIsSearchable(info, searchInput) {
       || Boolean(info.root?.querySelector?.(".el-select__wrapper.is-filterable"))
     )
   );
+}
+
+function elementCustomListItems(popup, visible) {
+  const lists = safeMatches(popup, ELEMENT_LIST_SELECTOR)
+    ? (visible(popup) ? [popup] : [])
+    : Array.from(popup.querySelectorAll(ELEMENT_LIST_SELECTOR)).filter(visible);
+  const items = [];
+  for (const list of lists) {
+    for (const node of list.querySelectorAll(ELEMENT_CUSTOM_ITEM_SELECTOR)) {
+      if (!visible(node) || safeMatches(node, ELEMENT_SKIP_CUSTOM_ITEM) || node.querySelector?.(ELEMENT_EMPTY_SELECTOR)) {
+        continue;
+      }
+      const text = trimText(node.textContent);
+      if (!text || ELEMENT_LOADING_TEXT.test(text) || ELEMENT_EMPTY_TEXT.test(text)) continue;
+      items.push(node);
+    }
+  }
+  return items;
+}
+
+export function elementSelectLoading(popup, h) {
+  if (!popup?.isConnected) return false;
+  const visible = typeof h?.visible === "function" ? h.visible : defaultShown;
+  if (Array.from(popup.querySelectorAll(ELEMENT_LOADING_SELECTOR)).some(visible)) return true;
+  return Array.from(popup.querySelectorAll(ELEMENT_EMPTY_SELECTOR)).some(
+    (node) => visible(node) && ELEMENT_LOADING_TEXT.test(trimText(node.textContent))
+  );
+}
+
+export function elementSelectEmpty(popup, h) {
+  if (!popup?.isConnected || elementSelectLoading(popup, h)) return false;
+  const visible = typeof h?.visible === "function" ? h.visible : defaultShown;
+  const empties = Array.from(popup.querySelectorAll(ELEMENT_EMPTY_SELECTOR)).filter(visible);
+  if (!empties.length) return false;
+  const hasStandard = Array.from(popup.querySelectorAll(`${ELEMENT_OPTION_SELECTOR}, [role="option"]`)).some(
+    (node) => !safeMatches(node, ELEMENT_EMPTY_SELECTOR) && visible(node)
+  );
+  if (hasStandard) return false;
+  const texts = empties.map((node) => trimText(node.textContent)).filter(Boolean);
+  if (!texts.length) return false;
+  if (texts.some((text) => ELEMENT_EMPTY_TEXT.test(text))) return true;
+  return empties.length === 1 && elementCustomListItems(popup, visible).length === 0;
+}
+
+export function elementSelectOptionNodes(popup, h) {
+  if (!popup?.isConnected) return [];
+  const visible = typeof h?.visible === "function" ? h.visible : defaultShown;
+  const standard = Array.from(popup.querySelectorAll(ELEMENT_OPTION_SELECTOR)).filter(visible);
+  if (standard.length) return standard;
+  const aria = Array.from(popup.querySelectorAll('[role="option"]')).filter(visible);
+  if (aria.length) return aria;
+  if (elementSelectEmpty(popup, h) || elementSelectLoading(popup, h)) return [];
+  return elementCustomListItems(popup, visible);
 }
 
 export function elementCascaderActive(node) {

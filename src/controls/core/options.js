@@ -217,6 +217,38 @@ export function sameOption(list, value, helpers) {
   return pool.length === 1 ? { option: pool[0] } : { reason: pool.length > 1 ? "ambiguous_option" : "no_option_match" };
 }
 
+function hasUsableSearchBase(base) {
+  const cjk = (base.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (cjk >= 2) return true;
+  const ascii = (base.match(/[A-Za-z]/g) || []).length;
+  return ascii >= 4;
+}
+
+export function searchBaseTerm(value) {
+  const raw = trim(value);
+  if (!raw) return "";
+  let base = raw;
+  for (;;) {
+    const next = trim(base.replace(/\s*[（(][^()（）]+[）)]\s*$/, ""));
+    if (next === base) break;
+    base = next;
+  }
+  const dashSplit =
+    /^(.*?[\u4e00-\u9fff])\s*[-–—－]\s*\S.*$/.exec(base)
+    || /^(.+?)\s*[-–—－]\s*[\u4e00-\u9fff].*$/.exec(base)
+    || /^(.+?)\s+[-–—－]\s+\S.*$/.exec(base);
+  if (dashSplit) {
+    base = trim(dashSplit[1]);
+    for (;;) {
+      const next = trim(base.replace(/\s*[（(][^()（）]+[）)]\s*$/, ""));
+      if (next === base) break;
+      base = next;
+    }
+  }
+  if (!base || base === raw || !hasUsableSearchBase(base)) return "";
+  return base;
+}
+
 export function optionSearchPlan(helpers, value, label, englishLevel) {
   const terms = label && helpers.educationSearchTerms?.(label, value);
   const education = Boolean(terms) || Boolean(label && helpers.isEducationLevelLabel?.(label));
@@ -227,6 +259,87 @@ export function optionSearchPlan(helpers, value, label, englishLevel) {
     return { queries: original ? [original, ...terms] : terms, original, education };
   }
   const first = helpers.optionSearchText?.(value) ?? value;
-  const alternate = englishLevel && helpers.englishLevelSearchAlternative?.(value);
-  return { queries: [first, alternate].filter(Boolean), education };
+  const alternate = englishLevel
+    ? helpers.englishLevelSearchAlternative?.(value)
+    : !education
+      ? searchBaseTerm(first)
+      : "";
+  const norm =
+    typeof helpers?.normalizeText === "function"
+      ? (text) => helpers.normalizeText(text)
+      : (text) => trim(text).toLowerCase();
+  const queries = [first].filter(Boolean);
+  if (alternate && norm(alternate) !== norm(first)) queries.push(alternate);
+  return { queries, education };
+}
+
+export function hasGenericEmptyText(layers, { visible, emptyRe, loadingRe }) {
+  return layers.some(
+    (layer) =>
+      layer?.isConnected
+      && Array.from(layer.querySelectorAll("*")).some((node) => {
+        const text = trim(node.textContent);
+        return (
+          emptyRe.test(text)
+          && !loadingRe.test(text)
+          && !Array.from(node.children).some((child) => trim(child.textContent))
+          && visible(node)
+        );
+      })
+  );
+}
+
+export function isCheckedNode(el) {
+  return (
+    Boolean(el)
+    && (el.getAttribute("aria-checked") === "true"
+      || el.getAttribute("aria-selected") === "true"
+      || el.checked === true
+      || String(el.getAttribute("class") || "")
+        .split(/\s+/)
+        .some((token) => /(?:checked|selected)$/i.test(token) && !/un-?(?:checked|selected)$/i.test(token)))
+  );
+}
+
+export function isExpandableOption(node, { expandClass, expandCamel }) {
+  return [node, ...node.querySelectorAll("[class], [aria-expanded], [aria-haspopup]")].some(
+    (el) =>
+      el.hasAttribute("aria-expanded")
+      || (el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false")
+      || expandClass.test(String(el.getAttribute("class") || ""))
+      || expandCamel.test(String(el.getAttribute("class") || ""))
+  );
+}
+
+export function createEmptyStateTracker({ timeoutMs = 2000, now = () => Date.now() } = {}) {
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 2000;
+  const fastMs = Math.min(80, Math.floor(budget / 4));
+  const steadyMs = Math.min(500, Math.max(fastMs, Math.floor(budget / 3)));
+  let emptySince = 0;
+  let sawLoading = false;
+  const settled = (isEmpty, hasItems) => {
+    if (!isEmpty || hasItems) {
+      emptySince = 0;
+      return false;
+    }
+    const current = now();
+    if (!emptySince) emptySince = current;
+    return current - emptySince >= (sawLoading ? fastMs : steadyMs);
+  };
+  return {
+    noteLoading(isLoading) {
+      if (isLoading) {
+        sawLoading = true;
+        emptySince = 0;
+      }
+      return Boolean(isLoading);
+    },
+    settledInitial(isEmpty, hasItems = false) {
+      return settled(isEmpty, hasItems);
+    },
+    settledAfterQuery({ isEmpty, hasItems = false, hadOptions = false, emptyBefore = false, textChanged = false }) {
+      return settled(isEmpty && (sawLoading || hadOptions || !emptyBefore || textChanged), hasItems);
+    },
+    sawLoading: () => sawLoading
+  };
 }
