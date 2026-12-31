@@ -40,7 +40,7 @@
   function registryDetect(node, env) {
     const reg = getControlRegistry()?.defaultRegistry;
     if (!reg) return null;
-    const outcome = reg.detect(node, { includeDisabled: true, ...(env || {}) });
+    const outcome = reg.detect(node, { includeDisabled: true, antdPrefix: globalScope.ResumeProAntdPrefix, ...(env || {}) });
     return outcome?.status === "matched" ? outcome : null;
   }
   function dateDetectEnv() {
@@ -380,9 +380,6 @@
     return inputs;
   }
 
-  // #429 antd 3、ant-design-vue 1.x 的区间日期：.ant-calendar-picker 里两个 .ant-calendar-range-picker-input。
-  // 和别的区间日期一样拆成开始、结束两个框；单个日期（.ant-calendar-picker-input）照旧按下拉认，走 custom-controls.js 的日历。
-  const CALENDAR_RANGE_INPUT = ".ant-calendar-range-picker-input";
   // 取 5 层以内最外层的日期组件容器：range picker 的两个输入框共用一个根。
   function datePickerRoot(el, ctx) {
     const boss = bossItem(el, ctx) && el.closest(".ui-date-editor-date, .ui-date-editor-month");
@@ -392,13 +389,13 @@
     }
     const driverMatch = registryDetect(el, dateDetectEnv());
     if (driverMatch?.detection.kind === "date") {
-      const maxInputs = driverMatch.driver.id === "iview" ? 1 : 2;
-      const candidate = driverMatch.detection.root;
-      if (candidate !== ctx.body && componentInputs(candidate, ctx, maxInputs)) return candidate;
-    }
-    if (el.matches(antdCss(el, CALENDAR_RANGE_INPUT))) {
-      const root = el.closest(antdCss(el, ".ant-calendar-picker"));
-      if (root && root !== ctx.body && componentInputs(root, ctx, 2)) return root;
+      // #429 antd 3、ant-design-vue 1.x 单个日期（.ant-calendar-picker-input）照旧按下拉认，走 custom-controls.js 的日历；
+      // 区间日期（.ant-calendar-range-picker-input）拆成开始、结束两个框。
+      if (!(driverMatch.driver.id === "antd" && driverMatch.detection.calendarVariant === "calendar-single")) {
+        const maxInputs = driverMatch.driver.id === "iview" ? 1 : 2;
+        const candidate = driverMatch.detection.root;
+        if (candidate !== ctx.body && componentInputs(candidate, ctx, maxInputs)) return candidate;
+      }
     }
     const selector = datePickerSelector();
     let best = null;
@@ -411,29 +408,28 @@
     return best;
   }
 
-  const PERIOD_PICKER = ".ant-date-picker-period-month";
-  function periodRootOk(root) {
-    return Boolean(root) && root.querySelectorAll(antdCss(root, ":scope > .ant-date-picker-period-month-label")).length === 2;
-  }
   // 组件里唯一的输入框（只存值、不显示）：返回组件根，别的元素返回 null。
   function periodCarrierRoot(el) {
     if (el?.tagName !== "INPUT") return null;
-    const root = el.parentElement?.closest?.(antdCss(el, PERIOD_PICKER));
-    return root && periodRootOk(root) && root.querySelectorAll("input").length === 1 ? root : null;
+    const probe = String(el.type || "").toLowerCase() === "hidden" ? el.parentElement : el;
+    const match = registryDetect(probe, { fusionDateSelector: "" });
+    if (match?.driver.id !== "antd" || match.detection.pickerType !== "period") return null;
+    const root = match.detection.root;
+    return root !== el && root.querySelectorAll("input").length === 1 ? root : null;
   }
   function pickerTypeOf(root, ctx) {
-    if (root.matches(antdCss(root, PERIOD_PICKER)) && periodRootOk(root)) return "period";
     const bossDates = ".ui-date-editor-date, .ui-date-editor-month";
     if (bossItem(root, ctx) && (root.matches(bossDates)
       || (root.matches(".date-picker-range-wrapper") && root.querySelector(bossDates)))) return "boss";
-    const antd = antdCss(root, ".ant-picker");
-    if (root.closest(antd) || root.matches(antd) || root.querySelector?.(antd)) return "antd";
+    const driverMatch = registryDetect(root, dateDetectEnv());
+    if (driverMatch?.detection.kind === "date") {
+      if (driverMatch.driver.id === "antd" && ["calendar-single", "calendar-range"].includes(driverMatch.detection.calendarVariant)) {
+        return "generic";
+      }
+      if (driverMatch.detection.pickerType) return driverMatch.detection.pickerType;
+    }
     if (root.closest(".el-date-editor") || root.matches(".el-date-editor")) return "element";
     if (root.matches(".fx-form-datetime .x-datetime")) return "jiandaoyun";
-    const driverMatch = registryDetect(root, dateDetectEnv());
-    if (driverMatch?.detection.kind === "date" && driverMatch.detection.pickerType) {
-      return driverMatch.detection.pickerType;
-    }
     return "generic";
   }
 
@@ -585,10 +581,13 @@
     }
 
     customByRoot.forEach((inputs, root) => {
-      const cascader = antdCss(root, ".ant-cascader, .ant-cascader-picker, .el-cascader, .arco-cascader");
-      const cascade = (ctx.bossCampus && root.matches(".ui-cascader2")) || root.matches(cascader) || Boolean(root.querySelector(cascader))
-        || root.getAttribute('aria-haspopup') === 'tree' || primaryInput(inputs).getAttribute('aria-haspopup') === 'tree';
-      controls.push({ kind: "element", controlKind: cascade ? "cascader" : "custom-select", element: primaryInput(inputs), elements: inputs, root, merged: inputs.length - 1 });
+      const primary = primaryInput(inputs);
+      const matched = registryDetect(primary, { fusionDateSelector: "" });
+      const cascader = ".el-cascader, .arco-cascader";
+      const cascade = matched?.detection?.kind === "cascader"
+        || (ctx.bossCampus && root.matches(".ui-cascader2")) || root.matches(cascader) || Boolean(root.querySelector(cascader))
+        || root.getAttribute('aria-haspopup') === 'tree' || primary.getAttribute('aria-haspopup') === 'tree';
+      controls.push({ kind: "element", controlKind: cascade ? "cascader" : "custom-select", element: primary, elements: inputs, root, merged: inputs.length - 1 });
     });
 
     pickerInputs.forEach((inputs, root) => {
@@ -1985,6 +1984,8 @@
       || (["custom-select", "cascader"].includes(control.controlKind)
         && (Boolean(control.element.closest(".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled"))
           || Boolean(registryDetect(control.element, { fusionDateSelector: "" })?.detection?.disabled)))
+      || (control.controlKind === "date-picker"
+        && Boolean(registryDetect(control.root, dateDetectEnv())?.detection?.disabled))
       || (ctx.hcRoots.has(control.root) && Boolean(hcSelectorBlockReason(control.root)))
       || bossItem(control.root, ctx)?.classList.contains("lock")
       || (structuredSelect(control.root) === control.root && control.root.matches(".ui-select-disabled, [aria-disabled='true']"));

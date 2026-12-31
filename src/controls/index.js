@@ -15,27 +15,30 @@ import {
 import { createDefaultRegistry, createRegistry } from "./core/registry.js";
 import * as fusionModule from "./drivers/fusion.js";
 import * as iviewModule from "./drivers/iview.js";
+import * as antdModule from "./drivers/antd.js";
 
 const { fusionDriver } = fusionModule;
 const { iviewDriver } = iviewModule;
+const { antdDriver } = antdModule;
 
 const scope = typeof globalThis !== "undefined" ? globalThis : self;
 // Classic helpers attach to self, which can be a separate object in VM harnesses.
 const host = typeof self !== "undefined" ? self : scope;
-initCustomControls(host, {
-  drivers: {
-    fusion: fusionModule,
-    iview: iviewModule
-  }
-});
-initControlAdapters(host);
+const driverModules = {
+  fusion: fusionModule,
+  iview: iviewModule,
+  antd: antdModule
+};
+initCustomControls(host, { drivers: driverModules });
+initControlAdapters(host, { drivers: driverModules });
 
 const defaultRegistry = createDefaultRegistry();
-defaultRegistry.register(fusionDriver).register(iviewDriver);
+defaultRegistry.register(fusionDriver).register(iviewDriver).register(antdDriver);
 
 const drivers = Object.freeze({
   fusion: fusionDriver,
-  iview: iviewDriver
+  iview: iviewDriver,
+  antd: antdDriver
 });
 
 host.ResumeProControlRegistry = Object.freeze({

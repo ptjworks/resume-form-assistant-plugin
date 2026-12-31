@@ -1,15 +1,32 @@
 import { settleVerify, settleWithCommitWindow, runSettleVerifyPipeline } from '../core/settle-verify.js';
 
-export function initControlAdapters(scope) {
+export function initControlAdapters(scope, { drivers = {} } = {}) {
+  const {
+    ANTD_DATE_FLOATING_LAYERS = '',
+    ANTD_DATE_PRESENT_EXTRA = '',
+    ANTD_DISABLED_ROOT_SELECTOR = '',
+    ANTD_PICKER_DROPDOWN = '',
+    ANTD_PICKER_DROPDOWN_HIDDEN = '',
+    ANTD_RADIO_GROUP_SELECTOR = '',
+    ANTD_RADIO_WAIT_MS = 800,
+    antDate: runAntDate = async () => ({ reason: 'unsupported_control' }),
+    antRange: runAntRange = async () => ({ reason: 'unsupported_control' }),
+    antdClickTargetState = el => ({ treeNode: null, disabled: Boolean(el?.closest?.('[aria-disabled="true"]')) }),
+    antdCss: driverAntdCss = (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector,
+    antdHas: driverAntdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains?.(name)),
+    antdRadioPrefix = () => '',
+    antdRadioWrapper: driverAntdRadioWrapper = () => null,
+    findAntdRadioFallbackTarget: driverFindAntdRadioFallbackTarget = () => null,
+    isAntdRadioWrapperChecked: driverIsAntdRadioWrapperChecked = () => false,
+    isAntdRadioWrapperDisabled: driverIsAntdRadioWrapperDisabled = () => false
+  } = drivers.antd || {};
+  const joinSelectors = (...parts) => parts.filter(Boolean).join(', ');
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   // These are the shared #219 types. Component libraries are implementation details,
   // never new control kinds or instructions supplied by a model.
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
   // #710 自研日期文本框重试时的默认防抖等待（长于常见的 800ms ng-model-options 防抖），可通过 deps 注入缩短。
   const DATE_DEBOUNCE_WAIT_MS = 1000;
-  // #786 AntD 受控单选异步提交等待上限（命中后立刻按正常 settleMs 退出，快速提交不额外等待；留足回退重试预算）。
-  const ANTD_RADIO_WAIT_MS = 800;
-  const ANTD_RADIO_WRAPPER_SELECTOR = 'label.ant-radio-wrapper, label.ant-radio-button-wrapper';
   const MODAL_DIALOG_SELECTOR = [
     'dialog[open]', '[aria-modal="true"]', '[role="dialog"]', '[role="alertdialog"]',
     '.ant-modal-wrap', '.ant-modal', '.ant-modal-confirm', '.ant-drawer-open',
@@ -17,7 +34,7 @@ export function initControlAdapters(scope) {
   ].join(', ');
   // #301 结束时间日历不支持「至今」时自动联动同组唯一复选框。
   const MAX_PRESENT_SCOPE_DEPTH = 8;
-  const PRESENT_EXTRA_DATE_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker, .ant-calendar-picker, .ant-date-picker-period-month";
+  const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors('.ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker', ANTD_DATE_PRESENT_EXTRA);
   const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
   const PRESENT_DATE_TYPES = new Set(['date', 'month', 'datetime-local', 'time', 'week']);
   const PRESENT_NON_CONTROL_TYPES = new Set(['hidden', 'button', 'submit', 'reset', 'image']);
@@ -48,10 +65,11 @@ export function initControlAdapters(scope) {
     return typeof Own === 'function' && Own !== Local && node instanceof Own;
   }
   const isInput = node => isA(node, 'HTMLInputElement');
+  const antdEnv = () => ({ antdPrefix: scope.ResumeProAntdPrefix });
   // #301 antd 换了类名前缀（飞书招聘 atsx-，见 antd-prefix.js）：选择器里的 .ant- 按节点所在文档的前缀展开，
   // 查类名时换了前缀的也算。
-  const antd = (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector;
-  const antdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
+  const antd = (node, selector) => driverAntdCss(node, selector, antdEnv());
+  const antdHas = (el, name) => driverAntdHas(el, name, antdEnv());
 
   function create(deps = {}) {
     const helpers = deps.helpers || scope.ResumeProAIHelpers || (typeof require === 'function' ? require('./ai-helpers.js') : {});
@@ -74,7 +92,7 @@ export function initControlAdapters(scope) {
     const checks = new WeakMap();
     const timeoutMs = deps.timeoutMs ?? 2000;
     const visible = el => {
-      if (!el || el.isConnected === false || el.hidden || antdHas(el, 'ant-picker-dropdown-hidden')) return false;
+      if (!el || el.isConnected === false || el.hidden || (ANTD_PICKER_DROPDOWN_HIDDEN && antdHas(el, ANTD_PICKER_DROPDOWN_HIDDEN))) return false;
       if (deps.isVisible ? deps.isVisible(el) : !el.getBoundingClientRect || el.getBoundingClientRect().height > 0) return true;
       // Liepin's opening motion starts at scale(0): the rendered rect is empty,
       // while the mounted calendar already has layout and can commit selection.
@@ -124,7 +142,7 @@ export function initControlAdapters(scope) {
         const root = info?.root;
         if (!(ctx.fallback && !scope.ResumeProCustomControls)) {
           if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
-          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled'))) return 'control_disabled';
+          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR, '.is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled')))) return 'control_disabled';
           if (root.matches('.ud__select') && root.querySelector(':scope > .ud__select__selector-disabled')) return 'control_disabled';
           if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
           if (info.library === 'hc') {
@@ -175,18 +193,9 @@ export function initControlAdapters(scope) {
       const reason = stop(ctx, true);
       if (reason) return reason;
       const disabled = () => {
-        const treeNode = el.closest?.(antd(el, 'li[role="treeitem"], .ant-select-tree-treenode'));
-        const ariaDisabled = () => {
-          if (!treeNode) return Boolean(el.closest?.('[aria-disabled="true"]'));
-          for (let current = el; current; current = current.parentElement) {
-            if (current.getAttribute?.('aria-disabled') === 'true') return true;
-            if (current === treeNode) break;
-          }
-          return false;
-        };
-        return el.disabled || ariaDisabled()
-          || Boolean(el.closest?.(antd(el, '.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .ant-select-tree-checkbox-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled')))
-          || Boolean(treeNode && antdHas(treeNode, 'ant-select-tree-treenode-disabled'))
+        const antdState = antdClickTargetState(el, antdEnv());
+        return el.disabled || antdState.disabled
+          || Boolean(el.closest?.('.is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled'))
           || (Boolean(el.closest?.('.ui-select-item-disabled')) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
       };
       if (disabled()) return 'control_disabled';
@@ -267,68 +276,10 @@ export function initControlAdapters(scope) {
       return settleVerify(ctx, { waitUntil, accepted, inspect, settleMs: settleMs(), timeoutMs, now, result });
     }
 
-    function antdRadioPrefix(wrapper) {
-      const classes = String(wrapper?.getAttribute?.('class') || '').split(/\s+/);
-      const token = classes.find(cls => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper$/.test(cls));
-      return token ? token.slice(0, token.indexOf('-radio')) : '';
-    }
-
-    function antdRadioWrapper(node) {
-      if (!isInput(node) || node.type !== 'radio' || typeof node.closest !== 'function') return null;
-      const matched = node.closest(antd(node, ANTD_RADIO_WRAPPER_SELECTOR));
-      if (matched) return matched;
-      const label = node.closest('label');
-      const prefix = antdRadioPrefix(label);
-      if (!label || !prefix) return null;
-      const hasInputMarker = node.classList?.contains(`${prefix}-radio-input`)
-        || node.classList?.contains(`${prefix}-radio-button-input`)
-        || Boolean(node.closest(`.${prefix}-radio, .${prefix}-radio-button`));
-      return hasInputMarker ? label : null;
-    }
-
-    function isAntdRadioWrapperChecked(wrapper) {
-      if (!wrapper) return false;
-      if (antdHas(wrapper, 'ant-radio-wrapper-checked') || antdHas(wrapper, 'ant-radio-button-wrapper-checked')) return true;
-      return String(wrapper.getAttribute?.('class') || '').split(/\s+/)
-        .some(cls => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-checked$/.test(cls));
-    }
-
-    function isAntdRadioWrapperDisabled(wrapper) {
-      if (!wrapper) return false;
-      if (antdHas(wrapper, 'ant-radio-wrapper-disabled') || antdHas(wrapper, 'ant-radio-button-wrapper-disabled')) return true;
-      return String(wrapper.getAttribute?.('class') || '').split(/\s+/)
-        .some(cls => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-disabled$/.test(cls));
-    }
-
-    function findAntdRadioFallbackTarget(wrapper, chosen) {
-      if (!wrapper || wrapper.tagName !== 'LABEL' || !wrapper.isConnected || !wrapper.contains(chosen)) return null;
-      if (wrapper.control !== chosen) return null;
-      const inputs = Array.from(wrapper.querySelectorAll('input'));
-      if (inputs.length !== 1 || inputs[0] !== chosen) return null;
-      const candidates = Array.from(wrapper.children).filter(child =>
-        child.tagName === 'SPAN'
-        && !child.contains(chosen)
-        && !antdHas(child, 'ant-radio') && !antdHas(child, 'ant-radio-button')
-        && !String(child.getAttribute?.('class') || '').split(/\s+/).some(cls => /^[A-Za-z][\w-]*-radio(?:-button)?$/.test(cls))
-        && !child.querySelector('input, select, textarea, button, a[href]')
-        && squashText(child.textContent).length > 0
-      );
-      if (candidates.length === 1) {
-        let target = candidates[0];
-        while (target.children.length === 1 && target.firstElementChild?.tagName === 'SPAN'
-          && !Array.from(target.childNodes).some(node => node.nodeType === 3 && squashText(node.data))
-          && squashText(target.firstElementChild.textContent).length > 0) {
-          target = target.firstElementChild;
-        }
-        return target;
-      }
-      // AntD Radio.Button 等结构可能把文字直接放在 <label> 的文本节点下而不包额外 <span>。
-      if (!wrapper.querySelector('select, textarea, button, a[href]')
-        && Array.from(wrapper.childNodes).some(node => node.nodeType === 3 && squashText(node.data).length > 0)) {
-        return wrapper;
-      }
-      return null;
-    }
+    const antdRadioWrapper = node => driverAntdRadioWrapper(node, antdEnv());
+    const isAntdRadioWrapperChecked = wrapper => driverIsAntdRadioWrapperChecked(wrapper, antdEnv());
+    const isAntdRadioWrapperDisabled = wrapper => driverIsAntdRadioWrapperDisabled(wrapper, antdEnv());
+    const findAntdRadioFallbackTarget = (wrapper, chosen) => driverFindAntdRadioFallbackTarget(wrapper, chosen, antdEnv());
 
     function visibleModalDialogs(doc, target, extraPrefix = '') {
       if (!doc?.querySelectorAll) return new Set();
@@ -383,7 +334,7 @@ export function initControlAdapters(scope) {
       const wrappers = siblings.map(antdRadioWrapper);
       const accepted = () => chosen.isConnected && !siblings.some(node => node.checked)
         && (chosen.checked === true || (isAntdRadioWrapperChecked(chosenWrapper) && !wrappers.some(isAntdRadioWrapperChecked)));
-      const groupRoot = chosenWrapper.closest(antd(chosenWrapper, '.ant-radio-group')) || chosenWrapper.parentElement || chosen.parentElement || chosen;
+      const groupRoot = (ANTD_RADIO_GROUP_SELECTOR ? chosenWrapper.closest(antd(chosenWrapper, ANTD_RADIO_GROUP_SELECTOR)) : null) || chosenWrapper.parentElement || chosen.parentElement || chosen;
       return { chosen, chosenWrapper, siblings, accepted, groupRoot };
     }
 
@@ -777,19 +728,6 @@ export function initControlAdapters(scope) {
       if (!ViewKeyboardEvent) return;
       el.dispatchEvent(new ViewKeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, which: 9, bubbles: true, cancelable: true }));
     }
-    // rc-picker closes when its input loses focus to somewhere outside the picker, and commits
-    // nothing when the text did not change. Not Esc: it bubbles to an AntD Modal around the
-    // form, which closes on Esc and drops whatever was typed in it. When the page has no focus
-    // (一键填写 clicked in the side panel) blur() moves focus without any event, so the
-    // focusout React listens for is sent here.
-    function leavePicker(el) {
-      let left = false;
-      const seen = () => { left = true; };
-      el.addEventListener('focusout', seen, true);
-      try { blur(el); } finally { el.removeEventListener('focusout', seen, true); }
-      const View = el.ownerDocument?.defaultView;
-      if (!left && View?.FocusEvent && el.ownerDocument.activeElement !== el) el.dispatchEvent(new View.FocusEvent('focusout', { bubbles: true }));
-    }
 
     async function freeText(ctx, value, shown) {
       const typed = await text(ctx, value, shown);
@@ -886,9 +824,9 @@ export function initControlAdapters(scope) {
         }
         if (['text', 'textarea'].includes(ctx.kind) && !['range', 'color'].includes(ctx.el.type)) return await text(ctx, desiredValue);
         const direct = ['week', 'range', 'color'].includes(ctx.el.type);
-        if (ctx.kind === 'date' && ctx.entry.pickerType === 'antd' && ctx.el.ownerDocument) {
+        if (ctx.kind === 'date' && ctx.entry.pickerType === 'antd' && ANTD_PICKER_DROPDOWN && ctx.el.ownerDocument) {
           const doc = ctx.el.ownerDocument;
-          ctx.popupsBefore = new Set(Array.from(doc.querySelectorAll(antd(doc, '.ant-picker-dropdown'))).filter(visible));
+          ctx.popupsBefore = new Set(Array.from(doc.querySelectorAll(antd(doc, ANTD_PICKER_DROPDOWN))).filter(visible));
           ctx.alreadyOpen = doc.activeElement === ctx.el && ctx.popupsBefore.size === 1;
         }
         // 聚焦之前记下看得见的弹层（见 custom-controls.js 的 shownLayers）：有的下拉、日历一聚焦就展开，聚焦后再记就把它算成了原有的。
@@ -1385,97 +1323,7 @@ export function initControlAdapters(scope) {
       return stop(ctx, true);
     }
 
-    async function antDate(ctx, raw) {
-      const doc = ctx.el.ownerDocument;
-      if (!doc?.querySelectorAll) return { reason: 'unsupported_control' };
-      const before = ctx.popupsBefore || new Set(Array.from(doc.querySelectorAll(antd(doc, '.ant-picker-dropdown'))).filter(visible));
-      const reason = click(ctx.el, ctx); if (reason) return { reason };
-      const opened = await waitUntil(ctx, doc.documentElement, () => {
-        const all = Array.from(doc.querySelectorAll(antd(doc, '.ant-picker-dropdown'))).filter(visible);
-        const added = all.filter(node => !before.has(node));
-        return added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
-      }, popup => Boolean(popup));
-      if (opened.reason) return { reason: opened.reason };
-      const popup = opened.value;
-      ctx.observed = { library: 'antd', popupRole: 'calendar' };
-      // 带时间的面板（TimePicker、showTime 的日期框）这里只会点年、月、日：收起日历，框能打字就按文本框打字，
-      // 和没认出 antd 时一样（#301 换了前缀的 antd 5 这样能填上；antd 4 失焦时不收打的字，照样报没写上）；框只读的报控件暂不支持。
-      // 带时间的区间日期（RangePicker showTime）不打字：一次只写得进开始或结束一个框，填不成一个区间，
-      // 和不带时间的区间日期一样报控件暂不支持。
-      const timed = Boolean(popup.querySelector(antd(popup, '.ant-picker-time-panel')));
-      const range = Boolean(ctx.el.closest?.(antd(ctx.el, '.ant-picker-range')));
-      // 页面异常也按失败收尾；只把固定的原因码交出去。
-      const picked = timed ? { reason: 'unsupported_control', typeText: !range }
-        : await antDatePick(ctx, raw, popup).catch(() => ({ reason: 'operation_failed' }));
-      // 选不成时收起自己点开的日历，免得挡住后面的字段：让输入框失焦（见 leavePicker），组件里的值不变。
-      // 不按键、不点页面别处；原本就开着的、用户停下或改了内容的不动。
-      // 刚在日历里按下过鼠标时，rc-picker 到下一帧才认失焦，这一次它不收：0.1 秒内没开始收起就再失焦一次。
-      // 收起有约 0.2 秒的动画，最多等 0.6 秒它走完再交还，免得再点开同一个日历时把还在淡出的它当成原本就开着的。
-      if (picked.reason && !before.has(popup) && !stop(ctx) && popup.isConnected && visible(popup)) {
-        const gone = () => !popup.isConnected || !visible(popup);
-        leavePicker(ctx.el);
-        const leaving = await waitUntil(ctx, doc.documentElement, () => gone() || Array.from(popup.classList).some(token => /-leave$/.test(token)), Boolean, 100);
-        if (leaving.reason === 'verification_timeout' && !stop(ctx)) leavePicker(ctx.el);
-        await waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
-      }
-      // 用户停下、改了内容的，或框是只读的，不打字。
-      if (picked.typeText && (stop(ctx) || ctx.el.readOnly)) return { reason: stop(ctx) || picked.reason };
-      return picked;
-    }
-    // range：区间日期的弹层（#429），并排两个面板，年、月按钮用左边那个（见 antRange）。
-    async function antDatePick(ctx, raw, popup, range = false) {
-      const find = (node, selector) => node.querySelector(antd(node, selector));
-      if (popup.querySelectorAll(antd(popup, '.ant-picker-panel')).length !== (range ? 2 : 1)) return { reason: 'unsupported_control' };
-      const mode = find(popup, '.ant-picker-month-panel') ? 'month' : find(popup, '.ant-picker-year-panel') ? 'year' : 'date';
-      const expected = mode === 'year' ? String(helpers?.numericDateText?.(raw) ?? raw).match(/^\s*(\d{4})(?:年|\b)/)?.[1]
-        : helpers?.normalizeDateValue?.(raw, mode);
-      if (!expected || !(mode === 'year' ? /^\d{4}$/ : mode === 'month' ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(expected)) return { reason: 'invalid_date' };
-      const year = Number(expected.slice(0, 4));
-      if (year < 1900 || year > 2100) return { reason: 'invalid_date' };
-      const take = async (node, committing = false) => {
-        if (!node || node.disabled || node.closest?.(antd(node, '.ant-picker-cell-disabled'))) return 'no_option_match';
-        return click(node.querySelector?.(antd(node, '.ant-picker-cell-inner')) || node, ctx, committing);
-      };
-      if (mode !== 'year') {
-        const why = await take(find(popup, '.ant-picker-year-btn')); if (why) return { reason: why };
-        const panel = await waitUntil(ctx, popup, () => find(popup, '.ant-picker-year-panel'), Boolean);
-        if (panel.reason) return { reason: panel.reason };
-      }
-      let selected = false;
-      const started = now();
-      for (let step = 0; step < 24 && now() - started < timeoutMs; step++) {
-        const panel = find(popup, '.ant-picker-year-panel');
-        if (!panel) return { reason: 'selection_not_committed' };
-        const cell = panel.querySelector(`td[title="${year}"]`);
-        if (cell) { const why = await take(cell, mode === 'year'); if (why) return { reason: why }; selected = true; break; }
-        const years = Array.from(panel.querySelectorAll('td[title]')).map(node => Number(node.title)).filter(Number.isFinite);
-        if (!years.length) return { reason: 'selection_not_committed' };
-        const previous = panel.textContent;
-        const why = await take(find(panel, year < Math.min(...years) ? '.ant-picker-header-super-prev-btn' : '.ant-picker-header-super-next-btn'));
-        if (why) return { reason: why };
-        const changed = await waitUntil(ctx, popup, () => panel.textContent, text => text !== previous);
-        if (changed.reason) return { reason: changed.reason };
-      }
-      if (!selected) return { reason: 'verification_timeout' };
-      if (mode === 'year') return { expected, mode };
-      const leftYear = await waitUntil(ctx, popup, () => find(popup, '.ant-picker-year-panel'), panel => !panel);
-      if (leftYear.reason) return { reason: leftYear.reason };
-      if (mode === 'date' && !find(popup, '.ant-picker-month-panel')) {
-        const why = await take(find(popup, '.ant-picker-month-btn')); if (why) return { reason: why };
-        const month = await waitUntil(ctx, popup, () => find(popup, '.ant-picker-month-panel'), Boolean);
-        if (month.reason) return { reason: month.reason };
-      }
-      const monthCell = find(popup, `.ant-picker-month-panel td[title="${expected.slice(0, 7)}"]`);
-      const monthWhy = await take(monthCell, mode === 'month'); if (monthWhy) return { reason: monthWhy };
-      if (mode === 'date') {
-        // 区间的两个面板里，前一个月、后一个月露出的日子也带同样的 title：先找本月的那格。
-        const day = await waitUntil(ctx, popup, () => find(popup, `.ant-picker-date-panel td.ant-picker-cell-in-view[title="${expected}"]`)
-          || find(popup, `.ant-picker-date-panel td[title="${expected}"]`), Boolean);
-        if (day.reason) return { reason: day.reason };
-        const why = await take(day.value, true); if (why) return { reason: why };
-      }
-      return { expected, mode };
-    }
+    const antDate = (ctx, raw) => runAntDate(ctx, raw, host, antdEnv());
 
     // #429 区间日期（RangePicker、daterange）：扫描时拆成开始、结束两个框，各是一题。组件要两头都选了才收下：
     // antd 3/4/5、Element 只选一头，弹层一收就丢了（真组件上看过）。宿主把另一头这次要填的值（options.range）一起交来，
@@ -1518,7 +1366,7 @@ export function initControlAdapters(scope) {
       return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
     }
     // 页面上开着的日期弹层（antd 4/5、antd 3、Element、Fusion）：开着时框里的字可能还没提交。
-    const CALENDAR_LAYERS = '.ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body';
+    const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS, '.el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body');
     const isFusionClosing = node => Boolean(node?.closest?.('.next-overlay-wrapper:not(.opened)')
       || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.('.next-overlay-inner') ? node : node?.closest?.('.next-overlay-inner'))?.getAttribute?.('class') || '')));
     async function operateRange(ctx, raw, boxes) {
@@ -1571,65 +1419,7 @@ export function initControlAdapters(scope) {
       if (!showsDate(boxes[0], want[0]) || !showsDate(boxes[1], want[1])) return { reason: 'selection_not_committed' };
       return finished();
     }
-    // antd 4/5 的 RangePicker：弹层里并排两个面板。点开始框打开，按单个日期的做法（antDatePick）点年、月、日选开始；
-    // 选完 rc-picker 把焦点交给结束框、弹层不收，再同样点出结束日，两头都有了才一起提交、收起。
-    // 只有一头（want 里另一头是空的）：选完让框失焦收起弹层，留没留下由 operateRange 核对；交回这次打开的弹层还开着没有（open）。
-    async function antRange(ctx, want, boxes) {
-      const doc = ctx.el.ownerDocument;
-      const dropdowns = () => Array.from(doc.querySelectorAll(antd(doc, '.ant-picker-dropdown'))).filter(visible);
-      const before = ctx.popupsBefore || new Set(dropdowns());
-      const active = box => doc.activeElement === box || antdHas(box.parentElement, 'ant-picker-input-active');
-      let popup = null;
-      const picked = await (async () => {
-        for (const index of [0, 1]) {
-          if (!want[index]) continue;
-          // 结束框原来就是要的日子，选完开始就一起提交、收起了：不再点开。
-          if (index && popup && !visible(popup) && showsDate(boxes[index], want[index])) continue;
-          // 弹层开着、轮到的正是这个框（选完开始，焦点交给了结束框）就接着选；不然点这个框。
-          if (!popup || !visible(popup) || !active(boxes[index])) {
-            focus(boxes[index]);
-            const reason = click(boxes[index], ctx); if (reason) return { reason };
-            const opened = await waitUntil(ctx, doc.documentElement, () => {
-              const all = dropdowns(), added = all.filter(node => !before.has(node));
-              const shown = popup && visible(popup) ? popup : added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
-              return shown && active(boxes[index]) ? shown : null;
-            }, Boolean);
-            if (opened.reason) return { reason: opened.reason };
-            popup = opened.value;
-            ctx.observed = { library: 'antd', popupRole: 'calendar' };
-          }
-          // 带时间的区间（showTime）要点「确定」，这里不处理。
-          if (popup.querySelector(antd(popup, '.ant-picker-time-panel'))) return { reason: 'unsupported_control' };
-          const one = await antDatePick(ctx, `${want[index].y}-${pad2(want[index].m)}-${pad2(want[index].d || 1)}`, popup, true);
-          if (one.reason) return one;
-          if (index === 0 && want[1]) {
-            const turned = await waitUntil(ctx, doc.documentElement, () => !visible(popup) || active(boxes[1]), Boolean);
-            if (turned.reason) return { reason: turned.reason === 'verification_timeout' ? 'selection_not_committed' : turned.reason };
-          }
-        }
-        if (!(want[0] && want[1]) && visible(popup)) {
-          // 等 rc-picker 把焦点交给另一个框（antd 4 过一会儿才交）再失焦，不然失焦的是开始框，弹层跟着焦点又开着。
-          await waitUntil(ctx, doc.documentElement, () => !visible(popup) || boxes.some(box => box !== ctx.el && active(box)), Boolean, 300);
-          return { leave: true };
-        }
-        const closed = await waitUntil(ctx, doc.documentElement, () => !popup.isConnected || !visible(popup), Boolean);
-        return closed.reason ? { reason: closed.reason === 'verification_timeout' ? 'selection_not_committed' : closed.reason } : {};
-      })().catch(() => ({ reason: 'operation_failed' }));
-      // 选不成时收起自己点开的弹层，同 antDate：已经选的那一头不算，组件里的值不变。只选一头的也这样收起（leave）。
-      if ((picked.reason || picked.leave) && popup && !before.has(popup) && !stop(ctx) && popup.isConnected && visible(popup)) {
-        // 失焦有焦点的那个框；没收起时再失焦一次，这时焦点已经不在框里，还是对着它（焦点又回到哪个框就对着那个）。
-        let focused = boxes.find(box => doc.activeElement === box) || ctx.el;
-        const gone = () => !popup.isConnected || !visible(popup);
-        leavePicker(focused);
-        const leaving = await waitUntil(ctx, doc.documentElement, () => gone() || Array.from(popup.classList).some(token => /-leave$/.test(token)), Boolean, 100);
-        if (leaving.reason === 'verification_timeout' && !stop(ctx)) {
-          focused = boxes.find(box => doc.activeElement === box) || focused;
-          leavePicker(focused);
-        }
-        await waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
-      }
-      return picked.reason ? picked : { open: Boolean(popup?.isConnected && visible(popup)) };
-    }
+    const antRange = (ctx, want, boxes) => runAntRange(ctx, want, boxes, host, { showsDate }, antdEnv());
     // 能打字的区间（Element UI、Element Plus 的 daterange、monthrange）：两个框按组件默认的格式（YYYY-MM-DD、YYYY-MM）各写各的，
     // 再在结束框上回车。两头都收下时组件提交并收起弹层；不收（网站改了显示格式）弹层还开着，交回去改点格子（retype）。
     // only：手动只填一头时只写这一个框，不回车，弹层开着等另一头（见 operateRange）。
