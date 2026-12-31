@@ -387,23 +387,28 @@
       const pair = boss.closest(".date-picker-range-wrapper");
       return pair && componentInputs(pair, ctx, 2) ? pair : boss;
     }
+    const selector = datePickerSelector();
     const driverMatch = registryDetect(el, dateDetectEnv());
+    let best = null;
     if (driverMatch?.detection.kind === "date") {
       // #429 antd 3、ant-design-vue 1.x 单个日期（.ant-calendar-picker-input）照旧按下拉认，走 custom-controls.js 的日历；
       // 区间日期（.ant-calendar-range-picker-input）拆成开始、结束两个框。
       if (!(driverMatch.driver.id === "antd" && driverMatch.detection.calendarVariant === "calendar-single")) {
         const maxInputs = driverMatch.driver.id === "iview" ? 1 : 2;
         const candidate = driverMatch.detection.root;
-        if (candidate !== ctx.body && componentInputs(candidate, ctx, maxInputs)) return candidate;
+        const inputs = candidate !== ctx.body ? componentInputs(candidate, ctx, maxInputs) : null;
+        if (inputs) {
+          if (driverMatch.driver.id !== "element" || inputs.length > 1) return candidate;
+          best = candidate;
+        }
       }
     }
-    const selector = datePickerSelector();
-    let best = null;
-    let node = el.parentElement;
-    for (let depth = 0; node && node !== ctx.body && depth < 5; depth += 1, node = node.parentElement) {
+    let node = best ? best.parentElement : el.parentElement;
+    for (let depth = best ? 1 : 0; node && node !== ctx.body && depth < 5; depth += 1, node = node.parentElement) {
       if (!node.matches(antdCss(node, selector))) continue;
-      if (!componentInputs(node, ctx, 2)) break;
-      best = node;
+      const outerInputs = componentInputs(node, ctx, 2);
+      if (!outerInputs) break;
+      if (!best || outerInputs.length > 1) best = node;
     }
     return best;
   }
@@ -423,12 +428,12 @@
       || (root.matches(".date-picker-range-wrapper") && root.querySelector(bossDates)))) return "boss";
     const driverMatch = registryDetect(root, dateDetectEnv());
     if (driverMatch?.detection.kind === "date") {
-      if (driverMatch.driver.id === "antd" && ["calendar-single", "calendar-range"].includes(driverMatch.detection.calendarVariant)) {
+      if (driverMatch.driver.id === "arco"
+        || (driverMatch.driver.id === "antd" && ["calendar-single", "calendar-range"].includes(driverMatch.detection.calendarVariant))) {
         return "generic";
       }
       if (driverMatch.detection.pickerType) return driverMatch.detection.pickerType;
     }
-    if (root.closest(".el-date-editor") || root.matches(".el-date-editor")) return "element";
     if (root.matches(".fx-form-datetime .x-datetime")) return "jiandaoyun";
     return "generic";
   }
@@ -583,9 +588,7 @@
     customByRoot.forEach((inputs, root) => {
       const primary = primaryInput(inputs);
       const matched = registryDetect(primary, { fusionDateSelector: "" });
-      const cascader = ".el-cascader, .arco-cascader";
-      const cascade = matched?.detection?.kind === "cascader"
-        || (ctx.bossCampus && root.matches(".ui-cascader2")) || root.matches(cascader) || Boolean(root.querySelector(cascader))
+      const cascade = matched?.detection?.kind === "cascader" || (ctx.bossCampus && root.matches(".ui-cascader2"))
         || root.getAttribute('aria-haspopup') === 'tree' || primary.getAttribute('aria-haspopup') === 'tree';
       controls.push({ kind: "element", controlKind: cascade ? "cascader" : "custom-select", element: primary, elements: inputs, root, merged: inputs.length - 1 });
     });
@@ -1982,8 +1985,7 @@
   function isDisabledControl(control, ctx) {
     return control.elements.every((el) => el.disabled)
       || (["custom-select", "cascader"].includes(control.controlKind)
-        && (Boolean(control.element.closest(".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled"))
-          || Boolean(registryDetect(control.element, { fusionDateSelector: "" })?.detection?.disabled)))
+        && Boolean(registryDetect(control.element, { fusionDateSelector: "" })?.detection?.disabled))
       || (control.controlKind === "date-picker"
         && Boolean(registryDetect(control.root, dateDetectEnv())?.detection?.disabled))
       || (ctx.hcRoots.has(control.root) && Boolean(hcSelectorBlockReason(control.root)))

@@ -87,10 +87,28 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     isAntdTreePopup: driverIsAntdTreePopup = () => false,
     pickAntdPeriod = async () => ({ reason: 'unsupported_control' })
   } = drivers.antd || {};
+  const {
+    ELEMENT_AUTOCOMPLETE_ROOT = '', ELEMENT_CASCADER_LABEL_SELECTOR = '', ELEMENT_CASCADER_MENU_SELECTOR = '',
+    ELEMENT_CASCADER_NODE_SELECTOR = '', ELEMENT_CASCADER_ROOT = '', ELEMENT_DIALOG_CLOSE_SELECTOR = '',
+    ELEMENT_DIALOG_SELECTORS = '', ELEMENT_FLOATING_LAYERS = '', ELEMENT_OPTION_SELECTOR = '',
+    ELEMENT_POPUP_SHELLS = '', ELEMENT_ROOTS = '', ELEMENT_VIRTUAL_LIST_SELECTOR = '',
+    elementCascaderActive = () => false, elementCascaderStrictRadio = () => null, elementCascadeChecked = () => false,
+    elementDriver = null, elementIsSearchable = () => false, elementLibraryVersion = () => '',
+    elementMultiTags = () => null, elementSelectTrigger = info => info.root, elementSelectedValues = () => [],
+    hasElementCascaderHoverZone = () => false, hasOpenElementPopup = () => false,
+    hoverElementTrigger = () => null, isElementCascaderBranch = () => false, isElementMultiplePopup = () => false
+  } = drivers.element || {};
+  const {
+    ARCO_CASCADER_LABEL_SELECTOR = '', ARCO_CASCADER_MENU_SELECTOR = '', ARCO_CASCADER_NODE_SELECTOR = '',
+    ARCO_CASCADER_ROOT = '', ARCO_DIALOG_SELECTORS = '', ARCO_DISABLED_OPTION_SELECTOR = '',
+    ARCO_OPTION_SELECTOR = '', ARCO_POPUP_SHELLS = '', ARCO_ROOTS = '',
+    arcoCascaderActivation = node => node, arcoCascaderActive = () => false, arcoDriver = null,
+    arcoSelectTrigger = info => info.root, arcoSelectedValues = () => []
+  } = drivers.arco || {};
   const joinSelectors = (...parts) => parts.filter(Boolean).join(', ');
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
-  const ROOTS = joinSelectors(ANTD_ROOTS, '.el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select');
-  const SHELLS = joinSelectors(ANTD_POPUP_SHELLS, '.el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup', FUSION_POPUP_SHELL);
+  const ROOTS = joinSelectors(ANTD_ROOTS, ELEMENT_ROOTS, ARCO_ROOTS, '.layui-form-select');
+  const SHELLS = joinSelectors(ANTD_POPUP_SHELLS, ELEMENT_POPUP_SHELLS, ARCO_POPUP_SHELLS, FUSION_POPUP_SHELL);
   const POPUPS = joinSelectors(SHELLS, ANTD_POPUPS, '[role="listbox"], [role="tree"]');
   const BOSS_POPUP = '.ui-select-dropdown';
   const BOSS_CALENDAR = '.ui-picker-panel.ui-date-picker.ui-popper';
@@ -183,9 +201,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   const ESC_LEAVE_MS = 600;
   // #301 对话框、抽屉、模态层。控件在这里面时失败收尾不按 Esc：它会冒泡到对话框（AntD Modal 在外层的 keydown 上关，
   // Element 在 document、window 上听 Esc），对话框一关，里面没保存的内容就没了。
-  const DIALOGS = 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ant-modal-wrap, .ant-modal, .ant-drawer, '
-    + '.el-dialog__wrapper, .el-dialog, .el-overlay, .el-drawer__wrapper, .el-drawer, .el-message-box__wrapper, .arco-modal-wrapper, .arco-modal, '
-    + '.arco-drawer-wrapper, .arco-drawer, .layui-layer, .ivu-modal-wrap, .ivu-drawer-wrap, .modal';
+  const DIALOGS = joinSelectors('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ant-modal-wrap, .ant-modal, .ant-drawer', ELEMENT_DIALOG_SELECTORS, ARCO_DIALOG_SELECTORS, '.layui-layer, .ivu-modal-wrap, .ivu-drawer-wrap, .modal');
   // 自研组件的对话框按类名认：有一段是 modal、dialog、drawer（也认 MuiDialog 这样带前缀的），后面没有了，
   // 或者紧跟着 wrap、body 这类结构词、CSS Modules 的哈希（sd-Modal-container-2S_vM）。modal-open、modal-isOpen 这类页面状态不算。
   // drawer 也常是页面骨架（daisyUI 的 drawer、drawer-content，Angular Material 的 mat-drawer-container），
@@ -303,31 +319,15 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         multiple: iviewDet.multiple
       };
     }
-    const fusionDet = el ? fusionDriver?.detect?.(el, { includeDisabled: true, fusionDateSelector: '' }) : null;
-    if (fusionDet && fusionDet.kind !== 'date') {
-      const fRoot = fusionDet.root;
-      const fCombo = fRoot.matches('[role="combobox"]') ? fRoot : fRoot.querySelector('[role="combobox"]') || el;
-      return {
-        el,
-        root: fRoot,
-        combo: fCombo,
-        library: 'fusion',
-        cascade: fusionDet.kind === 'cascader' || target?.controlKind === 'cascader',
-        multiple: fusionDet.multiple
-      };
-    }
-    const antdDet = el ? antdDriver?.detect?.(el, { includeDisabled: true, antdPrefix: scope.ResumeProAntdPrefix }) : null;
-    if (antdDet && (antdDet.kind === 'custom-select' || antdDet.kind === 'cascader')) {
-      const aRoot = antdDet.root;
-      const aCombo = aRoot.matches('[role="combobox"]') ? aRoot : aRoot.querySelector('[role="combobox"]') || el;
-      return {
-        el,
-        root: aRoot,
-        combo: aCombo,
-        library: 'antd',
-        cascade: antdDet.kind === 'cascader' || target?.controlKind === 'cascader',
-        multiple: antdDet.multiple
-      };
+    const ownedDrivers = [fusionDriver, antdDriver, elementDriver, arcoDriver].filter(Boolean);
+    const detectEnv = { includeDisabled: true, fusionDateSelector: '', antdPrefix: scope.ResumeProAntdPrefix };
+    for (const driver of el ? ownedDrivers : []) {
+      const det = driver.detect?.(el, detectEnv);
+      if (det && (det.kind === 'custom-select' || det.kind === 'cascader')) {
+        const dRoot = det.root;
+        const dCombo = dRoot.matches('[role="combobox"]') ? dRoot : dRoot.querySelector('[role="combobox"]') || el;
+        return { el, root: dRoot, combo: dCombo, library: driver.id, cascade: det.kind === 'cascader' || target?.controlKind === 'cascader', multiple: det.multiple };
+      }
     }
     const udRoot = el?.closest?.(UD_ROOT);
     const root = el?.closest?.(antd(el, ROOTS))
@@ -335,8 +335,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         || (target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))))
         ? udRoot : target?.root) || el;
     let library = (ANTD_ROOTS && root?.matches?.(antd(root, ANTD_ROOTS))) ? 'antd'
-      : root?.matches?.('.el-select, .el-cascader') ? 'element'
-      : root?.matches?.('.arco-select, .arco-cascader') ? 'arco'
+      : (ELEMENT_ROOTS && root?.matches?.(ELEMENT_ROOTS)) ? 'element'
+      : (ARCO_ROOTS && root?.matches?.(ARCO_ROOTS)) ? 'arco'
       : root?.matches?.('.layui-form-select') ? 'layui' : 'aria';
     if (library === 'aria' && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = 'generic';
     // #301 只贴了 role=combobox、没有任何接线（aria-controls、aria-owns、aria-expanded、aria-haspopup）的下拉（飞书 Universe Design 的 .ud__select）：
@@ -347,11 +347,12 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     if (library === 'generic') {
       return { el, root, combo: el, library, cascade: target?.controlKind === 'cascader', multiple: udMultiple };
     }
-    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, joinSelectors(ANTD_CASCADERS, '.el-cascader, .arco-cascader')));
+    const cascadeSel = joinSelectors(ANTD_CASCADERS, ELEMENT_CASCADER_ROOT, ARCO_CASCADER_ROOT);
+    const cascade = target?.controlKind === 'cascader' || Boolean(cascadeSel && root?.matches?.(antd(root, cascadeSel)));
     const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
     const multiple = udMultiple || combo?.getAttribute?.('aria-multiselectable') === 'true'
-      || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple'))
-      || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag')));
+      || root?.matches?.(antd(root, '.ant-select-multiple'))
+      || Boolean(root?.querySelector?.(antd(root, '.ant-select-selection-overflow, .ant-select-selection--multiple')));
     return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
   }
 
@@ -403,12 +404,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     const { root, library } = info;
     if (!root?.isConnected) return null;
     if (library === 'antd') return antdMultiTags(root, collapsedTag, antdEnv());
-    if (library === 'element') {
-      // 只看选择框自己的标签区（Element UI 2 的 .el-select__tags、Element Plus 的 .el-select__selection）。
-      const tags = Array.from(root.querySelectorAll('.el-select__tags .el-tag, .el-select__selection .el-tag'), node => ({ node, text: trim((node.querySelector('.el-select__tags-text') || node).textContent),
-        remove: node.querySelector('.el-tag__close') })).filter(tag => tag.text);
-      return tags.some(collapsedTag) ? null : tags;
-    }
+    if (library === 'element') return elementMultiTags(root, collapsedTag);
     if (library === 'fusion') return fusionMultiTags(root, shown, collapsedTag);
     if (isUdSelect(info)) {
       const holder = root.querySelector('.ud__select__selector') || root;
@@ -430,34 +426,13 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     }
     return null;
   }
-  function elementCascadeChecked(info) {
-    // Element Plus 更新表单时可能重画所有选项。收起后仍可核对原弹层，只认原列唯一的同名项。
-    if (!info.lastChoice?.isConnected) {
-      if (!info.popup?.isConnected || !info.lastChoiceLabel) return false;
-      const column = info.popup.querySelectorAll('.el-cascader-menu')[info.lastChoiceLevel];
-      if (!column) return false;
-      const matches = Array.from(column.querySelectorAll('.el-cascader-node')).filter(node =>
-        trim((node.querySelector(':scope > .el-cascader-node__label') || node).textContent) === info.lastChoiceLabel);
-      if (matches.length !== 1) return false;
-      info.lastChoice = matches[0];
-    }
-    const leaf = info.lastChoice;
-    if (leaf.getAttribute('aria-checked') === 'true' || leaf.classList.contains('is-checked')
-      || leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked')) return true;
-    // 选中的叶子在行首有勾：Element UI 2 用 el-icon-check，Element Plus 用 SVG。加载图标和空占位不算。
-    if (!leaf.classList.contains('is-active')) return false;
-    const prefix = leaf.querySelector(':scope > .el-cascader-node__prefix');
-    if (!prefix || prefix.classList.contains('is-loading') || prefix.querySelector('.is-loading')) return false;
-    return prefix.classList.contains('el-icon-check') || prefix.matches('svg') || Boolean(prefix.querySelector('svg'));
-  }
-  // Element UI（Vue 2）可搜索的下拉：收起时输入框只读、显示已选文字；展开时输入框清空，已选文字挪到占位提示里。
-  // 记下收起时的占位提示，展开时占位提示和它不同，就是已选文字（#269 智联）。
-  const closedPlaceholder = new WeakMap();
   function selectedTexts(info) {
     const { root, el, library, cascade } = info;
     if (!root?.isConnected) return null;
     if (library === 'hc') return [hcValue(root)].filter(Boolean);
     if (library === 'iview') return iviewSelectedTexts(root, el, shown);
+    if (library === 'element') return elementSelectedValues(info, { shown, ownedPopup, collapsedTag, shownText, helpers: scope.ResumeProAIHelpers });
+    if (library === 'arco') return arcoSelectedValues(root, { cascade, shown });
     if (library === 'boss') {
       if (cascade) return trim(el.value).split(/\s*[/／>→]\s*/).filter(Boolean);
       const labels = Array.from(info.combo.querySelectorAll('.ui-select-selected-value')).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
@@ -466,13 +441,9 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       return input && trim(input.value) && bossValueInput(info)?.value ? [trim(input.value)] : [];
     }
     // 多选（#429 #785 #781）：一个标签一项；读不全（「+ 2」「已选择 n/m 项」这类折起来的）时返回 null。
-    if (info.multiple && !cascade && (['antd', 'element', 'fusion'].includes(library) || isUdSelect(info))) {
+    if (info.multiple && !cascade && (['antd', 'fusion'].includes(library) || isUdSelect(info))) {
       const tags = multiTags(info);
       return tags ? tags.map(tag => tag.text) : null;
-    }
-    if (library === 'element' && !cascade && el.tagName === 'INPUT' && !root.querySelector('.el-select__wrapper')) {
-      if (el.readOnly) closedPlaceholder.set(el, el.placeholder);
-      else if (!el.value && closedPlaceholder.has(el) && trim(el.placeholder) && el.placeholder !== closedPlaceholder.get(el)) return [trim(el.placeholder)];
     }
     if (library === 'antd') return antdSelectedValues(root, el, { cascade, multiple: info.multiple, shown, collapsedTag }, antdEnv());
     if (fusionAutoComplete(info)) {
@@ -498,23 +469,6 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       // The input may contain a query even after Escape/blur closed the popup.
       // Without an independent selected-state signal, commitment is unknown.
       return el.value ? null : [];
-    }
-    const selector = library === 'element' ? '.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text'
-      : library === 'arco' ? '.arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value' : '';
-    if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info)) return [];
-    if (selector) {
-      const values = Array.from(root.querySelectorAll(selector)).filter(shown).map(node => trim(node.textContent)).filter(Boolean);
-      // Element Plus 展开时会给已选文字也加上 is-transparent。只有自己的列表里有同名的唯一选中项，才不是空框提示。
-      if (library === 'element' && !cascade && !values.length && info.combo.getAttribute('aria-expanded') === 'true') {
-        const label = root.querySelector('.el-select__selected-item.el-select__placeholder.is-transparent');
-        const text = label && shown(label) && trim(label.textContent);
-        const selected = text && ownedPopup(info, shown).popup?.querySelectorAll('.el-select-dropdown__item.is-selected[aria-selected="true"]');
-        if (selected?.length === 1 && trim(selected[0].textContent) === text) values.push(text);
-      }
-      if (values.length) return cascade ? values.join(' / ').split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
-      // Element UI (Vue 2) stores the committed label directly in its input. Its readonly flag
-      // flips while the dropdown opens (#269 智联), so only Element Plus (wrapper markup) stops here.
-      if (library !== 'element' || (!cascade && root.querySelector('.el-select__wrapper'))) return [];
     }
     // role=combobox 的外壳里可能一直挂着选项。只读触发器当前显示的标签。
     const value = el.tagName === 'INPUT' ? trim(el.value)
@@ -561,7 +515,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   // #301 点开之前就看得见的浮层：上一个下拉、联想框、日历没收起或正在退场的那一块（#417 智联、hotjob）。
   // 下一个控件认弹层时跳过它们（见 staleLayer）。组件库的弹层外壳按类名认；别的按类名里的词认，并且自己浮在页面上、里面有字
   // （网页放所有弹层的空外壳不算，不然里面新画的弹层也会被跳过）。
-  const FLOATING = joinSelectors('.el-popper, .el-picker-panel, .el-autocomplete-suggestion', ANTD_FLOATING_LAYERS,
+  const FLOATING = joinSelectors(ELEMENT_FLOATING_LAYERS, ANTD_FLOATING_LAYERS,
     IVIEW_FLOATING_LAYERS, MOKA_MENU, UD_DROPDOWN, FUSION_FLOATING_LAYERS);
   const FLOATING_WORDS = ['popper', 'popover', 'popup', 'dropdown', 'picker-panel', 'suggest', 'calendar', 'datepicker', 'date-picker']
     .map(word => `[class*="${word}" i]`).join(', ');
@@ -640,15 +594,15 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
           return level === 0 ? !ancestor : ancestor === parent;
         });
       }
-      const columns = popup.querySelectorAll(antd(popup, '.ant-cascader-menu, .el-cascader-menu, .arco-cascader-list, [role="group"]'));
+      const columns = popup.querySelectorAll(antd(popup, joinSelectors('.ant-cascader-menu', ELEMENT_CASCADER_MENU_SELECTOR, ARCO_CASCADER_MENU_SELECTOR, '[role="group"]')));
       const column = columns[level];
-      return column ? Array.from(column.querySelectorAll(antd(popup, '.ant-cascader-menu-item, .el-cascader-node, .arco-cascader-list-item, [role="treeitem"], [role="option"]'))) : [];
+      return column ? Array.from(column.querySelectorAll(antd(popup, joinSelectors('.ant-cascader-menu-item', ELEMENT_CASCADER_NODE_SELECTOR, ARCO_CASCADER_NODE_SELECTOR, '[role="treeitem"], [role="option"]')))) : [];
     }
     if (info.library === 'antd' && isAntdTreePopup(popup, info)) return antdTreeOptionNodes(popup, antdEnv());
     if (info.library === 'iview') return iviewSelectOptionNodes(popup);
     const realSelector = info.library === 'antd' ? (ANTD_OPTION_SELECTOR ? antd(popup, ANTD_OPTION_SELECTOR) : '')
-      : info.library === 'element' ? '.el-select-dropdown__item'
-      : info.library === 'arco' ? '.arco-select-option'
+      : info.library === 'element' ? ELEMENT_OPTION_SELECTOR
+      : info.library === 'arco' ? ARCO_OPTION_SELECTOR
       : info.library === 'layui' ? 'dd:not(.layui-select-tips)'
       : info.library === 'fusion' ? FUSION_OPTION_SELECTOR
       : info.library === 'boss' ? '.ui-dropdown-list .ui-select-item' : '';
@@ -910,11 +864,11 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       return antdTreeOptions(popup, nodes, h, antdEnv());
     }
     return nodes.map(node => {
-      const label = node.querySelector(antd(node, joinSelectors(ANTD_OPTION_LABEL_SELECTOR, '.el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label', FUSION_OPTION_LABEL_SELECTOR))) || node;
+      const label = node.querySelector(antd(node, joinSelectors(ANTD_OPTION_LABEL_SELECTOR, ELEMENT_CASCADER_LABEL_SELECTOR, ARCO_CASCADER_LABEL_SELECTOR, '.ui-cascader2-node__label', FUSION_OPTION_LABEL_SELECTOR))) || node;
       const text = info.library === 'aria' && info.cascade ? trim(node.getAttribute('aria-label') || Array.from(node.childNodes)
         .filter(child => child.nodeType !== 1 || !child.matches('[role="group"]')).map(child => child.textContent).join(' ')) : trim(label.textContent);
       return { node, text, value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
-        disabled: node.getAttribute('aria-disabled') === 'true' || node.matches(antd(node, '.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled, .next-disabled'))
+        disabled: node.getAttribute('aria-disabled') === 'true' || node.matches(antd(node, joinSelectors('.ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled', ARCO_DISABLED_OPTION_SELECTOR, '.layui-disabled, .next-disabled')))
           || (info.library === 'boss' && node.classList.contains('ui-select-item-disabled'))
           || (info.library === 'iview' && iviewSelectOptionDisabled(node))
           || Boolean(node.disabled) };
@@ -924,7 +878,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   // 装着选项、能滚动的那一层，内容比画出来的选项和文字高出大半行以上，就算列表不全；里面画全了的（短的、不虚拟的长列表）不算。
   // 量不出高度（没有排版，jsdom）时只看虚拟列表的类名；真浏览器里画出的选项都有高度，走不到这里。
   // antd 不管长短都套着 rc-virtual-list，只有滚动条说明在虚拟滚动。
-  const VIRTUAL_MARKS = '[class*="virtual" i]:not(.rc-virtual-list):not(.rc-virtual-list-holder):not(.rc-virtual-list-holder-inner), .el-vl__wrapper, [class*="recycle-scroller" i]';
+  const VIRTUAL_MARKS = joinSelectors('[class*="virtual" i]:not(.rc-virtual-list):not(.rc-virtual-list-holder):not(.rc-virtual-list-holder-inner)', ELEMENT_VIRTUAL_LIST_SELECTOR, '[class*="recycle-scroller" i]');
   // 装着这些选项、能滚动的那一层：从装着全部选项的最小一层往上找，到 limit 为止。没有就返回 null。
   function listScroller(nodes, limit) {
     const View = limit.ownerDocument.defaultView;
@@ -1553,29 +1507,17 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
 
   function hasOpenPopup(ctx, info, h, owned = ownedPopup(info, h.visible)) {
     if (info.combo.getAttribute('aria-expanded') === 'true' && (owned.popup || info.library === 'boss')) return true;
-    if (info.library !== 'element' || !ctx.popupsBeforeFocus) return false;
-    const added = popups(info.el.ownerDocument, h.visible).filter(node => !ctx.popupsBeforeFocus.has(node) && !staleLayer(node, info));
-    return added.length === 1 && added[0].matches('.el-select__popper, .el-select-dropdown, .el-cascader__dropdown');
+    return hasOpenElementPopup(ctx, info, h, { popups, staleLayer });
   }
 
   function clickTrigger(ctx, info, h) {
     const trigger = info.cascade ? info.el : info.library === 'antd' ? antdSelectTrigger(info, antdEnv())
-      : info.library === 'element' ? info.root.querySelector('.el-select__wrapper, .el-input') || info.root
+      : info.library === 'element' ? elementSelectTrigger(info)
       : info.library === 'fusion' ? fusionTrigger(info)
       : info.library === 'iview' ? iviewSelectTrigger(info)
-      : info.library === 'arco' ? info.root.querySelector('.arco-select-view') || info.root : info.combo;
-    // Element Plus 2.3/2.4 的 el-select 只有在鼠标移入后才响应展开点击。
-    if (info.library === 'element' && !info.cascade) {
-      const MouseEventCtor = info.el.ownerDocument.defaultView?.MouseEvent;
-      if (typeof MouseEventCtor !== 'function') return h.click(trigger, ctx);
-      for (const node of new Set([info.root, trigger])) {
-        for (const type of ['mouseenter', 'mouseover']) {
-          const reason = h.stop(ctx, true); if (reason) return reason;
-          node.dispatchEvent(new MouseEventCtor(type, { bubbles: type === 'mouseover' }));
-        }
-      }
-      if (hasOpenPopup(ctx, info, h)) return '';
-    }
+      : info.library === 'arco' ? arcoSelectTrigger(info) : info.combo;
+    const hovered = hoverElementTrigger(ctx, info, trigger, h, () => hasOpenPopup(ctx, info, h));
+    if (hovered !== null) return hovered;
     return h.click(info.library === 'generic' ? coverOf(trigger, info) || trigger : trigger, ctx);
   }
 
@@ -1817,8 +1759,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     }
     const multiplePopup = () => popup.getAttribute('aria-multiselectable') === 'true'
       || Boolean(popup.querySelector('[aria-multiselectable="true"]'))
-      || (info.library === 'element' && (popup.matches('.el-select-dropdown.is-multiple')
-        || Boolean(popup.querySelector('.el-select-dropdown.is-multiple'))));
+      || (info.library === 'element' && isElementMultiplePopup(popup));
     // Element Plus / Fusion 的多选没选东西时组件上可能看不出是多选，点开才看得出（弹层带 is-multiple 或 aria-multiselectable）：交给 pickMultiple，弹层已经开着。
     if (!dialog && multiplePopup()) {
       if (!info.cascade && !typedFirst && ['antd', 'element', 'fusion'].includes(info.library)) {
@@ -1851,13 +1792,13 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     const searchInput = linkedSearch || candidates.find(input => safeSearch(input) && h.visible(input) && (info.library !== 'boss'
       || input.matches('input.ui-select-input, .select-dropdown-search input')));
     const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === 'generic' || info.library === 'boss'
-      || (info.library === 'element' && info.root.contains(searchInput) && safeSearch(searchInput))
+      || (elementIsSearchable(info, searchInput) && safeSearch(searchInput))
       || (fusionIsSearchable(info, searchInput) && safeSearch(searchInput))
       || (info.library === 'iview' && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches('input.ivu-select-input'))
       || info.combo.getAttribute('aria-autocomplete') === 'list' || searchInput.getAttribute('aria-autocomplete') === 'list'
       || searchInput.getAttribute('role') === 'searchbox' || searchInput.type === 'search'
       || searchInput.matches('.ui-select-selection input.ui-select-input')
-      || antdIsSearchableRoot(info.root, antdEnv()) || Boolean(info.root.querySelector('.el-select__wrapper.is-filterable')));
+      || antdIsSearchableRoot(info.root, antdEnv()));
     let searchDone = typedFirst;
     state.searchable = Boolean(searchable || typedFirst);
     // 点选之前在弹层里见过的所有选项（搜索前后都算），两级选择的判断要用。
@@ -2509,11 +2450,12 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       const previousChildren = info.cascade ? readOptions(level + 1) : [];
       const parentActive = latest.option.node.getAttribute('aria-expanded') === 'true'
         || antdCascaderActive(latest.option.node, antdEnv())
-        || latest.option.node.matches('.el-cascader-node.is-active, .arco-cascader-list-item-active');
+        || elementCascaderActive(latest.option.node)
+        || arcoCascaderActive(latest.option.node);
       // Some cascaders commit parent selections (changeOnSelect/checkStrictly).
       // Every path activation can change component state, even before the leaf.
       const activation = info.library === 'arco' && info.cascade
-        ? latest.option.node.querySelector('.arco-cascader-list-item-label') || latest.option.node
+        ? arcoCascaderActivation(latest.option.node)
         : info.library === 'generic' ? activationTarget(latest.option, ctx.popup) : (latest.option.target || latest.option.node);
       if (info.library === 'generic' && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) return { reason: 'no_option_match' };
       if (!info.cascade && !info.freeText) shownBefore = new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
@@ -2526,9 +2468,9 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       if (elementRegion) {
         // checkStrictly 点行只展开。走到要填的一级，或网站已没有下级时，才点这一行的单选框。
         const node = info.lastChoice;
-        const branch = node.getAttribute('aria-haspopup') === 'true' || Boolean(node.querySelector(':scope > .el-cascader-node__postfix'));
-        if (node.classList.contains('is-selectable') && (latest.next === region.path.length || !branch)) {
-          elementRadio = node.querySelector(':scope > .el-radio input.el-radio__original[type="radio"]');
+        const branch = isElementCascaderBranch(node);
+        if (latest.next === region.path.length || !branch) {
+          elementRadio = elementCascaderStrictRadio(node);
           if (elementRadio) info.requireCascadeSignal = true;
         }
         // 简历只写了直辖市，网站还要选一遍「北京市 / 北京市」：下一列只找同名项，不猜区县。
@@ -2544,7 +2486,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       if (region) regionAt = repeatMunicipality ? 0 : latest.next;
       if (info.cascade && (region ? regionAt < region.path.length : level < desired.length - 1)) {
         // expandTrigger 为 hover 时，菜单多一块悬停区，父项只在鼠标移入时展开。
-        if (elementRegion && activation.isConnected && activation.parentElement.querySelector(':scope > .el-cascader-menu__hover-zone')) {
+        if (elementRegion && hasElementCascaderHoverZone(activation)) {
           const stopped = h.stop(ctx, true); if (stopped) return { reason: stopped };
           activation.dispatchEvent(new doc.defaultView.MouseEvent('mouseenter'));
         }
@@ -3045,12 +2987,12 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   function dialogTrigger(el) {
     return el?.tagName === 'INPUT' && el.type === 'text' && !el.readOnly && !el.disabled
       && (el.getAttribute?.('aria-haspopup') === 'dialog' || /选择|选取|\b(?:choose|select|pick)\b/i.test(el.placeholder))
-      && !el.closest(antd(el, ROOTS + ', .el-autocomplete, [role="combobox"], [aria-autocomplete]'));
+      && !el.closest(antd(el, joinSelectors(ROOTS, ELEMENT_AUTOCOMPLETE_ROOT, '[role="combobox"], [aria-autocomplete]')));
   }
   function dialogButton(dialog, action, h) {
     const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]')).filter(node => {
       const label = (trim(node.textContent) || node.getAttribute('aria-label') || '').replace(/\s/g, '');
-      if (action === 'close') return (node.matches(antd(node, '.ant-modal-close, .el-dialog__headerbtn'))
+      if (action === 'close') return (node.matches(antd(node, joinSelectors('.ant-modal-close', ELEMENT_DIALOG_CLOSE_SELECTOR)))
         || /^(?:关闭|close|×)$/i.test(label)) && h.visible(node);
       return (action === 'ok' ? CONFIRM_TEXT : /^(?:取消|cancel)$/i).test(label) && h.visible(node);
     });
@@ -3288,8 +3230,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     const root = info?.root;
     if (!root?.matches) return '';
     if (info.library === 'antd') return antdLibraryVersion(root, antdEnv());
-    const has = selector => { try { return root.matches(selector) || Boolean(root.querySelector(selector)); } catch { return false; } };
-    if (info.library === 'element') return has('.el-select__wrapper, .el-input__wrapper') ? 'element-plus' : 'element-ui';
+    if (info.library === 'element') return elementLibraryVersion(root);
     return '';
   }
   // #497 结束时弹层里还显示着加载图标、加载中的字或 aria-busy：只看弹层自己和组件，不读选项。

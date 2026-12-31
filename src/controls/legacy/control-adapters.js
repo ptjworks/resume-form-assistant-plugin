@@ -20,6 +20,8 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
     isAntdRadioWrapperChecked: driverIsAntdRadioWrapperChecked = () => false,
     isAntdRadioWrapperDisabled: driverIsAntdRadioWrapperDisabled = () => false
   } = drivers.antd || {};
+  const { ELEMENT_DATE_PANEL = '', ELEMENT_MODAL_SELECTORS = '', isElementCascaderStrictRadioInput = () => false, isElementDateEditor = () => false } = drivers.element || {};
+  const { ARCO_DISABLED_OPTION_SELECTOR = '', ARCO_DISABLED_ROOT_SELECTOR = '' } = drivers.arco || {};
   const joinSelectors = (...parts) => parts.filter(Boolean).join(', ');
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   // These are the shared #219 types. Component libraries are implementation details,
@@ -27,11 +29,7 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
   const KINDS = new Set(['text', 'textarea', 'native-select', 'radio', 'checkbox', 'date', 'custom-select', 'cascader', 'contenteditable']);
   // #710 自研日期文本框重试时的默认防抖等待（长于常见的 800ms ng-model-options 防抖），可通过 deps 注入缩短。
   const DATE_DEBOUNCE_WAIT_MS = 1000;
-  const MODAL_DIALOG_SELECTOR = [
-    'dialog[open]', '[aria-modal="true"]', '[role="dialog"]', '[role="alertdialog"]',
-    '.ant-modal-wrap', '.ant-modal', '.ant-modal-confirm', '.ant-drawer-open',
-    '.el-dialog__wrapper', '.el-overlay-dialog', '.el-message-box__wrapper'
-  ].join(', ');
+  const MODAL_DIALOG_SELECTOR = joinSelectors('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], .ant-modal-wrap, .ant-modal, .ant-modal-confirm, .ant-drawer-open', ELEMENT_MODAL_SELECTORS);
   // #301 结束时间日历不支持「至今」时自动联动同组唯一复选框。
   const MAX_PRESENT_SCOPE_DEPTH = 8;
   const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors('.ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker', ANTD_DATE_PRESENT_EXTRA);
@@ -142,7 +140,7 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
         const root = info?.root;
         if (!(ctx.fallback && !scope.ResumeProCustomControls)) {
           if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
-          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR, '.is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled')))) return 'control_disabled';
+          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR, '.is-disabled', ARCO_DISABLED_ROOT_SELECTOR, '.layui-select-disabled, .next-disabled, .ud__select-disabled')))) return 'control_disabled';
           if (root.matches('.ud__select') && root.querySelector(':scope > .ud__select__selector-disabled')) return 'control_disabled';
           if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
           if (info.library === 'hc') {
@@ -195,7 +193,7 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       const disabled = () => {
         const antdState = antdClickTargetState(el, antdEnv());
         return el.disabled || antdState.disabled
-          || Boolean(el.closest?.('.is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled'))
+          || Boolean(el.closest?.(joinSelectors('.is-disabled', ARCO_DISABLED_OPTION_SELECTOR, '.next-disabled')))
           || (Boolean(el.closest?.('.ui-select-item-disabled')) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
       };
       if (disabled()) return 'control_disabled';
@@ -235,8 +233,7 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       // Cancel default activation while still letting selection handlers run.
       // Native checkbox/radio activation keeps its normal toggle behavior.
       // Element UI 2 严格级联靠原生单选框的 change 提交。只给这个单选框保留默认动作，点时换了类型仍拦下。
-      const elementRadio = committing && ctx.kind === 'cascader' && ctx.observed?.library === 'element'
-        && el.matches('.el-cascader-node.is-selectable > .el-radio input.el-radio__original[type="radio"]');
+      const elementRadio = committing && ctx.kind === 'cascader' && ctx.observed?.library === 'element' && isElementCascaderStrictRadioInput(el);
       const preventDefaultActivation = event => { if (!elementRadio || el.type !== 'radio') event.preventDefault(); };
       const cancelDefault = !presentBox && (el.tagName === 'BUTTON' || ctx.fallback || ['custom-select', 'cascader'].includes(ctx.kind));
       if (cancelDefault) el.addEventListener('click', preventDefaultActivation, { capture: !elementRadio });
@@ -1283,7 +1280,7 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       const mode = ctx.entry.pickerInputType;
       const expected = helpers?.normalizeDateValue?.(raw, mode || 'date') ?? String(raw ?? '');
       if (!editablePicker(ctx) || !ctx.options.prepare) return { expected };
-      const element = ctx.entry.pickerType === 'element' || ctx.el.closest?.('.el-date-editor');
+      const element = ctx.entry.pickerType === 'element' || isElementDateEditor(ctx.el);
       if (element && mode === 'year') return { expected: helpers?.datePart?.(raw, 'year') || expected, mode, picker: { raw } };
       if (element && mode === 'datetime-local' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(expected)) {
         // #717 Element 默认用空格分隔日期和时间，核对时保留时分。
@@ -1366,7 +1363,7 @@ export function initControlAdapters(scope, { drivers = {} } = {}) {
       return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
     }
     // 页面上开着的日期弹层（antd 4/5、antd 3、Element、Fusion）：开着时框里的字可能还没提交。
-    const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS, '.el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body');
+    const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS, ELEMENT_DATE_PANEL, '.next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body');
     const isFusionClosing = node => Boolean(node?.closest?.('.next-overlay-wrapper:not(.opened)')
       || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.('.next-overlay-inner') ? node : node?.closest?.('.next-overlay-inner'))?.getAttribute?.('class') || '')));
     async function operateRange(ctx, raw, boxes) {
