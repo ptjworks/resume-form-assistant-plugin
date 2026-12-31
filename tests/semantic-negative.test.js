@@ -7,18 +7,18 @@ const { JSDOM } = require("jsdom");
 const helpers = require("../extension/ai-helpers.js");
 const profile = require("../extension/profile-fields.js");
 
-function page(t, html, configure) {
+function page(t, html, { withHelpers = true, configure } = {}) {
   const { window } = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   t.after(() => window.close());
   const load = file => window.eval(fs.readFileSync(path.join(__dirname, "../extension", file), "utf8"));
-  load("ai-helpers.js");
+  if (withHelpers) load("ai-helpers.js");
   configure?.(window.ResumeProAIHelpers);
   for (const file of ["boss-campus.js", "custom-controls.js", "control-adapters.js", "field-scan.js"]) load(file);
   const doc = window.document;
   const isVisible = el => !el.closest("[hidden]");
   const api = window.ResumeProControls.create({ isVisible, timeoutMs: 200, settleMs: 10 });
   const scan = () => window.ResumeProFieldScan.scanPage(doc, { isVisible }).controls;
-  return { doc, api, scan, custom: window.ResumeProCustomControls };
+  return { doc, api, scan, load, custom: window.ResumeProCustomControls };
 }
 
 test("consent filtering lets explicit preference answers through, even with a consent_ name", () => {
@@ -197,11 +197,46 @@ test("scan and operate both consume the same date selector and present-toggle pr
     assert.equal(helpers.isPresentToggleText(label), helpers.PRESENT_TOGGLE.test(label));
   }
   // Neither date input has a date hint. Local copies of either contract cannot recognize this pair.
-  await checkPair(page(t, datePair("contract-probe", "仍在此处"), contracts => {
-    contracts.DATE_PICKER_SELECTOR = ".contract-probe";
-    contracts.FUSION_DATE_PICKER_SELECTOR = ".contract-probe";
-    contracts.isPresentToggleText = text => text === "仍在此处";
+  await checkPair(page(t, datePair("contract-probe", "仍在此处"), {
+    configure(contracts) {
+      contracts.DATE_PICKER_SELECTOR = ".contract-probe";
+      contracts.FUSION_DATE_PICKER_SELECTOR = ".contract-probe";
+      contracts.isPresentToggleText = text => text === "仍在此处";
+    }
   }));
+});
+
+test("a scanner loaded before AI helpers picks up Fusion dates and present toggles on the next scan", t => {
+  const { scan, load } = page(t, datePair("next-month-picker", "至今"), { withHelpers: false });
+  assert.equal(scan().some(control => control.pickerType === "fusion"), false);
+  load("ai-helpers.js");
+  const dates = scan().filter(control => control.pickerType === "fusion");
+  assert.deepEqual(Array.from(dates, control => control.rangePart), ["开始", "结束"]);
+});
+
+test("isolated date-picker operations preserve every present-date alias", async t => {
+  const { doc, api, scan } = page(t, '<div class="custom-date-picker"><input aria-label="结束时间" readonly></div>', { withHelpers: false });
+  const [target] = scan();
+  assert.equal(target.controlKind, "date-picker");
+  const { element } = target;
+  for (const label of ["至今", "至今在读", "今", "现在", "present", "now", "till now", "to date"]) {
+    assert.equal(helpers.isPresentDate(label), true, label);
+    element.value = "";
+    element.onclick = () => {
+      const popup = doc.createElement("div");
+      popup.className = "custom-calendar";
+      popup.innerHTML = `<span>2026年</span><span>1月</span><button type="button">${label}</button>`;
+      popup.querySelector("button").onclick = () => {
+        element.value = label;
+        popup.remove();
+      };
+      doc.body.append(popup);
+    };
+    const result = await api.operate(target, label);
+    assert.equal(result.observed.controlKind, "date", label);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(element.value, label);
+  }
 });
 
 test("control kind normalization handles scanner aliases and is idempotent", () => {

@@ -7055,9 +7055,9 @@
       const element = control.element;
       // 扫描时的对应关系原样留着，填写和「加到我的信息」用之前拿它复查。
       const binding = control;
-      // 单独加载 content.js 时没有 helpers，按控件本身识别日期框和原生下拉。
+      // 单独加载 content.js 时也保留扫描器到填写层的名称转换。
       const controlKind = self.ResumeProAIHelpers?.normalizeControlKind?.(control.controlKind)
-        ?? (control.pickerType ? "date" : isSelectElement(element) ? "native-select" : control.controlKind);
+        ?? (control.controlKind === "select" ? "native-select" : control.controlKind === "date-picker" ? "date" : control.controlKind);
       const common = { controlKind, root: control.root, binding,
         offerable: control.offerable, offerLabel: control.offerLabel };
       const row = educationRow(element);
@@ -9050,8 +9050,8 @@
     }
 
     if (fieldEntry?.pickerType) {
-      const selector = self.ResumeProAIHelpers?.DATE_PICKER_SELECTOR;
-      return [selector && element.closest(antdCss(element, selector)) || element];
+      const selector = self.ResumeProAIHelpers?.DATE_PICKER_SELECTOR ?? ".ant-picker, .el-date-editor, [class*='date-picker']";
+      return [element.closest(antdCss(element, selector)) || element];
     }
 
     return [element];
