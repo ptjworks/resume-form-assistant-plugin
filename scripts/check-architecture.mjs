@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildControls } from "./build-controls.mjs";
 import { OUTLINE_FILES } from "./lib/deep-outline.mjs";
-import { PLUGIN_ARCHIVE_OPERANDS } from "../desktop/scripts/pack-plugin.js";
+import { PLUGIN_ARCHIVE_OPERANDS, sourcePathOf } from "../desktop/scripts/pack-plugin.js";
 import { assertPluginOnlyArchive } from "../desktop/scripts/check-plugin-release-allowlist.js";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -51,9 +51,19 @@ const PREFIX_MATCHERS = Object.entries(LIBRARY_PREFIXES).flatMap(([library, toke
   tokens.map((token) => {
     const esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const suffix = /[-_]$/.test(token) ? "" : "(?![A-Za-z0-9])";
-    return { library, token, regex: new RegExp(`(?:(?<![A-Za-z0-9_-])|(?<=\\\\[bntr]))${esc}${suffix}`) };
+    return { library, token, regex: new RegExp(`(?:(?<![A-Za-z0-9_-])|(?<=\\\\[bBntrswdSWD]))${esc}${suffix}`) };
   })
 );
+
+function decodeJsEscapes(text) {
+  return text.replace(/\\(\\|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\})/g, (m, esc, x, u4, uBrace) => {
+    if (esc === "\\") return m;
+    const cp = Number.parseInt(x || u4 || uBrace, 16);
+    if (!Number.isFinite(cp) || cp > 0x10ffff) return m;
+    if (cp === 0x0a || cp === 0x0d) return " ";
+    try { return String.fromCodePoint(cp); } catch { return m; }
+  });
+}
 
 /** Single-pass JS scanner: strips comments (preserving line numbers) and collects string/template/regex literals. */
 function scanJs(source) {
@@ -61,7 +71,7 @@ function scanJs(source) {
   const literals = [];
   const tplDepths = [];
   const parenCond = [];
-  let depth = 0, line = 1, canRegex = true, lastIdent = "", i = 0;
+  let depth = 0, line = 1, canRegex = true, afterDot = false, lastIdent = "", i = 0;
 
   const readTemplate = (start) => {
     const startLine = line;
@@ -75,10 +85,10 @@ function scanJs(source) {
         i += 2;
       } else if (ch === "`") {
         out.push(ch); literals.push({ text: buf, line: startLine });
-        i += 1; canRegex = false; lastIdent = ""; return;
+        i += 1; canRegex = false; afterDot = false; lastIdent = ""; return;
       } else if (ch === "$" && source[i + 1] === "{") {
         out.push("${"); literals.push({ text: buf, line: startLine });
-        tplDepths.push(depth++); i += 2; canRegex = true; lastIdent = ""; return;
+        tplDepths.push(depth++); i += 2; canRegex = true; afterDot = false; lastIdent = ""; return;
       } else {
         if (ch === "\n") line += 1;
         buf += ch; out.push(ch); i += 1;
@@ -115,7 +125,7 @@ function scanJs(source) {
         if (c === ch) break;
         buf += c;
       }
-      literals.push({ text: buf, line: startLine }); canRegex = false; lastIdent = "";
+      literals.push({ text: buf, line: startLine }); canRegex = false; afterDot = false; lastIdent = "";
     } else if (ch === "`") {
       out.push(ch); readTemplate(i + 1);
     } else if (ch === "/" && canRegex) {
@@ -135,30 +145,34 @@ function scanJs(source) {
         buf += c;
       }
       while (i < source.length && /[a-z]/i.test(source[i])) out.push(source[i++]);
-      literals.push({ text: buf, line: startLine }); canRegex = false; lastIdent = "";
+      literals.push({ text: buf, line: startLine }); canRegex = false; afterDot = false; lastIdent = "";
     } else if (ch === "{") {
-      depth += 1; out.push(ch); canRegex = true; lastIdent = ""; i += 1;
+      depth += 1; out.push(ch); canRegex = true; afterDot = false; lastIdent = ""; i += 1;
     } else if (ch === "}") {
       depth = Math.max(0, depth - 1); out.push(ch);
       if (tplDepths.at(-1) === depth) { tplDepths.pop(); readTemplate(i + 1); }
-      else { canRegex = true; lastIdent = ""; i += 1; }
+      else { canRegex = true; afterDot = false; lastIdent = ""; i += 1; }
     } else if (ch === "(") {
-      parenCond.push(COND_KW.has(lastIdent)); out.push(ch); canRegex = true; lastIdent = ""; i += 1;
+      parenCond.push(COND_KW.has(lastIdent)); out.push(ch); canRegex = true; afterDot = false; lastIdent = ""; i += 1;
     } else if (ch === ")") {
-      canRegex = Boolean(parenCond.pop()); out.push(ch); lastIdent = ""; i += 1;
+      canRegex = Boolean(parenCond.pop()); out.push(ch); afterDot = false; lastIdent = ""; i += 1;
     } else if (/[A-Za-z_$]/.test(ch)) {
       let end = i + 1;
       while (end < source.length && /[A-Za-z0-9_$]/.test(source[end])) end += 1;
       const word = source.slice(i, end);
-      out.push(word); canRegex = REGEX_KW.has(word); lastIdent = word; i = end;
+      out.push(word);
+      canRegex = !afterDot && REGEX_KW.has(word);
+      lastIdent = afterDot ? "" : word;
+      afterDot = false;
+      i = end;
     } else if (/[0-9]/.test(ch)) {
       let end = i + 1;
       while (end < source.length && /[0-9A-Za-z_.]/.test(source[end])) end += 1;
-      out.push(source.slice(i, end)); canRegex = false; lastIdent = ""; i = end;
+      out.push(source.slice(i, end)); canRegex = false; afterDot = false; lastIdent = ""; i = end;
     } else if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
-      out.push(ch, next); canRegex = false; lastIdent = ""; i += 2;
+      out.push(ch, next); canRegex = false; afterDot = false; lastIdent = ""; i += 2;
     } else {
-      out.push(ch); canRegex = ch !== "]"; lastIdent = ""; i += 1;
+      out.push(ch); canRegex = ch !== "]"; afterDot = ch === "."; lastIdent = ""; i += 1;
     }
   }
   return { stripped: out.join(""), literals };
@@ -178,89 +192,105 @@ const isSameLibraryDrivers = (a, b) => {
   return Boolean(libA && libA === ownerLibraryFor(b));
 };
 
-/** Rule 1: Control-layer dependency graph isolation from esbuild metafile. */
+/** Rule 1: Control-layer dependency graph isolation from esbuild metafile (complete transitive reachability). */
 export function checkDependencyGraph(metafile) {
+  const entries = Object.entries(metafile?.inputs || {});
+  if (entries.length === 0) {
+    return [{ rule: "dep-graph/empty-metafile", file: "src/controls/index.js", message: "esbuild metafile has no inputs" }];
+  }
+
   const violations = [];
   const add = (rule, file, message) => violations.push({ rule, file, message });
   const adj = new Map();
-
-  for (const [rawImporter, info] of Object.entries(metafile?.inputs || {})) {
-    const importer = toPosix(rawImporter);
-    const deps = (info?.imports || []).map((imp) => toPosix(imp.path));
-    adj.set(importer, deps);
-    if (!isControl(importer)) continue;
-
-    for (const dep of deps) {
-      if (FORBIDDEN_EXTENSION_IMPORTS.has(dep)) {
-        add("dep-graph/no-extension-import", importer, `must not directly import ${dep} (use runtime globals or DI)`);
-      } else if (isCore(importer) && (isDriver(dep) || isLegacy(dep))) {
-        add("dep-graph/core-isolation", importer, `core module must not import ${dep}`);
-      } else if (isDriver(importer) && isDriver(dep)) {
-        if (importer !== dep && !isSameLibraryDrivers(importer, dep)) {
-          add("dep-graph/driver-isolation", importer, `driver must not import sibling driver ${dep}`);
-        }
-      } else if (importer !== "src/controls/index.js") {
-        if (isDriver(dep)) add("dep-graph/only-index-wires", importer, `only src/controls/index.js may import driver ${dep}`);
-        else if (isLegacy(dep) && !isLegacy(importer)) add("dep-graph/only-index-wires", importer, `only src/controls/index.js may wire legacy adapter ${dep}`);
-      }
-    }
+  for (const [rawImporter, info] of entries) {
+    adj.set(toPosix(rawImporter), (info?.imports || []).map((imp) => toPosix(imp.path)));
   }
 
   for (const start of adj.keys()) {
-    if (!isDriver(start)) continue;
-    const direct = new Set(adj.get(start) || []);
+    if (!isControl(start)) continue;
     const visited = new Set([start]);
     const queue = (adj.get(start) || []).map((node) => [start, node]);
+
     while (queue.length > 0) {
       const trail = queue.shift();
-      const cur = trail[trail.length - 1];
-      if (visited.has(cur)) continue;
-      visited.add(cur);
-      if (isDriver(cur) && cur !== start && !direct.has(cur) && !isSameLibraryDrivers(start, cur)) {
-        add("dep-graph/driver-isolation", start, `driver transitively imports sibling driver via ${trail.join(" -> ")}`);
+      const target = trail[trail.length - 1];
+      if (visited.has(target)) continue;
+      visited.add(target);
+
+      const isDirect = trail.length === 2;
+      const via = isDirect ? target : `${target} (via ${trail.join(" -> ")})`;
+
+      if (FORBIDDEN_EXTENSION_IMPORTS.has(target)) {
+        add("dep-graph/no-extension-import", start, `must not ${isDirect ? "directly " : "transitively "}import ${via} (use runtime globals or DI)`);
+      } else if (start !== "src/controls/index.js") {
+        if (isCore(start)) {
+          if (target === "src/controls/index.js" || isDriver(target) || isLegacy(target)) {
+            add("dep-graph/core-isolation", start, `core module must not ${isDirect ? "import" : "transitively reach"} ${via}`);
+          }
+        } else if (isDriver(start)) {
+          if (isDriver(target) && !isSameLibraryDrivers(start, target)) {
+            add("dep-graph/driver-isolation", start, `driver must not ${isDirect ? "import" : "transitively import"} sibling driver ${via}`);
+          } else if (isLegacy(target) || target === "src/controls/index.js") {
+            add("dep-graph/only-index-wires", start, `only src/controls/index.js may wire ${via}`);
+          }
+        } else if (isLegacy(start)) {
+          if (isDriver(target) || target === "src/controls/index.js") {
+            add("dep-graph/only-index-wires", start, `only src/controls/index.js may import ${via}`);
+          }
+        } else if (isDriver(target) || isLegacy(target) || target === "src/controls/index.js") {
+          add("dep-graph/only-index-wires", start, `only src/controls/index.js may wire ${via}`);
+        }
       }
-      for (const next of adj.get(cur) || []) if (!visited.has(next)) queue.push([...trail, next]);
+
+      for (const next of adj.get(target) || []) {
+        if (!visited.has(next)) queue.push([...trail, next]);
+      }
     }
   }
   return violations;
 }
 
 export function collectControlFiles(root = REPO_ROOT) {
+  const base = join(root, "src/controls");
+  if (!existsSync(base)) return [];
   const files = [];
-  for (const subdir of ["src/controls/core", "src/controls/drivers"]) {
-    const base = join(root, subdir);
-    if (!existsSync(base)) continue;
-    const stack = [base];
-    while (stack.length > 0) {
-      const dir = stack.pop();
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) stack.push(full);
-        else if (entry.isFile() && entry.name.endsWith(".js")) {
-          files.push({ path: toPosix(relative(root, full)), source: readFileSync(full, "utf8") });
-        }
+  const stack = [base];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const rel = toPosix(relative(root, full));
+      if (entry.isDirectory()) {
+        if (!isLegacy(`${rel}/`)) stack.push(full);
+      } else if (entry.isFile() && entry.name.endsWith(".js") && rel !== "src/controls/index.js" && !isLegacy(rel)) {
+        files.push({ path: rel, source: readFileSync(full, "utf8") });
       }
     }
   }
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** Rule 2: Per-driver & core CSS-prefix isolation (comment-stripped literal scan). */
+/** Rule 2: Per-driver & core/shared CSS-prefix isolation (comment-stripped literal scan). */
 export function checkCssPrefixIsolation(files) {
   const violations = [];
   for (const { path: rawPath, source } of files) {
     const relPath = toPosix(rawPath);
-    if (!isCore(relPath) && !isDriver(relPath)) continue;
+    if (!isControl(relPath) || relPath === "src/controls/index.js" || isLegacy(relPath)) continue;
     const owner = ownerLibraryFor(relPath);
-    const scopeLabel = isCore(relPath) ? "core module" : owner ? `${owner} driver` : "generic/aria driver";
+    const scopeLabel = isCore(relPath)
+      ? "core module"
+      : isDriver(relPath)
+        ? (owner ? `${owner} driver` : "generic/aria driver")
+        : "shared control module";
     const seen = new Set();
 
     for (const lit of scanJs(source).literals) {
+      const decoded = decodeJsEscapes(lit.text);
       for (const { library, token, regex } of PREFIX_MATCHERS) {
         if (owner && library === owner) continue;
-        const match = regex.exec(lit.text);
+        const match = regex.exec(decoded);
         if (!match) continue;
-        const matchLine = lit.line + lit.text.slice(0, match.index).split("\n").length - 1;
+        const matchLine = lit.line + decoded.slice(0, match.index).split("\n").length - 1;
         const key = `${matchLine}:${token}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -283,40 +313,80 @@ export function checkManifestAndPackaging({
   assertAllowlist = assertPluginOnlyArchive,
   outlineFiles = OUTLINE_FILES,
   fileExists = existsSync,
+  isDirectory,
 } = {}) {
   const violations = [];
   const add = (rule, file, message) => violations.push({ rule, file, message });
   const parsed = manifest ?? JSON.parse(readFileSync(join(root, "extension", "manifest.json"), "utf8"));
-  const operandSet = new Set(archiveOperands.map(toPosix));
 
-  for (const op of operandSet) {
+  const isDir = isDirectory ?? ((op) => {
+    const clean = toPosix(op).replace(/\/$/, "");
+    if (toPosix(op).endsWith("/")) return true;
+    try { return statSync(join(root, sourcePathOf(clean))).isDirectory(); } catch { return false; }
+  });
+
+  const operandSet = new Set();
+  const dirOperands = [];
+  const fileOperands = [];
+  for (const rawOp of archiveOperands) {
+    const op = toPosix(rawOp).replace(/\/$/, "");
+    operandSet.add(op);
     if (op === "src" || op.startsWith("src/") || op.includes("/src/")) {
-      add("packaging/no-src", "desktop/scripts/pack-plugin.js", `PLUGIN_ARCHIVE_OPERANDS must not include "${op}"`);
+      add("packaging/no-src", "desktop/scripts/pack-plugin.js", `PLUGIN_ARCHIVE_OPERANDS must not include "${rawOp}"`);
+    }
+    if (isDir(rawOp)) dirOperands.push(op);
+    else fileOperands.push(op);
+  }
+
+  const isCoveredByOperands = (file) =>
+    operandSet.has(file) || dirOperands.some((dir) => file.startsWith(`${dir}/`));
+
+  if (fileOperands.length > 0) {
+    try {
+      assertAllowlist([...new Set(fileOperands)]);
+    } catch (err) {
+      add(
+        "packaging/allowlist-sync",
+        "desktop/scripts/check-plugin-release-allowlist.js",
+        `PLUGIN_ARCHIVE_OPERANDS file batch failed release allowlist: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
   }
 
   const contentScripts = (parsed.content_scripts || []).flatMap((cs) => cs.js || []);
-  for (const script of contentScripts) {
-    const normalized = toPosix(script);
-    if (!fileExists(join(root, "extension", normalized))) {
-      add("manifest/file-exists", "extension/manifest.json", `content_scripts entry "${normalized}" does not exist under extension/`);
+  const bgWorker = parsed.background?.service_worker ? [parsed.background.service_worker] : [];
+  const warJs = (parsed.web_accessible_resources || [])
+    .flatMap((entry) => entry.resources || [])
+    .filter((r) => !r.includes("*") && r.endsWith(".js"));
+
+  const runtimeScripts = [
+    ...contentScripts.map((file) => ({ file: toPosix(file), origin: "content_scripts" })),
+    ...bgWorker.map((file) => ({ file: toPosix(file), origin: "background.service_worker" })),
+    ...warJs.map((file) => ({ file: toPosix(file), origin: "web_accessible_resources" })),
+  ];
+  const checkedScripts = new Set();
+  for (const { file, origin } of runtimeScripts) {
+    if (checkedScripts.has(file)) continue;
+    checkedScripts.add(file);
+    if (!fileExists(join(root, "extension", file))) {
+      add("manifest/file-exists", "extension/manifest.json", `${origin} entry "${file}" does not exist under extension/`);
     }
-    if (!operandSet.has(normalized)) {
-      add("packaging/operand-sync", "desktop/scripts/pack-plugin.js", `PLUGIN_ARCHIVE_OPERANDS is missing manifest content script "${normalized}"`);
+    if (!isCoveredByOperands(file)) {
+      add("packaging/operand-sync", "desktop/scripts/pack-plugin.js", `PLUGIN_ARCHIVE_OPERANDS is missing ${origin} script "${file}"`);
     }
     try {
-      assertAllowlist([...new Set([...ALLOWLIST_BASE, normalized])]);
+      assertAllowlist([...new Set([...ALLOWLIST_BASE, file])]);
     } catch {
-      add("packaging/allowlist-sync", "desktop/scripts/check-plugin-release-allowlist.js", `release allowlist is missing manifest content script "${normalized}"`);
+      add("packaging/allowlist-sync", "desktop/scripts/check-plugin-release-allowlist.js", `release allowlist is missing ${origin} script "${file}"`);
     }
   }
 
-  const manifestJs = [
+  const rootManifestJs = [
     ...contentScripts,
-    ...(parsed.background?.service_worker ? [parsed.background.service_worker] : []),
-    ...(parsed.web_accessible_resources || []).flatMap((e) => e.resources || []).filter((r) => !r.includes("/") && r.endsWith(".js")),
+    ...bgWorker,
+    ...warJs.filter((r) => !toPosix(r).includes("/")),
   ];
-  for (const file of new Set(manifestJs)) {
+  for (const file of new Set(rootManifestJs)) {
     if (!MANIFEST_JS_FILENAME_RE.test(file)) {
       add("manifest/filename-format", "extension/manifest.json", `extension JS file "${file}" must match ${MANIFEST_JS_FILENAME_RE} (feedback-core.js)`);
     }
@@ -326,6 +396,12 @@ export function checkManifestAndPackaging({
   for (const req of REQUIRED_OUTLINE_FILES) {
     if (!outlineSet.has(req)) add("outline/cache-sync", "scripts/lib/deep-outline.mjs", `OUTLINE_FILES must include "${req}"`);
   }
+  for (const file of outlineSet) {
+    if (!fileExists(join(root, file))) {
+      add("outline/file-exists", "scripts/lib/deep-outline.mjs", `OUTLINE_FILES entry "${file}" does not exist`);
+    }
+  }
+
   return { violations, contentScriptsCount: contentScripts.length };
 }
 
@@ -335,7 +411,7 @@ export function countLines(text) {
   return (normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized).split("\n").length;
 }
 
-/** Rule 4: Legacy monolith line-count ceiling & strict no-growth ratchet. */
+/** Rule 4: Legacy monolith line-count ceiling & strict no-growth ratchet (fail-closed on missing files). */
 export function checkMonolithLimits({
   root = REPO_ROOT,
   limits = MONOLITH_LIMITS,
@@ -346,7 +422,16 @@ export function checkMonolithLimits({
   for (const [relPath, { baseline, headroom }] of Object.entries(limits)) {
     const maxLines = baseline + headroom;
     const content = readFile(join(root, relPath));
-    const lines = content === null ? 0 : countLines(content);
+    if (content === null) {
+      stats.push({ file: relPath, lines: null, baseline, headroom, maxLines });
+      violations.push({
+        rule: "monolith/missing-file",
+        file: relPath,
+        message: `tracked monolith file is missing (expected <= ${maxLines} lines)`,
+      });
+      continue;
+    }
+    const lines = countLines(content);
     stats.push({ file: relPath, lines, baseline, headroom, maxLines });
     if (lines > maxLines) {
       violations.push({
@@ -386,10 +471,10 @@ function formatReport({ ok, violations, summary }) {
   const lines = [
     `Architecture check: ${ok ? "PASS" : `FAIL (${violations.length} violation${violations.length === 1 ? "" : "s"})`}`,
     `  1. Controls dependency graph: ${summary.bundleModules} bundled module(s) checked`,
-    `  2. CSS-prefix isolation: ${summary.scannedControlFiles} core/driver file(s) scanned`,
+    `  2. CSS-prefix isolation: ${summary.scannedControlFiles} core/driver/shared file(s) scanned`,
     `  3. Manifest, packaging & outline sync: ${summary.manifestContentScripts} content script(s) verified`,
     `  4. Legacy monolith line-count ratchet:`,
-    ...summary.monoliths.map((m) => `     - ${m.file}: ${m.lines} / ${m.maxLines} lines (baseline ${m.baseline} + ${m.headroom})`),
+    ...summary.monoliths.map((m) => `     - ${m.file}: ${m.lines ?? "MISSING"} / ${m.maxLines} lines (baseline ${m.baseline} + ${m.headroom})`),
   ];
   if (violations.length > 0) {
     lines.push("", "Violations:", ...violations.map((v) => `  [${v.rule}] ${v.file}: ${v.message}`));
