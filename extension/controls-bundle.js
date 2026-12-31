@@ -301,10 +301,54 @@
       isAntdTreePopup: driverIsAntdTreePopup = () => false,
       pickAntdPeriod: pickAntdPeriod2 = async () => ({ reason: "unsupported_control" })
     } = drivers2.antd || {};
+    const {
+      ELEMENT_AUTOCOMPLETE_ROOT: ELEMENT_AUTOCOMPLETE_ROOT2 = "",
+      ELEMENT_CASCADER_LABEL_SELECTOR: ELEMENT_CASCADER_LABEL_SELECTOR2 = "",
+      ELEMENT_CASCADER_MENU_SELECTOR: ELEMENT_CASCADER_MENU_SELECTOR2 = "",
+      ELEMENT_CASCADER_NODE_SELECTOR: ELEMENT_CASCADER_NODE_SELECTOR2 = "",
+      ELEMENT_CASCADER_ROOT: ELEMENT_CASCADER_ROOT2 = "",
+      ELEMENT_DIALOG_CLOSE_SELECTOR: ELEMENT_DIALOG_CLOSE_SELECTOR2 = "",
+      ELEMENT_DIALOG_SELECTORS: ELEMENT_DIALOG_SELECTORS2 = "",
+      ELEMENT_FLOATING_LAYERS: ELEMENT_FLOATING_LAYERS2 = "",
+      ELEMENT_OPTION_SELECTOR: ELEMENT_OPTION_SELECTOR2 = "",
+      ELEMENT_POPUP_SHELLS: ELEMENT_POPUP_SHELLS2 = "",
+      ELEMENT_ROOTS: ELEMENT_ROOTS2 = "",
+      ELEMENT_VIRTUAL_LIST_SELECTOR: ELEMENT_VIRTUAL_LIST_SELECTOR2 = "",
+      elementCascaderActive: elementCascaderActive2 = () => false,
+      elementCascaderStrictRadio: elementCascaderStrictRadio2 = () => null,
+      elementCascadeChecked: elementCascadeChecked2 = () => false,
+      elementDriver: elementDriver3 = null,
+      elementIsSearchable: elementIsSearchable2 = () => false,
+      elementLibraryVersion: elementLibraryVersion2 = () => "",
+      elementMultiTags: elementMultiTags2 = () => null,
+      elementSelectTrigger: elementSelectTrigger2 = (info) => info.root,
+      elementSelectedValues: elementSelectedValues2 = () => [],
+      hasElementCascaderHoverZone: hasElementCascaderHoverZone2 = () => false,
+      hasOpenElementPopup: hasOpenElementPopup2 = () => false,
+      hoverElementTrigger: hoverElementTrigger2 = () => null,
+      isElementCascaderBranch: isElementCascaderBranch2 = () => false,
+      isElementMultiplePopup: isElementMultiplePopup2 = () => false
+    } = drivers2.element || {};
+    const {
+      ARCO_CASCADER_LABEL_SELECTOR: ARCO_CASCADER_LABEL_SELECTOR2 = "",
+      ARCO_CASCADER_MENU_SELECTOR: ARCO_CASCADER_MENU_SELECTOR2 = "",
+      ARCO_CASCADER_NODE_SELECTOR: ARCO_CASCADER_NODE_SELECTOR2 = "",
+      ARCO_CASCADER_ROOT: ARCO_CASCADER_ROOT2 = "",
+      ARCO_DIALOG_SELECTORS: ARCO_DIALOG_SELECTORS2 = "",
+      ARCO_DISABLED_OPTION_SELECTOR: ARCO_DISABLED_OPTION_SELECTOR2 = "",
+      ARCO_OPTION_SELECTOR: ARCO_OPTION_SELECTOR2 = "",
+      ARCO_POPUP_SHELLS: ARCO_POPUP_SHELLS2 = "",
+      ARCO_ROOTS: ARCO_ROOTS2 = "",
+      arcoCascaderActivation: arcoCascaderActivation2 = (node) => node,
+      arcoCascaderActive: arcoCascaderActive2 = () => false,
+      arcoDriver: arcoDriver3 = null,
+      arcoSelectTrigger: arcoSelectTrigger2 = (info) => info.root,
+      arcoSelectedValues: arcoSelectedValues2 = () => []
+    } = drivers2.arco || {};
     const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
-    const ROOTS = joinSelectors(ANTD_ROOTS2, ".el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select");
-    const SHELLS = joinSelectors(ANTD_POPUP_SHELLS2, ".el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup", FUSION_POPUP_SHELL2);
+    const ROOTS = joinSelectors(ANTD_ROOTS2, ELEMENT_ROOTS2, ARCO_ROOTS2, ".layui-form-select");
+    const SHELLS = joinSelectors(ANTD_POPUP_SHELLS2, ELEMENT_POPUP_SHELLS2, ARCO_POPUP_SHELLS2, FUSION_POPUP_SHELL2);
     const POPUPS = joinSelectors(SHELLS, ANTD_POPUPS2, '[role="listbox"], [role="tree"]');
     const BOSS_POPUP = ".ui-select-dropdown";
     const BOSS_CALENDAR = ".ui-picker-panel.ui-date-picker.ui-popper";
@@ -375,7 +419,7 @@
     const POPUP_LEAVE_MS = 1e3;
     const GENERIC_LOADING_WAITS = 4;
     const ESC_LEAVE_MS = 600;
-    const DIALOGS = 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ant-modal-wrap, .ant-modal, .ant-drawer, .el-dialog__wrapper, .el-dialog, .el-overlay, .el-drawer__wrapper, .el-drawer, .el-message-box__wrapper, .arco-modal-wrapper, .arco-modal, .arco-drawer-wrapper, .arco-drawer, .layui-layer, .ivu-modal-wrap, .ivu-drawer-wrap, .modal';
+    const DIALOGS = joinSelectors('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ant-modal-wrap, .ant-modal, .ant-drawer', ELEMENT_DIALOG_SELECTORS2, ARCO_DIALOG_SELECTORS2, ".layui-layer, .ivu-modal-wrap, .ivu-drawer-wrap, .modal");
     const DIALOG_WORD = /^(?:modal|dialog|drawer)$/i;
     const PREFIXED_DIALOG = /^[A-Z][a-z]*(?:Modal|Dialog|Drawer)$/;
     const DIALOG_PART = /^(?:wrap|wrapper|container|root|mask|content|body|box|panel|paper|inner|main|layer|popup)$/i;
@@ -482,44 +526,29 @@
           multiple: iviewDet.multiple
         };
       }
-      const fusionDet = el ? fusionDriver3?.detect?.(el, { includeDisabled: true, fusionDateSelector: "" }) : null;
-      if (fusionDet && fusionDet.kind !== "date") {
-        const fRoot = fusionDet.root;
-        const fCombo = fRoot.matches('[role="combobox"]') ? fRoot : fRoot.querySelector('[role="combobox"]') || el;
-        return {
-          el,
-          root: fRoot,
-          combo: fCombo,
-          library: "fusion",
-          cascade: fusionDet.kind === "cascader" || target?.controlKind === "cascader",
-          multiple: fusionDet.multiple
-        };
-      }
-      const antdDet = el ? antdDriver3?.detect?.(el, { includeDisabled: true, antdPrefix: scope2.ResumeProAntdPrefix }) : null;
-      if (antdDet && (antdDet.kind === "custom-select" || antdDet.kind === "cascader")) {
-        const aRoot = antdDet.root;
-        const aCombo = aRoot.matches('[role="combobox"]') ? aRoot : aRoot.querySelector('[role="combobox"]') || el;
-        return {
-          el,
-          root: aRoot,
-          combo: aCombo,
-          library: "antd",
-          cascade: antdDet.kind === "cascader" || target?.controlKind === "cascader",
-          multiple: antdDet.multiple
-        };
+      const ownedDrivers = [fusionDriver3, antdDriver3, elementDriver3, arcoDriver3].filter(Boolean);
+      const detectEnv = { includeDisabled: true, fusionDateSelector: "", antdPrefix: scope2.ResumeProAntdPrefix };
+      for (const driver of el ? ownedDrivers : []) {
+        const det = driver.detect?.(el, detectEnv);
+        if (det && (det.kind === "custom-select" || det.kind === "cascader")) {
+          const dRoot = det.root;
+          const dCombo = dRoot.matches('[role="combobox"]') ? dRoot : dRoot.querySelector('[role="combobox"]') || el;
+          return { el, root: dRoot, combo: dCombo, library: driver.id, cascade: det.kind === "cascader" || target?.controlKind === "cascader", multiple: det.multiple };
+        }
       }
       const udRoot = el?.closest?.(UD_ROOT);
       const root = el?.closest?.(antd(el, ROOTS)) || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root) || target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))) ? udRoot : target?.root) || el;
-      let library = ANTD_ROOTS2 && root?.matches?.(antd(root, ANTD_ROOTS2)) ? "antd" : root?.matches?.(".el-select, .el-cascader") ? "element" : root?.matches?.(".arco-select, .arco-cascader") ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : "aria";
+      let library = ANTD_ROOTS2 && root?.matches?.(antd(root, ANTD_ROOTS2)) ? "antd" : ELEMENT_ROOTS2 && root?.matches?.(ELEMENT_ROOTS2) ? "element" : ARCO_ROOTS2 && root?.matches?.(ARCO_ROOTS2) ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : "aria";
       if (library === "aria" && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = "generic";
       if (library === "aria" && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = "generic";
       const udMultiple = Boolean(root?.matches?.(UD_ROOT) && (root.matches(".ud__select-multiple") || root.querySelector(".ud__select__selector-multiple")));
       if (library === "generic") {
         return { el, root, combo: el, library, cascade: target?.controlKind === "cascader", multiple: udMultiple };
       }
-      const cascade = target?.controlKind === "cascader" || root?.matches?.(antd(root, joinSelectors(ANTD_CASCADERS2, ".el-cascader, .arco-cascader")));
+      const cascadeSel = joinSelectors(ANTD_CASCADERS2, ELEMENT_CASCADER_ROOT2, ARCO_CASCADER_ROOT2);
+      const cascade = target?.controlKind === "cascader" || Boolean(cascadeSel && root?.matches?.(antd(root, cascadeSel)));
       const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
-      const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true" || root?.matches?.(antd(root, ".ant-select-multiple, .el-select--multiple, .arco-select-multiple")) || Boolean(root?.querySelector?.(antd(root, ".ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag")));
+      const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true" || root?.matches?.(antd(root, ".ant-select-multiple")) || Boolean(root?.querySelector?.(antd(root, ".ant-select-selection-overflow, .ant-select-selection--multiple")));
       return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
     }
     function bossValueInput(info) {
@@ -552,14 +581,7 @@
       const { root, library } = info;
       if (!root?.isConnected) return null;
       if (library === "antd") return antdMultiTags2(root, collapsedTag, antdEnv());
-      if (library === "element") {
-        const tags = Array.from(root.querySelectorAll(".el-select__tags .el-tag, .el-select__selection .el-tag"), (node) => ({
-          node,
-          text: trim((node.querySelector(".el-select__tags-text") || node).textContent),
-          remove: node.querySelector(".el-tag__close")
-        })).filter((tag) => tag.text);
-        return tags.some(collapsedTag) ? null : tags;
-      }
+      if (library === "element") return elementMultiTags2(root, collapsedTag);
       if (library === "fusion") return fusionMultiTags2(root, shown, collapsedTag);
       if (isUdSelect(info)) {
         const holder = root.querySelector(".ud__select__selector") || root;
@@ -577,28 +599,13 @@
       }
       return null;
     }
-    function elementCascadeChecked(info) {
-      if (!info.lastChoice?.isConnected) {
-        if (!info.popup?.isConnected || !info.lastChoiceLabel) return false;
-        const column = info.popup.querySelectorAll(".el-cascader-menu")[info.lastChoiceLevel];
-        if (!column) return false;
-        const matches = Array.from(column.querySelectorAll(".el-cascader-node")).filter((node) => trim((node.querySelector(":scope > .el-cascader-node__label") || node).textContent) === info.lastChoiceLabel);
-        if (matches.length !== 1) return false;
-        info.lastChoice = matches[0];
-      }
-      const leaf = info.lastChoice;
-      if (leaf.getAttribute("aria-checked") === "true" || leaf.classList.contains("is-checked") || leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked')) return true;
-      if (!leaf.classList.contains("is-active")) return false;
-      const prefix = leaf.querySelector(":scope > .el-cascader-node__prefix");
-      if (!prefix || prefix.classList.contains("is-loading") || prefix.querySelector(".is-loading")) return false;
-      return prefix.classList.contains("el-icon-check") || prefix.matches("svg") || Boolean(prefix.querySelector("svg"));
-    }
-    const closedPlaceholder = /* @__PURE__ */ new WeakMap();
     function selectedTexts(info) {
       const { root, el, library, cascade } = info;
       if (!root?.isConnected) return null;
       if (library === "hc") return [hcValue(root)].filter(Boolean);
       if (library === "iview") return iviewSelectedTexts2(root, el, shown);
+      if (library === "element") return elementSelectedValues2(info, { shown, ownedPopup, collapsedTag, shownText, helpers: scope2.ResumeProAIHelpers });
+      if (library === "arco") return arcoSelectedValues2(root, { cascade, shown });
       if (library === "boss") {
         if (cascade) return trim(el.value).split(/\s*[/／>→]\s*/).filter(Boolean);
         const labels = Array.from(info.combo.querySelectorAll(".ui-select-selected-value")).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
@@ -606,13 +613,9 @@
         const input = info.combo.querySelector("input.ui-select-input");
         return input && trim(input.value) && bossValueInput(info)?.value ? [trim(input.value)] : [];
       }
-      if (info.multiple && !cascade && (["antd", "element", "fusion"].includes(library) || isUdSelect(info))) {
+      if (info.multiple && !cascade && (["antd", "fusion"].includes(library) || isUdSelect(info))) {
         const tags = multiTags(info);
         return tags ? tags.map((tag) => tag.text) : null;
-      }
-      if (library === "element" && !cascade && el.tagName === "INPUT" && !root.querySelector(".el-select__wrapper")) {
-        if (el.readOnly) closedPlaceholder.set(el, el.placeholder);
-        else if (!el.value && closedPlaceholder.has(el) && trim(el.placeholder) && el.placeholder !== closedPlaceholder.get(el)) return [trim(el.placeholder)];
       }
       if (library === "antd") return antdSelectedValues2(root, el, { cascade, multiple: info.multiple, shown, collapsedTag }, antdEnv());
       if (fusionAutoComplete2(info)) {
@@ -633,19 +636,6 @@
         const hidden = root.querySelectorAll('input[type="hidden"]');
         if (hidden.length === 1) return hidden[0].value ? [String(hidden[0].value)] : [];
         return el.value ? null : [];
-      }
-      const selector = library === "element" ? ".el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text" : library === "arco" ? ".arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value" : "";
-      if (library === "element" && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info)) return [];
-      if (selector) {
-        const values = Array.from(root.querySelectorAll(selector)).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
-        if (library === "element" && !cascade && !values.length && info.combo.getAttribute("aria-expanded") === "true") {
-          const label = root.querySelector(".el-select__selected-item.el-select__placeholder.is-transparent");
-          const text = label && shown(label) && trim(label.textContent);
-          const selected = text && ownedPopup(info, shown).popup?.querySelectorAll('.el-select-dropdown__item.is-selected[aria-selected="true"]');
-          if (selected?.length === 1 && trim(selected[0].textContent) === text) values.push(text);
-        }
-        if (values.length) return cascade ? values.join(" / ").split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
-        if (library !== "element" || !cascade && root.querySelector(".el-select__wrapper")) return [];
       }
       const value = el.tagName === "INPUT" ? trim(el.value) : el.getAttribute("role") === "combobox" ? shownText(el, el, true) : "";
       if (!value || scope2.ResumeProAIHelpers?.isPlaceholderOption(value)) return [];
@@ -684,7 +674,7 @@
       return all.filter((node) => !all.some((other) => other !== node && other.contains(node)));
     }
     const FLOATING = joinSelectors(
-      ".el-popper, .el-picker-panel, .el-autocomplete-suggestion",
+      ELEMENT_FLOATING_LAYERS2,
       ANTD_FLOATING_LAYERS2,
       IVIEW_FLOATING_LAYERS2,
       MOKA_MENU,
@@ -753,13 +743,13 @@
             return level === 0 ? !ancestor : ancestor === parent;
           });
         }
-        const columns = popup.querySelectorAll(antd(popup, '.ant-cascader-menu, .el-cascader-menu, .arco-cascader-list, [role="group"]'));
+        const columns = popup.querySelectorAll(antd(popup, joinSelectors(".ant-cascader-menu", ELEMENT_CASCADER_MENU_SELECTOR2, ARCO_CASCADER_MENU_SELECTOR2, '[role="group"]')));
         const column = columns[level];
-        return column ? Array.from(column.querySelectorAll(antd(popup, '.ant-cascader-menu-item, .el-cascader-node, .arco-cascader-list-item, [role="treeitem"], [role="option"]'))) : [];
+        return column ? Array.from(column.querySelectorAll(antd(popup, joinSelectors(".ant-cascader-menu-item", ELEMENT_CASCADER_NODE_SELECTOR2, ARCO_CASCADER_NODE_SELECTOR2, '[role="treeitem"], [role="option"]')))) : [];
       }
       if (info.library === "antd" && isAntdTreePopup2(popup, info)) return antdTreeOptionNodes2(popup, antdEnv());
       if (info.library === "iview") return iviewSelectOptionNodes2(popup);
-      const realSelector = info.library === "antd" ? ANTD_OPTION_SELECTOR2 ? antd(popup, ANTD_OPTION_SELECTOR2) : "" : info.library === "element" ? ".el-select-dropdown__item" : info.library === "arco" ? ".arco-select-option" : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? FUSION_OPTION_SELECTOR2 : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
+      const realSelector = info.library === "antd" ? ANTD_OPTION_SELECTOR2 ? antd(popup, ANTD_OPTION_SELECTOR2) : "" : info.library === "element" ? ELEMENT_OPTION_SELECTOR2 : info.library === "arco" ? ARCO_OPTION_SELECTOR2 : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? FUSION_OPTION_SELECTOR2 : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
       const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
       return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
     }
@@ -966,17 +956,17 @@
         return antdTreeOptions2(popup, nodes, h, antdEnv());
       }
       return nodes.map((node) => {
-        const label = node.querySelector(antd(node, joinSelectors(ANTD_OPTION_LABEL_SELECTOR2, ".el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label", FUSION_OPTION_LABEL_SELECTOR2))) || node;
+        const label = node.querySelector(antd(node, joinSelectors(ANTD_OPTION_LABEL_SELECTOR2, ELEMENT_CASCADER_LABEL_SELECTOR2, ARCO_CASCADER_LABEL_SELECTOR2, ".ui-cascader2-node__label", FUSION_OPTION_LABEL_SELECTOR2))) || node;
         const text = info.library === "aria" && info.cascade ? trim(node.getAttribute("aria-label") || Array.from(node.childNodes).filter((child) => child.nodeType !== 1 || !child.matches('[role="group"]')).map((child) => child.textContent).join(" ")) : trim(label.textContent);
         return {
           node,
           text,
           value: node.getAttribute("data-value") ?? node.getAttribute("value") ?? text,
-          disabled: node.getAttribute("aria-disabled") === "true" || node.matches(antd(node, ".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled, .next-disabled")) || info.library === "boss" && node.classList.contains("ui-select-item-disabled") || info.library === "iview" && iviewSelectOptionDisabled2(node) || Boolean(node.disabled)
+          disabled: node.getAttribute("aria-disabled") === "true" || node.matches(antd(node, joinSelectors(".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled", ARCO_DISABLED_OPTION_SELECTOR2, ".layui-disabled, .next-disabled"))) || info.library === "boss" && node.classList.contains("ui-select-item-disabled") || info.library === "iview" && iviewSelectOptionDisabled2(node) || Boolean(node.disabled)
         };
       });
     }
-    const VIRTUAL_MARKS = '[class*="virtual" i]:not(.rc-virtual-list):not(.rc-virtual-list-holder):not(.rc-virtual-list-holder-inner), .el-vl__wrapper, [class*="recycle-scroller" i]';
+    const VIRTUAL_MARKS = joinSelectors('[class*="virtual" i]:not(.rc-virtual-list):not(.rc-virtual-list-holder):not(.rc-virtual-list-holder-inner)', ELEMENT_VIRTUAL_LIST_SELECTOR2, '[class*="recycle-scroller" i]');
     function listScroller(nodes, limit) {
       const View = limit.ownerDocument.defaultView;
       let box = nodes[0].parentElement;
@@ -1530,24 +1520,12 @@
     }
     function hasOpenPopup(ctx, info, h, owned = ownedPopup(info, h.visible)) {
       if (info.combo.getAttribute("aria-expanded") === "true" && (owned.popup || info.library === "boss")) return true;
-      if (info.library !== "element" || !ctx.popupsBeforeFocus) return false;
-      const added = popups(info.el.ownerDocument, h.visible).filter((node) => !ctx.popupsBeforeFocus.has(node) && !staleLayer(node, info));
-      return added.length === 1 && added[0].matches(".el-select__popper, .el-select-dropdown, .el-cascader__dropdown");
+      return hasOpenElementPopup2(ctx, info, h, { popups, staleLayer });
     }
     function clickTrigger(ctx, info, h) {
-      const trigger = info.cascade ? info.el : info.library === "antd" ? antdSelectTrigger2(info, antdEnv()) : info.library === "element" ? info.root.querySelector(".el-select__wrapper, .el-input") || info.root : info.library === "fusion" ? fusionTrigger2(info) : info.library === "iview" ? iviewSelectTrigger2(info) : info.library === "arco" ? info.root.querySelector(".arco-select-view") || info.root : info.combo;
-      if (info.library === "element" && !info.cascade) {
-        const MouseEventCtor = info.el.ownerDocument.defaultView?.MouseEvent;
-        if (typeof MouseEventCtor !== "function") return h.click(trigger, ctx);
-        for (const node of /* @__PURE__ */ new Set([info.root, trigger])) {
-          for (const type of ["mouseenter", "mouseover"]) {
-            const reason = h.stop(ctx, true);
-            if (reason) return reason;
-            node.dispatchEvent(new MouseEventCtor(type, { bubbles: type === "mouseover" }));
-          }
-        }
-        if (hasOpenPopup(ctx, info, h)) return "";
-      }
+      const trigger = info.cascade ? info.el : info.library === "antd" ? antdSelectTrigger2(info, antdEnv()) : info.library === "element" ? elementSelectTrigger2(info) : info.library === "fusion" ? fusionTrigger2(info) : info.library === "iview" ? iviewSelectTrigger2(info) : info.library === "arco" ? arcoSelectTrigger2(info) : info.combo;
+      const hovered = hoverElementTrigger2(ctx, info, trigger, h, () => hasOpenPopup(ctx, info, h));
+      if (hovered !== null) return hovered;
       return h.click(info.library === "generic" ? coverOf(trigger, info) || trigger : trigger, ctx);
     }
     async function perform(ctx, raw, h, state) {
@@ -1751,7 +1729,7 @@
         state.openedDialog = dialog;
         if (!region) region = regions?.resolve?.(wholeValue);
       }
-      const multiplePopup = () => popup.getAttribute("aria-multiselectable") === "true" || Boolean(popup.querySelector('[aria-multiselectable="true"]')) || info.library === "element" && (popup.matches(".el-select-dropdown.is-multiple") || Boolean(popup.querySelector(".el-select-dropdown.is-multiple")));
+      const multiplePopup = () => popup.getAttribute("aria-multiselectable") === "true" || Boolean(popup.querySelector('[aria-multiselectable="true"]')) || info.library === "element" && isElementMultiplePopup2(popup);
       if (!dialog && multiplePopup()) {
         if (!info.cascade && !typedFirst && ["antd", "element", "fusion"].includes(info.library)) {
           info.multiple = true;
@@ -1777,7 +1755,7 @@
       const candidates = info.library === "generic" ? [...ctx.popup.querySelectorAll("input"), info.combo, ...info.root.querySelectorAll("input")] : [info.combo, ...info.root.querySelectorAll("input"), ...popup.querySelectorAll("input")];
       const linkedSearch = ariaTypeAhead && safeSearch(ariaTypeAhead) && h.visible(ariaTypeAhead) ? ariaTypeAhead : null;
       const searchInput = linkedSearch || candidates.find((input) => safeSearch(input) && h.visible(input) && (info.library !== "boss" || input.matches("input.ui-select-input, .select-dropdown-search input")));
-      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || info.library === "element" && info.root.contains(searchInput) && safeSearch(searchInput) || fusionIsSearchable2(info, searchInput) && safeSearch(searchInput) || info.library === "iview" && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches("input.ivu-select-input") || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || antdIsSearchableRoot2(info.root, antdEnv()) || Boolean(info.root.querySelector(".el-select__wrapper.is-filterable")));
+      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || elementIsSearchable2(info, searchInput) && safeSearch(searchInput) || fusionIsSearchable2(info, searchInput) && safeSearch(searchInput) || info.library === "iview" && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches("input.ivu-select-input") || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || antdIsSearchableRoot2(info.root, antdEnv()));
       let searchDone = typedFirst;
       state.searchable = Boolean(searchable || typedFirst);
       const optionKey = (option) => option.full ?? option.text;
@@ -1901,7 +1879,7 @@
         if (elementRegion && values?.length === 1 && chosenLabels.length > 1) {
           const flat = (text) => h.helpers.normalizeText(text.replace(PATH_SEPARATORS, ""));
           const shown2 = flat(values[0]);
-          return shown2 === flat(chosenLabels.join("")) || shown2 === flat(chosenLabels.at(-1)) && elementCascadeChecked(info);
+          return shown2 === flat(chosenLabels.join("")) || shown2 === flat(chosenLabels.at(-1)) && elementCascadeChecked2(info);
         }
         if (region && ["generic", "boss"].includes(info.library) && (info.cascade || info.library === "generic")) {
           if (!values?.length || !chosenLabels.length) return false;
@@ -2386,8 +2364,8 @@
         if (!info.pathNodes) info.pathNodes = [];
         info.pathNodes[level] = latest.option.node;
         const previousChildren = info.cascade ? readOptions(level + 1) : [];
-        const parentActive = latest.option.node.getAttribute("aria-expanded") === "true" || antdCascaderActive2(latest.option.node, antdEnv()) || latest.option.node.matches(".el-cascader-node.is-active, .arco-cascader-list-item-active");
-        const activation = info.library === "arco" && info.cascade ? latest.option.node.querySelector(".arco-cascader-list-item-label") || latest.option.node : info.library === "generic" ? activationTarget(latest.option, ctx.popup) : latest.option.target || latest.option.node;
+        const parentActive = latest.option.node.getAttribute("aria-expanded") === "true" || antdCascaderActive2(latest.option.node, antdEnv()) || elementCascaderActive2(latest.option.node) || arcoCascaderActive2(latest.option.node);
+        const activation = info.library === "arco" && info.cascade ? arcoCascaderActivation2(latest.option.node) : info.library === "generic" ? activationTarget(latest.option, ctx.popup) : latest.option.target || latest.option.node;
         if (info.library === "generic" && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) return { reason: "no_option_match" };
         if (!info.cascade && !info.freeText) shownBefore = /* @__PURE__ */ new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
         state.activated = true;
@@ -2398,9 +2376,9 @@
         }
         if (elementRegion) {
           const node = info.lastChoice;
-          const branch = node.getAttribute("aria-haspopup") === "true" || Boolean(node.querySelector(":scope > .el-cascader-node__postfix"));
-          if (node.classList.contains("is-selectable") && (latest.next === region.path.length || !branch)) {
-            elementRadio = node.querySelector(':scope > .el-radio input.el-radio__original[type="radio"]');
+          const branch = isElementCascaderBranch2(node);
+          if (latest.next === region.path.length || !branch) {
+            elementRadio = elementCascaderStrictRadio2(node);
             if (elementRadio) info.requireCascadeSignal = true;
           }
           repeatMunicipality = level === 0 && branch && !elementRadio && latest.next === 1 && region.path.length === 1 && ["北京市", "天津市", "上海市", "重庆市"].includes(region.path[0].name);
@@ -2413,7 +2391,7 @@
         if (elementRadio) break;
         if (region) regionAt = repeatMunicipality ? 0 : latest.next;
         if (info.cascade && (region ? regionAt < region.path.length : level < desired.length - 1)) {
-          if (elementRegion && activation.isConnected && activation.parentElement.querySelector(":scope > .el-cascader-menu__hover-zone")) {
+          if (elementRegion && hasElementCascaderHoverZone2(activation)) {
             const stopped = h.stop(ctx, true);
             if (stopped) return { reason: stopped };
             activation.dispatchEvent(new doc.defaultView.MouseEvent("mouseenter"));
@@ -2920,12 +2898,12 @@
       }
     }
     function dialogTrigger(el) {
-      return el?.tagName === "INPUT" && el.type === "text" && !el.readOnly && !el.disabled && (el.getAttribute?.("aria-haspopup") === "dialog" || /选择|选取|\b(?:choose|select|pick)\b/i.test(el.placeholder)) && !el.closest(antd(el, ROOTS + ', .el-autocomplete, [role="combobox"], [aria-autocomplete]'));
+      return el?.tagName === "INPUT" && el.type === "text" && !el.readOnly && !el.disabled && (el.getAttribute?.("aria-haspopup") === "dialog" || /选择|选取|\b(?:choose|select|pick)\b/i.test(el.placeholder)) && !el.closest(antd(el, joinSelectors(ROOTS, ELEMENT_AUTOCOMPLETE_ROOT2, '[role="combobox"], [aria-autocomplete]')));
     }
     function dialogButton(dialog, action, h) {
       const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]')).filter((node) => {
         const label = (trim(node.textContent) || node.getAttribute("aria-label") || "").replace(/\s/g, "");
-        if (action === "close") return (node.matches(antd(node, ".ant-modal-close, .el-dialog__headerbtn")) || /^(?:关闭|close|×)$/i.test(label)) && h.visible(node);
+        if (action === "close") return (node.matches(antd(node, joinSelectors(".ant-modal-close", ELEMENT_DIALOG_CLOSE_SELECTOR2))) || /^(?:关闭|close|×)$/i.test(label)) && h.visible(node);
         return (action === "ok" ? CONFIRM_TEXT : /^(?:取消|cancel)$/i).test(label) && h.visible(node);
       });
       return buttons.length === 1 ? buttons[0] : null;
@@ -3142,14 +3120,7 @@
       const root = info?.root;
       if (!root?.matches) return "";
       if (info.library === "antd") return antdLibraryVersion2(root, antdEnv());
-      const has = (selector) => {
-        try {
-          return root.matches(selector) || Boolean(root.querySelector(selector));
-        } catch {
-          return false;
-        }
-      };
-      if (info.library === "element") return has(".el-select__wrapper, .el-input__wrapper") ? "element-plus" : "element-ui";
+      if (info.library === "element") return elementLibraryVersion2(root);
       return "";
     }
     const SPINNER_TOKEN = /(?:^|[-_])(?:loading|spin|spinner|spinning)$/i;
@@ -3622,23 +3593,13 @@
       isAntdRadioWrapperChecked: driverIsAntdRadioWrapperChecked = () => false,
       isAntdRadioWrapperDisabled: driverIsAntdRadioWrapperDisabled = () => false
     } = drivers2.antd || {};
+    const { ELEMENT_DATE_PANEL: ELEMENT_DATE_PANEL2 = "", ELEMENT_MODAL_SELECTORS: ELEMENT_MODAL_SELECTORS2 = "", isElementCascaderStrictRadioInput: isElementCascaderStrictRadioInput2 = () => false, isElementDateEditor: isElementDateEditor2 = () => false } = drivers2.element || {};
+    const { ARCO_DISABLED_OPTION_SELECTOR: ARCO_DISABLED_OPTION_SELECTOR2 = "", ARCO_DISABLED_ROOT_SELECTOR: ARCO_DISABLED_ROOT_SELECTOR2 = "" } = drivers2.arco || {};
     const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
     const KINDS = /* @__PURE__ */ new Set(["text", "textarea", "native-select", "radio", "checkbox", "date", "custom-select", "cascader", "contenteditable"]);
     const DATE_DEBOUNCE_WAIT_MS = 1e3;
-    const MODAL_DIALOG_SELECTOR = [
-      "dialog[open]",
-      '[aria-modal="true"]',
-      '[role="dialog"]',
-      '[role="alertdialog"]',
-      ".ant-modal-wrap",
-      ".ant-modal",
-      ".ant-modal-confirm",
-      ".ant-drawer-open",
-      ".el-dialog__wrapper",
-      ".el-overlay-dialog",
-      ".el-message-box__wrapper"
-    ].join(", ");
+    const MODAL_DIALOG_SELECTOR = joinSelectors('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], .ant-modal-wrap, .ant-modal, .ant-modal-confirm, .ant-drawer-open', ELEMENT_MODAL_SELECTORS2);
     const MAX_PRESENT_SCOPE_DEPTH = 8;
     const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors(".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker", ANTD_DATE_PRESENT_EXTRA2);
     const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
@@ -3740,7 +3701,7 @@
           const root = info?.root;
           if (!(ctx.fallback && !scope2.ResumeProCustomControls)) {
             if (!root?.isConnected || !root.contains(ctx.el)) return "element_disconnected";
-            if (root.getAttribute("aria-disabled") === "true" || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR2, ".is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled")))) return "control_disabled";
+            if (root.getAttribute("aria-disabled") === "true" || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR2, ".is-disabled", ARCO_DISABLED_ROOT_SELECTOR2, ".layui-select-disabled, .next-disabled, .ud__select-disabled")))) return "control_disabled";
             if (root.matches(".ud__select") && root.querySelector(":scope > .ud__select__selector-disabled")) return "control_disabled";
             if (info.library === "boss" && root.classList.contains("ui-select-disabled")) return "control_disabled";
             if (info.library === "hc") {
@@ -3798,7 +3759,7 @@
         if (reason) return reason;
         const disabled = () => {
           const antdState = antdClickTargetState2(el, antdEnv());
-          return el.disabled || antdState.disabled || Boolean(el.closest?.(".is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled")) || Boolean(el.closest?.(".ui-select-item-disabled")) && scope2.ResumeProCustomControls?.describe(ctx.entry).library === "boss";
+          return el.disabled || antdState.disabled || Boolean(el.closest?.(joinSelectors(".is-disabled", ARCO_DISABLED_OPTION_SELECTOR2, ".next-disabled"))) || Boolean(el.closest?.(".ui-select-item-disabled")) && scope2.ResumeProCustomControls?.describe(ctx.entry).library === "boss";
         };
         if (disabled()) return "control_disabled";
         const submits = () => ["BUTTON", "INPUT"].includes(el.tagName) && ["submit", "reset", "image"].includes(el.type) && !(el.tagName === "BUTTON" && !el.hasAttribute("type") && !el.form);
@@ -3830,7 +3791,7 @@
         if (stillSelected && !stillSelected()) return "selection_not_committed";
         if (submits() || navigates()) return "unsupported_control";
         if (disabled()) return "control_disabled";
-        const elementRadio = committing && ctx.kind === "cascader" && ctx.observed?.library === "element" && el.matches('.el-cascader-node.is-selectable > .el-radio input.el-radio__original[type="radio"]');
+        const elementRadio = committing && ctx.kind === "cascader" && ctx.observed?.library === "element" && isElementCascaderStrictRadioInput2(el);
         const preventDefaultActivation = (event) => {
           if (!elementRadio || el.type !== "radio") event.preventDefault();
         };
@@ -4801,7 +4762,7 @@
         const mode = ctx.entry.pickerInputType;
         const expected = helpers?.normalizeDateValue?.(raw, mode || "date") ?? String(raw ?? "");
         if (!editablePicker(ctx) || !ctx.options.prepare) return { expected };
-        const element = ctx.entry.pickerType === "element" || ctx.el.closest?.(".el-date-editor");
+        const element = ctx.entry.pickerType === "element" || isElementDateEditor2(ctx.el);
         if (element && mode === "year") return { expected: helpers?.datePart?.(raw, "year") || expected, mode, picker: { raw } };
         if (element && mode === "datetime-local" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(expected)) {
           return {
@@ -4868,7 +4829,7 @@
         const shown = dateParts(box?.value);
         return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
       }
-      const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS2, ".el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body");
+      const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS2, ELEMENT_DATE_PANEL2, ".next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body");
       const isFusionClosing = (node) => Boolean(node?.closest?.(".next-overlay-wrapper:not(.opened)") || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.(".next-overlay-inner") ? node : node?.closest?.(".next-overlay-inner"))?.getAttribute?.("class") || "")));
       async function operateRange(ctx, raw, boxes) {
         const own = boxes.indexOf(ctx.el), other = 1 - own;
@@ -7268,25 +7229,624 @@
     }
   });
 
+  // src/controls/drivers/element.js
+  var element_exports = {};
+  __export(element_exports, {
+    ELEMENT_AUTOCOMPLETE_ROOT: () => ELEMENT_AUTOCOMPLETE_ROOT,
+    ELEMENT_CALENDAR_DISABLED_CELL: () => ELEMENT_CALENDAR_DISABLED_CELL,
+    ELEMENT_CASCADER_LABEL_SELECTOR: () => ELEMENT_CASCADER_LABEL_SELECTOR,
+    ELEMENT_CASCADER_MENU_SELECTOR: () => ELEMENT_CASCADER_MENU_SELECTOR,
+    ELEMENT_CASCADER_NODE_SELECTOR: () => ELEMENT_CASCADER_NODE_SELECTOR,
+    ELEMENT_CASCADER_ROOT: () => ELEMENT_CASCADER_ROOT,
+    ELEMENT_DATE_PANEL: () => ELEMENT_DATE_PANEL,
+    ELEMENT_DATE_PICKER_SELECTOR: () => ELEMENT_DATE_PICKER_SELECTOR,
+    ELEMENT_DIALOG_CLOSE_SELECTOR: () => ELEMENT_DIALOG_CLOSE_SELECTOR,
+    ELEMENT_DIALOG_SELECTORS: () => ELEMENT_DIALOG_SELECTORS,
+    ELEMENT_FLOATING_LAYERS: () => ELEMENT_FLOATING_LAYERS,
+    ELEMENT_MODAL_SELECTORS: () => ELEMENT_MODAL_SELECTORS,
+    ELEMENT_OPTION_SELECTOR: () => ELEMENT_OPTION_SELECTOR,
+    ELEMENT_POPUP_SHELLS: () => ELEMENT_POPUP_SHELLS,
+    ELEMENT_ROOTS: () => ELEMENT_ROOTS,
+    ELEMENT_SELECT_ROOT: () => ELEMENT_SELECT_ROOT,
+    ELEMENT_SELECT_WRAPPER: () => ELEMENT_SELECT_WRAPPER,
+    ELEMENT_STRICT_RADIO_SELECTOR: () => ELEMENT_STRICT_RADIO_SELECTOR,
+    ELEMENT_VIRTUAL_LIST_SELECTOR: () => ELEMENT_VIRTUAL_LIST_SELECTOR,
+    elementCascadeChecked: () => elementCascadeChecked,
+    elementCascaderActive: () => elementCascaderActive,
+    elementCascaderStrictRadio: () => elementCascaderStrictRadio,
+    elementDriver: () => elementDriver,
+    elementIsSearchable: () => elementIsSearchable,
+    elementLibraryVersion: () => elementLibraryVersion,
+    elementMultiTags: () => elementMultiTags,
+    elementSelectTrigger: () => elementSelectTrigger,
+    elementSelectedValues: () => elementSelectedValues,
+    hasElementCascaderHoverZone: () => hasElementCascaderHoverZone,
+    hasOpenElementPopup: () => hasOpenElementPopup,
+    hoverElementTrigger: () => hoverElementTrigger,
+    isElementCascaderBranch: () => isElementCascaderBranch,
+    isElementCascaderStrictRadioInput: () => isElementCascaderStrictRadioInput,
+    isElementDateDisabled: () => isElementDateDisabled,
+    isElementDateEditor: () => isElementDateEditor,
+    isElementMultiplePopup: () => isElementMultiplePopup,
+    isElementSelectDisabled: () => isElementSelectDisabled,
+    parseElementCalendarView: () => parseElementCalendarView,
+    pressElementTabCommit: () => pressElementTabCommit
+  });
+  var ELEMENT_SELECT_ROOT = ".el-select, .el-select-v2";
+  var ELEMENT_SELECT_WRAPPER = ".el-select__wrapper";
+  var ELEMENT_CASCADER_ROOT = ".el-cascader";
+  var ELEMENT_ROOTS = `${ELEMENT_SELECT_ROOT}, ${ELEMENT_CASCADER_ROOT}`;
+  var ELEMENT_DATE_PICKER_SELECTOR = ".el-date-editor";
+  var ELEMENT_POPUP_SHELLS = ".el-select__popper, .el-select-dropdown, .el-cascader__dropdown";
+  var ELEMENT_DATE_PANEL = ".el-picker-panel";
+  var ELEMENT_FLOATING_LAYERS = `.el-popper, ${ELEMENT_DATE_PANEL}, .el-autocomplete-suggestion`;
+  var ELEMENT_OPTION_SELECTOR = ".el-select-dropdown__item";
+  var ELEMENT_CASCADER_MENU_SELECTOR = ".el-cascader-menu";
+  var ELEMENT_CASCADER_NODE_SELECTOR = ".el-cascader-node";
+  var ELEMENT_CASCADER_LABEL_SELECTOR = ".el-cascader-node__label";
+  var ELEMENT_VIRTUAL_LIST_SELECTOR = ".el-vl__wrapper";
+  var ELEMENT_DIALOG_SELECTORS = ".el-dialog__wrapper, .el-dialog, .el-overlay, .el-drawer__wrapper, .el-drawer, .el-message-box__wrapper";
+  var ELEMENT_MODAL_SELECTORS = ".el-dialog__wrapper, .el-overlay-dialog, .el-message-box__wrapper";
+  var ELEMENT_DIALOG_CLOSE_SELECTOR = ".el-dialog__headerbtn";
+  var ELEMENT_AUTOCOMPLETE_ROOT = ".el-autocomplete";
+  var ELEMENT_STRICT_RADIO_SELECTOR = '.el-cascader-node.is-selectable > .el-radio input.el-radio__original[type="radio"]';
+  var ELEMENT_CALENDAR_DISABLED_CELL = ".disabled, .is-disabled";
+  var ELEMENT_POPUP_CONTAINERS = `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}, .el-popper, .el-autocomplete-suggestion`;
+  var ELEMENT_DISABLED_SELECT_ANCESTOR = ".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .el-input.is-disabled";
+  var DEFAULT_COLLAPSED_TAG2 = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+  var closedPlaceholder = /* @__PURE__ */ new WeakMap();
+  function safeMatches5(node, selector) {
+    if (!node || typeof node.matches !== "function" || !selector) return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function safeClosest4(node, selector) {
+    if (!node || typeof node.closest !== "function" || !selector) return null;
+    try {
+      return node.closest(selector);
+    } catch {
+      return null;
+    }
+  }
+  function defaultShown4(node) {
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+    }
+    return true;
+  }
+  function isElementDateEditor(node) {
+    return Boolean(safeClosest4(node, ELEMENT_DATE_PICKER_SELECTOR));
+  }
+  function isElementDateDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches5(root, ".is-disabled") || Boolean(safeClosest4(node, ".el-date-editor.is-disabled, .el-input.is-disabled, .el-range-editor.is-disabled"))) {
+      return true;
+    }
+    if (root.querySelector?.(":scope > .el-input.is-disabled")) return true;
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isElementSelectDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches5(root, `${ELEMENT_DISABLED_SELECT_ANCESTOR}, .is-disabled`) || Boolean(safeClosest4(node, ELEMENT_DISABLED_SELECT_ANCESTOR))) {
+      return true;
+    }
+    if (root.querySelector?.(":scope > .el-select__wrapper.is-disabled, :scope > .el-input.is-disabled")) {
+      return true;
+    }
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isElementControlDisabled(detection) {
+    if (!detection?.root) return false;
+    return detection.kind === "date" ? isElementDateDisabled(detection.root, detection.root) : isElementSelectDisabled(detection.root, detection.root);
+  }
+  function elementMultiTags(root, isCollapsedTag = null) {
+    if (!root?.isConnected) return null;
+    const collapsed = isCollapsedTag || ((tag) => !tag.remove && DEFAULT_COLLAPSED_TAG2.test(tag.text));
+    const tags = Array.from(
+      root.querySelectorAll(".el-select__tags .el-tag, .el-select__selection .el-tag"),
+      (node) => ({
+        node,
+        text: trimText((node.querySelector(".el-select__tags-text") || node).textContent),
+        remove: node.querySelector(".el-tag__close")
+      })
+    ).filter((tag) => tag.text);
+    return tags.some(collapsed) ? null : tags;
+  }
+  function elementCascadeChecked(info) {
+    if (!info.lastChoice?.isConnected) {
+      if (!info.popup?.isConnected || !info.lastChoiceLabel) return false;
+      const column = info.popup.querySelectorAll(ELEMENT_CASCADER_MENU_SELECTOR)[info.lastChoiceLevel];
+      if (!column) return false;
+      const matches = Array.from(column.querySelectorAll(ELEMENT_CASCADER_NODE_SELECTOR)).filter(
+        (node) => trimText((node.querySelector(`:scope > ${ELEMENT_CASCADER_LABEL_SELECTOR}`) || node).textContent) === info.lastChoiceLabel
+      );
+      if (matches.length !== 1) return false;
+      info.lastChoice = matches[0];
+    }
+    const leaf = info.lastChoice;
+    if (leaf.getAttribute("aria-checked") === "true" || leaf.classList.contains("is-checked") || leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked')) {
+      return true;
+    }
+    if (!leaf.classList.contains("is-active")) return false;
+    const prefix = leaf.querySelector(":scope > .el-cascader-node__prefix");
+    if (!prefix || prefix.classList.contains("is-loading") || prefix.querySelector(".is-loading")) return false;
+    return prefix.classList.contains("el-icon-check") || prefix.matches("svg") || Boolean(prefix.querySelector("svg"));
+  }
+  function elementSelectedValues(info, { shown = defaultShown4, ownedPopup = null, collapsedTag = null, shownText = null, helpers = null } = {}) {
+    const { root, el, cascade = false, multiple = false } = info || {};
+    if (!root?.isConnected) return null;
+    if (multiple && !cascade) {
+      const tags = elementMultiTags(root, collapsedTag);
+      return tags ? tags.map((tag) => tag.text) : null;
+    }
+    if (!cascade && el?.tagName === "INPUT" && !root.querySelector(ELEMENT_SELECT_WRAPPER)) {
+      if (el.readOnly) closedPlaceholder.set(el, el.placeholder);
+      else if (!el.value && closedPlaceholder.has(el) && trimText(el.placeholder) && el.placeholder !== closedPlaceholder.get(el)) {
+        return [trimText(el.placeholder)];
+      }
+    }
+    if (cascade && (info.requireCascadeSignal || !el?.readOnly) && !elementCascadeChecked(info)) {
+      return [];
+    }
+    const values = Array.from(
+      root.querySelectorAll(".el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text")
+    ).filter(shown).map((node) => trimText(node.textContent)).filter(Boolean);
+    if (!cascade && !values.length && info.combo?.getAttribute?.("aria-expanded") === "true") {
+      const label = root.querySelector(".el-select__selected-item.el-select__placeholder.is-transparent");
+      const text = label && shown(label) && trimText(label.textContent);
+      const selected = text && typeof ownedPopup === "function" ? ownedPopup(info, shown)?.popup?.querySelectorAll('.el-select-dropdown__item.is-selected[aria-selected="true"]') : null;
+      if (selected?.length === 1 && trimText(selected[0].textContent) === text) values.push(text);
+    }
+    if (values.length) {
+      return cascade ? values.join(" / ").split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
+    }
+    if (!cascade && root.querySelector(ELEMENT_SELECT_WRAPPER)) return [];
+    const value = el?.tagName === "INPUT" ? trimText(el.value) : el?.getAttribute?.("role") === "combobox" && typeof shownText === "function" ? shownText(el, el, true) : "";
+    if (!value || helpers?.isPlaceholderOption?.(value)) return [];
+    return cascade ? value.split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : [value];
+  }
+  function elementSelectTrigger(info) {
+    if (info?.cascade) return info.el;
+    return info?.root?.querySelector?.(`${ELEMENT_SELECT_WRAPPER}, .el-input`) || info?.root;
+  }
+  function hasOpenElementPopup(ctx, info, h, { popups, staleLayer } = {}) {
+    if (info?.library !== "element" || !ctx?.popupsBeforeFocus || typeof popups !== "function") return false;
+    const added = popups(info.el.ownerDocument, h.visible).filter(
+      (node) => !ctx.popupsBeforeFocus.has(node) && (!staleLayer || !staleLayer(node, info))
+    );
+    return added.length === 1 && safeMatches5(added[0], ELEMENT_POPUP_SHELLS);
+  }
+  function hoverElementTrigger(ctx, info, trigger, h, isAlreadyOpen) {
+    if (info?.library !== "element" || info.cascade) return null;
+    const MouseEventCtor = info.el?.ownerDocument?.defaultView?.MouseEvent;
+    if (typeof MouseEventCtor !== "function") return null;
+    for (const node of /* @__PURE__ */ new Set([info.root, trigger])) {
+      for (const type of ["mouseenter", "mouseover"]) {
+        const reason = h.stop(ctx, true);
+        if (reason) return reason;
+        node.dispatchEvent(new MouseEventCtor(type, { bubbles: type === "mouseover" }));
+      }
+    }
+    if (typeof isAlreadyOpen === "function" && isAlreadyOpen()) return "";
+    return null;
+  }
+  function isElementMultiplePopup(popup) {
+    return Boolean(
+      popup && (safeMatches5(popup, ".el-select-dropdown.is-multiple") || popup.querySelector?.(".el-select-dropdown.is-multiple"))
+    );
+  }
+  function elementIsSearchable(info, searchInput) {
+    return Boolean(
+      info?.library === "element" && searchInput && (info.root?.contains?.(searchInput) || Boolean(info.root?.querySelector?.(".el-select__wrapper.is-filterable")))
+    );
+  }
+  function elementCascaderActive(node) {
+    return safeMatches5(node, ".el-cascader-node.is-active");
+  }
+  function isElementCascaderBranch(node) {
+    return Boolean(
+      node && (node.getAttribute?.("aria-haspopup") === "true" || Boolean(node.querySelector?.(":scope > .el-cascader-node__postfix")))
+    );
+  }
+  function elementCascaderStrictRadio(node) {
+    if (!node?.classList?.contains?.("is-selectable")) return null;
+    return node.querySelector?.(':scope > .el-radio input.el-radio__original[type="radio"]') || null;
+  }
+  function isElementCascaderStrictRadioInput(el) {
+    return safeMatches5(el, ELEMENT_STRICT_RADIO_SELECTOR);
+  }
+  function hasElementCascaderHoverZone(activation) {
+    return Boolean(
+      activation?.isConnected && activation.parentElement?.querySelector?.(":scope > .el-cascader-menu__hover-zone")
+    );
+  }
+  function elementLibraryVersion(root) {
+    if (!root || typeof root.matches !== "function") return "";
+    const has = (selector) => {
+      try {
+        return root.matches(selector) || Boolean(root.querySelector(selector));
+      } catch {
+        return false;
+      }
+    };
+    return has(".el-select__wrapper, .el-input__wrapper") ? "element-plus" : "element-ui";
+  }
+  function parseElementCalendarView(layer, h) {
+    return parseCalendarView(layer, h, {
+      disabledCellSelector: ELEMENT_CALENDAR_DISABLED_CELL
+    });
+  }
+  function pressElementTabCommit(el) {
+    const View = el?.ownerDocument?.defaultView;
+    if (!View?.KeyboardEvent) return;
+    for (const type of ["keydown", "keyup"]) {
+      el.dispatchEvent(new View.KeyboardEvent(type, {
+        key: "Tab",
+        code: "Tab",
+        keyCode: 9,
+        which: 9,
+        bubbles: true,
+        cancelable: true
+      }));
+    }
+  }
+  function pickNarrowestCandidate2(candidates) {
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+    const narrowest = candidates.find(
+      (candidate) => candidates.every((other) => other === candidate || other.root !== candidate.root && other.root.contains(candidate.root))
+    );
+    return narrowest || candidates[0];
+  }
+  var elementDriver = Object.freeze({
+    id: "element",
+    kinds: Object.freeze(["custom-select", "cascader", "date"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest4(node, ELEMENT_POPUP_CONTAINERS)) return null;
+      const candidates = [];
+      const dateRoot = safeClosest4(node, ELEMENT_DATE_PICKER_SELECTOR);
+      if (dateRoot) {
+        candidates.push({
+          root: dateRoot,
+          kind: "date",
+          evidence: "owned-structure",
+          disabled: isElementDateDisabled(dateRoot, node),
+          multiple: false,
+          pickerType: "element"
+        });
+      }
+      const selectRoot = safeClosest4(node, ELEMENT_ROOTS) || safeClosest4(node, ELEMENT_SELECT_WRAPPER);
+      if (selectRoot) {
+        const isCascader = safeMatches5(selectRoot, ELEMENT_CASCADER_ROOT);
+        const combo = safeMatches5(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const multiple = Boolean(
+          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches5(selectRoot, ".el-select--multiple") || Boolean(selectRoot.querySelector(".el-select__tags, .el-select__selection .el-tag")))
+        );
+        candidates.push({
+          root: selectRoot,
+          kind: isCascader ? "cascader" : "custom-select",
+          evidence: "owned-structure",
+          disabled: isElementSelectDisabled(selectRoot, node),
+          multiple
+        });
+      }
+      return pickNarrowestCandidate2(candidates);
+    },
+    describe(detection) {
+      const root = detection.root;
+      const isDate = detection.kind === "date";
+      return {
+        library: "element",
+        root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple,
+        pickerType: isDate ? "element" : "",
+        version: isDate ? "" : elementLibraryVersion(root)
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection?.root;
+      if (!root?.isConnected) return null;
+      if (detection.kind === "date") {
+        const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+        return inputs.map((input2) => trimText(input2.value)).filter(Boolean);
+      }
+      const input = root.querySelector('input:not([type="hidden"])');
+      const combo = safeMatches5(root, '[role="combobox"]') ? root : root.querySelector('[role="combobox"]') || input || root;
+      return elementSelectedValues(
+        {
+          root,
+          el: input || root,
+          combo,
+          cascade: detection.kind === "cascader",
+          multiple: detection.multiple
+        },
+        {
+          shown: env.shown || defaultShown4,
+          ownedPopup: env.ownedPopup || null,
+          helpers: env.helpers || null
+        }
+      );
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches5(popup, `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}, .el-popper`);
+    },
+    parseCalendarView(popup, _detection, env = {}) {
+      return parseElementCalendarView(popup, env);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isElementControlDisabled(detection)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
+  // src/controls/drivers/arco.js
+  var arco_exports = {};
+  __export(arco_exports, {
+    ARCO_CALENDAR_DISABLED_CELL: () => ARCO_CALENDAR_DISABLED_CELL,
+    ARCO_CASCADER_LABEL_SELECTOR: () => ARCO_CASCADER_LABEL_SELECTOR,
+    ARCO_CASCADER_MENU_SELECTOR: () => ARCO_CASCADER_MENU_SELECTOR,
+    ARCO_CASCADER_NODE_SELECTOR: () => ARCO_CASCADER_NODE_SELECTOR,
+    ARCO_CASCADER_ROOT: () => ARCO_CASCADER_ROOT,
+    ARCO_DATE_PICKER_SELECTOR: () => ARCO_DATE_PICKER_SELECTOR,
+    ARCO_DATE_POPUPS: () => ARCO_DATE_POPUPS,
+    ARCO_DIALOG_SELECTORS: () => ARCO_DIALOG_SELECTORS,
+    ARCO_DISABLED_OPTION_SELECTOR: () => ARCO_DISABLED_OPTION_SELECTOR,
+    ARCO_DISABLED_ROOT_SELECTOR: () => ARCO_DISABLED_ROOT_SELECTOR,
+    ARCO_OPTION_SELECTOR: () => ARCO_OPTION_SELECTOR,
+    ARCO_POPUPS: () => ARCO_POPUPS,
+    ARCO_POPUP_SHELLS: () => ARCO_POPUP_SHELLS,
+    ARCO_ROOTS: () => ARCO_ROOTS,
+    ARCO_SELECT_ROOT: () => ARCO_SELECT_ROOT,
+    ARCO_SELECT_VIEW: () => ARCO_SELECT_VIEW,
+    arcoCascaderActivation: () => arcoCascaderActivation,
+    arcoCascaderActive: () => arcoCascaderActive,
+    arcoDriver: () => arcoDriver,
+    arcoMultiTags: () => arcoMultiTags,
+    arcoSelectTrigger: () => arcoSelectTrigger,
+    arcoSelectedValues: () => arcoSelectedValues,
+    isArcoDateDisabled: () => isArcoDateDisabled,
+    isArcoSelectDisabled: () => isArcoSelectDisabled,
+    parseArcoCalendarView: () => parseArcoCalendarView
+  });
+  var ARCO_SELECT_ROOT = ".arco-select";
+  var ARCO_SELECT_VIEW = ".arco-select-view, .arco-select-view-single, .arco-select-view-multiple";
+  var ARCO_CASCADER_ROOT = ".arco-cascader";
+  var ARCO_ROOTS = `${ARCO_SELECT_ROOT}, ${ARCO_CASCADER_ROOT}`;
+  var ARCO_DATE_PICKER_SELECTOR = ".arco-picker, .arco-picker-range";
+  var ARCO_POPUP_SHELLS = ".arco-select-popup, .arco-cascader-popup, .arco-trigger-popup";
+  var ARCO_POPUPS = `${ARCO_POPUP_SHELLS}, .arco-select-dropdown, .arco-cascader-panel`;
+  var ARCO_DATE_POPUPS = ".arco-picker-container, .arco-picker-dropdown";
+  var ARCO_OPTION_SELECTOR = ".arco-select-option";
+  var ARCO_CASCADER_MENU_SELECTOR = ".arco-cascader-list";
+  var ARCO_CASCADER_NODE_SELECTOR = ".arco-cascader-list-item";
+  var ARCO_CASCADER_LABEL_SELECTOR = ".arco-cascader-list-item-label";
+  var ARCO_DISABLED_ROOT_SELECTOR = ".arco-select-disabled, .arco-select-view-disabled, .arco-cascader-disabled";
+  var ARCO_DISABLED_OPTION_SELECTOR = ".arco-select-option-disabled, .arco-cascader-list-item-disabled";
+  var ARCO_DIALOG_SELECTORS = ".arco-modal-wrapper, .arco-modal, .arco-drawer-wrapper, .arco-drawer";
+  var ARCO_CALENDAR_DISABLED_CELL = ".disabled, .arco-picker-cell-disabled";
+  var ARCO_POPUP_CONTAINERS = `${ARCO_POPUPS}, ${ARCO_DATE_POPUPS}`;
+  var ARCO_VALUE_SELECTOR = ".arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value";
+  var DEFAULT_COLLAPSED_TAG3 = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+  function safeMatches6(node, selector) {
+    if (!node || typeof node.matches !== "function" || !selector) return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function safeClosest5(node, selector) {
+    if (!node || typeof node.closest !== "function" || !selector) return null;
+    try {
+      return node.closest(selector);
+    } catch {
+      return null;
+    }
+  }
+  function defaultShown5(node) {
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+    }
+    return true;
+  }
+  function isArcoDateDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches6(root, ".arco-picker-disabled") || Boolean(safeClosest5(node, ".arco-picker-disabled"))) {
+      return true;
+    }
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isArcoSelectDisabled(root, node) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    if (safeMatches6(root, ARCO_DISABLED_ROOT_SELECTOR) || Boolean(safeClosest5(node, ARCO_DISABLED_ROOT_SELECTOR))) {
+      return true;
+    }
+    if (root.querySelector?.(":scope > .arco-select-view-disabled, :scope > .arco-cascader-view-disabled")) {
+      return true;
+    }
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isArcoControlDisabled(detection) {
+    if (!detection?.root) return false;
+    return detection.kind === "date" ? isArcoDateDisabled(detection.root, detection.root) : isArcoSelectDisabled(detection.root, detection.root);
+  }
+  function arcoSelectTrigger(info) {
+    if (info?.cascade) return info.el;
+    return info?.root?.querySelector?.(".arco-select-view") || info?.root;
+  }
+  function arcoCascaderActivation(node) {
+    return node?.querySelector?.(ARCO_CASCADER_LABEL_SELECTOR) || node;
+  }
+  function arcoCascaderActive(node) {
+    return safeMatches6(node, ".arco-cascader-list-item-active");
+  }
+  function arcoMultiTags(root, shown = defaultShown5, isCollapsedTag = null) {
+    if (!root?.isConnected) return null;
+    const collapsed = isCollapsedTag || ((tag) => !tag.remove && DEFAULT_COLLAPSED_TAG3.test(tag.text));
+    const tags = Array.from(root.querySelectorAll(".arco-select-view-tag")).filter(shown).map((node) => ({
+      node,
+      text: trimText((node.querySelector(".arco-tag-content") || node).textContent),
+      remove: node.querySelector(".arco-tag-close-btn")
+    })).filter((tag) => tag.text);
+    return tags.some(collapsed) ? null : tags;
+  }
+  function arcoSelectedValues(root, { cascade = false, shown = defaultShown5 } = {}) {
+    if (!root?.isConnected) return null;
+    const values = Array.from(root.querySelectorAll(ARCO_VALUE_SELECTOR)).filter(shown).map((node) => trimText(node.textContent)).filter(Boolean);
+    if (!values.length) return [];
+    return cascade ? values.join(" / ").split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
+  }
+  function parseArcoCalendarView(layer, h) {
+    return parseCalendarView(layer, h, {
+      disabledCellSelector: ARCO_CALENDAR_DISABLED_CELL
+    });
+  }
+  function pickNarrowestCandidate3(candidates) {
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+    const narrowest = candidates.find(
+      (candidate) => candidates.every((other) => other === candidate || other.root !== candidate.root && other.root.contains(candidate.root))
+    );
+    return narrowest || candidates[0];
+  }
+  var arcoDriver = Object.freeze({
+    id: "arco",
+    kinds: Object.freeze(["custom-select", "cascader", "date"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest5(node, ARCO_POPUP_CONTAINERS)) return null;
+      const candidates = [];
+      const dateRoot = safeClosest5(node, ARCO_DATE_PICKER_SELECTOR);
+      if (dateRoot) {
+        candidates.push({
+          root: dateRoot,
+          kind: "date",
+          evidence: "owned-structure",
+          disabled: isArcoDateDisabled(dateRoot, node),
+          multiple: false,
+          pickerType: "arco"
+        });
+      }
+      const selectRoot = safeClosest5(node, ARCO_ROOTS) || safeClosest5(node, ARCO_SELECT_VIEW);
+      if (selectRoot) {
+        const isCascader = safeMatches6(selectRoot, ARCO_CASCADER_ROOT);
+        const combo = safeMatches6(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const multiple = Boolean(
+          !isCascader && (combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches6(selectRoot, ".arco-select-multiple, .arco-select-view-multiple") || Boolean(selectRoot.querySelector(".arco-select-view-multiple, .arco-select-view-tag")))
+        );
+        candidates.push({
+          root: selectRoot,
+          kind: isCascader ? "cascader" : "custom-select",
+          evidence: "owned-structure",
+          disabled: isArcoSelectDisabled(selectRoot, node),
+          multiple
+        });
+      }
+      return pickNarrowestCandidate3(candidates);
+    },
+    describe(detection) {
+      const root = detection.root;
+      const isDate = detection.kind === "date";
+      return {
+        library: "arco",
+        root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple,
+        pickerType: isDate ? "arco" : ""
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection?.root;
+      if (!root?.isConnected) return null;
+      if (detection.kind === "date") {
+        const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+        return inputs.map((input) => trimText(input.value)).filter(Boolean);
+      }
+      return arcoSelectedValues(root, {
+        cascade: detection.kind === "cascader",
+        shown: env.shown || defaultShown5
+      });
+    },
+    matchesPopup(popup) {
+      if (!isElementNode(popup)) return false;
+      return safeMatches6(popup, ARCO_POPUP_CONTAINERS);
+    },
+    parseCalendarView(popup, _detection, env = {}) {
+      return parseArcoCalendarView(popup, env);
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isArcoControlDisabled(detection)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
   // src/controls/index.js
   var { fusionDriver: fusionDriver2 } = fusion_exports;
   var { iviewDriver: iviewDriver2 } = iview_exports;
   var { antdDriver: antdDriver2 } = antd_exports;
+  var { elementDriver: elementDriver2 } = element_exports;
+  var { arcoDriver: arcoDriver2 } = arco_exports;
   var scope = typeof globalThis !== "undefined" ? globalThis : self;
   var host = typeof self !== "undefined" ? self : scope;
   var driverModules = {
     fusion: fusion_exports,
     iview: iview_exports,
-    antd: antd_exports
+    antd: antd_exports,
+    element: element_exports,
+    arco: arco_exports
   };
   initCustomControls(host, { drivers: driverModules });
   initControlAdapters(host, { drivers: driverModules });
   var defaultRegistry = createDefaultRegistry();
-  defaultRegistry.register(fusionDriver2).register(iviewDriver2).register(antdDriver2);
+  defaultRegistry.register(fusionDriver2).register(iviewDriver2).register(antdDriver2).register(elementDriver2).register(arcoDriver2);
   var drivers = Object.freeze({
     fusion: fusionDriver2,
     iview: iviewDriver2,
-    antd: antdDriver2
+    antd: antdDriver2,
+    element: elementDriver2,
+    arco: arcoDriver2
   });
   host.ResumeProControlRegistry = Object.freeze({
     EVIDENCE_TIERS,
