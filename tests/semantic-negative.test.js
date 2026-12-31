@@ -97,6 +97,67 @@ for (const ud of [false, true]) {
   });
 }
 
+function udDegreePicker(t, multiple = false) {
+  const { doc, api, custom } = page(t, `<div class="ud__select">
+    <div class="ud__select__selector ${multiple ? "ud__select__selector-multiple" : ""}">
+      <input readonly role="combobox" aria-controls="degrees">
+    </div></div>`);
+  const element = doc.querySelector("input"), root = element.closest(".ud__select");
+  const target = { kind: "element", controlKind: "custom-select", element, root };
+  assert.equal(custom.describe(target).library, "aria");
+  const clicks = [];
+  element.onclick = () => {
+    const popup = doc.createElement("div");
+    popup.id = "degrees";
+    popup.className = "ud__select__dropdown";
+    popup.setAttribute("role", "listbox");
+    for (const [id, text] of [["m", "硕士 / Master"], ["b", "本科"]]) {
+      const item = doc.createElement("div");
+      item.className = "ud__select__list__item";
+      item.dataset.value = id;
+      item.innerHTML = `<span class="ud__textOverflow">${text}</span>`;
+      item.firstElementChild.onclick = () => {
+        clicks.push(text);
+        if (multiple) {
+          const tag = doc.createElement("span");
+          tag.className = "ud__tag";
+          tag.textContent = text;
+          element.before(tag);
+        } else element.value = text;
+        popup.remove();
+      };
+      popup.append(item);
+    }
+    doc.body.append(popup);
+  };
+  return { api, target, clicks, custom };
+}
+
+test("UD ARIA read-back accepts the full bilingual label after selecting its translation", async t => {
+  const { api, target, clicks } = udDegreePicker(t);
+  const result = await api.operate(target, "Master");
+  assert.deepEqual(clicks, ["硕士 / Master"]);
+  assert.equal(target.element.value, "硕士 / Master");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  for (const label of ["硕士", "Master"]) {
+    target.element.value = label;
+    assert.equal(api.check(target).ok, true, label);
+  }
+  target.element.value = "m";
+  assert.equal(api.check(target).ok, false, "an internal id is not a visible label");
+});
+
+test("UD multi-select retains the full bilingual tag through the next pick and final check", async t => {
+  const { api, target, clicks, custom } = udDegreePicker(t, true);
+  const result = await api.operate(target, "Master、本科");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(clicks, ["硕士 / Master", "本科"]);
+  assert.deepEqual(Array.from(custom.readSelection(target).texts), clicks);
+  assert.equal(api.check(target).ok, true);
+  target.root.querySelector(".ud__tag").remove();
+  assert.equal(api.check(target).ok, false);
+});
+
 function datePair(cls, label) {
   return `<div><label>工作时间</label><div class="${cls}"><input readonly></div>
     <div class="${cls}"><input readonly></div><label><input type="checkbox">${label}</label></div>`;

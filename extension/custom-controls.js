@@ -661,6 +661,10 @@
     return /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(translation)
       ? { text: first, translation } : { text: full };
   }
+  // 有些组件显示原文，有些只显示其中一种语言。data-value 可能是内部编号，不是标签。
+  function bilingualAlternatives(option) {
+    return option.translation ? [option.full, option.translation] : [];
+  }
   // 弹层里的条目：每个只含一段短文字的叶子，往上取到「只装着这一段文字」的最高一层当作可点的条目。
   function genericOptions(popup, h) {
     const hasText = node => Boolean(trim(node.textContent));
@@ -2520,6 +2524,7 @@
     const noSuggestions = list => info.freeText && !list.length && collapsed() && (!popup.isConnected || !h.visible(popup))
       && Date.now() - typedAt >= FREE_TEXT_SETTLE_MS;
     const chosenLabels = [], chosenValues = [];
+    let singleAlternatives = [];
     const bossBefore = info.library === 'boss' && !info.cascade ? bossValueInput(info)?.value : null;
     // 联想框（#299、#404 51job）不标出选中状态：点了建议（只会是同名的一项，见 pick）、框里换成这一项、建议框也收起了就算选上。
     // 之后的核对只看框里的字：插件打字引起的建议晚到时建议框会再弹出来。失焦后留不留得住由宿主核对，页面没收下的失焦时会还原。
@@ -2559,10 +2564,13 @@
       const hidden = info.library === 'aria' && info.el.tagName === 'INPUT' && (!info.el.readOnly || info.requireCommitSignal)
         ? info.root.querySelectorAll('input[type="hidden"]') : [];
       const explicitLabel = trim(info.combo.getAttribute('aria-valuetext'));
-      const expected = hidden.length === 1 && !explicitLabel ? chosenValues : chosenLabels;
-      // 通用路径：组件里可能显示整段（「男/Male」）也可能只显示中文部分，两种都认，别的都不算。
-      const same = (value, index) => [expected[index], ...(info.library === 'generic' ? [chosenValues[index]] : [])]
-        .some(text => h.helpers.normalizeText(value) === h.helpers.normalizeText(text));
+      // 只在核对显示文字时接受双语标签，隐藏框仍须与选项值一致。
+      const same = (value, index) => {
+        const expected = hidden.length === 1 && !explicitLabel
+          ? [chosenValues[index]] : [chosenLabels[index], ...singleAlternatives];
+        if (info.library === 'generic') expected.push(chosenValues[index]);
+        return expected.some(text => h.helpers.normalizeText(value) === h.helpers.normalizeText(text));
+      };
       if (!values.every(same)) return false;
       // 在下拉自己的输入框里打过字：框里的字可能只是搜索词。弹层收起来了才算真选上。
       if (info.library === 'generic' && state.searchInput && info.root.contains(state.searchInput)
@@ -3084,6 +3092,7 @@
       if (reason) return { reason };
       chosenLabels.push(latest.option.text);
       chosenValues.push(String(latest.option.value));
+      if (!info.cascade) singleAlternatives = bilingualAlternatives(latest.option);
       if (elementRadio) break;
       if (region) regionAt = repeatMunicipality ? 0 : latest.next;
       if (info.cascade && (region ? regionAt < region.path.length : level < desired.length - 1)) {
@@ -3392,11 +3401,16 @@
         const reason = h.click(option.target || option.node, ctx, true); if (reason) return fail({ reason });
         state.activated = true;
       }
-      if (!chosen.some(label => norm(label) === norm(option.text))) chosen.push(option.text);
+      const labels = [option.text, ...bilingualAlternatives(option)].map(norm);
       // 选上以后标签折起来了（maxTagCount、collapse-tags）：读不全，没法核对，按控件暂不支持报。
-      const shown = await h.waitUntil(ctx, doc.documentElement, () => multiTags(info), list => list === null || list.some(tag => norm(tag.text) === norm(option.text)));
+      const shown = await h.waitUntil(ctx, doc.documentElement, () => {
+        const list = multiTags(info);
+        return list && list.find(tag => labels.includes(norm(tag.text)));
+      }, tag => tag !== undefined);
       if (shown.reason) return fail({ reason: shown.reason === 'verification_timeout' ? 'selection_not_committed' : shown.reason });
       if (shown.value === null) return fail({ reason: 'unsupported_control' });
+      // 保留实际提交的标签，避免清理多余项时误删双语标签。
+      if (!chosen.some(label => norm(label) === norm(shown.value.text))) chosen.push(shown.value.text);
       // 搜过的：下一项从整张列表找。
       clearSearch();
     }
