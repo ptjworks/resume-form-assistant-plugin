@@ -97,7 +97,9 @@ test("the notice names what reports now carry, and when they are sent", () => {
     "开启了自动错误报告时，附上的诊断和自动报告一样有两部分，预览里都能看到",
     // #301 版本 4 新增告知
     "AI 分了几次请求", "有没有提前停下", "本站配方有没有用上",
-    "一键填写没填全、接着用深度分析时，报告等深度分析结束再发", "补填了几项", "控件兜底试了几项", "没成功的原因"]) {
+    "一键填写没填全、接着用深度分析时，报告等深度分析结束再发", "补填了几项", "控件兜底试了几项", "没成功的原因",
+    // 私有层结构骨架、兜底放弃控件类别与结构计数
+    "脱敏结构骨架", "空结果 / 加载中 / 有文字", "×many", "密码和隐藏输入框跳过", "固定控件类别", "已保存信息卡片数", "深度分析区块与折叠块计数"]) {
     assert.ok(notice.includes(words), words);
   }
   // Whether a list had options, never how many (#301): neither text speaks of a number of options.
@@ -120,16 +122,22 @@ test("the policy names the private layer, where reports are kept and the ai_miss
     "保留 90 天，到期自动删除，只用于我们排查问题，不写进 GitHub issue，也不公开", "不标出插件想选的是哪一项",
     "插件已经选过别的下拉或单选、或者填过学校、专业、公司、地区这类文本框之后才点开的列表也不收", "原文只留英文的报错文字", "没加引号的英文单词会留下", "地区题只收级联选择的第一列，别的地区下拉都不收",
     "发到我们在 Cloudflare 上的数据中转服务，存放在境外", "资料里有这一类、AI 看过却没匹配上的字段达到 3 项时，即使别的字段都填上了也会上报",
-    "只有资料里有、AI 却没匹配上的", "关闭自动错误报告时，手动反馈只带公开的基础诊断，不带不公开的部分"]) {
+    "只有资料里有、AI 却没匹配上的", "关闭自动错误报告时，手动反馈只带公开的基础诊断，不带不公开的部分",
+    "脱敏结构骨架", "空结果 / 加载中 / 有文字", "×many", "不含输入值、页面正文、选项个数", "密码和隐藏输入框整个跳过",
+    "固定控件类别", "已保存信息卡片数", "折叠块和截断控件计数"]) {
     assert.ok(section.includes(words), words);
   }
   assert.doesNotMatch(policy, /workers\.dev|19991107\.xyz\/feedback|https:\/\/[^\s`]*\/v1\/activity/);
   // The private layer's own markers: the header and the sections the policy speaks of.
-  const text = core.privateReport({ unfilled: [{ label: "最高学历", section: "教育信息", kind: "学历", reasonCode: "no_option_match", options: ["本科", "硕士"] }],
+  const text = core.privateReport({
+    unfilled: [{ label: "最高学历", section: "教育信息", kind: "学历", reasonCode: "no_option_match", options: ["本科", "硕士"],
+      controlSkeleton: "div.select-box\n  input[type=text][readonly]", popupSkeleton: "div.dropdown\n  p.empty [state:empty]" }],
     missed: [{ label: "毕业院校", section: "教育信息", kind: "学校", inResume: true }], outline: "[区块] 教育信息\n> e1 combobox ← 最高学历",
-    exception: { name: "TypeError", message: "Cannot read properties of undefined (reading 'style')" } });
+    exception: { name: "TypeError", message: "Cannot read properties of undefined (reading 'style')" },
+    meta: { viewCards: 2, deepSupplement: { fallbackGaveUpKinds: { "site-dialog": 1 }, sections: 1, preActions: 1, collapsed: 0, truncatedControls: 0 } }
+  });
   assert.equal(text.split("\n")[0], core.PRIVATE_HEADER);
-  for (const name of ["[异常]", "[未填字段 1]", "[AI未匹配 1]", "[页面大纲]"]) assert.ok(text.includes(name), name);
+  for (const name of ["[异常]", "[未填字段 1]", "control_skeleton:", "popup_skeleton:", "[AI未匹配 1]", "[页面大纲]", "[页面补充]", "[深度补充]"]) assert.ok(text.includes(name), name);
 });
 
 // #497 Report kinds: one table for reports only, covering the field names reports used to show and every kind local

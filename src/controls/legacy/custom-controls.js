@@ -51,6 +51,7 @@ import {
   partialList as corePartialList,
   scanList as coreScanList
 } from "../core/virtual-list.js";
+import { captureControlSkeleton } from "../core/dom-skeleton.js";
 
 // DOM-only custom controls orchestrator. All library-specific drivers are
 // injected via `{ drivers }` from `src/controls/index.js` with null-safe defaults.
@@ -2753,6 +2754,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     try {
       const info = state.info;
       if (info) {
+        const domSkeleton = outcome?.reason
+          ? captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : ctx.popup) : null;
         ctx.observed = {
           ...(ctx.observed || {}),
           shape: {
@@ -2764,7 +2767,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
             waitMs: Date.now() - state.startedAt,
             ...(Number.isInteger(state.openMs) ? { openMs: state.openMs } : {}),
             spinner: outcome?.reason ? spinnerShowing(state, ctx, h) : false,
-            ...(Array.isArray(state.firstList) ? { options: state.firstList, optionTotal: state.firstTotal } : {})
+            ...(Array.isArray(state.firstList) ? { options: state.firstList, optionTotal: state.firstTotal } : {}),
+            ...(domSkeleton ? { domSkeleton } : {})
           }
         };
       }

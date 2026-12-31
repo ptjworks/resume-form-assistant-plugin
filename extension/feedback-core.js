@@ -849,10 +849,38 @@
   const MAX_PRIVATE_FIELDS = 15;
   const MAX_PRIVATE_OPTIONS = 20;
   const MAX_OUTLINE_CHARS = 2500;
+  const MAX_SKELETON_CHARS = 600;
+  const MAX_SKELETON_LINES = 25;
+  const FALLBACK_KINDS = ["select", "cascader", "date", "autocomplete", "multi-select", "radio", "checkbox", "text", "site-dialog", "unknown"];
+  const SKELETON_ATTR = "(?:type=(?:text|search|tel|email|number|date|month|week|time|datetime-local|url|radio|checkbox|button|submit|reset)"
+    + "|role=[a-z][a-z0-9_-]{0,23}|readonly|disabled|multiple|hidden"
+    + "|aria-(?:expanded|busy|multiselectable|disabled|hidden|modal|selected|checked|readonly|required|invalid)=(?:true|false|mixed)"
+    + "|aria-haspopup=(?:true|false|menu|listbox|tree|grid|dialog)"
+    + "|aria-autocomplete=(?:none|inline|list|both)|aria-live=(?:off|polite|assertive))";
+  const SKELETON_LINE = new RegExp(`^ {0,16}(?:[a-z][a-z0-9-]{0,23}(?:\\.[A-Za-z][A-Za-z0-9_-]{0,39}){0,4}(?:\\[${SKELETON_ATTR}\\]){0,16}(?: \\[(?:text|state:(?:empty|loading))\\])?(?: \\(×many\\))?(?: (?:…|\\.\\.\\.))?|(?:…|\\.\\.\\.))$`);
   const oneLine = (text, max) => {
     const chars = Array.from(String(text ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim());
     return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
   };
+  function cleanSkeleton(raw) {
+    if (typeof raw !== "string" || !raw) return "";
+    const out = [];
+    let used = 0;
+    let truncated = false;
+    const rawLines = raw.slice(0, 4000).replace(/\r\n?/g, "\n").split("\n");
+    for (const line of rawLines) {
+      if (out.length >= MAX_SKELETON_LINES) { truncated = true; break; }
+      if (!line || /[\u0000-\u001f\u007f]/.test(line) || /\d(?:[\s().+_-]*\d){4,}/.test(line) || !SKELETON_LINE.test(line)) continue;
+      const add = (out.length ? 1 : 0) + line.length;
+      if (used + add > MAX_SKELETON_CHARS - 2) { truncated = true; break; }
+      out.push(line);
+      used += add;
+    }
+    if (truncated && out.length && !/^\s*(?:…|\.\.\.)$/.test(out[out.length - 1]) && used + 2 <= MAX_SKELETON_CHARS) {
+      out.push("…");
+    }
+    return out.join("\n");
+  }
   // UTF-8 sizes counted by code point (a lone surrogate is written as U+FFFD, 3 bytes); no TextEncoder needed.
   const charBytes = char => { const code = char.codePointAt(0); return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4; };
   function utf8Length(text) {
@@ -888,12 +916,53 @@
     if (typeof item?.maxLength === "string" && /^\d{1,6}B?$/.test(item.maxLength)) lines.push(`max_length: ${item.maxLength}`);
     const tip = oneLine(item?.errorTip, 80);
     if (tip) lines.push(`error_tip: ${tip}`);
+    const controlSkel = cleanSkeleton(item?.controlSkeleton ?? item?.domSkeleton?.control);
+    if (controlSkel) lines.push(`control_skeleton:\n${controlSkel.split("\n").map(line => `  ${line}`).join("\n")}`);
+    const popupSkel = cleanSkeleton(item?.popupSkeleton ?? item?.domSkeleton?.popup);
+    if (popupSkel) lines.push(`popup_skeleton:\n${popupSkel.split("\n").map(line => `  ${line}`).join("\n")}`);
     return lines.join("\n");
   }
-  // { unfilled: [...], missed: [...], outline: "", exception: { name, message } } → the private layer, or "".
+  function privatePageSupplement(meta) {
+    const viewCards = positive(meta?.viewCards);
+    return viewCards > 0 ? `[页面补充]\nview_cards: ${Math.min(viewCards, 999999)}` : "";
+  }
+  function privateDeepSupplement(data) {
+    if (!data || typeof data !== "object") return "";
+    const lines = [];
+    const kinds = {};
+    for (const [key, value] of Object.entries(data.fallbackGaveUpKinds || {})) {
+      const cnt = positive(value);
+      if (cnt && FALLBACK_KINDS.includes(key)) kinds[key] = (kinds[key] || 0) + cnt;
+    }
+    const listedKinds = FALLBACK_KINDS.filter(k => kinds[k] > 0).map(k => `${k}=${kinds[k]}`).join(",");
+    if (listedKinds) lines.push(`fallback_give_up_kinds: ${listedKinds}`);
+    for (const [prop, label] of [["sections", "sections"], ["preActions", "pre_actions"], ["collapsed", "collapsed"], ["truncatedControls", "truncated_controls"]]) {
+      const val = data[prop];
+      if (Number.isInteger(val) && val >= 0) lines.push(`${label}: ${Math.min(val, 999999)}`);
+    }
+    return lines.length ? `[深度补充]\n${lines.join("\n")}` : "";
+  }
+  function appendPrivateBlock(existingHidden, blockText) {
+    const block = String(blockText ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+    const base = typeof existingHidden === "string" ? existingHidden.replace(/\r\n?/g, "\n").trim() : "";
+    if (!block) return base;
+    if (!base) return utf8Cut(`${PRIVATE_HEADER}\n${block}`, PRIVATE_BYTES);
+    const suffix = `\n\n${block}`;
+    const suffixBytes = utf8Length(suffix);
+    if (suffixBytes >= PRIVATE_BYTES) return utf8Cut(base, PRIVATE_BYTES);
+    const headerBytes = utf8Length(`${PRIVATE_HEADER}\n`);
+    if (utf8Length(base) + suffixBytes <= PRIVATE_BYTES) return `${base}${suffix}`;
+    const room = PRIVATE_BYTES - suffixBytes;
+    if (room <= headerBytes) return utf8Cut(`${PRIVATE_HEADER}\n${block}`, PRIVATE_BYTES);
+    let cut = utf8Cut(base, room);
+    const nl = cut.lastIndexOf("\n");
+    if (nl >= headerBytes) cut = cut.slice(0, nl);
+    return `${cut.trimEnd()}${suffix}`;
+  }
+  // { unfilled: [...], missed: [...], outline: "", exception: { name, message }, meta: { viewCards, deepSupplement } } → the private layer, or "".
   // Room for the field blocks; the outline gets what they leave, the error message goes first.
   const PRIVATE_FIELD_BYTES = 10000;
-  function privateReport({ unfilled = [], missed = [], outline = "", exception: fault = null } = {}) {
+  function privateReport({ unfilled = [], missed = [], outline = "", exception: fault = null, meta = null, viewCards = null, deepSupplement = null } = {}) {
     const bytes = utf8Length;
     const blocks = [];
     if (fault && typeof fault.message === "string" && fault.message) {
@@ -909,15 +978,21 @@
       if (size > room) break;
       blocks.push(block); room -= size;
     }
+    const extraBlocks = [
+      privatePageSupplement({ viewCards: viewCards ?? meta?.viewCards }),
+      privateDeepSupplement(deepSupplement ?? meta?.deepSupplement ?? meta?.followOnPrivate)
+    ].filter(Boolean);
+    const extraBytes = extraBlocks.reduce((sum, block) => sum + bytes(block) + 2, 0);
     const page = String(outline ?? "").split("\n").map(line => line.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").slice(0, 200))
       .join("\n").slice(0, MAX_OUTLINE_CHARS).trim();
     if (page) {
-      const used = bytes(`${PRIVATE_HEADER}\n${blocks.join("\n\n")}\n\n[页面大纲]\n`);
+      const used = bytes(`${PRIVATE_HEADER}\n${blocks.join("\n\n")}\n\n[页面大纲]\n`) + extraBytes;
       const kept = utf8Cut(page, Math.max(0, PRIVATE_BYTES - used));
       // Whole lines only.
       const whole = kept.length < page.length ? kept.slice(0, Math.max(0, kept.lastIndexOf("\n"))).trim() : kept;
       if (whole) blocks.push(`[页面大纲]\n${whole}`);
     }
+    for (const block of extraBlocks) blocks.push(block);
     return blocks.length ? utf8Cut(`${PRIVATE_HEADER}\n${blocks.join("\n\n")}`, PRIVATE_BYTES) : "";
   }
   // The worker's check before sending: one string, redacted again with the description's rules, its own
@@ -965,7 +1040,7 @@
   }
   const api = { redact, hostname, os, frames, exception, pathTemplate, fillCategory, requestFailed, shownCode, fillDrops, labelSources, aiCalled,
     fillReport, diagnostics, fillFailure, jobReport, install, fieldKind, fieldKindExcluded, resumeKinds, resumeKindCounts, resumeExperienceRows, experienceOrdinal, missSectionKind, resumeSectionKinds,
-    privateReport, privateLayer, utf8Cut, utf8Length, codeMessage, isWriteRejectedReason,
+    privateReport, privateLayer, privateDeepSupplement, appendPrivateBlock, utf8Cut, utf8Length, codeMessage, isWriteRejectedReason,
     AI_MISSED_MIN, PRIVATE_HEADER, PRIVATE_BYTES,
     // Names only, for the privacy-policy check; the allowlists themselves stay private.
     SECTION_NAMES: Object.freeze([...SECTIONS]), VALUE_KEYS: Object.freeze(Object.keys(VALUES)), KIND_NAMES: Object.freeze([...KIND_NAMES]) };
