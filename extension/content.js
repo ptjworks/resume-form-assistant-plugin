@@ -5530,7 +5530,8 @@
         let writeAttempted = false;
         let linkedPresent = null;
         const onWrite = () => { writeAttempted = true; };
-        const controlCurrent = () => isCurrent() && (linkedPresent ? linkedPresent.isConnected : isFieldBindingCurrent(element)) && !recordFailure();
+        const controlCurrent = (candidate = element) => isCurrent() && (!assisted || candidate === element)
+          && (linkedPresent ? linkedPresent.isConnected : isFieldBindingCurrent(candidate)) && !recordFailure();
         const stopInterruptedControl = () => {
           if (!overwriteDeclined && isCurrent()) return;
           cancelRequested = true;
@@ -8786,7 +8787,9 @@
   let controlOperator;
   function operateControl(target, value, options = {}) {
     if (!controlOperator) controlOperator = self.ResumeProControls.create({
-      helpers: self.ResumeProAIHelpers, radioLabel: getRadioOptionLabel,
+      helpers: self.ResumeProAIHelpers, radioLabel: getRadioOptionLabel, rebindFieldEntry,
+      // 复核与填写共用同一条记录，重试换框后也要读新框。
+      onRebound: (original, fresh) => Object.assign(original, fresh),
       isVisible, writeValue: writeControlValue, focus: focusControl, blur: blurControl,
       normalizeText: normalizeExpectedTextValue, prepareText: prepareTextValue, runTextLifecycle, sameTextValue,
       sameDateText, parseDateText,
@@ -8934,7 +8937,7 @@
   // fill：一键填写（含辅助新增）。只有它按框的要求整理要写的字、看写入后的弹层；侧栏和字段卡片的手动写入照原样写。
   // range：区间日期另一头的字段和这次要填的值（#429，见填写流程）。
   async function setElementValue(target, value, beforeWrite, isCurrent, onWrite, { fill = false, range = null, onPresentCheckbox = null } = {}) {
-    const control = target?.kind === 'element' ? target.element : target;
+    let control = target?.kind === 'element' ? target.element : target;
     // 文本框才看弹层；不等文字提交时（测试）不看。
     overlayWatch?.stop(true);
     overlayWatch = fill && textCommitWaitMs > 0 && isHtmlElement(control) && !target?.pickerType
@@ -8950,6 +8953,7 @@
     } finally {
       watch?.arm();
     }
+    if (target?.kind === 'element') control = target.element;
     if (result.ok && watch && isInputElement(control) && await calendarKeptOpen(watch, control, value)) {
       result = { ...result, ok: false, reason: "value_reverted", observed: { ...result.observed, rolledBack: true, after: "other" } };
     }
