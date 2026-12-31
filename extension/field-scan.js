@@ -6,7 +6,7 @@
   const isBossCampus = typeof require === "function" ? require("./boss-campus.js").isBossCampus : globalScope.ResumeProIsBossCampus;
   const COMBO_TRIGGER = "[role='combobox'], button[aria-haspopup='listbox']";
   const STANDARD_CONTROL = `input, textarea, select, ${COMBO_TRIGGER}`;
-  const STRUCTURED_SELECT = ".ui-select:has(> .ui-select-selection)";
+  const STRUCTURED_SELECT = ".ui-select:has(> .ui-select-selection), .ivu-select:has(> .ivu-select-selection)";
   // #710 中建的下拉没有 input，普通输入和日期也用 component-container，只认这个标签的直属容器。
   const HC_SELECT = "hc-super-selector:has(> .component-container)";
   const CONTROL_SELECTOR = `${STANDARD_CONTROL}, ${STRUCTURED_SELECT}, ${HC_SELECT}`;
@@ -30,9 +30,28 @@
   // layui 的选项列表 dl 在组件根 .layui-form-select 里面（#301）。
   const POPUP_SELECTOR = "[role='listbox'], [role='tree'], [role='menu'], [role='option'], .layui-form-select > dl, hc-dialog[name='hc-super-selector']";
   const POPUP_TOKEN = /[-_](?:dropdown|popper|popover|popup)(?:[-_]?(?:menu|panel|content|wrapper|list|inner))?$|^(?:dropdown-menu|popper|popover)$/i;
-  // 单独加载扫描器时，ai-helpers.js 可能在首次扫描后才就绪。
+  // 单独加载扫描器时，ai-helpers.js / controls-bundle.js 可能在首次扫描后才就绪。
   function getHelpers() {
     return globalScope.ResumeProAIHelpers || (typeof require === "function" ? require("./ai-helpers.js") : null);
+  }
+  function getControlRegistry() {
+    return globalScope.ResumeProControlRegistry || (typeof require === "function" ? require("./controls-bundle.js").registry : null);
+  }
+  function registryDetect(node, env) {
+    const reg = getControlRegistry()?.defaultRegistry;
+    if (!reg) return null;
+    const outcome = reg.detect(node, { includeDisabled: true, ...(env || {}) });
+    return outcome?.status === "matched" ? outcome : null;
+  }
+  function dateDetectEnv() {
+    const helpers = getHelpers();
+    // Preserve P0-2 late-loading contract (tests/semantic-negative.test.js):
+    // do not classify Fusion date pickers before ai-helpers.js loads; once loaded,
+    // fall back to fusionDriver's built-in selector if FUSION_DATE_PICKER_SELECTOR is unset.
+    if (!helpers) return { fusionDateSelector: "" };
+    return helpers.FUSION_DATE_PICKER_SELECTOR
+      ? { fusionDateSelector: helpers.FUSION_DATE_PICKER_SELECTOR }
+      : {};
   }
   const datePickerSelector = () => getHelpers()?.DATE_PICKER_SELECTOR ?? ".ant-picker, .el-date-editor, [class*='date-picker']";
   const SELECT_TOKEN = /(?:^|[-_])(?:select|selector|cascader|combobox|combo|dropdown|autocomplete|treeselect|multiselect|picker)(?:$|[-_])/i;
@@ -98,8 +117,16 @@
   }
 
   function structuredSelect(el) {
-    const root = el.closest(STRUCTURED_SELECT);
-    return root?.querySelectorAll(":scope > .ui-select-selection").length === 1 ? root : null;
+    const uiRoot = el.closest(".ui-select:has(> .ui-select-selection)");
+    if (uiRoot?.querySelectorAll(":scope > .ui-select-selection").length === 1) return uiRoot;
+    const ivuRoot = el.closest(".ivu-select:has(> .ivu-select-selection)");
+    if (ivuRoot) {
+      const matched = registryDetect(ivuRoot, { fusionDateSelector: "" });
+      if (matched?.driver.id === "iview" && matched.detection.kind === "custom-select") {
+        return matched.detection.root;
+      }
+    }
+    return null;
   }
 
   // 外层有明确的下拉触发器，且没有别的题目，就沿用外层。
@@ -120,9 +147,10 @@
     if (ctx.bossCampus && select?.matches(".phone-combine .area-code-select")) return false;
     if (select === el) {
       if (outerCombo(select, ctx)) return false;
-      const trigger = select.querySelector(":scope > .ui-select-selection");
+      const trigger = select.querySelector(":scope > .ui-select-selection, :scope > .ivu-select-selection");
       // 可搜索版用真实输入框，普通版只有 div；两个形态只保留一个扫描入口。
-      return !Array.from(trigger.querySelectorAll("input.ui-select-input")).some(input => ctx.isVisible(input) && !ctx.excluded(input));
+      return Boolean(trigger) && !Array.from(trigger.querySelectorAll("input.ui-select-input, input.ivu-select-input"))
+        .some(input => ctx.isVisible(input) && !ctx.excluded(input));
     }
     const tag = el.tagName;
     if (tag === "HC-SUPER-SELECTOR") {
@@ -362,8 +390,12 @@
       const pair = boss.closest(".date-picker-range-wrapper");
       return pair && componentInputs(pair, ctx, 2) ? pair : boss;
     }
-    const iview = el.closest(".ivu-date-picker");
-    if (iview && componentInputs(iview, ctx, 1)) return iview;
+    const driverMatch = registryDetect(el, dateDetectEnv());
+    if (driverMatch?.detection.kind === "date") {
+      const maxInputs = driverMatch.driver.id === "iview" ? 1 : 2;
+      const candidate = driverMatch.detection.root;
+      if (candidate !== ctx.body && componentInputs(candidate, ctx, maxInputs)) return candidate;
+    }
     if (el.matches(antdCss(el, CALENDAR_RANGE_INPUT))) {
       const root = el.closest(antdCss(el, ".ant-calendar-picker"));
       if (root && root !== ctx.body && componentInputs(root, ctx, 2)) return root;
@@ -391,7 +423,6 @@
   }
   function pickerTypeOf(root, ctx) {
     if (root.matches(antdCss(root, PERIOD_PICKER)) && periodRootOk(root)) return "period";
-    if (root.matches(".ivu-date-picker")) return "iview";
     const bossDates = ".ui-date-editor-date, .ui-date-editor-month";
     if (bossItem(root, ctx) && (root.matches(bossDates)
       || (root.matches(".date-picker-range-wrapper") && root.querySelector(bossDates)))) return "boss";
@@ -399,8 +430,10 @@
     if (root.closest(antd) || root.matches(antd) || root.querySelector?.(antd)) return "antd";
     if (root.closest(".el-date-editor") || root.matches(".el-date-editor")) return "element";
     if (root.matches(".fx-form-datetime .x-datetime")) return "jiandaoyun";
-    const fusion = getHelpers()?.FUSION_DATE_PICKER_SELECTOR;
-    if (fusion && root.closest(fusion)) return "fusion";
+    const driverMatch = registryDetect(root, dateDetectEnv());
+    if (driverMatch?.detection.kind === "date" && driverMatch.detection.pickerType) {
+      return driverMatch.detection.pickerType;
+    }
     return "generic";
   }
 
@@ -429,7 +462,7 @@
     const cascader = bossItem(el, ctx) && el.closest(".ui-cascader2");
     if (cascader && el.matches("input:not(.ui-cascader2__search-input)")) return cascader;
     const select = structuredSelect(el);
-    if (select === el || (select && el.matches("input.ui-select-input"))) return outerCombo(select, ctx) || select;
+    if (select === el || (select && el.matches("input.ui-select-input, input.ivu-select-input"))) return outerCombo(select, ctx) || select;
     const udSelect = el.closest(".ud__select");
     if (udSelect && udSelect !== ctx.body) {
       const inputs = componentInputs(udSelect, ctx, 3);
@@ -1950,7 +1983,8 @@
   function isDisabledControl(control, ctx) {
     return control.elements.every((el) => el.disabled)
       || (["custom-select", "cascader"].includes(control.controlKind)
-        && Boolean(control.element.closest(".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .next-select.next-disabled")))
+        && (Boolean(control.element.closest(".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled"))
+          || Boolean(registryDetect(control.element, { fusionDateSelector: "" })?.detection?.disabled)))
       || (ctx.hcRoots.has(control.root) && Boolean(hcSelectorBlockReason(control.root)))
       || bossItem(control.root, ctx)?.classList.contains("lock")
       || (structuredSelect(control.root) === control.root && control.root.matches(".ui-select-disabled, [aria-disabled='true']"));
