@@ -347,11 +347,15 @@ test("which variants count as unrecognized", async () => {
   }
 });
 
-test("the simulated page lets the current code fill the original antd select", async () => {
+test("the simulated pages let the current code fill the original AntD and Fusion controls", async () => {
   const api = await load();
-  const caseDef = api.loadCases().find((c) => c.id === "antd4-select");
-  const result = await api.codeCheckState(caseDef.states, caseDef.expected);
-  assert.deepEqual(result, { scan: "custom-select", library: "antd", ok: true, reason: "" });
+  const cases = api.loadCases();
+  for (const [id, scan, library] of [["antd4-select", "custom-select", "antd"], ["fusion-select", "custom-select", "fusion"],
+    ["fusion-date-picker", "date-picker", "date:fusion"]]) {
+    const caseDef = cases.find((c) => c.id === id);
+    const result = await api.codeCheckState(caseDef.states, caseDef.expected);
+    assert.deepEqual(result, { scan, library, ok: true, reason: "" }, id);
+  }
 });
 
 test("the real-model client goes through the desktop stand-in like the default tier (streamed since #651) and the result has the bench format", async () => {
@@ -518,9 +522,12 @@ test("#675: runtime fallback simulation fills unrecognized variants with expecte
   const items = api.buildItems(cases).filter((item) => item.group === "unrecognized" || item.group === "giveup");
 
   const expected = await api.evaluateFallback(items, api.mockModel("expected"), { cases });
-  assert.equal(expected.unrecognized.total, 16);
+  assert.ok(expected.unrecognized.total >= 18, `unrecognized=${expected.unrecognized.total}`);
   assert.equal(expected.unrecognized.withoutFallback, 0);
-  assert.ok(expected.unrecognized.withFallback >= 15, `withFallback=${expected.unrecognized.withFallback}`);
+  assert.ok(expected.unrecognized.withFallback >= expected.unrecognized.total - 1, `withFallback=${expected.unrecognized.withFallback}`);
+  for (const id of ["fusion-select~v", "fusion-date-picker~v"]) {
+    assert.ok(expected.rows.some((row) => row.id === id && row.group === "unrecognized" && row.withFallback), id);
+  }
   assert.equal(expected.giveup.writes, 0);
   assert.equal(expected.totalForbiddenClicks, 0);
 

@@ -211,6 +211,36 @@
       },
       "unrecognized": true
     },
+    "fusion-date-picker": {
+      "original": {
+        "scan": "date-picker",
+        "library": "date:fusion",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
+    "fusion-select": {
+      "original": {
+        "scan": "custom-select",
+        "library": "fusion",
+        "ok": true,
+        "reason": ""
+      },
+      "variant": {
+        "scan": "text",
+        "library": "",
+        "ok": true,
+        "reason": ""
+      },
+      "unrecognized": true
+    },
     "giveup-confirm-dialog": {
       "original": {
         "scan": "none",

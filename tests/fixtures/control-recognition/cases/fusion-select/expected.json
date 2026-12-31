@@ -1,0 +1,16 @@
+{
+  "source": "合成的 Alibaba Fusion（@alifd/next）只读单选，选择最高学历「硕士」",
+  "family": "generic",
+  "anchor": "#degree",
+  "kind": ["select"],
+  "trigger": ["~.next-select-inner"],
+  "input": [null],
+  "options": ".next-select-popup-wrap .next-select-menu-item",
+  "display": [".next-select-values", ".next-select-inner", ".next-select"],
+  "dateMethod": null,
+  "variant": { "style": "hash", "stripAria": true, "note": "类名全部换成散列，去掉 role 和 aria-*" },
+  "sim": { "value": "硕士", "steps": [
+    { "on": "click", "within": "~.next-select-inner" },
+    { "on": "click", "within": "~.next-select-menu-item:nth-child(2)" }
+  ] }
+}

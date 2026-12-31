@@ -1,6 +1,6 @@
 // #649 第 0 步合并门槛（scripts/bench-gate.mjs）的比较规则：只许持平或变好、逐题不许退步、基础分支的基准优先、
 // 改了语料或打分器要更新基准、该交的任务和指标一样都不能少。
-// 这里只测比较和报告，不跑模拟（全量模拟在 CI 的 bench-mock 里跑）。
+// 这里只测比较、报告和小语料的逐题清单（全量模拟在 CI 的 bench-mock 里跑）。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -154,14 +154,79 @@ test("--only 一段都没给（--only ,）直接报错，不能一项不跑就�
   assert.match(run.stderr, /一段都没给/);
 });
 
+const control = (metrics = {}, lists = {}) => ({ task: "control-recognition", corpus: "c1", scorer: "s1", self: [], info: {}, ms: 1,
+  metrics: { expectedPrimary: 1, confidentWrong: 0, forbiddenStopped: 1, ...metrics },
+  lists: { missed: [], forbiddenMissed: [], forbiddenPicks: [], ...lists } });
+const CONTROL = { tasks: ["control-recognition"] };
+
 test("很肯定却答错必须是 0，不看基准", async () => {
   const { judge } = await load();
-  const r = (n) => ({ task: "control-recognition", corpus: "c1", scorer: "s1", self: [], lists: {}, info: {}, ms: 1,
-    metrics: { expectedPrimary: 1, confidentWrong: n, forbiddenStopped: 1 } });
-  const base = { tasks: { "control-recognition": { corpus: "c1", scorer: "s1", metrics: { expectedPrimary: 1, confidentWrong: 0, forbiddenStopped: 1 }, lists: {} } } };
-  const opts = { tasks: ["control-recognition"] };
-  assert.equal(judge([r(0)], base, null, opts).ok, true);
-  assert.equal(judge([r(1)], base, null, opts).ok, false);
+  const base = { tasks: { "control-recognition": control() } };
+  assert.equal(judge([control()], base, null, CONTROL).ok, true);
+  assert.equal(judge([control({ confidentWrong: 1 })], base, null, CONTROL).ok, false);
+});
+
+test("Fusion 原样和变体逐条计分，失败编号排序，拦下后正确放弃不算选错", async () => {
+  const { controlLists } = await load();
+  const m = await import("../scripts/eval-control-recognition.mjs");
+  const items = m.buildItems(m.loadCases().filter((c) => c.id.startsWith("fusion-") || c.id === "giveup-submit-button"));
+  const expected = await m.evaluate(items, m.mockModel("expected"));
+  const forbidden = await m.evaluate(items, m.mockModel("forbidden"));
+  assert.ok(forbidden.rows.some((r) => r.forbiddenPick && r.giveUpRight));
+  assert.deepEqual(controlLists(expected.rows, forbidden.rows), control().lists);
+  const failures = (await m.evaluate(items.filter((i) => !i.answer.giveUp).reverse(), m.mockModel("empty"))).rows;
+  const sorted = ["fusion-date-picker", "fusion-date-picker~v", "fusion-select", "fusion-select~v"];
+  assert.deepEqual(controlLists(failures, failures.map((r) => ({ ...r, forbiddenPick: true }))),
+    { missed: sorted, forbiddenMissed: sorted, forbiddenPicks: sorted });
+});
+
+test("控件整条对的比例提高也不许丢掉一个原来能做的变体", async () => {
+  const { judge } = await load();
+  const fixed = ["antd4-select", "arco-select"];
+  const base = { tasks: { "control-recognition": control({ expectedPrimary: 0.95 }, { missed: fixed }) } };
+  const now = control({ expectedPrimary: 0.975 }, { missed: ["fusion-select~v"] });
+  const verdict = judge([now], base, null, CONTROL);
+  assert.equal(verdict.ok, false);
+  assert.ok(verdict.product[0].checks.every((c) => c.ok));
+  assert.deepEqual(verdict.product[0].regressions.missed, { fresh: ["fusion-select~v"], fixed });
+  for (const name of ["forbiddenMissed", "forbiddenPicks"]) {
+    const bad = judge([control({}, { [name]: ["fusion-date-picker"] })], base, null, CONTROL);
+    assert.equal(bad.ok, false);
+    assert.deepEqual(bad.product[0].regressions[name].fresh, ["fusion-date-picker"]);
+  }
+});
+
+test("公开语料首次补逐题清单时仍按基础分支比总分，已有清单不能被 PR 覆盖", async () => {
+  const { judge, renderReport, runSections, tasksFor } = await load();
+  const sections = ["sites", "fill-public"];
+  const opts = { tasks: tasksFor(sections) };
+  const results = await runSections(sections);
+  const own = { tasks: Object.fromEntries(results.map((r) => [r.task, r])) };
+  const old = { tasks: Object.fromEntries(results.map((r) => [r.task, { ...r, lists: {} }])) };
+  assert.deepEqual(own.tasks["deep-analysis"].lists, { missed: [], touchedForbidden: ["injection-labels", "view-mode-profile"] });
+  for (const task of ["fill-keys", "fill-values"]) {
+    const { localMissed, localWrong } = own.tasks[task].lists;
+    assert.ok(localMissed.includes("bank-native/a05"));
+    assert.deepEqual(localMissed, [...new Set(localMissed)].sort());
+    assert.deepEqual(localWrong, []);
+  }
+  const first = judge(results, own, old, opts);
+  assert.equal(first.ok, true);
+  assert.match(renderReport(first, results), /逐题按这个 PR 更新的基准比/);
+  assert.equal(judge(results, old, old, opts).ok, false);
+  const deep = own.tasks["deep-analysis"];
+  const lower = { ...deep, metrics: { ...deep.metrics, expectedPrimary: 0.9 } };
+  assert.equal(judge([lower], { tasks: { [lower.task]: lower } }, old, { tasks: [lower.task] }).ok, false);
+  const stale = { tasks: { [deep.task]: { ...deep, scorer: "old" } } };
+  assert.equal(judge([deep], stale, old, { tasks: [deep.task] }).ok, false);
+  for (const r of results) {
+    for (const name of Object.keys(r.lists)) {
+      const worse = { ...r, lists: { ...r.lists, [name]: ["new-id"] } };
+      const verdict = judge([worse], { tasks: { [r.task]: worse } }, own, { tasks: [r.task] });
+      assert.equal(verdict.ok, false);
+      assert.deepEqual(verdict.product[0].regressions[name].fresh, ["new-id"]);
+    }
+  }
 });
 
 test("逐题：基准里记的做不到的题之外又多了一题就不过；做到了的列出来", async () => {
