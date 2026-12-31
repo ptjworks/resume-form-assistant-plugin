@@ -1944,6 +1944,12 @@ test("isRelativeArrival recognizes relative arrival phrases outside experience s
     { label: "入职时间", section: "Work Experience" },
     { label: "入职时间", group: "", bossWork: { role: "start" } },
     { label: "入职时间", group: "", recordIndex: 1 },
+    { label: "入职时间", group: "基本信息", section: "工作经历" },
+    { label: "入职时间", group: "工作经历", section: "基本信息" },
+    { label: "最早到岗时间", group: "工作经历/求职意向" },
+    { label: "最早到岗时间", group: "工作/求职意向" },
+    { label: "最早到岗时间", group: "基本信息", sectionRepeatable: true },
+    { label: "入职时间", group: "", sectionRepeatable: true },
     { label: "入职时间", group: "", rangePart: "开始" },
     { label: "出生日期", group: "基本信息" },
     { label: "毕业时间", group: "基本信息" },
@@ -1952,6 +1958,14 @@ test("isRelativeArrival recognizes relative arrival phrases outside experience s
   ];
   for (const field of excludedFields) {
     assert.equal(helpers.isRelativeArrival(field, "随时"), false, JSON.stringify(field));
+  }
+  // field-scan.js 给非记录控件标 recordIndex: 0；意向区块内因其他题重复标 sectionRepeatable: true 时，纯意向区块的到岗题仍放行。
+  for (const field of [
+    { label: "最早到岗时间", group: "基本信息", recordIndex: 0 },
+    { label: "最早到岗时间", group: "求职意向", section: "求职意向", sectionRepeatable: true },
+    { label: "可以实习入职时间", section: "实习意向", sectionRepeatable: true }
+  ]) {
+    assert.equal(helpers.isRelativeArrival(field, "随时"), true, JSON.stringify(field));
   }
   // 具体日期、非法日期、至今、纯时长都不算相对到岗时间。
   for (const bad of ["2026-07-01", "2026-07", "2026.07", "2026年7月", "Sep 2026", "2026-13-45", "至今", "现在", "present", "3个月", "随时联系我"]) {

@@ -2722,18 +2722,27 @@
   // 非经历区块的到岗/入职时间题 + 相对到岗说法（如「随时」「一周内」「一个月内」「面议」）：
   // 供日期控件拦截和通用日历弹层区分 relative_date 与 invalid_date / unsupported_control。
   const ARRIVAL_EXCLUDED_SECTION = /(?:工作|实习|职业|教育|学习|项目|科研|校园|实践|社团|培训|任职)(?:经历|经验|背景|履历)|(?:教育|学历)(?:信息|情况)|\b(?:work|internship|employment|professional|project|research|campus)\s*(?:experience|history)\b|\beducation\b|\bemployment\b/i;
-  const ARRIVAL_INTENT_SECTION = /意向|期望|求职|意愿|申请|投递|偏好|\b(?:intent|preference|expectation)\b/i;
+  const ARRIVAL_PURE_INTENT_SECTION = /^(?:(?:个人|基本)?(?:求职|实习|岗位|职位|工作|投递|应聘)(?:意向|期望|意愿|偏好)|(?:期望|意向)(?:工作|职位|岗位|实习)|求职(?:补充|信息)|(?:job|career|internship|work)\s*(?:intent|intention|preference|expectation)s?)$/i;
   const ARRIVAL_BARE_EXPERIENCE = /^(?:工作|实习|项目|教育|科研|校园|任职)\s*\d*$|^(?:work|internships?|projects?)\s*\d*$/i;
   const ARRIVAL_LABEL_ALLOW = /到岗|报到|(?:最早|最快|可|可以|预计|期望|计划|拟|实习|意向)(?:可)?(?:实习)?入职|入职(?:时间|日期)|(?:最早|最快|预计|期望)可?实习(?:开始)?(?:时间|日期)|\b(?:available\s*(?:date|start|from)|availability(?:\s*date)?|earliest\s*(?:start|available|onboarding|join)|expected\s*(?:start|onboarding|join|arrival)|onboarding\s*date|date\s+of\s+(?:joining|availability)|available[_-]?date)\b/i;
   const ARRIVAL_LABEL_EXCLUDE = /离职|毕业|入学|出生|生日|起止|结束|截止|终止|时长|年限|离岗|\b(?:duration|length|period|leaving|resign|graduat|birth)\b/i;
   const RELATIVE_ARRIVAL_ZH = /^(?:目前)?(?:可以?|大概|大约|约)?(?:(?:随时|立即|立刻|即刻|马上|尽快|尽早|越快越好)(?:可以?)?(?:到岗|入职|上岗|实习|可到|就职)?|(?:即可)(?:到岗|入职|上岗)|(?:半个?月|[一二两三四五六七八九十\d]+(?:[-~～至到][一二两三四五六七八九十\d]+)?(?:个)?(?:天|日|周|星期|礼拜|月))(?:之?内|以内|之?后|左右|(?:可)?(?:到岗|入职|上岗))(?:可?到岗|可?入职|可?上岗)?|(?:到岗时间|入职时间)?(?:具体)?(?:可)?(?:面议|商议|协商|待定|待沟通|沟通确定|视情况(?:而定)?)|(?:时间)?灵活)$/;
   const RELATIVE_ARRIVAL_EN = /^(?:asap|as\s+soon\s+as\s+possible|immediately|immediate|available\s+immediately|ready\s+immediately|any\s*time|at\s+any\s+time|right\s+away|(?:within|in)\s+(?:a|an|half\s+a|one|two|three|four|five|six|\d+(?:\s*-\s*\d+)?)\s+(?:days?|weeks?|months?)(?:\s+notice)?|(?:one|two|three|four|\d+(?:\s*-\s*\d+)?)\s+(?:days?|weeks?|months?)\s+notice|negotiable|flexible|tbd|to\s+be\s+(?:determined|discussed))$/i;
+  function isExcludedArrivalSection(text) {
+    if (!text) return false;
+    if (ARRIVAL_EXCLUDED_SECTION.test(text) || ARRIVAL_BARE_EXPERIENCE.test(text)) return true;
+    const parts = text.split(/[/／|、，,;；&＆]+/).map((part) => part.trim()).filter(Boolean);
+    return parts.length > 1 && parts.some((part) => ARRIVAL_EXCLUDED_SECTION.test(part) || ARRIVAL_BARE_EXPERIENCE.test(part));
+  }
   function isRelativeArrival(field, value) {
     if (!field || typeof field !== "object") return false;
-    if (field.bossWork || field.bossEducation || field.educationRange || field.recordIndex || field.sectionRepeatable || field.rangePart) return false;
-    const section = String(field.group || field.section || "").normalize("NFKC").trim();
-    if (section && !ARRIVAL_INTENT_SECTION.test(section)
-      && (ARRIVAL_EXCLUDED_SECTION.test(section) || ARRIVAL_BARE_EXPERIENCE.test(section))) return false;
+    // field-scan.js 用 recordIndex: 0 表示非重复记录控件，真实经历卡片从 1 起算（见 field-scan.js）。
+    if (field.bossWork || field.bossEducation || field.educationRange || Number(field.recordIndex) > 0 || field.rangePart) return false;
+    const sections = [field.group, field.section]
+      .map((item) => String(item ?? "").normalize("NFKC").trim())
+      .filter(Boolean);
+    if (sections.some(isExcludedArrivalSection)) return false;
+    if (field.sectionRepeatable && !(sections.length > 0 && sections.some((sec) => ARRIVAL_PURE_INTENT_SECTION.test(sec)))) return false;
     const ownLabel = [field.label, field.ariaLabel].filter(Boolean).join(" ").normalize("NFKC").trim();
     if (ownLabel && ARRIVAL_LABEL_EXCLUDE.test(ownLabel)) return false;
     const hint = [field.label, field.ariaLabel, field.placeholder, field.inferredPlaceholder, field.name, field.idAttr]

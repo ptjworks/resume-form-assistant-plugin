@@ -545,3 +545,158 @@ test('antd radio controlled rejection never forces checked and records defaultPr
   assert.equal(spanClicks, 1);
   assert.equal(res.observed.defaultPrevented, true);
 });
+
+test('antd radio skips label/span fallback when label for= targets another control (#791 review)', async (t) => {
+  const html = `<input type="checkbox" id="other">`
+    + `<div class="ant-radio-group">`
+    + `<label class="ant-radio-wrapper"><span class="ant-radio"><input type="radio" class="ant-radio-input" name="g" value="1"></span><span>男</span></label>`
+    + `<label for="other" class="ant-radio-wrapper"><span class="ant-radio"><input type="radio" class="ant-radio-input" name="g" value="2"></span><span>女</span></label>`
+    + `</div>`;
+  const h = antdRadioHarness(html, { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => h.close());
+  const other = h.doc.getElementById('other');
+  const chosen = h.inputs[1];
+  const textSpan = chosen.closest('label').children[1];
+  let spanClicks = 0;
+  chosen.addEventListener('click', (event) => {
+    event.preventDefault();
+    chosen.checked = false;
+  });
+  textSpan.addEventListener('click', () => { spanClicks += 1; });
+
+  const res = await h.api.operate(h.target, '女');
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'value_not_committed');
+  assert.equal(spanClicks, 0, 'must not click span inside <label for="other">');
+  assert.equal(other.checked, false, 'must not toggle #other');
+});
+
+test('antd radio blocks fallback when a new confirmation dialog appears nested inside an existing visible dialog (#791 review)', async (t) => {
+  // Existing sibling dialog is already visible before click; clicking radio mounts a confirmation dialog inside it.
+  const html = `<div class="ant-modal-wrap" id="existing-dialog" role="dialog"><div class="existing-body">已有弹层</div></div>`
+    + antdRadioMarkup('ant', 'radio');
+  const h = antdRadioHarness(html, { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => h.close());
+  const existing = h.doc.getElementById('existing-dialog');
+  const chosen = h.inputs[1];
+  const textSpan = chosen.closest('label').children[1];
+  let spanClicks = 0;
+  chosen.addEventListener('click', (event) => {
+    event.preventDefault();
+    chosen.checked = false;
+    const confirm = h.doc.createElement('div');
+    confirm.className = 'ant-modal-confirm';
+    confirm.setAttribute('role', 'alertdialog');
+    confirm.textContent = '确认更改';
+    existing.append(confirm);
+  });
+  textSpan.addEventListener('click', () => { spanClicks += 1; });
+
+  const res = await h.api.operate(h.target, '女');
+  assert.equal(res.ok, false);
+  assert.equal(spanClicks, 0, 'nested newly mounted confirmation dialog must block fallback');
+
+  // Unchanged pre-existing dialog does not block a legitimate fallback.
+  const hUnchanged = antdRadioHarness(html, { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => hUnchanged.close());
+  const c2 = hUnchanged.inputs[1];
+  const l2 = c2.closest('label');
+  const s2 = l2.children[1];
+  let selected = '';
+  let s2Clicks = 0;
+  c2.addEventListener('click', () => { c2.checked = selected === c2.value; });
+  s2.addEventListener('click', () => {
+    s2Clicks += 1;
+    selected = c2.value;
+    c2.checked = true;
+    l2.classList.add('ant-radio-wrapper-checked');
+  });
+  const r2 = await hUnchanged.api.operate(hUnchanged.target, '女');
+  assert.equal(r2.ok, true);
+  assert.equal(s2Clicks, 1);
+});
+
+test('antd Radio.Button with direct text node under label falls back to label once (#791 review)', async (t) => {
+  const html = `<div class="ant-radio-group">`
+    + `<label class="ant-radio-button-wrapper"><span class="ant-radio-button"><input type="radio" class="ant-radio-button-input" name="m" value="1"><span class="ant-radio-button-inner"></span></span>未婚</label>`
+    + `<label class="ant-radio-button-wrapper"><span class="ant-radio-button"><input type="radio" class="ant-radio-button-input" name="m" value="2"><span class="ant-radio-button-inner"></span></span>已婚</label>`
+    + `</div>`;
+  const h = antdRadioHarness(html, { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => h.close());
+  const chosen = h.inputs[1];
+  const label = chosen.closest('label');
+  let selected = '';
+  let labelDirectClicks = 0;
+  chosen.addEventListener('click', () => {
+    chosen.checked = selected === chosen.value;
+  });
+  label.addEventListener('click', (event) => {
+    if (event.target === label) {
+      labelDirectClicks += 1;
+      selected = chosen.value;
+      chosen.checked = true;
+      label.classList.add('ant-radio-button-wrapper-checked');
+    }
+  });
+
+  const res = await h.api.operate(h.target, '已婚');
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(labelDirectClicks, 1);
+  assert.equal(chosen.checked, true);
+
+  // If the direct-text label contains an anchor link, fallback must not click label.
+  const htmlWithLink = `<div class="ant-radio-group">`
+    + `<label class="ant-radio-button-wrapper"><span class="ant-radio-button"><input type="radio" class="ant-radio-button-input" name="m" value="1"></span><a href="/info">说明</a>已婚</label>`
+    + `</div>`;
+  const hLink = antdRadioHarness(htmlWithLink, { settleMs: 30, antdRadioWaitMs: 80 });
+  t.after(() => hLink.close());
+  let linkLabelClicks = 0;
+  hLink.inputs[0].addEventListener('click', (event) => { event.preventDefault(); hLink.inputs[0].checked = false; });
+  hLink.inputs[0].closest('label').addEventListener('click', (event) => { if (event.target === event.currentTarget) linkLabelClicks += 1; });
+  const rLink = await hLink.api.operate(hLink.target, '说明已婚');
+  assert.equal(rLink.ok, false);
+  assert.equal(linkLabelClicks, 0);
+});
+
+test('antd radio default budget partitions initial and fallback waits cleanly and handles >=450ms async commits (#791 review)', async (t) => {
+  // Default antdRadioWaitMs (800ms) with default 2000ms timeout handles a 450ms async commit cleanly.
+  const hAsync = antdRadioHarness(antdRadioMarkup('ant', 'radio'), { settleMs: 40, timeoutMs: 2000, antdRadioWaitMs: undefined });
+  t.after(() => hAsync.close());
+  const chosen = hAsync.inputs[1];
+  const label = chosen.closest('label');
+  chosen.addEventListener('click', () => {
+    chosen.checked = false;
+    setTimeout(() => {
+      chosen.checked = true;
+      label.classList.add('ant-radio-wrapper-checked');
+    }, 450);
+  });
+  const rAsync = await hAsync.api.operate(hAsync.target, '女');
+  assert.equal(rAsync.ok, true, JSON.stringify(rAsync));
+  assert.equal(chosen.checked, true);
+
+  // Non-radio Element date picker retry does not leak ctx.acceptedOnce from attempt 1 into attempt 2.
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM(`<!doctype html><html><body><div class="el-date-editor el-date-editor--date"><input class="el-input__inner" type="text"></div></body></html>`, { runScripts: 'outside-only' });
+  const w = dom.window;
+  t.after(() => w.close());
+  for (const file of ['ai-helpers.js', 'antd-prefix.js', 'boss-campus.js', 'control-adapters.js']) {
+    w.eval(fs.readFileSync(path.join(__dirname, '..', 'extension', file), 'utf8'));
+  }
+  const api = w.ResumeProControls.create({ helpers, settleMs: 35, timeoutMs: 300, isVisible: () => true });
+  const input = w.document.querySelector('input');
+  let blurCount = 0;
+  // Attempt 1 (YYYY-MM-DD): value stays until blur, then clears -> value_reverted.
+  // Attempt 2 (alternate YYYY-MM): rejected synchronously on change -> must report value_not_committed (not sticky value_reverted).
+  input.addEventListener('change', () => {
+    if (blurCount >= 1) input.value = '';
+  });
+  input.addEventListener('blur', () => {
+    blurCount += 1;
+    if (blurCount === 1) setTimeout(() => { input.value = ''; }, 5);
+  });
+  const res = await api.operate({ kind: 'element', element: input, root: input.parentElement, pickerType: 'element', controlKind: 'date' }, '2026-07', { prepare: true });
+  assert.equal(blurCount, 2, 'retry must have executed a second verification');
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'value_not_committed', 'attempt 2 must not inherit acceptedOnce from attempt 1');
+});

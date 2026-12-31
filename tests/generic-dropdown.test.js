@@ -1746,4 +1746,31 @@ test("generic calendar popup reports opened=calendar and relative_date for relat
   const listResult = await h.api.operate(scanned(h.doc, "可到岗时间"), "一周内");
   assert.equal(listResult.ok, true);
   assert.equal(input.value, "一周内");
+
+  // #791 审查：通用标签「日期」+ DOM name="available_date" 以及未嵌套 binding 的 operate() 调用也能识别为 relative_date。
+  const byName = load(`<section class="form-section"><h3>基本信息</h3><div class="item"><label class="title">备注</label><input type="text"></div>`
+    + `<div class="item"><label class="title">日期</label><div class="plain-select"><input type="text" name="available_date" readonly placeholder="请选择"></div></div></section>`);
+  const byNameTarget = scanned(byName.doc, "日期");
+  byNameTarget.element.addEventListener("click", () => {
+    if (byName.doc.querySelector(".custom-calendar-popup")) return;
+    const popup = byName.doc.createElement("div");
+    popup.className = "custom-calendar-popup";
+    popup.innerHTML = `<div class="calendar-header"><span>2026年</span><span>7月</span></div>`
+      + `<div class="calendar-grid">${Array.from({ length: 31 }, (_, i) => `<div class="cell">${i + 1}</div>`).join("")}</div>`;
+    byName.doc.body.append(popup);
+  });
+  byNameTarget.element.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") byName.doc.querySelector(".custom-calendar-popup")?.remove();
+  });
+  const byNameResult = await byName.api.operate(byNameTarget, "随时");
+  assert.equal(byNameResult.ok, false);
+  assert.equal(byNameResult.reason, "relative_date");
+  assert.equal(byNameResult.observed.popupRole, "calendar");
+
+  // 不带嵌套 binding 的直接调用（从 entry 与元素 DOM 属性合并线索）
+  const directEntry = { kind: "element", element: byNameTarget.element, elements: [byNameTarget.element], root: byNameTarget.root, controlKind: "custom-select", label: "日期", hints: {} };
+  const directResult = await byName.api.operate(directEntry, "两周内");
+  assert.equal(directResult.ok, false);
+  assert.equal(directResult.reason, "relative_date");
+  assert.equal(directResult.observed.popupRole, "calendar");
 });
