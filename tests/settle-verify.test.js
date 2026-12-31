@@ -161,13 +161,17 @@ function page(t, html, deps = {}) {
 }
 
 function checkReadOnly(dom, api, target, revert) {
-  const spy = createReadOnlySpy(dom);
-  try {
-    assert.equal(api.check(target).ok, true);
-    revert();
-    assert.equal(api.check(target).reason, "value_reverted");
-    spy.assertClean();
-  } finally { spy.dispose(); }
+  function check() {
+    const spy = createReadOnlySpy(dom);
+    try {
+      const answer = api.check(target);
+      spy.assertClean();
+      return answer;
+    } finally { spy.dispose(); }
+  }
+  assert.equal(check().ok, true);
+  revert();
+  assert.equal(check().reason, "value_reverted");
 }
 
 const pickerEntry = element => ({ kind: "element", element, controlKind: "date", pickerType: "element" });
