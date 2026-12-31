@@ -3597,6 +3597,332 @@
     };
   }
 
+  // src/controls/core/driver.js
+  var EVIDENCE_TIERS = Object.freeze({
+    OWNED: "owned-structure",
+    WIRED_ARIA: "wired-aria",
+    GENERIC: "generic"
+  });
+  var EVIDENCE_TIER_ORDER = Object.freeze([
+    EVIDENCE_TIERS.OWNED,
+    EVIDENCE_TIERS.WIRED_ARIA,
+    EVIDENCE_TIERS.GENERIC
+  ]);
+  var VALID_TIERS = new Set(EVIDENCE_TIER_ORDER);
+  var CONTROL_KINDS = Object.freeze([
+    "text",
+    "textarea",
+    "native-select",
+    "radio",
+    "checkbox",
+    "date",
+    "custom-select",
+    "cascader",
+    "contenteditable"
+  ]);
+  var VALID_KINDS = new Set(CONTROL_KINDS);
+  var FAILURE_REASONS = Object.freeze({
+    AMBIGUOUS_CONTROL: "ambiguous_control",
+    UNSUPPORTED_CONTROL: "unsupported_control",
+    DISABLED_CONTROL: "disabled_control",
+    NO_OPTION_MATCH: "no_option_match",
+    OPTIONS_NOT_RENDERED: "options_not_rendered",
+    SELECTION_NOT_COMMITTED: "selection_not_committed",
+    VALUE_REVERTED: "value_reverted",
+    VALUE_NOT_COMMITTED: "value_not_committed",
+    VALUE_CHANGED: "value_changed",
+    ELEMENT_DISCONNECTED: "element_disconnected",
+    CANCELLED: "cancelled",
+    POPUP_NOT_OPENED: "popup_not_opened",
+    TIMEOUT: "timeout"
+  });
+  var OPTIONAL_DRIVER_METHODS = Object.freeze([
+    "describe",
+    "read",
+    "operate",
+    "cleanup",
+    "matchesPopup",
+    "parseCalendarView"
+  ]);
+  var DRIVER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
+  var ALWAYS_FORBIDDEN_INPUT_TYPES = /* @__PURE__ */ new Set([
+    "password",
+    "file",
+    "hidden",
+    "submit",
+    "reset",
+    "image"
+  ]);
+  var POPUP_HASPOPUP_VALUES = /* @__PURE__ */ new Set([
+    "true",
+    "listbox",
+    "tree",
+    "grid",
+    "dialog",
+    "menu"
+  ]);
+  function isElementNode(node) {
+    return Boolean(
+      node && typeof node === "object" && node.nodeType === 1 && typeof node.tagName === "string"
+    );
+  }
+  function safeMatches(node, selector) {
+    if (typeof node.matches !== "function") return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function hasExplicitPopupTrigger(node) {
+    const role = String(node.getAttribute?.("role") || "").trim().toLowerCase();
+    if (role === "combobox") return true;
+    const hasPopup = String(node.getAttribute?.("aria-haspopup") || "").trim().toLowerCase();
+    return POPUP_HASPOPUP_VALUES.has(hasPopup);
+  }
+  function isDisabledControl(node) {
+    if (!isElementNode(node)) return false;
+    if (Boolean(node.disabled)) return true;
+    if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
+    if (safeMatches(node, ":disabled")) return true;
+    for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
+      if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
+        return true;
+      }
+    }
+    return false;
+  }
+  function isForbiddenControl(node, { includeDisabled = true } = {}) {
+    if (!isElementNode(node)) return true;
+    const tag = node.tagName.toUpperCase();
+    if (tag === "INPUT") {
+      const rawType = node.getAttribute?.("type") ?? node.type ?? "text";
+      const type = String(rawType).trim().toLowerCase();
+      if (ALWAYS_FORBIDDEN_INPUT_TYPES.has(type)) return true;
+      if (type === "button" && !hasExplicitPopupTrigger(node)) return true;
+    } else if (tag === "BUTTON") {
+      const rawAttr = node.getAttribute?.("type");
+      const attrType = rawAttr == null ? "" : String(rawAttr).trim().toLowerCase();
+      const propType = typeof node.type === "string" ? node.type.trim().toLowerCase() : "";
+      const effectiveType = propType || (attrType === "button" || attrType === "submit" || attrType === "reset" ? attrType : "submit");
+      if (effectiveType !== "button") return true;
+      if (!hasExplicitPopupTrigger(node)) return true;
+    }
+    if (includeDisabled && isDisabledControl(node)) return true;
+    return false;
+  }
+  function validateDriver(driver) {
+    if (!driver || typeof driver !== "object" || Array.isArray(driver)) {
+      throw new TypeError("ControlDriver must be a non-null plain object");
+    }
+    if (typeof driver.id !== "string" || !DRIVER_ID_PATTERN.test(driver.id)) {
+      throw new TypeError(
+        `ControlDriver "id" must be a non-empty identifier matching ${DRIVER_ID_PATTERN}; got ${JSON.stringify(driver.id)}`
+      );
+    }
+    if (!Array.isArray(driver.kinds) || driver.kinds.length === 0) {
+      throw new TypeError(`ControlDriver "${driver.id}" must declare a non-empty "kinds" array`);
+    }
+    const seenKinds = /* @__PURE__ */ new Set();
+    for (const kind of driver.kinds) {
+      if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
+        throw new TypeError(
+          `ControlDriver "${driver.id}" contains an invalid kind entry ${JSON.stringify(kind)}; expected one of: ${CONTROL_KINDS.join(", ")}`
+        );
+      }
+      if (seenKinds.has(kind)) {
+        throw new TypeError(`ControlDriver "${driver.id}" declares duplicate kind "${kind}"`);
+      }
+      seenKinds.add(kind);
+    }
+    if (typeof driver.tier !== "string" || !VALID_TIERS.has(driver.tier)) {
+      throw new TypeError(
+        `ControlDriver "${driver.id}" has invalid tier ${JSON.stringify(driver.tier)}; expected one of: ${EVIDENCE_TIER_ORDER.join(", ")}`
+      );
+    }
+    if (typeof driver.detect !== "function") {
+      throw new TypeError(`ControlDriver "${driver.id}" must implement a detect(node, env) function`);
+    }
+    for (const method of OPTIONAL_DRIVER_METHODS) {
+      if (driver[method] !== void 0 && typeof driver[method] !== "function") {
+        throw new TypeError(
+          `ControlDriver "${driver.id}" optional member "${method}" must be a function when provided`
+        );
+      }
+    }
+    return driver;
+  }
+  function validateDetection(detection, driver) {
+    const prefix = driver?.id ? `ControlDriver "${driver.id}" detection` : "Control detection";
+    if (!detection || typeof detection !== "object" || Array.isArray(detection)) {
+      throw new TypeError(`${prefix} must be a non-null object or null`);
+    }
+    if (!isElementNode(detection.root)) {
+      throw new TypeError(`${prefix} must provide a DOM Element "root"`);
+    }
+    if (typeof detection.kind !== "string" || detection.kind.trim().length === 0) {
+      throw new TypeError(`${prefix} must provide a non-empty string "kind"`);
+    }
+    if (driver && Array.isArray(driver.kinds) && !driver.kinds.includes(detection.kind)) {
+      throw new TypeError(
+        `${prefix} returned undeclared kind "${detection.kind}" (declared: ${driver.kinds.join(", ")})`
+      );
+    }
+    const validEvidence = typeof detection.evidence === "string" && detection.evidence.trim().length > 0 || Array.isArray(detection.evidence) && detection.evidence.length > 0 && detection.evidence.every((item) => typeof item === "string" && item.trim().length > 0);
+    if (!validEvidence) {
+      throw new TypeError(
+        `${prefix} must provide non-empty string or string[] "evidence"`
+      );
+    }
+    if (typeof detection.disabled !== "boolean") {
+      throw new TypeError(`${prefix} must provide boolean "disabled"`);
+    }
+    if (typeof detection.multiple !== "boolean") {
+      throw new TypeError(`${prefix} must provide boolean "multiple"`);
+    }
+    return detection;
+  }
+
+  // src/controls/core/settle-verify.js
+  async function settleVerify(ctx, {
+    waitUntil,
+    accepted,
+    inspect,
+    anchor = ctx.presentCheckbox || ctx.el,
+    settleMs,
+    timeoutMs,
+    now,
+    result
+  }) {
+    let stableStart, previous;
+    const answer = await waitUntil(ctx, anchor.parentElement || anchor, () => {
+      const same2 = accepted();
+      const verdict2 = same2 && inspect ? inspect() : null;
+      const signature = `${same2}:${verdict2?.reason || ""}`;
+      if (signature !== previous) {
+        stableStart = now();
+        previous = signature;
+      }
+      return { same: same2, verdict: verdict2 };
+    }, () => now() - stableStart >= settleMs, Math.max(timeoutMs, settleMs + 100));
+    if (answer.reason) return result(false, answer.reason, ctx);
+    const { same, verdict } = answer.value;
+    if (!same) return result(false, ctx.acceptedOnce ? "value_reverted" : "value_not_committed", ctx);
+    if (verdict && !verdict.ok) return result(false, verdict.reason, ctx);
+    return result(true, "", ctx);
+  }
+  async function settleWithCommitWindow(ctx, {
+    waitUntil,
+    accepted,
+    anchor,
+    commitMs,
+    settleMs,
+    now,
+    result
+  }) {
+    const duration = Math.max(0, Number(commitMs) || 0);
+    const deadline = now() + duration;
+    let sawAccepted = Boolean(accepted());
+    let acceptedSince = null;
+    const answer = await waitUntil(ctx, anchor, () => {
+      const same = accepted();
+      const time = now();
+      if (!same) {
+        acceptedSince = null;
+        return { gaveUp: time >= deadline };
+      }
+      sawAccepted = true;
+      acceptedSince ??= time;
+      return { settled: time - acceptedSince >= settleMs };
+    }, (state) => state.settled || state.gaveUp, duration + settleMs + 100);
+    if (answer.reason) return result(false, answer.reason, ctx);
+    if (answer.value.settled) return result(true, "", ctx);
+    return result(false, sawAccepted ? "value_reverted" : "value_not_committed", ctx);
+  }
+  function retryStop(ctx, { stop, hasUserEdited }) {
+    const reason = stop?.(ctx, true);
+    return ctx.userEdited || hasUserEdited?.(ctx) ? "user_edited" : reason;
+  }
+  function rebindBeforeRetry(ctx, opts) {
+    const { rebindEntry, selectElement, validateEntry, onRebound, publishRebound } = opts;
+    const disconnected = { ok: false, reason: "element_disconnected" };
+    let prev;
+    try {
+      const reason = retryStop(ctx, opts);
+      if (reason && reason !== disconnected.reason) return { ok: false, reason };
+      if (ctx.el?.isConnected && !ctx.nodes?.some((node) => !node.isConnected)) {
+        return reason ? disconnected : { ok: true, rebound: false };
+      }
+      const entry = rebindEntry?.(ctx);
+      const nodes = entry?.elements ?? [entry?.element];
+      const element = nodes[0];
+      if (!element || !selectElement && entry.element && entry.element !== element) return disconnected;
+      const target = selectElement ? selectElement(entry) : element;
+      const doc = ctx.el?.ownerDocument;
+      const usable = () => target && nodes.includes(target) && !target.disabled && !isDisabledControl(target) && nodes.every((node) => node?.isConnected && node.ownerDocument === doc);
+      if (!usable()) return disconnected;
+      const prepared = validateEntry ? validateEntry(element, entry) : true;
+      if (!prepared) return disconnected;
+      const candidate = { ...ctx, el: element, entry, nodes };
+      const blocked = retryStop(candidate, opts);
+      if (blocked) return { ok: false, reason: blocked };
+      prev = { el: ctx.el, entry: ctx.entry, nodes: ctx.nodes };
+      Object.assign(ctx, { el: element, entry, nodes });
+      onRebound?.(element, entry, prepared);
+      if (!usable()) return disconnected;
+      const interrupted = retryStop(ctx, opts);
+      if (interrupted) return { ok: false, reason: interrupted };
+      publishRebound?.(element, entry);
+      prev = null;
+      return { ok: true, rebound: true, element, entry };
+    } catch {
+      return disconnected;
+    } finally {
+      if (prev) Object.assign(ctx, prev);
+    }
+  }
+  async function runSettleVerifyPipeline(ctx, hooks) {
+    const { accepted, inspect, beforeBlur, direct, blur, settle, retries = [], registerCheck, result } = hooks;
+    const verify = (retry = false) => {
+      ctx.acceptedOnce = Boolean(accepted());
+      const reason = beforeBlur?.(ctx);
+      if (reason) return result(false, reason, ctx);
+      if (!direct && blur) {
+        const targets = hooks.blurTargets?.(ctx) ?? [ctx.el];
+        for (const target of new Set(targets)) {
+          if (target?.isConnected) blur(target);
+        }
+      }
+      return settle(ctx, retry);
+    };
+    let verified = await verify();
+    for (const retry of retries.slice()) {
+      if (verified.ok) break;
+      if (!retry.when(verified)) continue;
+      const binding = rebindBeforeRetry(ctx, hooks);
+      if (!binding.ok) return result(false, binding.reason, ctx);
+      if (binding.rebound && accepted()) {
+        verified = await verify(true);
+        if (verified.ok) break;
+        if (verified.reason !== "value_reverted" && verified.reason !== "value_not_committed") break;
+        const stopped = retryStop(ctx, hooks);
+        if (stopped) return result(false, stopped, ctx);
+      }
+      const terminal = await retry.run(ctx, verified);
+      if (terminal) return terminal;
+      verified = await verify(true);
+    }
+    if (verified.ok || verified.reason === "validation_not_cleared") {
+      const extra = hooks.observations?.(ctx);
+      if (extra) {
+        ctx.observed = { ...ctx.observed, ...extra };
+        Object.assign(verified.observed, extra);
+      }
+      registerCheck?.(verified, { ctx, accepted, inspect });
+    }
+    return verified;
+  }
+
   // src/controls/legacy/control-adapters.js
   function initControlAdapters(scope2) {
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
@@ -3663,7 +3989,6 @@
       const settleMs = () => deps.getSettleMs ? deps.getSettleMs() : deps.settleMs ?? 250;
       const dateDebounceMs = () => (deps.getDateDebounceMs ? deps.getDateDebounceMs() : deps.dateDebounceMs) ?? DATE_DEBOUNCE_WAIT_MS;
       const customAntdRadioWaitMs = () => deps.getAntdRadioWaitMs ? deps.getAntdRadioWaitMs() : deps.antdRadioWaitMs;
-      const antdRadioWaitMs = () => customAntdRadioWaitMs() ?? ANTD_RADIO_WAIT_MS;
       const checks = /* @__PURE__ */ new WeakMap();
       const timeoutMs = deps.timeoutMs ?? 2e3;
       const visible = (el) => {
@@ -3728,7 +4053,7 @@
           }
         }
         if (ctx.kind === "date" && ["date", "month", "datetime-local", "time", "week"].includes(ctx.el.type) && ctx.el.readOnly) return "unsupported_control";
-        if (ctx.options.isCurrent && !ctx.options.isCurrent()) return "cancelled";
+        if (ctx.options.isCurrent && !ctx.options.isCurrent(ctx.entry)) return "cancelled";
         if (ctx.userEdited) {
           ctx.options.beforeWrite?.(true);
           return "value_changed";
@@ -3865,24 +4190,8 @@
           check2();
         });
       }
-      async function verify(ctx, accepted, inspect) {
-        let stableStart = now();
-        let previous = null;
-        const anchor = ctx.presentCheckbox || ctx.el;
-        const answer = await waitUntil(ctx, anchor.parentElement || anchor, () => {
-          const same = accepted();
-          const verdict = same && inspect ? inspect() : null;
-          const signature = `${same}:${verdict?.reason || ""}`;
-          if (signature !== previous) {
-            stableStart = now();
-            previous = signature;
-          }
-          return { same, verdict };
-        }, () => now() - stableStart >= settleMs(), Math.max(timeoutMs, settleMs() + 100));
-        if (answer.reason) return result(false, answer.reason, ctx);
-        if (!answer.value.same) return result(false, ctx.acceptedOnce ? "value_reverted" : "value_not_committed", ctx);
-        if (answer.value.verdict && !answer.value.verdict.ok) return result(false, answer.value.verdict.reason, ctx);
-        return result(true, "", ctx);
+      function verify(ctx, accepted, inspect) {
+        return settleVerify(ctx, { waitUntil, accepted, inspect, settleMs: settleMs(), timeoutMs, now, result });
       }
       function antdRadioPrefix(wrapper) {
         const classes = String(wrapper?.getAttribute?.("class") || "").split(/\s+/);
@@ -3963,30 +4272,46 @@
           if (hostTarget !== el && !hostTarget?.contains?.(el)) el.removeEventListener?.("click", observeClick, true);
         }
       }
-      async function verifyAntdRadio(ctx, accepted, root, waitLimit) {
-        const commitDuration = Math.max(0, Number(waitLimit) || 0);
-        const start = now();
-        const commitDeadline = start + commitDuration;
-        let sawAccepted = Boolean(accepted());
-        let acceptedSince = null;
-        let settled = false;
-        let gaveUp = false;
-        const answer = await waitUntil(ctx, root, () => {
-          const same = accepted();
-          const t = now();
-          if (same) {
-            sawAccepted = true;
-            if (acceptedSince === null) acceptedSince = t;
-            if (t - acceptedSince >= settleMs()) settled = true;
-          } else {
-            acceptedSince = null;
-            if (t >= commitDeadline) gaveUp = true;
-          }
-          return { same, settled, gaveUp };
-        }, (state) => state.settled || state.gaveUp, commitDuration + settleMs() + 100);
-        if (answer.reason) return result(false, answer.reason, ctx);
-        if (answer.value.settled && answer.value.same) return result(true, "", ctx);
-        return result(false, sawAccepted ? "value_reverted" : "value_not_committed", ctx);
+      function verifyAntdRadio(ctx, accepted, radio, isFallback) {
+        const configured = customAntdRadioWaitMs();
+        const stable = settleMs(), budget = Math.max(timeoutMs, stable + 100);
+        const remaining = isFallback ? Math.max(0, budget - (now() - radio.startedAt) - stable) : Math.max(stable, Math.floor((budget - stable) / 2));
+        return settleWithCommitWindow(ctx, {
+          waitUntil,
+          accepted,
+          anchor: radio.groupRoot,
+          commitMs: configured ?? Math.min(ANTD_RADIO_WAIT_MS, remaining),
+          settleMs: stable,
+          now,
+          result
+        });
+      }
+      const radioOptions = (nodes) => nodes.map((node) => ({ value: node.value, text: deps.radioLabel?.(node) || node.value, disabled: node.disabled }));
+      function radioBinding(nodes, index) {
+        const chosen = nodes[index], chosenWrapper = antdRadioWrapper(chosen);
+        if (!chosenWrapper) return null;
+        const siblings = nodes.filter((node) => node !== chosen);
+        const wrappers = siblings.map(antdRadioWrapper);
+        const accepted = () => chosen.isConnected && !siblings.some((node) => node.checked) && (chosen.checked === true || isAntdRadioWrapperChecked(chosenWrapper) && !wrappers.some(isAntdRadioWrapperChecked));
+        const groupRoot = chosenWrapper.closest(antd(chosenWrapper, ".ant-radio-group")) || chosenWrapper.parentElement || chosen.parentElement || chosen;
+        return { chosen, chosenWrapper, siblings, accepted, groupRoot };
+      }
+      function prepareRadioBinding(radio, nodes) {
+        const list = radioOptions(nodes);
+        if (list.length !== radio.list.length || list.some((item, i) => item.value !== radio.list[i].value || item.text !== radio.list[i].text)) return false;
+        const fresh = radioBinding(nodes, radio.index);
+        return fresh && !isAntdRadioWrapperDisabled(fresh.chosenWrapper) && antdRadioPrefix(fresh.chosenWrapper) === radio.prefix ? fresh : null;
+      }
+      function retryRadio(ctx, radio, verified) {
+        const { chosen, chosenWrapper, siblings, siblingsBefore, doc, dialogsBefore, prefix } = radio;
+        if (chosen.disabled || isAntdRadioWrapperDisabled(chosenWrapper)) return verified;
+        const unchanged = siblings.every((node, i) => Boolean(node.checked) === siblingsBefore[i].checked && isAntdRadioWrapperChecked(antdRadioWrapper(node)) === siblingsBefore[i].wrapperChecked);
+        if (!unchanged || hasNewModalDialog(doc, dialogsBefore, chosen, prefix)) return verified;
+        const target = findAntdRadioFallbackTarget(chosenWrapper, chosen);
+        if (!target) return verified;
+        const fallback = clickWithPreventedCheck(target, ctx, true);
+        if (fallback.reason) return result(false, fallback.reason, ctx);
+        if (fallback.defaultPrevented) ctx.observed = { ...ctx.observed, defaultPrevented: true };
       }
       function shows(el, expected) {
         const current = String(el.value ?? "");
@@ -4383,9 +4708,15 @@
           if (custom && event.currentTarget === ctx.el.ownerDocument && !ctx.entry.root?.contains(event.target) && !ctx.el.contains(event.target) && !ctx.popup?.contains(event.target)) return;
           ctx.userEdited = true;
         };
-        const watched = custom ? Array.from(new Set([...nodes, ctx.entry.root].filter(Boolean))) : nodes;
-        if (custom && ctx.el.ownerDocument) watched.push(ctx.el.ownerDocument);
-        for (const node of watched) for (const type2 of ["input", "change", "keydown", "pointerdown"]) node.addEventListener?.(type2, track, true);
+        const watched = [];
+        function watch(nodes2) {
+          for (const node of nodes2) {
+            if (!node || watched.includes(node)) continue;
+            watched.push(node);
+            for (const type2 of ["input", "change", "keydown", "pointerdown"]) node.addEventListener?.(type2, track, true);
+          }
+        }
+        watch(custom ? [...nodes, ctx.entry.root, ctx.el.ownerDocument] : nodes);
         try {
           const scrollControl = ctx.entry?.pickerType === "boss" || custom;
           if (scrollControl) {
@@ -4448,30 +4779,24 @@
             }
             accepted = () => chosen.isConnected && custom2.isChecked(chosen) && nodes.every((node) => node === chosen || !custom2.isChecked(node));
           } else if (ctx.kind === "radio") {
-            const list = nodes.map((node) => ({ value: node.value, text: deps.radioLabel?.(node) || node.value, disabled: node.disabled }));
+            const list = radioOptions(nodes);
             const index = choiceIndex(ctx, list, desiredValue);
             const chosen = nodes[index];
             if (!chosen) return result(false, "no_option_match", ctx);
-            const chosenWrapper = antdRadioWrapper(chosen);
-            if (chosenWrapper) {
-              const siblings = nodes.filter((node) => node !== chosen);
-              const wrappers = nodes.map((node) => antdRadioWrapper(node));
-              const siblingChecked = () => siblings.some((node) => Boolean(node.checked));
-              const soleWrapperChecked = () => isAntdRadioWrapperChecked(chosenWrapper) && !siblingChecked() && wrappers.every((wrapper, idx) => nodes[idx] === chosen || !wrapper || !isAntdRadioWrapperChecked(wrapper));
-              accepted = () => chosen.isConnected && (chosen.checked === true && !siblingChecked() || soleWrapperChecked());
+            const binding = radioBinding(nodes, index);
+            if (binding) {
+              accepted = () => binding.accepted();
               if (!accepted()) {
-                const siblingsBefore = siblings.map((node) => {
-                  const wrapper = antdRadioWrapper(node);
-                  return { checked: Boolean(node.checked), wrapperChecked: Boolean(wrapper && isAntdRadioWrapperChecked(wrapper)) };
-                });
-                const doc = chosen.ownerDocument;
-                const prefix = antdRadioPrefix(chosenWrapper);
+                const siblingsBefore = binding.siblings.map((node) => ({
+                  checked: Boolean(node.checked),
+                  wrapperChecked: isAntdRadioWrapperChecked(antdRadioWrapper(node))
+                }));
+                const doc = chosen.ownerDocument, prefix = antdRadioPrefix(binding.chosenWrapper);
                 const dialogsBefore = visibleModalDialogs(doc, chosen, prefix);
                 const first = clickWithPreventedCheck(chosen, ctx, true);
                 if (first.reason) return result(false, first.reason, ctx);
                 if (first.defaultPrevented) ctx.observed = { ...ctx.observed, defaultPrevented: true };
-                const groupRoot = chosenWrapper.closest(antd(chosenWrapper, ".ant-radio-group")) || chosenWrapper.parentElement || chosen.parentElement || chosen;
-                antdRadio = { chosen, chosenWrapper, siblings, siblingsBefore, doc, dialogsBefore, prefix, groupRoot, startedAt: now() };
+                antdRadio = Object.assign(binding, { list, index, siblingsBefore, doc, dialogsBefore, prefix, startedAt: now() });
               }
             } else {
               const reason = click(chosen, ctx, true);
@@ -4544,88 +4869,80 @@
             const hostEl = ctx.el?.isConnected && !ctx.el.disabled ? ctx.el : ctx.presentCheckbox;
             return deps.inspectText(hostEl, String(hostEl.value ?? ""), true);
           } : ["date", "custom-select", "cascader"].includes(ctx.kind) && !direct && deps.inspectText ? () => deps.inspectText(ctx.el, String(ctx.el.value ?? ""), true) : null;
-          const antdRadioPhaseWait = (isFallback = false) => {
-            const configured = customAntdRadioWaitMs();
-            if (configured != null) return Math.max(0, Number(configured) || 0);
-            const budget = Math.max(timeoutMs, settleMs() + 100);
-            if (!isFallback) return Math.min(ANTD_RADIO_WAIT_MS, Math.max(settleMs(), Math.floor((budget - settleMs()) / 2)));
-            const elapsed = now() - antdRadio.startedAt;
-            return Math.min(ANTD_RADIO_WAIT_MS, Math.max(0, budget - elapsed - settleMs()));
-          };
-          const verifyWritten = (isRadioFallback = false) => {
-            ctx.acceptedOnce = Boolean(accepted());
-            if (picker && !ctx.noCalendarTyping && editablePicker(ctx)) {
-              const stopped = stop(ctx, true);
-              if (stopped) return result(false, stopped, ctx);
-              pressTab(ctx.el);
-            }
-            if (!direct) {
-              if (ctx.presentCheckbox) {
-                if (ctx.el?.isConnected && !ctx.el.disabled) blur(ctx.el);
-                if (ctx.presentCheckbox.isConnected) blur(ctx.presentCheckbox);
-              } else if (antdRadio) {
-                if (ctx.el?.isConnected) blur(ctx.el);
-                if (antdRadio.chosen !== ctx.el && antdRadio.chosen?.isConnected) blur(antdRadio.chosen);
-              } else {
-                blur(ctx.el);
+          const retryable = ({ reason }) => rejected(reason) || reason === "element_disconnected";
+          const alternate = (answer) => picker?.alternate && editablePicker(ctx) && retryable(answer);
+          const retries = antdRadio ? [
+            { when: retryable, run: (ctx2, verified) => retryRadio(ctx2, antdRadio, verified) }
+          ] : [
+            // #717 先换一次年月 / 年月日，仍不收就点日历格子。
+            { when: alternate, run: async (ctx2) => {
+              const reason = await typePickerDate(ctx2, picker.alternate);
+              if (reason) return result(false, reason, ctx2);
+            } },
+            // #366 日历自带输入框回车后失焦又把值改回，改按逐级点选年、月、日。
+            {
+              when: (answer) => !ctx.noCalendarTyping && scope2.ResumeProCustomControls?.run && (alternate(answer) || typedDate && ctx.observed?.popupRole === "calendar" && ["value_reverted", "element_disconnected"].includes(answer.reason)),
+              run: async (ctx2, verified) => {
+                ctx2.noCalendarTyping = true;
+                ctx2.popupsBeforeFocus = scope2.ResumeProCustomControls.visiblePopups?.(ctx2.entry, visible) || null;
+                focus(ctx2.el);
+                await delay(0);
+                const stopped = stop(ctx2, true);
+                if (stopped) return result(false, stopped, ctx2);
+                if (picker && !editablePicker(ctx2)) return verified;
+                const retry = await scope2.ResumeProCustomControls.run(ctx2, picker?.raw ?? desiredValue, host2);
+                const afterRetry = stop(ctx2, true);
+                if (afterRetry) return result(false, afterRetry, ctx2);
+                if (retry.reason) return verified;
+                if (!picker) {
+                  accepted = retry.accepted;
+                  if (retry.dayDefaulted) ctx2.observed = { ...ctx2.observed, dayDefaulted: true };
+                }
               }
             }
-            return antdRadio ? verifyAntdRadio(ctx, accepted, antdRadio.groupRoot, antdRadioPhaseWait(isRadioFallback)) : verify(ctx, accepted, inspect);
-          };
-          let verified = await verifyWritten();
-          if (antdRadio && !verified.ok && ["value_not_committed", "value_reverted"].includes(verified.reason) && !stop(ctx, true) && !antdRadio.chosen.disabled && !isAntdRadioWrapperDisabled(antdRadio.chosenWrapper)) {
-            const siblingsUnchanged = antdRadio.siblings.every((node, idx) => {
-              const wrapper = antdRadioWrapper(node);
-              return Boolean(node.checked) === antdRadio.siblingsBefore[idx].checked && Boolean(wrapper && isAntdRadioWrapperChecked(wrapper)) === antdRadio.siblingsBefore[idx].wrapperChecked;
-            });
-            const noNewDialog = !hasNewModalDialog(antdRadio.doc, antdRadio.dialogsBefore, antdRadio.chosen, antdRadio.prefix);
-            const fallbackTarget = siblingsUnchanged && noNewDialog ? findAntdRadioFallbackTarget(antdRadio.chosenWrapper, antdRadio.chosen) : null;
-            if (fallbackTarget) {
-              const fallback = clickWithPreventedCheck(fallbackTarget, ctx, true);
-              if (fallback.reason) return result(false, fallback.reason, ctx);
-              if (fallback.defaultPrevented) ctx.observed = { ...ctx.observed, defaultPrevented: true };
-              verified = await verifyWritten(true);
-            }
-          }
-          const rejected2 = () => picker?.alternate && editablePicker(ctx) && ["value_reverted", "value_not_committed"].includes(verified.reason);
-          if (rejected2()) {
-            const reason = await typePickerDate(ctx, picker.alternate);
-            if (reason) return result(false, reason, ctx);
-            verified = await verifyWritten();
-          }
-          const calendarReverted = typedDate && verified.reason === "value_reverted" && ctx.observed?.popupRole === "calendar";
-          if ((calendarReverted || rejected2()) && !ctx.noCalendarTyping && scope2.ResumeProCustomControls?.run) {
-            const before = stop(ctx, true);
-            if (before) return result(false, before, ctx);
-            ctx.noCalendarTyping = true;
-            ctx.popupsBeforeFocus = scope2.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
-            focus(ctx.el);
-            await delay(0);
-            const stopped = stop(ctx, true);
-            if (stopped) return result(false, stopped, ctx);
-            if (picker && !editablePicker(ctx)) return verified;
-            const retry = await scope2.ResumeProCustomControls.run(ctx, picker?.raw ?? desiredValue, host2);
-            const afterRetry = stop(ctx, true);
-            if (afterRetry) return result(false, afterRetry, ctx);
-            if (retry.reason) return verified;
-            if (!picker) {
-              accepted = retry.accepted;
-              if (retry.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
-            }
-            verified = await verifyWritten();
-          }
-          if (verified.ok || verified.reason === "validation_not_cleared") {
-            if (picker?.monthOnly && dateParts(ctx.el.value)?.d) {
-              ctx.observed = { ...ctx.observed, dayDefaulted: true };
-              verified.observed.dayDefaulted = true;
-            }
-            if (ctx.presentCheckbox) {
-              ctx.observed = { ...ctx.observed, presentCheckbox: true };
-              verified.observed.presentCheckbox = true;
-            }
-            checks.set(ctx.el, { ctx, accepted, inspect });
-          }
-          return verified;
+          ];
+          return await runSettleVerifyPipeline(ctx, {
+            direct,
+            result,
+            stop,
+            retries,
+            inspect,
+            accepted: () => accepted(),
+            beforeBlur() {
+              if (!picker || ctx.noCalendarTyping || !editablePicker(ctx)) return;
+              const reason = stop(ctx, true);
+              if (reason) return reason;
+              pressTab(ctx.el);
+            },
+            blur,
+            blurTargets: () => ctx.presentCheckbox ? [ctx.el?.disabled ? null : ctx.el, ctx.presentCheckbox] : [ctx.el, antdRadio?.chosen],
+            settle: (ctx2, fallback) => antdRadio ? verifyAntdRadio(ctx2, accepted, antdRadio, fallback) : verify(ctx2, accepted, inspect),
+            rebindEntry: (ctx2) => (options.rebind ?? deps.rebindFieldEntry)?.(ctx2.entry),
+            selectElement: antdRadio ? (entry) => entry.elements[antdRadio.index] : null,
+            // 重画出的日期框里已有不同内容，不能当成上一次拒收后留下的空框。
+            hasUserEdited: (current) => (options.hasUserEdited ?? deps.hasUserEdited)?.(current) || picker && current.el !== ctx.el && String(current.el.value ?? "").trim() && !accepted(current.el),
+            validateEntry(element, entry) {
+              if (kindOf(entry, element) !== ctx.kind || entry.kind !== ctx.entry.kind) return false;
+              if (antdRadio) return prepareRadioBinding(antdRadio, entry.elements);
+              if (entry.binding?.element && entry.binding.element !== element) return false;
+              return entry.pickerType === ctx.entry.pickerType && element.type === ctx.el.type && (!picker || isInput(element) && entry.pickerInputType === ctx.entry.pickerInputType && editablePicker({ ...ctx, el: element, entry }));
+            },
+            onRebound(element, entry, prepared) {
+              if (antdRadio) Object.assign(antdRadio, prepared);
+              if (typedDate && !picker) accepted = () => false;
+              if (custom) ctx.nodes = [.../* @__PURE__ */ new Set([...ctx.nodes, scope2.ResumeProCustomControls.describe(entry).root])];
+              watch(ctx.nodes);
+            },
+            publishRebound(element, entry) {
+              checks.delete(element);
+              deps.onRebound?.(target, entry);
+            },
+            observations: () => ({
+              ...picker?.monthOnly && dateParts(ctx.el.value)?.d ? { dayDefaulted: true } : {},
+              ...ctx.presentCheckbox ? { presentCheckbox: true } : {}
+            }),
+            registerCheck: (_, snapshot) => checks.set(ctx.el, snapshot)
+          });
         } catch {
           return result(false, stop(ctx) || "operation_failed", ctx);
         } finally {
@@ -4843,6 +5160,7 @@
         if (helpers?.isPresentDate?.(raw)) return { reason: "no_option_match" };
         const typed = pickerDateInput(ctx, raw);
         const reason = await typePickerDate(ctx, typed.expected);
+        if (reason === "element_disconnected" && typed.picker?.alternate && ctx.wrote) return typed;
         return reason ? { reason } : typed;
       }
       function pickerDateInput(ctx, raw) {
@@ -4862,7 +5180,7 @@
         if (!want) return { expected };
         const month = dateInputValue(want, "month"), day = dateInputValue(want, "date");
         const target = { ...want, d: want.d || 1 };
-        const accepted = () => deps.sameDateText ? deps.sameDateText(ctx.el.value, day) : showsDate(ctx.el, target);
+        const accepted = (el = ctx.el) => deps.sameDateText ? deps.sameDateText(el.value, day) : showsDate(el, target);
         if (!element) return { expected, accepted };
         const monthFirst = mode === "month" || !mode && !want.d;
         return { expected: monthFirst ? month : day, accepted, picker: { raw, monthOnly: !want.d, alternate: monthFirst ? day : month } };
@@ -5371,192 +5689,6 @@
       return { operate, check, openFallbackControl, operateFallback };
     }
     scope2.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)), DATE_DEBOUNCE_WAIT_MS };
-  }
-
-  // src/controls/core/driver.js
-  var EVIDENCE_TIERS = Object.freeze({
-    OWNED: "owned-structure",
-    WIRED_ARIA: "wired-aria",
-    GENERIC: "generic"
-  });
-  var EVIDENCE_TIER_ORDER = Object.freeze([
-    EVIDENCE_TIERS.OWNED,
-    EVIDENCE_TIERS.WIRED_ARIA,
-    EVIDENCE_TIERS.GENERIC
-  ]);
-  var VALID_TIERS = new Set(EVIDENCE_TIER_ORDER);
-  var CONTROL_KINDS = Object.freeze([
-    "text",
-    "textarea",
-    "native-select",
-    "radio",
-    "checkbox",
-    "date",
-    "custom-select",
-    "cascader",
-    "contenteditable"
-  ]);
-  var VALID_KINDS = new Set(CONTROL_KINDS);
-  var FAILURE_REASONS = Object.freeze({
-    AMBIGUOUS_CONTROL: "ambiguous_control",
-    UNSUPPORTED_CONTROL: "unsupported_control",
-    DISABLED_CONTROL: "disabled_control",
-    NO_OPTION_MATCH: "no_option_match",
-    OPTIONS_NOT_RENDERED: "options_not_rendered",
-    SELECTION_NOT_COMMITTED: "selection_not_committed",
-    VALUE_REVERTED: "value_reverted",
-    VALUE_NOT_COMMITTED: "value_not_committed",
-    VALUE_CHANGED: "value_changed",
-    ELEMENT_DISCONNECTED: "element_disconnected",
-    CANCELLED: "cancelled",
-    POPUP_NOT_OPENED: "popup_not_opened",
-    TIMEOUT: "timeout"
-  });
-  var OPTIONAL_DRIVER_METHODS = Object.freeze([
-    "describe",
-    "read",
-    "operate",
-    "cleanup",
-    "matchesPopup",
-    "parseCalendarView"
-  ]);
-  var DRIVER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
-  var ALWAYS_FORBIDDEN_INPUT_TYPES = /* @__PURE__ */ new Set([
-    "password",
-    "file",
-    "hidden",
-    "submit",
-    "reset",
-    "image"
-  ]);
-  var POPUP_HASPOPUP_VALUES = /* @__PURE__ */ new Set([
-    "true",
-    "listbox",
-    "tree",
-    "grid",
-    "dialog",
-    "menu"
-  ]);
-  function isElementNode(node) {
-    return Boolean(
-      node && typeof node === "object" && node.nodeType === 1 && typeof node.tagName === "string"
-    );
-  }
-  function safeMatches(node, selector) {
-    if (typeof node.matches !== "function") return false;
-    try {
-      return Boolean(node.matches(selector));
-    } catch {
-      return false;
-    }
-  }
-  function hasExplicitPopupTrigger(node) {
-    const role = String(node.getAttribute?.("role") || "").trim().toLowerCase();
-    if (role === "combobox") return true;
-    const hasPopup = String(node.getAttribute?.("aria-haspopup") || "").trim().toLowerCase();
-    return POPUP_HASPOPUP_VALUES.has(hasPopup);
-  }
-  function isDisabledControl(node) {
-    if (!isElementNode(node)) return false;
-    if (Boolean(node.disabled)) return true;
-    if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
-    if (safeMatches(node, ":disabled")) return true;
-    for (let cur = node; isElementNode(cur); cur = cur.parentElement) {
-      if (String(cur.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") {
-        return true;
-      }
-    }
-    return false;
-  }
-  function isForbiddenControl(node, { includeDisabled = true } = {}) {
-    if (!isElementNode(node)) return true;
-    const tag = node.tagName.toUpperCase();
-    if (tag === "INPUT") {
-      const rawType = node.getAttribute?.("type") ?? node.type ?? "text";
-      const type = String(rawType).trim().toLowerCase();
-      if (ALWAYS_FORBIDDEN_INPUT_TYPES.has(type)) return true;
-      if (type === "button" && !hasExplicitPopupTrigger(node)) return true;
-    } else if (tag === "BUTTON") {
-      const rawAttr = node.getAttribute?.("type");
-      const attrType = rawAttr == null ? "" : String(rawAttr).trim().toLowerCase();
-      const propType = typeof node.type === "string" ? node.type.trim().toLowerCase() : "";
-      const effectiveType = propType || (attrType === "button" || attrType === "submit" || attrType === "reset" ? attrType : "submit");
-      if (effectiveType !== "button") return true;
-      if (!hasExplicitPopupTrigger(node)) return true;
-    }
-    if (includeDisabled && isDisabledControl(node)) return true;
-    return false;
-  }
-  function validateDriver(driver) {
-    if (!driver || typeof driver !== "object" || Array.isArray(driver)) {
-      throw new TypeError("ControlDriver must be a non-null plain object");
-    }
-    if (typeof driver.id !== "string" || !DRIVER_ID_PATTERN.test(driver.id)) {
-      throw new TypeError(
-        `ControlDriver "id" must be a non-empty identifier matching ${DRIVER_ID_PATTERN}; got ${JSON.stringify(driver.id)}`
-      );
-    }
-    if (!Array.isArray(driver.kinds) || driver.kinds.length === 0) {
-      throw new TypeError(`ControlDriver "${driver.id}" must declare a non-empty "kinds" array`);
-    }
-    const seenKinds = /* @__PURE__ */ new Set();
-    for (const kind of driver.kinds) {
-      if (typeof kind !== "string" || !VALID_KINDS.has(kind)) {
-        throw new TypeError(
-          `ControlDriver "${driver.id}" contains an invalid kind entry ${JSON.stringify(kind)}; expected one of: ${CONTROL_KINDS.join(", ")}`
-        );
-      }
-      if (seenKinds.has(kind)) {
-        throw new TypeError(`ControlDriver "${driver.id}" declares duplicate kind "${kind}"`);
-      }
-      seenKinds.add(kind);
-    }
-    if (typeof driver.tier !== "string" || !VALID_TIERS.has(driver.tier)) {
-      throw new TypeError(
-        `ControlDriver "${driver.id}" has invalid tier ${JSON.stringify(driver.tier)}; expected one of: ${EVIDENCE_TIER_ORDER.join(", ")}`
-      );
-    }
-    if (typeof driver.detect !== "function") {
-      throw new TypeError(`ControlDriver "${driver.id}" must implement a detect(node, env) function`);
-    }
-    for (const method of OPTIONAL_DRIVER_METHODS) {
-      if (driver[method] !== void 0 && typeof driver[method] !== "function") {
-        throw new TypeError(
-          `ControlDriver "${driver.id}" optional member "${method}" must be a function when provided`
-        );
-      }
-    }
-    return driver;
-  }
-  function validateDetection(detection, driver) {
-    const prefix = driver?.id ? `ControlDriver "${driver.id}" detection` : "Control detection";
-    if (!detection || typeof detection !== "object" || Array.isArray(detection)) {
-      throw new TypeError(`${prefix} must be a non-null object or null`);
-    }
-    if (!isElementNode(detection.root)) {
-      throw new TypeError(`${prefix} must provide a DOM Element "root"`);
-    }
-    if (typeof detection.kind !== "string" || detection.kind.trim().length === 0) {
-      throw new TypeError(`${prefix} must provide a non-empty string "kind"`);
-    }
-    if (driver && Array.isArray(driver.kinds) && !driver.kinds.includes(detection.kind)) {
-      throw new TypeError(
-        `${prefix} returned undeclared kind "${detection.kind}" (declared: ${driver.kinds.join(", ")})`
-      );
-    }
-    const validEvidence = typeof detection.evidence === "string" && detection.evidence.trim().length > 0 || Array.isArray(detection.evidence) && detection.evidence.length > 0 && detection.evidence.every((item) => typeof item === "string" && item.trim().length > 0);
-    if (!validEvidence) {
-      throw new TypeError(
-        `${prefix} must provide non-empty string or string[] "evidence"`
-      );
-    }
-    if (typeof detection.disabled !== "boolean") {
-      throw new TypeError(`${prefix} must provide boolean "disabled"`);
-    }
-    if (typeof detection.multiple !== "boolean") {
-      throw new TypeError(`${prefix} must provide boolean "multiple"`);
-    }
-    return detection;
   }
 
   // src/controls/core/registry.js

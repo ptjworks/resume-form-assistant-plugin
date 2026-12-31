@@ -5530,7 +5530,9 @@
         let writeAttempted = false;
         let linkedPresent = null;
         const onWrite = () => { writeAttempted = true; };
-        const controlCurrent = () => isCurrent() && (linkedPresent ? linkedPresent.isConnected : isFieldBindingCurrent(element)) && !recordFailure();
+        const rebind = assisted ? () => null : rebindFieldEntry;
+        const controlCurrent = (candidate = element) => isCurrent() && (!assisted || candidate === element)
+          && (linkedPresent && candidate === element ? linkedPresent.isConnected : isFieldBindingCurrent(candidate)) && !recordFailure();
         const stopInterruptedControl = () => {
           if (!overwriteDeclined && isCurrent()) return;
           cancelRequested = true;
@@ -5572,7 +5574,7 @@
           const before = range ? fillValueSnapshot(range.entry) : null;
           linkedPresent = null;
           const done = await setElementValue(element, match.value, beforeWrite, controlCurrent, onWrite, {
-            fill: true,
+            fill: true, rebind,
             range,
             onPresentCheckbox: (checkbox) => { linkedPresent = checkbox; }
           });
@@ -5633,7 +5635,7 @@
           && (fieldMeta?.cascadeGroup !== undefined || !hasRealSelectOptions(element.element))) {
           for (let retry = 0; retry < 3; retry++) {
             await new Promise((resolve) => setTimeout(resolve, 150));
-            filled = await setElementValue(element, match.value, beforeWrite, controlCurrent, onWrite, { fill: true });
+            filled = await setElementValue(element, match.value, beforeWrite, controlCurrent, onWrite, { fill: true, rebind });
             stopInterruptedControl();
             if (filled || (fieldMeta?.cascadeGroup === undefined && hasRealSelectOptions(element.element))) break;
           }
@@ -8786,7 +8788,9 @@
   let controlOperator;
   function operateControl(target, value, options = {}) {
     if (!controlOperator) controlOperator = self.ResumeProControls.create({
-      helpers: self.ResumeProAIHelpers, radioLabel: getRadioOptionLabel,
+      helpers: self.ResumeProAIHelpers, radioLabel: getRadioOptionLabel, rebindFieldEntry,
+      // 复核与填写共用同一条记录，重试换框后也要读新框。
+      onRebound: (original, fresh) => Object.assign(original, fresh),
       isVisible, writeValue: writeControlValue, focus: focusControl, blur: blurControl,
       normalizeText: normalizeExpectedTextValue, prepareText: prepareTextValue, runTextLifecycle, sameTextValue,
       sameDateText, parseDateText,
@@ -8933,8 +8937,8 @@
 
   // fill：一键填写（含辅助新增）。只有它按框的要求整理要写的字、看写入后的弹层；侧栏和字段卡片的手动写入照原样写。
   // range：区间日期另一头的字段和这次要填的值（#429，见填写流程）。
-  async function setElementValue(target, value, beforeWrite, isCurrent, onWrite, { fill = false, range = null, onPresentCheckbox = null } = {}) {
-    const control = target?.kind === 'element' ? target.element : target;
+  async function setElementValue(target, value, beforeWrite, isCurrent, onWrite, { fill = false, range = null, onPresentCheckbox = null, rebind } = {}) {
+    let control = target?.kind === 'element' ? target.element : target;
     // 文本框才看弹层；不等文字提交时（测试）不看。
     overlayWatch?.stop(true);
     overlayWatch = fill && textCommitWaitMs > 0 && isHtmlElement(control) && !target?.pickerType
@@ -8945,11 +8949,12 @@
     else if (control && typeof control === 'object') overlayWatches.delete(control);
     let result;
     try {
-      result = await operateControl(target, value, { hints: target?.hints, beforeWrite, isCurrent, onWrite, prepare: fill,
+      result = await operateControl(target, value, { hints: target?.hints, beforeWrite, isCurrent, onWrite, prepare: fill, rebind,
         beforeDismiss: () => watch?.peek(), sawOverlay: () => Boolean(watch?.kind() && watch.kind() !== "none"), range, onPresentCheckbox });
     } finally {
       watch?.arm();
     }
+    if (target?.kind === 'element') control = target.element;
     if (result.ok && watch && isInputElement(control) && await calendarKeptOpen(watch, control, value)) {
       result = { ...result, ok: false, reason: "value_reverted", observed: { ...result.observed, rolledBack: true, after: "other" } };
     }
