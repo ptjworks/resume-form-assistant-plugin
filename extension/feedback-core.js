@@ -18,7 +18,9 @@
   const COLLEGE_UNIT_WORDS = ["所在学院", "所属学院", "学院名称", "二级学院", "院系"];
   const FIELD_KINDS = [
     ["unknown", ["本人承诺", "本人声明", "本人保证", "本人授权", "隐私政策", "隐私条款", "隐私声明", "隐私协议", "已阅读",
-      "同意", "声明条款", "个人信息保护", "授权声明", "承诺书", "用户协议", "privacy policy", "I agree"]],
+      "阅读并同意", "同意声明", "同意协议", "同意条款", "同意政策", "同意授权", "同意收集", "同意处理", "同意发送", "同意接收",
+      "声明条款", "个人信息保护", "授权声明", "承诺书", "用户协议", "privacy policy", "privacy notice", "I agree",
+      "terms & conditions", "terms and conditions", "terms of use", "user agreement", "cookie policy"]],
     ["紧急联系人", ["紧急联系"]],
     ["家庭成员", ["家庭成员", "家庭主要成员", "父亲", "母亲", "配偶", "亲属", "家属", "监护人"]],
     ["拼音", ["拼音", "pinyin"]],
@@ -42,7 +44,7 @@
     // 能实习多久、每周几天这类可用性问题，简历里没有对应的一类：不借用实习经历、期望或起止时间。
     ["unknown", ["实习时长", "实习期限", "实习周期", "实习天数", "实习多久", "可实习", "出勤", "internshipduration"]],
     // 期望薪资归薪资，不和期望城市、期望职位算成一类。
-    ["期望", ["期望", "意向", "意愿", "调剂", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"], SALARY_WORDS],
+    ["期望", ["期望", "意向", "意愿", "调剂", "服从分配", "投递城市", "工作城市", "工作地点", "面试城市", "面试地点", "expect"], SALARY_WORDS],
     ["薪资", SALARY_WORDS],
     ["现居住地", ["现居", "居住地", "居住城市", "当前城市", "所在城市", "所在地", "现住址", "currentcity", "location"]],
     ["个人主页", ["个人主页", "个人网站", "博客", "作品集", "github", "gitlab", "gitee", "googlescholar", "linkedin", "homepage", "blog", "portfolio"], HOMEPAGE_EXCLUDE],
@@ -83,6 +85,8 @@
   function matchedKind(label) {
     const text = foldKind(String(label ?? "").slice(0, 200));
     if (!text) return "";
+    // 「同意向邮箱发送通知」不是邮箱题，「同意向其他岗位调剂」仍是求职意向。
+    if (/同意向.*发送/.test(text)) return "unknown";
     return FIELD_KINDS.find(([, words, exclude]) => words.some(word => text.includes(word))
       && !exclude.some(word => text.includes(word)))?.[0] || "";
   }

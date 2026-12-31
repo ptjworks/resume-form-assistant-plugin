@@ -5451,8 +5451,8 @@
           continue;
         }
         const fieldMeta = fieldMetaMap.get(match.fieldId);
-        if (fieldMeta?.inputType === "checkbox" && !match.blocked) {
-          const value = self.ResumeProAIHelpers?.checkboxValue?.(fieldMeta, match.value) ?? "";
+        if (fieldMeta?.inputType === "checkbox" && !match.blocked && typeof self.ResumeProAIHelpers?.checkboxValue === "function") {
+          const value = self.ResumeProAIHelpers.checkboxValue(fieldMeta, match.value);
           if (value === "") continue;
           match.value = value;
         }

@@ -2003,23 +2003,41 @@ test("declarations are never answered and checkbox labels cannot consume persona
   const resume = [{ group: "基本信息", key: "电子邮箱", value: "lin@example.org" }];
   for (const label of ["本人承诺申请属实并允许通过电子邮箱联系", "已阅读并同意", "同意招聘声明", "声明条款",
     "本人承诺所填信息真实有效", "我已阅读并同意隐私政策", "同意", "本人同意处理申请信息",
-    "同意向我的邮箱发送活动通知", "个人信息保护", "授权声明", "隐私政策", "I agree to the terms of use"]) {
+    "同意向我的邮箱发送活动通知", "个人信息保护", "授权声明", "隐私政策", "Terms & Conditions", "Terms of Use",
+    "User Agreement", "Cookie Policy", "Privacy Policy", "Privacy Notice", "I agree", "Consent"]) {
     const field = checkbox(label);
     assert.equal(helpers.isConsentCheckbox(field), true, label);
     assert.equal(helpers.isValueValidForField(field, "是"), false);
     assert.deepEqual(helpers.localRuleMatches([field], [...resume, { group: "补充字段", key: label, value: "是" }], profile), []);
   }
   assert.equal(helpers.isConsentCheckbox({ label: "隐私政策", inputType: "text" }), false);
+  const preference = { ...checkbox("是否服从调剂"), name: "consent_relocate", idAttr: "relocation-consent" };
+  assert.equal(helpers.isConsentCheckbox(preference), false);
+  assert.equal(helpers.isValueValidForField(preference, "是"), true);
+  assert.equal(helpers.isConsentCheckbox({ ...preference, idAttr: "privacy_policy" }), true);
+  assert.equal(helpers.isConsentCheckbox({ ...preference, ariaLabel: "Consent" }), true);
   const fields = [checkbox("电子邮箱"), checkbox("姓名"), { fieldId: "mail", label: "邮箱", inputType: "text" }];
   assert.deepEqual(helpers.buildRuleBasedMatches(fields, [...resume, { key: "姓名", value: "是" }]),
     [{ fieldId: "mail", value: "lin@example.org" }]);
-  for (const label of ["至今", "是否毕业", "无工作经历", "是否接受调剂", "是否服从分配", "我同意调剂", "本人同意服从调剂", "是否有邮箱"]) {
+  for (const label of ["是否毕业", "无工作经历", "是否接受调剂", "是否服从分配", "我同意调剂", "本人同意服从调剂", "是否有邮箱"]) {
     const field = checkbox(label);
     assert.equal(helpers.isConsentCheckbox(field), false, label);
     for (const value of [true, false, 0, 1, " True ", "FALSE", "是", "否"]) assert.equal(helpers.isValueValidForField(field, value), true, label);
     for (const value of ["lin@example.org", "13800138000", "林禾", "至今", "2023-05", "yes", "", null]) {
       assert.equal(helpers.isValueValidForField(field, value), false, label);
     }
+  }
+});
+
+test("standalone present checkboxes keep valid end dates through validation and normalize before writing", () => {
+  const field = { fieldId: "now", label: "至今", inputType: "checkbox" };
+  for (const [value, expected] of [["至今", "true"], ["2024-06", "false"], ["2022.01-至今", "true"], ["否", "否"],
+    ["2024-02-31", ""], ["2024-06@example.org", ""], ["林禾", ""]]) {
+    const match = { fieldId: field.fieldId, value };
+    assert.equal(helpers.isValueValidForField(field, value), Boolean(expected), value);
+    const valid = helpers.filterValidMatches([field], [match]);
+    assert.deepEqual(valid, expected ? [match] : []);
+    if (expected) assert.equal(helpers.checkboxValue(field, valid[0].value), expected);
   }
 });
 

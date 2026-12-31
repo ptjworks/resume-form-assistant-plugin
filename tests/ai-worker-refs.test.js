@@ -2155,6 +2155,12 @@ test("one experience card takes the first catalog record only for consistent rep
     group: "实习经历 " + (3 - Math.floor(i / 4)), key: labels[i % 4], value
   }));
   assert.deepEqual((await run("工作/实习经历", consistent, {}, legacy)).map(m => m?.value), rows[0]);
+  for (const [group, resume] of [["工作经历", legacy], ["实习经历", resumeFields]]) {
+    assert.ok((await run(group, consistent, {}, resume)).every(m => m.blocked === "ai_conflict"), group);
+  }
+  const bothTypes = [...resumeFields.slice(0, 4), ...legacy.slice(4)];
+  assert.deepEqual((await run("工作与实习经历", consistent, {}, bothTypes)).map(m => m?.value), rows[0]);
+  assert.ok((await run("工作经历", consistent, {}, bothTypes)).every(m => m.blocked === "ai_conflict"));
   const unknown = legacy.map(item => ({ ...item, group: "其他资料" }));
   assert.ok((await run("工作经历", consistent, {}, unknown)).every(m => m.blocked === "ai_conflict"));
   for (const [group, records, extra] of [
@@ -2166,6 +2172,27 @@ test("one experience card takes the first catalog record only for consistent rep
     answers.forEach((match, index) => {
       if (records[index].length > 1) assert.equal(match?.blocked, "ai_conflict", group);
     });
+  }
+});
+
+test("unknown AI or local records and repeated unnumbered labels prevent automatic card selection", async () => {
+  const group = "工作经历";
+  const fields = ["工作单位", "职务"].map(label => ({ fieldId: label, label, group, inputType: "text" }));
+  const resumeFields = ["青屿研究室", "测试工程师", "远湾实验室", "产品助理"].map((value, i) => ({
+    group, key: "工作经历" + (i < 2 ? 1 : 2) + "-" + fields[i % 2].label, value
+  }));
+  const repeated = fields.flatMap(({ fieldId }, i) => [1, 3].map(base => ({ fieldId, ref: "r" + (base + i) })));
+  for (const [label, source, local] of [
+    ["所在部门", { group: "其他资料", key: "部门", value: "研发中心" }, false],
+    ["邮箱", { group: "基本信息", key: "邮箱", value: "lin@example.org" }, true],
+    ["工 作 单 位：", null, false]
+  ]) {
+    const extra = { fieldId: "extra", label, group, inputType: "text" };
+    const env = worker(() => source && !local ? [...repeated, { fieldId: "extra", ref: "r5" }] : repeated);
+    const result = await env.run({ formFields: [...fields, extra], resumeFields: source ? [...resumeFields, source] : resumeFields });
+    assert.equal(result.diagnostics.ruleMatches, local ? 1 : 0);
+    if (source) assert.equal(valueOf(result, "extra"), source.value);
+    for (const field of fields) assert.equal(result.matches.find(m => m.fieldId === field.fieldId)?.blocked, "ai_conflict", label);
   }
 });
 
@@ -2221,6 +2248,19 @@ test("rank buckets survive both the worker and the opened dropdown without narro
     const selected = valueOf(result, "rank");
     assert.equal(selected, "前10%");
     assert.equal(helpers.controlChoiceValue(field, opened, selected), "前10%");
+  }
+});
+
+test("verified AI options can select rank counts but cannot guess percentage buckets", async () => {
+  for (const [options, expected] of [
+    [["前10名", "11-50名", "51名以后"], "11-50名"],
+    [["5%以内", "5%-10%", "10%-20%"], undefined]
+  ]) {
+    const field = { fieldId: "rank", group: "教育经历", label: "专业排名", inputType: "select", options };
+    const env = worker(() => [{ fieldId: "rank", ref: "r1", option: options[1] }]);
+    const result = await env.run({ formFields: [field], sendValues: true, resumeFields: [{ group: "教育经历", key: "排名", value: "第23名" }] });
+    assert.equal(env.calls.length, 1);
+    assert.equal(valueOf(result, "rank"), expected);
   }
 });
 

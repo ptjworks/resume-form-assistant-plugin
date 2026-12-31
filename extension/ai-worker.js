@@ -1327,8 +1327,8 @@ function optionMatch(item, field, refs, catalog, allowed) {
   const helpers = ResumeProAIHelpers;
   const choice = (field.inputType === "select" || field.inputType === "radio") && field.cascadeGroup === undefined && field.cascade !== true;
   if (!choice || !helpers.hasRealOptions(field)) return null;
-  // 排名档位由原始名次和人数核算，不能让模型指定一个更好的档位。
-  if (helpers.isRankField(field)) return null;
+  // 百分比档位由本地核算；按名次分档的下拉仍可核对模型给出的选项。
+  if (helpers.isRankField(field) && helpers.hasRankPercentOptions(field)) return null;
   // 有附加说明的学历按原资料走本地匹配，不能让模型直接改成一个不含说明的选项。
   if (refs.some(ref => helpers.hasQualifiedEducationValue(field, catalog.values.get(REF_TOKEN.exec(String(ref).trim())?.[1])))) return null;
   // 泛称中国时也要按本人的证件判断，不能由模型指定大陆。
@@ -1375,6 +1375,9 @@ function resolveSingleCardAnswers(fields, matches, unsettled, sources, catalog, 
   const mixedAnswers = new Set();
   for (const card of cards.values()) {
     if (card.fields.some(field => field.recordIndex || field.repeatIndex || /\d+\s*$/.test(field.group || field.section))) continue;
+    // 同名题重复出现可能是多张未编号卡片，不能把它们合成一张。
+    const labels = card.fields.map(field => ResumeProAIHelpers.normalizeText(field.label)).filter(Boolean);
+    if (new Set(labels).size !== labels.length) continue;
     const conflicts = card.fields.filter(field => unsettled.has(field.fieldId));
     if (conflicts.length < 2) continue;
     // 未编号的资料不提供记录线索；同一答案拼接了不同记录时，整张卡不能自动选段。
@@ -1385,7 +1388,8 @@ function resolveSingleCardAnswers(fields, matches, unsettled, sources, catalog, 
         const key = recordId(group, record);
         if (!key) continue;
         const type = experienceSection(record?.label || group);
-        if (!type || (card.type === "project") !== (type === "project") || (id && id !== key)) return incompatible;
+        const compatible = card.type === "combined" ? type === "internship" || type === "employment" : type === card.type;
+        if (!compatible || (id && id !== key)) return incompatible;
         id = key;
       }
       return id;
@@ -1412,12 +1416,10 @@ function resolveSingleCardAnswers(fields, matches, unsettled, sources, catalog, 
       return keys.length === ids.size && new Set(keys).size === ids.size && keys.every(key => ids.has(key));
     })) continue;
     const first = [...order].find(id => ids.has(id));
-    // 其他已明确指向另一段的题不能和第一段拼在一起。
+    // 其余已回答的题（包括本地先填的）必须都能确认属于第一段。没有回答的题不影响选择。
     if (!first || card.fields.some(field => {
-      const local = answerRecord(localSources.get(field.fieldId));
-      if (local && local !== first) return true;
-      const keys = (byField.get(field.fieldId) || []).map(recordOf).filter(Boolean);
-      return keys.length && !keys.includes(first);
+      if (localSources.has(field.fieldId) && answerRecord(localSources.get(field.fieldId)) !== first) return true;
+      return !unsettled.has(field.fieldId) && byField.get(field.fieldId)?.some(match => recordOf(match) !== first);
     })) continue;
     for (const list of lists) chosen.set(list[0].fieldId, list.find(match => recordOf(match) === first));
   }

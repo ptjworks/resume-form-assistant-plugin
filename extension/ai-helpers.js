@@ -261,6 +261,7 @@
     isConsentCheckbox,
     checkboxValue,
     isRankField,
+    hasRankPercentOptions,
     isSecretFormField,
     isSafeResumeField,
     localRuleMatches,
@@ -1307,15 +1308,19 @@
         if (writeCheck(field, [item], match.value, context)) return false;
         // 网页先填的答案已按行确定。worker 核对同卡的 AI 答案时也要知道它们取自哪一段。
         if (local && reserved.has(match.fieldId)) local.push({ fieldId: match.fieldId, local: true, sources: [item] });
-        // 未编号卡片的本地答案也会约束选段。保留所有来源的记录信息，不把资料值发回页面。
-        if (singleCardSources && !recordRow(field)) {
-          singleCardSources.set(match.fieldId, sources.map(source => ({ group: source.group, record: records.records.get(source) })));
-        }
         return true;
       });
     });
-    const combined = [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)].map(withoutSources);
-    const completed = completeGpaMatches(safe, combined, new Set(combined.map((match) => match.fieldId)), context);
+    const combined = [...checked(rules), ...checked(profileRules), ...saved, ...checked(english), ...checked(awards)];
+    // 空来源也要保留，区分已回答但无法确定记录的题和没有回答的题。
+    if (singleCardSources) {
+      for (const match of combined) {
+        if (match.blocked || recordRow(fieldById.get(match.fieldId))) continue;
+        singleCardSources.set(match.fieldId, (match.sources || []).filter(Boolean)
+          .map(source => ({ group: source.group, record: records?.records.get(source) })));
+      }
+    }
+    const completed = completeGpaMatches(safe, combined.map(withoutSources), new Set(combined.map((match) => match.fieldId)), context);
     return [...completed.matches, ...completed.added];
   }
 
@@ -2427,12 +2432,19 @@
     return null;
   }
 
+  function rankOptionText(option) {
+    return String(typeof option === "object" ? option?.text ?? "" : option).trim();
+  }
+
+  function hasRankPercentOptions(field) {
+    return Array.isArray(field?.options) && field.options.some(option => !isPlaceholderOption(option) && rankBucket(rankOptionText(option)));
+  }
+
   function rankChoice(field, options, value) {
     if (!isRankField(field)) return null;
     // 已选出的档位再次经过控件层时保留原文，不能把「前10%」按第 10 百分位缩窄成「5%-10%」。
     const target = compactRankText(value);
-    const labels = options.filter(option => !isPlaceholderOption(option))
-      .map(option => String(typeof option === "object" ? option?.text ?? "" : option).trim());
+    const labels = options.filter(option => !isPlaceholderOption(option)).map(rankOptionText);
     const exact = labels.find(text => compactRankText(text) === target);
     if (exact) return exact;
     const percent = rankPercent(value);
@@ -2498,14 +2510,17 @@
       ariaLabel: attr("aria-label"), inputType: "select", options }, value);
   }
 
-  const CONSENT = /(?:本人|我)(?:承诺|声明|保证|授权|确认.*真实)|隐私(?:政策|条款|声明|协议)|已阅读|阅读并同意|同意.*(?:声明|协议|条款|政策|授权|发送|接收|收集|使用|处理)|声明条款|个人信息保护|授权声明|真实性声明|承诺书|用户协议|^(?:同意|声明|承诺)$|iagree|privacy(?:policy|notice)|terms(?:ofuse|andconditions)|consent/i;
+  const CONSENT = /(?:本人|我)(?:承诺|声明|保证|授权|确认.*真实)|隐私(?:政策|条款|声明|协议)|已阅读|阅读并同意|同意.*(?:声明|协议|条款|政策|授权|发送|接收|收集|使用|处理)|声明条款|个人信息保护|授权声明|真实性声明|承诺书|用户协议|^(?:同意|声明|承诺)$|iagree|privacy(?:policy|notice)|terms(?:ofuse|(?:and|&)conditions)|useragreement|cookiepolicy/i;
   function isConsentCheckbox(field) {
-    return field?.inputType === "checkbox" && [field.label, field.ariaLabel, field.placeholder, field.name, field.idAttr]
-      .some(text => CONSENT.test(normalizeText(text)));
+    if (field?.inputType !== "checkbox") return false;
+    // DOM 标识里的 consent 也可能是调剂意愿，只在题目文字中单独认它。
+    const visible = [field.label, field.ariaLabel, field.placeholder].map(normalizeText);
+    return visible.some(text => CONSENT.test(text) || text.includes("consent"))
+      || [field.name, field.idAttr].some(text => CONSENT.test(normalizeText(text)));
   }
 
   const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
-  // 仅在匹配阶段把结束时间换成「至今」的开关状态，实际写入和校验仍只收布尔值。
+  // 匹配和校验都按同一规则判断能否换成开关状态，实际写入仍只收布尔值。
   function checkboxValue(field, value) {
     if (field?.inputType !== "checkbox" || isConsentCheckbox(field)) return "";
     if (isCheckboxBoolean(value)) return String(value).trim();
@@ -2523,7 +2538,7 @@
 
   function isValueValidForField(field, value, resumeFields = []) {
     if (field?.inputType === "checkbox") {
-      return !isConsentCheckbox(field) && isCheckboxBoolean(value);
+      return checkboxValue(field, value) !== "";
     }
     const text = String(choiceValue(field, value, resumeFields) ?? "").trim();
     const { type: semantic, idKinds } = fieldMeaning(field);
