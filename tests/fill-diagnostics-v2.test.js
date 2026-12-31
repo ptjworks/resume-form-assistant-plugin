@@ -574,3 +574,26 @@ test("a city select loaded for the province picked from the resume carries no co
     assert.deepEqual([...new Set(lines)], [`- 现居住地: input[text] opened=${opened} options=1+ form=dropdown search=${kind === "beisen" ? "yes" : "no"} remote=no multi=no spinner=no reason=no_option_match`], kind);
   }
 });
+
+test("relative_date passes diagnostics allowlist with opened=calendar and user-facing label", async () => {
+  const report = core.fillReport({
+    ...BASE,
+    unfilledControls: [
+      { label: "最早到岗时间", reasonCode: "relative_date", observed: { opened: "calendar" }, form: { form: "date" }, control: { tag: "input", type: "text", readOnly: true, library: "generic" } }
+    ]
+  });
+  assert.match(report, /^reasons: relative_date=1$/m);
+  assert.match(report, /^- 到岗时间: input\[text\] readonly lib=generic opened=calendar form=date reason=relative_date$/m);
+  assert.equal(core.diagnostics(report), report);
+
+  const filled = await fill({
+    fields: [named("arrival", "最早到岗时间")],
+    respond: (message) => ({
+      success: true,
+      matches: [{ fieldId: message.formFields[0].fieldId, value: "", blocked: "relative_date" }],
+      diagnostics: diag({ ruleMatches: 0, aiFields: 1, aiMatches: 0, aiBlocked: 1, promptBytes: 120 })
+    })
+  });
+  assert.match(filled.report, /^reasons: relative_date=1$/m);
+  assert.match(filled.ui.status.textContent, /最早到岗时间（此栏需具体日期，请手动选择）/);
+});

@@ -1290,7 +1290,7 @@ function refMatches(payload, fields, catalog, allowed, withValues = false, rejec
         noteReject(field.fieldId, "current_end");
         return [];
       }
-      return [{ fieldId: field.fieldId, value: "", blocked: "invalid_date" }];
+      return [{ fieldId: field.fieldId, value: "", blocked: helpers.isRelativeArrival?.(field, joined) ? "relative_date" : "invalid_date" }];
     }
     // 级联、联动下拉要靠地区数据截地址；worker 没加载到它时不交整段地址，报原因。
     // 截完只剩省一级的级联（region_too_coarse）、资料里没有这一级的联动下拉（region_level_missing）也不交给控件，报原因。
