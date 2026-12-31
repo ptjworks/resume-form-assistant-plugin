@@ -272,3 +272,197 @@ test("a range the AI answers only one end of is left alone and reported as missi
   // 上报里不带字段名，只有控件结构和原因码。
   assert.match(await p.report(), /^- 起止时间: input\[text\] picker=element lib=element form=date reason=range_incomplete$/m);
 });
+
+test("#785 Fusion RangePicker fills both ends via panel inputs and footer confirm in one opening", async (t) => {
+  const FUSION_RANGE = `<div class="next-form-item"><div class="next-form-item-label"><label>在校时间</label></div>
+    <div class="next-form-item-control"><div class="next-range-picker next-medium"><div class="next-range-picker-trigger">
+      <span class="next-input next-range-picker-trigger-input"><input placeholder="开始日期" readonly value=""></span>
+      <span class="next-range-picker-trigger-separator">-</span>
+      <span class="next-input next-range-picker-trigger-input"><input placeholder="结束日期" readonly value=""></span>
+    </div></div></div></div>`;
+  const dom = new JSDOM(`<!doctype html><html><head><title>网上申请</title></head><body><form id="apply">${NAME}${FUSION_RANGE}</form></body></html>`,
+    { runScripts: "outside-only", pretendToBeVisual: true, url: "https://jobs.example.test/apply/form" });
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  Object.defineProperty(w.document, "readyState", { get: () => "loading", configurable: true });
+  const listen = w.document.addEventListener.bind(w.document);
+  w.document.addEventListener = (type, ...rest) => (type === "DOMContentLoaded" ? undefined : listen(type, ...rest));
+  w.__RESUME_PRO_TEST__ = true;
+  w.confirm = () => true;
+  const worker = aiWorker(RESUME);
+  const groups = [...new Set(RESUME.map(([group]) => group))].map((name) => ({ name,
+    fields: RESUME.filter(([group]) => group === name).map(([, key, value]) => ({ key, value })) }));
+  const data = { templates: [{ id: "t", name: "虚构模板", fieldCount: RESUME.length }], activeTemplate: { id: "t", name: "虚构模板", groups },
+    profile: { values: {}, family: [], custom: [] }, profileRevision: 0 };
+  w.chrome = {
+    runtime: { id: "test-extension", getURL: (file) => `chrome-extension://test-extension/${file}`, getManifest: () => ({ version: "0.4.4" }),
+      onMessage: { addListener(listener) { w.__panel = listener; } },
+      sendMessage: async (message) => {
+        if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data };
+        if (["ENSURE_AI_HOST", "AI_HOST_READY"].includes(message.type)) return { ready: true };
+        if (message.type === "AI_FILL" || message.type === "CANCEL_AI_FILL") return worker.dispatch(message);
+        return {};
+      } },
+    storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
+      onChanged: { addListener() {} } }
+  };
+  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+
+  const doc = w.document;
+  const triggerInputs = Array.from(doc.querySelectorAll(".next-range-picker-trigger-input input"));
+  let panel = null;
+  const log = { opened: 0, confirmed: 0 };
+  let committed = null;
+  const close = () => { panel?.remove(); panel = null; };
+  const open = () => {
+    if (panel) return;
+    log.opened += 1;
+    let draft = ["", ""];
+    panel = doc.createElement("div");
+    panel.className = "next-overlay-wrapper opened";
+    panel.innerHTML = `<div class="next-overlay-inner next-range-picker-panel">
+      <div class="next-range-picker-panel-input">
+        <span class="next-input next-range-picker-panel-input-start-date"><input placeholder="YYYY-MM-DD" value=""></span>
+        <span class="next-range-picker-panel-input-separator">-</span>
+        <span class="next-input next-range-picker-panel-input-end-date"><input placeholder="YYYY-MM-DD" value=""></span>
+      </div>
+      <div class="next-date-picker-panel-footer">
+        <button type="button" class="next-btn next-btn-primary" disabled><span class="next-btn-helper">确定</span></button>
+      </div></div>`;
+    const pStart = panel.querySelector(".next-range-picker-panel-input-start-date input");
+    const pEnd = panel.querySelector(".next-range-picker-panel-input-end-date input");
+    const okBtn = panel.querySelector(".next-date-picker-panel-footer button");
+    const syncBtn = () => { okBtn.disabled = !(draft[0] && draft[1] && draft[0] <= draft[1]); };
+    [pStart, pEnd].forEach((inp, idx) => {
+      inp.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && /^\d{4}-\d{2}-\d{2}$/.test(inp.value)) {
+          draft[idx] = inp.value;
+          syncBtn();
+        }
+      });
+    });
+    okBtn.addEventListener("click", () => {
+      if (okBtn.disabled) return;
+      log.confirmed += 1;
+      committed = [...draft];
+      triggerInputs[0].value = draft[0];
+      triggerInputs[1].value = draft[1];
+      close();
+    });
+    doc.body.append(panel);
+  };
+  doc.querySelector(".next-range-picker-trigger").addEventListener("click", open);
+  doc.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+
+  const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null },
+    hint: { hidden: true, textContent: "" }, fill: { disabled: false, textContent: "" } };
+  ui.status.classList = { contains: (name) => String(ui.status.className).split(/\s+/).includes(name) };
+  const diagnostics = { hidden: true, open: false, querySelector: (selector) => (selector === "#resume-pro-diagnostics-text" ? ui.diag : null) };
+  const parts = { "#resume-pro-status": ui.status, "#resume-pro-diagnostics": diagnostics,
+    "#resume-pro-diagnostics-text": ui.diag, "#resume-pro-cancel-fill": ui.cancel, "#resume-pro-wait-hint": ui.hint, "#resume-pro-ai-fill": ui.fill };
+  const highlight = w.ResumeProHighlightTest;
+  highlight.setShadowRoot({ querySelectorAll: () => [], querySelector: (selector) => parts[selector] || null });
+
+  const running = within(highlight.handleAiFillClick({ currentTarget: ui.fill }));
+  const until = async (check, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!check()) { if (Date.now() > end) return false; await new Promise((r) => setTimeout(r, 10)); }
+    return true;
+  };
+  assert.ok(await until(() => worker.calls.length === 1));
+  assert.deepEqual(worker.calls[0].labels, ["在校时间（开始）", "在校时间（结束）"]);
+  worker.calls[0].reply({ "在校时间（开始）": "2019.09", "在校时间（结束）": "2023.06" });
+  const result = await running;
+  assert.equal(result.outcome, "success", ui.diag.value);
+  assert.equal(result.filledCount, 3);
+  assert.deepEqual(committed, ["2019-09-01", "2023-06-01"]);
+  assert.equal(log.opened, 1);
+  assert.equal(log.confirmed, 1);
+  assert.equal(Boolean(panel), false);
+});
+
+test("#785 Fusion DatePicker (panel input) and MonthPicker (calendar grid) fill and verify", async (t) => {
+  const dom = new JSDOM(`<form>
+    <div class="next-form-item"><div class="next-form-item-label"><label>出生日期</label></div>
+      <div class="next-form-item-control"><div class="next-date-picker"><span class="next-input"><input id="birth" placeholder="请选择日期" readonly value=""></span></div></div></div>
+    <div class="next-form-item"><div class="next-form-item-label"><label>毕业年月</label></div>
+      <div class="next-form-item-control"><div class="next-month-picker"><span class="next-input"><input id="grad" placeholder="请选择月份" readonly value=""></span></div></div></div>
+  </form>`, { runScripts: "outside-only" });
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
+    w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  }
+  const scanner = require("../extension/field-scan.js");
+  const visible = (el) => !el.closest("[hidden]");
+  const api = w.ResumeProControls.create({ timeoutMs: 300, settleMs: 35, isVisible: visible });
+  const doc = w.document;
+  const scanned = scanner.scanPage(doc, { isVisible: visible }).controls;
+  assert.equal(scanned.length, 2);
+
+  // 1. Single DatePicker with panel input + 确定 button.
+  const birthInput = doc.getElementById("birth");
+  let birthPanel = null;
+  birthInput.addEventListener("click", () => {
+    if (birthPanel) return;
+    let draft = "";
+    birthPanel = doc.createElement("div");
+    birthPanel.className = "next-overlay-wrapper opened";
+    birthPanel.innerHTML = `<div class="next-overlay-inner next-date-picker-panel">
+      <div class="next-date-picker-panel-input"><span class="next-input"><input placeholder="YYYY-MM-DD" value=""></span></div>
+      <div class="next-date-picker-panel-footer"><button type="button" class="next-btn next-btn-primary"><span>确定</span></button></div>
+    </div>`;
+    const pInp = birthPanel.querySelector("input");
+    pInp.addEventListener("keydown", (e) => { if (e.key === "Enter") draft = pInp.value; });
+    birthPanel.querySelector("button").addEventListener("click", () => {
+      if (draft) { birthInput.value = draft; birthPanel.remove(); birthPanel = null; }
+    });
+    doc.body.append(birthPanel);
+  });
+  const r1 = await api.operate({ kind: "element", element: birthInput, root: scanned[0].root, pickerType: "fusion", binding: scanned[0] }, "2000-05-18");
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(birthInput.value, "2000-05-18");
+  assert.equal(api.check({ kind: "element", element: birthInput }).ok, true);
+
+  // 2. MonthPicker with calendar grid (verifying Fusion next- class prefix does not break prev/next year buttons).
+  const gradInput = doc.getElementById("grad");
+  let gradPanel = null;
+  let shownYear = 2026;
+  const renderMonthPanel = () => {
+    const months = Array.from({ length: 12 }, (_, i) => `<td role="gridcell" class="next-calendar-cell"><div class="next-calendar-month">${i + 1}月</div></td>`);
+    gradPanel.innerHTML = `<div class="next-overlay-inner next-month-picker-panel">
+      <div class="next-calendar next-calendar-panel">
+        <div class="next-calendar-panel-header">
+          <button type="button" class="next-calendar-btn next-calendar-btn-prev-year">«</button>
+          <button type="button" class="next-calendar-btn next-calendar-panel-header-year-btn">${shownYear}年</button>
+          <button type="button" class="next-calendar-btn next-calendar-btn-next-year">»</button>
+        </div>
+        <table class="next-calendar-table" role="grid"><tbody>
+          <tr>${months.slice(0, 3).join("")}</tr><tr>${months.slice(3, 6).join("")}</tr>
+          <tr>${months.slice(6, 9).join("")}</tr><tr>${months.slice(9, 12).join("")}</tr>
+        </tbody></table>
+      </div></div>`;
+    gradPanel.querySelector(".next-calendar-btn-prev-year").addEventListener("click", () => { shownYear -= 1; renderMonthPanel(); });
+    gradPanel.querySelector(".next-calendar-btn-next-year").addEventListener("click", () => { shownYear += 1; renderMonthPanel(); });
+    gradPanel.querySelectorAll(".next-calendar-month").forEach((cell, idx) => {
+      cell.addEventListener("click", () => {
+        gradInput.value = `${shownYear}-${String(idx + 1).padStart(2, "0")}`;
+        gradPanel.remove();
+        gradPanel = null;
+      });
+    });
+  };
+  gradInput.addEventListener("click", () => {
+    if (gradPanel) return;
+    gradPanel = doc.createElement("div");
+    gradPanel.className = "next-overlay-wrapper opened";
+    renderMonthPanel();
+    doc.body.append(gradPanel);
+  });
+  const r2 = await api.operate({ kind: "element", element: gradInput, root: scanned[1].root, pickerType: "fusion", pickerInputType: "month", binding: scanned[1] }, "2023-06");
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.equal(gradInput.value, "2023-06");
+  assert.equal(api.check({ kind: "element", element: gradInput }).ok, true);
+});

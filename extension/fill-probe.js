@@ -7,7 +7,7 @@
     inputs: "input:not([type=hidden]), textarea, select",
     custom: "[role=combobox], [role=listbox], [aria-haspopup=listbox], [contenteditable]:not([contenteditable=false]), "
       + ".ant-select, .ant-cascader, .el-select, .el-cascader, .arco-select, .arco-cascader, "
-      + ".ivu-select, .ivu-cascader, .semi-select, .layui-form-select",
+      + ".ivu-select, .ivu-cascader, .semi-select, .layui-form-select, .next-select, .next-cascader-select",
     labelled: "[aria-label], [title]",
     locked: "input[readonly]:not([type=hidden]), input[disabled]:not([type=hidden]), textarea[readonly], textarea[disabled], select[disabled]",
     all: "*"
@@ -25,7 +25,8 @@
   const LIBRARIES = [
     ["antd", /^ant-/], ["element", /^el-/], ["arco", /^arco-/], ["iview", /^ivu-/],
     ["semi", /^semi-/], ["vant", /^van-/], ["layui", /^layui-/], ["mui", /^Mui/],
-    ["yui", /^yui-ac(?:-|$)/], ["ui5", /^(?:sapM|sapUi|ui5-)/]
+    ["yui", /^yui-ac(?:-|$)/], ["ui5", /^(?:sapM|sapUi|ui5-)/],
+    ["fusion", /^next-(?:select|cascader|date-picker|month-picker|year-picker|range-picker|number-picker|input|form|radio|checkbox|tag|menu|calendar|overlay|dialog|drawer)(?:-|$)/]
   ];
   const TOKEN = /^[a-z][a-z0-9-]{0,23}$/;
   const MAX_ANCESTORS = 4;

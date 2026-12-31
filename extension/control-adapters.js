@@ -8,7 +8,7 @@
   // #301 与 field-scan.js 一致的「至今」复选框词表及查找上限：结束时间日历不支持「至今」时自动联动同组唯一复选框。
   const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
   const MAX_PRESENT_SCOPE_DEPTH = 8;
-  const PRESENT_DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime";
+  const PRESENT_DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger";
   const PRESENT_EXTRA_DATE_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker, .ant-calendar-picker, .ant-date-picker-period-month";
   const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
   const PRESENT_DATE_TYPES = new Set(['date', 'month', 'datetime-local', 'time', 'week']);
@@ -110,7 +110,7 @@
         const root = info?.root;
         if (!(ctx.fallback && !scope.ResumeProCustomControls)) {
           if (!root?.isConnected || !root.contains(ctx.el)) return 'element_disconnected';
-          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled'))) return 'control_disabled';
+          if (root.getAttribute('aria-disabled') === 'true' || root.matches(antd(root, '.ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled'))) return 'control_disabled';
           if (info.library === 'boss' && root.classList.contains('ui-select-disabled')) return 'control_disabled';
           if (info.library === 'hc') {
             const reason = scope.ResumeProFieldScan?.hcSelectorBlockReason(root);
@@ -159,7 +159,7 @@
     function click(el, ctx, committing = false, stillSelected) {
       const reason = stop(ctx, true);
       if (reason) return reason;
-      const disabled = () => el.disabled || Boolean(el.closest?.(antd(el, '[aria-disabled="true"], .ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled')))
+      const disabled = () => el.disabled || Boolean(el.closest?.(antd(el, '[aria-disabled="true"], .ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled')))
         || (Boolean(el.closest?.('.ui-select-item-disabled')) && scope.ResumeProCustomControls?.describe(ctx.entry).library === 'boss');
       if (disabled()) return 'control_disabled';
       // ARIA/component markup does not authorize form submission or reset.
@@ -716,10 +716,10 @@
           ctx.alreadyOpen = doc.activeElement === ctx.el && ctx.popupsBefore.size === 1;
         }
         // 聚焦之前记下看得见的弹层（见 custom-controls.js 的 shownLayers）：有的下拉、日历一聚焦就展开，聚焦后再记就把它算成了原有的。
-        // 只读日期框和 iView 日期区间也走 custom-controls 的日历路径，弹层可能在聚焦时就打开。
-        if (custom || (ctx.kind === 'date' && (ctx.el?.readOnly || ctx.entry.pickerType === 'iview'))) ctx.popupsBeforeFocus = scope.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
+        // 只读日期框、iView 与 Fusion 日期选择器也走 custom-controls 的弹层路径，弹层可能在聚焦时就打开。
+        if (custom || (ctx.kind === 'date' && (ctx.el?.readOnly || ['iview', 'fusion'].includes(ctx.entry.pickerType)))) ctx.popupsBeforeFocus = scope.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
         // #717 可输入的单框和 #429 区间一样，确定要写才聚焦，免得遇到「至今」也打开日历。
-        if (!direct && !(ctx.kind === 'date' && (editablePicker(ctx) || rangeBoxes(ctx) || ['boss', 'period'].includes(ctx.entry.pickerType)))) focus(ctx.el);
+        if (!direct && !(ctx.kind === 'date' && (editablePicker(ctx) || rangeBoxes(ctx) || ['boss', 'period', 'fusion'].includes(ctx.entry.pickerType)))) focus(ctx.el);
         await delay(0);
         const afterFocus = stop(ctx, true);
         if (afterFocus) return result(false, afterFocus, ctx);
@@ -1120,6 +1120,11 @@
         if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
         return await jdyDate(ctx, raw);
       }
+      if (ctx.entry.pickerType === 'fusion') {
+        if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: 'no_option_match' };
+        return await scope.ResumeProCustomControls?.pickFusionDate?.(ctx, raw, host)
+          || { reason: 'unsupported_control' };
+      }
       // #269 只读的日期框（智联 Element 日期选择器）：不能打字，按日历逐级点，和北森的日历共用一套。
       if ((ctx.el.readOnly || ctx.entry.pickerType === 'iview' && helpers?.rangeDateParts?.(raw)) && scope.ResumeProCustomControls?.run) {
         return await scope.ResumeProCustomControls.run(ctx, raw, host);
@@ -1309,8 +1314,8 @@
       const shown = dateParts(box?.value);
       return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
     }
-    // 页面上开着的日期弹层（antd 4/5、antd 3、Element）：开着时框里的字可能还没提交。
-    const CALENDAR_LAYERS = '.ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel';
+    // 页面上开着的日期弹层（antd 4/5、antd 3、Element、Fusion）：开着时框里的字可能还没提交。
+    const CALENDAR_LAYERS = '.ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper';
     async function operateRange(ctx, raw, boxes) {
       const own = boxes.indexOf(ctx.el), other = 1 - own;
       const hint = (entry, box) => [entry?.binding?.label, box.getAttribute('placeholder'), box.getAttribute('aria-label')].filter(Boolean).join(' ');
@@ -1348,6 +1353,7 @@
       // 没收下再按「年-月-日」打，还不收再去点日历格子。按「年-月-日」先打、被退回后再改，月份框会留下半截状态，第二次也收不下。
       const monthFirst = ctx.entry.pickerType === 'generic' && ctx.entry.pickerInputType !== 'month' && want.every(date => !date || !date.d);
       let done = ctx.entry.pickerType === 'antd' ? await antRange(ctx, want, boxes)
+        : ctx.entry.pickerType === 'fusion' ? (custom?.pickFusionRange ? await custom.pickFusionRange(ctx, want, boxes, host) : { reason: 'unsupported_control' })
         : boxes.some(box => box.readOnly) ? (custom?.pickRange ? await custom.pickRange(ctx, want, boxes, host) : { reason: 'unsupported_control' })
           : await typedRange(ctx, want, boxes, -1, monthFirst ? 'month' : '');
       if (done.retype && monthFirst && !stop(ctx, true)) done = await typedRange(ctx, want, boxes, -1, 'date');

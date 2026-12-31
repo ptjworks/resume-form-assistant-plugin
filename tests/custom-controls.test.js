@@ -675,3 +675,183 @@ test('an anchor option gaining href during click has its default navigation canc
   h.el.onclick=()=>{const popup=addOptions(h);popup.innerHTML='<a role="option">硕士</a>';popup.firstChild.onclick=e=>{event=e;popup.firstChild.href='https://example.test/side-effect';h.el.textContent='硕士';popup.hidden=true;};};
   assert.equal((await h.api.operate(h.target,'硕士')).ok,true);assert.equal(event.defaultPrevented,true);
 });
+
+// #785 Fusion (@alifd/next) single/searchable select, Esc cleanup, virtual list scrolling & diagnostics.
+function fusionSelect(t, label, choices, { searchable = false, virtual = false, binding = {} } = {}) {
+  const h = harness(`<div class="next-form-item"><div class="next-form-item-label"><label>${label}</label></div>
+    <div class="next-form-item-control"><span class="next-select next-select-trigger next-select-single next-medium ${searchable ? 'next-has-search' : 'next-no-search'}" aria-haspopup="true" aria-expanded="false">
+      <span class="next-input next-medium next-select-inner">
+        <span class="next-select-values next-input-text-field">
+          <span class="next-select-placeholder">请选择</span>
+          <span class="next-select-trigger-search"><input role="combobox" autocomplete="off"${searchable ? '' : ' readonly'} value=""></span>
+        </span>
+      </span>
+      <span class="next-sr-only" aria-live="polite"></span>
+    </span></div></div>`, { timeoutMs: 250 });
+  t.after(() => h.w.close());
+  const doc = h.w.document;
+  const root = doc.querySelector('.next-select');
+  const input = root.querySelector('input');
+  const valuesBox = root.querySelector('.next-select-values');
+  const srOnly = root.querySelector('.next-sr-only');
+  const target = { kind: 'element', element: input, elements: [input], root, controlKind: 'custom-select', binding: { label, ...binding } };
+  const state = { selected: '', open: false, escapes: 0, searches: [], scrolls: 0 };
+  let overlay = null;
+  let scrollTop = 0;
+  const ROW = 32, VIEW_ROWS = 6, VIEW_H = ROW * VIEW_ROWS;
+
+  const commit = (text) => {
+    state.selected = text;
+    valuesBox.querySelector('.next-select-placeholder')?.remove();
+    valuesBox.querySelector(':scope > em')?.remove();
+    const em = doc.createElement('em');
+    em.textContent = text;
+    valuesBox.prepend(em);
+    srOnly.textContent = `当前选中：${text}`;
+    // Fusion keeps search input empty after committing.
+    input.value = '';
+    close();
+  };
+  const close = () => {
+    state.open = false;
+    root.setAttribute('aria-expanded', 'false');
+    if (overlay) overlay.hidden = true;
+  };
+  const renderList = () => {
+    if (!overlay) return;
+    const ul = overlay.querySelector('ul[role="listbox"]');
+    const query = searchable ? input.value.trim() : '';
+    const filtered = query ? choices.filter(c => c.includes(query)) : choices;
+    ul.innerHTML = '';
+    const start = virtual ? Math.max(0, Math.min(Math.floor(scrollTop / ROW), Math.max(0, filtered.length - VIEW_ROWS))) : 0;
+    const slice = virtual ? filtered.slice(start, start + VIEW_ROWS) : filtered;
+    for (let i = 0; i < slice.length; i += 1) {
+      const text = slice[i];
+      const li = doc.createElement('li');
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(text === state.selected));
+      li.className = `next-menu-item next-select-menu-item${text === state.selected ? ' next-selected' : ''}`;
+      li.dataset.rowIndex = String(start + i);
+      li.innerHTML = `<div class="next-menu-item-inner"><span class="next-menu-item-text">${text}</span></div>`;
+      li.addEventListener('click', () => commit(text));
+      ul.append(li);
+    }
+    if (virtual) {
+      ul.dataset.totalHeight = String(filtered.length * ROW);
+    }
+  };
+  const open = () => {
+    if (state.open) return;
+    state.open = true;
+    root.setAttribute('aria-expanded', 'true');
+    if (!overlay) {
+      overlay = doc.createElement('div');
+      overlay.className = 'next-overlay-wrapper opened';
+      overlay.innerHTML = `<div class="next-overlay-inner next-select-popup-wrap">
+        <div class="next-select-menu-wrapper" style="overflow-y: auto; max-height: ${VIEW_H}px;">
+          <ul role="listbox" aria-multiselectable="false" class="next-menu next-select-menu"></ul>
+        </div></div>`;
+      doc.body.append(overlay);
+      if (virtual) {
+        const wrapper = overlay.querySelector('.next-select-menu-wrapper');
+        const ul = overlay.querySelector('ul[role="listbox"]');
+        Object.defineProperty(wrapper, 'scrollTop', {
+          get: () => scrollTop,
+          set: (val) => {
+            const max = Math.max(0, (Number(ul.dataset.totalHeight) || 0) - VIEW_H);
+            scrollTop = Math.max(0, Math.min(Number(val) || 0, max));
+            state.scrolls += 1;
+            renderList();
+          },
+          configurable: true
+        });
+        Object.defineProperty(wrapper, 'clientHeight', { get: () => VIEW_H, configurable: true });
+        Object.defineProperty(wrapper, 'scrollHeight', { get: () => Number(ul.dataset.totalHeight) || 0, configurable: true });
+        Object.defineProperty(wrapper, 'offsetHeight', { get: () => VIEW_H, configurable: true });
+        Object.defineProperty(wrapper, 'offsetTop', { get: () => 0, configurable: true });
+        Object.defineProperty(h.w.HTMLElement.prototype, 'offsetHeight', {
+          configurable: true,
+          get() { return this.matches?.('li[role="option"]') ? ROW : this === wrapper ? VIEW_H : 0; }
+        });
+        Object.defineProperty(h.w.HTMLElement.prototype, 'offsetTop', {
+          configurable: true,
+          get() { return this.matches?.('li[role="option"]') ? Number(this.dataset.rowIndex || 0) * ROW : 0; }
+        });
+      }
+    }
+    overlay.hidden = false;
+    renderList();
+  };
+  root.querySelector('.next-select-inner').addEventListener('click', open);
+  input.addEventListener('input', () => { state.searches.push(input.value); setTimeout(renderList, 10); });
+  // Fusion closes on Esc or outside click, NOT on blur.
+  doc.addEventListener('keydown', (event) => { if (event.key === 'Escape' && state.open) { state.escapes += 1; close(); } });
+  return { ...h, doc, root, input, target, state };
+}
+
+test('#785 Fusion readonly single select commits via .next-select-values > em and ignores .next-sr-only', async (t) => {
+  const f = fusionSelect(t, '学历', ['大专', '本科', '硕士', '博士']);
+  assert.equal(f.w.ResumeProCustomControls.describe(f.target).library, 'fusion');
+  assert.equal(f.w.ResumeProCustomControls.hasExistingValue(f.target), false);
+  const result = await f.api.operate(f.target, '硕士');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(f.state.selected, '硕士');
+  assert.equal(f.input.value, '', 'Fusion leaves input value empty');
+  assert.deepEqual(Array.from(f.w.ResumeProCustomControls.readSelection(f.target).texts), ['硕士']);
+  assert.equal(f.api.check(f.target).ok, true);
+});
+
+test('#785 Fusion searchable single select commits without selection_not_committed when input clears to empty', async (t) => {
+  const f = fusionSelect(t, '毕业院校', ['清华大学', '复旦大学', '北京大学', '浙江大学'], { searchable: true });
+  const result = await f.api.operate(f.target, '北京大学');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(f.state.selected, '北京大学');
+  assert.equal(f.input.value, '');
+  assert.deepEqual(Array.from(f.w.ResumeProCustomControls.readSelection(f.target).texts), ['北京大学']);
+  assert.equal(f.api.check(f.target).ok, true);
+});
+
+test('#785 Fusion popup closes on Escape on failure so a later select does not hit ambiguous_popup', async (t) => {
+  const f = fusionSelect(t, '专业', ['计算机科学', '软件工程']);
+  const fail = await f.api.operate(f.target, '天文学');
+  assert.equal(fail.reason, 'no_option_match');
+  assert.equal(f.state.open, false, 'popup closed via Escape after failure');
+  assert.ok(f.state.escapes >= 1);
+  // Opening and picking again succeeds cleanly with no stale popup conflict.
+  const ok = await f.api.operate(f.target, '软件工程');
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal(f.state.selected, '软件工程');
+});
+
+test('#785 Fusion virtual-list select scrolls .next-select-menu-wrapper and supports countryOption (#738)', async (t) => {
+  const countries = Array.from({ length: 30 }, (_, i) => i === 24 ? '中国大陆' : i === 25 ? '中国香港' : `示例国家${String(i + 1).padStart(2, '0')}`);
+  const f = fusionSelect(t, '国家/地区', countries, { virtual: true, binding: { mainlandChina: true } });
+  const result = await f.api.operate(f.target, '中国');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(f.state.selected, '中国大陆');
+  assert.ok(f.state.scrolls > 0, 'scrolled .next-select-menu-wrapper');
+  assert.equal(f.api.check(f.target).ok, true);
+});
+
+test('#785 fill-probe and feedback-core recognize fusion library and picker tokens', (t) => {
+  const probe = require('../extension/fill-probe.js');
+  const core = require('../extension/feedback-core.js');
+  const dom = new JSDOM(`<form>
+    <span class="next-select next-select-single"><input id="s" role="combobox" readonly></span>
+    <div class="next-range-picker"><input id="d" placeholder="开始日期"></div>
+  </form>`);
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  assert.equal(probe.describeControl({ kind: 'element', element: doc.getElementById('s') }).library, 'fusion');
+  assert.equal(probe.describeControl({ kind: 'element', element: doc.getElementById('d'), pickerType: 'fusion' }).picker, 'fusion');
+  const report = core.fillReport({
+    fieldCount: 2,
+    probe: { host: 'example.test', frames: { total: 0, crossOrigin: 0, frameInputs: 0 },
+      custom: { total: 1, byLibrary: { fusion: 1 } }, editButtons: 0, locked: 0, shadowHosts: 0, elements: 10 },
+    unfilledControls: [{ label: '起止时间', reasonCode: 'range_incomplete',
+      control: { tag: 'input', type: 'text', picker: 'fusion', library: 'fusion' } }]
+  });
+  assert.match(report, /^custom_libraries: fusion=1$/m);
+  assert.match(report, /^- 起止时间: input\[text\] picker=fusion lib=fusion reason=range_incomplete$/m);
+  assert.equal(core.diagnostics(report), report);
+});

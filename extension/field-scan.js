@@ -31,7 +31,9 @@
   const POPUP_SELECTOR = "[role='listbox'], [role='tree'], [role='menu'], [role='option'], .layui-form-select > dl, hc-dialog[name='hc-super-selector']";
   const POPUP_TOKEN = /[-_](?:dropdown|popper|popover|popup)(?:[-_]?(?:menu|panel|content|wrapper|list|inner))?$|^(?:dropdown-menu|popper|popover)$/i;
   // #301 简道云表单的日期框：.fx-form-datetime 里的 .x-datetime（类名不带 date-picker）。
-  const DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime";
+  // #785 Fusion（@alifd/next）的区间/月/年选择器类名不带 date-，单独列出以免落入 SELECT_TOKEN 的 picker 分支。
+  const FUSION_DATE_PICKER = ".next-date-picker, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-date-picker2";
+  const DATE_PICKER_SELECTOR = `.ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, ${FUSION_DATE_PICKER}`;
   const SELECT_TOKEN = /(?:^|[-_])(?:select|selector|cascader|combobox|combo|dropdown|autocomplete|treeselect|multiselect|picker)(?:$|[-_])/i;
   // #269 只有类名、没有别的信号时，只认明确是选择框的词（北森 phoenix-select、Moka sd-Select）；
   // autocomplete、combo 这类可能允许自由输入，picker 可能是日期；Tailwind 的 select-none 之类不是组件。
@@ -41,7 +43,7 @@
   const RADIO_GROUP_TOKEN = /(?:^|[-_])radio-?group(?:$|[-_])/i;
   const MAX_RADIO_OPTION_CHARS = 40;
   const LIBRARY_SELECT_TOKENS = new Set(["ant-select", "ant-cascader", "ant-cascader-picker", "el-select", "el-cascader", "arco-select", "arco-cascader",
-    "ivu-select", "ivu-cascader", "n-select", "n-cascader", "t-select", "t-cascader", "v-select", "select2-container", "chosen-container"]);
+    "ivu-select", "ivu-cascader", "n-select", "n-cascader", "t-select", "t-cascader", "v-select", "next-select", "next-cascader-select", "select2-container", "chosen-container"]);
   const NOISE_TOKEN = /^(?:error|err|invalid|explain|help|helper|tip|tips|hint|extra|count|counter|wordcount|limit|message|msg|feedback|warning|validate|validation|suffix|prefix|placeholder|unit|desc|description)$/i;
   const LABEL_TOKEN = /^(?:label|title|question|caption|subject|stem|tit|head|heading)$/i;
   const HEADING_TOKEN = /^(?:title|header|heading|head|caption|subtitle|tit)$/i;
@@ -236,6 +238,7 @@
   // 没有布局（尺寸为 0）时不判断。
   function isOverlayInput(el, ctx) {
     if (el.tagName !== "INPUT" || !el.readOnly || !["text", "search"].includes(inputType(el))) return false;
+    if (el.closest(antdCss(el, DATE_PICKER_SELECTOR))) return false;
     const r = el.getBoundingClientRect?.();
     if (!r || r.width <= 0 || r.height <= 0) return false;
     let container = el.parentElement;
@@ -393,6 +396,7 @@
     if (root.closest(antd) || root.matches(antd) || root.querySelector?.(antd)) return "antd";
     if (root.closest(".el-date-editor") || root.matches(".el-date-editor")) return "element";
     if (root.matches(".fx-form-datetime .x-datetime")) return "jiandaoyun";
+    if (root.matches(FUSION_DATE_PICKER) || root.closest(FUSION_DATE_PICKER)) return "fusion";
     return "generic";
   }
 
@@ -672,7 +676,7 @@
     if (SKIPPED_TEXT_TAGS.has(el.tagName)) return true;
     const role = attr(el, "role").toLowerCase();
     if (SKIPPED_TEXT_ROLES.has(role)) return true;
-    if (attr(el, "aria-hidden") === "true" || el.hasAttribute?.("aria-live")) return true;
+    if (attr(el, "aria-hidden") === "true" || el.hasAttribute?.("aria-live") || el.classList?.contains("next-sr-only")) return true;
     // 富文本编辑区里是用户自己写的内容，不能当题目读出来。
     if (el.isContentEditable || /^(?:true|plaintext-only|)$/i.test(el.getAttribute?.("contenteditable") ?? "x")) return true;
     // 错误、帮助、计数这类提示不会包着控件；装着控件的是题目容器（#269 金发校验后给整行加 first-error-field），照常读。
@@ -779,7 +783,7 @@
       && classTokens(label).some((token) => SELECT_TOKEN.test(token) && !NOT_SELECT_TOKEN.test(token));
     for (const el of control.elements) {
       for (const label of Array.from(el.labels || [])) {
-        if (ownFrame(label, el)) continue;
+        if (ownFrame(label, el) || isClusterSharedLabel(control, label, ctx)) continue;
         const text = elementText(label, ctx, control, true);
         if (text) return { text, source: "explicit", labelEl: label };
       }
@@ -787,7 +791,7 @@
 
     for (const el of [primary, control.root]) {
       const byId = labelledByText(el, ctx, control);
-      if (byId) return byId;
+      if (byId && !(byId.labelEl && isClusterSharedLabel(control, byId.labelEl, ctx))) return byId;
     }
 
     for (const el of [primary, control.root]) {
@@ -806,7 +810,7 @@
     return null;
   }
 
-  const COMPONENT_ARIA = /^(?:filter\s*select|select|search|search\s*input|input|combobox|listbox|textbox|date\s*picker|picker)$/i;
+  const COMPONENT_ARIA = /^(?:filter\s*select|select|search|search\s*input|input|combobox|listbox|textbox|date\s*picker|picker|number\s*picker)$/i;
   function labelledByText(el, ctx, control) {
     const ids = attr(el, "aria-labelledby").split(/\s+/).filter(Boolean);
     if (!ids.length) return null;
@@ -963,6 +967,7 @@
 
   function partName(el) {
     for (const value of [attr(el, "aria-label"), attr(el, "placeholder")]) {
+      if (COMPONENT_ARIA.test(squash(value))) continue;
       const rest = squash(value).replace(/^(?:请(?:输入|选择|填写)|输入|选择|填写)/, "").replace(/[.。…:：]+$/, "").trim();
       if (rest && rest.length <= MAX_PART_CHARS && !isNoiseText(value) && !isNoiseText(rest)) return rest;
     }
@@ -1096,15 +1101,33 @@
       options: textsOf(options || []) });
   }
 
-  function clusterLabel(control, ctx) {
+  function clusterHost(control, ctx) {
     const cluster = controlCluster(control, ctx);
-    if (!cluster) return null;
-    if (!cluster.members.some((el) => control.elements.includes(el))) return null;
+    if (!cluster || !cluster.members.some((el) => control.elements.includes(el))) return null;
     let item = cluster.box;
     while (item.parentElement && item.parentElement !== ctx.body && item.parentElement.tagName !== "HTML"
       && !hasForeignControl(item.parentElement, cluster.box, ctx)) item = item.parentElement;
     const whole = { kind: "element", controlKind: "text", element: cluster.main || cluster.members[0], elements: cluster.members, root: cluster.box };
-    const found = itemLabel(whole, item, ctx) || siblingLabel(whole, item, ctx);
+    const found = itemLabel(whole, item, ctx) || tableLabel(whole, item, ctx) || siblingLabel(whole, item, ctx);
+    return { cluster, item, found };
+  }
+
+  // #785 Fusion Form.Item 会把整项的 <label for> 指到第一个有 id 的子控件（常见是区号前缀下拉）。
+  // 该下拉与同一格里唯一的文本/数字输入框构成前缀簇，且主输入框自己没有 <label for> 时，把整项题目让给 clusterLabel。
+  function isClusterSharedLabel(control, label, ctx) {
+    if (!label || !["custom-select", "select"].includes(control.controlKind)) return false;
+    if (control.elements.some((el) => label.contains(el))) return false;
+    const host = clusterHost(control, ctx);
+    if (!host?.cluster.main || control.elements.includes(host.cluster.main)) return false;
+    if (host.cluster.box.contains(label) || host.cluster.main.labels?.length) return false;
+    const target = host.found?.labelEl;
+    return Boolean(target && (target === label || target.contains(label) || label.contains(target)));
+  }
+
+  function clusterLabel(control, ctx) {
+    const host = clusterHost(control, ctx);
+    if (!host) return null;
+    const { cluster, item, found } = host;
     if (cluster.main && !control.elements.includes(cluster.main)) {
       // 选好以后提示字会换成已选的值，所以扫描时认出来的记在控件上（clusterPart），填写前后核对时不重认。
       if (control.clusterPart === ID_TYPE_PART || asksIdType(control, found?.text || "", cluster, ctx)) {
@@ -1915,7 +1938,7 @@
   function isDisabledControl(control, ctx) {
     return control.elements.every((el) => el.disabled)
       || (["custom-select", "cascader"].includes(control.controlKind)
-        && Boolean(control.element.closest(".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled")))
+        && Boolean(control.element.closest(".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .next-select.next-disabled")))
       || (ctx.hcRoots.has(control.root) && Boolean(hcSelectorBlockReason(control.root)))
       || bossItem(control.root, ctx)?.classList.contains("lock")
       || (structuredSelect(control.root) === control.root && control.root.matches(".ui-select-disabled, [aria-disabled='true']"));
