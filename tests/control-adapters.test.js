@@ -24,6 +24,7 @@ function harness(options = {}) {
     MouseEvent: class { constructor(type) { this.type = type; } }, FocusEvent: class { constructor(type) { this.type = type; } },
     setTimeout, clearTimeout, performance, console };
   loadControlAdapters(context);
+  assert.equal(context.ResumeProControls, scope.ResumeProControls);
   const operator = scope.ResumeProControls.create({ helpers, settleMs: 70, timeoutMs: 150, ...options });
   return { ...operator, Input, Select, Element, api: scope.ResumeProControls };
 }

@@ -36,7 +36,12 @@ const ROUTE_MOUNTS = [
 const STUBBED_FONT_HOSTS = new Set(["i.alicdn.com", "at.alicdn.com"]);
 
 function safeResolve(baseDir, relativePath) {
-  const decoded = decodeURIComponent(relativePath);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(relativePath);
+  } catch {
+    return null;
+  }
   const resolved = path.resolve(baseDir, decoded);
   const relative = path.relative(baseDir, resolved);
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -109,7 +114,8 @@ export async function installOfflineRouter(context) {
     }
 
     // Intercept Fusion CDN font requests if anything ever bypasses CSS stripping.
-    if (STUBBED_FONT_HOSTS.has(parsed.hostname)) {
+    if (STUBBED_FONT_HOSTS.has(parsed.hostname)
+        && (request.resourceType() === "font" || /\.(?:woff2?|ttf|eot|svg)$/i.test(parsed.pathname))) {
       state.stubbedFontRequests.push(rawUrl);
       await route.fulfill({
         status: 200,

@@ -1,0 +1,5394 @@
+// Generated from src/controls/index.js by npm run build:controls. Do not edit.
+(function (scope, nodeRequire) {
+"use strict";
+(() => {
+  // src/controls/legacy/custom-controls.js
+  function initCustomControls(scope2) {
+    const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
+    const ANTD_CASCADERS = ".ant-cascader, .ant-cascader-picker";
+    const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
+    const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select, .next-select`;
+    const SHELLS = ".ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup, .next-select-popup-wrap";
+    const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
+    const BOSS_POPUP = ".ui-select-dropdown";
+    const BOSS_CALENDAR = ".ui-picker-panel.ui-date-picker.ui-popper";
+    const BOSS_CASCADE = ".ui-cascader2__dropdown";
+    const HC_INNER = ":scope > .component-container > .component-input-inner";
+    const IVIEW_DATE_PICKER = ".ivu-date-picker";
+    const IVIEW_DATE_TRANSFER = '.ivu-date-picker-transfer[data-transfer="true"]';
+    const MOKA_MENU = '.sd-Dropdown-dropdown, [class*="sd-Dropdown-dropdown-"]';
+    const UD_ROOT = ".ud__select";
+    const UD_DROPDOWN = ".ud__select__dropdown";
+    const UD_ITEM = ".ud__select__list__item";
+    const antd = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector;
+    const antdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
+    const isUdSelect = (info) => Boolean(info?.root?.matches?.(UD_ROOT) || info?.el?.closest?.(UD_ROOT));
+    function isAntdTreePopup(popup, info) {
+      if (!popup || info?.library !== "antd") return false;
+      const selector = antd(popup, ".ant-select-tree-dropdown, .ant-select-tree");
+      return Boolean(popup.matches?.(selector) || popup.querySelector?.(selector));
+    }
+    const trim = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+    function shown(node) {
+      for (let current = node; current; current = current.parentElement) {
+        if (current.hidden || current.getAttribute("aria-hidden") === "true" || current.classList?.contains("next-sr-only")) return false;
+        const css = current.ownerDocument.defaultView.getComputedStyle(current);
+        if (css.display === "none" || css.visibility === "hidden") return false;
+      }
+      return true;
+    }
+    const NOT_VALUE_TOKEN = /(?:^|[-_])(?:title|placeholder)$/i;
+    const ARIA_POPUP_CONTENT = '[role="listbox"], [role="tree"], [role="menu"], [role="option"], [role="treeitem"], [role="menuitem"]';
+    function innerPopup(node, root, el) {
+      const frame = el?.closest?.("label");
+      if (!frame || !root.contains(frame) || node === root || !root.contains(node) || node.contains(frame) || frame.contains(node)) return false;
+      for (let current = node; current && current !== root; current = current.parentElement) {
+        if (current.ownerDocument.defaultView.getComputedStyle(current).position === "fixed") return true;
+      }
+      return false;
+    }
+    function shownText(root, el, ariaSelection = false) {
+      const parts = [];
+      const notValue = (node) => {
+        for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
+          if (!ariaSelection && current.tagName === "LABEL" && !(el && current.contains(el))) return true;
+          if (ariaSelection && current.matches(ARIA_POPUP_CONTENT)) return true;
+          if (String(current.getAttribute?.("class") || "").split(/\s+/).some((token) => NOT_VALUE_TOKEN.test(token))) return true;
+          if (current.matches?.(UD_DROPDOWN)) return true;
+          if (innerPopup(current, root, el)) return true;
+        }
+        return false;
+      };
+      const walker = root.ownerDocument.createTreeWalker(root, 4);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        if (parent && !["SCRIPT", "STYLE", "TEMPLATE"].includes(parent.tagName) && trim(node.data) && shown(parent) && !notValue(parent)) parts.push(trim(node.data));
+      }
+      return trim(parts.join(" "));
+    }
+    const ARIA_SIGNALS = '[role="combobox"], [aria-haspopup]:not([aria-haspopup="false"]), [aria-controls], [aria-owns], [aria-autocomplete]';
+    const ARIA_WIRING = '[aria-haspopup]:not([aria-haspopup="false"]), [aria-controls], [aria-owns], [aria-expanded]';
+    const GENERIC_EMPTY = /^(?:暂无数据|无匹配数据|没有数据|无数据|这里什么都没有|暂无搜索结果|加载中|搜索中|no data|no results?|loading)/i;
+    const GENERIC_LOADING = /^(?:加载中|搜索中|loading)/i;
+    const GENERIC_ACTION = /^(?:确定|确认|完成|取消|关闭|清空|清空已选|重置|全选|已选\s*\d+\s*\/\s*\d+|ok|cancel|confirm|done|clear|reset)$/i;
+    const GENERIC_NOISE = /(?:^|[-_])(?:error|message|tip|tips|tooltip|help|hint|feedback)(?:$|[-_])/i;
+    const GENERIC_COUNTER = /^已选[\u4e00-\u9fff]{0,4}\s*\d+\s*\/\s*\d+$/;
+    const GENERIC_PROMPT = /^请(?:在|从)左(?:侧|边)选择/;
+    const GENERIC_RESULT_COUNT = /^搜索结果\s*\d+\s*个$/;
+    const BREADCRUMB_CLASS = /breadcrumb|(?:^|[\s_-])(?:label[-_]path|path[-_]item)(?:$|[\s_-])/i;
+    const REGION_TABS = '[role="tab"], .ant-tabs-tab';
+    const DIALOG_SETTLE_MS = 150;
+    const LOADING_TOKEN = /(?:^|[-_])loading$/i;
+    const DATE_VALUE = /^\s*\d{4}\s*[-./年]\s*\d{1,2}/;
+    const POPUP_LEAVE_MS = 1e3;
+    const GENERIC_LOADING_WAITS = 4;
+    const ESC_LEAVE_MS = 600;
+    const DIALOGS = 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ant-modal-wrap, .ant-modal, .ant-drawer, .el-dialog__wrapper, .el-dialog, .el-overlay, .el-drawer__wrapper, .el-drawer, .el-message-box__wrapper, .arco-modal-wrapper, .arco-modal, .arco-drawer-wrapper, .arco-drawer, .layui-layer, .ivu-modal-wrap, .ivu-drawer-wrap, .modal';
+    const DIALOG_WORD = /^(?:modal|dialog|drawer)$/i;
+    const PREFIXED_DIALOG = /^[A-Z][a-z]*(?:Modal|Dialog|Drawer)$/;
+    const DIALOG_PART = /^(?:wrap|wrapper|container|root|mask|content|body|box|panel|paper|inner|main|layer|popup)$/i;
+    const HASH_PART = /^(?=.*\d|.[^A-Z]*[A-Z])(?![A-Za-z][a-z]+(?:[A-Z][a-z]+)+$)[A-Za-z0-9]{1,10}$/;
+    function dialogWord(token) {
+      const parts = token.split(/[-_]+/).filter(Boolean);
+      const at = parts.findIndex((part) => DIALOG_WORD.test(part) || PREFIXED_DIALOG.test(part));
+      const next = parts[at + 1];
+      return at >= 0 && (next === void 0 || DIALOG_PART.test(next) || HASH_PART.test(next)) ? parts[at] : "";
+    }
+    function dialogOf(node) {
+      const body = node?.ownerDocument?.body, View = node?.ownerDocument?.defaultView;
+      const floating = (el) => {
+        for (let current = el; current && current !== body; current = current.parentElement) if (View.getComputedStyle(current).position === "fixed") return true;
+        return false;
+      };
+      for (let current = node?.parentElement; current && current !== body; current = current.parentElement) {
+        if (current.matches(antd(current, DIALOGS))) return current;
+        const words = String(current.getAttribute("class") || "").split(/\s+/).map(dialogWord).filter(Boolean);
+        if (words.some((word) => !/drawer$/i.test(word)) || words.length && floating(current)) return current;
+      }
+      return null;
+    }
+    function visibleDialogs(info, h) {
+      const doc = info.el.ownerDocument, selector = antd(doc, DIALOGS);
+      const candidates = doc.querySelectorAll(`${selector}, [class*="modal" i], [class*="dialog" i], [class*="drawer" i]`);
+      return Array.from(candidates).filter((node) => !node.contains(info.root) && (node.matches(selector) || node.firstElementChild && doc.defaultView.getComputedStyle(node).position === "fixed" && dialogOf(node.firstElementChild) === node) && h.visible(node));
+    }
+    function pressSpot(root, dialog) {
+      for (let current = root.parentElement; current && dialog.contains(current); current = current.parentElement) {
+        if (!current.matches('input, textarea, select, button, a[href], label, summary, [role="button"], [role="link"], [contenteditable="true"]')) return current;
+      }
+      return null;
+    }
+    function press(target) {
+      const View = target?.ownerDocument?.defaultView;
+      if (!View) return;
+      for (const [type, Event2] of [["pointerdown", View.PointerEvent], ["mousedown", View.MouseEvent], ["pointerup", View.PointerEvent], ["mouseup", View.MouseEvent]]) {
+        if (Event2) target.dispatchEvent(new Event2(type, { bubbles: true }));
+      }
+    }
+    const NEXT_LEVEL_MS = 300;
+    const PATH_SEPARATORS = /[\s\u3000/／>＞→\-－—·•,，、|｜]+/g;
+    const COUNTRY_NAMES = /^(?:中国|中国大陆|中华人民共和国)$/;
+    const domesticGroup = (text) => text === "国内" || COUNTRY_NAMES.test(text);
+    function dialogRegionMatches(values, chosen, reached, regions) {
+      const parts = values.join("/").split(PATH_SEPARATORS).filter(Boolean);
+      if (domesticGroup(parts[0])) parts.shift();
+      const named = reached.filter((part) => !part.placeholder);
+      if (!parts.length || !named.length) return false;
+      const labels = chosen.join("/").split(PATH_SEPARATORS).filter(Boolean);
+      if (domesticGroup(labels[0])) labels.shift();
+      if (labels.length >= named.length && parts.length === labels.length && parts.every((part, index) => part === labels[index])) return true;
+      const matches = (path) => parts.length === path.length && parts.every((part, index) => regions.matches(part, path[index]));
+      return matches(reached) || matches(named);
+    }
+    const DRILL_STEADY_MS = 120;
+    const EXPAND_CLASS = /(?:^|[-_\s])(?:arrow|caret)|(?:^|[-_\s])(?:expand|expandable|has-?children|submenu|postfix)(?:$|[-_\s])/i;
+    const EXPAND_CAMEL = /[a-z](?:Arrow|Caret|Expand)/;
+    const FREE_TEXT_OPEN_MS = 600;
+    const FREE_TEXT_STEADY_MS = 500;
+    const FREE_TEXT_SETTLE_MS = 1e3;
+    const FREE_TEXT_TYPED_MS = 1500;
+    const SUGGEST_MS = 2e3;
+    function yuiBox(el, tag = el?.tagName) {
+      if (tag !== "INPUT" || !el.classList?.contains("yui-ac-input")) return null;
+      const boxes = el.closest(".yui-ac")?.querySelectorAll(".yui-ac-container") || [];
+      return boxes.length === 1 ? boxes[0] : null;
+    }
+    function describe(target) {
+      const el = target?.element || target;
+      const tag = el?.tagName;
+      if (tag === "HC-SUPER-SELECTOR") return { el, root: el, combo: el.querySelector(HC_INNER), library: "hc", cascade: false, multiple: false };
+      if (yuiBox(el, tag)) return { el, root: target?.root || el, combo: el, library: "yui", cascade: false, multiple: false };
+      const cascadeRoot = isBossCampus(el?.ownerDocument?.location?.hostname) ? el.closest?.("form.ui-form .form-item .ui-cascader2") : null;
+      if (cascadeRoot) return {
+        el,
+        root: cascadeRoot,
+        combo: el,
+        library: "boss",
+        cascade: true,
+        multiple: Boolean(cascadeRoot.querySelector(".ui-cascader2__tags"))
+      };
+      const rootCandidate = target?.root || el?.closest?.(".ui-select");
+      const boss = rootCandidate?.matches?.(".ui-select") && rootCandidate.contains(el) ? rootCandidate : null;
+      const triggers = boss?.querySelectorAll(":scope > .ui-select-selection");
+      const bossTrigger = triggers?.length === 1 ? triggers[0] : null;
+      if (bossTrigger) return {
+        el,
+        root: boss,
+        combo: bossTrigger,
+        library: "boss",
+        cascade: false,
+        multiple: boss.classList.contains("ui-select-multiple")
+      };
+      const udRoot = el?.closest?.(UD_ROOT);
+      const root = el?.closest?.(antd(el, ROOTS)) || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root) || target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))) ? udRoot : target?.root) || el;
+      let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? "antd" : root?.matches?.(".el-select, .el-cascader") ? "element" : root?.matches?.(".arco-select, .arco-cascader") ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : root?.matches?.(".next-select") ? "fusion" : "aria";
+      if (library === "aria" && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = "generic";
+      if (library === "aria" && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = "generic";
+      const udMultiple = Boolean(root?.matches?.(UD_ROOT) && (root.matches(".ud__select-multiple") || root.querySelector(".ud__select__selector-multiple")));
+      if (library === "generic") {
+        return { el, root, combo: el, library, cascade: target?.controlKind === "cascader", multiple: udMultiple };
+      }
+      const cascade = target?.controlKind === "cascader" || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader, .next-cascader-select`));
+      const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
+      const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true" || root?.matches?.(antd(root, ".ant-select-multiple, .el-select--multiple, .arco-select-multiple, .next-select-multiple, .next-select-tag")) || Boolean(root?.querySelector?.(antd(root, ".ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag, .next-select-values .next-tag")));
+      return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
+    }
+    function bossValueInput(info) {
+      return info.combo.querySelector(':scope > input[type="hidden"]');
+    }
+    function bossSchoolRegion(info) {
+      if (!info.root.matches(".combo-input-container > .content > .ui-select")) return null;
+      return trim(info.root.parentElement.parentElement.querySelector(":scope > .ui-dropmenu > .ui-dropmenu-label")?.textContent);
+    }
+    const AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
+    const antdAutoComplete = (info) => info.library === "antd" && !info.cascade && Boolean(info.root?.matches?.(antd(info.root, ".ant-select-auto-complete, .ant-select-combobox")));
+    const fusionAutoComplete = (info) => info.library === "fusion" && !info.cascade && Boolean(info.root?.matches?.(".next-select-auto-complete"));
+    function acceptsFreeText(ctx) {
+      const el = ctx.el, info = describe(ctx.entry);
+      if (ctx.kind !== "custom-select" || el?.tagName !== "INPUT" || el.readOnly || el.disabled) return false;
+      if (!["text", "search"].includes(el.type)) return false;
+      if (antdAutoComplete(info) || fusionAutoComplete(info)) return true;
+      if (!["aria", "generic"].includes(info.library)) return false;
+      if (isUdSelect(info) && !info.multiple && !info.cascade && el.closest(".ud__input") && !info.root.querySelector(".ud__select__selector") && info.root.querySelectorAll('input:not([type="hidden"])').length <= 1) return true;
+      const autocomplete = (node2) => String(node2?.className || "").split(/\s+/).some((token) => AUTOCOMPLETE_TOKEN.test(token)) && node2.querySelectorAll('input:not([type="hidden"])').length <= 1;
+      if (autocomplete(info.root)) return true;
+      let node = el.parentElement;
+      for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
+        if (autocomplete(node)) return true;
+      }
+      return false;
+    }
+    const COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+    const FUSION_COLLAPSED_TAG = /^(?:已选(?:择)?\s*\d+\s*\/\s*\d+\s*项?|\d+\s*\/\s*\d+\s*项?)$/;
+    const collapsedTag = (tag) => !tag.remove && (COLLAPSED_TAG.test(tag.text) || FUSION_COLLAPSED_TAG.test(tag.text));
+    function fusionTagText(node) {
+      const body = node.querySelector(".next-tag-body");
+      if (body) return trim(body.textContent);
+      const parts = [];
+      const walker = node.ownerDocument.createTreeWalker(node, 4);
+      for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
+        const parent = textNode.parentElement;
+        if (parent && !parent.closest(".next-tag-close-btn, .next-sr-only, .next-icon") && shown(parent)) {
+          const chunk = trim(textNode.data);
+          if (chunk) parts.push(chunk);
+        }
+      }
+      return trim(parts.join(" "));
+    }
+    function fusionSingleValues(root, el) {
+      const box = root.querySelector(".next-select-values");
+      if (!box) {
+        const value = el?.tagName === "INPUT" && el.readOnly ? trim(el.value) : "";
+        return value && !scope2.ResumeProAIHelpers?.isPlaceholderOption(value) ? [value] : [];
+      }
+      const locallyShown = (node) => {
+        for (let current = node; current && current !== root.parentElement; current = current.parentElement) {
+          if (current.hidden || current.getAttribute?.("aria-hidden") === "true" || current.classList?.contains("next-sr-only")) return false;
+          const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+          if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+        }
+        return true;
+      };
+      if (!locallyShown(box)) return [];
+      const skip = ".next-sr-only, .next-select-placeholder, .next-select-trigger-search, input";
+      const ems = Array.from(box.querySelectorAll(":scope > em")).filter((node) => locallyShown(node) && !node.closest(skip)).map((node) => trim(node.textContent)).filter(Boolean);
+      if (ems.length) return ems;
+      const parts = [];
+      for (const child of Array.from(box.childNodes)) {
+        if (child.nodeType === 3) {
+          const chunk = trim(child.data);
+          if (chunk) parts.push(chunk);
+        } else if (child.nodeType === 1 && !child.matches(`${skip}, .next-icon`) && locallyShown(child)) {
+          const walker = box.ownerDocument.createTreeWalker(child, 4);
+          for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
+            const parent = textNode.parentElement;
+            if (parent && !parent.closest(`${skip}, .next-icon`) && locallyShown(parent)) {
+              const chunk = trim(textNode.data);
+              if (chunk) parts.push(chunk);
+            }
+          }
+        }
+      }
+      const text = trim(parts.join(" "));
+      return text && !scope2.ResumeProAIHelpers?.isPlaceholderOption(text) ? [text] : [];
+    }
+    function multiTags(info) {
+      const { root, library } = info;
+      if (!root?.isConnected) return null;
+      if (library === "antd") {
+        const rest = root.querySelector(antd(root, ".ant-select-selection-overflow-item-rest, .ant-select-content-item-rest"));
+        const css = rest?.ownerDocument?.defaultView?.getComputedStyle?.(rest);
+        if (rest && !rest.hidden && css?.display !== "none" && css?.visibility !== "hidden" && parseFloat(css?.opacity ?? "1") !== 0 && /^\+\s*\d/.test(trim(rest.textContent))) return null;
+        const tags = Array.from(root.querySelectorAll(antd(root, ".ant-select-selection-overflow-item:not(.ant-select-selection-overflow-item-suffix):not(.ant-select-selection-overflow-item-rest) .ant-select-selection-item, .ant-select-content-item:not(.ant-select-content-item-suffix):not(.ant-select-content-item-rest) .ant-select-selection-item, .ant-select-selection__choice")), (node) => ({
+          node,
+          text: trim((node.querySelector(antd(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content")) || node).textContent),
+          remove: node.querySelector(antd(node, ".ant-select-selection-item-remove, .ant-select-selection__choice__remove"))
+        })).filter((tag) => tag.text);
+        return tags.some(collapsedTag) ? null : tags;
+      }
+      if (library === "element") {
+        const tags = Array.from(root.querySelectorAll(".el-select__tags .el-tag, .el-select__selection .el-tag"), (node) => ({
+          node,
+          text: trim((node.querySelector(".el-select__tags-text") || node).textContent),
+          remove: node.querySelector(".el-tag__close")
+        })).filter((tag) => tag.text);
+        return tags.some(collapsedTag) ? null : tags;
+      }
+      if (library === "fusion") {
+        const compact = root.querySelector(".next-select-tag-compact");
+        const css = compact?.ownerDocument?.defaultView?.getComputedStyle?.(compact);
+        if (compact && !compact.hidden && css?.display !== "none" && css?.visibility !== "hidden" && parseFloat(css?.opacity ?? "1") !== 0 && trim(compact.textContent)) return null;
+        const tags = Array.from(root.querySelectorAll(".next-select-values .next-tag")).filter((node) => shown(node) && !node.closest(".next-sr-only")).map((node) => ({ node, text: fusionTagText(node), remove: node.querySelector(".next-tag-close-btn") })).filter((tag) => tag.text);
+        if (tags.some(collapsedTag)) return null;
+        if (!tags.length) {
+          const summary = Array.from(root.querySelectorAll(".next-select-values > em")).filter((node) => shown(node) && !node.closest(".next-sr-only")).map((node) => trim(node.textContent));
+          if (summary.some((text) => FUSION_COLLAPSED_TAG.test(text) || COLLAPSED_TAG.test(text))) return null;
+        }
+        return tags;
+      }
+      if (isUdSelect(info)) {
+        const holder = root.querySelector(".ud__select__selector") || root;
+        const rest = holder.querySelector(".ud__overflow__rest, .ud__select__selector__rest");
+        if (rest && shown(rest) && parseFloat(rest.ownerDocument?.defaultView?.getComputedStyle?.(rest)?.opacity ?? "1") !== 0 && /^\+\s*\d/.test(trim(rest.textContent))) return null;
+        const found = Array.from(holder.querySelectorAll(".ud__tag, .ud__select__selector__tag, .ud__select__selector__selectItem")).filter((node) => !node.closest(UD_DROPDOWN) && shown(node));
+        const outer = found.filter((node) => !found.some((other) => other !== node && other.contains(node)));
+        const tags = outer.map((node) => {
+          const remove = node.querySelector('.ud__tag__close, .ud__select__selector__tag__close, .ud__tag__close-icon, [class*="close" i]');
+          const textEl = node.querySelector(".ud__tag__content, .ud__tag__text, .ud__select__selector__tag__content, .ud__textOverflow");
+          const text = trim(textEl ? textEl.textContent : Array.from(node.childNodes).filter((child) => !remove || child !== remove && !child.contains?.(remove)).map((child) => child.textContent).join(""));
+          return { node, text, remove };
+        }).filter((tag) => tag.text);
+        return tags.some(collapsedTag) ? null : tags;
+      }
+      return null;
+    }
+    function elementCascadeChecked(info) {
+      if (!info.lastChoice?.isConnected) {
+        if (!info.popup?.isConnected || !info.lastChoiceLabel) return false;
+        const column = info.popup.querySelectorAll(".el-cascader-menu")[info.lastChoiceLevel];
+        if (!column) return false;
+        const matches = Array.from(column.querySelectorAll(".el-cascader-node")).filter((node) => trim((node.querySelector(":scope > .el-cascader-node__label") || node).textContent) === info.lastChoiceLabel);
+        if (matches.length !== 1) return false;
+        info.lastChoice = matches[0];
+      }
+      const leaf = info.lastChoice;
+      if (leaf.getAttribute("aria-checked") === "true" || leaf.classList.contains("is-checked") || leaf.querySelector('input[type="radio"]:checked, .el-radio.is-checked')) return true;
+      if (!leaf.classList.contains("is-active")) return false;
+      const prefix = leaf.querySelector(":scope > .el-cascader-node__prefix");
+      if (!prefix || prefix.classList.contains("is-loading") || prefix.querySelector(".is-loading")) return false;
+      return prefix.classList.contains("el-icon-check") || prefix.matches("svg") || Boolean(prefix.querySelector("svg"));
+    }
+    const closedPlaceholder = /* @__PURE__ */ new WeakMap();
+    function selectedTexts(info) {
+      const { root, el, library, cascade } = info;
+      if (!root?.isConnected) return null;
+      if (library === "hc") return [hcValue(root)].filter(Boolean);
+      if (library === "boss") {
+        if (cascade) return trim(el.value).split(/\s*[/／>→]\s*/).filter(Boolean);
+        const labels = Array.from(info.combo.querySelectorAll(".ui-select-selected-value")).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
+        if (labels.length) return labels;
+        const input = info.combo.querySelector("input.ui-select-input");
+        return input && trim(input.value) && bossValueInput(info)?.value ? [trim(input.value)] : [];
+      }
+      if (info.multiple && !cascade && (["antd", "element", "fusion"].includes(library) || isUdSelect(info))) {
+        const tags = multiTags(info);
+        return tags ? tags.map((tag) => tag.text) : null;
+      }
+      if (library === "element" && !cascade && el.tagName === "INPUT" && !root.querySelector(".el-select__wrapper")) {
+        if (el.readOnly) closedPlaceholder.set(el, el.placeholder);
+        else if (!el.value && closedPlaceholder.has(el) && trim(el.placeholder) && el.placeholder !== closedPlaceholder.get(el)) return [trim(el.placeholder)];
+      }
+      if (antdAutoComplete(info) || fusionAutoComplete(info)) {
+        const text = trim(el.tagName === "INPUT" ? el.value : "");
+        return text ? [text] : [];
+      }
+      if (library === "fusion" && !cascade) return fusionSingleValues(root, el);
+      if (library === "generic") {
+        const text = trim(el.tagName === "INPUT" ? el.value : "") || shownText(root, el);
+        if (!text || scope2.ResumeProAIHelpers?.isPlaceholderOption(text) || text === trim(el.getAttribute?.("placeholder"))) return [];
+        return [text];
+      }
+      if (library === "aria") {
+        const explicit = trim(info.combo.getAttribute("aria-valuetext"));
+        if (explicit) return [explicit];
+      }
+      if (library === "aria" && el.tagName === "INPUT" && (!el.readOnly || info.requireCommitSignal)) {
+        const hidden = root.querySelectorAll('input[type="hidden"]');
+        if (hidden.length === 1) return hidden[0].value ? [String(hidden[0].value)] : [];
+        return el.value ? null : [];
+      }
+      const selector = library === "antd" ? antd(root, ".ant-select-selection-item, .ant-select-selection-selected-value" + (cascade ? ", .ant-cascader-picker-label" : "")) : library === "element" ? ".el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text" : library === "arco" ? ".arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value" : "";
+      if (library === "element" && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info)) return [];
+      if (selector) {
+        const values = Array.from(root.querySelectorAll(selector)).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
+        if (library === "element" && !cascade && !values.length && info.combo.getAttribute("aria-expanded") === "true") {
+          const label = root.querySelector(".el-select__selected-item.el-select__placeholder.is-transparent");
+          const text = label && shown(label) && trim(label.textContent);
+          const selected = text && ownedPopup(info, shown).popup?.querySelectorAll('.el-select-dropdown__item.is-selected[aria-selected="true"]');
+          if (selected?.length === 1 && trim(selected[0].textContent) === text) values.push(text);
+        }
+        const content = library === "antd" && !info.multiple && !values.length ? root.querySelector(antd(root, ":scope > .ant-select-content")) : null;
+        const contentText = content && shown(content) ? trim(Array.from(content.childNodes).filter((node) => node.nodeType === 3 || node.nodeType === 1 && !node.matches(antd(node, "input, .ant-select-placeholder"))).map((node) => node.textContent).join("")) : "";
+        if (contentText) values.push(contentText);
+        if (values.length) return cascade ? values.join(" / ").split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
+        if (library !== "element" || !cascade && root.querySelector(".el-select__wrapper")) return [];
+      }
+      const value = el.tagName === "INPUT" ? trim(el.value) : el.getAttribute("role") === "combobox" ? shownText(el, el, true) : "";
+      if (!value || scope2.ResumeProAIHelpers?.isPlaceholderOption(value)) return [];
+      return cascade ? value.split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : [value];
+    }
+    function queryInput(info) {
+      if (info.el?.tagName === "INPUT") return info.el;
+      if (info.library !== "aria" || !info.root) return null;
+      const inputs = Array.from(info.root.querySelectorAll('input[aria-autocomplete="list"], input[aria-autocomplete="both"], input[role="searchbox"], input[type="search"], .ui-select-selection input.ui-select-input')).filter((input) => !input.readOnly && !input.disabled && shown(input));
+      return inputs.length === 1 ? inputs[0] : null;
+    }
+    function snapshot(target) {
+      const info = describe(target);
+      if (!info.root?.isConnected || !info.el?.isConnected) return null;
+      return JSON.stringify({
+        selection: selectedTexts(info),
+        ...info.library === "boss" && !info.cascade ? { committed: bossValueInput(info)?.value ?? null, region: bossSchoolRegion(info) } : {},
+        query: info.library !== "element" ? queryInput(info)?.value ?? null : null
+      });
+    }
+    function hasExistingValue(target) {
+      const info = describe(target), values = selectedTexts(info);
+      const query = queryInput(info);
+      return values === null || values.length > 0 || Boolean(query && !query.readOnly && query.value);
+    }
+    function readSelection(target) {
+      const info = describe(target), texts = selectedTexts(info);
+      return texts === null ? null : { texts, cascade: info.cascade };
+    }
+    const FUSION_FADE_OUT = /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/;
+    function fusionOverlayClosing(node) {
+      if (!node) return false;
+      const wrapper = node.closest?.(".next-overlay-wrapper");
+      if (wrapper && !wrapper.classList.contains("opened")) return true;
+      const inner = node.matches?.(".next-overlay-inner") ? node : node.closest?.(".next-overlay-inner");
+      return Boolean(inner && FUSION_FADE_OUT.test(String(inner.getAttribute("class") || "")));
+    }
+    const fusionLayerClosed = (layer, h) => !layer?.isConnected || !h.visible(layer) || fusionOverlayClosing(layer);
+    function outerPopup(node) {
+      return node?.closest?.(antd(node, SHELLS)) || node;
+    }
+    function popups(doc, visible) {
+      const all = Array.from(new Set(Array.from(doc.querySelectorAll(antd(doc, POPUPS)), outerPopup))).filter((node) => visible(node) && !fusionOverlayClosing(node));
+      return all.filter((node) => !all.some((other) => other !== node && other.contains(node)));
+    }
+    const FLOATING = `.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown, ${IVIEW_DATE_TRANSFER}, ${MOKA_MENU}, ${UD_DROPDOWN}, .next-select-popup-wrap, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body`;
+    const FLOATING_WORDS = ["popper", "popover", "popup", "dropdown", "picker-panel", "suggest", "calendar", "datepicker", "date-picker"].map((word) => `[class*="${word}" i]`).join(", ");
+    const layerNodes = /* @__PURE__ */ new WeakMap();
+    const LAYER_NODES_MAX = 5e3;
+    function shownLayers(doc, visible, structuredSelect = false) {
+      const View = doc.defaultView;
+      const floating = (node) => ["absolute", "fixed"].includes(View?.getComputedStyle(node).position);
+      const shells = /* @__PURE__ */ new Set([...popups(doc, visible), ...Array.from(doc.querySelectorAll(antd(doc, FLOATING))).filter(visible)]);
+      if (structuredSelect || isBossCampus(doc?.location?.hostname)) doc.querySelectorAll(`${BOSS_POPUP}, ${BOSS_CALENDAR}, ${BOSS_CASCADE}`).forEach((node) => {
+        if (visible(node)) shells.add(node);
+      });
+      const worded = Array.from(doc.querySelectorAll(FLOATING_WORDS)).filter((node) => !shells.has(node) && trim(node.textContent) && visible(node) && floating(node));
+      for (const layer of worded) {
+        const nodes = layer.querySelectorAll("*");
+        if (nodes.length <= LAYER_NODES_MAX) layerNodes.set(layer, new WeakSet(nodes));
+      }
+      return /* @__PURE__ */ new Set([...shells, ...worded]);
+    }
+    function bossPopup(info, h) {
+      if (info.cascade ? info.combo.getAttribute("aria-expanded") !== "true" : !info.root.classList.contains("ui-select-visible")) return null;
+      const selector = info.cascade ? BOSS_CASCADE : BOSS_POPUP;
+      const owner = info.cascade ? ".ui-cascader2" : ".ui-select";
+      const local = Array.from(info.root.querySelectorAll(selector)).filter((node) => node.closest(owner) === info.root && h.visible(node));
+      const nearby = (node) => {
+        const a = info.combo.getBoundingClientRect(), b = node.getBoundingClientRect();
+        return a.width > 0 && b.width > 0 && a.left < b.right && a.right > b.left && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 24;
+      };
+      const transferred = info.cascade ? selector : '.ui-select-dropdown-transfer[data-transfer="true"]';
+      const layers = local.length ? local : Array.from(info.el.ownerDocument.querySelectorAll(transferred)).filter((node) => !node.closest(owner) && h.visible(node) && !staleLayer(node, info) && nearby(node));
+      return layers.length > 1 ? { reason: "ambiguous_popup" } : layers.length === 1 ? { popup: layers[0] } : null;
+    }
+    function staleLayer(node, info) {
+      return Array.from(info.before || []).some((old) => {
+        if (!old.isConnected || old.contains(info.root)) return false;
+        if (node === old || node.contains(old)) return true;
+        if (!old.contains(node)) return false;
+        const known = layerNodes.get(old);
+        return !known || known.has(node);
+      });
+    }
+    function ownedPopup(info, visible) {
+      const sources = [info.combo, info.el, info.root, ...info.root.querySelectorAll("[aria-controls], [aria-owns]")];
+      const ids = new Set(sources.flatMap((node) => `${node.getAttribute("aria-controls") || ""} ${node.getAttribute("aria-owns") || ""}`.split(/\s+/).filter(Boolean)));
+      const escaped = (id) => id.replace(/[\u0000-\u001f\u007f"\\]/g, (character) => `\\${character.codePointAt(0).toString(16)} `);
+      const referenced = Array.from(ids).flatMap((id) => Array.from(info.el.ownerDocument.querySelectorAll(`[id="${escaped(id)}"]`)));
+      const layers = Array.from(new Set(referenced.map(outerPopup).filter(visible)));
+      const owned = layers.filter((node) => !layers.some((other) => other !== node && other.contains(node) && !other.contains(info.root)));
+      return { hasIds: ids.size > 0, popup: owned.length === 1 ? owned[0] : null, ambiguous: owned.length > 1 };
+    }
+    function optionNodes(popup, info, level) {
+      if (info.cascade) {
+        if (info.library === "boss") {
+          const column2 = Array.from(popup.querySelectorAll(".ui-cascader2-menu__list"))[level];
+          return column2 ? Array.from(column2.querySelectorAll(".ui-cascader2-node")) : [];
+        }
+        if (info.library === "aria" && popup.getAttribute("role") === "tree") {
+          const parent = level === 0 ? popup : info.pathNodes?.[level - 1];
+          if (!parent?.isConnected) return [];
+          return Array.from(parent.querySelectorAll('[role="treeitem"]')).filter((node) => {
+            const ancestor = node.parentElement.closest('[role="treeitem"]');
+            return level === 0 ? !ancestor : ancestor === parent;
+          });
+        }
+        const columns = popup.querySelectorAll(antd(popup, '.ant-cascader-menu, .el-cascader-menu, .arco-cascader-list, [role="group"]'));
+        const column = columns[level];
+        return column ? Array.from(column.querySelectorAll(antd(popup, '.ant-cascader-menu-item, .el-cascader-node, .arco-cascader-list-item, [role="treeitem"], [role="option"]'))) : [];
+      }
+      if (info.library === "antd" && isAntdTreePopup(popup, info)) {
+        return Array.from(popup.querySelectorAll(antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode')));
+      }
+      const realSelector = info.library === "antd" ? antd(popup, ".ant-select-item-option") : info.library === "element" ? ".el-select-dropdown__item" : info.library === "arco" ? ".arco-select-option" : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? '.next-select-menu-item, .next-menu-item[role="option"]' : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
+      const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
+      return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
+    }
+    const INLINE_TAGS = /* @__PURE__ */ new Set(["MARK", "SPAN", "B", "EM", "STRONG", "I"]);
+    function highlightedText(node) {
+      const children = Array.from(node.children);
+      return children.some((child) => child.tagName === "MARK") && children.every((child) => INLINE_TAGS.has(child.tagName) && !child.children.length);
+    }
+    function splitBilingualSlashLabel(full) {
+      if (!full.includes("/")) return { text: full };
+      if (/^[\x20-\x7e]+$/.test(full)) return { text: full, asciiSlash: true };
+      const [first, ...rest] = full.split(/\s*\/\s*/);
+      const translation = rest.join("/");
+      return /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(translation) ? { text: first, translation } : { text: full };
+    }
+    function bilingualAlternatives(option) {
+      return option.translation ? [option.full, option.translation] : [];
+    }
+    function genericOptions(popup, h) {
+      const hasText = (node) => Boolean(trim(node.textContent));
+      const marked = Array.from(popup.querySelectorAll('[role="option"]')).filter((node) => h.visible(node) && hasText(node));
+      const leaves = marked.length ? [] : Array.from(popup.querySelectorAll("*")).filter((node) => h.visible(node) && hasText(node) && (!Array.from(node.children).some(hasText) || highlightedText(node)) && !(node.parentElement && highlightedText(node.parentElement)) && trim(node.textContent).length <= 40 && !node.closest('input, textarea, select, button[type="submit"]'));
+      const items = marked.slice();
+      const beside = Boolean(popup.querySelector(`${MARK_INPUTS}, [class*="radio" i], [class*="check" i]`)) ? items : null;
+      for (const leaf of leaves) {
+        let item = leaf;
+        while (item.parentElement && item.parentElement !== popup && leaves.filter((other) => item.parentElement.contains(other)).length === 1) item = item.parentElement;
+        if (!items.includes(item) && !item.querySelector("input, textarea, select")) items.push(item);
+      }
+      return items.map((node) => {
+        const full = trim(node.textContent);
+        const disabled = node.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(node.getAttribute("class") || ""));
+        const mark = optionMark(node, hasText, beside, popup);
+        return { node, target: mark || clickTarget(node, hasText), mark, ...splitBilingualSlashLabel(full), value: full, full, disabled };
+      }).filter((option) => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full) && !option.node.closest('button, [role="button"], [class*="footer" i]'));
+    }
+    const CALENDAR_CLASS = /(?:^|[-_])(?:date|calendar|datepicker|daterange)(?:$|[-_])|date-?picker/i;
+    function looksCalendar(layer, popup, h) {
+      const nodes = [popup, layer, ...layer.querySelectorAll("[class]")];
+      if (nodes.some((node) => CALENDAR_CLASS.test(String(node.className || "")))) return true;
+      const list = genericOptions(popup, h);
+      if (!(list.length >= 20 && list.filter((option) => /^\d{1,2}$/.test(option.full)).length >= list.length * 0.6)) return false;
+      const view = calendarView(layer, h);
+      return Boolean(view.headYear || view.headMonth);
+    }
+    const MARK_CLASS = /radio|checkbox|check-?box|checked|unchecked/i;
+    const MARK_INPUTS = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]';
+    const DISABLED_CLASS = /(?:^|[\s_-])disabled(?:$|[\s_-])/i;
+    function optionMark(node, hasText, items, popup) {
+      const marks = Array.from(node.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class]')).filter((el) => el.matches('input, [role="radio"], [role="checkbox"]') || !hasText(el) && MARK_CLASS.test(String(el.getAttribute("class") || "")));
+      const outer = marks.filter((el) => !marks.some((other) => other !== el && other.contains(el)));
+      const picked = outer.length === 1 ? outer[0] : !outer.length && items ? markBeside(node, hasText, items, popup) : null;
+      if (!picked || picked.matches("input")) return picked;
+      const inputs = picked.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+      return inputs.length === 1 ? inputs[0] : picked;
+    }
+    function disabledMark(mark, limit) {
+      if (!mark) return false;
+      for (let current = mark; current && current !== limit; current = current.parentElement) {
+        if (current.disabled || current.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(current.getAttribute("class") || ""))) return true;
+      }
+      return false;
+    }
+    function hiddenMark(mark, limit) {
+      if (!mark || mark.matches("input")) return false;
+      for (let current = mark; current && current !== limit; current = current.parentElement) {
+        if (current.hidden) return true;
+        const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+        if (css && (css.display === "none" || css.visibility === "hidden")) return true;
+      }
+      return false;
+    }
+    const markLimit = (option, popup) => option?.node && option.mark && option.node.contains(option.mark) ? option.node.parentElement : popup;
+    const activeMark = (option, popup) => option?.mark && !hiddenMark(option.mark, markLimit(option, popup)) ? option.mark : null;
+    const activationTarget = (option, popup) => {
+      const mark = activeMark(option, popup);
+      if (mark) return mark;
+      return option.mark ? clickTarget(option.node, (el) => Boolean(trim(el.textContent))) : option.target || option.node;
+    };
+    function clickTarget(node, hasText) {
+      let target = node;
+      for (let inner = target.firstElementChild; inner; inner = target.firstElementChild) {
+        const texty = Array.from(target.children).filter(hasText);
+        if (texty.length !== 1 || Array.from(target.childNodes).some((child) => child.nodeType === 3 && trim(child.data))) break;
+        target = texty[0];
+      }
+      return target;
+    }
+    function markBeside(node, hasText, items, popup) {
+      const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & 4);
+      for (let up = node.parentElement, depth = 0; up && up !== popup && depth < 2; up = up.parentElement, depth += 1) {
+        const others = items.filter((other) => other !== node && up.contains(other));
+        if (others.some((other) => follows(other, node))) return null;
+        const marks = Array.from(up.children).filter((child) => !child.contains(node) && !hasText(child)).flatMap((child) => [child, ...child.querySelectorAll("*")]).filter((el) => el.matches(MARK_INPUTS) || MARK_CLASS.test(String(el.getAttribute("class") || ""))).filter((el) => !(follows(node, el) && others.some((other) => follows(el, other))));
+        const outer = marks.filter((el) => !marks.some((other) => other !== el && other.contains(el)));
+        if (outer.length) return outer.length === 1 ? outer[0] : null;
+      }
+      return null;
+    }
+    const CONFIRM_TEXT = /^(?:确定|确认|完成|ok|confirm|done)$/i;
+    const confirmText = (el) => trim(el.textContent).replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "$1");
+    function confirmButton(layer, h) {
+      const found = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && CONFIRM_TEXT.test(confirmText(el)) && !Array.from(el.children).some((child) => CONFIRM_TEXT.test(confirmText(child))));
+      return found.length === 1 ? found[0] : null;
+    }
+    const CHOICE_SELECTOR = 'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="radiogroup"], [class*="radio-group" i], [class*="radiogroup" i], [class*="checkbox-group" i]';
+    const MOKA_TRIGGER = '.sd-Select-container, [class*="sd-Select-container-"]';
+    const MOKA_ITEM = '.sd-Menu-content-item, [class*="sd-Menu-content-item-"]';
+    function isMokaOption(info, option, h) {
+      if (!info.el.closest(MOKA_TRIGGER)) return false;
+      const row = option.node.closest(MOKA_ITEM) || option.node.querySelector(MOKA_ITEM);
+      return Boolean(row?.closest(MOKA_MENU) && h.visible(row) && trim(row.textContent) === option.full);
+    }
+    function isUdOption(info, option, h) {
+      if (!isUdSelect(info)) return false;
+      const row = option.node.closest(UD_ITEM) || option.node.querySelector(UD_ITEM);
+      return Boolean(row?.closest(UD_DROPDOWN) && h.visible(row) && trim(row.textContent) === option.full);
+    }
+    function udPopup(info, h) {
+      if (!isUdSelect(info)) return null;
+      const doc = info.el.ownerDocument;
+      const local = Array.from(info.root.querySelectorAll(UD_DROPDOWN)).filter((node) => node.closest(UD_ROOT) === info.root && h.visible(node) && !staleLayer(node, info));
+      if (local.length) {
+        const outer2 = local.filter((node) => !local.some((other) => other !== node && other.contains(node)));
+        return outer2.length > 1 ? { reason: "ambiguous_popup" } : outer2.length === 1 ? { popup: outer2[0], layer: outer2[0] } : null;
+      }
+      const c = info.root.getBoundingClientRect();
+      const near = (node) => {
+        const r = node.getBoundingClientRect();
+        return r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
+      };
+      const fresh = Array.from(doc.querySelectorAll(UD_DROPDOWN)).filter((node) => !node.closest(UD_ROOT) && h.visible(node) && !info.before?.has(node) && !staleLayer(node, info));
+      const outer = fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
+      if (!outer.length) return null;
+      const nearby = outer.filter(near);
+      const picked = nearby.length ? nearby : outer;
+      return picked.length > 1 ? { reason: "ambiguous_popup" } : picked.length === 1 ? { popup: picked[0], layer: picked[0] } : null;
+    }
+    function udOptions(popup, h) {
+      const items = Array.from(popup.querySelectorAll(UD_ITEM)).filter((node) => h.visible(node) && trim(node.textContent));
+      return items.map((node) => {
+        const full = trim(node.textContent);
+        const disabled = node.getAttribute("aria-disabled") === "true" || DISABLED_CLASS.test(String(node.getAttribute("class") || "")) || Boolean(node.querySelector("input[disabled]"));
+        const label = node.querySelector(".ud__textOverflow") || node;
+        return {
+          node,
+          target: clickTarget(label, (el) => Boolean(trim(el.textContent))),
+          mark: null,
+          ...splitBilingualSlashLabel(full),
+          value: node.getAttribute("data-value") ?? full,
+          full,
+          disabled
+        };
+      }).filter((option) => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full));
+    }
+    function neighbourQuestion(node, h) {
+      if (!Array.from(node.querySelectorAll(CHOICE_SELECTOR)).some((el) => h.visible(el) || el.closest('label, [class*="radio" i], [class*="checkbox" i]'))) return false;
+      for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
+        const position = current.ownerDocument.defaultView.getComputedStyle(current).position;
+        if (position === "absolute" || position === "fixed") return false;
+      }
+      return true;
+    }
+    function genericPopupFrom(node, info, h, minOptions = 2) {
+      if (!node?.isConnected || node.nodeType !== 1 || !h.visible(node) || node.contains(info.root) || info.root.contains(node) && !innerPopup(node, info.root, info.el)) return null;
+      if (node.getAttribute("role") === "alert" || GENERIC_NOISE.test(String(node.className || ""))) return null;
+      if (neighbourQuestion(node, h)) return null;
+      const list = genericOptions(node, h);
+      if (list.length < minOptions && !(list.length === 1 && (isMokaOption(info, list[0], h) || isUdOption(info, list[0], h)))) return null;
+      let box = list[0].node.parentElement;
+      while (box && box !== node && !list.every((option) => box.contains(option.node))) box = box.parentElement;
+      box = box || node;
+      const c = info.root.getBoundingClientRect();
+      const near = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
+      };
+      return near(box) || near(node) ? box : null;
+    }
+    function antdNotFound(popup, nodes) {
+      if (popup.matches(antd(popup, ".ant-select-dropdown--empty"))) return true;
+      const only = nodes.length === 1 ? nodes[0] : null, text = trim(only?.textContent);
+      return Boolean(only?.matches(antd(only, '[aria-disabled="true"], .ant-select-dropdown-menu-item-disabled')) && (only.querySelector(antd(only, ".ant-empty, .ant-spin")) || !text || GENERIC_EMPTY.test(text)));
+    }
+    function layerWord(option, popup) {
+      if (GENERIC_PROMPT.test(option.full) || GENERIC_RESULT_COUNT.test(option.full) || /^[/／>＞→]+$/.test(option.full)) return true;
+      const crumb = Array.from(option.node.querySelectorAll("[class]")).find((node) => BREADCRUMB_CLASS.test(node.getAttribute("class") || ""));
+      if (crumb && trim(crumb.textContent) === option.full) return true;
+      for (let node = option.mark ? option.node : option.target; node && node !== popup; node = node.parentElement) {
+        if (BREADCRUMB_CLASS.test(node.getAttribute("class") || "") || GENERIC_COUNTER.test(trim(node.textContent))) return true;
+      }
+      return false;
+    }
+    function options(popup, info, level, h) {
+      if (info.library === "generic") {
+        if (isUdSelect(info) && (popup.matches?.(UD_DROPDOWN) || popup.querySelector?.(UD_ITEM))) {
+          const ud = udOptions(popup, h);
+          if (ud.length) return ud;
+        }
+        return genericOptions(popup, h).filter((option) => !layerWord(option, popup));
+      }
+      if (info.library === "aria" && !info.cascade && isUdSelect(info) && (popup.matches?.(UD_DROPDOWN) || popup.querySelector?.(UD_ITEM)) && !popup.querySelector?.('[role="option"]')) {
+        const ud = udOptions(popup, h);
+        if (ud.length) return ud;
+      }
+      const nodes = optionNodes(popup, info, level).filter(h.visible);
+      if (info.library === "antd" && !info.cascade && antdNotFound(popup, nodes)) return [];
+      if (info.library === "antd" && !info.cascade && isAntdTreePopup(popup, info)) {
+        const treeItemSel = antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode');
+        const ownPart = (node, sel) => Array.from(node.querySelectorAll(antd(node, sel))).find((el) => el.closest(treeItemSel) === node) || null;
+        const hasCheckboxes = Boolean(popup.querySelector(antd(popup, ".ant-select-tree-checkbox")));
+        const mapped = [];
+        for (const node of nodes) {
+          const title = ownPart(node, ".ant-select-tree-title");
+          const wrapper = ownPart(node, ".ant-select-tree-node-content-wrapper");
+          const labelEl = title || wrapper;
+          if (!labelEl || !h.visible(labelEl)) continue;
+          const text = trim(labelEl.textContent);
+          if (!text) continue;
+          const checkbox = ownPart(node, ".ant-select-tree-checkbox");
+          const switcher = ownPart(node, ".ant-select-tree-switcher");
+          const childTree = ownPart(node, '.ant-select-tree-child-tree, [role="group"]');
+          const isBranch = Boolean(childTree || switcher && !antdHas(switcher, "ant-select-tree-switcher-noop") && !antdHas(node, "ant-select-tree-treenode-switcher-noop"));
+          const checkboxVisible = Boolean(checkbox && h.visible(checkbox));
+          const checkboxDisabled = Boolean(checkbox && (checkbox.getAttribute("aria-disabled") === "true" || antdHas(checkbox, "ant-select-tree-checkbox-disabled")));
+          const nodeDisabled = node.getAttribute("aria-disabled") === "true" || antdHas(node, "ant-select-tree-treenode-disabled") || antdHas(node, "ant-select-tree-treenode-checkbox-disabled") || Boolean(wrapper && (wrapper.getAttribute("aria-disabled") === "true" || antdHas(wrapper, "ant-select-tree-node-content-wrapper-disabled"))) || Boolean(node.disabled);
+          const disabled = nodeDisabled || checkboxDisabled || isBranch && (hasCheckboxes && !checkboxVisible || !wrapper && !checkboxVisible);
+          const target = checkboxVisible && !checkboxDisabled ? checkbox : wrapper || title || node;
+          mapped.push({
+            node,
+            target,
+            checkbox: checkbox || null,
+            wrapper,
+            text,
+            value: node.getAttribute("data-value") ?? node.getAttribute("value") ?? text,
+            disabled,
+            leaf: !isBranch,
+            tree: true
+          });
+        }
+        const leafTexts = new Set(mapped.filter((item) => item.leaf && !item.disabled).map((item) => trim(item.text)));
+        return mapped.map((item) => !item.leaf && !item.disabled && leafTexts.has(trim(item.text)) ? { ...item, disabled: true } : item);
+      }
+      return nodes.map((node) => {
+        const label = node.querySelector(antd(node, ".ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label, .next-menu-item-text")) || node;
+        const text = info.library === "aria" && info.cascade ? trim(node.getAttribute("aria-label") || Array.from(node.childNodes).filter((child) => child.nodeType !== 1 || !child.matches('[role="group"]')).map((child) => child.textContent).join(" ")) : trim(label.textContent);
+        return {
+          node,
+          text,
+          value: node.getAttribute("data-value") ?? node.getAttribute("value") ?? text,
+          disabled: node.getAttribute("aria-disabled") === "true" || node.matches(antd(node, ".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .layui-disabled, .next-disabled")) || info.library === "boss" && node.classList.contains("ui-select-item-disabled") || Boolean(node.disabled)
+        };
+      });
+    }
+    const VIRTUAL_MARKS = '[class*="virtual" i]:not(.rc-virtual-list):not(.rc-virtual-list-holder):not(.rc-virtual-list-holder-inner), .el-vl__wrapper, [class*="recycle-scroller" i]';
+    function listScroller(nodes, limit) {
+      const View = limit.ownerDocument.defaultView;
+      let box = nodes[0].parentElement;
+      while (box && box !== limit && !nodes.every((node) => box.contains(node))) box = box.parentElement;
+      for (let node = limit.contains(box) ? box : null; node; node = node === limit ? null : node.parentElement) {
+        const overflow = View.getComputedStyle(node).overflowY;
+        if (!overflow || overflow === "visible") continue;
+        if (node.scrollHeight > node.clientHeight + 1) return node;
+        if (/^(?:auto|scroll|overlay)$/.test(overflow)) return null;
+      }
+      return null;
+    }
+    function layoutTops(scroller) {
+      const View = scroller.ownerDocument.defaultView;
+      const shifts = /* @__PURE__ */ new Map();
+      const shift = (node) => {
+        if (!node || node === scroller) return 0;
+        if (!shifts.has(node)) {
+          const matrix = /^matrix(3d)?\(([^)]*)\)/.exec(View.getComputedStyle(node).transform || "");
+          const values = matrix ? matrix[2].split(",").map(Number) : [];
+          shifts.set(node, (values[matrix?.[1] ? 13 : 5] || 0) + shift(node.parentElement));
+        }
+        return shifts.get(node);
+      };
+      return (el) => {
+        let y = shift(el);
+        for (let node = el; node; node = node.offsetParent) y += node.offsetTop || 0;
+        return y;
+      };
+    }
+    const listLimit = (popup, layer) => {
+      const base = layer?.isConnected && layer.contains(popup) ? layer : popup;
+      return base?.closest?.(".next-select-menu-wrapper") || base;
+    };
+    function partialList(list, popup, layer) {
+      const nodes = list.map((option) => option.node).filter((node) => node?.isConnected);
+      if (!nodes.length || !popup?.isConnected) return false;
+      const marked = [popup, layer].some((node) => node?.isConnected && (node.matches(VIRTUAL_MARKS) || Boolean(node.querySelector(VIRTUAL_MARKS))));
+      const rows = nodes.map((node) => node.offsetHeight).filter((height) => height > 0).sort((a, b) => a - b);
+      if (!rows.length) return marked;
+      const scroller = listScroller(nodes, listLimit(popup, layer));
+      if (!scroller) return false;
+      const parts = [...nodes, ...Array.from(scroller.querySelectorAll("*")).filter((el) => el.matches("input, textarea, select") || trim(el.textContent) && !Array.from(el.children).some((child) => trim(child.textContent)))];
+      const layoutTop = layoutTops(scroller);
+      let top = Infinity, bottom = -Infinity;
+      for (const el of parts) {
+        if (!(el.offsetHeight > 0)) continue;
+        const y = layoutTop(el);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y + el.offsetHeight);
+      }
+      if (!(bottom > top)) return marked;
+      const css = scroller.ownerDocument.defaultView.getComputedStyle(scroller);
+      const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
+      return scroller.scrollHeight - padding - (bottom - top) > Math.max(rows[Math.floor(rows.length / 2)] * 0.8, 20);
+    }
+    const SCAN_SCREENS = 50, SCAN_STEADY_MS = 80, SCAN_MS = 8e3, SCAN_TAIL_MS = 500, SCAN_SETTLE_MS = 400;
+    async function scanList(ctx, h, read, popup, layer, value, englishLevel) {
+      if (!popup?.isConnected) return { reason: "no_option_match" };
+      const started = Date.now();
+      const left = () => SCAN_MS - (Date.now() - started);
+      const keyOf = (option) => `${option.value}\0${option.text}`;
+      const settle = (limit) => {
+        let last = null, since = Date.now();
+        return h.waitUntil(ctx, popup.ownerDocument.documentElement, () => {
+          const list = read(), key = list.map(keyOf).join("\n");
+          if (key !== last) {
+            last = key;
+            since = Date.now();
+          }
+          return list;
+        }, () => Date.now() - since >= SCAN_STEADY_MS, Math.max(0, limit));
+      };
+      const measure = (list) => {
+        const nodes = list.map((option) => option.node).filter((node) => node?.isConnected);
+        const heights = nodes.map((node) => node.offsetHeight).filter((height) => height > 0).sort((a, b) => a - b);
+        return { scroller: nodes.length ? listScroller(nodes, listLimit(popup, layer)) : null, row: heights[Math.floor(heights.length / 2)] || 0 };
+      };
+      let { scroller, row } = measure(read());
+      if (!scroller || !row) {
+        const settled = await settle(SCAN_SETTLE_MS);
+        if (settled.reason && settled.reason !== "verification_timeout") return { reason: settled.reason };
+        ({ scroller, row } = measure(read()));
+        if (!scroller || !row) return { reason: "no_option_match" };
+      }
+      const home = scroller.scrollTop;
+      const placed = (list) => {
+        const top = layoutTops(scroller), base = top(scroller);
+        return list.filter((option) => option.node?.isConnected && scroller.contains(option.node)).map((option) => ({ option, at: top(option.node) - base }));
+      };
+      let found = null;
+      try {
+        const seen = [];
+        let previous = -1;
+        for (let screen = 0, target = 0; ; screen++) {
+          if (screen >= SCAN_SCREENS || left() < SCAN_STEADY_MS) return { reason: "no_option_match" };
+          scroller.scrollTop = target;
+          const settled = await settle(Math.min(h.timeoutMs ?? 2e3, left()));
+          if (settled.reason) return { reason: settled.reason === "verification_timeout" ? "no_option_match" : settled.reason };
+          const shown3 = placed(settled.value);
+          if (!shown3.length) return { reason: "options_not_rendered" };
+          const view = scroller.scrollTop, bottom = Math.min(view + scroller.clientHeight, scroller.scrollHeight);
+          if (view <= previous) return { reason: "no_option_match" };
+          previous = view;
+          if (Math.min(...shown3.map((item) => item.at)) > view + row || Math.max(...shown3.map((item) => item.at + (item.option.node.offsetHeight || row))) < bottom - row) return { reason: "no_option_match" };
+          for (const { option, at } of shown3) {
+            if (!seen.some((entry) => entry.key === keyOf(option) && Math.abs(entry.at - at) < row / 2)) {
+              seen.push({ key: keyOf(option), at, text: option.text, value: option.value, full: option.full, disabled: option.disabled });
+            }
+          }
+          target = view + Math.max(scroller.clientHeight - row, row);
+          if (bottom < scroller.scrollHeight - 1) continue;
+          const height = scroller.scrollHeight;
+          const tail = await h.waitUntil(ctx, scroller.ownerDocument.documentElement, () => scroller.scrollHeight, (now) => now > height, Math.max(0, Math.min(SCAN_TAIL_MS, left())));
+          if (tail.reason && tail.reason !== "verification_timeout") return { reason: tail.reason };
+          if (tail.value > height) continue;
+          break;
+        }
+        const list = seen.sort((a, b) => a.at - b.at);
+        const matched = ctx.entry?.binding?.mainlandChina !== void 0 ? countryOption(list, value, ctx.entry.binding, h.helpers) : match(list, value, h.helpers, true, englishLevel, true);
+        if (!matched.option) return { reason: matched.reason };
+        const wanted = matched.option;
+        const locate = (list2) => placed(list2).find(({ option, at }) => keyOf(option) === wanted.key && Math.abs(at - wanted.at) < row / 2)?.option || null;
+        const settledHit = async () => {
+          const settled = await settle(SCAN_SETTLE_MS);
+          if (settled.reason && settled.reason !== "verification_timeout") return { reason: settled.reason };
+          const hit = locate(settled.value || read());
+          return hit ? { option: hit } : { reason: "options_not_rendered" };
+        };
+        scroller.scrollTop = Math.max(0, wanted.at - (scroller.clientHeight - row) / 2);
+        const shown2 = await settledHit();
+        if (!shown2.option) return shown2;
+        found = { option: shown2.option, again: async () => {
+          const now = locate(read());
+          const checked = now ? { option: now } : await settledHit();
+          if (!checked.option) scroller.scrollTop = home;
+          return checked;
+        } };
+        return found;
+      } finally {
+        if (!found) scroller.scrollTop = home;
+      }
+    }
+    function unmatchedOptionReason(list, value, helpers, partial) {
+      if (partial) return "no_option_match";
+      const target = helpers.normalizeText(value);
+      const possible = list.filter((option) => {
+        if (helpers.isPlaceholderOption(option)) return false;
+        const text = helpers.normalizeText(option.text);
+        return text.includes(target) || target.includes(text);
+      });
+      return possible.length > 1 ? "ambiguous_option" : "no_option_match";
+    }
+    function countryOption(list, value, binding, helpers, partial = false) {
+      const wanted = helpers.controlChoiceValue(binding, list, value);
+      if (wanted === null || partial && !helpers.isSameOptionText(wanted, value)) return { reason: "no_option_match" };
+      if (wanted === "") return { reason: "ambiguous_option" };
+      const hits = list.filter((option) => !helpers.isPlaceholderOption(option) && helpers.isSameOptionText(option.text, wanted));
+      if (!hits.length) return { reason: unmatchedOptionReason(list, wanted, helpers, partial) };
+      return hits.length === 1 ? { option: hits[0] } : { reason: "ambiguous_option" };
+    }
+    function match(list, value, helpers, partial = false, englishLevel = false, scanned = false) {
+      const original = list;
+      if (list.some((option) => option.translation)) {
+        const target = trim(value).toLowerCase();
+        list = list.map((option) => option.translation?.toLowerCase() === target ? { ...option, text: option.translation } : option);
+      }
+      const allowEnglishSynonyms = englishLevel && (!partial || scanned);
+      const same = (option) => [option.value, option.text].some((text) => trim(text) === trim(value) || (helpers.isSameOptionText ? helpers.isSameOptionText(text, value, allowEnglishSynonyms) : helpers.normalizeText(text) === helpers.normalizeText(value)));
+      const index = helpers.findSelectOptionIndex(list, value, englishLevel);
+      if (index >= 0 && (partial || list[index].asciiSlash) && !same(list[index])) return { reason: "no_option_match" };
+      if (index < 0) {
+        if (allowEnglishSynonyms && list.filter((option) => !helpers.isPlaceholderOption(option) && same(option)).length > 1) {
+          return { reason: "ambiguous_option" };
+        }
+        return { reason: unmatchedOptionReason(list, value, helpers, partial) };
+      }
+      const remaining = list.map((option, at) => at === index ? { ...option, disabled: true } : option);
+      const another = helpers.findSelectOptionIndex(remaining, value, englishLevel);
+      if (another >= 0) {
+        const exact = (option) => [trim(option.value), trim(option.text)].includes(trim(value));
+        const normalized = (option) => [option.value, option.text].some((text) => helpers.normalizeText(text) === helpers.normalizeText(value));
+        if (exact(list[index]) && exact(list[another]) || !exact(list[index]) && normalized(list[index]) && normalized(list[another])) return { reason: "ambiguous_option" };
+      }
+      return { option: original[index] };
+    }
+    function sameOption(list, value, helpers) {
+      const usable = list.filter((option) => !option.disabled);
+      const texts = (option) => [option.text, option.value, option.full, option.translation].filter((text) => text != null).map(String);
+      const exact = usable.filter((option) => texts(option).some((text) => trim(text) === trim(value)));
+      const pool = exact.length ? exact : usable.filter((option) => texts(option).some((text) => helpers.normalizeText(text) === helpers.normalizeText(value)));
+      return pool.length === 1 ? { option: pool[0] } : { reason: pool.length > 1 ? "ambiguous_option" : "no_option_match" };
+    }
+    function bossOption(list, value, label, helpers) {
+      const exact = sameOption(list, value, helpers);
+      if (exact.reason !== "no_option_match") return exact;
+      const education = list.filter((option) => !option.disabled && helpers.bossEducationOptionMatches(option.text, value, label));
+      if (education.length) return education.length === 1 ? { option: education[0] } : { reason: "ambiguous_option" };
+      if (/^英语(?:能力)?等级$/.test(label)) {
+        const level = helpers.cetLevel(trim(value).replace(/\s*[（(]\s*\d+(?:\.\d+)?\s*分?\s*[）)]$/, ""));
+        if (level) {
+          const hits = list.filter((option) => !option.disabled && helpers.cetLevel(option.text) === level);
+          if (hits.length) return hits.length === 1 ? { option: hits[0] } : { reason: "ambiguous_option" };
+        }
+      }
+      return exact;
+    }
+    function isPresentDate(text) {
+      const value = trim(text);
+      return scope2.ResumeProAIHelpers?.isPresentDate?.(value) ?? /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i.test(value);
+    }
+    const CN_MONTHS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"];
+    const YEAR_RANGE = /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/;
+    const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
+    const CALENDAR_CELL = 'td, [role="gridcell"], .ivu-date-picker-cells-cell:not(.ivu-date-picker-cells-cell-week-label)';
+    const TIME_COLUMN_TOKEN = /(?:^|[\s_-])(?:time|hour|minute|second)(?:$|[\s_-])/i;
+    const DATE_TOKEN = /(?:^|[\s_-])(?:date|calendar|day)(?:$|[\s_-])/i;
+    const SELECTED_TOKEN = /(?:^|[-_])selected(?:$|[-_])/i;
+    const TYPED_DATE_MS = 300;
+    const pad2 = (value) => String(value).padStart(2, "0");
+    function yearOf(text) {
+      const hit = /^(\d{4})\s*年?$/.exec(trim(text));
+      return hit ? Number(hit[1]) : 0;
+    }
+    function monthOf(text) {
+      const value = trim(text), number = /^(\d{1,2})\s*月$/.exec(value), chinese = /^(十一|十二|[一二三四五六七八九十])月$/.exec(value);
+      return number ? Number(number[1]) : chinese ? CN_MONTHS.indexOf(chinese[1]) + 1 : 0;
+    }
+    function yearMonthOf(text) {
+      const hit = /^(\d{4})\s*年\s*(\d{1,2})\s*月$/.exec(trim(text));
+      return hit && Number(hit[2]) >= 1 && Number(hit[2]) <= 12 ? { y: Number(hit[1]), m: Number(hit[2]) } : null;
+    }
+    function shownDate(text, mode) {
+      const hit = /(\d{4})\s*(?:[-/.年]\s*(\d{1,2})\s*(?:[-/.月]\s*(\d{1,2}))?)?/.exec(String(text || ""));
+      if (!hit) return "";
+      if (mode === "year") return hit[1];
+      if (!hit[2]) return "";
+      if (mode === "month") return `${hit[1]}-${pad2(hit[2])}`;
+      return hit[3] ? `${hit[1]}-${pad2(hit[2])}-${pad2(hit[3])}` : "";
+    }
+    function dateHint(ctx) {
+      return [ctx.entry?.binding?.label, ctx.el?.getAttribute?.("placeholder"), ctx.el?.getAttribute?.("aria-label")].filter(Boolean).join(" ");
+    }
+    function dateTarget(raw, helpers) {
+      const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, "date"));
+      if (day) return { y: Number(day[1]), m: Number(day[2]), d: Number(day[3]) };
+      const month = /^(\d{4})-(\d{2})$/.exec(helpers.normalizeDateValue(raw, "month"));
+      if (month) return { y: Number(month[1]), m: Number(month[2]), d: null };
+      const year = yearOf(raw);
+      return year ? { y: year, m: null, d: null } : null;
+    }
+    function calendarGrid(nodes, infer = false) {
+      const days = nodes.filter((el) => /^(?:0?[1-9]|[12]\d|3[01])$/.test(trim(el.textContent)));
+      const months = nodes.filter((el) => monthOf(el.textContent));
+      let years = nodes.filter((el) => yearOf(el.textContent));
+      if (infer && years.length >= 6) {
+        const numbers = years.filter((el) => !trim(el.textContent).endsWith("年"));
+        if (numbers.length === years.length - 1) years = numbers;
+        else if (years.length > 6) {
+          const parent = years[1].parentElement;
+          const group = parent.childElementCount === 1 ? parent.parentElement : parent;
+          const cells = years.filter((el) => group.contains(el));
+          const edge = [years[0], years.at(-1)].find((el) => !group.contains(el));
+          if (edge && cells.length === years.length - 1) {
+            const year = yearOf(edge.textContent);
+            if (cells.some((el) => yearOf(el.textContent) === year)) years = cells;
+          }
+        }
+      }
+      const mode = days.length >= 28 ? "date" : months.length >= 12 ? "month" : years.length >= 6 ? "year" : "";
+      if (!infer) return { days, months, years, mode };
+      if (mode === "date" && days.length >= nodes.length * 0.6 && new Set(days.map((el) => Number(el.textContent))).size >= 28 && (years.length === 1 && months.length === 1 || nodes.some((el) => yearMonthOf(el.textContent)))) {
+        return { days, months: [], years: [], mode };
+      }
+      if (mode === "month" && new Set(months.map((el) => monthOf(el.textContent))).size === 12) return { days: [], months, years: [], mode };
+      if (mode === "year" && years.length >= nodes.length * 0.6 && new Set(years.map((el) => yearOf(el.textContent))).size >= 6 && years.every((el) => /^(?:19|20|21)/.test(trim(el.textContent)))) {
+        return { days: [], months: [], years, mode };
+      }
+      return null;
+    }
+    function calendarView(layer, h) {
+      const hasText = (el) => Boolean(trim(el.textContent));
+      const leaves = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && hasText(el) && !Array.from(el.children).some(hasText));
+      const inCell = (el) => {
+        const cell = el.closest(CALENDAR_CELL);
+        return cell !== layer && layer.contains(cell);
+      };
+      const inTimeColumn = (el) => {
+        for (let node = el; node && node !== layer; node = node.parentElement) {
+          const cls = node.getAttribute("class") || "";
+          if (TIME_COLUMN_TOKEN.test(cls) && !DATE_TOKEN.test(cls)) return true;
+        }
+        return false;
+      };
+      const otherMonth = (el) => {
+        for (let node = el; node && node !== layer; node = node.parentElement) {
+          if (OTHER_MONTH.test(String(node.getAttribute?.("class") || ""))) return true;
+          if (node.matches?.(CALENDAR_CELL)) return false;
+        }
+        return false;
+      };
+      const inside = [], outside = [];
+      for (const el of leaves) (inCell(el) ? inside : outside).push(el);
+      const marked = calendarGrid(inside);
+      const candidates = marked.mode ? outside : outside.filter((el) => !inTimeColumn(el));
+      const inferred = !marked.mode && calendarGrid(candidates, true);
+      const inferredCells = inferred ? [...inferred.days, ...inferred.months, ...inferred.years] : [];
+      const headings = candidates.filter((el) => !inferredCells.includes(el));
+      const headYear = headings.find((el) => yearOf(el.textContent));
+      const headMonth = headings.find((el) => monthOf(el.textContent));
+      const headBoth = headYear || headMonth ? null : yearMonthOf(headings.find((el) => yearMonthOf(el.textContent))?.textContent);
+      const disabledCell = (el) => {
+        for (let node = el; node && node !== layer; node = node.parentElement) {
+          if (node.getAttribute?.("aria-disabled") === "true" || node.hasAttribute?.("disabled") || node.matches(".disabled, .ivu-date-picker-cells-cell-disabled, .next-disabled, .next-calendar-cell-disabled")) return true;
+          if (node.matches?.(CALENDAR_CELL)) return false;
+        }
+        return false;
+      };
+      const cells = (nodes, read) => nodes.map((el) => ({ value: read(el.textContent), node: el, disabled: disabledCell(el) }));
+      const pickedCell = (el) => {
+        for (let node = el; node && node !== layer; node = node.parentElement) {
+          if (node.getAttribute?.("aria-selected") === "true" || String(node.getAttribute?.("class") || "").split(/\s+/).some((token) => SELECTED_TOKEN.test(token))) return true;
+          if (node.matches?.(CALENDAR_CELL)) return false;
+        }
+        return false;
+      };
+      const buttons = Array.from(layer.querySelectorAll("[class]")).filter((el) => h.visible(el) && !inCell(el)).map((el) => {
+        const cls = String(el.getAttribute("class")).toLowerCase().replace(/(?:^|\s)next-(?=(?:calendar2?|date(?:-picker2?)?|month-picker|year-picker|range-picker2?|overlay|btn|icon|input|panel)\b)/g, " ");
+        const dir = /prev|last|left/.test(cls) ? -1 : /next|right/.test(cls) ? 1 : 0;
+        const level = /year|decade|super|d-arrow|double/.test(cls) ? "year" : /month|arrow/.test(cls) ? "month" : "";
+        if (!dir || !level || inferredCells.some((cell) => el.contains(cell))) return null;
+        return { el, dir, level };
+      }).filter(Boolean);
+      const noYear = !headYear && !headBoth?.y && !buttons.some((button) => button.level === "year");
+      const hasYearRange = headings.some((el) => YEAR_RANGE.test(trim(el.textContent)));
+      const plainMonths = inferred?.mode === "month" && noYear;
+      const plainYears = inferred?.mode === "year" && noYear && !hasYearRange;
+      const grid = inferred && !plainMonths && !plainYears ? inferred : marked;
+      const input = Array.from(layer.querySelectorAll("input")).find((el) => h.visible(el) && !el.readOnly && !el.disabled && (/(^|[-_])(?:calendar|date)[-_]?input/i.test(String(el.className || "")) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(trim(el.value))));
+      const days = cells(grid.days.filter((el) => !otherMonth(el)), Number);
+      return {
+        mode: grid.mode,
+        years: cells(grid.years, yearOf),
+        months: cells(grid.months, monthOf),
+        // 判断是不是日期表看全部格子（今天以后、上下月的灰格也算）；能点的只有本月可选的。
+        dayCells: grid.days.length,
+        // 8. 用 aria-disabled / disabled 属性标出的不可选日期也不点。
+        days: days.filter((cell) => !cell.disabled),
+        // 本月标成选中的日子。
+        picked: days.filter((cell) => pickedCell(cell.node)).map((cell) => cell.value),
+        headYear: headYear ? yearOf(headYear.textContent) : headBoth?.y || 0,
+        headYearNode: headYear || null,
+        hasYearRange,
+        headMonth: headMonth ? monthOf(headMonth.textContent) : headBoth?.m || 0,
+        headMonthNode: headMonth || null,
+        // 格子以外的字（标题、按钮）：年月认不出时，拿它看日历有没有动。
+        head: headings.map((el) => trim(el.textContent)).join("|"),
+        button: (level, dir) => buttons.find((button) => button.level === level && button.dir === dir)?.el || null,
+        input
+      };
+    }
+    function coverOf(trigger, info) {
+      const doc = trigger.ownerDocument;
+      if (typeof doc.elementFromPoint !== "function") return null;
+      const r = trigger.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return null;
+      const top = doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!top || top === trigger || trigger.contains(top) || top.contains(trigger)) return null;
+      let scope3 = info.root;
+      for (let depth = 0; depth < 3 && scope3.parentElement; depth += 1) scope3 = scope3.parentElement;
+      if (!scope3.contains(top) || top.closest('input, textarea, select, button, a[href], [role="button"]') || trim(top.textContent)) return null;
+      return top;
+    }
+    function calendarNear(info, h) {
+      const doc = info.el.ownerDocument, c = info.root.getBoundingClientRect();
+      const near = (r) => r.right > c.left - 16 && r.left < c.right + 16 && r.top <= c.bottom + 60 && r.bottom >= c.top - 60;
+      if (info.library === "iview") {
+        const shownPanel = (node) => h.visible(node) && Boolean(node.querySelector(".ivu-picker-panel-body-wrapper .ivu-date-picker-header"));
+        const local = Array.from(info.root.querySelectorAll(".ivu-select-dropdown")).filter((node) => node.closest(IVIEW_DATE_PICKER) === info.root && shownPanel(node));
+        if (local.length) return local.length === 1 ? local[0] : null;
+        const transferred = Array.from(doc.querySelectorAll(IVIEW_DATE_TRANSFER)).filter((node) => {
+          if (node.closest(IVIEW_DATE_PICKER) || !shownPanel(node) || staleLayer(node, info)) return false;
+          const rect = node.getBoundingClientRect();
+          return c.width > 0 && rect.width > 0 && near(rect);
+        });
+        return transferred.length === 1 ? transferred[0] : null;
+      }
+      const found = Array.from(doc.querySelectorAll("[class]")).filter((el) => CALENDAR_CLASS.test(String(el.getAttribute("class"))) && h.visible(el) && !el.contains(info.root) && (!info.root.contains(el) || innerPopup(el, info.root, info.el)) && !staleLayer(el, info));
+      const outermost = (panels) => panels.filter((el) => !panels.some((other) => other !== el && other.contains(el)));
+      const isNear = (el) => near(el.getBoundingClientRect());
+      const marked = [], unmarked = [];
+      for (const el of found) (el.querySelector(CALENDAR_CELL) ? marked : unmarked).push(el);
+      const known = outermost(marked).filter(isNear);
+      const nearby = known.length ? known : outermost(unmarked.filter((el) => isNear(el) && calendarView(el, h).mode));
+      return nearby.length === 1 ? nearby[0] : null;
+    }
+    async function pickIviewDate(ctx, raw, h, info, state) {
+      const doc = info.el.ownerDocument;
+      info.before = ctx.popupsBeforeFocus || shownLayers(doc, h.visible);
+      ctx.observed = { ...ctx.observed, library: "iview" };
+      const started = Date.now(), alreadyOpen = calendarNear(info, h);
+      if (!alreadyOpen) {
+        const reason = h.click(info.el, ctx);
+        if (reason) return { reason };
+      }
+      const opened = await h.waitUntil(ctx, doc.documentElement, () => calendarNear(info, h), Boolean);
+      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+      const layer = opened.value;
+      state.openMs = alreadyOpen ? 0 : Date.now() - started;
+      ctx.observed.popupRole = "calendar";
+      const range = layer.querySelector(".ivu-date-picker-with-range");
+      if (range && info.before.has(layer)) return { reason: "ambiguous_popup" };
+      ctx.popup = layer;
+      info.popup = layer;
+      if (layer.querySelector(".ivu-picker-confirm, .ivu-picker-panel-body-time")) return { reason: "unsupported_control" };
+      if (!range) {
+        const date = h.helpers.rangeDateValue(raw, dateHint(ctx));
+        if (h.helpers.rangeDateParts(date)) return { reason: "unsupported_control" };
+        return await pickDate(ctx, date, h, layer, info);
+      }
+      const outcome = await pickIviewRange(ctx, raw, h, layer, info);
+      if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, info.el, info.root, layer, h);
+      return outcome;
+    }
+    async function pickIviewRange(ctx, raw, h, layer, info) {
+      const parts = h.helpers.rangeDateParts(raw);
+      if (!parts) return { reason: "unsupported_control" };
+      const want = parts.map((part) => dateTarget(part, h.helpers));
+      if (want.some((part) => !part?.m || part.y < 1900 || part.y > 2100 || new Date(part.y, part.m - 1, part.d ?? 1).getMonth() !== part.m - 1)) return { reason: "invalid_date" };
+      const expected = want.map(({ y, m, d }) => `${y}-${pad2(m)}-${pad2(d || 1)}`);
+      if (expected[0] > expected[1]) return { reason: "invalid_date" };
+      const panelsOf = (popup, host2) => {
+        const range = popup.querySelector(".ivu-picker-panel-body-wrapper.ivu-date-picker-with-range");
+        const panels = Array.from(range?.querySelectorAll(".ivu-picker-panel-content-left, .ivu-picker-panel-content-right") || []).filter(host2.visible);
+        return panels.length === 2 && panels[0].matches(".ivu-picker-panel-content-left") && panels[1].matches(".ivu-picker-panel-content-right") ? panels : null;
+      };
+      const chosen = await clickRange(ctx, want, h, layer, { panelsOf, dateOnly: true });
+      if (chosen.reason) return chosen;
+      const accepted = () => {
+        const displayed = h.helpers.rangeDateParts(info.el.value);
+        return displayed?.every((value, index) => shownDate(value, "date") === expected[index]) && !calendarNear(info, h);
+      };
+      const done = await h.waitUntil(ctx, info.el.ownerDocument.documentElement, accepted, Boolean);
+      return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted, dayDefaulted: want.some((date) => !date.d) };
+    }
+    function bossCalendar(info, h) {
+      const local = Array.from(info.root.querySelectorAll(BOSS_CALENDAR)).filter(h.visible);
+      if (local.length) return local.length === 1 ? local[0] : null;
+      const a = info.el.getBoundingClientRect();
+      const near = Array.from(info.el.ownerDocument.querySelectorAll(BOSS_CALENDAR)).filter((node) => {
+        if (!h.visible(node) || staleLayer(node, info) || node.closest(".ui-date-editor")) return false;
+        const b = node.getBoundingClientRect();
+        if (a.width <= 0 || b.width <= 0) return false;
+        const alignedX = a.left < b.right && a.right > b.left;
+        const alignedY = a.top < b.bottom && a.bottom > b.top;
+        return alignedX && Math.min(Math.abs(a.bottom - b.top), Math.abs(a.top - b.bottom)) <= 24 || alignedY && Math.min(Math.abs(a.right - b.left), Math.abs(a.left - b.right)) <= 24;
+      });
+      return near.length === 1 ? near[0] : null;
+    }
+    async function pickBossDate(ctx, raw, h) {
+      const el = ctx.el;
+      const root = isBossCampus(el.ownerDocument?.location?.hostname) ? el.closest(".ui-date-editor-date, .ui-date-editor-month") : null;
+      if (!root) return { reason: "unsupported_control" };
+      const info = { el, root, library: "boss-date", before: ctx.popupsBeforeFocus || shownLayers(el.ownerDocument, h.visible) };
+      if (!bossCalendar(info, h)) {
+        const reason = h.click(el, ctx);
+        if (reason) return { reason };
+        const stopped = h.stop(ctx, true);
+        if (stopped) return { reason: stopped };
+        h.focus(el);
+      }
+      const opened = await h.waitUntil(ctx, el.ownerDocument.documentElement, () => bossCalendar(info, h), Boolean, 1500);
+      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+      const layer = opened.value;
+      const outcome = await pickDate(ctx, raw, h, layer, info);
+      if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, el, root, layer, h);
+      return outcome;
+    }
+    const PERIOD_ROOT = ".ant-date-picker-period-month";
+    const periodLabels = (root) => Array.from(root?.querySelectorAll?.(antd(root, ".ant-date-picker-period-month-label")) || []).filter((label) => label.parentElement === root);
+    const periodText = (label) => {
+      const text = trim(label?.textContent).replace(/\s+/g, "");
+      return /^\d{4}-\d{2}$/.test(text) ? text : "";
+    };
+    function periodRoot(entry) {
+      const root = entry?.root;
+      return root?.matches?.(antd(root, PERIOD_ROOT)) && periodLabels(root).length === 2 ? root : null;
+    }
+    function periodShown(entry) {
+      const root = periodRoot(entry);
+      return root ? periodText(periodLabels(root)[(entry?.binding?.rangePart || entry?.rangePart) === "结束" ? 1 : 0]) : "";
+    }
+    async function pickPeriod(ctx, raw, h) {
+      const root = periodRoot(ctx.entry);
+      if (!root) return { reason: "unsupported_control" };
+      const doc = root.ownerDocument;
+      const label = (index) => periodLabels(periodRoot(ctx.entry) || root)[index];
+      const own = (ctx.entry.binding?.rangePart || ctx.entry.rangePart) === "结束" ? 1 : 0, other = 1 - own;
+      const part = (index) => index ? "结束" : "开始";
+      const month = (text, index) => {
+        const one = h.helpers.rangeDateValue?.(String(text ?? ""), part(index)) ?? text;
+        const value = h.helpers.normalizeDateValue?.(String(one ?? "").trim(), "month") ?? "";
+        return /^\d{4}-\d{2}$/.test(value) ? value : "";
+      };
+      const want = [];
+      want[own] = month(raw, own);
+      if (!want[own]) return { reason: isPresentDate(h.helpers.rangeDateValue?.(String(raw ?? ""), part(own)) ?? raw) ? "no_option_match" : "invalid_date" };
+      const partner = ctx.options.range?.entry?.root === root ? ctx.options.range : null;
+      want[other] = partner?.value != null ? month(partner.value, other) : month(raw, other) !== want[own] ? month(raw, other) : "";
+      if (want[0] && want[1] && want[0] > want[1]) return { reason: "invalid_date" };
+      const panels = () => Array.from(doc.querySelectorAll(antd(doc, ".ant-date-picker-dropdown"))).filter((layer) => h.visible(layer) && layer.querySelector(antd(layer, ".ant-date-picker-period-month-panel")));
+      const lists = (layer) => Array.from(layer.querySelectorAll(antd(layer, ".ant-date-picker-period-month-panel-list")));
+      const itemIn = (list, text) => Array.from(list?.querySelectorAll(antd(list, ".ant-date-picker-period-month-panel-list-item")) || []).filter((item) => trim(item.textContent) === text);
+      ctx.observed = { ...ctx.observed, popupRole: "calendar" };
+      const failWith = async (reason) => {
+        if (!h.stop(ctx)) for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
+        return { reason };
+      };
+      let autoOpened = null, pickedStart = false;
+      for (const index of [0, 1]) {
+        if (!want[index] || periodText(label(index)) === want[index]) {
+          autoOpened = null;
+          continue;
+        }
+        let layer = autoOpened && autoOpened.isConnected && h.visible(autoOpened) ? autoOpened : null;
+        if (!layer && index === 1 && pickedStart && panels().length === 1) layer = panels()[0];
+        if (!layer) {
+          const before = new Set(panels());
+          const reason2 = h.click(label(index), ctx);
+          if (reason2) return { reason: reason2 };
+          const opened = await h.waitUntil(ctx, doc.documentElement, () => {
+            const fresh = panels().filter((item) => !before.has(item));
+            return fresh.length === 1 ? fresh[0] : null;
+          }, Boolean, 1500);
+          if (opened.reason) return await failWith(opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason);
+          layer = opened.value;
+        }
+        ctx.popup = layer;
+        const [year, mm] = want[index].split("-");
+        const years = itemIn(lists(layer)[0], year);
+        if (years.length !== 1) {
+          await leaveCalendar(ctx, ctx.el, root, layer, h);
+          return { reason: "no_option_match" };
+        }
+        years[0].scrollIntoView?.({ block: "nearest" });
+        let reason = h.click(years[0], ctx, true);
+        if (reason) return await failWith(reason);
+        const months = await h.waitUntil(ctx, doc.documentElement, () => {
+          const found = itemIn(lists(layer)[1], mm);
+          return found.length === 1 ? found[0] : null;
+        }, Boolean, 1500);
+        if (months.reason) {
+          await leaveCalendar(ctx, ctx.el, root, layer, h);
+          return { reason: months.reason === "verification_timeout" ? "no_option_match" : months.reason };
+        }
+        months.value.scrollIntoView?.({ block: "nearest" });
+        reason = h.click(months.value, ctx, true);
+        if (reason) return await failWith(reason);
+        const shown2 = await h.waitUntil(ctx, doc.documentElement, () => periodText(label(index)) === want[index], Boolean, 1500);
+        if (shown2.reason) return await failWith(shown2.reason === "verification_timeout" ? "selection_not_committed" : shown2.reason);
+        if (index === 0) pickedStart = true;
+        const pickedAt = Date.now();
+        const next = index === 0 ? await h.waitUntil(ctx, doc.documentElement, () => {
+          const open = panels();
+          return Date.now() - pickedAt >= 200 && open.length === 1 ? open[0] : null;
+        }, Boolean, 600) : { reason: "none" };
+        autoOpened = next.reason ? null : next.value;
+      }
+      for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
+      return { accepted: () => periodText(label(own)) === want[own] };
+    }
+    async function pickPresent(ctx, h, layer, info) {
+      const marks = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && isPresentDate(el.textContent) && !Array.from(el.children).some((child) => isPresentDate(child.textContent)));
+      if (marks.length !== 1) return { reason: "no_option_match" };
+      const target = marks[0].closest("label") || marks[0];
+      const reason = h.click(optionTarget(target), ctx, true);
+      if (reason) return { reason };
+      const accepted = () => info.library === "boss-date" ? isPresentDate(info.el.value) && (!layer.isConnected || !h.visible(layer)) : (selectedTexts(info) || []).some(isPresentDate) || isChecked(target);
+      const done = await h.waitUntil(ctx, info.el.ownerDocument.documentElement, accepted, Boolean);
+      return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
+    }
+    async function pickDate(ctx, raw, h, layer, info) {
+      const doc = info.el.ownerDocument;
+      ctx.observed = { ...ctx.observed, popupRole: "calendar" };
+      info.popup = layer;
+      ctx.popup = layer;
+      const current = () => {
+        if (info.library !== "boss-date" && layer.isConnected && h.visible(layer)) return layer;
+        const again = info.library === "boss-date" ? bossCalendar(info, h) : info.library === "fusion" ? fusionDatePanel(info, h) : calendarNear(info, h);
+        if (again) {
+          layer = again;
+          info.popup = again;
+          ctx.popup = again;
+        }
+        return again;
+      };
+      raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
+      if (isPresentDate(raw)) return pickPresent(ctx, h, layer, info);
+      const target = dateTarget(raw, h.helpers);
+      if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
+      let emptySince, sawContent = false;
+      const ready = (view2) => {
+        if (view2?.mode) return true;
+        if (info.library !== "generic" || sawContent) return false;
+        if (!view2) {
+          emptySince = void 0;
+          return false;
+        }
+        if (view2.headYear || view2.headMonth || view2.hasYearRange || view2.dayCells || view2.months.length || view2.years.length) {
+          sawContent = true;
+          return false;
+        }
+        emptySince ??= Date.now();
+        return Date.now() - emptySince >= 500;
+      };
+      const shown2 = await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), ready, 1500);
+      if (shown2.reason) return { reason: shown2.reason === "verification_timeout" ? "unsupported_control" : shown2.reason };
+      let view = shown2.value;
+      const mode = view.mode;
+      if (!mode) return { reason: "unsupported_control" };
+      if (mode !== "year" && !target.m) return { reason: "invalid_date" };
+      const dayDefaulted = mode === "date" && !target.d;
+      const want = { ...target, d: target.d || 1 };
+      const expected = mode === "date" ? `${want.y}-${pad2(want.m)}-${pad2(want.d)}` : mode === "month" ? `${want.y}-${pad2(want.m)}` : String(want.y);
+      const preciseCells = info.library === "boss-date" || info.library === "iview";
+      const numeric = (text) => h.helpers.numericDateText?.(text) ?? text;
+      const read = (text) => shownDate(numeric(text), mode);
+      const accepted = () => info.library === "boss-date" ? read(info.el.value) === expected && (!layer.isConnected || !h.visible(layer)) : info.library === "iview" ? read(info.el.value) === expected && !current() : info.library === "fusion" ? read(info.el.value) === expected && fusionLayerClosed(layer, h) : (selectedTexts(info) || []).some((text) => read(text) === expected) || info.el.tagName === "INPUT" && read(info.el.value) === expected;
+      ctx.observed = { ...ctx.observed, calendarMode: mode };
+      const shownNow = () => info.library === "boss-date" ? info.el.value : [...selectedTexts(info) || [], info.el.tagName === "INPUT" ? info.el.value : ""].map(numeric).join(" ");
+      const original = read(shownNow());
+      const missed = () => {
+        const now = read(shownNow());
+        if (now && now !== expected && now !== original) ctx.observed = { ...ctx.observed, after: "other" };
+        return { reason: "selection_not_committed" };
+      };
+      if (mode === "date" && view.input && !ctx.noCalendarTyping) {
+        const input = view.input, sep = input.value.includes("/") ? "/" : "-";
+        const reason = h.stop(ctx, true);
+        if (reason) return { reason };
+        const face = (seen) => `${seen.head}|${seen.picked.join(",")}`, untyped = face(view);
+        h.write(input, [want.y, pad2(want.m), pad2(want.d)].join(sep), ctx);
+        h.input(input);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const caughtUp = (seen) => {
+          if (!seen) return false;
+          if (seen.headYear && seen.headYear !== want.y || seen.headMonth && seen.headMonth !== want.m) return false;
+          if (seen.picked.length && seen.headYear && seen.headMonth) return seen.picked.includes(want.d);
+          return face(seen) !== untyped && (!seen.picked.length || seen.picked.includes(want.d));
+        };
+        const followsTyping = Array.from(input.classList).some((token) => {
+          const prefix = /^([A-Za-z][\w-]*)-calendar-input$/.exec(token)?.[1];
+          return Boolean(prefix && input.closest(`.${prefix}-calendar`));
+        });
+        const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h), caughtUp, TYPED_DATE_MS) : {};
+        if (caught.reason && caught.reason !== "verification_timeout") return { reason: caught.reason };
+        const stopped = h.stop(ctx, true);
+        if (stopped) return { reason: stopped };
+        const still = caught.reason ? current() && calendarView(layer, h) : null;
+        if (!caught.reason || !(still && (still.headYear && still.headMonth || still.picked.length))) {
+          const View = doc.defaultView;
+          if (input.isConnected) for (const type of ["keydown", "keypress", "keyup"]) input.dispatchEvent(new View.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+          const typed = await h.waitUntil(ctx, doc.documentElement, () => accepted() && !current(), Boolean, 600);
+          if (!typed.reason) return { accepted, dayDefaulted, typedDate: true };
+          if (typed.reason !== "verification_timeout") return { reason: typed.reason };
+        }
+        if (!current()) return missed();
+      }
+      for (let step = 0; step < 40; step++) {
+        if (!current()) return missed();
+        view = calendarView(layer, h);
+        let node = null, last = false;
+        if (view.mode === "date") {
+          if (view.headYear === want.y && view.headMonth === want.m) {
+            const hits = view.days.filter((cell) => cell.value === want.d);
+            node = hits.length === 1 ? hits[0].node : null;
+            last = true;
+          } else if (view.headYearNode && view.headYear !== want.y) node = view.headYearNode;
+          else node = view.button("month", want.y * 12 + want.m < view.headYear * 12 + view.headMonth ? -1 : 1) || view.headMonthNode || view.headYearNode;
+        } else if (view.mode === "month") {
+          if (!view.headYear || view.headYear === want.y) {
+            const hits = view.months.filter((cell) => cell.value === want.m && (!preciseCells || !cell.disabled));
+            node = hits.length === 1 ? hits[0].node : null;
+            last = mode === "month";
+          } else node = view.button("year", want.y < view.headYear ? -1 : 1) || view.headYearNode;
+        } else if (view.mode === "year") {
+          const hits = view.years.filter((cell) => cell.value === want.y);
+          if (hits.length === 1 && (!preciseCells || !hits[0].disabled)) {
+            node = hits[0].node;
+            last = mode === "year";
+          } else if (!hits.length) node = view.button("year", want.y < Math.min(...view.years.map((cell) => cell.value)) ? -1 : 1);
+        }
+        if (!node) return { reason: "no_option_match" };
+        const looks = () => {
+          if (!current()) return null;
+          const seen = calendarView(layer, h);
+          return [
+            seen.dayCells,
+            seen.months.length,
+            seen.years.length,
+            seen.headYear,
+            seen.headMonth,
+            seen.days.map((cell) => cell.value).join(","),
+            seen.years.map((cell) => cell.value).join(",")
+          ].join("|");
+        };
+        const before = looks();
+        const reason = h.click(node, ctx, last);
+        if (reason) return { reason };
+        if (last) break;
+        const moved = await h.waitUntil(ctx, doc.documentElement, looks, (seen) => seen !== null && seen !== before, 1e3);
+        if (moved.reason) return moved.reason === "verification_timeout" ? missed() : { reason: moved.reason };
+      }
+      if (info.library === "fusion" && !fusionLayerClosed(layer, h)) {
+        const readyConfirm = await h.waitUntil(ctx, doc.documentElement, () => accepted() || fusionConfirmButton(layer, h), Boolean, 200);
+        if (readyConfirm.reason && readyConfirm.reason !== "verification_timeout") return { reason: readyConfirm.reason };
+        const confirm = !accepted() && !fusionLayerClosed(layer, h) ? fusionConfirmButton(layer, h) : null;
+        if (confirm) {
+          const why = h.click(confirm, ctx, true);
+          if (why) return { reason: why };
+        }
+      }
+      const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
+      if (done.reason) return done.reason === "verification_timeout" ? missed() : { reason: done.reason };
+      return { accepted, dayDefaulted };
+    }
+    const FUSION_DATE_PANELS = ".next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body";
+    function fusionDatePanel(info, h) {
+      const doc = info.el.ownerDocument;
+      const layers = Array.from(doc.querySelectorAll(FUSION_DATE_PANELS)).filter((node) => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info));
+      const outer = layers.filter((node) => !layers.some((other) => other !== node && other.contains(node)));
+      if (outer.length === 1) return outer[0];
+      if (outer.length > 1) return null;
+      const overlays = Array.from(doc.querySelectorAll(".next-overlay-inner, .next-overlay-wrapper")).filter((node) => h.visible(node) && !fusionOverlayClosing(node) && !staleLayer(node, info) && !node.contains(info.root) && Boolean(node.querySelector(".next-calendar, .next-calendar2, .next-date-picker-panel-input, .next-month-picker-panel-input, .next-year-picker-panel-input, .next-range-picker-panel-input, .next-date-picker2-panel-input, .next-range-picker2-panel-input")));
+      const outerOverlays = overlays.filter((node) => !overlays.some((other) => other !== node && other.contains(node)));
+      return outerOverlays.length === 1 ? outerOverlays[0] : null;
+    }
+    function fusionConfirmButton(layer, h) {
+      const footer = layer.querySelector(".next-date-picker-panel-footer, .next-range-picker-panel-footer, .next-date-picker2-footer, .next-range-picker2-footer");
+      if (!footer || !h.visible(footer)) return null;
+      const buttons = Array.from(footer.querySelectorAll('button, [role="button"]')).filter((btn) => h.visible(btn) && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" && CONFIRM_TEXT.test(trim(btn.textContent).replace(/\s/g, "")));
+      return buttons.length === 1 ? buttons[0] : null;
+    }
+    function fusionDateMode(root, layer, placeholder = "", hintMode = "") {
+      const ph = String(placeholder || "").trim();
+      if (/^y{4}\s*[-/.]\s*m{1,2}\s*[-/.]\s*d{1,2}$/i.test(ph)) return "date";
+      if (/^y{4}\s*[-/.]\s*m{1,2}$/i.test(ph)) return "month";
+      if (/^y{4}$/i.test(ph)) return "year";
+      const hasShown = (selector) => Boolean(layer && Array.from(layer.querySelectorAll(selector)).some(shown));
+      if (hintMode === "year" || root?.matches?.(".next-year-picker, .next-date-picker2-year") || layer?.matches?.(".next-year-picker-body, .next-year-picker-panel") || hasShown(".next-calendar2-panel-year")) return "year";
+      if (hintMode === "month" || root?.matches?.(".next-month-picker, .next-date-picker2-month") || layer?.matches?.(".next-month-picker-body, .next-month-picker-panel") || hasShown(".next-calendar2-panel-month")) return "month";
+      if (/选择?年(?:份)?$|^\s*year\s*$/i.test(ph)) return "year";
+      if (/选择?月(?:份)?$|年月|^\s*month\s*$/i.test(ph)) return "month";
+      return "date";
+    }
+    function formatFusionDate(date, mode, placeholder = "") {
+      const ph = String(placeholder || "");
+      const sep = ph.includes("/") ? "/" : ph.includes(".") ? "." : "-";
+      if (mode === "year") return String(date.y);
+      if (mode === "month") return `${date.y}${sep}${pad2(date.m)}`;
+      return `${date.y}${sep}${pad2(date.m)}${sep}${pad2(date.d || 1)}`;
+    }
+    function pressEnter(input) {
+      const View = input?.ownerDocument?.defaultView;
+      if (!View?.KeyboardEvent) return;
+      for (const type of ["keydown", "keypress", "keyup"]) {
+        input.dispatchEvent(new View.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+    }
+    function ensureFocus(el, h) {
+      let entered = false;
+      const seen = () => {
+        entered = true;
+      };
+      el.addEventListener("focusin", seen, true);
+      try {
+        h.focus(el);
+      } finally {
+        el.removeEventListener("focusin", seen, true);
+      }
+      const View = el.ownerDocument?.defaultView;
+      if (!entered && View?.FocusEvent) {
+        el.dispatchEvent(new View.FocusEvent("focus"));
+        el.dispatchEvent(new View.FocusEvent("focusin", { bubbles: true }));
+      }
+    }
+    function ensureBlur(el, h) {
+      let left = false;
+      const seen = () => {
+        left = true;
+      };
+      el.addEventListener("focusout", seen, true);
+      try {
+        h.blur(el);
+      } finally {
+        el.removeEventListener("focusout", seen, true);
+      }
+      const View = el.ownerDocument?.defaultView;
+      if (!left && View?.FocusEvent) {
+        el.dispatchEvent(new View.FocusEvent("blur"));
+        el.dispatchEvent(new View.FocusEvent("focusout", { bubbles: true }));
+      }
+    }
+    const fusionYield = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function typeFusionPanelInput(ctx, input, formatted, h, { clickFirst = true, blurAfter = true } = {}) {
+      const stopped = h.stop(ctx, true);
+      if (stopped) return stopped;
+      if (clickFirst) {
+        const clicked = h.click(input, ctx);
+        if (clicked) return clicked;
+      }
+      if (!input.isConnected) return "element_disconnected";
+      ensureFocus(input, h);
+      await fusionYield(30);
+      const afterFocus = h.stop(ctx, true);
+      if (afterFocus) return afterFocus;
+      if (!input.isConnected) return "element_disconnected";
+      h.write(input, formatted, ctx);
+      h.input(input);
+      await fusionYield(30);
+      const afterWrite = h.stop(ctx, true);
+      if (afterWrite) return afterWrite;
+      if (input.isConnected && !fusionOverlayClosing(input) && trim(input.value) !== trim(formatted)) {
+        ensureFocus(input, h);
+        await fusionYield(30);
+        const afterRetryFocus = h.stop(ctx, true);
+        if (afterRetryFocus) return afterRetryFocus;
+        if (!input.isConnected) return "element_disconnected";
+        h.write(input, formatted, ctx);
+        h.input(input);
+        await fusionYield(30);
+        const afterRetryWrite = h.stop(ctx, true);
+        if (afterRetryWrite) return afterRetryWrite;
+      }
+      if (input.isConnected && !fusionOverlayClosing(input)) {
+        pressEnter(input);
+        await fusionYield(30);
+      }
+      const afterEnter = h.stop(ctx, true);
+      if (afterEnter) return afterEnter;
+      if (blurAfter && input.isConnected && h.visible(input) && !fusionOverlayClosing(input)) {
+        const active = input.ownerDocument.activeElement;
+        const movedToSibling = active && active !== input && Boolean(active.closest?.(".next-range-picker-panel-input"));
+        if (!movedToSibling) {
+          ensureBlur(input, h);
+          await fusionYield(30);
+        }
+      }
+      return h.stop(ctx, true);
+    }
+    async function pickFusionDate(ctx, raw, h) {
+      const el = ctx.el, doc = el.ownerDocument, root = ctx.entry.root;
+      raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
+      if (isPresentDate(raw)) return { reason: "no_option_match" };
+      const target = dateTarget(raw, h.helpers);
+      if (!target || target.y < 1900 || target.y > 2100) return { reason: "invalid_date" };
+      const info = { el, root, library: "fusion", before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
+      let layer = fusionDatePanel(info, h);
+      if (!layer) {
+        const reason = h.click(el, ctx);
+        if (reason) return { reason };
+        const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
+        if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+        layer = opened.value;
+      }
+      ctx.observed = { ...ctx.observed, library: "fusion", popupRole: "calendar" };
+      ctx.popup = layer;
+      info.popup = layer;
+      const closed = () => fusionLayerClosed(layer, h);
+      const cleanup = async (outcome2) => {
+        if (outcome2.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, el, root, layer, h);
+        return outcome2;
+      };
+      if (Array.from(layer.querySelectorAll(".next-time-picker-panel, .next-date-picker-panel-input-time")).some(h.visible)) {
+        return cleanup({ reason: "unsupported_control" });
+      }
+      const panelInput = Array.from(layer.querySelectorAll(".next-date-picker-panel-input input, .next-month-picker-panel-input input, .next-year-picker-panel-input input")).find((node) => h.visible(node) && !node.readOnly && !node.disabled);
+      if (panelInput) {
+        const ph = panelInput.getAttribute("placeholder") || "";
+        const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
+        if (mode !== "year" && !target.m) return cleanup({ reason: "invalid_date" });
+        const formatted = formatFusionDate(target, mode, ph);
+        const expected = mode === "year" ? String(target.y) : mode === "month" ? `${target.y}-${pad2(target.m)}` : `${target.y}-${pad2(target.m)}-${pad2(target.d || 1)}`;
+        const dayDefaulted = mode === "date" && !target.d;
+        const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
+        if (err) return cleanup({ reason: err });
+        const read = (text) => shownDate(h.helpers.numericDateText?.(text) ?? text, mode);
+        const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h) || read(el.value) === expected, Boolean, 300);
+        if (ready.reason && ready.reason !== "verification_timeout") return cleanup({ reason: ready.reason });
+        if (!closed()) {
+          const confirm = fusionConfirmButton(layer, h);
+          if (confirm) {
+            const why = h.click(confirm, ctx, true);
+            if (why) return cleanup({ reason: why });
+          } else if (read(el.value) === expected) {
+            await leaveCalendar(ctx, panelInput.isConnected ? panelInput : el, root, layer, h);
+          }
+        }
+        const done = await h.waitUntil(ctx, doc.documentElement, () => read(el.value) === expected && closed(), Boolean);
+        if (done.reason) return cleanup({ reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason });
+        return { accepted: () => read(el.value) === expected, expected, mode, dayDefaulted };
+      }
+      const outcome = await pickDate(ctx, raw, h, layer, info);
+      return cleanup(outcome);
+    }
+    async function pickFusionRange(ctx, want, boxes, h) {
+      const doc = ctx.el.ownerDocument, root = ctx.entry.root;
+      const info = { el: boxes[0], root, library: "fusion", before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
+      let layer = fusionDatePanel(info, h);
+      if (!layer) {
+        const reason = h.click(boxes[0], ctx);
+        if (reason) return { reason };
+        const opened = await h.waitUntil(ctx, doc.documentElement, () => fusionDatePanel(info, h), Boolean, 1500);
+        if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+        layer = opened.value;
+      }
+      ctx.observed = { ...ctx.observed, library: "fusion", popupRole: "calendar" };
+      ctx.popup = layer;
+      info.popup = layer;
+      const closed = () => fusionLayerClosed(layer, h);
+      const cleanup = async (outcome2) => {
+        if (outcome2.reason && !h.stop(ctx) && !closed()) await leaveCalendar(ctx, boxes[0], root, layer, h);
+        return outcome2;
+      };
+      if (Array.from(layer.querySelectorAll(".next-time-picker-panel, .next-range-picker-panel-input-start-time, .next-range-picker-panel-input-end-time")).some(h.visible)) {
+        return cleanup({ reason: "unsupported_control" });
+      }
+      const rangePanelInput = (index) => {
+        const specific = layer.querySelector(index === 0 ? ".next-range-picker-panel-input-start-date input" : ".next-range-picker-panel-input-end-date input");
+        if (specific && h.visible(specific) && !specific.readOnly && !specific.disabled) return specific;
+        const inputs = Array.from(layer.querySelectorAll(".next-range-picker-panel-input input")).filter((node) => h.visible(node) && !node.readOnly && !node.disabled);
+        return inputs.length === 2 ? inputs[index] : null;
+      };
+      if (rangePanelInput(0) && rangePanelInput(1)) {
+        const modes = ["date", "date"];
+        for (let i = 0; i < 2; i += 1) {
+          const panelInput = rangePanelInput(i);
+          if (!panelInput) return cleanup({ reason: "element_disconnected" });
+          const ph = panelInput.getAttribute("placeholder") || "";
+          const mode = fusionDateMode(root, layer, ph, ctx.entry.pickerInputType);
+          modes[i] = mode;
+          const formatted = formatFusionDate(want[i], mode, ph);
+          const err = await typeFusionPanelInput(ctx, panelInput, formatted, h);
+          if (err) return cleanup({ reason: err });
+        }
+        const matchesEnd = (index) => {
+          const mode = modes[index];
+          const date = want[index];
+          const expected = mode === "year" ? String(date.y) : mode === "month" ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
+          return shownDate(h.helpers.numericDateText?.(boxes[index].value) ?? boxes[index].value, mode) === expected;
+        };
+        const ready = await h.waitUntil(ctx, doc.documentElement, () => closed() || fusionConfirmButton(layer, h), Boolean, 400);
+        if (ready.reason && ready.reason !== "verification_timeout") return cleanup({ reason: ready.reason });
+        if (!closed()) {
+          const confirm = fusionConfirmButton(layer, h);
+          if (confirm) {
+            const why = h.click(confirm, ctx, true);
+            if (why) return cleanup({ reason: why });
+          } else if (matchesEnd(0) && matchesEnd(1)) {
+            await leaveCalendar(ctx, boxes[0], root, layer, h);
+          }
+        }
+        const done = await h.waitUntil(ctx, doc.documentElement, closed, Boolean);
+        if (done.reason) return cleanup({ reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason });
+        if (!matchesEnd(0) || !matchesEnd(1)) {
+          const settled = await h.waitUntil(ctx, doc.documentElement, () => matchesEnd(0) && matchesEnd(1), Boolean, 100);
+          if (settled.reason) return cleanup({ reason: settled.reason === "verification_timeout" ? "selection_not_committed" : settled.reason });
+        }
+        return {};
+      }
+      let outcome;
+      try {
+        outcome = await clickRange(ctx, want, h, layer, { confirmOf: fusionConfirmButton });
+      } catch {
+        outcome = { reason: "operation_failed" };
+      }
+      return cleanup(outcome);
+    }
+    function rangePanels(layer, h) {
+      const tables = Array.from(layer.querySelectorAll("table")).filter((table) => h.visible(table));
+      if (tables.length !== 2) return null;
+      const panelOf = (table, other) => {
+        let node = table;
+        while (node.parentElement && node.parentElement !== layer && !node.parentElement.contains(other)) node = node.parentElement;
+        return node;
+      };
+      return [panelOf(tables[0], tables[1]), panelOf(tables[1], tables[0])];
+    }
+    async function pickRange(ctx, want, boxes, h) {
+      const doc = ctx.el.ownerDocument;
+      const info = { el: boxes[0], root: ctx.entry.root, before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
+      const reason = h.click(boxes[0], ctx);
+      if (reason) return { reason };
+      const opened = await h.waitUntil(ctx, doc.documentElement, () => calendarNear(info, h), Boolean, 1500);
+      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+      const layer = opened.value;
+      ctx.observed = { ...ctx.observed, library: "generic", popupRole: "calendar" };
+      let outcome;
+      try {
+        outcome = await clickRange(ctx, want, h, layer);
+      } catch {
+        outcome = { reason: "operation_failed" };
+      }
+      if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, boxes[0], ctx.entry.root, layer, h);
+      return outcome;
+    }
+    async function clickRange(ctx, want, h, layer, { panelsOf = rangePanels, dateOnly = false, confirmOf = null } = {}) {
+      const doc = ctx.el.ownerDocument;
+      const panels = () => layer.isConnected && h.visible(layer) ? panelsOf(layer, h) : null;
+      const views = () => panels()?.map((panel) => ({ panel, view: calendarView(panel, h) })) || null;
+      if (Array.from(layer.querySelectorAll('[class*="time-picker" i], [class*="time-header" i]')).some(h.visible)) return { reason: "unsupported_control" };
+      const ready = (seen) => Boolean(seen && (dateOnly ? seen.every(({ view }) => view.dayCells >= 28) : seen[0].view.dayCells >= 28 || seen[0].view.months.length >= 12));
+      const shown2 = await h.waitUntil(ctx, doc.documentElement, views, ready, 1500);
+      if (shown2.reason) return { reason: shown2.reason === "verification_timeout" ? "unsupported_control" : shown2.reason };
+      const mode = shown2.value[0].view.dayCells >= 28 ? "date" : "month";
+      const at = (view) => view?.headYear && (mode === "month" || view.headMonth) ? view.headYear * 12 + (mode === "month" ? 0 : view.headMonth) : 0;
+      const signature = () => (views() || []).map(({ view }) => at(view)).join("|");
+      for (const date of want) {
+        const goal = date.y * 12 + (mode === "month" ? 0 : date.m);
+        let target = null;
+        for (let step = 0; !target; step += 1) {
+          const seen = views();
+          if (!seen || seen.some(({ view }) => !at(view))) return { reason: "unsupported_control" };
+          target = seen.find(({ view }) => at(view) === goal) || null;
+          if (target) break;
+          if (step >= 60) return { reason: "no_option_match" };
+          const [left, right] = seen;
+          const dir = goal < at(left.view) ? -1 : 1;
+          const moving = dir < 0 || goal < at(right.view) ? left : right;
+          const diff = Math.abs(goal - at(moving.view));
+          const levels = mode === "month" ? ["year"] : diff >= 12 ? ["year", "month"] : ["month"];
+          const pick = (view) => levels.map((level) => view.button(level, dir)).find(Boolean);
+          const button = pick(moving.view) || pick(calendarView(layer, h));
+          if (!button) return { reason: "no_option_match" };
+          const before = signature();
+          const reason2 = h.click(button, ctx);
+          if (reason2) return { reason: reason2 };
+          const moved = await h.waitUntil(ctx, doc.documentElement, signature, (now) => Boolean(now) && now !== before, 1e3);
+          if (moved.reason) return { reason: moved.reason === "verification_timeout" ? "selection_not_committed" : moved.reason };
+        }
+        const hits = mode === "date" ? target.view.days.filter((cell) => cell.value === (date.d || 1)) : target.view.months.filter((cell) => cell.value === date.m);
+        if (hits.length !== 1) return { reason: "no_option_match" };
+        const reason = h.click(hits[0].node, ctx, true);
+        if (reason) return { reason };
+      }
+      if (confirmOf && !fusionLayerClosed(layer, h)) {
+        const ready2 = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h) || confirmOf(layer, h), Boolean, 200);
+        if (ready2.reason && ready2.reason !== "verification_timeout") return { reason: ready2.reason };
+        const confirm = !fusionLayerClosed(layer, h) ? confirmOf(layer, h) : null;
+        if (confirm) {
+          const why = h.click(confirm, ctx, true);
+          if (why) return { reason: why };
+        }
+      }
+      const closed = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h), Boolean);
+      return closed.reason ? { reason: closed.reason === "verification_timeout" ? "selection_not_committed" : closed.reason } : {};
+    }
+    async function leaveRange(ctx, boxes, h, before = /* @__PURE__ */ new Set()) {
+      const layer = calendarNear({ el: boxes[0], root: ctx.entry.root, before }, h);
+      if (layer && !h.stop(ctx)) await leaveCalendar(ctx, boxes[1], ctx.entry.root, layer, h);
+      return Boolean(layer?.isConnected && h.visible(layer));
+    }
+    async function leaveCalendar(ctx, el, root, layer, h) {
+      const doc = el.ownerDocument, gone = () => fusionLayerClosed(layer, h);
+      if (gone()) return;
+      const dialog = dialogOf(root);
+      if (dialog) {
+        const spot = pressSpot(root, dialog);
+        if (spot) press(spot);
+      } else {
+        el.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+        const left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
+        if (left.reason === "verification_timeout" && !gone() && !h.stop(ctx)) press(doc.body);
+      }
+      if (!h.stop(ctx)) await h.waitUntil(ctx, doc.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+    }
+    function optionSearchPlan(helpers, value, label, englishLevel) {
+      const terms = label && helpers.educationSearchTerms?.(label, value);
+      const education = Boolean(terms) || Boolean(label && helpers.isEducationLevelLabel?.(label));
+      if (terms) {
+        const text = String(value).trim();
+        const original = helpers.normalizeText(text.normalize("NFKC")) !== helpers.normalizeText(terms[0]) ? text : void 0;
+        return { queries: original ? [original, ...terms] : terms, original, education };
+      }
+      const first = helpers.optionSearchText?.(value) ?? value;
+      const alternate = englishLevel && helpers.englishLevelSearchAlternative?.(value);
+      return { queries: [first, alternate].filter(Boolean), education };
+    }
+    function hasOpenPopup(ctx, info, h, owned = ownedPopup(info, h.visible)) {
+      if (info.combo.getAttribute("aria-expanded") === "true" && (owned.popup || info.library === "boss")) return true;
+      if (info.library !== "element" || !ctx.popupsBeforeFocus) return false;
+      const added = popups(info.el.ownerDocument, h.visible).filter((node) => !ctx.popupsBeforeFocus.has(node) && !staleLayer(node, info));
+      return added.length === 1 && added[0].matches(".el-select__popper, .el-select-dropdown, .el-cascader__dropdown");
+    }
+    function clickTrigger(ctx, info, h) {
+      const trigger = info.cascade ? info.el : info.library === "antd" ? info.root.querySelector(antd(info.root, ".ant-select-selector, .ant-select-content, .ant-select-selection")) || info.root : info.library === "element" ? info.root.querySelector(".el-select__wrapper, .el-input") || info.root : info.library === "fusion" ? info.root.querySelector(".next-select-inner, .next-input") || info.root : info.library === "arco" ? info.root.querySelector(".arco-select-view") || info.root : info.combo;
+      if (info.library === "element" && !info.cascade) {
+        const MouseEventCtor = info.el.ownerDocument.defaultView?.MouseEvent;
+        if (typeof MouseEventCtor !== "function") return h.click(trigger, ctx);
+        for (const node of /* @__PURE__ */ new Set([info.root, trigger])) {
+          for (const type of ["mouseenter", "mouseover"]) {
+            const reason = h.stop(ctx, true);
+            if (reason) return reason;
+            node.dispatchEvent(new MouseEventCtor(type, { bubbles: type === "mouseover" }));
+          }
+        }
+        if (hasOpenPopup(ctx, info, h)) return "";
+      }
+      return h.click(info.library === "generic" ? coverOf(trigger, info) || trigger : trigger, ctx);
+    }
+    async function perform(ctx, raw, h, state) {
+      const info = describe(ctx.entry);
+      state.info = info;
+      const iviewPicker = ctx.kind === "date" && info.el?.closest(IVIEW_DATE_PICKER);
+      if (iviewPicker) {
+        info.root = iviewPicker;
+        info.library = "iview";
+        return await pickIviewDate(ctx, raw, h, info, state);
+      }
+      info.requireCommitSignal = info.library === "aria" && ctx.startedEditable;
+      info.requireCascadeSignal = info.library === "element" && info.cascade && ctx.startedEditable;
+      info.freeText = acceptsFreeText(ctx);
+      if (!info.root) return { reason: "unsupported_control" };
+      const englishLevel = !info.cascade && !info.freeText && h.helpers.isEnglishLevelLabel?.(ctx.entry?.binding?.label);
+      if (englishLevel && h.helpers.controlChoiceValue) raw = h.helpers.controlChoiceValue(ctx.entry.binding, [], raw);
+      if (info.multiple || ctx.hints.multiple === true) {
+        return info.multiple && !info.cascade && (["antd", "element", "fusion"].includes(info.library) || isUdSelect(info)) ? await pickMultiple(ctx, raw, h, info, state) : { reason: "unsupported_control" };
+      }
+      const regions = scope2.ResumeProRegions;
+      const wholeValue = Array.isArray(raw) ? raw.map(trim).join("/") : trim(raw);
+      let region = (info.cascade || info.library === "generic") && regions?.resolve ? regions.resolve(wholeValue) : null;
+      const namedParts = region ? region.path.filter((part) => !part.placeholder) : [];
+      const municipalityOnly = !info.cascade && namedParts.length === 1 && namedParts[0].level === 0 && Boolean(regions.resolve(`${namedParts[0].name}/市辖区`)) ? namedParts[0] : null;
+      if (region && !info.cascade && !municipalityOnly && namedParts.length < 2) region = null;
+      const elementRegion = region && info.cascade && info.library === "element";
+      if (info.library === "generic" && info.cascade && !region) return { reason: "unsupported_control" };
+      const desired = info.cascade ? Array.isArray(raw) ? raw.map(trim) : trim(raw).split(/\s*(?:\/|>|→)\s*/) : [trim(raw)];
+      const searchLabel = !info.cascade && !info.freeText ? ctx.entry?.binding?.label : void 0;
+      const mainland = !info.cascade && !info.freeText ? ctx.entry?.binding?.mainlandChina : void 0;
+      const searchPlan = (text) => {
+        if (info.freeText) return { queries: [text] };
+        if (mainland) return { queries: [.../* @__PURE__ */ new Set([text, "China", "中国", "大陆", "内地", "Mainland"])] };
+        return optionSearchPlan(h.helpers, text, searchLabel, englishLevel);
+      };
+      const sameText = (text, value) => h.helpers.isSameOptionText ? h.helpers.isSameOptionText(text, value, englishLevel) : h.helpers.normalizeText(text) === h.helpers.normalizeText(value);
+      const wantedIn = (list, level) => info.cascade || !h.helpers.controlChoiceValue ? desired[level] : h.helpers.controlChoiceValue(ctx.entry?.binding, list, desired[level]);
+      if (!desired.length || desired.length > 8 || desired.some((value) => !value)) return { reason: "no_option_match" };
+      const safeSearch = (input) => input?.tagName === "INPUT" && !input.readOnly && !input.disabled && ["text", "search", "email", "tel", "url"].includes(input.type);
+      state.safeSearch = safeSearch;
+      if (info.library === "hc") return pickHcSelector(ctx, desired[0], h, info, state);
+      if (info.library === "yui") return await pickYui(ctx, desired[0], h, info, state);
+      const dateWanted = info.library === "generic" && !info.cascade && (ctx.kind === "date" || DATE_VALUE.test(desired[0]) || isPresentDate(desired[0]));
+      const firstDate = h.helpers.rangeDateParts?.(desired[0])?.[0] ?? desired[0];
+      const calendarWanted = dateWanted || info.library === "generic" && !info.cascade && DATE_VALUE.test(h.helpers.numericDateText?.(firstDate) ?? firstDate);
+      const bossLabel = String(ctx.entry?.binding?.label || "").trim();
+      if (info.library === "boss" && !info.cascade && !info.root.classList.contains("ui-select-visible")) {
+        const accepted2 = () => {
+          const selected = selectedTexts(info);
+          return !info.root.classList.contains("ui-select-visible") && selected?.length === 1 && Boolean(bossOption([{ text: selected[0] }], desired[0], bossLabel, h.helpers).option);
+        };
+        if (accepted2()) return { accepted: accepted2 };
+      }
+      if (info.library === "generic" && !dateWanted) {
+        const sameAsWanted = (text) => {
+          const full = trim(text), [first, ...rest] = full.split(/\s*\/\s*/);
+          const primary = rest.length && /^[\x20-\x7e]+$/.test(rest.join("/")) ? first : full;
+          const shownRegion = region && regions.resolve(full);
+          const names = (path) => path.filter((part) => !part.placeholder).map((part) => part.name).join("/");
+          return [full, primary].some((value) => sameText(value, wholeValue)) || Boolean(shownRegion && names(shownRegion.path) === names(region.path));
+        };
+        const shownNow = selectedTexts(info);
+        if (shownNow?.length === 1 && sameAsWanted(shownNow[0])) return { accepted: () => (selectedTexts(info) || []).length === 1 && sameAsWanted(selectedTexts(info)[0]) };
+      }
+      const doc = info.el.ownerDocument;
+      const before = ctx.popupsBeforeFocus || shownLayers(doc, h.visible, info.library === "boss");
+      info.before = before;
+      const touched = /* @__PURE__ */ new Set();
+      const View = doc.defaultView || (typeof window !== "undefined" ? window : null);
+      if (info.library === "generic" && View?.MutationObserver) {
+        state.watch = new View.MutationObserver((records) => {
+          for (const record of records) {
+            if (record.type === "attributes") touched.add(record.target);
+            else record.addedNodes.forEach((node) => {
+              if (node.nodeType === 1) touched.add(node);
+            });
+          }
+        });
+        state.watch.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+      }
+      const genericOpened = (minOptions = 2) => {
+        const layers = /* @__PURE__ */ new Map();
+        for (const node of touched) {
+          const box = genericPopupFrom(node, info, h, minOptions);
+          if (box && !staleLayer(box, info) && (!layers.has(box) || node.contains(layers.get(box)))) layers.set(box, node);
+        }
+        const found = Array.from(layers.keys());
+        const outer = found.filter((node) => !found.some((other) => other !== node && other.contains(node)));
+        if (outer.length !== 1) return outer.length > 1 ? { reason: "ambiguous_popup" } : null;
+        const layer = layers.get(outer[0]);
+        const inputs = Array.from(layer.querySelectorAll("input")).filter((input) => state.safeSearch(input) && h.visible(input));
+        return { popup: outer[0], layer: inputs.length <= 1 ? layer : outer[0] };
+      };
+      const layuiList = () => {
+        const list = info.library === "layui" ? info.root.querySelector(":scope > dl") : null;
+        return list && h.visible(list) ? list : null;
+      };
+      const initiallyOwned = ownedPopup(info, h.visible);
+      const ariaInput = info.library === "aria" && !info.cascade && initiallyOwned.hasIds ? queryInput(info) : null;
+      const ariaTypeAhead = ariaInput && [info.combo, ariaInput].some((node) => ["list", "both"].includes(node.getAttribute("aria-autocomplete"))) ? ariaInput : null;
+      const alreadyOpen = hasOpenPopup(ctx, info, h, initiallyOwned) || layuiList() || info.library === "boss" && info.root.classList.contains("ui-select-visible");
+      const beforeDialogs = !alreadyOpen && !calendarWanted && !info.freeText ? new Set(visibleDialogs(info, h)) : null;
+      state.clickedAt = Date.now();
+      if (!alreadyOpen) {
+        const reason = clickTrigger(ctx, info, h);
+        if (reason) return { reason };
+      }
+      const findOpened = () => {
+        if (info.library === "boss") return bossPopup(info, h);
+        if (info.library === "generic") {
+          if (isUdSelect(info)) {
+            const ud = udPopup(info, h);
+            if (ud) return ud;
+          }
+          const marked = popups(doc, h.visible).filter((node) => !before.has(node) && !node.contains(info.root) && node.querySelector('[role="option"]'));
+          return marked.length > 1 ? { reason: "ambiguous_popup" } : marked.length === 1 ? { popup: marked[0] } : genericOpened();
+        }
+        if (info.library === "layui") {
+          const list = layuiList();
+          return list ? { popup: list } : null;
+        }
+        const owned = ownedPopup(info, h.visible);
+        if (owned.ambiguous) return { reason: "ambiguous_popup" };
+        if (owned.popup) return { popup: owned.popup };
+        if (owned.hasIds && info.library === "aria") return null;
+        const added = popups(doc, h.visible).filter((node) => !before.has(node) && (!["element", "fusion", "aria"].includes(info.library) || !staleLayer(node, info)));
+        return added.length > 1 ? { reason: "ambiguous_popup" } : added.length === 1 ? { popup: added[0] } : null;
+      };
+      let pendingDialog = null, dialogSince = 0;
+      const findLayer = () => {
+        const opened2 = findOpened();
+        if (!beforeDialogs || opened2?.reason || opened2 && !opened2.layer && !opened2.popup.matches(antd(doc, DIALOGS))) return opened2;
+        const added = visibleDialogs(info, h).filter((node) => !beforeDialogs.has(node));
+        if (opened2 && !added.some((node) => node.contains(opened2.popup))) return opened2;
+        const outer = added.filter((node) => !added.some((other) => other !== node && other.contains(node)));
+        const candidate = outer.length > 1 ? { reason: "ambiguous_popup" } : outer.length ? { popup: outer[0], dialog: true } : null;
+        if (candidate?.popup !== pendingDialog?.popup || candidate?.reason !== pendingDialog?.reason) dialogSince = Date.now();
+        pendingDialog = candidate;
+        return Date.now() - dialogSince >= DIALOG_SETTLE_MS ? candidate : null;
+      };
+      let opened = await h.waitUntil(
+        ctx,
+        doc.documentElement,
+        findLayer,
+        Boolean,
+        info.freeText ? Math.min(FREE_TEXT_OPEN_MS, h.timeoutMs ?? FREE_TEXT_OPEN_MS) : void 0
+      );
+      if (opened.reason === "verification_timeout" && pendingDialog) opened = { value: pendingDialog };
+      if (calendarWanted && opened.reason === "verification_timeout") {
+        const open = calendarNear(info, h);
+        if (open) opened = { value: { popup: open, layer: open } };
+      }
+      if (calendarWanted && opened.reason === "verification_timeout" && !h.stop(ctx, true)) {
+        const View2 = doc.defaultView;
+        info.el.dispatchEvent(new View2.FocusEvent("focus"));
+        info.el.dispatchEvent(new View2.FocusEvent("focusin", { bubbles: true }));
+        opened = await h.waitUntil(ctx, doc.documentElement, () => genericOpened(), Boolean);
+      }
+      let typedFirst = false, typedAt = 0;
+      const typeSearch = (input, query) => {
+        if (state.searchInput !== input) state.searchBefore = input.value;
+        state.searchInput = input;
+        state.query = query;
+        state.searchable = true;
+        if (info.freeText || info.library === "generic" || input === ariaTypeAhead) h.type(input, query, ctx);
+        else {
+          h.write(input, query, ctx);
+          h.input(input);
+        }
+        typedAt = Date.now();
+      };
+      const typeInto = info.library === "boss" ? info.combo.querySelector("input.ui-select-input") : info.library === "generic" || info.freeText ? info.el : ariaTypeAhead ? ariaTypeAhead : ["antd", "element", "fusion"].includes(info.library) && !info.cascade && !info.root.matches(antd(info.root, ".ant-select-auto-complete, .ant-select-combobox, .next-select-auto-complete")) ? Array.from(info.root.querySelectorAll("input")).find((input) => safeSearch(input) && h.visible(input)) : null;
+      if (typeInto && !dateWanted && opened.reason === "verification_timeout" && safeSearch(typeInto) && h.visible(typeInto)) {
+        for (const query of searchPlan(desired[0]).queries) {
+          if (opened.reason !== "verification_timeout" || !typeInto.isConnected || !safeSearch(typeInto) || !h.visible(typeInto)) break;
+          const reason = h.stop(ctx, true);
+          if (reason) return { reason };
+          typeSearch(typeInto, query);
+          typedFirst = true;
+          opened = await h.waitUntil(
+            ctx,
+            doc.documentElement,
+            info.library === "generic" ? () => isUdSelect(info) && udPopup(info, h) || genericOpened(1) : findOpened,
+            Boolean,
+            info.freeText ? Math.min(FREE_TEXT_TYPED_MS, h.timeoutMs ?? FREE_TEXT_TYPED_MS) : void 0
+          );
+        }
+      }
+      if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+      if (opened.value.reason) return opened.value;
+      let popup = opened.value.popup;
+      ctx.popup = opened.value.layer || popup;
+      info.popup = popup;
+      state.openMs = alreadyOpen ? 0 : Date.now() - state.clickedAt;
+      const dialog = opened.value.dialog ? popup : null;
+      const role = dialog ? "component" : popup.getAttribute("role");
+      ctx.observed = { library: info.library, popupRole: ["listbox", "tree", "menu"].includes(role) ? role : "component" };
+      if (dialog) {
+        state.openedDialog = dialog;
+        if (!region) region = regions?.resolve?.(wholeValue);
+      }
+      const multiplePopup = () => popup.getAttribute("aria-multiselectable") === "true" || Boolean(popup.querySelector('[aria-multiselectable="true"]')) || info.library === "element" && (popup.matches(".el-select-dropdown.is-multiple") || Boolean(popup.querySelector(".el-select-dropdown.is-multiple")));
+      if (!dialog && multiplePopup()) {
+        if (!info.cascade && !typedFirst && ["antd", "element", "fusion"].includes(info.library)) {
+          info.multiple = true;
+          return await pickMultiple(ctx, raw, h, info, state, popup);
+        }
+        return { reason: "unsupported_control" };
+      }
+      if (!dialog && info.library === "generic" && looksCalendar(ctx.popup, popup, h)) {
+        if (calendarWanted) return await pickDate(ctx, desired[0], h, ctx.popup, info);
+        ctx.observed.popupRole = "calendar";
+        const meta = ctx.entry?.binding || ctx.entry;
+        const el = info.el || ctx.el;
+        const arrivalField = meta || el ? {
+          ...meta && typeof meta === "object" ? meta : {},
+          name: meta?.name || meta?.anchorName || el?.getAttribute?.("name") || "",
+          idAttr: meta?.idAttr || meta?.anchorId || el?.id || "",
+          ariaLabel: meta?.ariaLabel || el?.getAttribute?.("aria-label") || "",
+          placeholder: meta?.placeholder || meta?.inferredPlaceholder || el?.getAttribute?.("placeholder") || ""
+        } : null;
+        return { reason: h.helpers?.isRelativeArrival?.(arrivalField, desired[0]) ? "relative_date" : "unsupported_control" };
+      }
+      if (dateWanted) return { reason: "unsupported_control" };
+      const candidates = info.library === "generic" ? [...ctx.popup.querySelectorAll("input"), info.combo, ...info.root.querySelectorAll("input")] : [info.combo, ...info.root.querySelectorAll("input"), ...popup.querySelectorAll("input")];
+      const linkedSearch = ariaTypeAhead && safeSearch(ariaTypeAhead) && h.visible(ariaTypeAhead) ? ariaTypeAhead : null;
+      const searchInput = linkedSearch || candidates.find((input) => safeSearch(input) && h.visible(input) && (info.library !== "boss" || input.matches("input.ui-select-input, .select-dropdown-search input")));
+      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || info.library === "element" && info.root.contains(searchInput) && safeSearch(searchInput) || info.library === "fusion" && info.root.contains(searchInput) && safeSearch(searchInput) && (info.root.matches(".next-has-search, .next-select-auto-complete, .next-select-tag") || !info.root.matches(".next-no-search")) || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || info.root.matches(antd(info.root, ".ant-select-show-search")) || Boolean(info.root.querySelector(".el-select__wrapper.is-filterable")));
+      let searchDone = typedFirst;
+      state.searchable = Boolean(searchable || typedFirst);
+      const optionKey = (option) => option.full ?? option.text;
+      const seenOptions = /* @__PURE__ */ new Set();
+      const readOptions = (level) => {
+        if (info.library === "boss") {
+          const current = bossPopup(info, h)?.popup;
+          if (!current) return [];
+          popup = current;
+          ctx.popup = current;
+          info.popup = current;
+        }
+        if (info.library === "generic" && (!popup.isConnected || isUdSelect(info) && !h.visible(popup))) {
+          const again = isUdSelect(info) && udPopup(info, h) || genericOpened(searchDone ? 1 : 2);
+          if (again?.popup) {
+            popup = again.popup;
+            ctx.popup = again.layer || popup;
+            info.popup = popup;
+          }
+        }
+        if (!popup.isConnected) {
+          const linked = ownedPopup(info, h.visible);
+          if (linked.popup && !linked.ambiguous) {
+            popup = linked.popup;
+            ctx.popup = popup;
+            info.popup = popup;
+          }
+        }
+        if (info.library === "generic" && ctx.popup !== popup && ctx.popup?.isConnected && ctx.popup.contains(popup)) {
+          const grown = genericPopupFrom(ctx.popup, info, h, searchDone ? 1 : 2);
+          if (grown && grown !== popup && grown.contains(popup)) {
+            popup = grown;
+            info.popup = popup;
+          }
+        }
+        const list = options(popup, info, level, h);
+        if (!info.cascade) list.forEach((option) => seenOptions.add(optionKey(option)));
+        if (level === 0 && !searchDone) {
+          if (state.firstEmpty === void 0) state.firstEmpty = list.length === 0;
+          else if (state.firstEmpty && list.length) state.lateOptions = true;
+        }
+        return list;
+      };
+      const faded = (node) => {
+        for (let el = node; el && ctx.popup.contains(el); el = el.parentElement) {
+          if (parseFloat(el.ownerDocument.defaultView.getComputedStyle(el).opacity) === 0) return true;
+        }
+        return false;
+      };
+      const spinnerShown = () => info.library === "generic" && Boolean(ctx.popup?.isConnected) && Array.from(ctx.popup.querySelectorAll("[class]")).some((node) => !trim(node.textContent) && String(node.getAttribute("class")).split(/\s+/).some((token) => LOADING_TOKEN.test(token)) && h.visible(node) && !faded(node));
+      const ACTIVE_SPINNER_TOKEN = /(?:^|[-_])(?:spinner|spinning)$/i;
+      const IDLE_SPIN_WRAPPER = /(?:^|[-_])nested[-_]loading$/i;
+      const PASSIVE_LOADING_TOKEN = /(?:^|[-_])(?:loading|spin)$/i;
+      const dialogLoading = () => dialog?.isConnected && Array.from(dialog.querySelectorAll('[aria-busy="true"], [class*="spin" i], [class*="loading" i]')).some((node) => {
+        const busy = node.getAttribute("aria-busy") === "true";
+        if (!busy) {
+          const tokens = Array.from(node.classList);
+          if (!tokens.some((token) => ACTIVE_SPINNER_TOKEN.test(token))) {
+            if (tokens.some((token) => IDLE_SPIN_WRAPPER.test(token)) || !tokens.some((token) => PASSIVE_LOADING_TOKEN.test(token))) return false;
+            const text = trim(node.textContent);
+            if (text && !GENERIC_LOADING.test(text)) return false;
+          }
+        }
+        return h.visible(node) && !faded(node);
+      });
+      const loading = () => {
+        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "boss" && Array.from(popup.querySelectorAll(".ui-dropdown-loading")).some(h.visible);
+        if (now) state.sawLoading = true;
+        return now;
+      };
+      const remainingLoadingWait = (from) => Math.max(0, (h.timeoutMs ?? 2e3) * GENERIC_LOADING_WAITS - (Date.now() - from));
+      const emptyShown = () => [popup, ctx.popup].some((layer) => layer?.isConnected && Array.from(layer.querySelectorAll("*")).some((node) => {
+        const text = trim(node.textContent);
+        return GENERIC_EMPTY.test(text) && !GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
+      }));
+      const layerOptions = () => {
+        if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
+        if (!dialog) return options(ctx.popup, info, 0, h);
+        const excluded = antd(dialog, `${REGION_TABS}, [role="tablist"], header, footer, [role="heading"], .ant-modal-title, button, [role="button"]`);
+        return genericOptions(dialog, h).filter((option) => !layerWord(option, dialog) && !option.target.closest(excluded));
+      };
+      let shownBefore = null, freshSince = 0;
+      const freshLevel = () => {
+        if (!shownBefore) return false;
+        const list = layerOptions() || [];
+        const seen = list.filter((option) => shownBefore.has(optionKey(option)));
+        return list.filter((option) => !shownBefore.has(optionKey(option)) && !seen.some((other) => option.node.parentElement?.contains(other.node))).length >= 2;
+      };
+      const nextLevel = () => {
+        if (!freshLevel()) {
+          freshSince = 0;
+          return false;
+        }
+        freshSince = freshSince || Date.now();
+        return Date.now() - freshSince >= NEXT_LEVEL_MS;
+      };
+      const collapsed = () => ![info.combo, info.el].some((node) => node.getAttribute("aria-expanded") === "true");
+      const noSuggestions = (list) => info.freeText && !list.length && collapsed() && (!popup.isConnected || !h.visible(popup)) && Date.now() - typedAt >= FREE_TEXT_SETTLE_MS;
+      const chosenLabels = [], chosenValues = [];
+      let singleAlternatives = [];
+      const bossBefore = info.library === "boss" && !info.cascade ? bossValueInput(info)?.value : null;
+      const accepted = (picking = true) => {
+        if (info.library === "boss" && info.cascade && info.combo.getAttribute("aria-expanded") === "true") return false;
+        if (info.library === "boss" && (info.root.classList.contains("ui-select-visible") || state.searchInput && info.combo.contains(state.searchInput) && (!bossValueInput(info)?.value || bossValueInput(info).value === bossBefore))) return false;
+        const values = selectedTexts(info);
+        if (dialog) {
+          if (picking && dialog.isConnected && h.visible(dialog) || !values?.length || !chosenLabels.length) return false;
+          return dialogRegionMatches(values, chosenLabels, region.path.slice(0, regionAt), regions);
+        }
+        if (values === null && info.freeText && info.library === "aria") {
+          return chosenLabels.length === 1 && (!picking || collapsed()) && h.helpers.normalizeText(info.el.value) === h.helpers.normalizeText(chosenLabels[0]);
+        }
+        if (elementRegion && values?.length === 1 && chosenLabels.length > 1) {
+          const flat = (text) => h.helpers.normalizeText(text.replace(PATH_SEPARATORS, ""));
+          const shown2 = flat(values[0]);
+          return shown2 === flat(chosenLabels.join("")) || shown2 === flat(chosenLabels.at(-1)) && elementCascadeChecked(info);
+        }
+        if (region && ["generic", "boss"].includes(info.library) && (info.cascade || info.library === "generic")) {
+          if (!values?.length || !chosenLabels.length) return false;
+          const flat = (text) => h.helpers.normalizeText(String(text ?? "").replace(PATH_SEPARATORS, ""));
+          const shown2 = flat(values.join(""));
+          const reached = region.path.slice(0, regionAt), named = reached.filter((part) => !part.placeholder);
+          const forms = [
+            chosenLabels[chosenLabels.length - 1],
+            chosenLabels.join(""),
+            chosenValues[chosenValues.length - 1],
+            chosenValues.join(""),
+            named.map((part) => part.name).join(""),
+            reached.map((part) => part.name).join("")
+          ];
+          if (!forms.some((form) => flat(form) === shown2) && !(named.length && regions.matches(values.join(""), named[named.length - 1]))) return false;
+          return !(state.searchInput && info.root.contains(state.searchInput) && popup.isConnected && h.visible(popup));
+        }
+        if (!values || values.length !== chosenLabels.length) return false;
+        const hidden = info.library === "aria" && info.el.tagName === "INPUT" && (!info.el.readOnly || info.requireCommitSignal) ? info.root.querySelectorAll('input[type="hidden"]') : [];
+        const explicitLabel = trim(info.combo.getAttribute("aria-valuetext"));
+        const same = (value, index) => {
+          const expected = hidden.length === 1 && !explicitLabel ? [chosenValues[index]] : [chosenLabels[index], ...singleAlternatives];
+          if (info.library === "generic") expected.push(chosenValues[index]);
+          return expected.some((text) => h.helpers.normalizeText(value) === h.helpers.normalizeText(text));
+        };
+        if (!values.every(same)) return false;
+        if (info.library === "generic" && state.searchInput && info.root.contains(state.searchInput) && popup.isConnected && h.visible(popup)) return false;
+        return true;
+      };
+      let regionAt = 0, repeatMunicipality = false, elementRadio = null;
+      const regionStep = (list, k, level) => {
+        const usable = list.filter((option) => !option.disabled && !h.helpers.isPlaceholderOption(option));
+        const one = (test) => {
+          const hits = usable.filter((option) => [option.text, option.value].some((text) => text != null && test(String(text))));
+          return hits.length === 1 ? { option: hits[0] } : hits.length ? { reason: "ambiguous_option" } : null;
+        };
+        const parts = region.path;
+        if (repeatMunicipality) {
+          const hit2 = one((text) => regions.matches(text, parts[0]));
+          return hit2?.option ? { option: hit2.option, next: 1 } : hit2 || { reason: "no_option_match" };
+        }
+        let at = k;
+        for (; at < parts.length && parts[at].placeholder; at++) {
+          const hit2 = one((text) => regions.placeholderLike(text, parts[at]) || regions.matches(text, parts[at]));
+          if (hit2) return hit2.option ? { option: hit2.option, next: at + 1 } : hit2;
+        }
+        if (at >= parts.length) return { reason: "no_option_match" };
+        const hit = one((text) => regions.matches(text, parts[at]) || sameText(text, parts[at].name));
+        if (hit) return hit.option ? { option: hit.option, next: at + 1 } : hit;
+        for (const name of [parts[at].name, ...parts[at].aliases]) {
+          const loose = match(usable, name, h.helpers, Boolean(dialog));
+          if (loose.option) return { option: loose.option, next: at + 1 };
+          if (loose.reason === "ambiguous_option") return loose;
+        }
+        const above = parts.slice(0, at).reverse().find((part) => !part.placeholder);
+        const pass = one((text) => Boolean(above && regions.matches(text, above)) || level === 0 && at === 0 && COUNTRY_NAMES.test(trim(text)));
+        if (pass) return pass.option ? { option: pass.option, next: k, pass: true } : pass;
+        return { reason: "no_option_match" };
+      };
+      const checkedNode = (el) => Boolean(el) && (el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true" || el.checked === true || String(el.getAttribute("class") || "").split(/\s+/).some((token) => /(?:checked|selected)$/i.test(token) && !/un-?(?:checked|selected)$/i.test(token)));
+      const markChecked = (mark, node) => checkedNode(mark) || checkedNode(node);
+      const dialogBreadcrumb = () => {
+        if (!dialog?.isConnected) return [];
+        const nodes = Array.from(dialog.querySelectorAll("[class]")).filter((node) => BREADCRUMB_CLASS.test(node.getAttribute("class") || "") && h.visible(node));
+        const outer = nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
+        const textOf = (root) => {
+          const chunks = [];
+          const walker = root.ownerDocument.createTreeWalker(root, 4);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const parent = node.parentElement;
+            if (parent && !["SCRIPT", "STYLE", "TEMPLATE"].includes(parent.tagName) && trim(node.data) && h.visible(parent)) chunks.push(trim(node.data));
+          }
+          return chunks.join(" ");
+        };
+        const parts = outer.flatMap((node) => textOf(node).split(PATH_SEPARATORS)).filter(Boolean);
+        if (parts[0] === "全部") parts.shift();
+        if (domesticGroup(parts[0])) parts.shift();
+        return parts;
+      };
+      const regionStart = (list) => {
+        const usable = list.filter((option) => !option.disabled && !h.helpers.isPlaceholderOption(option));
+        const named = region.path.map((part, at) => ({ part, at })).filter((item) => !item.part.placeholder);
+        const fits = (option, part) => [option.text, option.value].some((text) => text != null && regions.matches(String(text), part));
+        const crumb = dialog ? dialogBreadcrumb() : [];
+        const active = dialog ? usable.filter((option) => markChecked(option.mark, option.node)) : [];
+        const optionLevel = (option) => {
+          for (const text of [option.text, option.value]) {
+            if (text == null) continue;
+            const resolved = regions.resolve(String(text));
+            const last = resolved?.path?.filter((part) => !part.placeholder).at(-1);
+            if (last) return last.level;
+          }
+          return null;
+        };
+        const canJump = (part, at) => {
+          if (!dialog) return true;
+          const namedBefore = named.filter((item) => item.at < at);
+          if (!namedBefore.length) return true;
+          if (crumb.length) {
+            return crumb.length >= namedBefore.length && crumb.length <= named.length && namedBefore.every((item, i) => regions.matches(crumb[i], item.part));
+          }
+          if (active.length) {
+            if (namedBefore.some((item) => usable.some((option) => fits(option, item.part)) && !active.some((option) => fits(option, item.part)))) return false;
+            if (active.some((option) => {
+              if (namedBefore.some((item) => fits(option, item.part))) return false;
+              const level = optionLevel(option);
+              return level !== null && level < part.level;
+            })) return false;
+          }
+          return true;
+        };
+        for (const { part, at } of named.slice().reverse()) {
+          if (!canJump(part, at)) continue;
+          const hits = usable.filter((option) => fits(option, part) && !named.some((other) => other.part !== part && fits(option, other.part)));
+          if (hits.length) return hits.length === 1 ? { option: hits[0], next: at + 1 } : { reason: "ambiguous_option" };
+        }
+        return regionStep(list, 0, 0);
+      };
+      const layerList = () => layerOptions() || [];
+      const nameTarget = (option) => {
+        let target = option.node;
+        for (; ; ) {
+          const texty = Array.from(target.children).filter((child) => trim(child.textContent));
+          if (texty.length !== 1 || Array.from(target.childNodes).some((child) => child.nodeType === 3 && trim(child.data))) return target;
+          target = texty[0];
+        }
+      };
+      const expandable = (option) => [option.node, ...option.node.querySelectorAll("[class], [aria-expanded], [aria-haspopup]")].some((el) => el.hasAttribute("aria-expanded") || el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false" || EXPAND_CLASS.test(String(el.getAttribute("class") || "")) || EXPAND_CAMEL.test(String(el.getAttribute("class") || "")));
+      const searchRegion = async () => {
+        if (!safeSearch(searchInput) || !searchInput.isConnected) return { reason: "no_option_match" };
+        const named = region.path.map((part, at) => ({ part, at })).filter((item) => !item.part.placeholder);
+        const whole = wholeValue, leaf = named[named.length - 1];
+        const upper = named[named.length - 2];
+        const municipality = region.path[1]?.placeholder && ["市辖区", "县"].includes(region.path[1].name);
+        const cityTerm = leaf.part.level === 2 && upper && (upper.part.level === 1 || municipality) ? [upper] : [];
+        const terms = [leaf, ...named.some((item) => item.part.name === whole) ? [] : [{ whole }], ...cityTerm];
+        for (const [index, term] of terms.entries()) {
+          const { part, at } = term;
+          const stopped = h.stop(ctx, true);
+          if (stopped) return { reason: stopped };
+          const signature = layerList().map((option) => option.full).join("\n");
+          state.searchInput = searchInput;
+          state.searchBefore = searchInput.value;
+          state.query = term.whole ?? (regions.shortName(part.name).length >= 2 ? regions.shortName(part.name) : part.name);
+          h.write(searchInput, state.query, ctx);
+          h.input(searchInput);
+          searchDone = true;
+          let lastSignature = signature, stableSince = Date.now();
+          const updated = await h.waitUntil(ctx, doc.documentElement, () => {
+            const list2 = layerList(), next = list2.map((option) => option.full).join("\n");
+            if (next !== lastSignature) {
+              lastSignature = next;
+              stableSince = Date.now();
+            }
+            return list2;
+          }, (list2) => !loading() && lastSignature !== signature && list2.length > 0 && Date.now() - stableSince >= 80);
+          if (updated.reason && updated.reason !== "verification_timeout") return { reason: updated.reason };
+          const list = updated.value || layerList();
+          const same = list.filter((option) => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some((text) => text != null && sameText(String(text), whole)));
+          if (same.length === 1) return { option: same[0], next: region.path.length, final: true };
+          if (same.length > 1) return { reason: "ambiguous_option" };
+          if (term.whole) continue;
+          const upTo = named.filter((item) => item.at <= at).map((item) => item.part.name).join("/");
+          const samePlace = (text) => {
+            const found = regions.resolve(text);
+            return Boolean(found) && found.path.filter((one) => !one.placeholder).map((one) => one.name).join("/") === upTo;
+          };
+          let hits = list.filter((option) => !option.disabled && !disabledMark(option.mark, markLimit(option, ctx.popup)) && [option.text, option.value].some((text) => text != null && (regions.matches(String(text), part) || samePlace(String(text)))));
+          if (hits.length > 1) {
+            const above = named.filter((item) => item.at < at).map((item) => item.part);
+            const row = (option) => {
+              let node = option.node;
+              while (node.parentElement && node.parentElement !== ctx.popup && !hits.some((other) => other !== option && node.parentElement.contains(other.node))) node = node.parentElement;
+              return String(node.textContent || "").replace(/\s+/g, "");
+            };
+            hits = hits.filter((option) => above.every((upper2) => upper2.aliases.some((alias) => row(option).includes(alias))));
+            if (!hits.length) return { reason: "ambiguous_option" };
+          }
+          if (hits.length === 1) return { option: hits[0], next: at + 1, final: index > 0 };
+          if (hits.length > 1) return { reason: "ambiguous_option" };
+        }
+        return { reason: "no_option_match" };
+      };
+      const startDrill = (first) => {
+        const whole = first.filter((option) => !option.disabled && [option.text, option.value].some((text) => text != null && sameText(String(text), wholeValue)));
+        return whole.length === 1 ? { option: whole[0], next: region.path.length, final: true } : whole.length ? { reason: "ambiguous_option" } : regionStart(first);
+      };
+      const unsupportedDialog = () => !region || multiplePopup() || dialog.matches('[role="alertdialog"]') || dialog.querySelector('[role="alertdialog"], input[type="checkbox"], [role="checkbox"], select[multiple]');
+      const switchableRegionTabs = () => {
+        const selector = antd(dialog, REGION_TABS);
+        const province = region.path[0];
+        const special = /^(?:香港|澳门|台湾)/.test(province.name);
+        return Array.from(dialog.querySelectorAll(selector)).filter((tab) => {
+          if (!h.visible(tab) || tab.querySelector(selector) || tab.closest(antd(tab, '[aria-selected="true"], .ant-tabs-tab-active, [aria-disabled="true"], .ant-tabs-tab-disabled'))) return false;
+          const label = trim(tab.textContent);
+          return regions.matches(label, province) || (special ? label === "港澳台" : domesticGroup(label));
+        });
+      };
+      const switchRegionTab = async (first) => {
+        const tabs = switchableRegionTabs();
+        if (tabs.length !== 1) return { reason: tabs.length ? "ambiguous_option" : "no_option_match" };
+        const before2 = first.map(optionKey).join("\n");
+        const reason = h.click(tabs[0], ctx);
+        if (reason) return { reason };
+        const next = await h.waitUntil(ctx, doc.documentElement, () => {
+          if (loading()) return null;
+          if (unsupportedDialog()) return { reason: "unsupported_control" };
+          const list = layerList();
+          if (!list.length || list.map(optionKey).join("\n") === before2) return null;
+          const step = startDrill(list);
+          return step.reason === "no_option_match" ? null : step;
+        }, Boolean);
+        return next.reason === "verification_timeout" ? { reason: "no_option_match" } : next.value || next;
+      };
+      const drillGeneric = async (first) => {
+        let step = startDrill(first);
+        if (dialog && step.reason === "no_option_match") step = await switchRegionTab(first);
+        if (!step.option && step.reason !== "ambiguous_option" && searchable && !searchDone) step = await searchRegion();
+        if (!step.option) return { reason: step.reason || "no_option_match" };
+        const itemSig = (item) => `${item.full}\0${Boolean(activeMark(item, ctx.popup))}\0${disabledMark(item.mark, markLimit(item, ctx.popup))}`;
+        const freshList = (beforeItems, before2, beforeTexts, beforeSigs, clickedOption, allowSameNameChild) => {
+          const all = layerList();
+          const allNodes = new Set(all.map((item) => item.node));
+          const keptAll = beforeItems.length > 0 && beforeItems.every((item) => allNodes.has(item.node));
+          const added = all.filter((item) => !before2.has(item.node));
+          if (keptAll && added.length) {
+            const changed = all.filter((item) => !before2.has(item.node) || before2.get(item.node).full !== item.full);
+            const copiesOnly = Boolean(clickedOption) && changed.every((item) => optionKey(item) === optionKey(clickedOption));
+            if (copiesOnly && !allowSameNameChild) return [];
+            return changed;
+          }
+          const allTexts = new Set(all.map(optionKey));
+          const sameTexts = all.length >= beforeItems.length && all.every((item) => beforeTexts.has(optionKey(item))) && beforeItems.every((item) => allTexts.has(optionKey(item)));
+          if (sameTexts && (beforeItems.length > 1 || all.every((item) => beforeSigs.has(itemSig(item))))) return [];
+          return all.filter((item) => before2.get(item.node)?.sig !== itemSig(item));
+        };
+        const targetEnd = municipalityOnly ? 1 : region.path.length;
+        for (let clicks = 0; !step.final && step.next < targetEnd; clicks++) {
+          if (clicks >= 8) return { reason: "cascade_unsupported" };
+          const option2 = step.option, beforeItems = layerList();
+          const before2 = new Map(beforeItems.map((item) => [item.node, { full: item.full, sig: itemSig(item) }]));
+          const beforeTexts = new Set(beforeItems.map(optionKey));
+          const beforeSigs = new Set(beforeItems.map(itemSig));
+          const clickedPart = !step.pass ? region.path[step.next - 1] : null;
+          const nextPart = !step.pass ? region.path[step.next] : null;
+          const allowSameName = Boolean(clickedPart && (Boolean(regions.resolve(`${clickedPart.name}/市辖区`)) || nextPart && (sameText(nextPart.name, clickedPart.name) || nextPart.placeholder && ["市辖区", "县"].includes(nextPart.name))));
+          state.activated = true;
+          info.lastChoice = option2.node;
+          const reason2 = h.click(nameTarget(option2), ctx, true);
+          if (reason2) return { reason: reason2 };
+          chosenLabels.push(option2.text);
+          chosenValues.push(String(option2.value));
+          regionAt = step.next;
+          let lastKey = null, steadySince = 0;
+          const fresh = () => {
+            if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
+            const list = freshList(beforeItems, before2, beforeTexts, beforeSigs, option2, allowSameName), key = list.map((item) => item.full).join("\n");
+            if (key !== lastKey) {
+              lastKey = key;
+              steadySince = Date.now();
+            }
+            return list;
+          };
+          const next = await h.waitUntil(
+            ctx,
+            doc.documentElement,
+            fresh,
+            (list) => list === null || !loading() && list.length > 0 && Date.now() - steadySince >= DRILL_STEADY_MS,
+            Math.max(h.timeoutMs ?? 2e3, DRILL_STEADY_MS * 3)
+          );
+          if (next.reason && next.reason !== "verification_timeout") return { reason: next.reason };
+          if (next.reason || next.value === null) {
+            if (loading() || next.reason && (dialog || expandable(option2))) return { reason: "cascade_timeout" };
+            const current = option2.node.isConnected ? option2 : layerList().find((item) => optionKey(item) === optionKey(option2));
+            const leaf = current || option2;
+            if (step.pass || disabledMark(leaf.mark, markLimit(leaf, ctx.popup))) return { reason: "no_option_match" };
+            const mark2 = activeMark(leaf, ctx.popup);
+            if (mark2 && mark2.isConnected && !markChecked(mark2, leaf.node)) {
+              shownBefore = new Set(layerList().map(optionKey));
+              const clicked = h.click(mark2, ctx, true);
+              if (clicked) return { reason: clicked };
+            }
+            return {};
+          }
+          if (dialog && unsupportedDialog()) return { reason: "unsupported_control" };
+          step = regionStep(next.value, regionAt, 1);
+          if (!step.option) return { reason: step.reason };
+        }
+        const option = step.option;
+        const mark = activeMark(option, ctx.popup);
+        const markOff = disabledMark(option.mark, markLimit(option, ctx.popup));
+        if (municipalityOnly && !searchDone && (markOff || !mark)) {
+          const beforeItems = layerList();
+          const before2 = new Map(beforeItems.map((item) => [item.node, { full: item.full, sig: itemSig(item) }]));
+          const beforeTexts = new Set(beforeItems.map(optionKey));
+          const beforeSigs = new Set(beforeItems.map(itemSig));
+          state.activated = true;
+          info.lastChoice = option.node;
+          const reason2 = h.click(nameTarget(option), ctx, true);
+          if (reason2) return { reason: reason2 };
+          chosenLabels.push(option.text);
+          chosenValues.push(String(option.value));
+          regionAt = step.next;
+          let lastKey = null, steadySince = 0;
+          const fresh = () => {
+            if (!ctx.popup?.isConnected || !h.visible(ctx.popup) || accepted()) return null;
+            const list = freshList(beforeItems, before2, beforeTexts, beforeSigs, option, true), key = list.map((item) => item.full).join("\n");
+            if (key !== lastKey) {
+              lastKey = key;
+              steadySince = Date.now();
+            }
+            return list;
+          };
+          const next = await h.waitUntil(
+            ctx,
+            doc.documentElement,
+            fresh,
+            (list) => list === null || !loading() && list.length > 0 && Date.now() - steadySince >= DRILL_STEADY_MS,
+            Math.max(h.timeoutMs ?? 2e3, DRILL_STEADY_MS * 3)
+          );
+          if (next.reason && next.reason !== "verification_timeout") return { reason: next.reason };
+          if (next.value === null) return {};
+          if (next.reason) {
+            return markOff ? { reason: loading() ? "cascade_timeout" : "no_option_match" } : {};
+          }
+          const placeholder = { name: "市辖区", placeholder: true };
+          const hits = next.value.filter((item) => !item.disabled && !disabledMark(item.mark, markLimit(item, ctx.popup)) && [item.text, item.value].some((text) => text != null && (regions.matches(String(text), municipalityOnly) || regions.placeholderLike(String(text), placeholder))));
+          if (hits.length !== 1) return { reason: hits.length > 1 ? "ambiguous_option" : "no_option_match" };
+          const leaf = hits[0];
+          if (!markChecked(activeMark(leaf, ctx.popup), leaf.node)) {
+            shownBefore = new Set(layerList().map(optionKey));
+            state.activated = true;
+            info.lastChoice = leaf.node;
+            const clicked = h.click(activationTarget(leaf, ctx.popup), ctx, true);
+            if (clicked) return { reason: clicked };
+          }
+          chosenLabels.push(leaf.text);
+          chosenValues.push(String(leaf.value));
+          regionAt = region.path.length;
+          return {};
+        }
+        if (markOff) return { reason: "no_option_match" };
+        shownBefore = new Set(layerList().map(optionKey));
+        state.activated = true;
+        info.lastChoice = option.node;
+        const reason = h.click(activationTarget(option, ctx.popup), ctx, true);
+        if (reason) return { reason };
+        chosenLabels.push(option.text);
+        chosenValues.push(String(option.value));
+        regionAt = step.next;
+        return {};
+      };
+      for (let level = 0; region ? regionAt < region.path.length && level < 8 : level < desired.length; level++) {
+        if (dialog) {
+          const ready2 = await h.waitUntil(ctx, doc.documentElement, () => {
+            if (loading()) return null;
+            if (unsupportedDialog()) return { reason: "unsupported_control" };
+            const list2 = layerList();
+            return list2.length || switchableRegionTabs().length ? { list: list2 } : null;
+          }, Boolean);
+          if (ready2.reason) return { reason: ready2.reason === "verification_timeout" ? "options_timeout" : ready2.reason };
+          if (ready2.value.reason) return ready2.value;
+          ctx.observed.hasOptions = ready2.value.list.length > 0;
+          const drilled = await drillGeneric(ready2.value.list);
+          if (drilled.reason) return drilled;
+          break;
+        }
+        const generic = info.library === "generic";
+        const eagerSearch = searchable && !searchDone && !generic;
+        let lastSeen = null, steadySince = Date.now();
+        const watchOptions = () => {
+          const list2 = readOptions(level), seen = list2.map((option) => option.full ?? option.text).join("\n");
+          if (seen !== lastSeen) {
+            lastSeen = seen;
+            steadySince = Date.now();
+          }
+          return list2;
+        };
+        const typedAntd = typedFirst && !generic;
+        const typedGeneric = typedFirst && generic;
+        const { queries: planned, original, education } = searchPlan(desired[level]);
+        const laterQueries = searchable ? planned.slice(1).filter((query) => query !== state.query) : [];
+        const canTryAlternate = laterQueries.length > 0;
+        const partial = (current) => partialList(current, popup, ctx.popup);
+        const insistOriginal = (items) => education && (partial(items) || Boolean(original) && state.query === original);
+        const country = (items) => countryOption(items, desired[level], ctx.entry.binding, h.helpers, partial(items));
+        const wanted = (items) => insistOriginal(items) ? desired[level] : wantedIn(items, level);
+        const sameName = (list2) => {
+          if (mainland !== void 0) return Boolean(country(list2).option);
+          const value = wanted(list2);
+          return list2.some((option) => !option.disabled && [option.text, option.value, option.translation].some((text) => text != null && sameText(text, value)));
+        };
+        const typedSettled = (since) => info.freeText && Date.now() - since >= FREE_TEXT_STEADY_MS && Date.now() - typedAt >= FREE_TEXT_SETTLE_MS;
+        const pick = (items) => {
+          if (info.freeText) return sameOption(items, desired[level], h.helpers);
+          if (mainland !== void 0) return country(items);
+          const value = wanted(items);
+          if (value === null) return { reason: "no_option_match" };
+          if (!value) return { reason: "ambiguous_option" };
+          if (ariaTypeAhead && state.searchInput === ariaTypeAhead || generic && items.length === 1 && isMokaOption(info, items[0], h)) return sameOption(items, value, h.helpers);
+          if (info.library === "boss") return insistOriginal(items) ? sameOption(items, value, h.helpers) : bossOption(items, value, bossLabel, h.helpers);
+          return match(items, value, h.helpers, typedGeneric || insistOriginal(items) || partial(items), englishLevel);
+        };
+        const listReady = (list2) => !loading() && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || typedAntd && noSuggestions(list2);
+        const waitedFrom = Date.now();
+        let ready = await h.waitUntil(ctx, doc.documentElement, generic || typedAntd ? watchOptions : () => readOptions(level), listReady);
+        if (generic && ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
+          ready = await h.waitUntil(ctx, doc.documentElement, watchOptions, listReady, remainingLoadingWait(waitedFrom));
+          if (ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
+            if (level === 0 && !searchDone) {
+              ctx.observed.hasOptions = false;
+              state.firstList = [];
+              state.firstTotal = 0;
+            }
+            return { reason: info.cascade ? "cascade_timeout" : "options_timeout" };
+          }
+        }
+        if (ready.reason === "verification_timeout" && (generic && (searchable && !searchDone || lastSeen) || typedAntd && lastSeen || canTryAlternate && !loading())) ready = { value: readOptions(level) };
+        if (ready.reason) return { reason: ready.reason === "verification_timeout" ? info.cascade ? "cascade_timeout" : "options_not_rendered" : ready.reason };
+        let list = ready.value;
+        if (level === 0 && !searchDone) {
+          ctx.observed.hasOptions = list.length > 0;
+          state.firstList = list.slice(0, 40).map((option) => trim(option.text));
+          state.firstTotal = list.length;
+        }
+        if (generic && region) {
+          const drilled = await drillGeneric(list);
+          if (drilled.reason) return drilled;
+          break;
+        }
+        const regionPick = (items) => level === 0 ? regionStart(items) : regionStep(items, regionAt, level);
+        let found = region ? regionPick(list) : pick(list);
+        const queries = searchable ? [!searchDone && planned[0], ...laterQueries].filter(Boolean) : [];
+        for (const query of queries) {
+          if (found.option || found.reason === "ambiguous_option") break;
+          const reason2 = h.stop(ctx, true);
+          if (reason2) return { reason: reason2 };
+          if (!safeSearch(searchInput)) return { reason: "unsupported_control" };
+          if (!searchInput.isConnected || !info.root.contains(searchInput) && !popup.contains(searchInput) && !ctx.popup.contains(searchInput)) return { reason: "element_disconnected" };
+          const signature = list.map((option) => `${option.value}:${option.text}`).join("\n");
+          info.requireCommitSignal = info.library === "aria";
+          typeSearch(searchInput, query);
+          searchDone = true;
+          let lastSignature = signature, stableSince = Date.now();
+          const readUpdated = () => {
+            const current = readOptions(level);
+            const next = current.map((option) => `${option.value}:${option.text}`).join("\n");
+            if (next !== lastSignature) {
+              stableSince = Date.now();
+              lastSignature = next;
+            }
+            return current;
+          };
+          const updatedReady = (current) => !loading() && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || noSuggestions(current);
+          let updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady);
+          if (generic && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
+            updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady, remainingLoadingWait(typedAt));
+          }
+          if (updated.reason === "verification_timeout" && !loading() && !readOptions(level).length && (signature || emptyShown() || canTryAlternate && query !== queries[queries.length - 1])) {
+            list = [];
+            found = { reason: "no_option_match" };
+            continue;
+          }
+          if (updated.reason === "verification_timeout" && (education || mainland !== void 0) && !loading()) {
+            list = readOptions(level);
+            found = pick(list);
+            continue;
+          }
+          if (updated.reason) return { reason: updated.reason === "verification_timeout" ? "options_timeout" : updated.reason };
+          list = updated.value;
+          found = pick(list);
+        }
+        let scanned = false;
+        if (!searchable && !region && !info.cascade && !info.freeText && ["antd", "element", "fusion"].includes(info.library) && found.reason === "no_option_match" && partial(list)) {
+          found = await scanList(ctx, h, () => readOptions(level), popup, ctx.popup, desired[level], englishLevel);
+          scanned = Boolean(found.option);
+        }
+        if (found.reason) return found;
+        const latest = scanned ? await found.again() : region ? regionPick(readOptions(level)) : pick(readOptions(level));
+        if (multiplePopup()) return { reason: "unsupported_control" };
+        if (latest.reason) return latest;
+        if (!info.pathNodes) info.pathNodes = [];
+        info.pathNodes[level] = latest.option.node;
+        const previousChildren = info.cascade ? readOptions(level + 1) : [];
+        const parentActive = latest.option.node.getAttribute("aria-expanded") === "true" || latest.option.node.matches(antd(latest.option.node, ".ant-cascader-menu-item-active, .el-cascader-node.is-active, .arco-cascader-list-item-active"));
+        const activation = info.library === "arco" && info.cascade ? latest.option.node.querySelector(".arco-cascader-list-item-label") || latest.option.node : info.library === "generic" ? activationTarget(latest.option, ctx.popup) : latest.option.target || latest.option.node;
+        if (info.library === "generic" && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) return { reason: "no_option_match" };
+        if (!info.cascade && !info.freeText) shownBefore = /* @__PURE__ */ new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
+        state.activated = true;
+        info.lastChoice = latest.option.node;
+        if (info.library === "element" && info.cascade) {
+          info.lastChoiceLevel = level;
+          info.lastChoiceLabel = latest.option.text;
+        }
+        if (elementRegion) {
+          const node = info.lastChoice;
+          const branch = node.getAttribute("aria-haspopup") === "true" || Boolean(node.querySelector(":scope > .el-cascader-node__postfix"));
+          if (node.classList.contains("is-selectable") && (latest.next === region.path.length || !branch)) {
+            elementRadio = node.querySelector(':scope > .el-radio input.el-radio__original[type="radio"]');
+            if (elementRadio) info.requireCascadeSignal = true;
+          }
+          repeatMunicipality = level === 0 && branch && !elementRadio && latest.next === 1 && region.path.length === 1 && ["北京市", "天津市", "上海市", "重庆市"].includes(region.path[0].name);
+        }
+        const reason = h.click(elementRadio || activation, ctx, true);
+        if (reason) return { reason };
+        chosenLabels.push(latest.option.text);
+        chosenValues.push(String(latest.option.value));
+        if (!info.cascade) singleAlternatives = bilingualAlternatives(latest.option);
+        if (elementRadio) break;
+        if (region) regionAt = repeatMunicipality ? 0 : latest.next;
+        if (info.cascade && (region ? regionAt < region.path.length : level < desired.length - 1)) {
+          if (elementRegion && activation.isConnected && activation.parentElement.querySelector(":scope > .el-cascader-menu__hover-zone")) {
+            const stopped = h.stop(ctx, true);
+            if (stopped) return { reason: stopped };
+            activation.dispatchEvent(new doc.defaultView.MouseEvent("mouseenter"));
+          }
+          const leafCommitted = () => Boolean(region) && (!popup.isConnected || !h.visible(popup)) && accepted();
+          const next = await h.waitUntil(ctx, doc.documentElement, () => leafCommitted() ? null : readOptions(level + 1), (children) => children === null || !loading() && children.length > 0 && (parentActive || children.length !== previousChildren.length || children.some((child, index) => child.node !== previousChildren[index]?.node || child.value !== previousChildren[index]?.value || child.text !== previousChildren[index]?.text)));
+          if (next.reason) return { reason: next.reason === "verification_timeout" ? "cascade_timeout" : next.reason };
+          if (next.value === null) break;
+        }
+      }
+      const settled = () => accepted() ? "accepted" : nextLevel() ? "next" : "";
+      if (dialog || info.library === "generic") {
+        const quick = await h.waitUntil(ctx, doc.documentElement, settled, Boolean, 400);
+        if (quick.reason && quick.reason !== "verification_timeout") return { reason: quick.reason };
+        if (quick.value === "next") return { reason: "cascade_unsupported" };
+        const layer = ctx.popup?.isConnected ? ctx.popup : popup;
+        if (dialog?.isConnected && h.visible(dialog) && unsupportedDialog()) return { reason: "unsupported_control" };
+        const confirm = quick.reason && !freshLevel() && layer?.isConnected && h.visible(layer) && !(dialog && loading()) ? confirmButton(layer, h) : null;
+        if (confirm) {
+          const reason = h.click(confirm, ctx, true);
+          if (reason) return { reason };
+        }
+      }
+      const committed = await h.waitUntil(ctx, doc.documentElement, settled, Boolean);
+      if (committed.reason) return { reason: committed.reason === "verification_timeout" ? "selection_not_committed" : committed.reason };
+      if (committed.value === "next") return { reason: "cascade_unsupported" };
+      return { accepted: () => accepted(false), closeSuggestions: Boolean(info.freeText && searchDone || elementRadio && !collapsed()) };
+    }
+    async function pickMultiple(ctx, raw, h, info, state, openedPopup = null) {
+      const doc = info.el.ownerDocument, helpers = h.helpers;
+      const norm = (text) => helpers.normalizeText(text);
+      const wantedFrom = (knownTexts) => helpers.splitMultipleValues ? helpers.splitMultipleValues(raw, knownTexts) : [trim(raw)].filter(Boolean);
+      const searchLabel = ctx.entry?.binding?.label;
+      const englishLevel = helpers.isEnglishLevelLabel?.(ctx.entry?.binding?.label);
+      const safeSearch = (input) => input?.tagName === "INPUT" && !input.readOnly && !input.disabled && ["text", "search"].includes(input.type);
+      state.safeSearch = safeSearch;
+      let popup = openedPopup;
+      const clearSearch = () => {
+        const searched = state.searchInput;
+        if (searched?.isConnected && searched.value && searched.value === state.query && safeSearch(searched) && !h.stop(ctx)) {
+          h.write(searched, "", ctx);
+          h.input(searched);
+        }
+        state.searchInput = null;
+      };
+      const gone = () => fusionLayerClosed(popup, h);
+      const close = async () => {
+        if (!popup || gone() || h.stop(ctx)) return;
+        const dialog = dialogOf(info.root);
+        const treePopup = isAntdTreePopup(popup, info);
+        let left = { reason: "verification_timeout" };
+        if (info.library === "antd" && !treePopup) {
+          const active = doc.activeElement;
+          if (info.root.contains(active)) h.blur(active);
+          left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
+        }
+        if (left.reason === "verification_timeout" && !gone() && !h.stop(ctx)) {
+          if (dialog) {
+            const active = doc.activeElement;
+            if (info.root.contains(active)) h.blur(active);
+            const spot = pressSpot(info.root, dialog);
+            if (spot) press(spot);
+          } else {
+            const active = doc.activeElement;
+            const escTarget = treePopup ? (active && info.root.contains(active) ? active : searchInput()) || info.el : info.el;
+            escTarget.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+            if (info.root.contains(active)) h.blur(active);
+          }
+          left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
+          if (left.reason === "verification_timeout" && !dialog && !gone() && !h.stop(ctx)) press(doc.body);
+        }
+      };
+      const fail = async (outcome) => {
+        clearSearch();
+        await close();
+        return outcome;
+      };
+      const tagOf = (tags2, value) => {
+        const index = helpers.findSelectOptionIndex(tags2.map((tag) => ({ value: tag.text, text: tag.text })), value, englishLevel);
+        return index >= 0 ? tags2[index] : null;
+      };
+      const tags = multiTags(info);
+      if (!tags) return fail({ reason: "unsupported_control" });
+      let wanted, kept, pending;
+      const plan = (values) => {
+        wanted = values;
+        kept = new Set(wanted.map((value) => tagOf(tags, value)).filter(Boolean));
+        pending = wanted.filter((value) => !tagOf(Array.from(kept), value));
+        return !tags.some((tag) => !kept.has(tag) && !tag.remove);
+      };
+      if (!plan(wantedFrom(tags.map((tag) => tag.text)))) return fail({ reason: "unsupported_control" });
+      if (!wanted.length) return fail({ reason: "no_option_match" });
+      const before = info.before || ctx.popupsBeforeFocus || shownLayers(doc, h.visible);
+      info.before = before;
+      const findPopup = () => {
+        if (isUdSelect(info)) return udPopup(info, h);
+        const owned = ownedPopup(info, h.visible);
+        if (owned.ambiguous) return { reason: "ambiguous_popup" };
+        if (owned.popup) return { popup: owned.popup };
+        const added = popups(doc, h.visible).filter((node) => !before.has(node) && !staleLayer(node, info));
+        return added.length > 1 ? { reason: "ambiguous_popup" } : added.length === 1 ? { popup: added[0] } : null;
+      };
+      const isFusionTag = info.library === "fusion" && info.root.matches(".next-select-tag");
+      const searchInput = () => [...info.root.querySelectorAll("input"), ...popup?.querySelectorAll("input") || []].find((node) => safeSearch(node) && h.visible(node));
+      const openPopup = async (initialQuery = "") => {
+        const clickedAt = Date.now();
+        const alreadyOpen = info.library === "element" && hasOpenPopup(ctx, info, h);
+        if (!alreadyOpen) {
+          const reason = clickTrigger(ctx, info, h);
+          if (reason) return { reason };
+        }
+        let opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
+        if (isFusionTag && opened.reason === "verification_timeout" && initialQuery) {
+          const input = [...info.root.querySelectorAll("input")].find((node) => safeSearch(node) && h.visible(node));
+          if (input) {
+            const stopped = h.stop(ctx, true);
+            if (stopped) return { reason: stopped };
+            state.searchInput = input;
+            state.searchBefore = input.value;
+            state.query = initialQuery;
+            state.searchable = true;
+            h.write(input, initialQuery, ctx);
+            h.input(input);
+            opened = await h.waitUntil(ctx, doc.documentElement, findPopup, Boolean);
+          }
+        }
+        if (opened.reason) return { reason: opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason };
+        if (opened.value.reason) return opened.value;
+        popup = opened.value.popup;
+        if (!Number.isInteger(state.openMs)) state.openMs = alreadyOpen ? 0 : Date.now() - clickedAt;
+        ctx.popup = popup;
+        info.popup = popup;
+        const role = popup.getAttribute("role");
+        ctx.observed = { ...ctx.observed || {}, library: info.library, popupRole: ["listbox", "tree", "menu"].includes(role) ? role : "component" };
+        if (searchInput()) state.searchable = true;
+        return {};
+      };
+      if (pending.length && !popup) {
+        const opened = await openPopup(pending[0]);
+        if (opened.reason) return fail(opened);
+      }
+      if (popup) {
+        ctx.popup = popup;
+        info.popup = popup;
+        const role = popup.getAttribute("role");
+        ctx.observed = { ...ctx.observed || {}, library: info.library, popupRole: ["listbox", "tree", "menu"].includes(role) ? role : "component" };
+        if (searchInput()) state.searchable = true;
+      }
+      const listOf = () => {
+        if (fusionLayerClosed(popup, h)) {
+          const again = findPopup();
+          if (again?.popup) {
+            popup = again.popup;
+            ctx.popup = popup;
+            info.popup = popup;
+            if (searchInput()) state.searchable = true;
+          }
+        }
+        return !fusionLayerClosed(popup, h) ? options(popup, info, 0, h) : [];
+      };
+      let firstRecorded = false;
+      const recordFirstList = (list) => {
+        if (firstRecorded || !ctx.observed) return;
+        firstRecorded = true;
+        ctx.observed.hasOptions = list.length > 0;
+        state.firstList = list.slice(0, 40).map((option) => trim(option.text));
+        state.firstTotal = list.length;
+      };
+      const emptyShown = () => Boolean(popup?.isConnected && (info.library === "antd" && popup.matches(antd(popup, ".ant-select-dropdown--empty")) || Array.from(popup.querySelectorAll("*")).some((node) => {
+        const text = trim(node.textContent);
+        return GENERIC_EMPTY.test(text) && !GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
+      })));
+      const signature = (list) => list.map((option) => `${option.value}:${option.text}`).join("\n");
+      const search = async (text, list) => {
+        const input = searchInput();
+        if (!input) return { none: true };
+        const reason = h.stop(ctx, true);
+        if (reason) return { reason };
+        const before2 = signature(list);
+        let last = before2, since = Date.now();
+        if (state.searchInput !== input) state.searchBefore = input.value;
+        state.searchInput = input;
+        state.query = text;
+        state.searchable = true;
+        if (info.library === "generic") h.type(input, text, ctx);
+        else {
+          h.write(input, text, ctx);
+          h.input(input);
+        }
+        const updated = await h.waitUntil(ctx, doc.documentElement, () => {
+          const current = listOf(), next = signature(current);
+          if (next !== last) {
+            last = next;
+            since = Date.now();
+          }
+          return current;
+        }, (current) => last !== before2 && Date.now() - since >= 80);
+        if (updated.reason && updated.reason !== "verification_timeout") return { reason: updated.reason };
+        return { list: listOf() };
+      };
+      const emptyTagWait = isFusionTag && Boolean(searchInput()) ? Math.min(300, h.timeoutMs ?? 300) : void 0;
+      let initialList = null;
+      if (popup && wanted.length > 1) {
+        const first = await h.waitUntil(ctx, doc.documentElement, listOf, (list) => list.length > 0, emptyTagWait);
+        if (first.reason && first.reason !== "verification_timeout") return fail({ reason: first.reason });
+        if (first.value) {
+          initialList = first.value;
+          recordFirstList(first.value);
+          if (!plan(wantedFrom(first.value.map((option) => option.text)))) return fail({ reason: "unsupported_control" });
+          if (wanted.length > 1 && partialList(first.value, popup, ctx.popup)) {
+            const whole = await search(trim(raw), first.value);
+            if (whole.reason) return fail(whole);
+            if (whole.list && !plan(wantedFrom(whole.list.map((option) => option.text)))) return fail({ reason: "unsupported_control" });
+            clearSearch();
+            initialList = null;
+          }
+        } else if (first.reason === "verification_timeout") {
+          recordFirstList([]);
+          if (searchInput()) initialList = [];
+          else return fail({ reason: "options_not_rendered" });
+        }
+      }
+      const marked = (option) => {
+        const node = option.node;
+        if (node.getAttribute("aria-selected") === "true" || node.getAttribute("aria-checked") === "true") return true;
+        if (String(node.getAttribute("class") || "").split(/\s+/).some((token) => SELECTED_TOKEN.test(token))) return true;
+        if (info.library === "antd") {
+          if (antdHas(node, "ant-select-tree-treenode-checkbox-checked") || antdHas(node, "ant-select-tree-treenode-selected")) return true;
+          if (option.checkbox && (option.checkbox.getAttribute("aria-checked") === "true" || antdHas(option.checkbox, "ant-select-tree-checkbox-checked"))) return true;
+          if (option.wrapper && (option.wrapper.getAttribute("aria-selected") === "true" || antdHas(option.wrapper, "ant-select-tree-node-selected"))) return true;
+        } else if (!option.tree && Boolean(node.querySelector('input[type="checkbox"]:checked'))) return true;
+        return false;
+      };
+      const regions = scope2.ResumeProRegions;
+      const chosen = Array.from(kept, (tag) => tag.text);
+      for (const value of pending) {
+        if (fusionLayerClosed(popup, h)) {
+          initialList = null;
+          const again = findPopup();
+          if (again?.reason) return fail(again);
+          if (again?.popup) {
+            popup = again.popup;
+            ctx.popup = popup;
+            info.popup = popup;
+            if (searchInput()) state.searchable = true;
+          } else {
+            const reopened = await openPopup(value);
+            if (reopened.reason) return fail(reopened);
+          }
+        }
+        const { queries: planned, original, education } = optionSearchPlan(helpers, value, searchLabel, englishLevel);
+        const shortRegion = regions?.shortName ? regions.shortName(value) : "";
+        const queries = [...planned];
+        if (shortRegion && shortRegion.length >= 2 && shortRegion !== trim(value) && !queries.includes(shortRegion)) queries.push(shortRegion);
+        const hasSearch = Boolean(searchInput());
+        if (hasSearch) state.searchable = true;
+        const tagSearch = isFusionTag && hasSearch;
+        const reuseInitial = initialList;
+        initialList = null;
+        const ready = reuseInitial !== null ? reuseInitial.length > 0 ? { value: reuseInitial } : { reason: "verification_timeout" } : await h.waitUntil(ctx, doc.documentElement, listOf, (list2) => list2.length > 0, tagSearch ? emptyTagWait : void 0);
+        if (ready.reason && !(hasSearch && ready.reason === "verification_timeout")) {
+          if (ready.reason === "verification_timeout") recordFirstList([]);
+          return fail({ reason: ready.reason === "verification_timeout" ? "options_not_rendered" : ready.reason });
+        }
+        const hadInitialOptions = !ready.reason && Boolean(ready.value?.length);
+        recordFirstList(ready.value || []);
+        const pick = (items, exact) => {
+          const partial = exact || partialList(items, popup, ctx.popup);
+          const wanted2 = !partial && education && helpers.controlChoiceValue ? helpers.controlChoiceValue(ctx.entry?.binding, items, value) : value;
+          return wanted2 ? match(items, wanted2, helpers, partial, englishLevel) : { reason: "ambiguous_option" };
+        };
+        let list = ready.value ?? listOf();
+        let found = pick(list);
+        for (const query of queries) {
+          if (found.option || found.reason === "ambiguous_option") break;
+          const searched = await search(query, list);
+          if (searched.reason) return fail(searched);
+          if (searched.list) {
+            list = searched.list;
+            found = pick(list, query === original);
+          } else {
+            if (["antd", "element", "fusion"].includes(info.library) && partialList(list, popup, ctx.popup)) {
+              found = await scanList(ctx, h, listOf, popup, ctx.popup, value, englishLevel);
+              if (found.option) found = await found.again();
+            }
+            break;
+          }
+        }
+        if (found.reason) {
+          if (!hadInitialOptions && !list.length && !emptyShown()) return fail({ reason: "options_not_rendered" });
+          return fail(found);
+        }
+        const option = found.option;
+        if (!marked(option)) {
+          const reason = h.click(option.target || option.node, ctx, true);
+          if (reason) return fail({ reason });
+          state.activated = true;
+        }
+        const labels = [option.text, ...bilingualAlternatives(option)].map(norm);
+        const shown2 = await h.waitUntil(ctx, doc.documentElement, () => {
+          const list2 = multiTags(info);
+          return list2 && list2.find((tag) => labels.includes(norm(tag.text)));
+        }, (tag) => tag !== void 0);
+        if (shown2.reason) return fail({ reason: shown2.reason === "verification_timeout" ? "selection_not_committed" : shown2.reason });
+        if (shown2.value === null) return fail({ reason: "unsupported_control" });
+        if (!chosen.some((label) => norm(label) === norm(shown2.value.text))) chosen.push(shown2.value.text);
+        clearSearch();
+      }
+      for (; ; ) {
+        const now = multiTags(info);
+        if (!now) return fail({ reason: "unsupported_control" });
+        const extra = now.find((tag) => !chosen.some((label) => norm(label) === norm(tag.text)));
+        if (!extra) break;
+        if (!extra.remove) return fail({ reason: "unsupported_control" });
+        const reason = h.click(extra.remove, ctx, true);
+        if (reason) return fail({ reason });
+        state.activated = true;
+        const removed = await h.waitUntil(ctx, doc.documentElement, () => multiTags(info), (list) => Boolean(list) && !list.some((tag) => norm(tag.text) === norm(extra.text)));
+        if (removed.reason) return fail({ reason: removed.reason === "verification_timeout" ? "selection_not_committed" : removed.reason });
+      }
+      const accepted = () => {
+        const now = multiTags(info);
+        return Boolean(now) && now.length === chosen.length && chosen.every((label) => now.some((tag) => norm(tag.text) === norm(label)));
+      };
+      await close();
+      const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
+      if (done.reason) return { reason: done.reason !== "verification_timeout" ? done.reason : multiTags(info) === null ? "unsupported_control" : "selection_not_committed" };
+      return { accepted };
+    }
+    async function pickYui(ctx, wanted, h, info, state) {
+      const el = info.el, doc = el.ownerDocument, View = doc.defaultView;
+      const content = yuiBox(el).querySelector(".yui-ac-content") || yuiBox(el);
+      const items = () => content.isConnected && h.visible(content) ? Array.from(content.querySelectorAll("li")).filter((li) => h.visible(li) && trim(li.textContent)) : [];
+      const collapsed = () => el.getAttribute("aria-expanded") !== "true" && !items().length;
+      if (!doc.hasFocus?.()) el.dispatchEvent(new View.FocusEvent("focus"));
+      const lookup = async (text) => {
+        const reason2 = h.stop(ctx, true);
+        if (reason2) return { reason: reason2 };
+        const same = (li) => h.helpers.normalizeText(li.textContent) === h.helpers.normalizeText(text);
+        const texts = (list2) => list2.map((li) => trim(li.textContent)).join("\n");
+        const stale = texts(items());
+        h.type(el, text, ctx);
+        let lastSeen = "", steadySince = Date.now();
+        const read = () => {
+          const list2 = items(), seen = texts(list2);
+          if (seen !== lastSeen) {
+            lastSeen = seen;
+            steadySince = Date.now();
+          }
+          return list2;
+        };
+        const shown2 = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          read,
+          (list2) => list2.length > 0 && lastSeen !== stale && (list2.some(same) || Date.now() - steadySince >= 200)
+        );
+        if (shown2.reason && !(shown2.reason === "verification_timeout" && lastSeen)) {
+          return { reason: shown2.reason === "verification_timeout" ? "options_not_rendered" : shown2.reason };
+        }
+        const list = content.querySelector("ul");
+        ctx.observed = { library: "yui", popupRole: list?.getAttribute("role") === "listbox" ? "listbox" : "component" };
+        return sameOption(items().map((li) => ({ node: li, text: trim(li.textContent), value: trim(li.textContent), disabled: false })), text, h.helpers);
+      };
+      const choose = async (option) => {
+        const clicked = h.click(option.node, ctx, true);
+        if (clicked) return { reason: clicked };
+        const accepted = () => h.helpers.normalizeText(el.value) === h.helpers.normalizeText(option.text) && collapsed();
+        const done = await h.waitUntil(ctx, doc.documentElement, accepted, Boolean);
+        return done.reason ? { reason: done.reason === "verification_timeout" ? "selection_not_committed" : done.reason } : { accepted };
+      };
+      const reason = h.stop(ctx, true);
+      if (reason) return { reason };
+      const before = String(el.value ?? "");
+      state.searchInput = el;
+      state.searchBefore = before;
+      state.query = wanted;
+      ctx.popup = content;
+      const found = await lookup(wanted);
+      if (found.option) {
+        state.activated = true;
+        return await choose(found.option);
+      }
+      if (trim(before) && trim(before) !== trim(wanted) && !h.stop(ctx)) {
+        const back = await lookup(before);
+        if (back.option) await choose(back.option);
+      }
+      return { reason: found.reason };
+    }
+    const HINT_ROLES = /* @__PURE__ */ new Set(["alert", "alertdialog", "tooltip", "status", "log"]);
+    const HINT_TOKEN = /(?:^|[-_])(?:explain|error|errors|invalid|validate|validation|warning|tooltip|tip|tips|message|help|hint|feedback)(?:$|[-_])/i;
+    function hintLayer(node, el) {
+      if (node.querySelector('[role="alert"], [role="tooltip"]')) return true;
+      for (let current = node; current && current.nodeType === 1 && !current.contains(el); current = current.parentElement) {
+        if (HINT_ROLES.has(current.getAttribute("role")) || current.hasAttribute("aria-live")) return true;
+        if (String(current.getAttribute("class") || "").split(/\s+/).some((token) => HINT_TOKEN.test(token))) return true;
+      }
+      return false;
+    }
+    async function suggest(ctx, raw, h, { afterRollback = false } = {}) {
+      const el = ctx.el, doc = el?.ownerDocument, View = doc?.defaultView;
+      const wanted = trim(raw);
+      if (el?.tagName !== "INPUT" || el.readOnly || el.disabled || !["text", "search"].includes(el.type) || !wanted || !View?.MutationObserver) return {};
+      const info = { el, root: el, combo: el, library: "generic", cascade: false, multiple: false, before: shownLayers(doc, h.visible) };
+      const listSelector = 'ul, ol, [role="listbox"]';
+      if (afterRollback) doc.querySelectorAll(listSelector).forEach((node) => {
+        if (h.visible(node)) info.before.add(node);
+      });
+      const touched = /* @__PURE__ */ new Set();
+      const watch = new View.MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type === "attributes") touched.add(record.target);
+          else record.addedNodes.forEach((node) => {
+            if (node.nodeType === 1) touched.add(node);
+          });
+        }
+      });
+      watch.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+      const before = String(el.value ?? "");
+      const dialog = dialogOf(el);
+      let layer = null, undo = false;
+      try {
+        h.focus(el);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const reason = h.stop(ctx, true);
+        if (reason) return { reason };
+        h.type(el, wanted, ctx);
+        let lastSeen = null, steadySince = Date.now();
+        const look = () => {
+          const layers = /* @__PURE__ */ new Map();
+          const foreignDialog = (node) => {
+            const owner = dialogOf(node);
+            return node.matches(antd(node, DIALOGS)) || owner && owner !== dialog;
+          };
+          for (const node of touched) {
+            if (!node.isConnected || hintLayer(node, el) || foreignDialog(node)) continue;
+            const box = genericPopupFrom(node, info, h, 1);
+            if (!box || hintLayer(box, el) || staleLayer(box, info) || foreignDialog(box) || looksCalendar(node, box, h)) continue;
+            if (afterRollback && !box.matches(listSelector) && !box.querySelector('[role="option"]')) {
+              const positioned = (el2) => ["absolute", "fixed"].includes(View.getComputedStyle(el2).position);
+              if (!positioned(node) && !positioned(box)) continue;
+              const list2 = genericOptions(box, h).filter((option) => !layerWord(option, box));
+              const repeated = list2.some((item, index) => index > 0 && item.node.parentElement === list2[index - 1].node.parentElement && item.node.tagName === list2[index - 1].node.tagName);
+              const popupWord = (el2) => /(?:popup|popper|popover|dropdown|suggest|autocomplete|menu|listbox|option|select)/i.test(String(el2?.getAttribute?.("class") || ""));
+              const singleExact = list2.length === 1 && Boolean(sameOption(list2, wanted, h.helpers).option) && (popupWord(box) || popupWord(node) || popupWord(list2[0].node));
+              if (!repeated && !singleExact) continue;
+            }
+            if (!layers.has(box) || node.contains(layers.get(box))) layers.set(box, node);
+          }
+          const found2 = Array.from(layers.keys());
+          const outer = found2.filter((node) => !found2.some((other) => other !== node && other.contains(node)));
+          if (outer.length !== 1) {
+            lastSeen = null;
+            return outer.length > 1 ? { reason: "ambiguous_popup" } : null;
+          }
+          const list = genericOptions(outer[0], h).filter((option) => !layerWord(option, outer[0]));
+          const seen2 = list.map((option) => option.full).join("\n");
+          if (seen2 !== lastSeen) {
+            lastSeen = seen2;
+            steadySince = Date.now();
+          }
+          return { popup: outer[0], layer: layers.get(outer[0]), list };
+        };
+        const sameIn = (list) => Boolean(sameOption(list, wanted, h.helpers).option);
+        const settled = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          look,
+          (seen2) => Boolean(seen2?.popup && seen2.list.length && (sameIn(seen2.list) || Date.now() - steadySince >= 300)),
+          Math.min(SUGGEST_MS, h.timeoutMs ?? SUGGEST_MS)
+        );
+        if (settled.reason && settled.reason !== "verification_timeout") return { reason: settled.reason };
+        const seen = settled.value || look();
+        if (!seen) return { typed: true };
+        ctx.options?.beforeDismiss?.();
+        undo = true;
+        if (seen.reason) return seen;
+        layer = seen.layer || seen.popup;
+        const found = sameOption(seen.list, wanted, h.helpers);
+        if (!found.option) return { reason: found.reason };
+        undo = false;
+        if (h.click(activationTarget(found.option, layer), ctx, true)) {
+          const reason2 = h.stop(ctx);
+          return reason2 ? { reason: reason2 } : { typed: true };
+        }
+        const shown2 = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          () => String(el.value ?? ""),
+          (value) => h.helpers.normalizeText(value) === h.helpers.normalizeText(found.option.text),
+          POPUP_LEAVE_MS
+        );
+        if (shown2.reason && shown2.reason !== "verification_timeout") return { reason: shown2.reason };
+        return shown2.reason ? { typed: true } : { accepted: true };
+      } finally {
+        watch.disconnect();
+        if (undo && !h.stop(ctx)) {
+          if (el.isConnected && String(el.value ?? "") === wanted && before !== wanted) {
+            h.write(el, before);
+            h.input(el);
+          }
+          h.blur(el);
+          const gone = () => !layer?.isConnected || !h.visible(layer);
+          if (layer && !gone()) await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
+        }
+      }
+    }
+    function dialogTrigger(el) {
+      return el?.tagName === "INPUT" && el.type === "text" && !el.readOnly && !el.disabled && (el.getAttribute?.("aria-haspopup") === "dialog" || /选择|选取|\b(?:choose|select|pick)\b/i.test(el.placeholder)) && !el.closest(antd(el, ROOTS + ', .el-autocomplete, [role="combobox"], [aria-autocomplete]'));
+    }
+    function dialogButton(dialog, action, h) {
+      const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]')).filter((node) => {
+        const label = (trim(node.textContent) || node.getAttribute("aria-label") || "").replace(/\s/g, "");
+        if (action === "close") return (node.matches(antd(node, ".ant-modal-close, .el-dialog__headerbtn")) || /^(?:关闭|close|×)$/i.test(label)) && h.visible(node);
+        return (action === "ok" ? CONFIRM_TEXT : /^(?:取消|cancel)$/i).test(label) && h.visible(node);
+      });
+      return buttons.length === 1 ? buttons[0] : null;
+    }
+    async function dismissPickerDialog(dialog, ctx, h) {
+      const gone = () => !dialog.isConnected || !h.visible(dialog);
+      for (const action of ["cancel", "close"]) {
+        if (gone() || h.stop(ctx)) break;
+        const dismiss = dialogButton(dialog, action, h);
+        if (dismiss && !h.click(dismiss, ctx)) await h.waitUntil(ctx, dialog.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+      }
+    }
+    function dialogOptions(dialog, h) {
+      const rows = dialog.querySelectorAll('[role="option"], .school-list > .school-item, ul > li, ol > li, .search-results > .item, .result-list > .item');
+      return Array.from(rows).filter((node) => h.visible(node) && !node.closest('a[href], button, [role="button"]')).map((node) => ({ node, text: node.textContent.trim() })).filter((item) => item.text && !GENERIC_EMPTY.test(item.text));
+    }
+    function dialogValueMatches(text, wanted) {
+      const name = String(wanted ?? "").trim();
+      const shown2 = text.trim();
+      if (!name || !shown2.startsWith(name)) return false;
+      if (shown2 === name) return true;
+      const suffix = shown2.slice(name.length).trim();
+      return Boolean(suffix.slice(1, -1).trim()) && /^(?:\([^()（）]+\)|（[^()（）]+）)$/.test(suffix);
+    }
+    function dialogMatch(rows, wanted) {
+      const exact = rows.filter((row) => row.text === wanted);
+      const matches = exact.length ? exact : rows.filter((row) => dialogValueMatches(row.text, wanted));
+      return matches.length === 1 ? matches[0] : { reason: matches.length ? "ambiguous_option" : "no_option_match" };
+    }
+    async function openPickerDialog(ctx, h, trigger, opened) {
+      const page = trigger.ownerDocument.documentElement;
+      const cleanup = { el: page, nodes: [page], options: {} };
+      const reason = h.click(trigger, ctx);
+      const opening = await h.waitUntil(cleanup, page, opened, (list) => list.length || reason, POPUP_LEAVE_MS);
+      const until = (read, limit, failure = "options_not_rendered") => h.waitUntil(ctx, opening.value[0], read, Boolean, limit).then((answer) => answer.reason === "verification_timeout" ? { reason: failure } : answer);
+      return { cleanup, reason, opening, until };
+    }
+    function hcValue(root) {
+      return root.querySelector(HC_INNER + ":not(.placeholder)")?.textContent.trim() || "";
+    }
+    function hcAlreadySelected(el, wanted) {
+      return el?.tagName === "HC-SUPER-SELECTOR" && dialogValueMatches(hcValue(el), wanted);
+    }
+    function hcDialogVisible(dialog, visible) {
+      return dialog.isConnected && !dialog.classList.contains("ng-hide") && visible(dialog.querySelector(".hc-dialog-window") || dialog);
+    }
+    function hcDialogs(doc, visible) {
+      return Array.from(doc.querySelectorAll('hc-dialog[name="hc-super-selector"]')).filter((dialog) => hcDialogVisible(dialog, visible));
+    }
+    async function pickHcSelector(ctx, wanted, h, info, state) {
+      const { root, combo } = info, doc = root.ownerDocument;
+      if (!combo) return { reason: "unsupported_control" };
+      const previous = hcValue(root);
+      if (dialogValueMatches(previous, wanted)) return { accepted: () => hcValue(root) === previous };
+      const opened = () => hcDialogs(doc, h.visible).filter((dialog) => !ctx.popupsBeforeFocus.has(dialog));
+      const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, combo, opened);
+      if (opening.reason) return { reason: opening.reason === "verification_timeout" ? "options_not_rendered" : opening.reason };
+      const gone = (layer) => !hcDialogVisible(layer, h.visible);
+      try {
+        if (reason) return { reason };
+        if (opening.value.length !== 1) return { reason: "ambiguous_popup" };
+        const dialog = opening.value[0];
+        ctx.popup = dialog;
+        ctx.observed = { library: info.library, popupRole: "component" };
+        const hasFooter = () => dialog.querySelector(".hc-dialog-window > footer");
+        const ready = await until(() => {
+          const panel2 = dialog.querySelector(".selector-panel:not(.ng-hide):not(#child-list)");
+          if (!panel2?.querySelector(".selector-list") || !h.visible(panel2) || panel2.querySelector(".wait")) return null;
+          return (hasFooter() || dialog.querySelector(".hc-dialog-content.no-footer")) && panel2;
+        }, POPUP_LEAVE_MS);
+        if (ready.reason) return ready;
+        if (hasFooter()) return { reason: "unsupported_control" };
+        const panel = ready.value;
+        const rows = () => Array.from(panel.querySelectorAll(".selector-list > .selector-item:not(.is_disabled)")).filter(h.visible).map((node) => ({ node, text: node.querySelector("span.ellipsis-text")?.textContent.trim() })).filter((row) => row.text);
+        const inputs = Array.from(panel.querySelectorAll('.selector-search:not(.ng-hide) input[type="search"]')).filter(h.visible);
+        if (inputs.length > 1) return { reason: "ambiguous_popup" };
+        const search = inputs[0];
+        let options2 = rows();
+        if (search) {
+          if (!state.safeSearch(search)) return { reason: "control_disabled" };
+          state.searchable = true;
+          h.focus(search);
+          const stopped = h.stop(ctx, true);
+          if (stopped) return { reason: stopped };
+          h.type(search, wanted);
+          const typedAt = Date.now();
+          const results = await until(() => {
+            if (Date.now() - typedAt < 500 || search.value !== wanted || panel.querySelector(".wait")) return null;
+            const current = rows();
+            const changed = current.length !== options2.length || current.some(({ node, text }, i) => node !== options2[i].node || text !== options2[i].text);
+            return changed ? current : null;
+          }, 2e3);
+          if (results.reason) return results;
+          options2 = results.value;
+        }
+        if (hasFooter()) return { reason: "unsupported_control" };
+        const match2 = dialogMatch(options2, wanted);
+        if (match2.reason) return match2;
+        if (hcValue(root) !== previous) return { reason: "value_changed" };
+        const pick = h.click(match2.node, ctx, true, () => {
+          const current = dialogMatch(rows(), wanted);
+          return !gone(dialog) && hcValue(root) === previous && current.node === match2.node && current.text === match2.text;
+        });
+        if (pick) return { reason: pick };
+        const accepted = () => gone(dialog) && hcValue(root) === match2.text;
+        const saved = await until(accepted, POPUP_LEAVE_MS, "selection_not_committed");
+        return saved.reason ? saved : { accepted };
+      } finally {
+        for (const layer of opening.value) {
+          if (gone(layer)) continue;
+          const mask = layer.querySelector(".hc-dialog-mask.mask_close");
+          if (mask && !h.click(mask, cleanup)) await h.waitUntil(cleanup, doc.documentElement, () => gone(layer), Boolean, POPUP_LEAVE_MS);
+        }
+      }
+    }
+    async function pickDialog(ctx, raw, h) {
+      const el = ctx.el, doc = el.ownerDocument, previous = el.value, wanted = raw.trim();
+      const selector = antd(doc, 'dialog[open], [role="dialog"], [aria-modal="true"], .ant-modal-wrap, .el-dialog, .modal');
+      const dialogs = () => Array.from(doc.querySelectorAll(selector)).filter(h.visible);
+      const before = new Set(dialogs());
+      const opened = () => {
+        const fresh = dialogs().filter((node) => !before.has(node) && !node.contains(el));
+        return fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
+      };
+      const { cleanup, reason, opening, until } = await openPickerDialog(ctx, h, el, opened);
+      if (reason && !opening.value?.length) return { reason };
+      if (opening.reason) return opening.reason === "verification_timeout" ? null : opening;
+      const dialog = opening.value[0];
+      const gone = (layer = dialog) => !layer.isConnected || !h.visible(layer);
+      const button = (action) => dialogButton(dialog, action, h);
+      try {
+        if (opening.value.length !== 1) return { reason: "ambiguous_popup" };
+        if (reason) return { reason };
+        const ready = await until(() => {
+          const inputs = Array.from(dialog.querySelectorAll("input")).filter((input) => ["text", "search"].includes(input.type) && !input.readOnly && !input.disabled && h.visible(input));
+          const search2 = inputs[0];
+          if (inputs.length !== 1 || !(search2.matches('input[type="search"], [role="searchbox"]') || search2.closest('.search-bar, [role="search"], .school-wrap') || /搜索|查询|search/i.test(search2.placeholder))) return null;
+          return button("ok") && (button("cancel") || button("close")) && search2;
+        }, POPUP_LEAVE_MS, "options_not_rendered");
+        if (ready.reason) return ready;
+        const search = ready.value;
+        const initial = new Map(dialogOptions(dialog, h).map((row) => [row.node, row.text]));
+        const lists = () => Array.from(dialog.querySelectorAll('.school-list, [role="listbox"], .search-results, .result-list, ul, ol')).filter(h.visible);
+        const beforeSearch = new Set(lists());
+        h.focus(search);
+        const stopped = h.stop(ctx);
+        if (stopped || el.value !== previous) return { reason: stopped || "value_changed" };
+        h.type(search, wanted, ctx);
+        let emptyList = false;
+        const results = await until(() => {
+          emptyList = false;
+          if (gone() || search.value !== wanted || Array.from(dialog.querySelectorAll(antd(
+            dialog,
+            '[aria-busy="true"], .ant-spin-spinning'
+          ))).some(h.visible)) return null;
+          const rows = dialogOptions(dialog, h);
+          if (rows.some((row) => initial.get(row.node) !== row.text)) return rows;
+          emptyList = !rows.length && lists().some((node) => !beforeSearch.has(node));
+          if (emptyList && Array.from(dialog.querySelectorAll(antd(dialog, '.ant-empty, .empty, [role="status"]'))).some((node) => h.visible(node) && (node.matches(antd(node, ".ant-empty")) || GENERIC_EMPTY.test(trim(node.textContent))))) return [];
+          return null;
+        }, 3e3, "options_not_rendered");
+        if (results.reason === "options_not_rendered" && emptyList) return { reason: "no_option_match" };
+        if (results.reason) return results;
+        const match2 = dialogMatch(results.value, wanted);
+        if (match2.reason) return match2;
+        const marked = (node) => node.matches('[aria-selected="true"], [aria-checked="true"]') || !node.hasAttribute("aria-selected") && !node.hasAttribute("aria-checked") && node.matches(".active, .selected, .is-selected");
+        if (marked(match2.node)) return { reason: "selection_not_committed" };
+        const pick = h.click(match2.node, ctx);
+        if (pick) return { reason: pick };
+        const selected = () => {
+          const rows = dialogOptions(dialog, h);
+          const active = rows.filter((row) => marked(row.node));
+          return !gone() && active.length === 1 && active[0].text === match2.text && dialogMatch(rows, wanted) === active[0];
+        };
+        const checked = await until(selected, POPUP_LEAVE_MS, "selection_not_committed");
+        if (checked.reason) return checked;
+        const ok = button("ok");
+        if (!ok || el.value !== previous) return { reason: ok ? "value_changed" : "selection_not_committed" };
+        ctx.options.beforeDismiss?.();
+        const commit = h.click(ok, ctx, true, () => el.value === previous && selected());
+        if (commit) return { reason: commit };
+        const saved = await until(() => gone() && el.value === match2.text, POPUP_LEAVE_MS, "selection_not_committed");
+        return saved.reason ? saved : { text: match2.text };
+      } finally {
+        if (opening.value.some((layer) => !gone(layer))) ctx.options.beforeDismiss?.();
+        for (const layer of opening.value) await dismissPickerDialog(layer, cleanup, h);
+      }
+    }
+    const LAYERS = `${DIALOGS}, ${POPUPS}, [class*="popover" i], [class*="popper" i], [class*="popup" i], [class*="dropdown" i], [class*="picker-panel" i]`;
+    function openLayers(doc, visible) {
+      return doc?.querySelectorAll ? new Set(Array.from(doc.querySelectorAll(antd(doc, LAYERS))).filter(visible)) : null;
+    }
+    async function dismissOpened(ctx, before, h) {
+      const el = ctx.el, doc = el?.ownerDocument;
+      if (!before || !doc || h.stop(ctx)) return;
+      const fresh = Array.from(openLayers(doc, h.visible) || []).filter((node) => !before.has(node) && !node.contains(el));
+      const outer = fresh.filter((node) => !fresh.some((other) => other !== node && other.contains(node)));
+      if (outer.length !== 1) return;
+      const layer = outer[0], gone = () => !layer.isConnected || !h.visible(layer);
+      const dialog = dialogOf(el);
+      if (!dialog && Array.from(before).some((node) => node.isConnected && h.visible(node) && node.matches(antd(node, DIALOGS)) && !node.contains(el))) return;
+      if (dialog) {
+        let near = el;
+        while (!near.contains(layer) && near.parentElement && dialog.contains(near.parentElement)) near = near.parentElement;
+        const spot = pressSpot(near.contains(layer) ? near : el, dialog);
+        if (spot) press(spot);
+        return;
+      }
+      el.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      const left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
+      if (left.reason === "verification_timeout" && !gone() && !h.stop(ctx)) press(doc.body);
+    }
+    const CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
+    function libraryVersion(info) {
+      const root = info?.root;
+      if (!root?.matches) return "";
+      const has = (selector) => {
+        try {
+          return root.matches(selector) || Boolean(root.querySelector(selector));
+        } catch {
+          return false;
+        }
+      };
+      if (info.library === "antd") {
+        if (has(antd(root, ".ant-select-content"))) return "antd6";
+        if (has(antd(root, ".ant-select-selector"))) {
+          const tokens = [root, ...root.querySelectorAll("[class]")].slice(0, 20).flatMap((node) => String(node.getAttribute("class") || "").split(/\s+/));
+          return tokens.some((token) => CSSINJS_TOKEN.test(token)) ? "antd5" : "antd4";
+        }
+        return has(antd(root, ".ant-select-selection, .ant-cascader-picker-label")) || root.matches(antd(root, ".ant-cascader-picker")) ? "antd3" : "";
+      }
+      if (info.library === "element") return has(".el-select__wrapper, .el-input__wrapper") ? "element-plus" : "element-ui";
+      return "";
+    }
+    const SPINNER_TOKEN = /(?:^|[-_])(?:loading|spin|spinner|spinning)$/i;
+    function spinnerShowing(state, ctx, h) {
+      const info = state.info;
+      if (info?.combo?.getAttribute?.("aria-busy") === "true") return true;
+      return [info?.popup, ctx.popup].some((layer) => layer?.isConnected && h.visible(layer) && (layer.getAttribute("aria-busy") === "true" || Array.from(layer.querySelectorAll("[class], [aria-busy]")).slice(0, 500).some((node) => h.visible(node) && (node.getAttribute("aria-busy") === "true" || String(node.getAttribute("class") || "").split(/\s+/).some((token) => SPINNER_TOKEN.test(token)) || node.children.length === 0 && GENERIC_LOADING.test(trim(node.textContent))))));
+    }
+    async function run(ctx, raw, h) {
+      const state = { startedAt: Date.now() };
+      let outcome;
+      try {
+        outcome = await perform(ctx, raw, h, state);
+      } catch {
+        outcome = { reason: "operation_failed" };
+      }
+      try {
+        const info = state.info;
+        if (info) {
+          ctx.observed = { ...ctx.observed || {}, shape: {
+            search: Boolean(state.searchable),
+            remote: Boolean(state.sawLoading || state.lateOptions),
+            multi: Boolean(info.multiple),
+            freeText: Boolean(info.freeText),
+            version: libraryVersion(info),
+            waitMs: Date.now() - state.startedAt,
+            ...Number.isInteger(state.openMs) ? { openMs: state.openMs } : {},
+            spinner: outcome?.reason ? spinnerShowing(state, ctx, h) : false,
+            ...Array.isArray(state.firstList) ? { options: state.firstList, optionTotal: state.firstTotal } : {}
+          } };
+        }
+      } catch {
+      }
+      try {
+        return outcome;
+      } finally {
+        state.watch?.disconnect();
+        if (outcome?.reason && !h.stop(ctx)) {
+          const input = state.searchInput;
+          if (!state.activated && input?.isConnected && state.safeSearch?.(input) && (state.info.root.contains(input) || ctx.popup?.contains(input)) && input.value === state.query) {
+            h.write(input, state.searchBefore);
+            h.input(input);
+          }
+          const info = state.info;
+          const active = info?.el?.ownerDocument?.activeElement;
+          if (info?.root?.contains(active) && !h.stop(ctx)) h.blur(active);
+          if (info?.library === "yui" && ctx.popup?.isConnected && h.visible(ctx.popup) && !h.stop(ctx)) info.el.dispatchEvent(new info.el.ownerDocument.defaultView.FocusEvent("blur"));
+          if (state.openedDialog) {
+            const dialog = state.openedDialog;
+            if (dialog.isConnected && h.visible(dialog) && !h.stop(ctx)) {
+              ctx.options.beforeDismiss?.();
+              await dismissPickerDialog(dialog, ctx, h);
+            }
+          } else if ((["generic", "element", "boss", "iview", "fusion", "aria"].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === "cascade_unsupported") && !fusionLayerClosed(ctx.popup, h) && !h.stop(ctx)) {
+            const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
+            const dialog = dialogOf(info.root);
+            const leaveLimit = info?.library === "aria" ? Math.min(ESC_LEAVE_MS, h.timeoutMs ?? ESC_LEAVE_MS) : ESC_LEAVE_MS;
+            if (dialog) {
+              const spot = pressSpot(info.root, dialog);
+              if (spot) press(spot);
+            } else {
+              (info.library === "boss" ? info.combo : info.el).dispatchEvent(new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+              const left = await h.waitUntil(ctx, doc.documentElement, () => fusionLayerClosed(layer, h), Boolean, leaveLimit);
+              if (left.reason === "verification_timeout" && !fusionLayerClosed(layer, h) && !h.stop(ctx)) press(doc.body);
+            }
+          }
+        }
+        const own = ["generic", "boss", "iview", "fusion"].includes(state.info?.library) || outcome?.reason && ["antd", "element"].includes(state.info?.library) ? state.info.popup : null;
+        const gone = () => fusionLayerClosed(own, h);
+        if (!state.openedDialog && own && !gone()) await h.waitUntil(ctx, state.info.el.ownerDocument.documentElement, gone, Boolean, POPUP_LEAVE_MS);
+      }
+    }
+    function visiblePopups(target, visible) {
+      const info = describe(target);
+      const doc = info.el?.ownerDocument;
+      if (info.library === "hc") return new Set(hcDialogs(doc, visible));
+      return doc?.querySelectorAll ? shownLayers(doc, visible, info.library === "boss") : null;
+    }
+    const CHECKED_TOKEN = /(?:^|[-_])checked$/i;
+    function optionTarget(node) {
+      const hasText = (el) => Boolean(trim(el.textContent));
+      return optionMark(node, hasText) || clickTarget(node, hasText);
+    }
+    function isChecked(node) {
+      if (node instanceof node.ownerDocument.defaultView.HTMLInputElement) return node.checked;
+      return [node, ...node.querySelectorAll("[aria-checked], [class]")].some((el) => el.getAttribute("aria-checked") === "true" || String(el.getAttribute("class") || "").split(/\s+/).some((token) => CHECKED_TOKEN.test(token)));
+    }
+    scope2.ResumeProCustomControls = {
+      describe,
+      acceptsFreeText,
+      snapshot,
+      hasExistingValue,
+      pickPeriod,
+      periodShown,
+      readSelection,
+      visiblePopups,
+      optionTarget,
+      isChecked,
+      run,
+      suggest,
+      libraryVersion,
+      openLayers,
+      dismissOpened,
+      dialogTrigger,
+      dialogValueMatches,
+      hcAlreadySelected,
+      pickDialog,
+      pickRange,
+      leaveRange,
+      pickBossDate,
+      pickFusionDate,
+      pickFusionRange,
+      matchOption: match,
+      sameOption,
+      dismissLayer: leaveCalendar,
+      shownDate,
+      dateTarget,
+      yearOf,
+      monthOf,
+      yearMonthOf
+    };
+  }
+
+  // src/controls/legacy/control-adapters.js
+  function initControlAdapters(scope2) {
+    const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
+    const KINDS = /* @__PURE__ */ new Set(["text", "textarea", "native-select", "radio", "checkbox", "date", "custom-select", "cascader", "contenteditable"]);
+    const DATE_DEBOUNCE_WAIT_MS = 1e3;
+    const ANTD_RADIO_WAIT_MS = 800;
+    const ANTD_RADIO_WRAPPER_SELECTOR = "label.ant-radio-wrapper, label.ant-radio-button-wrapper";
+    const MODAL_DIALOG_SELECTOR = [
+      "dialog[open]",
+      '[aria-modal="true"]',
+      '[role="dialog"]',
+      '[role="alertdialog"]',
+      ".ant-modal-wrap",
+      ".ant-modal",
+      ".ant-modal-confirm",
+      ".ant-drawer-open",
+      ".el-dialog__wrapper",
+      ".el-overlay-dialog",
+      ".el-message-box__wrapper"
+    ].join(", ");
+    const MAX_PRESENT_SCOPE_DEPTH = 8;
+    const PRESENT_EXTRA_DATE_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker, .ant-calendar-picker, .ant-date-picker-period-month";
+    const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
+    const PRESENT_DATE_TYPES = /* @__PURE__ */ new Set(["date", "month", "datetime-local", "time", "week"]);
+    const PRESENT_NON_CONTROL_TYPES = /* @__PURE__ */ new Set(["hidden", "button", "submit", "reset", "image"]);
+    const PRESENT_DATE_HINT = /时间|日期|年月|起止|期间|开始|起始|入学|入职|结束|截止|毕业|离职|\b(?:date|month|year|start|end|from|until)\b/i;
+    const PRESENT_NON_DATE_HINT = /时长|年限|年龄|薪资|工资|手机|电话|邮箱|姓名|公司|学校|专业|学历|职位|岗位|地址|城市|籍贯|民族|性别|证件|身份证|绩点|gpa|salary|phone|email|name|company|school|major/i;
+    const squashText = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+    function cleanHints(hints) {
+      const clean = {};
+      if (!hints || typeof hints !== "object") return clean;
+      for (const key of ["searchable", "multiple"]) if (typeof hints[key] === "boolean") clean[key] = hints[key];
+      if (["inline", "portal"].includes(hints.popup)) clean.popup = hints.popup;
+      if (["YYYY-MM-DD", "YYYY-MM", "YYYY"].includes(hints.dateFormat)) clean.dateFormat = hints.dateFormat;
+      return clean;
+    }
+    function localType(name) {
+      if (name === "HTMLInputElement") return typeof HTMLInputElement === "function" ? HTMLInputElement : null;
+      if (name === "HTMLSelectElement") return typeof HTMLSelectElement === "function" ? HTMLSelectElement : null;
+      return typeof HTMLTextAreaElement === "function" ? HTMLTextAreaElement : null;
+    }
+    function isA(node, name) {
+      if (!node || typeof node !== "object") return false;
+      const Local = localType(name);
+      if (Local && node instanceof Local) return true;
+      const Own = node.ownerDocument?.defaultView?.[name];
+      return typeof Own === "function" && Own !== Local && node instanceof Own;
+    }
+    const isInput = (node) => isA(node, "HTMLInputElement");
+    const antd = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector;
+    const antdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
+    function create(deps = {}) {
+      const helpers = deps.helpers || scope2.ResumeProAIHelpers || (typeof nodeRequire === "function" ? nodeRequire("./ai-helpers.js") : {});
+      const {
+        DATE_PICKER_SELECTOR = ":not(*)",
+        isPresentToggleText = () => false,
+        normalizeControlKind = (kind) => kind === "date-picker" ? "date" : kind === "select" ? "native-select" : kind
+      } = helpers;
+      const choiceIn = (ctx, options, value) => helpers?.controlChoiceValue ? helpers.controlChoiceValue(ctx.entry?.binding, options, value) : value;
+      const isEnglishLevel = (ctx) => helpers?.isEnglishLevelLabel?.(ctx.entry?.binding?.label);
+      const choiceIndex = (ctx, options, value) => helpers?.findSelectOptionIndex?.(options, choiceIn(ctx, options, value), isEnglishLevel(ctx)) ?? -1;
+      const now = () => typeof performance !== "undefined" ? performance.now() : Date.now();
+      const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const settleMs = () => deps.getSettleMs ? deps.getSettleMs() : deps.settleMs ?? 250;
+      const dateDebounceMs = () => (deps.getDateDebounceMs ? deps.getDateDebounceMs() : deps.dateDebounceMs) ?? DATE_DEBOUNCE_WAIT_MS;
+      const customAntdRadioWaitMs = () => deps.getAntdRadioWaitMs ? deps.getAntdRadioWaitMs() : deps.antdRadioWaitMs;
+      const antdRadioWaitMs = () => customAntdRadioWaitMs() ?? ANTD_RADIO_WAIT_MS;
+      const checks = /* @__PURE__ */ new WeakMap();
+      const timeoutMs = deps.timeoutMs ?? 2e3;
+      const visible = (el) => {
+        if (!el || el.isConnected === false || el.hidden || antdHas(el, "ant-picker-dropdown-hidden")) return false;
+        if (deps.isVisible ? deps.isVisible(el) : !el.getBoundingClientRect || el.getBoundingClientRect().height > 0) return true;
+        const css = el.ownerDocument?.defaultView?.getComputedStyle?.(el);
+        return Boolean(css && css.display !== "none" && css.visibility !== "hidden" && el.offsetHeight > 0 && el.offsetWidth > 0);
+      };
+      const result = (ok, reason, ctx, extra = {}) => ({ ok, reason, observed: {
+        ...KINDS.has(ctx.kind) ? { controlKind: ctx.kind } : {},
+        connected: ctx.nodes.every((el) => el.isConnected !== false),
+        rolledBack: reason === "value_reverted",
+        ...ctx.observed,
+        ...extra
+      } });
+      function kindOf(entry, el) {
+        if (entry?.kind === "radio") return "radio";
+        if (isA(el, "HTMLSelectElement")) return "native-select";
+        if (isInput(el)) {
+          if (["file", "submit", "button", "reset", "image", "hidden", "password"].includes(el.type)) return "unsupported";
+          if (["checkbox", "radio"].includes(el.type)) return el.type;
+          if (["date", "month", "datetime-local", "time", "week"].includes(el.type)) return "date";
+        }
+        if (isA(el, "HTMLTextAreaElement")) return "textarea";
+        const kind = normalizeControlKind(entry?.controlKind);
+        if (kind) return KINDS.has(kind) ? kind : "unsupported";
+        if (entry?.pickerType) return "date";
+        if (isInput(el)) return "text";
+        return el?.isContentEditable ? "contenteditable" : "unsupported";
+      }
+      function stop(ctx, writing = false) {
+        if (ctx.presentCheckbox) {
+          const box = ctx.presentCheckbox;
+          if (!box.isConnected || !isInput(box) || String(box.type || "").toLowerCase() !== "checkbox") return "element_disconnected";
+          if (box.disabled || box.matches?.(":disabled") || Boolean(box.closest?.('[aria-disabled="true"]'))) return "control_disabled";
+          if (ctx.options.isCurrent && !ctx.options.isCurrent()) return "cancelled";
+          if (ctx.userEdited) {
+            ctx.options.beforeWrite?.(true);
+            return "value_changed";
+          }
+          if (writing && !ctx.wrote && ctx.options.beforeWrite && !ctx.options.beforeWrite()) return "value_changed";
+          return "";
+        }
+        if (!ctx.nodes.length || ctx.nodes.some((el) => el.isConnected === false)) return "element_disconnected";
+        if (ctx.nodes.some((el) => isInput(el) && ["file", "password", "hidden", "submit", "reset", "button", "image"].includes(el.type))) return "unsupported_control";
+        if (ctx.kind === "checkbox" && ctx.el.type !== "checkbox") return "unsupported_control";
+        if (ctx.kind === "radio" && ctx.nodes.some((el) => ctx.customRadio ? isInput(el) : el.type !== "radio")) return "unsupported_control";
+        if (ctx.kind !== "radio" && ctx.nodes.some((el) => el.disabled)) return "control_disabled";
+        if (isBossCampus(ctx.el.ownerDocument?.location?.hostname) && ctx.el.closest("form.ui-form .form-item.lock")) return "control_disabled";
+        if (["custom-select", "cascader"].includes(ctx.kind)) {
+          const info = scope2.ResumeProCustomControls?.describe(ctx.entry);
+          const root = info?.root;
+          if (!(ctx.fallback && !scope2.ResumeProCustomControls)) {
+            if (!root?.isConnected || !root.contains(ctx.el)) return "element_disconnected";
+            if (root.getAttribute("aria-disabled") === "true" || root.matches(antd(root, ".ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled"))) return "control_disabled";
+            if (root.matches(".ud__select") && root.querySelector(":scope > .ud__select__selector-disabled")) return "control_disabled";
+            if (info.library === "boss" && root.classList.contains("ui-select-disabled")) return "control_disabled";
+            if (info.library === "hc") {
+              const reason = scope2.ResumeProFieldScan?.hcSelectorBlockReason(root);
+              if (reason) return reason;
+            }
+          }
+        }
+        if (ctx.kind === "date" && ["date", "month", "datetime-local", "time", "week"].includes(ctx.el.type) && ctx.el.readOnly) return "unsupported_control";
+        if (ctx.options.isCurrent && !ctx.options.isCurrent()) return "cancelled";
+        if (ctx.userEdited) {
+          ctx.options.beforeWrite?.(true);
+          return "value_changed";
+        }
+        if (writing && !ctx.wrote && ctx.options.beforeWrite && !ctx.options.beforeWrite()) return "value_changed";
+        return "";
+      }
+      function markWrite(ctx) {
+        if (!ctx.wrote) ctx.options.onWrite?.();
+        ctx.wrote = true;
+      }
+      function write(el, value, ctx) {
+        if (ctx) markWrite(ctx);
+        if (deps.writeValue) return deps.writeValue(el, value);
+        const descriptor = Object.getOwnPropertyDescriptor(el.constructor.prototype, "value");
+        if (descriptor?.set) descriptor.set.call(el, value);
+        else el.value = value;
+      }
+      function input(el) {
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      function type(el, value, ctx) {
+        const View = el.ownerDocument?.defaultView;
+        const ViewKeyboardEvent = View?.KeyboardEvent || (typeof KeyboardEvent === "function" ? KeyboardEvent : null);
+        const last = Array.from(String(value ?? "")).pop() || "";
+        const code = /^[0-9a-z]$/i.test(last) ? last.toUpperCase().charCodeAt(0) : 0;
+        const key = (name) => ViewKeyboardEvent && el.dispatchEvent(new ViewKeyboardEvent(name, { key: last || "Unidentified", keyCode: code, which: code, bubbles: true, cancelable: true }));
+        key("keydown");
+        write(el, value, ctx);
+        const ViewInputEvent = View?.InputEvent || (typeof InputEvent === "function" ? InputEvent : null);
+        el.dispatchEvent(ViewInputEvent ? new ViewInputEvent("input", { bubbles: true, inputType: "insertText", data: String(value ?? "") }) : new (View?.Event || Event)("input", { bubbles: true }));
+        key("keyup");
+      }
+      function focus(el) {
+        if (deps.focus) deps.focus(el);
+        else el.focus?.();
+      }
+      function blur(el) {
+        if (deps.blur) deps.blur(el);
+        else el.blur?.();
+      }
+      function click(el, ctx, committing = false, stillSelected) {
+        const reason = stop(ctx, true);
+        if (reason) return reason;
+        const disabled = () => {
+          const treeNode = el.closest?.(antd(el, 'li[role="treeitem"], .ant-select-tree-treenode'));
+          const ariaDisabled = () => {
+            if (!treeNode) return Boolean(el.closest?.('[aria-disabled="true"]'));
+            for (let current = el; current; current = current.parentElement) {
+              if (current.getAttribute?.("aria-disabled") === "true") return true;
+              if (current === treeNode) break;
+            }
+            return false;
+          };
+          return el.disabled || ariaDisabled() || Boolean(el.closest?.(antd(el, ".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .ant-select-tree-checkbox-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled"))) || Boolean(treeNode && antdHas(treeNode, "ant-select-tree-treenode-disabled")) || Boolean(el.closest?.(".ui-select-item-disabled")) && scope2.ResumeProCustomControls?.describe(ctx.entry).library === "boss";
+        };
+        if (disabled()) return "control_disabled";
+        const submits = () => ["BUTTON", "INPUT"].includes(el.tagName) && ["submit", "reset", "image"].includes(el.type) && !(el.tagName === "BUTTON" && !el.hasAttribute("type") && !el.form);
+        const navigates = () => Boolean(el.closest?.("a[href], area[href]"));
+        if (submits() || navigates()) return "unsupported_control";
+        const ViewMouseEvent = el.ownerDocument?.defaultView?.MouseEvent || (typeof MouseEvent === "function" ? MouseEvent : null);
+        const ViewPointerEvent = el.ownerDocument?.defaultView?.PointerEvent || (typeof PointerEvent === "function" ? PointerEvent : null);
+        const presentBox = Boolean(ctx.presentCheckbox && el === ctx.presentCheckbox);
+        if (committing && (ctx.fallback || presentBox || ["custom-select", "cascader"].includes(ctx.kind))) markWrite(ctx);
+        const dispatch = (event) => {
+          const previous = ctx.activating;
+          if (committing && (ctx.fallback || ["custom-select", "cascader"].includes(ctx.kind))) ctx.activating = true;
+          try {
+            el.dispatchEvent(event);
+          } finally {
+            ctx.activating = previous;
+          }
+        };
+        if (ViewPointerEvent) dispatch(new ViewPointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+        if (ViewMouseEvent) dispatch(new ViewMouseEvent("mousedown", { bubbles: true }));
+        const afterPress = stop(ctx, true);
+        if (afterPress || el.isConnected === false) return afterPress || "element_disconnected";
+        if (submits() || navigates()) return "unsupported_control";
+        if (disabled()) return "control_disabled";
+        if (ViewPointerEvent) dispatch(new ViewPointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
+        if (ViewMouseEvent) dispatch(new ViewMouseEvent("mouseup", { bubbles: true }));
+        const beforeActivation = stop(ctx, true);
+        if (beforeActivation || el.isConnected === false) return beforeActivation || "element_disconnected";
+        if (stillSelected && !stillSelected()) return "selection_not_committed";
+        if (submits() || navigates()) return "unsupported_control";
+        if (disabled()) return "control_disabled";
+        const elementRadio = committing && ctx.kind === "cascader" && ctx.observed?.library === "element" && el.matches('.el-cascader-node.is-selectable > .el-radio input.el-radio__original[type="radio"]');
+        const preventDefaultActivation = (event) => {
+          if (!elementRadio || el.type !== "radio") event.preventDefault();
+        };
+        const cancelDefault = !presentBox && (el.tagName === "BUTTON" || ctx.fallback || ["custom-select", "cascader"].includes(ctx.kind));
+        if (cancelDefault) el.addEventListener("click", preventDefaultActivation, { capture: !elementRadio });
+        ctx.activating = true;
+        try {
+          if (committing) markWrite(ctx);
+          if (typeof el.click === "function") el.click();
+          else if (ViewMouseEvent) el.dispatchEvent(new ViewMouseEvent("click", { bubbles: true, cancelable: true }));
+        } finally {
+          if (cancelDefault) el.removeEventListener("click", preventDefaultActivation, !elementRadio);
+          ctx.activating = false;
+        }
+        return "";
+      }
+      function waitUntil(ctx, root, read, ready, limit = timeoutMs) {
+        return new Promise((resolve) => {
+          const start = now();
+          let timer, observer, finished = false;
+          const done = (answer) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            observer?.disconnect();
+            resolve(answer);
+          };
+          const check2 = () => {
+            try {
+              const reason = stop(ctx);
+              if (reason) return done({ reason });
+              const value = read();
+              if (ready(value)) return done({ value });
+              if (now() - start >= limit) return done({ reason: "verification_timeout" });
+              clearTimeout(timer);
+              timer = setTimeout(check2, 20);
+            } catch {
+              done({ reason: "operation_failed" });
+            }
+          };
+          const Observer = root?.ownerDocument?.defaultView?.MutationObserver || (typeof MutationObserver === "function" ? MutationObserver : null);
+          if (Observer && root) {
+            observer = new Observer(check2);
+            observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+          }
+          check2();
+        });
+      }
+      async function verify(ctx, accepted, inspect) {
+        let stableStart = now();
+        let previous = null;
+        const anchor = ctx.presentCheckbox || ctx.el;
+        const answer = await waitUntil(ctx, anchor.parentElement || anchor, () => {
+          const same = accepted();
+          const verdict = same && inspect ? inspect() : null;
+          const signature = `${same}:${verdict?.reason || ""}`;
+          if (signature !== previous) {
+            stableStart = now();
+            previous = signature;
+          }
+          return { same, verdict };
+        }, () => now() - stableStart >= settleMs(), Math.max(timeoutMs, settleMs() + 100));
+        if (answer.reason) return result(false, answer.reason, ctx);
+        if (!answer.value.same) return result(false, ctx.acceptedOnce ? "value_reverted" : "value_not_committed", ctx);
+        if (answer.value.verdict && !answer.value.verdict.ok) return result(false, answer.value.verdict.reason, ctx);
+        return result(true, "", ctx);
+      }
+      function antdRadioPrefix(wrapper) {
+        const classes = String(wrapper?.getAttribute?.("class") || "").split(/\s+/);
+        const token = classes.find((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper$/.test(cls));
+        return token ? token.slice(0, token.indexOf("-radio")) : "";
+      }
+      function antdRadioWrapper(node) {
+        if (!isInput(node) || node.type !== "radio" || typeof node.closest !== "function") return null;
+        const matched = node.closest(antd(node, ANTD_RADIO_WRAPPER_SELECTOR));
+        if (matched) return matched;
+        const label = node.closest("label");
+        const prefix = antdRadioPrefix(label);
+        if (!label || !prefix) return null;
+        const hasInputMarker = node.classList?.contains(`${prefix}-radio-input`) || node.classList?.contains(`${prefix}-radio-button-input`) || Boolean(node.closest(`.${prefix}-radio, .${prefix}-radio-button`));
+        return hasInputMarker ? label : null;
+      }
+      function isAntdRadioWrapperChecked(wrapper) {
+        if (!wrapper) return false;
+        if (antdHas(wrapper, "ant-radio-wrapper-checked") || antdHas(wrapper, "ant-radio-button-wrapper-checked")) return true;
+        return String(wrapper.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-checked$/.test(cls));
+      }
+      function isAntdRadioWrapperDisabled(wrapper) {
+        if (!wrapper) return false;
+        if (antdHas(wrapper, "ant-radio-wrapper-disabled") || antdHas(wrapper, "ant-radio-button-wrapper-disabled")) return true;
+        return String(wrapper.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-disabled$/.test(cls));
+      }
+      function findAntdRadioFallbackTarget(wrapper, chosen) {
+        if (!wrapper || wrapper.tagName !== "LABEL" || !wrapper.isConnected || !wrapper.contains(chosen)) return null;
+        if (wrapper.control !== chosen) return null;
+        const inputs = Array.from(wrapper.querySelectorAll("input"));
+        if (inputs.length !== 1 || inputs[0] !== chosen) return null;
+        const candidates = Array.from(wrapper.children).filter(
+          (child) => child.tagName === "SPAN" && !child.contains(chosen) && !antdHas(child, "ant-radio") && !antdHas(child, "ant-radio-button") && !String(child.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?$/.test(cls)) && !child.querySelector("input, select, textarea, button, a[href]") && squashText(child.textContent).length > 0
+        );
+        if (candidates.length === 1) {
+          let target = candidates[0];
+          while (target.children.length === 1 && target.firstElementChild?.tagName === "SPAN" && !Array.from(target.childNodes).some((node) => node.nodeType === 3 && squashText(node.data)) && squashText(target.firstElementChild.textContent).length > 0) {
+            target = target.firstElementChild;
+          }
+          return target;
+        }
+        if (!wrapper.querySelector("select, textarea, button, a[href]") && Array.from(wrapper.childNodes).some((node) => node.nodeType === 3 && squashText(node.data).length > 0)) {
+          return wrapper;
+        }
+        return null;
+      }
+      function visibleModalDialogs(doc, target, extraPrefix = "") {
+        if (!doc?.querySelectorAll) return /* @__PURE__ */ new Set();
+        let selector = antd(doc, MODAL_DIALOG_SELECTOR);
+        if (extraPrefix && extraPrefix !== "ant" && /^[A-Za-z][\w-]*$/.test(extraPrefix)) {
+          selector += `, .${extraPrefix}-modal-wrap, .${extraPrefix}-modal, .${extraPrefix}-modal-confirm, .${extraPrefix}-drawer-open`;
+        }
+        const out = /* @__PURE__ */ new Set();
+        for (const node of doc.querySelectorAll(selector)) {
+          if ((!target || !node.contains(target)) && !node.closest?.("#resume-pro-sidebar-host") && visible(node)) out.add(node);
+        }
+        return out;
+      }
+      function hasNewModalDialog(doc, before, target, extraPrefix = "") {
+        for (const node of visibleModalDialogs(doc, target, extraPrefix)) {
+          if (!before.has(node)) return true;
+        }
+        return false;
+      }
+      function clickWithPreventedCheck(el, ctx, committing = false) {
+        const clickEvents = [];
+        const observeClick = (event) => {
+          clickEvents.push(event);
+        };
+        const hostTarget = el.ownerDocument || el;
+        hostTarget?.addEventListener?.("click", observeClick, true);
+        if (hostTarget !== el && !hostTarget?.contains?.(el)) el.addEventListener?.("click", observeClick, true);
+        try {
+          const reason = click(el, ctx, committing);
+          return { reason, defaultPrevented: clickEvents.some((event) => Boolean(event?.defaultPrevented)) };
+        } finally {
+          hostTarget?.removeEventListener?.("click", observeClick, true);
+          if (hostTarget !== el && !hostTarget?.contains?.(el)) el.removeEventListener?.("click", observeClick, true);
+        }
+      }
+      async function verifyAntdRadio(ctx, accepted, root, waitLimit) {
+        const commitDuration = Math.max(0, Number(waitLimit) || 0);
+        const start = now();
+        const commitDeadline = start + commitDuration;
+        let sawAccepted = Boolean(accepted());
+        let acceptedSince = null;
+        let settled = false;
+        let gaveUp = false;
+        const answer = await waitUntil(ctx, root, () => {
+          const same = accepted();
+          const t = now();
+          if (same) {
+            sawAccepted = true;
+            if (acceptedSince === null) acceptedSince = t;
+            if (t - acceptedSince >= settleMs()) settled = true;
+          } else {
+            acceptedSince = null;
+            if (t >= commitDeadline) gaveUp = true;
+          }
+          return { same, settled, gaveUp };
+        }, (state) => state.settled || state.gaveUp, commitDuration + settleMs() + 100);
+        if (answer.reason) return result(false, answer.reason, ctx);
+        if (answer.value.settled && answer.value.same) return result(true, "", ctx);
+        return result(false, sawAccepted ? "value_reverted" : "value_not_committed", ctx);
+      }
+      function shows(el, expected) {
+        const current = String(el.value ?? "");
+        return current === expected || Boolean(deps.sameTextValue?.(el, current, expected));
+      }
+      const RETRY_OVERLAY_SELECTOR = [
+        '[role="listbox"]',
+        '[role="menu"]',
+        '[role="tree"]',
+        '[role="dialog"]',
+        '[role="alertdialog"]',
+        '[class*="dropdown" i]',
+        '[class*="popper" i]',
+        '[class*="popover" i]',
+        '[class*="popup" i]',
+        '[class*="suggest" i]',
+        '[class*="autocomplete" i]',
+        '[class*="picker" i]',
+        '[class*="calendar" i]',
+        '[class*="laydate" i]',
+        '[class*="modal" i]'
+      ].join(", ");
+      function visibleRetryOverlays(el) {
+        const doc = el?.ownerDocument;
+        if (!doc?.querySelectorAll) return /* @__PURE__ */ new Set();
+        const out = /* @__PURE__ */ new Set();
+        for (const node of doc.querySelectorAll(antd(doc, RETRY_OVERLAY_SELECTOR))) {
+          if (!node.contains(el) && !node.closest?.("#resume-pro-sidebar-host") && !node.closest?.('[role="alert"], [aria-live]') && visible(node)) out.add(node);
+        }
+        return out;
+      }
+      function matchesRetriedDate(el, dateExpected, rawValue) {
+        const shownNow = String(el.value ?? "");
+        if (shownNow === dateExpected) return true;
+        if (deps.sameDateText) return Boolean(deps.sameDateText(shownNow, rawValue));
+        return shows(el, dateExpected);
+      }
+      async function waitWhileActive(ctx, ms) {
+        if (ms <= 0) return stop(ctx);
+        const start = now();
+        while (true) {
+          const reason = stop(ctx);
+          if (reason) return reason;
+          const left = ms - (now() - start);
+          if (left <= 0) return "";
+          await delay(Math.min(20, left));
+        }
+      }
+      async function retryDateCommit(ctx, dateText, rawValue) {
+        let stopped = stop(ctx, true);
+        if (stopped) return { stopped };
+        if (ctx.el.readOnly || ctx.el.disabled) return { ok: false, overlayOpened: false, locked: true };
+        const overlaysBefore = visibleRetryOverlays(ctx.el);
+        const hasFreshOverlay = () => {
+          for (const node of visibleRetryOverlays(ctx.el)) {
+            if (!overlaysBefore.has(node)) return true;
+          }
+          return false;
+        };
+        focus(ctx.el);
+        await delay(0);
+        stopped = stop(ctx, true);
+        if (stopped) return { stopped };
+        if (ctx.el.readOnly || ctx.el.disabled) {
+          blur(ctx.el);
+          stopped = stop(ctx);
+          return stopped ? { stopped } : { ok: false, overlayOpened: false, locked: true };
+        }
+        write(ctx.el, dateText, ctx);
+        if (deps.dispatchTextInput) deps.dispatchTextInput(ctx.el, dateText);
+        else ctx.el.dispatchEvent(new (ctx.el.ownerDocument?.defaultView?.Event || Event)("input", { bubbles: true }));
+        stopped = await waitWhileActive(ctx, Math.max(0, Number(dateDebounceMs()) || 0));
+        if (stopped) return { stopped };
+        ctx.options.beforeDismiss?.();
+        let overlayOpened = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
+        const locked = Boolean(ctx.el.readOnly || ctx.el.disabled);
+        if (!overlayOpened && !locked) {
+          stopped = stop(ctx);
+          if (stopped) return { stopped };
+          ctx.el.dispatchEvent(new (ctx.el.ownerDocument?.defaultView?.Event || Event)("change", { bubbles: true }));
+          stopped = stop(ctx);
+          if (stopped) return { stopped };
+          ctx.options.beforeDismiss?.();
+          overlayOpened = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
+        }
+        blur(ctx.el);
+        stopped = stop(ctx);
+        if (stopped) return { stopped };
+        if (overlayOpened || locked) {
+          await deps.waitTextCommit();
+          stopped = stop(ctx);
+          return stopped ? { stopped } : { ok: false, overlayOpened, locked };
+        }
+        const dateExpected = deps.normalizeText(ctx.el, dateText);
+        const committed = matchesRetriedDate(ctx.el, dateExpected, rawValue);
+        await deps.waitTextCommit();
+        stopped = stop(ctx);
+        if (stopped) return { stopped };
+        const overlayAfter = Boolean(ctx.options.sawOverlay?.()) || hasFreshOverlay();
+        const lockedAfter = Boolean(ctx.el.readOnly || ctx.el.disabled);
+        if (overlayAfter) {
+          return { ok: false, matched: false, overlayOpened: true, locked: lockedAfter };
+        }
+        const shownNow = String(ctx.el.value ?? "");
+        if (!matchesRetriedDate(ctx.el, dateExpected, rawValue)) {
+          return {
+            ok: false,
+            matched: false,
+            overlayOpened: false,
+            locked: lockedAfter,
+            verdict: { ok: false, reason: committed ? "value_reverted" : "value_not_committed" },
+            expected: dateExpected,
+            committed
+          };
+        }
+        const verdict = deps.inspectText(ctx.el, shownNow, committed);
+        return { ok: verdict.ok, matched: true, overlayOpened: false, locked: lockedAfter, verdict, expected: dateExpected, committed };
+      }
+      const rejected = (reason) => ["value_not_committed", "value_reverted"].includes(reason);
+      function leftover(el, previous) {
+        const now2 = String(el.value ?? "");
+        return !now2.trim() ? "empty" : now2 === previous ? "previous" : "other";
+      }
+      function droppedNonDigits(left, typed) {
+        if (left === typed || !/^[\d.-]*$/.test(left) || !left && /\d/.test(typed)) return false;
+        let index = 0;
+        for (const char of typed) if (char === left[index]) index += 1;
+        return index === left.length;
+      }
+      async function text(ctx, value, shown = false) {
+        if (!deps.runTextLifecycle) return result(false, "unsupported_control", ctx);
+        const previous = String(ctx.el.value ?? "");
+        const prepared = shown || !ctx.options.prepare || !deps.prepareText ? { value } : deps.prepareText(ctx.el, value);
+        if (prepared.reason) return result(false, prepared.reason, ctx);
+        if (prepared.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+        let typed = String(prepared.value ?? "");
+        let expected = deps.normalizeText(ctx.el, typed);
+        const guard = () => !stop(ctx, true);
+        const didWrite = () => markWrite(ctx);
+        const readonly = !shown && ctx.el.readOnly === true;
+        const layersBefore = readonly ? scope2.ResumeProCustomControls?.openLayers?.(ctx.el.ownerDocument, visible) || null : null;
+        const dialogCandidate = !shown && ctx.kind === "text" && expected.trim() && scope2.ResumeProCustomControls?.dialogTrigger?.(ctx.el);
+        if (dialogCandidate && scope2.ResumeProCustomControls.dialogValueMatches(previous, expected)) {
+          shown = true;
+          expected = previous;
+        }
+        if (!shown && !await deps.runTextLifecycle(ctx.el, typed, false, guard, didWrite, {
+          beforeBlur: ctx.options.beforeDismiss
+        })) return result(false, stop(ctx) || "value_changed", ctx);
+        ctx.acceptedOnce = shows(ctx.el, expected);
+        await deps.waitTextCommit();
+        let stopped = stop(ctx);
+        if (stopped) return result(false, stopped, ctx);
+        let verdict = deps.inspectText(ctx.el, expected, ctx.acceptedOnce);
+        if (!verdict.ok && ["validation_not_cleared", "framework_state_unsynced"].includes(verdict.reason)) {
+          stopped = stop(ctx);
+          if (stopped) return result(false, stopped, ctx);
+          await deps.replayFocusBlur(ctx.el);
+          await deps.waitTextCommit();
+          stopped = stop(ctx);
+          if (stopped) return result(false, stopped, ctx);
+          verdict = deps.inspectText(ctx.el, expected, String(ctx.el.value ?? "") === expected);
+        }
+        const plainInput = ctx.kind === "text" && isInput(ctx.el) && ["text", "search"].includes(ctx.el.type) && !readonly;
+        const sequential = Boolean(deps.prefersSequential?.(ctx.el));
+        let current = String(ctx.el.value ?? "");
+        let afterRollback = verdict.reason === "value_reverted" && ctx.options.sawOverlay?.() && (current === previous || !current.trim());
+        let refusedText = verdict.reason === "value_not_committed" && current === previous && !sequential;
+        let dateRetried = false;
+        let dateRetryBlocked = false;
+        let failedDateRetry = null;
+        const dateRejected = !verdict.ok && (verdict.reason === "value_not_committed" || verdict.reason === "value_reverted" && (!current.trim() || current === previous));
+        const dateCandidate = !shown && ctx.options.prepare && plainInput && !sequential && dateRejected && !ctx.el.readOnly && !ctx.el.disabled ? deps.retryDateText?.(ctx.el, value) : null;
+        if (dateCandidate?.value) ctx.options.beforeDismiss?.();
+        const dateRetry = dateCandidate?.value && !ctx.options.sawOverlay?.() ? dateCandidate : null;
+        if (dateRetry?.value) {
+          const saved = { verdict, current, afterRollback, refusedText };
+          const retried = await retryDateCommit(ctx, dateRetry.value, value);
+          if (retried.stopped) return result(false, retried.stopped, ctx);
+          const keepRetried = retried.ok || retried.matched && ["validation_not_cleared", "framework_state_unsynced"].includes(retried.verdict?.reason);
+          if (keepRetried) {
+            dateRetried = true;
+            typed = dateRetry.value;
+            expected = retried.expected;
+            ctx.acceptedOnce = retried.committed;
+            verdict = retried.verdict;
+            current = String(ctx.el.value ?? "");
+            afterRollback = false;
+            refusedText = false;
+            let defaultedDay;
+            if (current === retried.expected) {
+              defaultedDay = Boolean(dateRetry.dayDefaulted);
+            } else if (deps.parseDateText) {
+              const sourceDate = deps.parseDateText(value);
+              const shownDate = deps.parseDateText(current);
+              defaultedDay = Boolean(sourceDate && !sourceDate.d && shownDate?.d);
+            } else {
+              defaultedDay = Boolean(dateRetry.dayDefaulted && dateParts(current)?.d);
+            }
+            if (defaultedDay) {
+              ctx.observed = { ...ctx.observed, dayDefaulted: true };
+            } else if (ctx.observed?.dayDefaulted) {
+              const { dayDefaulted: _drop, ...rest } = ctx.observed;
+              ctx.observed = rest;
+            }
+          } else {
+            verdict = saved.verdict;
+            current = saved.current;
+            afterRollback = saved.afterRollback;
+            refusedText = saved.refusedText;
+            dateRetryBlocked = Boolean(retried.overlayOpened || retried.locked || ctx.el.readOnly || ctx.el.disabled);
+            failedDateRetry = {
+              typed: dateRetry.value,
+              normalized: deps.normalizeText(ctx.el, dateRetry.value),
+              savedCurrent: saved.current
+            };
+          }
+        }
+        if (!shown && dialogCandidate && rejected(verdict.reason) && !sequential && !dateCandidate && current === previous && !ctx.options.sawOverlay?.() && !ctx.el.readOnly && !ctx.el.disabled) {
+          const picked = await scope2.ResumeProCustomControls.pickDialog(ctx, typed, host2);
+          stopped = stop(ctx);
+          if (stopped || picked?.reason) return result(false, stopped || picked.reason, ctx);
+          if (picked) {
+            expected = picked.text;
+            await deps.waitTextCommit();
+            stopped = stop(ctx);
+            if (stopped) return result(false, stopped, ctx);
+            verdict = deps.inspectText(ctx.el, expected, true);
+            afterRollback = refusedText = false;
+          }
+        }
+        if (!shown && plainInput && (afterRollback || refusedText) && scope2.ResumeProCustomControls?.suggest) {
+          const picked = await scope2.ResumeProCustomControls.suggest(ctx, typed, host2, { afterRollback });
+          stopped = stop(ctx);
+          if (stopped) return result(false, stopped, ctx);
+          if (picked.accepted || picked.typed) {
+            failedDateRetry = null;
+            const current2 = String(ctx.el.value ?? "");
+            if (helpers?.normalizeText?.(current2) === helpers?.normalizeText?.(expected)) expected = current2;
+            const committed = Boolean(picked.accepted || afterRollback) && shows(ctx.el, expected);
+            blur(ctx.el);
+            await deps.waitTextCommit();
+            stopped = stop(ctx);
+            if (stopped) return result(false, stopped, ctx);
+            ctx.acceptedOnce = committed;
+            verdict = deps.inspectText(ctx.el, expected, committed);
+          } else if (picked.reason) verdict = { ok: false, reason: picked.reason };
+        }
+        let left = String(ctx.el.value ?? "");
+        if (failedDateRetry && (left === failedDateRetry.typed || left === failedDateRetry.normalized || deps.normalizeText(ctx.el, left) === failedDateRetry.normalized)) {
+          left = failedDateRetry.savedCurrent;
+        }
+        let after = rejected(verdict.reason) ? !left.trim() ? "empty" : left === previous ? "previous" : "other" : "";
+        const deferChange = ctx.options.prepare && plainInput && verdict.reason === "value_reverted" && !left && !previous && !dateRetryBlocked && !ctx.el.readOnly && !ctx.el.disabled && !stop(ctx) && !ctx.options.sawOverlay?.();
+        if (!verdict.ok && !shown && rejected(verdict.reason) && (sequential || deferChange)) {
+          if (!await deps.runTextLifecycle(ctx.el, typed, sequential, guard, didWrite, {
+            beforeBlur: ctx.options.beforeDismiss,
+            deferChange
+          })) {
+            return result(false, stop(ctx) || "value_changed", ctx);
+          }
+          const committed = shows(ctx.el, expected);
+          await deps.waitTextCommit();
+          stopped = stop(ctx);
+          if (stopped) return result(false, stopped, ctx);
+          verdict = deps.inspectText(ctx.el, expected, committed);
+          after = rejected(verdict.reason) ? leftover(ctx.el, previous) : "";
+          left = String(ctx.el.value ?? "");
+          if (!verdict.ok && ["value_not_committed", "value_reverted"].includes(verdict.reason) && !shows(ctx.el, expected) && guard()) {
+            write(ctx.el, previous);
+            deps.dispatchTextInput(ctx.el, previous);
+            ctx.el.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+        const refused = rejected(verdict.reason) && String(ctx.el.value ?? "") === previous;
+        const mobile = !shown && ctx.options.prepare && (verdict.reason === "validation_not_cleared" || refused) ? deps.retryMobile?.(ctx.el, typed, refused) : "";
+        const retryNumeric = rejected(verdict.reason) && "numeric" in prepared && (prepared.numeric !== null || droppedNonDigits(left, typed));
+        if (!verdict.ok && !shown && ctx.options.prepare && plainInput && prepared.gpaRetry) ctx.options.beforeDismiss?.();
+        const retryGpa = !shown && ctx.options.prepare && plainInput && !ctx.el.readOnly && !ctx.el.disabled && Boolean(prepared.gpaRetry) && (rejected(verdict.reason) && (after === "other" || !ctx.options.sawOverlay?.()) || verdict.reason === "validation_not_cleared" && !ctx.options.sawOverlay?.());
+        const retryValue = mobile || (retryNumeric ? prepared.numeric : retryGpa ? prepared.gpaRetry : void 0);
+        if (!verdict.ok && (mobile || retryNumeric || retryGpa) && guard()) {
+          if (retryValue === null) {
+            if (String(ctx.el.value ?? "") !== previous) {
+              write(ctx.el, previous);
+              deps.dispatchTextInput(ctx.el, previous);
+              ctx.el.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+            return result(false, "format_mismatch", ctx);
+          }
+          typed = retryValue;
+          expected = deps.normalizeText(ctx.el, typed);
+          if (!await deps.runTextLifecycle(ctx.el, typed, false, guard, didWrite)) return result(false, stop(ctx) || "value_changed", ctx);
+          const committed = shows(ctx.el, expected);
+          await deps.waitTextCommit();
+          stopped = stop(ctx);
+          if (stopped) return result(false, stopped, ctx);
+          verdict = deps.inspectText(ctx.el, expected, committed);
+          after = rejected(verdict.reason) ? leftover(ctx.el, previous) : "";
+          if (!verdict.ok && rejected(verdict.reason) && !shows(ctx.el, expected) && String(ctx.el.value ?? "") !== previous && guard()) {
+            write(ctx.el, previous);
+            deps.dispatchTextInput(ctx.el, previous);
+            ctx.el.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+        if (readonly && !verdict.ok && rejected(verdict.reason)) {
+          if (layersBefore) {
+            ctx.options.beforeDismiss?.();
+            await scope2.ResumeProCustomControls.dismissOpened?.(ctx, layersBefore, host2);
+          }
+          return result(false, "readonly_picker", ctx, after ? { after } : {});
+        }
+        if (verdict.ok || verdict.reason === "validation_not_cleared") checks.set(ctx.el, {
+          ctx,
+          previous,
+          accepted: () => dateRetried ? matchesRetriedDate(ctx.el, expected, value) : shows(ctx.el, expected),
+          inspect: () => {
+            if (!dateRetried) return deps.inspectText(ctx.el, expected, true);
+            const shownNow = String(ctx.el.value ?? "");
+            if (!matchesRetriedDate(ctx.el, expected, value)) return { ok: false, reason: "value_reverted" };
+            return deps.inspectText(ctx.el, shownNow, true);
+          }
+        });
+        return result(verdict.ok, verdict.reason, ctx, after ? { after } : {});
+      }
+      function pressTab(el) {
+        const ViewKeyboardEvent = el.ownerDocument?.defaultView?.KeyboardEvent || (typeof KeyboardEvent === "function" ? KeyboardEvent : null);
+        if (!ViewKeyboardEvent) return;
+        el.dispatchEvent(new ViewKeyboardEvent("keydown", { key: "Tab", code: "Tab", keyCode: 9, which: 9, bubbles: true, cancelable: true }));
+      }
+      function leavePicker(el) {
+        let left = false;
+        const seen = () => {
+          left = true;
+        };
+        el.addEventListener("focusout", seen, true);
+        try {
+          blur(el);
+        } finally {
+          el.removeEventListener("focusout", seen, true);
+        }
+        const View = el.ownerDocument?.defaultView;
+        if (!left && View?.FocusEvent && el.ownerDocument.activeElement !== el) el.dispatchEvent(new View.FocusEvent("focusout", { bubbles: true }));
+      }
+      async function freeText(ctx, value, shown) {
+        const typed = await text(ctx, value, shown);
+        if (!typed.ok || !ctx.el?.isConnected || stop(ctx)) return typed;
+        pressTab(ctx.el);
+        const saved = checks.get(ctx.el);
+        if (!saved) return typed;
+        const again = await verify(ctx, saved.accepted, saved.inspect);
+        if (!again.ok && again.reason !== "validation_not_cleared") checks.delete(ctx.el);
+        return again;
+      }
+      async function operate(target, desiredValue, options = {}) {
+        if (target?.recipeOp && !options.skipRecipeOp && scope2.ResumeProControlFallback) {
+          const el2 = target?.kind === "element" ? target.element : target;
+          const preValue = isInput(el2) || isA(el2, "HTMLTextAreaElement") ? String(el2.value ?? "") : null;
+          const preText = preValue === null && el2 && typeof el2.textContent === "string" ? String(el2.textContent) : null;
+          let replayWrote = false;
+          const replayed = await operateFallback(target, desiredValue, {
+            ...options,
+            recipeOp: target.recipeOp,
+            onWrite: () => {
+              replayWrote = true;
+            }
+          });
+          if (replayed.ok || ["cancelled", "value_changed", "validation_not_cleared"].includes(replayed.reason)) {
+            if (replayWrote) options.onWrite?.();
+            return replayed;
+          }
+          const connected = Boolean(el2 && el2.isConnected !== false);
+          const restored = connected && (preValue !== null ? String(el2.value ?? "") === preValue : preText !== null ? String(el2.textContent ?? "") === preText : true);
+          if (!restored || replayed.observed?.unrecoveredWrite || replayed.observed?.partialCommit) {
+            if (replayWrote) options.onWrite?.();
+            return { ...replayed, observed: { ...replayed.observed, replayUnrecovered: true } };
+          }
+          return operate(target, desiredValue, { ...options, skipRecipeOp: true });
+        }
+        const el = target?.kind === "element" ? target.element : target;
+        const nodes = target?.kind === "radio" ? target.elements || [] : el ? [el] : [];
+        const ctx = { el: nodes[0], nodes, entry: target, options, hints: cleanHints(options.hints), kind: kindOf(target, el), wrote: false, userEdited: false };
+        scope2.ResumeProAntdPrefix?.prefixes(ctx.el, { fresh: true });
+        ctx.customRadio = ctx.kind === "radio" && nodes.length > 0 && nodes.every((node) => !isInput(node));
+        if (ctx.customRadio && !scope2.ResumeProCustomControls) return result(false, "unsupported_control", ctx);
+        ctx.startedEditable = isInput(ctx.el) && !ctx.el.readOnly;
+        const custom = ["custom-select", "cascader"].includes(ctx.kind);
+        if (!KINDS.has(ctx.kind) || custom && !scope2.ResumeProCustomControls) return result(false, "unsupported_control", ctx);
+        if (custom) ctx.nodes = Array.from(new Set([...nodes, scope2.ResumeProCustomControls.describe(ctx.entry).root].filter(Boolean)));
+        if (ctx.el && typeof ctx.el === "object") checks.delete(ctx.el);
+        const refused = stop(ctx, true);
+        if (refused) return result(false, refused, ctx);
+        const track = (event) => {
+          if (!event.isTrusted || ctx.activating) return;
+          if (custom && event.currentTarget === ctx.el.ownerDocument && !ctx.entry.root?.contains(event.target) && !ctx.el.contains(event.target) && !ctx.popup?.contains(event.target)) return;
+          ctx.userEdited = true;
+        };
+        const watched = custom ? Array.from(new Set([...nodes, ctx.entry.root].filter(Boolean))) : nodes;
+        if (custom && ctx.el.ownerDocument) watched.push(ctx.el.ownerDocument);
+        for (const node of watched) for (const type2 of ["input", "change", "keydown", "pointerdown"]) node.addEventListener?.(type2, track, true);
+        try {
+          const scrollControl = ctx.entry?.pickerType === "boss" || custom;
+          if (scrollControl) {
+            const anchor = (custom ? scope2.ResumeProCustomControls.describe(ctx.entry)?.root : null) || ctx.el;
+            const elRect = ctx.el.getBoundingClientRect?.();
+            const anchorRect = anchor && anchor !== ctx.el ? anchor.getBoundingClientRect?.() : null;
+            const hasBox = (r) => Boolean(r && r.width > 2 && r.height > 2);
+            const hasAnyRect = (r) => Boolean(r && (r.width > 0 || r.height > 0 || r.top !== 0 || r.bottom !== 0 || r.left !== 0 || r.right !== 0));
+            const preferAnchor = !hasBox(elRect) && hasBox(anchorRect);
+            const rect = preferAnchor ? anchorRect : hasAnyRect(elRect) ? elRect : anchorRect;
+            const view = ctx.el.ownerDocument?.defaultView;
+            if (rect && view && (rect.top < 0 || rect.bottom > view.innerHeight || rect.left < 0 || rect.right > view.innerWidth)) {
+              const offscreen = (r) => Boolean(r && (r.top < 0 || r.bottom > view.innerHeight || r.left < 0 || r.right > view.innerWidth));
+              const scrollTarget = preferAnchor ? typeof anchor.scrollIntoView === "function" ? anchor : ctx.el : offscreen(elRect) && typeof ctx.el.scrollIntoView === "function" ? ctx.el : typeof anchor?.scrollIntoView === "function" ? anchor : ctx.el;
+              scrollTarget?.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+              await delay(0);
+            }
+          }
+          if (["text", "textarea"].includes(ctx.kind) && !["range", "color"].includes(ctx.el.type)) return await text(ctx, desiredValue);
+          const direct = ["week", "range", "color"].includes(ctx.el.type);
+          if (ctx.kind === "date" && ctx.entry.pickerType === "antd" && ctx.el.ownerDocument) {
+            const doc = ctx.el.ownerDocument;
+            ctx.popupsBefore = new Set(Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible));
+            ctx.alreadyOpen = doc.activeElement === ctx.el && ctx.popupsBefore.size === 1;
+          }
+          if (custom || ctx.kind === "date" && (ctx.el?.readOnly || ["iview", "fusion"].includes(ctx.entry.pickerType))) ctx.popupsBeforeFocus = scope2.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
+          if (!direct && !(ctx.kind === "date" && (editablePicker(ctx) || rangeBoxes(ctx) || ["boss", "period", "fusion"].includes(ctx.entry.pickerType)))) focus(ctx.el);
+          await delay(0);
+          const afterFocus = stop(ctx, true);
+          if (afterFocus) return result(false, afterFocus, ctx);
+          let accepted, typedDate = false, picker, antdRadio = null;
+          if (custom) {
+            const outcome = await scope2.ResumeProCustomControls.run(ctx, desiredValue, host2);
+            const linked = outcome.reason === "no_option_match" && ctx.observed?.popupRole === "calendar" && isPresentTarget(ctx, desiredValue) ? activatePresentCheckbox(ctx, watched, track) : null;
+            if (linked?.reason) return result(false, linked.reason, ctx);
+            if (linked?.accepted) {
+              accepted = linked.accepted;
+            } else {
+              if (outcome.reason && scope2.ResumeProCustomControls.acceptsFreeText(ctx) && !stop(ctx)) {
+                const shown = outcome.reason === "selection_not_committed" && Boolean(deps.normalizeText) && String(ctx.el.value ?? "") === deps.normalizeText(ctx.el, desiredValue);
+                if (shown || ["no_option_match", "options_not_rendered", "options_timeout"].includes(outcome.reason)) return await freeText(ctx, desiredValue, shown);
+              }
+              if (outcome.reason) return result(false, outcome.reason, ctx);
+              accepted = outcome.accepted;
+              typedDate = Boolean(outcome.typedDate);
+              if (outcome.closeSuggestions) pressTab(ctx.el);
+              if (outcome.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+            }
+          } else if (ctx.kind === "radio" && ctx.customRadio) {
+            const custom2 = scope2.ResumeProCustomControls;
+            const text2 = (node) => String(node.textContent || "").replace(/\s+/g, " ").trim();
+            const disabled = (node) => node.getAttribute("aria-disabled") === "true" || /(?:^|[-_])disabled$/i.test(String(node.className || "")) || Boolean(node.querySelector('[aria-disabled="true"]'));
+            const list = nodes.map((node) => ({ value: text2(node), text: text2(node), disabled: disabled(node) }));
+            const index = choiceIndex(ctx, list, desiredValue);
+            const chosen = nodes[index];
+            if (!chosen) return result(false, "no_option_match", ctx);
+            if (!custom2.isChecked(chosen)) {
+              const reason = click(custom2.optionTarget(chosen), ctx, true);
+              if (reason) return result(false, reason, ctx);
+            }
+            accepted = () => chosen.isConnected && custom2.isChecked(chosen) && nodes.every((node) => node === chosen || !custom2.isChecked(node));
+          } else if (ctx.kind === "radio") {
+            const list = nodes.map((node) => ({ value: node.value, text: deps.radioLabel?.(node) || node.value, disabled: node.disabled }));
+            const index = choiceIndex(ctx, list, desiredValue);
+            const chosen = nodes[index];
+            if (!chosen) return result(false, "no_option_match", ctx);
+            const chosenWrapper = antdRadioWrapper(chosen);
+            if (chosenWrapper) {
+              const siblings = nodes.filter((node) => node !== chosen);
+              const wrappers = nodes.map((node) => antdRadioWrapper(node));
+              const siblingChecked = () => siblings.some((node) => Boolean(node.checked));
+              const soleWrapperChecked = () => isAntdRadioWrapperChecked(chosenWrapper) && !siblingChecked() && wrappers.every((wrapper, idx) => nodes[idx] === chosen || !wrapper || !isAntdRadioWrapperChecked(wrapper));
+              accepted = () => chosen.isConnected && (chosen.checked === true && !siblingChecked() || soleWrapperChecked());
+              if (!accepted()) {
+                const siblingsBefore = siblings.map((node) => {
+                  const wrapper = antdRadioWrapper(node);
+                  return { checked: Boolean(node.checked), wrapperChecked: Boolean(wrapper && isAntdRadioWrapperChecked(wrapper)) };
+                });
+                const doc = chosen.ownerDocument;
+                const prefix = antdRadioPrefix(chosenWrapper);
+                const dialogsBefore = visibleModalDialogs(doc, chosen, prefix);
+                const first = clickWithPreventedCheck(chosen, ctx, true);
+                if (first.reason) return result(false, first.reason, ctx);
+                if (first.defaultPrevented) ctx.observed = { ...ctx.observed, defaultPrevented: true };
+                const groupRoot = chosenWrapper.closest(antd(chosenWrapper, ".ant-radio-group")) || chosenWrapper.parentElement || chosen.parentElement || chosen;
+                antdRadio = { chosen, chosenWrapper, siblings, siblingsBefore, doc, dialogsBefore, prefix, groupRoot, startedAt: now() };
+              }
+            } else {
+              const reason = click(chosen, ctx, true);
+              if (reason) return result(false, reason, ctx);
+              accepted = () => chosen.checked === true;
+            }
+          } else if (ctx.kind === "checkbox") {
+            const value = String(desiredValue).trim().toLowerCase();
+            if (!["true", "false", "1", "0", "是", "否"].includes(value)) return result(false, "no_option_match", ctx);
+            const checked = ["true", "1", "是"].includes(value);
+            if (Boolean(ctx.el.checked) !== checked) {
+              const reason = click(ctx.el, ctx, true);
+              if (reason) return result(false, reason, ctx);
+            }
+            accepted = () => Boolean(ctx.el.checked) === checked;
+          } else if (ctx.kind === "native-select" && ctx.el.multiple) {
+            const options2 = Array.from(ctx.el.options).map((option) => ({ value: option.value, text: option.text, disabled: option.disabled }));
+            const parts = helpers?.splitMultipleValues?.(desiredValue, options2) ?? [String(desiredValue ?? "").trim()].filter(Boolean);
+            const indexes = parts.map((part) => helpers?.findSelectOptionIndex?.(options2, part, isEnglishLevel(ctx)) ?? -1);
+            if (!parts.length || indexes.some((index) => index < 0)) return result(false, "no_option_match", ctx);
+            const wanted = new Set(indexes);
+            markWrite(ctx);
+            Array.from(ctx.el.options).forEach((option, index) => {
+              option.selected = wanted.has(index);
+            });
+            input(ctx.el);
+            const texts = Array.from(wanted, (index) => ctx.el.options[index].text);
+            accepted = () => Array.from(ctx.el.options).every((option, index) => option.selected === wanted.has(index)) && Array.from(wanted).every((index, at) => ctx.el.options[index]?.text === texts[at]);
+          } else if (ctx.kind === "native-select") {
+            const list = Array.from(ctx.el.options).map((option) => ({ value: option.value, text: option.text, disabled: option.disabled }));
+            const index = choiceIndex(ctx, list, desiredValue);
+            if (index < 0) return result(false, "no_option_match", ctx);
+            const chosenValue = ctx.el.options[index].value;
+            const chosenText = ctx.el.options[index].text;
+            write(ctx.el, chosenValue, ctx);
+            ctx.el.selectedIndex = index;
+            input(ctx.el);
+            accepted = () => ctx.el.selectedIndex === index && ctx.el.options[index]?.value === chosenValue && ctx.el.options[index]?.text === chosenText;
+          } else if (ctx.kind === "date") {
+            const date = await operateDate(ctx, desiredValue);
+            if (date.typeText) return await text(ctx, desiredValue);
+            const linked = date.reason === "no_option_match" && isPresentTarget(ctx, desiredValue) ? activatePresentCheckbox(ctx, watched, track) : null;
+            if (linked?.reason) return result(false, linked.reason, ctx);
+            if (linked?.accepted) {
+              accepted = linked.accepted;
+            } else {
+              if (date.reason) return result(false, date.reason, ctx, date.observed);
+              typedDate = Boolean(date.typedDate);
+              picker = date.picker;
+              if (date.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+              accepted = date.accepted || (() => {
+                const display = String(ctx.el.value ?? "");
+                const canonical = date.mode === "year" ? display.match(/^\s*(\d{4})(?:年)?\s*$/)?.[1] : date.mode ? helpers?.normalizeDateValue?.(display, date.mode) : display;
+                return canonical === date.expected;
+              });
+            }
+          } else if (ctx.kind === "contenteditable") {
+            const expected = String(desiredValue ?? "");
+            markWrite(ctx);
+            ctx.el.textContent = expected;
+            ctx.el.dispatchEvent(new Event("input", { bubbles: true }));
+            accepted = () => ctx.el.textContent === expected;
+          } else {
+            const expected = String(desiredValue ?? "");
+            write(ctx.el, expected, ctx);
+            input(ctx.el);
+            accepted = () => ctx.el.value === expected;
+          }
+          const inspect = ctx.presentCheckbox && deps.inspectText ? () => {
+            const hostEl = ctx.el?.isConnected && !ctx.el.disabled ? ctx.el : ctx.presentCheckbox;
+            return deps.inspectText(hostEl, String(hostEl.value ?? ""), true);
+          } : ["date", "custom-select", "cascader"].includes(ctx.kind) && !direct && deps.inspectText ? () => deps.inspectText(ctx.el, String(ctx.el.value ?? ""), true) : null;
+          const antdRadioPhaseWait = (isFallback = false) => {
+            const configured = customAntdRadioWaitMs();
+            if (configured != null) return Math.max(0, Number(configured) || 0);
+            const budget = Math.max(timeoutMs, settleMs() + 100);
+            if (!isFallback) return Math.min(ANTD_RADIO_WAIT_MS, Math.max(settleMs(), Math.floor((budget - settleMs()) / 2)));
+            const elapsed = now() - antdRadio.startedAt;
+            return Math.min(ANTD_RADIO_WAIT_MS, Math.max(0, budget - elapsed - settleMs()));
+          };
+          const verifyWritten = (isRadioFallback = false) => {
+            ctx.acceptedOnce = Boolean(accepted());
+            if (picker && !ctx.noCalendarTyping && editablePicker(ctx)) {
+              const stopped = stop(ctx, true);
+              if (stopped) return result(false, stopped, ctx);
+              pressTab(ctx.el);
+            }
+            if (!direct) {
+              if (ctx.presentCheckbox) {
+                if (ctx.el?.isConnected && !ctx.el.disabled) blur(ctx.el);
+                if (ctx.presentCheckbox.isConnected) blur(ctx.presentCheckbox);
+              } else if (antdRadio) {
+                if (ctx.el?.isConnected) blur(ctx.el);
+                if (antdRadio.chosen !== ctx.el && antdRadio.chosen?.isConnected) blur(antdRadio.chosen);
+              } else {
+                blur(ctx.el);
+              }
+            }
+            return antdRadio ? verifyAntdRadio(ctx, accepted, antdRadio.groupRoot, antdRadioPhaseWait(isRadioFallback)) : verify(ctx, accepted, inspect);
+          };
+          let verified = await verifyWritten();
+          if (antdRadio && !verified.ok && ["value_not_committed", "value_reverted"].includes(verified.reason) && !stop(ctx, true) && !antdRadio.chosen.disabled && !isAntdRadioWrapperDisabled(antdRadio.chosenWrapper)) {
+            const siblingsUnchanged = antdRadio.siblings.every((node, idx) => {
+              const wrapper = antdRadioWrapper(node);
+              return Boolean(node.checked) === antdRadio.siblingsBefore[idx].checked && Boolean(wrapper && isAntdRadioWrapperChecked(wrapper)) === antdRadio.siblingsBefore[idx].wrapperChecked;
+            });
+            const noNewDialog = !hasNewModalDialog(antdRadio.doc, antdRadio.dialogsBefore, antdRadio.chosen, antdRadio.prefix);
+            const fallbackTarget = siblingsUnchanged && noNewDialog ? findAntdRadioFallbackTarget(antdRadio.chosenWrapper, antdRadio.chosen) : null;
+            if (fallbackTarget) {
+              const fallback = clickWithPreventedCheck(fallbackTarget, ctx, true);
+              if (fallback.reason) return result(false, fallback.reason, ctx);
+              if (fallback.defaultPrevented) ctx.observed = { ...ctx.observed, defaultPrevented: true };
+              verified = await verifyWritten(true);
+            }
+          }
+          const rejected2 = () => picker?.alternate && editablePicker(ctx) && ["value_reverted", "value_not_committed"].includes(verified.reason);
+          if (rejected2()) {
+            const reason = await typePickerDate(ctx, picker.alternate);
+            if (reason) return result(false, reason, ctx);
+            verified = await verifyWritten();
+          }
+          const calendarReverted = typedDate && verified.reason === "value_reverted" && ctx.observed?.popupRole === "calendar";
+          if ((calendarReverted || rejected2()) && !ctx.noCalendarTyping && scope2.ResumeProCustomControls?.run) {
+            const before = stop(ctx, true);
+            if (before) return result(false, before, ctx);
+            ctx.noCalendarTyping = true;
+            ctx.popupsBeforeFocus = scope2.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
+            focus(ctx.el);
+            await delay(0);
+            const stopped = stop(ctx, true);
+            if (stopped) return result(false, stopped, ctx);
+            if (picker && !editablePicker(ctx)) return verified;
+            const retry = await scope2.ResumeProCustomControls.run(ctx, picker?.raw ?? desiredValue, host2);
+            const afterRetry = stop(ctx, true);
+            if (afterRetry) return result(false, afterRetry, ctx);
+            if (retry.reason) return verified;
+            if (!picker) {
+              accepted = retry.accepted;
+              if (retry.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+            }
+            verified = await verifyWritten();
+          }
+          if (verified.ok || verified.reason === "validation_not_cleared") {
+            if (picker?.monthOnly && dateParts(ctx.el.value)?.d) {
+              ctx.observed = { ...ctx.observed, dayDefaulted: true };
+              verified.observed.dayDefaulted = true;
+            }
+            if (ctx.presentCheckbox) {
+              ctx.observed = { ...ctx.observed, presentCheckbox: true };
+              verified.observed.presentCheckbox = true;
+            }
+            checks.set(ctx.el, { ctx, accepted, inspect });
+          }
+          return verified;
+        } catch {
+          return result(false, stop(ctx) || "operation_failed", ctx);
+        } finally {
+          for (const node of watched) for (const type2 of ["input", "change", "keydown", "pointerdown"]) node.removeEventListener?.(type2, track, true);
+        }
+      }
+      const dateHint = (ctx) => [ctx.entry?.binding?.label, ctx.el?.getAttribute?.("placeholder"), ctx.el?.getAttribute?.("aria-label")].filter(Boolean).join(" ");
+      const presentHint = (ctx) => {
+        const base = dateHint(ctx);
+        if (helpers?.spanSide?.(base)) return base;
+        const part = ctx.entry?.binding?.rangePart || ctx.entry?.rangePart || "";
+        return part ? `${base} ${part}`.trim() : base;
+      };
+      const isEndDateTarget = (ctx) => {
+        const rangePart = ctx.entry?.binding?.rangePart || ctx.entry?.rangePart || "";
+        if (rangePart === "开始") return false;
+        if (rangePart === "结束") return true;
+        const field = {
+          label: ctx.entry?.binding?.label || "",
+          placeholder: ctx.el?.getAttribute?.("placeholder") || "",
+          ariaLabel: ctx.el?.getAttribute?.("aria-label") || "",
+          name: ctx.el?.getAttribute?.("name") || "",
+          idAttr: ctx.el?.getAttribute?.("id") || ""
+        };
+        if (helpers?.askedSpanSide) return helpers.askedSpanSide(field) === "end";
+        return helpers?.spanSide?.(dateHint(ctx)) === "end";
+      };
+      const isPresentTarget = (ctx, raw) => {
+        const value = helpers?.rangeDateValue?.(raw, presentHint(ctx)) ?? raw;
+        return Boolean(helpers?.isPresentDate?.(value));
+      };
+      function checkboxVisible(el) {
+        if (visible(el)) return true;
+        if (!el || el.hidden || el.isConnected === false) return false;
+        const css = el.ownerDocument?.defaultView?.getComputedStyle?.(el);
+        if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+        const label = el.closest?.("label");
+        return Boolean(label && visible(label) && !Array.from(label.querySelectorAll?.("input, select, textarea") || []).some((other) => other !== el));
+      }
+      function isDisabledCheckbox(el) {
+        return Boolean(el.disabled || el.matches?.(":disabled") || el.closest?.('[aria-disabled="true"]'));
+      }
+      function isRelevantControl(el) {
+        if (!el || el.isConnected === false) return false;
+        if (isInput(el)) {
+          const type2 = String(el.type || "text").toLowerCase();
+          if (PRESENT_NON_CONTROL_TYPES.has(type2)) return false;
+          if (type2 === "checkbox") return checkboxVisible(el);
+        }
+        return visible(el);
+      }
+      function isPresentCheckbox(el, scopeNode) {
+        if (!isInput(el) || String(el.type || "").toLowerCase() !== "checkbox") return false;
+        if ([el.getAttribute?.("aria-label"), el.getAttribute?.("title")].some(isPresentToggleText)) return true;
+        const wrapping = el.closest?.("label");
+        if (wrapping) {
+          const others = Array.from(wrapping.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter((c) => c !== el && isRelevantControl(c));
+          if (!others.length) {
+            const labelText = squashText(wrapping.textContent);
+            if (labelText) return isPresentToggleText(labelText);
+          }
+        }
+        const explicitLabels = Array.from(el.labels || []).filter((lbl) => lbl !== wrapping);
+        if (explicitLabels.length) {
+          const texts = explicitLabels.map((lbl) => squashText(lbl.textContent)).filter(Boolean);
+          if (texts.length) return texts.some(isPresentToggleText);
+        }
+        let node = el.parentElement;
+        for (let d = 0; node && node !== scopeNode?.parentElement && d < 2; d += 1, node = node.parentElement) {
+          if (["FORM", "BODY", "HTML"].includes(node.tagName)) break;
+          const others = Array.from(node.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter((c) => c !== el && isRelevantControl(c));
+          if (others.length) break;
+          const holderText = squashText(node.textContent);
+          if (holderText) return isPresentToggleText(holderText);
+        }
+        for (const sib of [el.nextSibling, el.nextElementSibling]) {
+          if (!sib) continue;
+          if (sib.nodeType === 3) {
+            const text2 = squashText(sib.data);
+            if (text2) return isPresentToggleText(text2);
+          } else if (sib.nodeType === 1) {
+            if (sib.matches?.(PRESENT_CONTROL_SELECTOR) || sib.querySelector?.(PRESENT_CONTROL_SELECTOR)) break;
+            const text2 = squashText(sib.textContent);
+            if (text2) return isPresentToggleText(text2);
+          }
+        }
+        return false;
+      }
+      function isDateLikeControl(el, ctx) {
+        if (el === ctx.el || ctx.nodes.includes(el) || ctx.entry?.root?.contains?.(el)) return true;
+        if (!isInput(el) && el.getAttribute?.("role") !== "combobox") return false;
+        if (isInput(el)) {
+          const type2 = String(el.type || "text").toLowerCase();
+          if (PRESENT_DATE_TYPES.has(type2)) return true;
+          if (!["text", "search"].includes(type2)) return false;
+        }
+        if (el.closest?.(antd(el, DATE_PICKER_SELECTOR)) || el.closest?.(antd(el, PRESENT_EXTRA_DATE_SELECTOR))) return true;
+        const ownHint = [el.getAttribute?.("placeholder"), el.getAttribute?.("aria-label"), el.getAttribute?.("name"), el.getAttribute?.("id")].filter(Boolean).join(" ");
+        if (ownHint && PRESENT_DATE_HINT.test(ownHint) && !PRESENT_NON_DATE_HINT.test(ownHint)) return true;
+        const item = el.closest?.(".form-item, .el-form-item, .ant-form-item, label");
+        if (item && !item.contains(ctx.el)) {
+          const titleEl = item.querySelector?.(".form-item__title, .el-form-item__label, .ant-form-item-label, label");
+          const title = squashText(titleEl ? titleEl.textContent : item.textContent);
+          if (title && title.length <= 40 && PRESENT_DATE_HINT.test(title) && !PRESENT_NON_DATE_HINT.test(title)) return true;
+        }
+        return false;
+      }
+      function isOtherEndDate(el, ctx) {
+        if (el === ctx.el || ctx.nodes.includes(el) || ctx.entry?.root?.contains?.(el)) return false;
+        const item = el.closest?.(".form-item, .el-form-item, .ant-form-item, label");
+        const titleEl = item && !item.contains(ctx.el) ? item.querySelector?.(".form-item__title, .el-form-item__label, .ant-form-item-label, label") || item : null;
+        const field = {
+          label: titleEl ? squashText(titleEl.textContent) : "",
+          placeholder: el.getAttribute?.("placeholder") || "",
+          ariaLabel: el.getAttribute?.("aria-label") || "",
+          name: el.getAttribute?.("name") || "",
+          idAttr: el.getAttribute?.("id") || ""
+        };
+        return helpers?.askedSpanSide ? helpers.askedSpanSide(field) === "end" : helpers?.spanSide?.(Object.values(field).join(" ")) === "end";
+      }
+      function findPresentCheckbox(ctx) {
+        const el = ctx.el;
+        if (!el?.parentElement) return null;
+        const ownForm = el.form || el.closest?.("form") || null;
+        for (let node = el.parentElement, depth = 0; node && depth < MAX_PRESENT_SCOPE_DEPTH && !["BODY", "HTML"].includes(node.tagName); node = node.parentElement, depth += 1) {
+          if (ownForm && !ownForm.contains(node)) break;
+          if (node.querySelector?.('[role="radiogroup"]')) break;
+          const inside = Array.from(node.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter(isRelevantControl);
+          let valid = true;
+          const present = [];
+          const dateRoots = /* @__PURE__ */ new Set();
+          for (const control of inside) {
+            const controlForm = control.form || control.closest?.("form") || null;
+            if (controlForm !== ownForm) {
+              valid = false;
+              break;
+            }
+            if (isPresentCheckbox(control, node)) {
+              present.push(control);
+              continue;
+            }
+            if (!isDateLikeControl(control, ctx) || isOtherEndDate(control, ctx)) {
+              valid = false;
+              break;
+            }
+            const root = control.closest?.(antd(control, DATE_PICKER_SELECTOR)) || control.closest?.(antd(control, PRESENT_EXTRA_DATE_SELECTOR)) || control.closest?.(".phoenix-select") || (ctx.entry?.root?.contains?.(control) ? ctx.entry.root : control);
+            dateRoots.add(root);
+          }
+          if (!valid || dateRoots.size > 2) break;
+          if (present.length > 0) return present.length === 1 && !isDisabledCheckbox(present[0]) ? present[0] : null;
+          if (node.tagName === "FORM") break;
+        }
+        return null;
+      }
+      function activatePresentCheckbox(ctx, watched, track) {
+        if (!isEndDateTarget(ctx)) return null;
+        const checkbox = findPresentCheckbox(ctx);
+        if (!checkbox) return null;
+        if (!checkbox.isConnected) return { reason: "element_disconnected" };
+        if (isDisabledCheckbox(checkbox)) return { reason: "control_disabled" };
+        const before = stop(ctx, true);
+        if (before) return { reason: before };
+        if (checkbox.checked) {
+          const shown = String(ctx.el.value ?? "").trim();
+          const selectedTexts = ctx.kind === "custom-select" ? scope2.ResumeProCustomControls?.readSelection?.(ctx.entry)?.texts || [] : [];
+          if (shown && !helpers?.isPresentDate?.(shown) || selectedTexts.some((t) => String(t ?? "").trim() && !helpers?.isPresentDate?.(t))) {
+            return { reason: "no_option_match" };
+          }
+        }
+        if (!watched.includes(checkbox)) {
+          watched.push(checkbox);
+          for (const type2 of ["input", "change", "keydown", "pointerdown"]) checkbox.addEventListener?.(type2, track, true);
+        }
+        ctx.presentCheckbox = checkbox;
+        ctx.options.onPresentCheckbox?.(checkbox);
+        if (!checkbox.checked) {
+          const reason = click(checkbox, ctx, true);
+          if (reason) return { reason };
+        }
+        return { accepted: () => Boolean(checkbox.isConnected && checkbox.checked === true) };
+      }
+      const editablePicker = (ctx) => ctx.startedEditable && !ctx.el.readOnly && ["text", "search"].includes(ctx.el.type) && ["element", "generic"].includes(ctx.entry.pickerType);
+      async function operateDate(ctx, raw) {
+        if (ctx.entry.pickerType === "boss") return await scope2.ResumeProCustomControls?.pickBossDate?.(ctx, raw, host2) || { reason: "unsupported_control" };
+        if (ctx.entry.pickerType === "period") return await scope2.ResumeProCustomControls?.pickPeriod?.(ctx, raw, host2) || { reason: "unsupported_control" };
+        const boxes = rangeBoxes(ctx);
+        const ranged = boxes ? await operateRange(ctx, raw, boxes) : null;
+        if (ranged && !ranged.single) return ranged;
+        if (ranged?.single && !editablePicker(ctx)) focus(ctx.el);
+        raw = helpers?.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
+        if (["date", "month", "datetime-local", "time", "week"].includes(ctx.el.type)) {
+          const expected = helpers?.normalizeDateValue?.(raw, ctx.el.type) ?? String(raw ?? "");
+          const ok = ctx.el.type === "date" ? /^\d{4}-\d{2}-\d{2}$/.test(expected) && Boolean(dateParts(expected)?.d) : ctx.el.type === "month" ? /^\d{4}-\d{2}$/.test(expected) && Boolean(dateParts(expected)) : ctx.el.type === "datetime-local" ? /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(expected) && Boolean(dateParts(expected.slice(0, 10))?.d) : ctx.el.type === "time" ? /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(expected) : validIsoWeek(expected);
+          if (!ok) return { reason: "invalid_date" };
+          write(ctx.el, expected, ctx);
+          input(ctx.el);
+          return { expected };
+        }
+        if (ctx.entry.pickerType === "antd") {
+          if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: "no_option_match" };
+          return await antDate(ctx, raw);
+        }
+        if (ctx.entry.pickerType === "jiandaoyun") {
+          if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: "no_option_match" };
+          return await jdyDate(ctx, raw);
+        }
+        if (ctx.entry.pickerType === "fusion") {
+          if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: "no_option_match" };
+          return await scope2.ResumeProCustomControls?.pickFusionDate?.(ctx, raw, host2) || { reason: "unsupported_control" };
+        }
+        if ((ctx.el.readOnly || ctx.entry.pickerType === "iview" && helpers?.rangeDateParts?.(raw)) && scope2.ResumeProCustomControls?.run) {
+          return await scope2.ResumeProCustomControls.run(ctx, raw, host2);
+        }
+        if (ctx.el.readOnly) return { reason: "unsupported_control" };
+        if (helpers?.isPresentDate?.(raw)) return { reason: "no_option_match" };
+        const typed = pickerDateInput(ctx, raw);
+        const reason = await typePickerDate(ctx, typed.expected);
+        return reason ? { reason } : typed;
+      }
+      function pickerDateInput(ctx, raw) {
+        const mode = ctx.entry.pickerInputType;
+        const expected = helpers?.normalizeDateValue?.(raw, mode || "date") ?? String(raw ?? "");
+        if (!editablePicker(ctx) || !ctx.options.prepare) return { expected };
+        const element = ctx.entry.pickerType === "element" || ctx.el.closest?.(".el-date-editor");
+        if (element && mode === "year") return { expected: helpers?.datePart?.(raw, "year") || expected, mode, picker: { raw } };
+        if (element && mode === "datetime-local" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(expected)) {
+          return {
+            expected: expected.replace("T", " ") + ":00",
+            picker: { raw },
+            accepted: () => helpers.normalizeDateValue(ctx.el.value, mode) === expected
+          };
+        }
+        const want = (!mode || mode === "month" || mode === "date") && dateParts(raw);
+        if (!want) return { expected };
+        const month = dateInputValue(want, "month"), day = dateInputValue(want, "date");
+        const target = { ...want, d: want.d || 1 };
+        const accepted = () => deps.sameDateText ? deps.sameDateText(ctx.el.value, day) : showsDate(ctx.el, target);
+        if (!element) return { expected, accepted };
+        const monthFirst = mode === "month" || !mode && !want.d;
+        return { expected: monthFirst ? month : day, accepted, picker: { raw, monthOnly: !want.d, alternate: monthFirst ? day : month } };
+      }
+      async function typePickerDate(ctx, expected) {
+        const beforeRetry = ctx.wrote ? ctx.el.value : null;
+        if (editablePicker(ctx)) {
+          const stopped = stop(ctx, true);
+          if (stopped) return stopped;
+          focus(ctx.el);
+          await delay(0);
+        }
+        if (typeof ctx.el.click === "function") {
+          const reason = click(ctx.el, ctx);
+          if (reason) return reason;
+        }
+        await delay(150);
+        if (beforeRetry !== null && ctx.el.value !== beforeRetry) ctx.userEdited = true;
+        const afterOpening = stop(ctx, true);
+        if (afterOpening) return afterOpening;
+        if (ctx.el.readOnly) return "unsupported_control";
+        write(ctx.el, expected, ctx);
+        input(ctx.el);
+        return stop(ctx, true);
+      }
+      async function antDate(ctx, raw) {
+        const doc = ctx.el.ownerDocument;
+        if (!doc?.querySelectorAll) return { reason: "unsupported_control" };
+        const before = ctx.popupsBefore || new Set(Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible));
+        const reason = click(ctx.el, ctx);
+        if (reason) return { reason };
+        const opened = await waitUntil(ctx, doc.documentElement, () => {
+          const all = Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible);
+          const added = all.filter((node) => !before.has(node));
+          return added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
+        }, (popup2) => Boolean(popup2));
+        if (opened.reason) return { reason: opened.reason };
+        const popup = opened.value;
+        ctx.observed = { library: "antd", popupRole: "calendar" };
+        const timed = Boolean(popup.querySelector(antd(popup, ".ant-picker-time-panel")));
+        const range = Boolean(ctx.el.closest?.(antd(ctx.el, ".ant-picker-range")));
+        const picked = timed ? { reason: "unsupported_control", typeText: !range } : await antDatePick(ctx, raw, popup).catch(() => ({ reason: "operation_failed" }));
+        if (picked.reason && !before.has(popup) && !stop(ctx) && popup.isConnected && visible(popup)) {
+          const gone = () => !popup.isConnected || !visible(popup);
+          leavePicker(ctx.el);
+          const leaving = await waitUntil(ctx, doc.documentElement, () => gone() || Array.from(popup.classList).some((token) => /-leave$/.test(token)), Boolean, 100);
+          if (leaving.reason === "verification_timeout" && !stop(ctx)) leavePicker(ctx.el);
+          await waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
+        }
+        if (picked.typeText && (stop(ctx) || ctx.el.readOnly)) return { reason: stop(ctx) || picked.reason };
+        return picked;
+      }
+      async function antDatePick(ctx, raw, popup, range = false) {
+        const find = (node, selector) => node.querySelector(antd(node, selector));
+        if (popup.querySelectorAll(antd(popup, ".ant-picker-panel")).length !== (range ? 2 : 1)) return { reason: "unsupported_control" };
+        const mode = find(popup, ".ant-picker-month-panel") ? "month" : find(popup, ".ant-picker-year-panel") ? "year" : "date";
+        const expected = mode === "year" ? String(helpers?.numericDateText?.(raw) ?? raw).match(/^\s*(\d{4})(?:年|\b)/)?.[1] : helpers?.normalizeDateValue?.(raw, mode);
+        if (!expected || !(mode === "year" ? /^\d{4}$/ : mode === "month" ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(expected)) return { reason: "invalid_date" };
+        const year = Number(expected.slice(0, 4));
+        if (year < 1900 || year > 2100) return { reason: "invalid_date" };
+        const take = async (node, committing = false) => {
+          if (!node || node.disabled || node.closest?.(antd(node, ".ant-picker-cell-disabled"))) return "no_option_match";
+          return click(node.querySelector?.(antd(node, ".ant-picker-cell-inner")) || node, ctx, committing);
+        };
+        if (mode !== "year") {
+          const why = await take(find(popup, ".ant-picker-year-btn"));
+          if (why) return { reason: why };
+          const panel = await waitUntil(ctx, popup, () => find(popup, ".ant-picker-year-panel"), Boolean);
+          if (panel.reason) return { reason: panel.reason };
+        }
+        let selected = false;
+        const started = now();
+        for (let step = 0; step < 24 && now() - started < timeoutMs; step++) {
+          const panel = find(popup, ".ant-picker-year-panel");
+          if (!panel) return { reason: "selection_not_committed" };
+          const cell = panel.querySelector(`td[title="${year}"]`);
+          if (cell) {
+            const why2 = await take(cell, mode === "year");
+            if (why2) return { reason: why2 };
+            selected = true;
+            break;
+          }
+          const years = Array.from(panel.querySelectorAll("td[title]")).map((node) => Number(node.title)).filter(Number.isFinite);
+          if (!years.length) return { reason: "selection_not_committed" };
+          const previous = panel.textContent;
+          const why = await take(find(panel, year < Math.min(...years) ? ".ant-picker-header-super-prev-btn" : ".ant-picker-header-super-next-btn"));
+          if (why) return { reason: why };
+          const changed = await waitUntil(ctx, popup, () => panel.textContent, (text2) => text2 !== previous);
+          if (changed.reason) return { reason: changed.reason };
+        }
+        if (!selected) return { reason: "verification_timeout" };
+        if (mode === "year") return { expected, mode };
+        const leftYear = await waitUntil(ctx, popup, () => find(popup, ".ant-picker-year-panel"), (panel) => !panel);
+        if (leftYear.reason) return { reason: leftYear.reason };
+        if (mode === "date" && !find(popup, ".ant-picker-month-panel")) {
+          const why = await take(find(popup, ".ant-picker-month-btn"));
+          if (why) return { reason: why };
+          const month = await waitUntil(ctx, popup, () => find(popup, ".ant-picker-month-panel"), Boolean);
+          if (month.reason) return { reason: month.reason };
+        }
+        const monthCell = find(popup, `.ant-picker-month-panel td[title="${expected.slice(0, 7)}"]`);
+        const monthWhy = await take(monthCell, mode === "month");
+        if (monthWhy) return { reason: monthWhy };
+        if (mode === "date") {
+          const day = await waitUntil(ctx, popup, () => find(popup, `.ant-picker-date-panel td.ant-picker-cell-in-view[title="${expected}"]`) || find(popup, `.ant-picker-date-panel td[title="${expected}"]`), Boolean);
+          if (day.reason) return { reason: day.reason };
+          const why = await take(day.value, true);
+          if (why) return { reason: why };
+        }
+        return { expected, mode };
+      }
+      function rangeBoxes(ctx) {
+        const root = ctx.entry?.root;
+        if (!ctx.entry?.binding?.rangePart || typeof root?.contains !== "function" || !root.contains(ctx.el)) return null;
+        const boxes = Array.from(root.querySelectorAll("input")).filter((box) => !["hidden", "checkbox", "radio"].includes(box.type) && visible(box));
+        return boxes.length === 2 && boxes.includes(ctx.el) ? boxes : null;
+      }
+      const pad2 = (value) => String(value).padStart(2, "0");
+      const dateInputValue = (date, mode) => mode === "month" ? `${date.y}-${pad2(date.m)}` : `${date.y}-${pad2(date.m)}-${pad2(date.d || 1)}`;
+      function dateParts(value) {
+        const text2 = String(value ?? "").trim();
+        const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers?.normalizeDateValue?.(text2, "date") ?? text2);
+        const hit = day || /^(\d{4})-(\d{2})$/.exec(helpers?.normalizeDateValue?.(text2, "month") ?? text2);
+        if (!hit) return null;
+        const parts = { y: Number(hit[1]), m: Number(hit[2]), d: day ? Number(day[3]) : 0 };
+        const real = new Date(parts.y, parts.m - 1, parts.d || 1);
+        return parts.y >= 1900 && parts.y <= 2100 && real.getMonth() === parts.m - 1 && real.getDate() === (parts.d || 1) ? parts : null;
+      }
+      function validIsoWeek(value) {
+        const hit = /^(\d{4})-W(0[1-9]|[1-4]\d|5[0-3])$/.exec(String(value ?? ""));
+        if (!hit) return false;
+        const y = Number(hit[1]), w = Number(hit[2]);
+        return y >= 1900 && y <= 2100 && (w < 53 || new Date(y, 0, 1).getDay() === 4 || new Date(y, 11, 31).getDay() === 4);
+      }
+      function showsDate(box, want) {
+        const shown = dateParts(box?.value);
+        return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
+      }
+      const CALENDAR_LAYERS = ".ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body";
+      const isFusionClosing = (node) => Boolean(node?.closest?.(".next-overlay-wrapper:not(.opened)") || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.(".next-overlay-inner") ? node : node?.closest?.(".next-overlay-inner"))?.getAttribute?.("class") || "")));
+      async function operateRange(ctx, raw, boxes) {
+        const own = boxes.indexOf(ctx.el), other = 1 - own;
+        const hint = (entry, box) => [entry?.binding?.label, box.getAttribute("placeholder"), box.getAttribute("aria-label")].filter(Boolean).join(" ");
+        const end = (value, entry, box) => String(helpers?.rangeDateValue?.(value ?? "", hint(entry, box)) ?? value ?? "").trim();
+        const ownValue = end(raw, ctx.entry, ctx.el);
+        if (helpers?.isPresentDate?.(ownValue)) return { reason: "no_option_match" };
+        const want = [];
+        want[own] = dateParts(ownValue);
+        if (!want[own]) return { reason: "invalid_date" };
+        const partner = ctx.options.range?.entry?.element === boxes[other] ? ctx.options.range : null;
+        want[other] = dateParts(partner?.value != null ? end(partner.value, partner.entry, boxes[other]) : "") || dateParts(helpers?.rangeDateParts?.(raw)?.[other]) || dateParts(boxes[other].value);
+        if (!want[other]) {
+          const typing = !boxes.some((box) => box.readOnly);
+          if (typing && ctx.entry.pickerType === "generic") return { single: true };
+          if (typing && ctx.entry.pickerType === "element" && !ctx.options.prepare) {
+            const typed = await typedRange(ctx, want, boxes, own);
+            return { reason: typed.reason || "range_incomplete" };
+          }
+          if (ctx.entry.pickerType !== "antd") return { reason: "range_incomplete" };
+        }
+        const order = (date) => (date.y * 12 + date.m) * 32 + (date.d || 1);
+        if (want[other] && order(want[0]) > order(want[1])) return { reason: "invalid_date" };
+        const accepted = () => showsDate(ctx.el, want[own]);
+        const finished = () => ({ accepted, dayDefaulted: !want[own].d && Boolean(dateParts(ctx.el.value)?.d) });
+        const doc = ctx.el.ownerDocument;
+        const calendarOpen = () => Array.from(doc.querySelectorAll(antd(doc, CALENDAR_LAYERS))).some((node) => visible(node) && !isFusionClosing(node));
+        const settled = (index) => want[index] ? showsDate(boxes[index], want[index]) : !String(boxes[index].value ?? "").trim();
+        if (settled(0) && settled(1) && !calendarOpen()) return finished();
+        const custom = scope2.ResumeProCustomControls;
+        const monthFirst = ctx.entry.pickerType === "generic" && ctx.entry.pickerInputType !== "month" && want.every((date) => !date || !date.d);
+        let done = ctx.entry.pickerType === "antd" ? await antRange(ctx, want, boxes) : ctx.entry.pickerType === "fusion" ? custom?.pickFusionRange ? await custom.pickFusionRange(ctx, want, boxes, host2) : { reason: "unsupported_control" } : boxes.some((box) => box.readOnly) ? custom?.pickRange ? await custom.pickRange(ctx, want, boxes, host2) : { reason: "unsupported_control" } : await typedRange(ctx, want, boxes, -1, monthFirst ? "month" : "");
+        if (done.retype && monthFirst && !stop(ctx, true)) done = await typedRange(ctx, want, boxes, -1, "date");
+        if (done.retype && custom?.pickRange && !stop(ctx, true)) done = await custom.pickRange(ctx, want, boxes, host2);
+        if (done.reason) return { reason: done.reason };
+        if (!want[other]) return settled(0) && settled(1) && !done.open ? finished() : { reason: "range_incomplete" };
+        if (!showsDate(boxes[0], want[0]) || !showsDate(boxes[1], want[1])) return { reason: "selection_not_committed" };
+        return finished();
+      }
+      async function antRange(ctx, want, boxes) {
+        const doc = ctx.el.ownerDocument;
+        const dropdowns = () => Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible);
+        const before = ctx.popupsBefore || new Set(dropdowns());
+        const active = (box) => doc.activeElement === box || antdHas(box.parentElement, "ant-picker-input-active");
+        let popup = null;
+        const picked = await (async () => {
+          for (const index of [0, 1]) {
+            if (!want[index]) continue;
+            if (index && popup && !visible(popup) && showsDate(boxes[index], want[index])) continue;
+            if (!popup || !visible(popup) || !active(boxes[index])) {
+              focus(boxes[index]);
+              const reason = click(boxes[index], ctx);
+              if (reason) return { reason };
+              const opened = await waitUntil(ctx, doc.documentElement, () => {
+                const all = dropdowns(), added = all.filter((node) => !before.has(node));
+                const shown = popup && visible(popup) ? popup : added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
+                return shown && active(boxes[index]) ? shown : null;
+              }, Boolean);
+              if (opened.reason) return { reason: opened.reason };
+              popup = opened.value;
+              ctx.observed = { library: "antd", popupRole: "calendar" };
+            }
+            if (popup.querySelector(antd(popup, ".ant-picker-time-panel"))) return { reason: "unsupported_control" };
+            const one = await antDatePick(ctx, `${want[index].y}-${pad2(want[index].m)}-${pad2(want[index].d || 1)}`, popup, true);
+            if (one.reason) return one;
+            if (index === 0 && want[1]) {
+              const turned = await waitUntil(ctx, doc.documentElement, () => !visible(popup) || active(boxes[1]), Boolean);
+              if (turned.reason) return { reason: turned.reason === "verification_timeout" ? "selection_not_committed" : turned.reason };
+            }
+          }
+          if (!(want[0] && want[1]) && visible(popup)) {
+            await waitUntil(ctx, doc.documentElement, () => !visible(popup) || boxes.some((box) => box !== ctx.el && active(box)), Boolean, 300);
+            return { leave: true };
+          }
+          const closed = await waitUntil(ctx, doc.documentElement, () => !popup.isConnected || !visible(popup), Boolean);
+          return closed.reason ? { reason: closed.reason === "verification_timeout" ? "selection_not_committed" : closed.reason } : {};
+        })().catch(() => ({ reason: "operation_failed" }));
+        if ((picked.reason || picked.leave) && popup && !before.has(popup) && !stop(ctx) && popup.isConnected && visible(popup)) {
+          let focused = boxes.find((box) => doc.activeElement === box) || ctx.el;
+          const gone = () => !popup.isConnected || !visible(popup);
+          leavePicker(focused);
+          const leaving = await waitUntil(ctx, doc.documentElement, () => gone() || Array.from(popup.classList).some((token) => /-leave$/.test(token)), Boolean, 100);
+          if (leaving.reason === "verification_timeout" && !stop(ctx)) {
+            focused = boxes.find((box) => doc.activeElement === box) || focused;
+            leavePicker(focused);
+          }
+          await waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
+        }
+        return picked.reason ? picked : { open: Boolean(popup?.isConnected && visible(popup)) };
+      }
+      async function typedRange(ctx, want, boxes, only = -1, forced = "") {
+        const mode = forced || (ctx.entry.pickerInputType === "month" ? "month" : "date");
+        const doc = ctx.el.ownerDocument, View = doc.defaultView;
+        const layers = () => Array.from(doc.querySelectorAll(antd(doc, CALENDAR_LAYERS))).filter(visible);
+        const before = new Set(layers());
+        const calendarOpen = () => layers().some((layer) => !before.has(layer));
+        for (const index of only < 0 ? [0, 1] : [only]) {
+          focus(boxes[index]);
+          const reason = click(boxes[index], ctx);
+          if (reason) return { reason };
+          if (index === 0 || only >= 0) await delay(150);
+          if (index === 0 && !layers().some((layer) => !before.has(layer))) before.clear();
+          const stopped2 = stop(ctx, true);
+          if (stopped2) return { reason: stopped2 };
+          write(boxes[index], dateInputValue(want[index], mode), ctx);
+          input(boxes[index]);
+          await delay(0);
+          if (ctx.entry.pickerType === "generic" && only < 0 && index === 0 && View?.KeyboardEvent) {
+            boxes[0].dispatchEvent(new View.KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            await delay(0);
+          }
+        }
+        if (only >= 0) return {};
+        const stopped = stop(ctx, true);
+        if (stopped) return { reason: stopped };
+        if (View?.KeyboardEvent) boxes[1].dispatchEvent(new View.KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        const taken = await waitUntil(ctx, doc.documentElement, () => showsDate(boxes[0], want[0]) && showsDate(boxes[1], want[1]) && !calendarOpen(), Boolean);
+        if (!taken.reason) return {};
+        if (taken.reason !== "verification_timeout") return { reason: taken.reason };
+        const open = await scope2.ResumeProCustomControls?.leaveRange?.(ctx, boxes, host2, before);
+        return open || calendarOpen() ? { reason: "selection_not_committed" } : { retype: true };
+      }
+      function jdyDateParts(raw) {
+        const text2 = String(raw ?? "").trim();
+        const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(helpers?.normalizeDateValue?.(text2, "date") || "");
+        const month = /^(\d{4})-(\d{2})$/.exec(helpers?.normalizeDateValue?.(text2, "month") || "");
+        const year = /^(\d{4})(?:年)?$/.exec(text2);
+        const parts = day ? { year: day[1], month: day[2], day: day[3] } : month ? { year: month[1], month: month[2], day: "" } : year ? { year: year[1], month: "", day: "" } : null;
+        if (!parts) return null;
+        const y = Number(parts.year), m = Number(parts.month || 1), d = Number(parts.day || 1);
+        const date = new Date(y, m - 1, d);
+        if (y < 1900 || y > 2100 || date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null;
+        return parts;
+      }
+      const JDY_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+      function jdyMonthOf(text2) {
+        const value = String(text2 || "").trim().toLowerCase();
+        const digits = /^(\d{1,2})/.exec(value);
+        if (digits) return Number(digits[1]);
+        const index = JDY_MONTHS.findIndex((name) => value.startsWith(name));
+        return index >= 0 ? index + 1 : 0;
+      }
+      async function jdyDate(ctx, raw) {
+        const doc = ctx.el.ownerDocument;
+        const root = ctx.el.closest?.(".fx-form-datetime .x-datetime");
+        if (!doc?.querySelectorAll || !root) return { reason: "unsupported_control" };
+        const want = jdyDateParts(raw);
+        if (!want) return { reason: "invalid_date" };
+        const popups = () => Array.from(doc.querySelectorAll(".x-popup.x-datetime-content")).filter(visible);
+        const before = new Set(popups());
+        const original = ctx.el.value;
+        const reason = click(ctx.el, ctx);
+        if (reason) return { reason };
+        const opened = await waitUntil(ctx, doc.documentElement, () => {
+          const added = popups().filter((node) => !before.has(node));
+          return added.length === 1 ? added[0] : null;
+        }, Boolean);
+        if (opened.reason) return { reason: opened.reason };
+        const popup = opened.value;
+        ctx.observed = { library: "jiandaoyun", popupRole: "calendar" };
+        const picked = await jdyPick(ctx, want, popup).catch(() => ({ reason: "operation_failed" }));
+        if (picked.reason && !stop(ctx) && popup.isConnected && visible(popup)) await jdyRestore(ctx, root, popup, original);
+        return picked;
+      }
+      async function jdyRestore(ctx, root, popup, original) {
+        const doc = ctx.el.ownerDocument;
+        const gone = () => !popup.isConnected || !visible(popup);
+        const settle = () => waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
+        if (ctx.el.value !== original) {
+          if (original) {
+            write(ctx.el, original, ctx);
+            input(ctx.el);
+          } else {
+            const clear = root.querySelector(".clear-icon");
+            if (clear && !click(clear, ctx)) await settle();
+            const View = doc.defaultView;
+            if (!gone() && !stop(ctx) && View?.KeyboardEvent) {
+              ctx.el.dispatchEvent(new View.KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+              await settle();
+            }
+          }
+        }
+        if (!gone() && !stop(ctx)) {
+          blur(ctx.el);
+          await delay(0);
+          if (!stop(ctx) && !click(root, ctx)) await settle();
+        }
+        if (!stop(ctx) && doc.activeElement === ctx.el) blur(ctx.el);
+      }
+      async function jdyPick(ctx, want, popup) {
+        const mode = popup.querySelector(".date-time-picker, .time-body, .week-cell") ? "" : popup.querySelector(".date-body .day") ? "date" : popup.querySelector(".date-month") ? "month" : popup.querySelector(".date-year") ? "year" : "";
+        if (!mode) return { reason: "unsupported_control" };
+        if (mode !== "year" && !want.month) return { reason: "invalid_date" };
+        const text2 = want.day ? `${want.year}-${want.month}-${want.day}` : want.month ? `${want.year}-${want.month}` : want.year;
+        const stopped = stop(ctx, true);
+        if (stopped) return { reason: stopped };
+        write(ctx.el, text2, ctx);
+        input(ctx.el);
+        const year = () => (popup.querySelector(".date-head .btn-year")?.textContent || "").trim();
+        const usable = (cell) => cell && !cell.matches(".disabled, .oday") && !cell.querySelector(".disabled");
+        const target = () => {
+          if (mode === "year") {
+            const cells = Array.from(popup.querySelectorAll(".date-year .item-cell")).filter((cell) => cell.querySelector(".cell-btn.select"));
+            return cells.length === 1 && usable(cells[0]) && cells[0].textContent.trim() === want.year ? cells[0] : null;
+          }
+          if (year() !== want.year) return null;
+          if (mode === "month") {
+            const cells = Array.from(popup.querySelectorAll(".date-month .item-cell"));
+            const chosen = cells.filter((cell) => cell.querySelector(".cell-btn.select"));
+            return cells.length === 12 && chosen.length === 1 && cells.indexOf(chosen[0]) === Number(want.month) - 1 && usable(chosen[0]) ? chosen[0] : null;
+          }
+          if (jdyMonthOf(popup.querySelector(".date-head .btn-month")?.textContent) !== Number(want.month)) return null;
+          const days = Array.from(popup.querySelectorAll(".date-body .day.selected"));
+          return days.length === 1 && usable(days[0]) && days[0].textContent.trim() === String(Number(want.day || 1)) ? days[0] : null;
+        };
+        const found = await waitUntil(ctx, popup, target, Boolean);
+        if (found.reason) return { reason: found.reason === "verification_timeout" ? "no_option_match" : found.reason };
+        const why = click(found.value, ctx, true);
+        if (why) return { reason: why };
+        const closed = await waitUntil(ctx, popup, () => !popup.isConnected || !visible(popup), Boolean);
+        if (closed.reason) return { reason: closed.reason === "verification_timeout" ? "selection_not_committed" : closed.reason };
+        const expected = mode === "year" ? want.year : mode === "month" ? `${want.year}-${want.month}` : `${want.year}-${want.month}-${want.day || "01"}`;
+        return { expected, mode, dayDefaulted: mode === "date" && !want.day };
+      }
+      function check(target) {
+        const el = target?.kind === "radio" ? target.elements?.[0] : target?.kind === "element" ? target.element : target;
+        const saved = checks.get(el);
+        if (!saved) return null;
+        try {
+          if (saved.ctx.presentCheckbox) {
+            const box = saved.ctx.presentCheckbox;
+            if (!box.isConnected || !isInput(box) || String(box.type || "").toLowerCase() !== "checkbox") {
+              return result(false, "element_disconnected", saved.ctx);
+            }
+            if (!saved.accepted()) return result(false, "value_reverted", saved.ctx);
+            const verdict2 = saved.inspect?.();
+            return result(verdict2 ? verdict2.ok : true, verdict2?.reason || "", saved.ctx);
+          }
+          if (saved.ctx.nodes.some((node) => node.isConnected === false)) return result(false, "element_disconnected", saved.ctx);
+          if (saved.ctx.nodes.some((node) => isInput(node) && ["file", "password", "hidden", "submit", "reset", "button", "image"].includes(node.type))) return result(false, "element_disconnected", saved.ctx);
+          if (saved.ctx.kind === "radio" && saved.ctx.nodes.some((node) => saved.ctx.customRadio ? isInput(node) : node.type !== "radio")) return result(false, "element_disconnected", saved.ctx);
+          if (saved.ctx.kind === "checkbox" && saved.ctx.el.type !== "checkbox") return result(false, "element_disconnected", saved.ctx);
+          if (kindOf(saved.ctx.entry, saved.ctx.el) !== saved.ctx.kind) return result(false, "element_disconnected", saved.ctx);
+          if (!saved.accepted()) return result(false, "value_reverted", saved.ctx, typeof saved.previous === "string" ? { after: leftover(saved.ctx.el, saved.previous) } : {});
+          const verdict = saved.inspect?.();
+          const ok = verdict ? verdict.ok : true;
+          return result(
+            ok,
+            verdict?.reason || "",
+            saved.ctx,
+            ok && saved.ctx.fallback && saved.ctx.options?.recipeOp ? { recipeOpReplayed: true } : {}
+          );
+        } catch {
+          return result(false, "operation_failed", saved.ctx);
+        }
+      }
+      function buildFallbackCtx(target, options) {
+        const el = target?.kind === "element" ? target.element : target;
+        const nodes = target?.kind === "radio" ? target.elements || [] : el ? [el] : [];
+        const ctx = { el: nodes[0], nodes, entry: target, options, hints: cleanHints(options.hints), kind: kindOf(target, el), wrote: false, userEdited: false, fallback: true };
+        ctx.startedEditable = isInput(ctx.el) && !ctx.el.readOnly;
+        return ctx;
+      }
+      function watchFallback(ctx) {
+        const track = (event) => {
+          if (!event.isTrusted || ctx.activating) return;
+          if (event.currentTarget === ctx.el.ownerDocument && !ctx.entry?.root?.contains(event.target) && !ctx.el.contains(event.target) && !ctx.popup?.contains(event.target)) return;
+          ctx.userEdited = true;
+        };
+        const watched = Array.from(new Set([...ctx.nodes, ctx.entry?.root].filter(Boolean)));
+        if (ctx.el?.ownerDocument) watched.push(ctx.el.ownerDocument);
+        for (const node of watched) for (const type2 of ["input", "change", "keydown", "pointerdown"]) node.addEventListener?.(type2, track, true);
+        return () => {
+          for (const node of watched) for (const type2 of ["input", "change", "keydown", "pointerdown"]) node.removeEventListener?.(type2, track, true);
+        };
+      }
+      async function openFallbackControl(target, options = {}) {
+        const ctx = buildFallbackCtx(target, options);
+        const fb = scope2.ResumeProControlFallback;
+        if (!fb || !ctx.el) return result(false, "unsupported_control", ctx);
+        const refused = stop(ctx, true);
+        if (refused) return result(false, refused, ctx);
+        const unwatch = watchFallback(ctx);
+        try {
+          const opened = await fb.openForStep2(ctx, host2, options);
+          if (opened?.ok && ctx.userEdited) {
+            opened.dispose?.();
+            stop(ctx, true);
+            return result(false, "value_changed", ctx);
+          }
+          if (!opened?.ok) return result(false, opened?.reason || "operation_failed", ctx);
+          return {
+            ...result(true, "", ctx),
+            beforeSnapshot: opened.beforeSnapshot,
+            freshLayer: opened.freshLayer,
+            savedValues: opened.savedValues,
+            dispose: opened.dispose,
+            dismiss: opened.dismiss,
+            restore: opened.restore
+          };
+        } catch {
+          return result(false, "operation_failed", ctx);
+        } finally {
+          unwatch();
+        }
+      }
+      async function operateFallback(target, desiredValue, options = {}) {
+        const ctx = buildFallbackCtx(target, options);
+        const fb = scope2.ResumeProControlFallback;
+        if (!fb || !ctx.el) return result(false, "unsupported_control", ctx);
+        if (ctx.el && typeof ctx.el === "object") checks.delete(ctx.el);
+        const refused = stop(ctx, true);
+        if (refused) {
+          fb.restoreSavedValues?.(options.savedValues, host2, { userEdited: ctx.userEdited, reason: refused });
+          return result(false, refused, ctx);
+        }
+        const unwatch = watchFallback(ctx);
+        let outcome = null;
+        const inspect = () => {
+          if (deps.inspectText) {
+            const verdict = deps.inspectText(ctx.el, String(ctx.el.value ?? ""), true);
+            if (verdict && !verdict.ok) return verdict;
+          }
+          if (ctx.el.getAttribute?.("aria-invalid") === "true" || ctx.entry?.root?.getAttribute?.("aria-invalid") === "true") {
+            return { ok: false, reason: "validation_not_cleared" };
+          }
+          return { ok: true, reason: "" };
+        };
+        try {
+          outcome = await fb.execute(ctx, desiredValue, host2, options);
+          if (outcome?.reason) {
+            return result(false, outcome.reason, ctx, {
+              ...outcome.unrecoveredWrite ? { unrecoveredWrite: true } : {},
+              ...outcome.partialCommit ? { partialCommit: true } : {},
+              ...outcome.userEdited ? { userEdited: true } : {}
+            });
+          }
+          if (outcome?.dayDefaulted) ctx.observed = { ...ctx.observed, dayDefaulted: true };
+          ctx.acceptedOnce = outcome.accepted();
+          const verified = await verify(ctx, outcome.accepted, inspect);
+          if (!verified.ok) {
+            if (verified.reason === "validation_not_cleared" && options.recipeOp) {
+              checks.set(ctx.el, { ctx, accepted: outcome.accepted, inspect });
+              await outcome.dismissOnly?.();
+              return verified;
+            }
+            const cleaned = await outcome.cleanup?.(verified.reason);
+            return result(false, verified.reason, ctx, {
+              ...cleaned?.unrecovered ? { unrecoveredWrite: true } : {},
+              ...cleaned?.skippedUserEdit ? { userEdited: true } : {}
+            });
+          }
+          outcome.dispose?.();
+          checks.set(ctx.el, { ctx, accepted: outcome.accepted, inspect });
+          return verified;
+        } catch {
+          const cleaned = await outcome?.cleanup?.("operation_failed");
+          return result(false, "operation_failed", ctx, {
+            ...cleaned?.unrecovered ? { unrecoveredWrite: true } : {},
+            ...cleaned?.skippedUserEdit ? { userEdited: true } : {}
+          });
+        } finally {
+          unwatch();
+        }
+      }
+      const host2 = { helpers, visible, click, stop, write, input, type, waitUntil, blur, focus, timeoutMs };
+      return { operate, check, openFallbackControl, operateFallback };
+    }
+    scope2.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)), DATE_DEBOUNCE_WAIT_MS };
+  }
+
+  // src/controls/index.js
+  var scope = typeof globalThis !== "undefined" ? globalThis : self;
+  var host = typeof self !== "undefined" ? self : scope;
+  initCustomControls(host);
+  initControlAdapters(host);
+  if (host !== scope) {
+    scope.ResumeProCustomControls = host.ResumeProCustomControls;
+    scope.ResumeProControls = host.ResumeProControls;
+  }
+})();
+
+  try {
+    if (typeof module === "object" && module && typeof module.exports === "object") {
+      module.exports = { customControls: scope.ResumeProCustomControls, controls: scope.ResumeProControls };
+    }
+  } catch {
+    // Accessing a cross-origin frame's properties throws SecurityError.
+  }
+})(typeof globalThis !== "undefined" ? globalThis : self, typeof require === "function" ? require : undefined);

@@ -2,8 +2,10 @@
   "name": "resume-pro-plugin",
   "private": true,
   "version": "0.3.0",
-  "description": "Dev tooling for the 网申快填 browser extension. The extension itself ships no npm dependencies and has no build step; this package exists only for type checking and protocol type generation.",
+  "description": "Dev tooling for the 网申快填 browser extension, including the controls bundle, type checking and protocol type generation.",
   "scripts": {
+    "build:controls": "node scripts/build-controls.mjs",
+    "check:controls": "node scripts/build-controls.mjs --check",
     "gen:types": "node desktop/crates/protocol/js/gen-types.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.js",
@@ -12,6 +14,7 @@
   },
   "devDependencies": {
     "@types/chrome": "^0.0.278",
+    "esbuild": "0.25.12",
     "jsdom": "^26.1.0",
     "typescript": "^5.7.2"
   }

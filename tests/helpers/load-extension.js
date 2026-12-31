@@ -15,15 +15,14 @@ const CONTROL_STACK_SCRIPTS = Object.freeze([
   "ai-helpers.js",
   "antd-prefix.js",
   "region-data.js",
-  "custom-controls.js",
-  "control-adapters.js"
+  "controls-bundle.js"
 ]);
 
 // Minimal control-adapter scripts for lightweight VM harnesses that stub
 // ai-helpers / custom-controls independently.
 const CONTROL_ADAPTER_SCRIPTS = Object.freeze([
   "boss-campus.js",
-  "control-adapters.js"
+  "controls-bundle.js"
 ]);
 
 const sourceCache = new Map();
@@ -170,7 +169,21 @@ function loadControlStack(windowOrContext, { exclude, extra = [], prefixOrigin =
  */
 function loadControlAdapters(windowOrContext, { exclude, extra = [], prefixOrigin = "", onError } = {}) {
   const scripts = orderByManifest([...CONTROL_ADAPTER_SCRIPTS, ...extra]);
-  return loadExtensionScripts(windowOrContext, { scripts, exclude, prefixOrigin, onError });
+  // Restore the adapter-only environment before later scripts (e.g. content.js)
+  // run. A separate VM self and globalThis must see the same stub or absence.
+  const afterBundle = scripts.splice(scripts.indexOf("controls-bundle.js") + 1);
+  const options = { exclude: toExcludeSet(exclude), prefixOrigin, onError };
+  const global = windowOrContext.getInternalVMContext ? windowOrContext.window : windowOrContext;
+  const scope = global.self || global;
+  const custom = scope.ResumeProCustomControls;
+  const loaded = loadExtensionScripts(windowOrContext, { ...options, scripts });
+  if (loaded.includes("controls-bundle.js")) {
+    for (const target of new Set([global, scope])) {
+      if (custom === undefined) delete target.ResumeProCustomControls;
+      else target.ResumeProCustomControls = custom;
+    }
+  }
+  return loaded.concat(loadExtensionScripts(windowOrContext, { ...options, scripts: afterBundle }));
 }
 
 module.exports = {

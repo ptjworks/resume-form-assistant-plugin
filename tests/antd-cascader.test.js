@@ -18,7 +18,7 @@ function form(t, { prefix = "ant", v4 = false } = {}) {
         <div class="${prefix}-select-selection__rendered"></div></div></div></div>
   </form>`, { runScripts: "outside-only" });
   t.after(() => w.close());
-  for (const file of ["ai-helpers", "boss-campus", "antd-prefix", "region-data", "field-scan", "custom-controls", "control-adapters"]) {
+  for (const file of ["ai-helpers", "boss-campus", "antd-prefix", "region-data", "field-scan", "controls-bundle"]) {
     w.eval(fs.readFileSync(`extension/${file}.js`, "utf8"));
   }
   const doc = w.document, isVisible = el => !el.closest("[hidden]");

@@ -1,4 +1,4 @@
-(function attachControls(scope) {
+export function initControlAdapters(scope) {
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
   // These are the shared #219 types. Component libraries are implementation details,
   // never new control kinds or instructions supplied by a model.
@@ -1940,4 +1940,4 @@
     return { operate, check, openFallbackControl, operateFallback };
   }
   scope.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)), DATE_DEBOUNCE_WAIT_MS };
-})(typeof self !== 'undefined' ? self : globalThis);
+}
