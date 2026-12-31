@@ -846,3 +846,59 @@ test("A2: full fill final recheck rebinds replaced presentCheckbox when page re-
   assert.equal(result.unfilledCount, 0, p.ui.diag.value);
   assert.equal(p.doc.getElementById("now").checked, true);
 });
+
+test("full fill keeps the present toggle off for a calendar end date and leaves declarations alone", async t => {
+  const sent = [];
+  const p = loadPage(t, `<form><div class="date-row">
+    <label>结束时间<input id="end" type="month"></label>
+    <label><input type="checkbox" id="now">至今</label></div>
+    <label><input type="checkbox" id="terms">本人承诺信息准确并同意向邮箱发送通知</label></form>`, {
+    resume: [["结束时间", "2024-06"]],
+    answerFn({ formFields }) {
+      sent.push(...formFields.map(field => field.label));
+      return { success: true, matches: formFields.map(field => ({ fieldId: field.fieldId, value: "2024-06" })) };
+    }
+  });
+  const result = await p.run();
+  assert.deepEqual(sent, ["结束时间", "至今"]);
+  assert.equal(p.doc.getElementById("end").value, "2024-06");
+  assert.equal(p.doc.getElementById("now").checked, false);
+  assert.equal(p.doc.getElementById("terms").checked, false);
+  assert.equal(result.unfilledCount, 0, p.ui.diag.value);
+});
+
+test("full fill checks an independent present toggle from an ongoing period", async t => {
+  const p = loadPage(t, '<form><label><input type="checkbox" id="now">至今</label></form>', { resume: [["至今", "至今"]] });
+  const result = await p.run();
+  assert.equal(p.doc.getElementById("now").checked, true, p.ui.diag.value);
+  assert.equal(result.filledCount, 1);
+});
+
+test("Beisen start date is rechecked after the linked present checkbox clears the date order error", async t => {
+  const { textItem, wireForm } = require("./helpers/beisen-form.js");
+  const p = loadPage(t, `<form>${textItem("start", "开始时间", 50)}
+    <div class="date-row" data-rect="100,20,600,50">
+      <div class="form-item" id="end"><label for="until">结束时间</label>
+        <div class="form-item__control"><span class="custom-date-picker">
+          <input id="until" readonly value="2021/06" placeholder="请选择日期"></span></div></div>
+      <label><input id="now" type="checkbox">至今</label>
+    </div></form>`, { resume: [["开始时间", "2022/09"], ["结束时间", "至今"], ["至今", "至今"]] });
+  const form = wireForm(p.doc, { start: { required: true }, end: {} }, { linkage: [["start", "end"]] });
+  const end = form.input("end");
+  wireCalendar(p.doc, end);
+  const now = p.doc.getElementById("now");
+  let changed = 0;
+  now.addEventListener("change", () => {
+    changed += 1;
+    end.value = "";
+    end.dispatchEvent(new p.w.Event("blur"));
+    end.disabled = true;
+  });
+  const result = await p.run();
+  assert.ok(form.shown.includes("start:开始时间必须早于结束时间"), JSON.stringify(form.shown));
+  assert.equal(changed, 1);
+  assert.equal(now.checked, true, p.ui.diag.value);
+  assert.equal(form.errorOf("start"), "");
+  assert.equal(result.filledCount, 2, p.ui.diag.value);
+  assert.equal(result.unfilledCount, 0, p.ui.diag.value);
+});

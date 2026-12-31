@@ -1250,6 +1250,27 @@ test(`final fill count rechecks an earlier date: replaced=${replaced}`, async ()
 
 }
 
+test('valid checkbox answers reach the adapter when AI helpers are unavailable', async () => {
+  const formElements = [];
+  const controls = { create: () => ({
+    operate: async (entry, value) => {
+      entry.element.checked = value === '是';
+      return { ok: true, observed: {} };
+    },
+    check: entry => ({ ok: entry.element.checked })
+  }) };
+  const ctx = loadHighlightHelpers({ formElements, controls,
+    sendMessage: async () => ({ success: true, matches: [{ fieldId: 'field-0', value: '是' }] }) });
+  const box = new ctx.HTMLInputElement();
+  box.type = 'checkbox';
+  box.setAttribute('data-label', '是否服从调剂');
+  formElements.push(box);
+  ctx.helpers.setCurrentStore({ templates: [{ id: 'one', groups: [{ name: '意向', fields: [{ key: '调剂', value: '是' }] }] }], activeTemplateId: 'one' });
+  const result = await ctx.helpers.handleAiFillClick({ currentTarget: { disabled: false } });
+  assert.equal(box.checked, true);
+  assert.equal(result.filledCount, 1);
+});
+
 test('cancel during a date operation stops later fields and preserves the user input', async () => {
   const formElements = []; const cancel = {}, hint = {};
   const ctx = loadHighlightHelpers({formElements,
