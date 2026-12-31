@@ -533,6 +533,33 @@
     const pool = exact.length ? exact : usable.filter((option) => texts(option).some((text) => helpers.normalizeText(text) === helpers.normalizeText(value)));
     return pool.length === 1 ? { option: pool[0] } : { reason: pool.length > 1 ? "ambiguous_option" : "no_option_match" };
   }
+  function hasUsableSearchBase(base) {
+    const cjk = (base.match(/[\u4e00-\u9fff]/g) || []).length;
+    if (cjk >= 2) return true;
+    const ascii = (base.match(/[A-Za-z]/g) || []).length;
+    return ascii >= 4;
+  }
+  function searchBaseTerm(value) {
+    const raw = trim(value);
+    if (!raw) return "";
+    let base = raw;
+    for (; ; ) {
+      const next = trim(base.replace(/\s*[（(][^()（）]+[）)]\s*$/, ""));
+      if (next === base) break;
+      base = next;
+    }
+    const dashSplit = /^(.*?[\u4e00-\u9fff])\s*[-–—－]\s*\S.*$/.exec(base) || /^(.+?)\s*[-–—－]\s*[\u4e00-\u9fff].*$/.exec(base) || /^(.+?)\s+[-–—－]\s+\S.*$/.exec(base);
+    if (dashSplit) {
+      base = trim(dashSplit[1]);
+      for (; ; ) {
+        const next = trim(base.replace(/\s*[（(][^()（）]+[）)]\s*$/, ""));
+        if (next === base) break;
+        base = next;
+      }
+    }
+    if (!base || base === raw || !hasUsableSearchBase(base)) return "";
+    return base;
+  }
   function optionSearchPlan(helpers, value, label, englishLevel) {
     const terms = label && helpers.educationSearchTerms?.(label, value);
     const education = Boolean(terms) || Boolean(label && helpers.isEducationLevelLabel?.(label));
@@ -542,8 +569,54 @@
       return { queries: original ? [original, ...terms] : terms, original, education };
     }
     const first = helpers.optionSearchText?.(value) ?? value;
-    const alternate = englishLevel && helpers.englishLevelSearchAlternative?.(value);
-    return { queries: [first, alternate].filter(Boolean), education };
+    const alternate = englishLevel ? helpers.englishLevelSearchAlternative?.(value) : !education ? searchBaseTerm(first) : "";
+    const queries = [first].filter(Boolean);
+    if (alternate) {
+      const isDuplicate = englishLevel ? trim(alternate) === trim(first) : typeof helpers?.normalizeText === "function" ? helpers.normalizeText(alternate) === helpers.normalizeText(first) : trim(alternate).toLowerCase() === trim(first).toLowerCase();
+      if (!isDuplicate) queries.push(alternate);
+    }
+    return { queries, education };
+  }
+  function hasGenericEmptyText(layers, { visible, emptyRe, loadingRe }) {
+    return layers.some(
+      (layer) => layer?.isConnected && Array.from(layer.querySelectorAll("*")).some((node) => {
+        const text = trim(node.textContent);
+        return emptyRe.test(text) && !loadingRe.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && visible(node);
+      })
+    );
+  }
+  function isCheckedNode(el) {
+    return Boolean(el) && (el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true" || el.checked === true || String(el.getAttribute("class") || "").split(/\s+/).some((token) => /(?:checked|selected)$/i.test(token) && !/un-?(?:checked|selected)$/i.test(token)));
+  }
+  function isExpandableOption(node, { expandClass, expandCamel }) {
+    return [node, ...node.querySelectorAll("[class], [aria-expanded], [aria-haspopup]")].some(
+      (el) => el.hasAttribute("aria-expanded") || el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false" || expandClass.test(String(el.getAttribute("class") || "")) || expandCamel.test(String(el.getAttribute("class") || ""))
+    );
+  }
+  function createEmptyStateTracker({ timeoutMs = 2e3, now = () => Date.now() } = {}) {
+    const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 2e3;
+    const fastMs = Math.min(80, Math.floor(budget / 4));
+    let emptySince = 0;
+    let sawLoading = false;
+    return {
+      noteLoading(isLoading) {
+        if (isLoading) {
+          sawLoading = true;
+          emptySince = 0;
+        }
+        return Boolean(isLoading);
+      },
+      settledAfterLoading(isEmpty, hasItems = false) {
+        if (!sawLoading || !isEmpty || hasItems) {
+          emptySince = 0;
+          return false;
+        }
+        const current = now();
+        if (!emptySince) emptySince = current;
+        return current - emptySince >= fastMs;
+      },
+      sawLoading: () => sawLoading
+    };
   }
 
   // src/controls/core/virtual-list.js
@@ -832,7 +905,6 @@
       ELEMENT_DIALOG_CLOSE_SELECTOR: "",
       ELEMENT_DIALOG_SELECTORS: "",
       ELEMENT_FLOATING_LAYERS: "",
-      ELEMENT_OPTION_SELECTOR: "",
       ELEMENT_POPUP_SHELLS: "",
       ELEMENT_ROOTS: "",
       ELEMENT_VIRTUAL_LIST_SELECTOR: "",
@@ -843,6 +915,9 @@
       elementIsSearchable: () => false,
       elementLibraryVersion: () => "",
       elementMultiTags: () => null,
+      elementSelectEmpty: () => false,
+      elementSelectLoading: () => false,
+      elementSelectOptionNodes: (popup) => Array.from(popup.querySelectorAll('[role="option"]')),
       elementSelectTrigger: (info) => info.combo || info.root,
       elementSelectedValues: () => [],
       hasElementCascaderHoverZone: () => false,
@@ -1240,7 +1315,7 @@
       L.LAYUI_DISABLED_OPTION_SELECTOR,
       F.FUSION_DISABLED_CLASS
     );
-    function optionNodes(popup, info, level) {
+    function optionNodes(popup, info, level, h) {
       if (info.cascade) {
         if (info.library === "boss") return B.bossOptionNodes(popup, info, level);
         if (info.library === "aria" && popup.getAttribute("role") === "tree") return AR.ariaTreeOptionNodes(popup, info, level);
@@ -1249,10 +1324,11 @@
         return column ? Array.from(column.querySelectorAll(antd(popup, CASCADE_ITEM_SELECTOR))) : [];
       }
       if (info.library === "antd" && isAntdTreePopup2(popup, info)) return A.antdTreeOptionNodes(popup, antdEnv());
+      if (info.library === "element") return E.elementSelectOptionNodes(popup, h);
       if (info.library === "iview") return I.iviewSelectOptionNodes(popup);
       if (info.library === "layui") return L.layuiOptionNodes(popup);
       if (info.library === "boss") return B.bossOptionNodes(popup, info, level);
-      const realSelector = info.library === "antd" ? antd(popup, A.ANTD_OPTION_SELECTOR) : info.library === "element" ? E.ELEMENT_OPTION_SELECTOR : info.library === "arco" ? R.ARCO_OPTION_SELECTOR : info.library === "fusion" ? F.FUSION_OPTION_SELECTOR : "";
+      const realSelector = info.library === "antd" ? antd(popup, A.ANTD_OPTION_SELECTOR) : info.library === "arco" ? R.ARCO_OPTION_SELECTOR : info.library === "fusion" ? F.FUSION_OPTION_SELECTOR : "";
       const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
       return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
     }
@@ -1268,7 +1344,7 @@
         const ud = U.udOptions(popup, h);
         if (ud.length) return ud;
       }
-      const nodes = optionNodes(popup, info, level).filter(h.visible);
+      const nodes = optionNodes(popup, info, level, h).filter(h.visible);
       if (info.library === "antd" && !info.cascade && A.antdNotFound(popup, nodes, G.GENERIC_EMPTY, antdEnv())) return [];
       if (info.library === "antd" && !info.cascade && isAntdTreePopup2(popup, info)) {
         return A.antdTreeOptions(popup, nodes, h, antdEnv());
@@ -1912,17 +1988,13 @@
         return h.visible(node) && !faded(node);
       });
       const loading = () => {
-        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "iview" && I.iviewSelectLoading(popup, h) || info.library === "boss" && B.bossSelectLoading(popup, h);
+        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "element" && E.elementSelectLoading(popup, h) || info.library === "iview" && I.iviewSelectLoading(popup, h) || info.library === "boss" && B.bossSelectLoading(popup, h);
         if (now) state.sawLoading = true;
         return now;
       };
       const remainingLoadingWait = (from) => Math.max(0, (h.timeoutMs ?? 2e3) * GENERIC_LOADING_WAITS - (Date.now() - from));
-      const emptyShown = () => [popup, ctx.popup].some(
-        (layer) => layer?.isConnected && Array.from(layer.querySelectorAll("*")).some((node) => {
-          const text = trim(node.textContent);
-          return G.GENERIC_EMPTY.test(text) && !G.GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
-        })
-      );
+      const emptyShown = () => hasGenericEmptyText([popup, ctx.popup], { visible: h.visible, emptyRe: G.GENERIC_EMPTY, loadingRe: G.GENERIC_LOADING });
+      const confirmedEmpty = () => !loading() && (info.library === "element" && E.elementSelectEmpty(popup, h) || emptyShown());
       const layerOptions = () => {
         if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
         if (!dialog) return options(ctx.popup, info, 0, h);
@@ -2040,8 +2112,7 @@
         if (pass) return pass.option ? { option: pass.option, next: k, pass: true } : pass;
         return { reason: "no_option_match" };
       };
-      const checkedNode = (el) => Boolean(el) && (el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true" || el.checked === true || String(el.getAttribute("class") || "").split(/\s+/).some((token) => /(?:checked|selected)$/i.test(token) && !/un-?(?:checked|selected)$/i.test(token)));
-      const markChecked = (mark, node) => checkedNode(mark) || checkedNode(node);
+      const markChecked = (mark, node) => isCheckedNode(mark) || isCheckedNode(node);
       const dialogBreadcrumb = () => {
         if (!dialog?.isConnected) return [];
         const nodes = Array.from(dialog.querySelectorAll("[class]")).filter(
@@ -2108,17 +2179,8 @@
         return regionStep(list, 0, 0);
       };
       const layerList = () => layerOptions() || [];
-      const nameTarget = (option) => {
-        let target = option.node;
-        for (; ; ) {
-          const texty = Array.from(target.children).filter((child) => trim(child.textContent));
-          if (texty.length !== 1 || Array.from(target.childNodes).some((child) => child.nodeType === 3 && trim(child.data))) return target;
-          target = texty[0];
-        }
-      };
-      const expandable = (option) => [option.node, ...option.node.querySelectorAll("[class], [aria-expanded], [aria-haspopup]")].some(
-        (el) => el.hasAttribute("aria-expanded") || el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false" || G.EXPAND_CLASS.test(String(el.getAttribute("class") || "")) || G.EXPAND_CAMEL.test(String(el.getAttribute("class") || ""))
-      );
+      const nameTarget = (option) => clickTarget(option.node, (child) => Boolean(trim(child.textContent)));
+      const expandable = (option) => isExpandableOption(option.node, { expandClass: G.EXPAND_CLASS, expandCamel: G.EXPAND_CAMEL });
       const searchRegion = async () => {
         if (!safeSearch(searchInput) || !searchInput.isConnected) return { reason: "no_option_match" };
         const named = region.path.map((part, at) => ({ part, at })).filter((item) => !item.part.placeholder);
@@ -2438,16 +2500,22 @@
           }
           return matchOption(items, value, h.helpers, typedGeneric || insistOriginal(items) || partial(items), englishLevel);
         };
-        const listReady = (list2) => !loading() && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || typedAntd && noSuggestions(list2);
+        const initialEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
+        const listReady = (list2) => {
+          const busy = initialEmpty.noteLoading(loading());
+          return !busy && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || (typedAntd || info.library === "element") && !eagerSearch && !info.freeText && initialEmpty.settledAfterLoading(!busy && !list2.length && confirmedEmpty(), list2.length > 0) || typedAntd && noSuggestions(list2);
+        };
         const waitedFrom = Date.now();
         let ready = await h.waitUntil(ctx, doc.documentElement, generic || typedAntd ? watchOptions : () => readOptions(level), listReady);
-        if (generic && ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
+        if ((generic || info.library === "element") && ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
           ready = await h.waitUntil(ctx, doc.documentElement, watchOptions, listReady, remainingLoadingWait(waitedFrom));
           if (ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
-            if (level === 0 && !searchDone) {
+            if (level === 0) {
               ctx.observed.hasOptions = false;
-              state.firstList = [];
-              state.firstTotal = 0;
+              if (!searchDone) {
+                state.firstList = [];
+                state.firstTotal = 0;
+              }
             }
             return { reason: info.cascade ? "cascade_timeout" : "options_timeout" };
           }
@@ -2456,6 +2524,10 @@
           ready = { value: readOptions(level) };
         }
         if (ready.reason) {
+          if (ready.reason === "verification_timeout" && !loading() && !readOptions(level).length && confirmedEmpty()) {
+            if (level === 0) ctx.observed.hasOptions = false;
+            return { reason: "no_option_match" };
+          }
           return { reason: ready.reason === "verification_timeout" ? info.cascade ? "cascade_timeout" : "options_not_rendered" : ready.reason };
         }
         let list = ready.value;
@@ -2481,6 +2553,7 @@
             return { reason: "element_disconnected" };
           }
           const signature = list.map((option) => `${option.value}:${option.text}`).join("\n");
+          const queryEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
           info.requireCommitSignal = info.library === "aria";
           typeSearch(searchInput, query);
           searchDone = true;
@@ -2495,12 +2568,15 @@
             }
             return current;
           };
-          const updatedReady = (current) => !loading() && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || noSuggestions(current);
+          const updatedReady = (current) => {
+            const busy = queryEmpty.noteLoading(loading());
+            return !busy && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || info.library === "element" && !info.freeText && queryEmpty.settledAfterLoading(!busy && !current.length && E.elementSelectEmpty(popup, h), current.length > 0) || noSuggestions(current);
+          };
           let updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady);
-          if (generic && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
+          if ((generic || info.library === "element") && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
             updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady, remainingLoadingWait(typedAt));
           }
-          if (updated.reason === "verification_timeout" && !loading() && !readOptions(level).length && (signature || emptyShown() || canTryAlternate && query !== queries[queries.length - 1])) {
+          if (updated.reason === "verification_timeout" && !loading() && !readOptions(level).length && (signature || confirmedEmpty() || canTryAlternate && query !== queries[queries.length - 1])) {
             list = [];
             found = { reason: "no_option_match" };
             continue;
@@ -2519,7 +2595,10 @@
           found = await scanList2(ctx, h, () => readOptions(level), popup, ctx.popup, desired[level], englishLevel);
           scanned = Boolean(found.option);
         }
-        if (found.reason) return found;
+        if (found.reason) {
+          if (level === 0 && !seenOptions.size && ctx.observed.hasOptions === void 0) ctx.observed.hasOptions = false;
+          return found;
+        }
         const latest = scanned ? await found.again() : region ? regionPick(readOptions(level)) : pick(readOptions(level));
         if (multiplePopup()) return { reason: "unsupported_control" };
         if (latest.reason) return latest;
@@ -2735,10 +2814,7 @@
         state.firstTotal = list.length;
       };
       const emptyShown = () => Boolean(
-        popup?.isConnected && (info.library === "antd" && A.antdIsEmptyPopup(popup, antdEnv()) || Array.from(popup.querySelectorAll("*")).some((node) => {
-          const text = trim(node.textContent);
-          return G.GENERIC_EMPTY.test(text) && !G.GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
-        }))
+        popup?.isConnected && (info.library === "antd" && A.antdIsEmptyPopup(popup, antdEnv()) || info.library === "element" && E.elementSelectEmpty(popup, h) || hasGenericEmptyText([popup], { visible: h.visible, emptyRe: G.GENERIC_EMPTY, loadingRe: G.GENERIC_LOADING }))
       );
       const signature = (list) => list.map((option) => `${option.value}:${option.text}`).join("\n");
       const search = async (text, list) => {
@@ -3080,7 +3156,7 @@
     }
     function spinnerShowing(state, ctx, h) {
       const info = state.info;
-      if (info?.combo?.getAttribute?.("aria-busy") === "true") return true;
+      if (info?.combo?.getAttribute?.("aria-busy") === "true" || info?.library === "element" && E.elementSelectLoading(info.popup, h)) return true;
       return [info?.popup, ctx.popup].some(
         (layer) => layer?.isConnected && h.visible(layer) && (layer.getAttribute("aria-busy") === "true" || Array.from(layer.querySelectorAll("[class], [aria-busy]")).slice(0, 500).some(
           (node) => h.visible(node) && (node.getAttribute("aria-busy") === "true" || String(node.getAttribute("class") || "").split(/\s+/).some((token) => SPINNER_TOKEN.test(token)) || node.children.length === 0 && G.GENERIC_LOADING.test(trim(node.textContent)))
@@ -7274,6 +7350,9 @@
     elementIsSearchable: () => elementIsSearchable,
     elementLibraryVersion: () => elementLibraryVersion,
     elementMultiTags: () => elementMultiTags,
+    elementSelectEmpty: () => elementSelectEmpty,
+    elementSelectLoading: () => elementSelectLoading,
+    elementSelectOptionNodes: () => elementSelectOptionNodes,
     elementSelectTrigger: () => elementSelectTrigger,
     elementSelectedValues: () => elementSelectedValues,
     hasElementCascaderHoverZone: () => hasElementCascaderHoverZone,
@@ -7310,6 +7389,14 @@
   var ELEMENT_POPUP_CONTAINERS = `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}, .el-popper, .el-autocomplete-suggestion`;
   var ELEMENT_DISABLED_SELECT_ANCESTOR = ".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .el-input.is-disabled";
   var DEFAULT_COLLAPSED_TAG2 = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+  var ELEMENT_LOADING_TEXT = /^(?:(?:正在|努力)?(?:加载|搜索|查询|获取|检索)中?(?:[，,、\s]*请稍[候后])?|(?:loading|searching|fetching)(?:\s+(?:data|options|results))?)\s*(?:\.{0,3}|…)?$/i;
+  var ELEMENT_EMPTY_TEXT = /^(?:无匹配数据|无数据|暂无数据|没有数据|暂无搜索结果|暂无匹配(?:数据|结果)?|no\s+matching\s+data|no\s+data|no\s+results?)$/i;
+  var ELEMENT_EMPTY_SELECTOR = ".el-select-dropdown__empty";
+  var ELEMENT_LOADING_SELECTOR = ".is-loading, .el-icon-loading, .el-select-dropdown__loading";
+  var ELEMENT_LIST_SELECTOR = ".el-select-dropdown__list";
+  var ELEMENT_CUSTOM_ITEM_SELECTOR = ':scope > li, :scope > [class*="item" i]';
+  var ELEMENT_SKIP_CUSTOM_ITEM = '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"], [role="heading" i], [role="presentation" i], [role="none" i], [role="separator" i], [role="group" i], [role="status" i], [role="alert" i], [role="progressbar" i]';
+  var ELEMENT_STRUCTURAL_CLASS = /(?:^|[-_])(?:header|footer|title|heading|divider|separator|empty|loading)(?:$|[-_])/i;
   var closedPlaceholder = /* @__PURE__ */ new WeakMap();
   function safeMatches6(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;
@@ -7462,6 +7549,54 @@
     return Boolean(
       info?.library === "element" && searchInput && (info.root?.contains?.(searchInput) || Boolean(info.root?.querySelector?.(".el-select__wrapper.is-filterable")))
     );
+  }
+  function hasStructuralClass(node) {
+    return String(node.getAttribute?.("class") || "").split(/\s+/).some((token) => ELEMENT_STRUCTURAL_CLASS.test(token));
+  }
+  function elementCustomListItems(popup, visible) {
+    const lists = safeMatches6(popup, ELEMENT_LIST_SELECTOR) ? visible(popup) ? [popup] : [] : Array.from(popup.querySelectorAll(ELEMENT_LIST_SELECTOR)).filter(visible);
+    const items = [];
+    for (const list of lists) {
+      for (const node of list.querySelectorAll(ELEMENT_CUSTOM_ITEM_SELECTOR)) {
+        if (!visible(node) || safeMatches6(node, ELEMENT_SKIP_CUSTOM_ITEM) || hasStructuralClass(node) || node.querySelector?.(ELEMENT_EMPTY_SELECTOR)) {
+          continue;
+        }
+        const text = trimText(node.textContent);
+        if (!text || ELEMENT_LOADING_TEXT.test(text) || ELEMENT_EMPTY_TEXT.test(text)) continue;
+        items.push(node);
+      }
+    }
+    return items;
+  }
+  function elementSelectLoading(popup, h) {
+    if (!popup?.isConnected) return false;
+    const visible = typeof h?.visible === "function" ? h.visible : defaultShown5;
+    if (Array.from(popup.querySelectorAll(ELEMENT_LOADING_SELECTOR)).some(visible)) return true;
+    return Array.from(popup.querySelectorAll(ELEMENT_EMPTY_SELECTOR)).some(
+      (node) => visible(node) && ELEMENT_LOADING_TEXT.test(trimText(node.textContent))
+    );
+  }
+  function elementSelectEmpty(popup, h) {
+    if (!popup?.isConnected || elementSelectLoading(popup, h)) return false;
+    const visible = typeof h?.visible === "function" ? h.visible : defaultShown5;
+    const empties = Array.from(popup.querySelectorAll(ELEMENT_EMPTY_SELECTOR)).filter(visible);
+    if (!empties.length) return false;
+    const hasStandard = Array.from(popup.querySelectorAll(`${ELEMENT_OPTION_SELECTOR}, [role="option"]`)).some(
+      (node) => !safeMatches6(node, ELEMENT_EMPTY_SELECTOR) && visible(node)
+    );
+    if (hasStandard) return false;
+    const texts = empties.map((node) => trimText(node.textContent)).filter(Boolean);
+    return texts.some((text) => ELEMENT_EMPTY_TEXT.test(text));
+  }
+  function elementSelectOptionNodes(popup, h) {
+    if (!popup?.isConnected) return [];
+    const visible = typeof h?.visible === "function" ? h.visible : defaultShown5;
+    const standard = Array.from(popup.querySelectorAll(ELEMENT_OPTION_SELECTOR)).filter(visible);
+    if (standard.length) return standard;
+    const aria = Array.from(popup.querySelectorAll('[role="option"]')).filter(visible);
+    if (aria.length) return aria;
+    if (elementSelectEmpty(popup, h) || elementSelectLoading(popup, h)) return [];
+    return elementCustomListItems(popup, visible);
   }
   function elementCascaderActive(node) {
     return safeMatches6(node, ".el-cascader-node.is-active");

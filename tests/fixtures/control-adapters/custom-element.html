@@ -71,4 +71,119 @@ window.runMultiCase = async () => {
     tags: Array.from(mount.querySelectorAll('.el-tag')).map((el) => el.textContent.trim()),
   };
 };
+window.runRemoteCases = async () => {
+  const mount = document.createElement('div');
+  document.body.append(mount);
+  const catalogs = {
+    direct: [
+      { label: '计算机科学与技术', value: 'cs' },
+      { label: '软件工程', value: 'se' },
+    ],
+    fallback: [
+      { label: '计算机科学与技术', value: 'cs' },
+      { label: '计算机科学与技术（师范）', value: 'cs-edu' },
+    ],
+  };
+  const queries = { direct: [], fallback: [], empty: [], timeout: [] };
+  const timers = [];
+  const remoteVm = Vue.createApp({
+    data: () => ({
+      directVal: '', directLoading: false, directOpts: [],
+      fallbackVal: '', fallbackLoading: false, fallbackOpts: [],
+      emptyVal: '', emptyLoading: false, emptyOpts: [],
+      timeoutVal: '', timeoutLoading: false, timeoutOpts: [],
+    }),
+    methods: {
+      searchDirect(q) {
+        queries.direct.push(q);
+        if (!q) { this.directOpts = []; return; }
+        this.directLoading = true;
+        timers.push(setTimeout(() => {
+          this.directLoading = false;
+          this.directOpts = catalogs.direct.filter((item) => item.label.includes(q));
+        }, 120));
+      },
+      searchFallback(q) {
+        queries.fallback.push(q);
+        if (!q) { this.fallbackOpts = []; return; }
+        this.fallbackLoading = true;
+        timers.push(setTimeout(() => {
+          this.fallbackLoading = false;
+          this.fallbackOpts = catalogs.fallback.filter((item) => item.label.includes(q));
+        }, 80));
+      },
+      searchEmpty(q) {
+        queries.empty.push(q);
+        if (!q) { this.emptyOpts = []; return; }
+        this.emptyLoading = true;
+        timers.push(setTimeout(() => {
+          this.emptyLoading = false;
+          this.emptyOpts = [];
+        }, 80));
+      },
+      searchTimeout(q) {
+        queries.timeout.push(q);
+        if (!q) { this.timeoutOpts = []; return; }
+        this.timeoutLoading = true;
+      },
+    },
+    template: `<form>
+      <label>专业直查<el-select id="remote-direct" v-model="directVal" filterable remote :debounce="40" :loading="directLoading" loading-text="加载中" no-data-text="无匹配数据" :remote-method="searchDirect">
+        <el-option v-for="o in directOpts" :key="o.value" :label="o.label" :value="o.value"></el-option>
+      </el-select></label>
+      <label>专业<el-select id="remote-fallback" v-model="fallbackVal" filterable remote :debounce="40" :loading="fallbackLoading" loading-text="加载中" no-data-text="无匹配数据" :remote-method="searchFallback">
+        <el-option v-for="o in fallbackOpts" :key="o.value" :label="o.label" :value="o.value"></el-option>
+      </el-select></label>
+      <label>空结果专业<el-select id="remote-empty" v-model="emptyVal" filterable remote :debounce="40" :loading="emptyLoading" loading-text="加载中" no-data-text="无匹配数据" :remote-method="searchEmpty">
+        <el-option v-for="o in emptyOpts" :key="o.value" :label="o.label" :value="o.value"></el-option>
+      </el-select></label>
+      <label>慢加载专业<el-select id="remote-timeout" v-model="timeoutVal" filterable remote :debounce="40" :loading="timeoutLoading" loading-text="加载中" no-data-text="无匹配数据" :remote-method="searchTimeout">
+        <el-option v-for="o in timeoutOpts" :key="o.value" :label="o.label" :value="o.value"></el-option>
+      </el-select></label>
+    </form>`,
+  }).use(ElementPlus).mount(mount);
+  await Vue.nextTick();
+
+  const scanned = ResumeProFieldScan.scanPage(document, { isVisible: (n) => n.getBoundingClientRect().height > 0 });
+  const targetFor = (id) => {
+    const input = document.getElementById(id);
+    const found = scanned.controls.find((control) => control.elements.includes(input));
+    if (!found || found.controlKind !== 'custom-select') throw new Error('Remote scanner mismatch: ' + id);
+    return { ...found, binding: found };
+  };
+
+  const fastOp = ResumeProControls.create({ timeoutMs: 800, settleMs: 60 });
+  const timeoutOp = ResumeProControls.create({ timeoutMs: 220, settleMs: 40 });
+  const out = {};
+  try {
+    for (const [key, id, value, opRunner] of [
+      ['direct', 'remote-direct', '计算机科学与技术', fastOp],
+      ['fallback', 'remote-fallback', '计算机科学与技术（人工智能方向）', fastOp],
+      ['empty', 'remote-empty', '量子计算工程', fastOp],
+      ['timeout', 'remote-timeout', '计算机科学与技术', timeoutOp],
+    ]) {
+      const target = targetFor(id);
+      const started = Date.now();
+      const op = await opRunner.operate(target, value);
+      const elapsedMs = Date.now() - started;
+      document.getElementById('blank').focus();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      out[key] = {
+        op,
+        elapsedMs,
+        final: opRunner.check(target),
+        queries: queries[key].filter(Boolean),
+      };
+    }
+    out.model = {
+      direct: remoteVm.directVal,
+      fallback: remoteVm.fallbackVal,
+      empty: remoteVm.emptyVal,
+      timeout: remoteVm.timeoutVal,
+    };
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+  return out;
+};
 </script>
