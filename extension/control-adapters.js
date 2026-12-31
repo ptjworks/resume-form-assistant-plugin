@@ -1315,7 +1315,9 @@
       return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
     }
     // 页面上开着的日期弹层（antd 4/5、antd 3、Element、Fusion）：开着时框里的字可能还没提交。
-    const CALENDAR_LAYERS = '.ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper';
+    const CALENDAR_LAYERS = '.ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper';
+    const isFusionClosing = node => Boolean(node?.closest?.('.next-overlay-wrapper:not(.opened)')
+      || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.('.next-overlay-inner') ? node : node?.closest?.('.next-overlay-inner'))?.getAttribute?.('class') || '')));
     async function operateRange(ctx, raw, boxes) {
       const own = boxes.indexOf(ctx.el), other = 1 - own;
       const hint = (entry, box) => [entry?.binding?.label, box.getAttribute('placeholder'), box.getAttribute('aria-label')].filter(Boolean).join(' ');
@@ -1344,7 +1346,7 @@
       // 资料只到月、框里显示到日：选的是 1 号，结果里写明。
       const finished = () => ({ accepted, dayDefaulted: !want[own].d && Boolean(dateParts(ctx.el.value)?.d) });
       const doc = ctx.el.ownerDocument;
-      const calendarOpen = () => Array.from(doc.querySelectorAll(antd(doc, CALENDAR_LAYERS))).some(visible);
+      const calendarOpen = () => Array.from(doc.querySelectorAll(antd(doc, CALENDAR_LAYERS))).some(node => visible(node) && !isFusionClosing(node));
       // 只有一头的（antd）：另一个框空着才算已经填好。
       const settled = index => (want[index] ? showsDate(boxes[index], want[index]) : !String(boxes[index].value ?? '').trim());
       if (settled(0) && settled(1) && !calendarOpen()) return finished();

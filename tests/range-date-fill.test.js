@@ -466,3 +466,145 @@ test("#785 Fusion DatePicker (panel input) and MonthPicker (calendar grid) fill 
   assert.equal(gradInput.value, "2023-06");
   assert.equal(api.check({ kind: "element", element: gradInput }).ok, true);
 });
+
+test("#785 real @alifd/next RangePicker (.next-range-picker-body + active input switch + sibling fadeOutDown) and MonthPicker (no footer, Esc close)", async (t) => {
+  const dom = new JSDOM(`<form>
+    <div class="next-form-item"><div class="next-form-item-label"><label>在校时间</label></div>
+      <div class="next-form-item-control"><div class="next-range-picker next-medium"><div class="next-range-picker-trigger">
+        <span class="next-input next-range-picker-trigger-input"><input id="r-start" placeholder="开始日期" readonly value=""></span>
+        <span class="next-range-picker-trigger-separator">-</span>
+        <span class="next-input next-range-picker-trigger-input"><input id="r-end" placeholder="结束日期" readonly value=""></span>
+      </div></div></div></div>
+    <div class="next-form-item"><div class="next-form-item-label"><label>毕业年月</label></div>
+      <div class="next-form-item-control"><div class="next-month-picker next-medium"><span class="next-input"><input id="m-grad" placeholder="请选择月份" readonly value=""></span></div></div></div>
+  </form>`, { runScripts: "outside-only" });
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
+    w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  }
+  const scanner = require("../extension/field-scan.js");
+  const visible = (el) => !el.closest("[hidden]");
+  const api = w.ResumeProControls.create({ timeoutMs: 400, settleMs: 35, isVisible: visible });
+  const doc = w.document;
+  const scanned = scanner.scanPage(doc, { isVisible: visible }).controls;
+  assert.equal(scanned.length, 3);
+
+  // Persistent closing sibling overlay left in DOM by Fusion animation (without .opened and with fadeOutDown).
+  doc.body.insertAdjacentHTML("beforeend",
+    '<div class="next-overlay-wrapper"><div class="next-overlay-inner fadeOutDown next-range-picker-body"><div class="next-range-picker-panel-input"></div></div></div>');
+
+  // 1. Real @alifd/next RangePicker state machine: inputing switches asynchronously on focusin/click;
+  //    onDateInputChange writes to startDateInputStr or endDateInputStr strictly by active inputing;
+  //    onDateInputBlur / Enter commits to startValue / endValue and clears inputing; 确定 commits & transitions to fadeOutDown.
+  const rStart = doc.getElementById("r-start");
+  const rEnd = doc.getElementById("r-end");
+  let rangeOverlay = null;
+  let rangeCommitted = null;
+  const closeRange = () => {
+    if (!rangeOverlay) return;
+    rangeOverlay.classList.remove("opened");
+    rangeOverlay.firstElementChild.classList.remove("fadeInUp");
+    rangeOverlay.firstElementChild.classList.add("fadeOutDown");
+  };
+  doc.querySelector(".next-range-picker-trigger").addEventListener("click", () => {
+    if (rangeOverlay && rangeOverlay.classList.contains("opened")) return;
+    let inputing = false;
+    let startStr = "", endStr = "";
+    let startVal = null, endVal = null;
+    rangeOverlay = doc.createElement("div");
+    rangeOverlay.className = "next-overlay-wrapper opened";
+    rangeOverlay.innerHTML = `<div class="next-overlay-inner fadeInUp next-range-picker-body">
+      <div class="next-range-picker-panel-input">
+        <span class="next-input next-range-picker-panel-input-start-date"><input placeholder="YYYY-MM-DD" value=""></span>
+        <span class="next-range-picker-panel-input-separator">-</span>
+        <span class="next-input next-range-picker-panel-input-end-date"><input placeholder="YYYY-MM-DD" value=""></span>
+      </div>
+      <div class="next-date-picker-panel-footer">
+        <button type="button" class="next-btn next-btn-primary" disabled><span class="next-btn-helper">确定</span></button>
+      </div></div>`;
+    const pStart = rangeOverlay.querySelector(".next-range-picker-panel-input-start-date input");
+    const pEnd = rangeOverlay.querySelector(".next-range-picker-panel-input-end-date input");
+    const okBtn = rangeOverlay.querySelector(".next-date-picker-panel-footer button");
+    const syncOk = () => { okBtn.disabled = !(startVal && endVal && startVal <= endVal); };
+    const commitActive = () => {
+      if (inputing === "startDate" && /^\d{4}-\d{2}-\d{2}$/.test(startStr)) startVal = startStr;
+      if (inputing === "endDate" && /^\d{4}-\d{2}-\d{2}$/.test(endStr)) endVal = endStr;
+      inputing = false;
+      syncOk();
+    };
+    const bindInput = (inp, mode) => {
+      // Simulate React 18 batched async setState on focusin!
+      inp.addEventListener("focusin", () => { Promise.resolve().then(() => { inputing = mode; }); });
+      inp.addEventListener("input", () => {
+        if (inputing === "startDate") startStr = inp.value;
+        else if (inputing === "endDate") endStr = inp.value;
+      });
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") commitActive(); });
+      inp.addEventListener("focusout", commitActive);
+    };
+    bindInput(pStart, "startDate");
+    bindInput(pEnd, "endDate");
+    okBtn.addEventListener("click", () => {
+      if (okBtn.disabled) return;
+      rangeCommitted = [startVal, endVal];
+      rStart.value = startVal;
+      rEnd.value = endVal;
+      closeRange();
+    });
+    doc.body.append(rangeOverlay);
+  });
+
+  const startEntry = { kind: "element", element: rStart, root: scanned[0].root, pickerType: "fusion", binding: scanned[0] };
+  const endEntry = { kind: "element", element: rEnd, root: scanned[1].root, pickerType: "fusion", binding: scanned[1] };
+  const resStart = await api.operate(startEntry, "2020-09-01", { range: { entry: endEntry, value: "2024-06-01" } });
+  assert.equal(resStart.ok, true, JSON.stringify(resStart));
+  assert.deepEqual(rangeCommitted, ["2020-09-01", "2024-06-01"]);
+  assert.equal(rStart.value, "2020-09-01");
+  assert.equal(rEnd.value, "2024-06-01");
+  assert.equal(rangeOverlay.classList.contains("opened"), false, "closed to fadeOutDown");
+  // Second end sees settled values and ignores persistent fadeOutDown overlay without reopening.
+  const resEnd = await api.operate(endEntry, "2024-06-01");
+  assert.equal(resEnd.ok, true, JSON.stringify(resEnd));
+  assert.equal(api.check(startEntry).ok, true);
+  assert.equal(api.check(endEntry).ok, true);
+
+  // 2. Real @alifd/next MonthPicker (.next-month-picker-body, NO footer button):
+  //    Enter immediately commits trigger input value, but leaves overlay open until Esc!
+  const mGrad = doc.getElementById("m-grad");
+  let monthOverlay = null;
+  let monthEscapes = 0;
+  mGrad.addEventListener("click", () => {
+    if (monthOverlay && monthOverlay.classList.contains("opened")) return;
+    monthOverlay = doc.createElement("div");
+    monthOverlay.className = "next-overlay-wrapper opened";
+    monthOverlay.innerHTML = `<div class="next-overlay-inner fadeInUp next-month-picker-body">
+      <div class="next-month-picker-panel-input">
+        <span class="next-input"><input placeholder="YYYY-MM" value=""></span>
+      </div></div>`;
+    const pMonth = monthOverlay.querySelector("input");
+    pMonth.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && /^\d{4}-\d{2}$/.test(pMonth.value)) {
+        // Commits value immediately, keeps overlay open!
+        mGrad.value = pMonth.value;
+      }
+    });
+    doc.body.append(monthOverlay);
+  });
+  doc.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && monthOverlay?.classList.contains("opened")) {
+      monthEscapes += 1;
+      monthOverlay.classList.remove("opened");
+      monthOverlay.firstElementChild.classList.remove("fadeInUp");
+      monthOverlay.firstElementChild.classList.add("fadeOutDown");
+    }
+  });
+  const monthEntry = { kind: "element", element: mGrad, root: scanned[2].root, pickerType: "fusion", pickerInputType: "month", binding: scanned[2] };
+  const resMonth = await api.operate(monthEntry, "2024-06");
+  assert.equal(resMonth.ok, true, JSON.stringify(resMonth));
+  assert.equal(mGrad.value, "2024-06");
+  assert.equal(monthOverlay.classList.contains("opened"), false, "MonthPicker overlay dismissed via Esc");
+  assert.equal(monthEscapes, 1);
+  assert.equal(api.check(monthEntry).ok, true);
+});
