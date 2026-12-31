@@ -594,18 +594,8 @@
   function createEmptyStateTracker({ timeoutMs = 2e3, now = () => Date.now() } = {}) {
     const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 2e3;
     const fastMs = Math.min(80, Math.floor(budget / 4));
-    const steadyMs = Math.min(500, Math.max(fastMs, Math.floor(budget / 3)));
     let emptySince = 0;
     let sawLoading = false;
-    const settled = (isEmpty, hasItems) => {
-      if (!isEmpty || hasItems) {
-        emptySince = 0;
-        return false;
-      }
-      const current = now();
-      if (!emptySince) emptySince = current;
-      return current - emptySince >= (sawLoading ? fastMs : steadyMs);
-    };
     return {
       noteLoading(isLoading) {
         if (isLoading) {
@@ -614,11 +604,14 @@
         }
         return Boolean(isLoading);
       },
-      settledInitial(isEmpty, hasItems = false) {
-        return settled(isEmpty, hasItems);
-      },
-      settledAfterQuery({ isEmpty, hasItems = false, hadOptions = false, emptyBefore = false, textChanged = false }) {
-        return settled(isEmpty && (sawLoading || hadOptions || !emptyBefore || textChanged), hasItems);
+      settledAfterLoading(isEmpty, hasItems = false) {
+        if (!sawLoading || !isEmpty || hasItems) {
+          emptySince = 0;
+          return false;
+        }
+        const current = now();
+        if (!emptySince) emptySince = current;
+        return current - emptySince >= fastMs;
       },
       sawLoading: () => sawLoading
     };
@@ -2508,7 +2501,7 @@
         const initialEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
         const listReady = (list2) => {
           const busy = initialEmpty.noteLoading(loading());
-          return !busy && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || (typedAntd || info.library === "element") && !eagerSearch && !info.freeText && initialEmpty.settledInitial(!busy && !list2.length && confirmedEmpty(), list2.length > 0) || typedAntd && noSuggestions(list2);
+          return !busy && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || (typedAntd || info.library === "element") && !eagerSearch && !info.freeText && initialEmpty.settledAfterLoading(!busy && !list2.length && confirmedEmpty(), list2.length > 0) || typedAntd && noSuggestions(list2);
         };
         const waitedFrom = Date.now();
         let ready = await h.waitUntil(ctx, doc.documentElement, generic || typedAntd ? watchOptions : () => readOptions(level), listReady);
@@ -2558,8 +2551,6 @@
             return { reason: "element_disconnected" };
           }
           const signature = list.map((option) => `${option.value}:${option.text}`).join("\n");
-          const emptyBefore = confirmedEmpty();
-          const emptyTextBefore = emptyBefore ? trim(popup.textContent) : "";
           const queryEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
           info.requireCommitSignal = info.library === "aria";
           typeSearch(searchInput, query);
@@ -2577,13 +2568,7 @@
           };
           const updatedReady = (current) => {
             const busy = queryEmpty.noteLoading(loading());
-            return !busy && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || info.library === "element" && !info.freeText && queryEmpty.settledAfterQuery({
-              isEmpty: !busy && !current.length && E.elementSelectEmpty(popup, h),
-              hasItems: current.length > 0,
-              hadOptions: Boolean(signature),
-              emptyBefore,
-              textChanged: trim(popup.textContent) !== emptyTextBefore
-            }) || noSuggestions(current);
+            return !busy && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || info.library === "element" && !info.freeText && queryEmpty.settledAfterLoading(!busy && !current.length && E.elementSelectEmpty(popup, h), current.length > 0) || noSuggestions(current);
           };
           let updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady);
           if (generic && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
@@ -7408,7 +7393,7 @@
   var ELEMENT_LOADING_SELECTOR = ".is-loading, .el-icon-loading, .el-select-dropdown__loading";
   var ELEMENT_LIST_SELECTOR = ".el-select-dropdown__list";
   var ELEMENT_CUSTOM_ITEM_SELECTOR = ':scope > li, :scope > [class*="item" i]';
-  var ELEMENT_SKIP_CUSTOM_ITEM = '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"]';
+  var ELEMENT_SKIP_CUSTOM_ITEM = '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"], [role="heading" i], [role="presentation" i], [role="none" i], [role="separator" i], [role="group" i], [role="status" i], [role="alert" i], [role="progressbar" i]';
   var closedPlaceholder = /* @__PURE__ */ new WeakMap();
   function safeMatches6(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;

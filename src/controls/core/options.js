@@ -314,18 +314,8 @@ export function isExpandableOption(node, { expandClass, expandCamel }) {
 export function createEmptyStateTracker({ timeoutMs = 2000, now = () => Date.now() } = {}) {
   const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 2000;
   const fastMs = Math.min(80, Math.floor(budget / 4));
-  const steadyMs = Math.min(500, Math.max(fastMs, Math.floor(budget / 3)));
   let emptySince = 0;
   let sawLoading = false;
-  const settled = (isEmpty, hasItems) => {
-    if (!isEmpty || hasItems) {
-      emptySince = 0;
-      return false;
-    }
-    const current = now();
-    if (!emptySince) emptySince = current;
-    return current - emptySince >= (sawLoading ? fastMs : steadyMs);
-  };
   return {
     noteLoading(isLoading) {
       if (isLoading) {
@@ -334,11 +324,14 @@ export function createEmptyStateTracker({ timeoutMs = 2000, now = () => Date.now
       }
       return Boolean(isLoading);
     },
-    settledInitial(isEmpty, hasItems = false) {
-      return settled(isEmpty, hasItems);
-    },
-    settledAfterQuery({ isEmpty, hasItems = false, hadOptions = false, emptyBefore = false, textChanged = false }) {
-      return settled(isEmpty && (sawLoading || hadOptions || !emptyBefore || textChanged), hasItems);
+    settledAfterLoading(isEmpty, hasItems = false) {
+      if (!sawLoading || !isEmpty || hasItems) {
+        emptySince = 0;
+        return false;
+      }
+      const current = now();
+      if (!emptySince) emptySince = current;
+      return current - emptySince >= fastMs;
     },
     sawLoading: () => sawLoading
   };

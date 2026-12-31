@@ -50,7 +50,9 @@ const ELEMENT_LOADING_SELECTOR = ".is-loading, .el-icon-loading, .el-select-drop
 const ELEMENT_LIST_SELECTOR = ".el-select-dropdown__list";
 const ELEMENT_CUSTOM_ITEM_SELECTOR = ':scope > li, :scope > [class*="item" i]';
 const ELEMENT_SKIP_CUSTOM_ITEM =
-  '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"]';
+  '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"], '
+  + '[role="heading" i], [role="presentation" i], [role="none" i], [role="separator" i], [role="group" i], '
+  + '[role="status" i], [role="alert" i], [role="progressbar" i]';
 
 // Element UI (Vue 2) filterable selects clear the input value while open and move
 // the committed label into the input placeholder. Remember the closed placeholder

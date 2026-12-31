@@ -304,7 +304,7 @@ test("Element UI 2 filterable remote: major root fallback never picks an unrelat
   assert.deepEqual(h.state.queries.filter(Boolean), ["计算机科学与技术（人工智能）", "计算机科学与技术"]);
 });
 
-test("Element UI 2 filterable remote: confirmed 无匹配数据 promptly reports no_option_match (not 2000ms options_not_rendered) with hasOptions=false", async (t) => {
+test("Element UI 2 filterable remote: loading -> 无匹配数据 promptly reports no_option_match well under timeoutMs with hasOptions=false", async (t) => {
   const timeoutMs = 1200;
   let popupOpenedAt = 0;
   const h = elementUi2Remote(t, {
@@ -313,8 +313,9 @@ test("Element UI 2 filterable remote: confirmed 无匹配数据 promptly reports
       if (!query) return;
       ui.schedule(() => {
         popupOpenedAt = Date.now();
-        ui.showEmpty("无匹配数据");
+        ui.showEmpty("加载中");
       }, 20);
+      ui.schedule(() => ui.showEmpty("无匹配数据"), 80);
     }
   });
 
@@ -323,8 +324,68 @@ test("Element UI 2 filterable remote: confirmed 无匹配数据 promptly reports
   assert.equal(result.ok, false, JSON.stringify(result));
   assert.equal(result.reason, "no_option_match");
   assert.equal(result.observed.hasOptions, false);
+  assert.equal(result.observed.shape.remote, true);
   assert.ok(popupOpenedAt > 0, "expected popup to open");
-  assert.ok(afterOpenMs < timeoutMs - 200, `expected prompt empty resolution well under ${timeoutMs}ms, took ${afterOpenMs}ms`);
+  assert.ok(afterOpenMs < timeoutMs - 200, `expected prompt empty resolution after loading well under ${timeoutMs}ms, took ${afterOpenMs}ms`);
+});
+
+test("Element UI 2 filterable remote without :loading: idle 无数据/无匹配数据 waits for 650ms delayed result on typedFirst", async (t) => {
+  const h = elementUi2Remote(t, {
+    timeoutMs: 1200,
+    onSearch(query, ui) {
+      if (!query) return;
+      ui.schedule(() => ui.showEmpty("无数据"), 20);
+      ui.schedule(() => ui.showItems(["计算机科学与技术", "软件工程"]), 650);
+    }
+  });
+
+  const result = await h.api.operate(h.target, "计算机科学与技术");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.state.model, "计算机科学与技术");
+  assert.deepEqual(h.state.picks, ["计算机科学与技术"]);
+  assert.equal(h.api.check(h.target).ok, true);
+});
+
+test("Element UI 2 filterable remote without :loading: clearing initial options to 无数据 waits for 650ms delayed query result", async (t) => {
+  const h = elementUi2Remote(t, {
+    timeoutMs: 1200,
+    onSearch(query, ui) {
+      if (!query) return;
+      // Site clears initial options to [] before fetch() without binding :loading
+      ui.showEmpty("无数据");
+      ui.schedule(() => ui.showItems(["计算机科学与技术"]), 650);
+    }
+  });
+  // Clicking the trigger opens immediately with unrelated initial options (so search runs in queries loop)
+  h.root.querySelector(".el-input").addEventListener("click", () => {
+    h.dropdown.style.display = "";
+    h.dropdown.querySelector(".el-select-dropdown__empty").style.display = "none";
+    h.dropdown.querySelector(".el-scrollbar").style.display = "";
+    h.dropdown.querySelector(".el-select-dropdown__list").innerHTML =
+      '<li class="el-select-dropdown__item"><span>哲学</span></li><li class="el-select-dropdown__item"><span>历史学</span></li>';
+  });
+
+  const result = await h.api.operate(h.target, "计算机科学与技术");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(h.state.model, "计算机科学与技术");
+  assert.deepEqual(h.state.picks, ["计算机科学与技术"]);
+  assert.equal(h.api.check(h.target).ok, true);
+});
+
+test("Element UI 2 filterable remote without :loading: persistent 无匹配数据 cleanly reports no_option_match with hasOptions=false", async (t) => {
+  const h = elementUi2Remote(t, {
+    timeoutMs: 260,
+    onSearch(query, ui) {
+      if (!query) return;
+      ui.schedule(() => ui.showEmpty("无匹配数据"), 20);
+    }
+  });
+
+  const result = await h.api.operate(h.target, "量子计算工程");
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.reason, "no_option_match");
+  assert.equal(result.observed.hasOptions, false);
+  assert.deepEqual(h.state.picks, []);
 });
 
 test("Element UI 2 filterable remote: genuinely blank dropdown without empty/loading notice still reports options_not_rendered", async (t) => {
@@ -366,6 +427,34 @@ test("Element UI 2 custom list items inside .el-select-dropdown__list are read s
   assert.equal(h.api.check(h.target).ok, true);
 });
 
+test("Element UI 2 custom list items: non-option ARIA roles like li.group-header[role='heading'] are never clicked or falsely accepted", async (t) => {
+  let headingClicks = 0;
+  const h = elementUi2Remote(t, {
+    timeoutMs: 260,
+    onSearch(query, ui) {
+      if (!query) return;
+      ui.schedule(() => {
+        ui.dropdown.style.display = "";
+        ui.emptyEl.style.display = "none";
+        ui.scrollbar.style.display = "";
+        ui.listEl.innerHTML =
+          '<li class="group-header" role="heading">计算机科学与技术</li>'
+          + '<li class="sep" role="separator">---</li>'
+          + '<li class="hint" role="status">计算机科学与技术</li>';
+        ui.listEl.querySelector('[role="heading"]').addEventListener("click", () => {
+          headingClicks += 1;
+        });
+      }, 20);
+    }
+  });
+
+  const result = await h.api.operate(h.target, "计算机科学与技术");
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(headingClicks, 0, "group heading must never be clicked as an option");
+  assert.equal(h.state.model, "");
+  assert.equal(h.input.value, "");
+});
+
 test("elementSelectLoading, elementSelectEmpty, and elementSelectOptionNodes unit invariants and foreign-popup isolation", async (t) => {
   const {
     elementSelectEmpty,
@@ -390,10 +479,17 @@ test("elementSelectLoading, elementSelectEmpty, and elementSelectOptionNodes uni
     <div id="el-custom-items" class="el-select-dropdown">
       <ul class="el-select-dropdown__list">
         <li class="el-select-group__title">热门专业</li>
+        <li class="group-header" role="heading">计算机科学与技术</li>
+        <li class="sep" role="separator">---</li>
+        <li class="pres" role="presentation">软件工程</li>
+        <li class="grp" role="group">工学</li>
+        <li class="st" role="status">共 2 项</li>
+        <li class="al" role="alert">提示</li>
+        <li class="pb" role="progressbar">50%</li>
         <li class="custom-row is-disabled">已停招</li>
         <li class="custom-row">暂无数据</li>
         <li class="custom-row">计算机科学与技术</li>
-        <div class="major-item">软件工程</div>
+        <div class="major-item" role="menuitem">软件工程</div>
       </ul>
     </div>
     <div id="ant-foreign" class="ant-select-dropdown"><div class="ant-empty">暂无数据</div></div>

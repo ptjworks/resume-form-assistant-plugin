@@ -2002,7 +2002,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
             && (!typedGeneric || sameName(list)))
           || (eagerSearch && list.length === 0)
           || ((typedAntd || info.library === "element") && !eagerSearch && !info.freeText
-            && initialEmpty.settledInitial(!busy && !list.length && confirmedEmpty(), list.length > 0))
+            && initialEmpty.settledAfterLoading(!busy && !list.length && confirmedEmpty(), list.length > 0))
           || (typedAntd && noSuggestions(list))
         );
       };
@@ -2057,8 +2057,6 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
           return { reason: "element_disconnected" };
         }
         const signature = list.map((option) => `${option.value}:${option.text}`).join("\n");
-        const emptyBefore = confirmedEmpty();
-        const emptyTextBefore = emptyBefore ? trim(popup.textContent) : "";
         const queryEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
         info.requireCommitSignal = info.library === "aria";
         typeSearch(searchInput, query);
@@ -2082,13 +2080,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
               && current.length > 0
               && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80))
             || (info.library === "element" && !info.freeText
-              && queryEmpty.settledAfterQuery({
-                isEmpty: !busy && !current.length && E.elementSelectEmpty(popup, h),
-                hasItems: current.length > 0,
-                hadOptions: Boolean(signature),
-                emptyBefore,
-                textChanged: trim(popup.textContent) !== emptyTextBefore
-              }))
+              && queryEmpty.settledAfterLoading(!busy && !current.length && E.elementSelectEmpty(popup, h), current.length > 0))
             || noSuggestions(current)
           );
         };
