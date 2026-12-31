@@ -387,15 +387,13 @@ export function initControlAdapters(scope) {
       return { chosen, chosenWrapper, siblings, accepted, groupRoot };
     }
 
-    function rebindRadio(radio, nodes) {
+    function prepareRadioBinding(radio, nodes) {
       const list = radioOptions(nodes);
       if (list.length !== radio.list.length || list.some((item, i) =>
         item.value !== radio.list[i].value || item.text !== radio.list[i].text)) return false;
       const fresh = radioBinding(nodes, radio.index);
-      if (!fresh || fresh.chosen.disabled || fresh.chosen.matches(':disabled') || fresh.chosen.closest('[aria-disabled="true"]')
-        || isAntdRadioWrapperDisabled(fresh.chosenWrapper) || antdRadioPrefix(fresh.chosenWrapper) !== radio.prefix) return false;
-      Object.assign(radio, fresh);
-      return true;
+      return fresh && !isAntdRadioWrapperDisabled(fresh.chosenWrapper)
+        && antdRadioPrefix(fresh.chosenWrapper) === radio.prefix ? fresh : null;
     }
 
     function retryRadio(ctx, radio, verified) {
@@ -1055,7 +1053,6 @@ export function initControlAdapters(scope) {
               }
             } }
         ];
-        const rebind = options.rebind ?? deps.rebindFieldEntry;
         return await runSettleVerifyPipeline(ctx, {
           direct, result, stop, retries, inspect, accepted: () => accepted(),
           beforeBlur() {
@@ -1067,24 +1064,27 @@ export function initControlAdapters(scope) {
           blur, blurTargets: () => ctx.presentCheckbox
             ? [ctx.el?.disabled ? null : ctx.el, ctx.presentCheckbox] : [ctx.el, antdRadio?.chosen],
           settle: (ctx, fallback) => antdRadio ? verifyAntdRadio(ctx, accepted, antdRadio, fallback) : verify(ctx, accepted, inspect),
-          rebindEntry: ctx => rebind?.(ctx.entry),
+          rebindEntry: ctx => (options.rebind ?? deps.rebindFieldEntry)?.(ctx.entry),
+          selectElement: antdRadio ? entry => entry.elements[antdRadio.index] : null,
           // 重画出的日期框里已有不同内容，不能当成上一次拒收后留下的空框。
           hasUserEdited: current => (options.hasUserEdited ?? deps.hasUserEdited)?.(current)
             || (picker && current.el !== ctx.el && String(current.el.value ?? '').trim() && !accepted(current.el)),
           validateEntry(element, entry) {
             if (kindOf(entry, element) !== ctx.kind || entry.kind !== ctx.entry.kind) return false;
-            if (entry.binding?.element && entry.binding.element !== element && !antdRadio) return false;
-            if (antdRadio) return rebindRadio(antdRadio, entry.elements);
+            if (antdRadio) return prepareRadioBinding(antdRadio, entry.elements);
+            if (entry.binding?.element && entry.binding.element !== element) return false;
             return entry.pickerType === ctx.entry.pickerType && element.type === ctx.el.type
-              && (!picker || isInput(element) && entry.pickerInputType === ctx.entry.pickerInputType)
-              && (!picker || editablePicker({ ...ctx, el: element, entry }));
+              && (!picker || isInput(element) && entry.pickerInputType === ctx.entry.pickerInputType && editablePicker({ ...ctx, el: element, entry }));
           },
-          onRebound(element, entry) {
-            checks.delete(element);
+          onRebound(element, entry, prepared) {
+            if (antdRadio) Object.assign(antdRadio, prepared);
             // 日历的旧核对函数闭包引用旧弹层，重试后改用新弹层的核对函数。
             if (typedDate && !picker) accepted = () => false;
             if (custom) ctx.nodes = [...new Set([...ctx.nodes, scope.ResumeProCustomControls.describe(entry).root])];
             watch(ctx.nodes);
+          },
+          publishRebound(element, entry) {
+            checks.delete(element);
             deps.onRebound?.(target, entry);
           },
           observations: () => ({

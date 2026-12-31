@@ -3839,15 +3839,16 @@
     if (answer.value.settled) return result(true, "", ctx);
     return result(false, sawAccepted ? "value_reverted" : "value_not_committed", ctx);
   }
-  function rebindBeforeRetry(ctx, { stop, rebindEntry, hasUserEdited, validateEntry, onRebound }) {
+  function retryStop(ctx, { stop, hasUserEdited }) {
+    const reason = stop?.(ctx, true);
+    return ctx.userEdited || hasUserEdited?.(ctx) ? "user_edited" : reason;
+  }
+  function rebindBeforeRetry(ctx, opts) {
+    const { rebindEntry, selectElement, validateEntry, onRebound, publishRebound } = opts;
     const disconnected = { ok: false, reason: "element_disconnected" };
-    const guard = (current) => {
-      const reason = stop?.(current, true);
-      if (current.userEdited || hasUserEdited?.(current)) return "user_edited";
-      return reason;
-    };
+    let prev;
     try {
-      const reason = guard(ctx);
+      const reason = retryStop(ctx, opts);
       if (reason && reason !== disconnected.reason) return { ok: false, reason };
       if (ctx.el?.isConnected && !ctx.nodes?.some((node) => !node.isConnected)) {
         return reason ? disconnected : { ok: true, rebound: false };
@@ -3855,18 +3856,29 @@
       const entry = rebindEntry?.(ctx);
       const nodes = entry?.elements ?? [entry?.element];
       const element = nodes[0];
-      if (!element || nodes.some((node) => !node?.isConnected || node.ownerDocument !== ctx.el?.ownerDocument) || element.disabled || isDisabledControl(element) || entry.element && entry.element !== element || validateEntry && !validateEntry(element, entry)) return disconnected;
+      if (!element || !selectElement && entry.element && entry.element !== element) return disconnected;
+      const target = selectElement ? selectElement(entry) : element;
+      const doc = ctx.el?.ownerDocument;
+      const usable = () => target && nodes.includes(target) && !target.disabled && !isDisabledControl(target) && nodes.every((node) => node?.isConnected && node.ownerDocument === doc);
+      if (!usable()) return disconnected;
+      const prepared = validateEntry ? validateEntry(element, entry) : true;
+      if (!prepared) return disconnected;
       const candidate = { ...ctx, el: element, entry, nodes };
-      const blocked = guard(candidate);
+      const blocked = retryStop(candidate, opts);
       if (blocked) return { ok: false, reason: blocked };
+      prev = { el: ctx.el, entry: ctx.entry, nodes: ctx.nodes };
       Object.assign(ctx, { el: element, entry, nodes });
-      onRebound?.(element, entry);
-      if (nodes.some((node) => !node.isConnected) || element.disabled || isDisabledControl(element)) return disconnected;
-      const interrupted = guard(ctx);
+      onRebound?.(element, entry, prepared);
+      if (!usable()) return disconnected;
+      const interrupted = retryStop(ctx, opts);
       if (interrupted) return { ok: false, reason: interrupted };
+      publishRebound?.(element, entry);
+      prev = null;
       return { ok: true, rebound: true, element, entry };
     } catch {
       return disconnected;
+    } finally {
+      if (prev) Object.assign(ctx, prev);
     }
   }
   async function runSettleVerifyPipeline(ctx, hooks) {
@@ -3890,8 +3902,11 @@
       const binding = rebindBeforeRetry(ctx, hooks);
       if (!binding.ok) return result(false, binding.reason, ctx);
       if (binding.rebound && accepted()) {
-        verified = await settle(ctx, true);
-        continue;
+        verified = await verify(true);
+        if (verified.ok) break;
+        if (verified.reason !== "value_reverted" && verified.reason !== "value_not_committed") break;
+        const stopped = retryStop(ctx, hooks);
+        if (stopped) return result(false, stopped, ctx);
       }
       const terminal = await retry.run(ctx, verified);
       if (terminal) return terminal;
@@ -4281,13 +4296,11 @@
         const groupRoot = chosenWrapper.closest(antd(chosenWrapper, ".ant-radio-group")) || chosenWrapper.parentElement || chosen.parentElement || chosen;
         return { chosen, chosenWrapper, siblings, accepted, groupRoot };
       }
-      function rebindRadio(radio, nodes) {
+      function prepareRadioBinding(radio, nodes) {
         const list = radioOptions(nodes);
         if (list.length !== radio.list.length || list.some((item, i) => item.value !== radio.list[i].value || item.text !== radio.list[i].text)) return false;
         const fresh = radioBinding(nodes, radio.index);
-        if (!fresh || fresh.chosen.disabled || fresh.chosen.matches(":disabled") || fresh.chosen.closest('[aria-disabled="true"]') || isAntdRadioWrapperDisabled(fresh.chosenWrapper) || antdRadioPrefix(fresh.chosenWrapper) !== radio.prefix) return false;
-        Object.assign(radio, fresh);
-        return true;
+        return fresh && !isAntdRadioWrapperDisabled(fresh.chosenWrapper) && antdRadioPrefix(fresh.chosenWrapper) === radio.prefix ? fresh : null;
       }
       function retryRadio(ctx, radio, verified) {
         const { chosen, chosenWrapper, siblings, siblingsBefore, doc, dialogsBefore, prefix } = radio;
@@ -4888,7 +4901,6 @@
               }
             }
           ];
-          const rebind = options.rebind ?? deps.rebindFieldEntry;
           return await runSettleVerifyPipeline(ctx, {
             direct,
             result,
@@ -4905,20 +4917,24 @@
             blur,
             blurTargets: () => ctx.presentCheckbox ? [ctx.el?.disabled ? null : ctx.el, ctx.presentCheckbox] : [ctx.el, antdRadio?.chosen],
             settle: (ctx2, fallback) => antdRadio ? verifyAntdRadio(ctx2, accepted, antdRadio, fallback) : verify(ctx2, accepted, inspect),
-            rebindEntry: (ctx2) => rebind?.(ctx2.entry),
+            rebindEntry: (ctx2) => (options.rebind ?? deps.rebindFieldEntry)?.(ctx2.entry),
+            selectElement: antdRadio ? (entry) => entry.elements[antdRadio.index] : null,
             // 重画出的日期框里已有不同内容，不能当成上一次拒收后留下的空框。
             hasUserEdited: (current) => (options.hasUserEdited ?? deps.hasUserEdited)?.(current) || picker && current.el !== ctx.el && String(current.el.value ?? "").trim() && !accepted(current.el),
             validateEntry(element, entry) {
               if (kindOf(entry, element) !== ctx.kind || entry.kind !== ctx.entry.kind) return false;
-              if (entry.binding?.element && entry.binding.element !== element && !antdRadio) return false;
-              if (antdRadio) return rebindRadio(antdRadio, entry.elements);
-              return entry.pickerType === ctx.entry.pickerType && element.type === ctx.el.type && (!picker || isInput(element) && entry.pickerInputType === ctx.entry.pickerInputType) && (!picker || editablePicker({ ...ctx, el: element, entry }));
+              if (antdRadio) return prepareRadioBinding(antdRadio, entry.elements);
+              if (entry.binding?.element && entry.binding.element !== element) return false;
+              return entry.pickerType === ctx.entry.pickerType && element.type === ctx.el.type && (!picker || isInput(element) && entry.pickerInputType === ctx.entry.pickerInputType && editablePicker({ ...ctx, el: element, entry }));
             },
-            onRebound(element, entry) {
-              checks.delete(element);
+            onRebound(element, entry, prepared) {
+              if (antdRadio) Object.assign(antdRadio, prepared);
               if (typedDate && !picker) accepted = () => false;
               if (custom) ctx.nodes = [.../* @__PURE__ */ new Set([...ctx.nodes, scope2.ResumeProCustomControls.describe(entry).root])];
               watch(ctx.nodes);
+            },
+            publishRebound(element, entry) {
+              checks.delete(element);
               deps.onRebound?.(target, entry);
             },
             observations: () => ({

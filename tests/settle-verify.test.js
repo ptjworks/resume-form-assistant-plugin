@@ -112,6 +112,65 @@ test("every retry re-anchors independently and runs with the new listener and en
   assert.deepEqual(rebindBeforeRetry(ctx, { rebindEntry: assert.fail }), { ok: true, rebound: false });
 });
 
+test("a matching remount gets commit and blur before deciding whether to spend the retry", async () => {
+  for (const reverts of [false, true]) {
+    const ctx = { el: disconnected() };
+    const fresh = { ...connected(), matches: true };
+    const log = [];
+    const answer = await runSettleVerifyPipeline(ctx, {
+      result, accepted: () => ctx.el.matches,
+      rebindEntry: () => ({ element: fresh }),
+      beforeBlur() { if (ctx.el === fresh) log.push("Tab"); },
+      blur(el) {
+        log.push("blur");
+        if (reverts && !log.includes("retry")) el.matches = false;
+      },
+      settle() {
+        if (!ctx.el.isConnected) return result(false, "element_disconnected");
+        log.push("settle");
+        return ctx.el.matches ? result(true) : result(false, "value_reverted");
+      },
+      retries: [{
+        when: answer => answer.reason === "element_disconnected",
+        run(current, verified) {
+          assert.equal(verified.reason, "value_reverted");
+          log.push("retry");
+          current.el.matches = true;
+        }
+      }]
+    });
+    assert.deepEqual(answer, result(true));
+    const pass = ["Tab", "blur", "settle"];
+    assert.deepEqual(log, reverts ? [...pass, "retry", ...pass] : pass);
+  }
+});
+
+test("failed listener setup or a late interruption restores the old binding before returning", () => {
+  for (const failure of ["throw", "detach", "disable", "cancelled", "user_edited"]) {
+    const old = disconnected(), fresh = connected();
+    const original = { el: old, nodes: [old], entry: { element: old } };
+    const ctx = { ...original };
+    let attached = false, published = false;
+    const answer = rebindBeforeRetry(ctx, {
+      rebindEntry: () => ({ element: fresh }),
+      stop: () => attached && failure === "cancelled" ? "cancelled" : "",
+      hasUserEdited: () => attached && failure === "user_edited",
+      onRebound(el) {
+        attached = true;
+        if (failure === "throw") throw Error("listener setup failed");
+        if (failure === "detach") el.isConnected = false;
+        if (failure === "disable") el.disabled = true;
+      },
+      publishRebound() { published = true; }
+    });
+    assert.equal(attached, true);
+    assert.equal(published, false);
+    const reason = ["cancelled", "user_edited"].includes(failure) ? failure : "element_disconnected";
+    assert.deepEqual(answer, result(false, reason));
+    for (const key of ["el", "nodes", "entry"]) assert.equal(ctx[key], original[key]);
+  }
+});
+
 test("missing, throwing, detached, disabled and mismatched replacements fail closed", async () => {
   const dom = new JSDOM('<fieldset disabled><input></fieldset>');
   const input = dom.window.document.querySelector("input");
@@ -246,6 +305,67 @@ test("#786 radio fallback uses only the rebound label and preserves defaultPreve
   checkReadOnly(dom, api, fresh, () => { fresh.elements[0].checked = false; });
 });
 
+function remountRadioGroup(t, disabledFirst) {
+  const markup = '<div class="ant-radio-group">' +
+    '<label class="ant-radio-wrapper"><input type="radio" name="choice" value="A"><span>A</span></label>' +
+    '<label class="ant-radio-wrapper"><input type="radio" name="choice" value="B"><span>B</span></label></div>';
+  const p = page(t, markup);
+  const group = () => ({ kind: "radio", elements: [...p.doc.querySelectorAll("input")] });
+  const original = group();
+  const fresh = { kind: "radio" };
+  original.elements[1].onclick = event => {
+    event.preventDefault();
+    p.doc.body.innerHTML = markup;
+    fresh.elements = group().elements;
+    fresh.elements[0].disabled = disabledFirst;
+    fresh.element = fresh.elements[1];
+  };
+  return { ...p, original, fresh };
+}
+
+test("#786 rebind checks the chosen radio even when the group's snapshot key is disabled", async t => {
+  const { api, original, fresh } = remountRadioGroup(t, true);
+  const answer = await api.operate(original, "B", { rebind: () => fresh });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(fresh.elements[0].checked, false);
+  assert.equal(fresh.elements[1].checked, true);
+  assert.equal(api.check(fresh).ok, true);
+});
+
+test("#786 an enabled first radio cannot authorize retrying a disabled choice", async t => {
+  const { api, original, fresh } = remountRadioGroup(t, false);
+  const answer = await api.operate(original, "B", {
+    rebind() {
+      fresh.elements[1].disabled = true;
+      return fresh;
+    }
+  });
+  assert.equal(answer.reason, "element_disconnected");
+  assert.equal(fresh.elements[1].checked, false);
+  assert.equal(api.check(fresh), null);
+});
+
+test("#786 a user edit during candidate validation leaves the original radio binding intact", async t => {
+  const { api, window, original, fresh } = remountRadioGroup(t, false);
+  // Capture the private binding when the initial click records its sibling snapshot.
+  const assign = window.Object.assign;
+  let binding;
+  window.Object.assign = (target, ...sources) => {
+    if (target?.chosen === original.elements[1] && sources[0]?.siblingsBefore) binding = target;
+    return assign(target, ...sources);
+  };
+  try {
+    const answer = await api.operate(original, "B", {
+      rebind: () => { delete fresh.element; return fresh; },
+      hasUserEdited: current => current.entry === fresh
+    });
+    assert.equal(answer.reason, "user_edited");
+    assert.equal(binding.chosen, original.elements[1]);
+    assert.equal(binding.chosenWrapper, original.elements[1].closest("label"));
+    assert.equal(fresh.elements[1].checked, false);
+  } finally { window.Object.assign = assign; }
+});
+
 test("#366 calendar preview rollback retries once without typing, using the final acceptance check", async t => {
   const { doc, window, api } = page(t, "<input readonly>", { retryDateText: assert.fail });
   const el = doc.querySelector("input");
@@ -284,7 +404,7 @@ test("#710 plain date text keeps its separate debounce and never invokes picker 
   assert.equal(api.check(input).ok, true);
 });
 
-test("content script rescans a remounted date field and counts the final verified control", async t => {
+async function dateForm(t) {
   const { openFramedPage } = require("./helpers/frame-page.js");
   const p = await openFramedPage({
     top: '<form><div class="el-form-item"><label for="record">登记日期</label>' +
@@ -292,6 +412,11 @@ test("content script rescans a remounted date field and counts the final verifie
     values: { 登记日期: "2022-04" }
   });
   t.after(() => p.win.close());
+  return p;
+}
+
+test("content script rescans a remounted date field and counts the final verified control", async t => {
+  const p = await dateForm(t);
   const original = p.find("record");
   const fresh = original.cloneNode();
   original.onblur = () => original.replaceWith(fresh);
@@ -301,6 +426,44 @@ test("content script rescans a remounted date field and counts the final verifie
   const { status } = await p.status();
   assert.match(status, /已填写 1 个字段/);
   assert.match(status, /1 项日期资料里只有年月/);
+});
+
+test("assisted fill treats replacement as disconnection without writing to the new field", async t => {
+  const p = await dateForm(t);
+  const original = p.find("record");
+  const fresh = original.cloneNode();
+  original.onblur = () => original.replaceWith(fresh);
+  const create = p.win.ResumeProControls.create;
+  const reasons = [];
+  p.win.ResumeProControls.create = deps => {
+    const api = create(deps);
+    return { ...api, async operate(...args) {
+      const answer = await api.operate(...args);
+      reasons.push(answer.reason);
+      return answer;
+    } };
+  };
+  const summary = await p.hooks.handleAiFillClick({ currentTarget: { disabled: false } },
+    { scopes: [original.closest("form")] });
+  assert.deepEqual(reasons, ["element_disconnected"]);
+  assert.equal(summary.unconfirmedCount, 1);
+  assert.equal(p.find("record"), fresh);
+  assert.equal(fresh.value, "");
+});
+
+test("a linked present checkbox vouches only for the original entry, never for a stale candidate", async t => {
+  const p = await dateForm(t);
+  const checks = [];
+  p.win.ResumeProControls.create = () => ({
+    operate(entry, value, options) {
+      options.onPresentCheckbox({ isConnected: true });
+      const stale = { ...entry, binding: { ...entry.binding, root: entry.root.cloneNode() } };
+      checks.push(options.isCurrent(entry), options.isCurrent(stale));
+      return result(false, "no_option_match");
+    }
+  });
+  await p.fill();
+  assert.deepEqual(checks, [true, false]);
 });
 
 test("a refused rebind or a replacement containing another value never receives input", async t => {

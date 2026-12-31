@@ -51,19 +51,22 @@ export async function settleWithCommitWindow(ctx, {
   return result(false, sawAccepted ? "value_reverted" : "value_not_committed", ctx);
 }
 
-/** Synchronous by design. No task can intervene between checking the binding
- * and starting a retry. The host resolves field identity and can additionally
- * validate control-specific invariants before the new binding is published.
+function retryStop(ctx, { stop, hasUserEdited }) {
+  const reason = stop?.(ctx, true);
+  return ctx.userEdited || hasUserEdited?.(ctx) ? "user_edited" : reason;
+}
+
+/** Synchronous by design. The first node remains the snapshot key, while
+ * selectElement identifies the node that will receive the retry. validateEntry
+ * may return prepared binding data for onRebound. Only publishRebound may
+ * update the host's original entry, after listener setup and final checks.
  */
-export function rebindBeforeRetry(ctx, { stop, rebindEntry, hasUserEdited, validateEntry, onRebound }) {
+export function rebindBeforeRetry(ctx, opts) {
+  const { rebindEntry, selectElement, validateEntry, onRebound, publishRebound } = opts;
   const disconnected = { ok: false, reason: "element_disconnected" };
-  const guard = current => {
-    const reason = stop?.(current, true);
-    if (current.userEdited || hasUserEdited?.(current)) return "user_edited";
-    return reason;
-  };
+  let prev;
   try {
-    const reason = guard(ctx);
+    const reason = retryStop(ctx, opts);
     if (reason && reason !== disconnected.reason) return { ok: false, reason };
     if (ctx.el?.isConnected && !ctx.nodes?.some(node => !node.isConnected)) {
       return reason ? disconnected : { ok: true, rebound: false };
@@ -71,22 +74,31 @@ export function rebindBeforeRetry(ctx, { stop, rebindEntry, hasUserEdited, valid
     const entry = rebindEntry?.(ctx);
     const nodes = entry?.elements ?? [entry?.element];
     const element = nodes[0];
-    if (!element || nodes.some(node => !node?.isConnected || node.ownerDocument !== ctx.el?.ownerDocument)
-      || element.disabled || isDisabledControl(element)
-      || (entry.element && entry.element !== element)
-      || (validateEntry && !validateEntry(element, entry))) return disconnected;
+    if (!element || (!selectElement && entry.element && entry.element !== element)) return disconnected;
+    const target = selectElement ? selectElement(entry) : element;
+    const doc = ctx.el?.ownerDocument;
+    const usable = () => target && nodes.includes(target) && !target.disabled && !isDisabledControl(target)
+      && nodes.every(node => node?.isConnected && node.ownerDocument === doc);
+    if (!usable()) return disconnected;
+    const prepared = validateEntry ? validateEntry(element, entry) : true;
+    if (!prepared) return disconnected;
 
     const candidate = { ...ctx, el: element, entry, nodes };
-    const blocked = guard(candidate);
+    const blocked = retryStop(candidate, opts);
     if (blocked) return { ok: false, reason: blocked };
+    prev = { el: ctx.el, entry: ctx.entry, nodes: ctx.nodes };
     Object.assign(ctx, { el: element, entry, nodes });
-    onRebound?.(element, entry);
-    if (nodes.some(node => !node.isConnected) || element.disabled || isDisabledControl(element)) return disconnected;
-    const interrupted = guard(ctx);
+    onRebound?.(element, entry, prepared);
+    if (!usable()) return disconnected;
+    const interrupted = retryStop(ctx, opts);
     if (interrupted) return { ok: false, reason: interrupted };
+    publishRebound?.(element, entry);
+    prev = null;
     return { ok: true, rebound: true, element, entry };
   } catch {
     return disconnected;
+  } finally {
+    if (prev) Object.assign(ctx, prev);
   }
 }
 
@@ -118,9 +130,14 @@ export async function runSettleVerifyPipeline(ctx, hooks) {
     const binding = rebindBeforeRetry(ctx, hooks);
     if (!binding.ok) return result(false, binding.reason, ctx);
     if (binding.rebound && accepted()) {
-      // A remount may itself be the commit. Verify it without more input.
-      verified = await settle(ctx, true);
-      continue;
+      // Remounted text may only be a preview until commit and blur.
+      verified = await verify(true);
+      if (verified.ok) break;
+      // The slot was already selected. Only retry a rejected value, never
+      // write through an interruption or a pending validation verdict.
+      if (verified.reason !== "value_reverted" && verified.reason !== "value_not_committed") break;
+      const stopped = retryStop(ctx, hooks);
+      if (stopped) return result(false, stopped, ctx);
     }
     const terminal = await retry.run(ctx, verified);
     if (terminal) return terminal;
