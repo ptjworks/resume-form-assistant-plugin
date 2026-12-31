@@ -450,3 +450,287 @@ test("native multiple select: every part chooses one option, any unmatched part 
   assert.deepEqual(helpers.filterValidMatches([{ fieldId: "skill", label: "技能", inputType: "select", multiple: true, options: ["Java、C++", "Go"] }],
     [{ fieldId: "skill", value: "Java、C++" }]), [{ fieldId: "skill", value: "Java、C++" }]);
 });
+
+// #783 AntD 3 TreeSelect（rc-tree-select 2.x）：支持 ant- 默认前缀和 atsx- 自定义前缀；
+// 父分组默认折叠、通过搜索展开叶子，点击 checkbox / content-wrapper 提交标签，Esc 收起（忽略单独 blur）。
+function antd3TreeSelect({ prefix = "ant", label = "期望工作地点", tree, selected = [], checkable = true, disabledParents = [] } = {}) {
+  const dom = new JSDOM(`<form><div class="${prefix}-form-item"><div class="${prefix}-form-item-label"><label>${label}</label></div>
+    <div class="${prefix}-form-item-control"><span class="${prefix}-select ${prefix}-select-enabled">
+      <span class="${prefix}-select-selection ${prefix}-select-selection--multiple" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-expanded="false" tabindex="0">
+        <ul class="${prefix}-select-selection__rendered">
+          <li class="${prefix}-select-search ${prefix}-select-search--inline">
+            <span class="${prefix}-select-search__field__wrap">
+              <input type="text" class="${prefix}-select-search__field" aria-label="filter select" aria-autocomplete="list" value="">
+            </span>
+          </li>
+        </ul>
+      </span>
+    </span></div></div></form>`, { runScripts: "outside-only" });
+  const w = dom.window;
+  for (const file of ["antd-prefix.js", "region-data.js", "ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js", "field-scan.js"]) {
+    w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  }
+  const doc = w.document;
+  const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
+  const found = w.ResumeProFieldScan.scanPage(doc, { isVisible: visible }).controls.find((item) => item.label === label);
+  assert.ok(found, `scanned ${label} (${prefix})`);
+  const target = { kind: "element", element: found.element, elements: found.elements, root: found.root, controlKind: found.controlKind, binding: found, hints: {} };
+  const root = doc.querySelector(`.${prefix}-select`);
+  const selection = root.querySelector(`.${prefix}-select-selection`);
+  const searchLi = root.querySelector(`.${prefix}-select-search`);
+  const input = root.querySelector(`.${prefix}-select-search__field`);
+  const state = { values: [...selected], clicks: [], clickTargets: [], searches: [], escapes: 0, blurs: 0, open: false };
+  let dropdown = null;
+  const renderTags = () => {
+    root.querySelectorAll(`.${prefix}-select-selection__choice`).forEach((node) => node.remove());
+    for (const text of state.values) {
+      const li = doc.createElement("li");
+      li.className = `${prefix}-select-selection__choice`;
+      li.title = text;
+      li.innerHTML = `<div class="${prefix}-select-selection__choice__content">${text}</div><span class="${prefix}-select-selection__choice__remove"><i></i></span>`;
+      li.querySelector(`.${prefix}-select-selection__choice__remove`).addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.values = state.values.filter((v) => v !== text);
+        renderTags();
+        renderTree();
+      });
+      searchLi.before(li);
+    }
+  };
+  const renderTree = () => {
+    if (!dropdown) return;
+    const query = input.value.trim();
+    const ul = dropdown.querySelector(`ul.${prefix}-select-tree`);
+    ul.innerHTML = "";
+    let rendered = 0;
+    for (const group of tree) {
+      const matches = query ? group.children.filter((child) => child.name.includes(query)) : [];
+      if (query && !matches.length) continue;
+      rendered += 1;
+      const parentDisabled = disabledParents.includes(group.name);
+      const li = doc.createElement("li");
+      li.setAttribute("role", "treeitem");
+      li.className = `${prefix}-select-tree-treenode-switcher-${matches.length ? "open" : "close"}${parentDisabled ? ` ${prefix}-select-tree-treenode-disabled` : ""}`;
+      li.innerHTML = `<span class="${prefix}-select-tree-switcher ${prefix}-select-tree-switcher_${matches.length ? "open" : "close"}"></span>`
+        + `<span title="${group.name}" class="${prefix}-select-tree-node-content-wrapper"><span class="${prefix}-select-tree-title">${group.name}</span></span>`;
+      if (matches.length) {
+        const childUl = doc.createElement("ul");
+        childUl.className = `${prefix}-select-tree-child-tree ${prefix}-select-tree-child-tree-open`;
+        for (const child of matches) {
+          const on = state.values.includes(child.name);
+          const childLi = doc.createElement("li");
+          childLi.setAttribute("role", "treeitem");
+          const disabledClass = child.disabled ? ` ${prefix}-select-tree-treenode-disabled` : "";
+          const checkedClass = on ? (checkable ? ` ${prefix}-select-tree-treenode-checkbox-checked` : ` ${prefix}-select-tree-treenode-selected`) : "";
+          childLi.className = `${prefix}-select-tree-treenode-switcher-noop${disabledClass}${checkedClass}`;
+          if (child.disabled) childLi.setAttribute("aria-disabled", "true");
+          const boxHtml = checkable
+            ? `<span class="${prefix}-select-tree-checkbox${on ? ` ${prefix}-select-tree-checkbox-checked` : ""}${child.disabled ? ` ${prefix}-select-tree-checkbox-disabled` : ""}" aria-checked="${on}"><span class="${prefix}-select-tree-checkbox-inner"></span></span>`
+            : "";
+          childLi.innerHTML = `<span class="${prefix}-select-tree-switcher ${prefix}-select-tree-switcher-noop"></span>${boxHtml}`
+            + `<span title="${child.name}" class="${prefix}-select-tree-node-content-wrapper${!checkable && on ? ` ${prefix}-select-tree-node-selected` : ""}"><span class="${prefix}-select-tree-title">${child.name}</span></span>`;
+          // 模拟真实 rc-tree-select：只有点击 checkbox（treeCheckable）或 content-wrapper 才触发选中，点外层 li 不生效。
+          const hitEl = checkable ? childLi.querySelector(`.${prefix}-select-tree-checkbox`) : childLi.querySelector(`.${prefix}-select-tree-node-content-wrapper`);
+          hitEl.addEventListener("click", (event) => {
+            event.stopPropagation();
+            if (child.disabled) return;
+            state.clicks.push(child.name);
+            state.clickTargets.push(event.currentTarget.className);
+            state.values = state.values.includes(child.name) ? state.values.filter((v) => v !== child.name) : [...state.values, child.name];
+            renderTags();
+            renderTree();
+          });
+          childUl.append(childLi);
+        }
+        li.append(childUl);
+      }
+      ul.append(li);
+    }
+    dropdown.classList.toggle(`${prefix}-select-dropdown--empty`, rendered === 0);
+  };
+  const open = () => {
+    if (state.open) return;
+    state.open = true;
+    selection.setAttribute("aria-expanded", "true");
+    if (!dropdown) {
+      dropdown = doc.createElement("div");
+      dropdown.className = `${prefix}-select-dropdown ${prefix}-select-tree-dropdown ${prefix}-select-dropdown--multiple`;
+      dropdown.innerHTML = `<ul role="tree" class="${prefix}-select-tree"></ul>`;
+      doc.body.append(dropdown);
+    }
+    dropdown.hidden = false;
+    renderTree();
+  };
+  const close = () => {
+    state.open = false;
+    selection.setAttribute("aria-expanded", "false");
+    if (dropdown) dropdown.hidden = true;
+  };
+  selection.addEventListener("click", open);
+  input.addEventListener("input", () => {
+    state.searches.push(input.value);
+    setTimeout(renderTree, 10);
+  });
+  // rc-tree-select 忽略单独 blur，靠 Escape 收起。
+  input.addEventListener("blur", () => { state.blurs += 1; });
+  selection.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { state.escapes += 1; close(); }
+  });
+  renderTags();
+  return { w, doc, api, target, root, input, state, isOpen: () => state.open };
+}
+
+const CITY_TREE = [
+  { name: "华东", children: [{ name: "上海" }, { name: "杭州" }, { name: "南京", disabled: true }] },
+  { name: "华北", children: [{ name: "北京" }, { name: "天津" }] }
+];
+
+for (const prefix of ["ant", "atsx"]) {
+  test(`#783 AntD 3 TreeSelect (${prefix}-): searches collapsed leaves with city shortName, clicks checkbox, closes with Escape, and records diagnostics`, async (t) => {
+    const h = antd3TreeSelect({ prefix, tree: CITY_TREE, checkable: true, disabledParents: ["华东"] });
+    t.after(() => h.w.close());
+    assert.equal(h.w.ResumeProCustomControls.describe(h.target).library, "antd");
+    assert.equal(h.w.ResumeProCustomControls.describe(h.target).multiple, true);
+    const result = await h.api.operate(h.target, "上海市、杭州市");
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(h.state.values, ["上海", "杭州"]);
+    assert.deepEqual(h.state.clicks, ["上海", "杭州"]);
+    assert.ok(h.state.clickTargets.every((cls) => cls.includes(`${prefix}-select-tree-checkbox`)), JSON.stringify(h.state.clickTargets));
+    assert.equal(h.isOpen(), false, "closed after picking");
+    assert.equal(h.state.escapes, 1, "closed via Escape instead of hanging on blur");
+    assert.equal(h.api.check(h.target).ok, true);
+    // 诊断信息：记录 openMs、searchable 和首屏 hasOptions。
+    assert.equal(Number.isInteger(result.observed.shape.openMs), true);
+    assert.equal(result.observed.shape.search, true);
+    assert.equal(result.observed.hasOptions, true);
+  });
+}
+
+test("#783 AntD 3 TreeSelect (atsx-, non-checkable): clicks node-content-wrapper and respects disabled leaf & already-selected state", async (t) => {
+  const h = antd3TreeSelect({ prefix: "atsx", tree: CITY_TREE, checkable: false, selected: ["北京"] });
+  t.after(() => h.w.close());
+  const result = await h.api.operate(h.target, "北京、杭州");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.state.values, ["北京", "杭州"]);
+  assert.deepEqual(h.state.clicks, ["杭州"], "already selected leaf is not toggled off");
+  assert.ok(h.state.clickTargets[0].includes("atsx-select-tree-node-content-wrapper"));
+  // 禁用的叶子节点不会被选中。
+  const disabledHit = antd3TreeSelect({ prefix: "atsx", tree: CITY_TREE, checkable: true });
+  t.after(() => disabledHit.w.close());
+  const denied = await disabledHit.api.operate(disabledHit.target, "南京");
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, "no_option_match");
+  assert.deepEqual(disabledHit.state.clicks, []);
+});
+
+// #781 Universe Design 多选下拉（.ud__select__selector-multiple）
+function udMultiSelect(choices, { selected = [], collapseAt = Infinity, closeOnPick = false } = {}) {
+  const h = load("期望工作地点", `<div class="ud__select"><div class="ud__select__selector ud__select__selector-lg ud__select__selector-border-normal ud__select__selector-multiple">
+    <div class="ud__select__selector__content"><div class="ud__select__selector__placeholder"></div>
+      <div class="ud__overflow ud__select__selector__search"><div class="ud__select__selector__search__suffix ud__overflow__suffix">
+        <span class="ud__select__selector__search__input_container"><input class="ud__select__selector__search__input ud__native-input" role="combobox" autocomplete="off" type="search"></span>
+      </div></div>
+    </div><div class="ud__select__selector__arrow"></div></div></div>`);
+  const { doc } = h;
+  const root = doc.querySelector(".ud__select");
+  const selector = root.querySelector(".ud__select__selector");
+  const content = root.querySelector(".ud__select__selector__content");
+  const searchWrap = root.querySelector(".ud__select__selector__search");
+  const input = root.querySelector("input");
+  const state = { values: [...selected], clicks: [], removed: [], opens: 0, open: false };
+  let dropdown = null;
+  const renderTags = () => {
+    content.querySelectorAll(".ud__tag").forEach((node) => node.remove());
+    for (const text of state.values.slice(0, collapseAt)) {
+      const tag = doc.createElement("span");
+      tag.className = "ud__tag";
+      tag.innerHTML = `<span class="ud__tag__content">${text}</span><span class="ud__tag__close">×</span>`;
+      tag.querySelector(".ud__tag__close").addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.removed.push(text);
+        state.values = state.values.filter((v) => v !== text);
+        renderTags();
+        renderList();
+      });
+      searchWrap.before(tag);
+    }
+    if (state.values.length > collapseAt) {
+      const rest = doc.createElement("span");
+      rest.className = "ud__tag";
+      rest.textContent = `+${state.values.length - collapseAt}`;
+      searchWrap.before(rest);
+    }
+  };
+  const close = () => {
+    state.open = false;
+    dropdown?.remove();
+    dropdown = null;
+  };
+  const renderList = () => {
+    if (!dropdown) return;
+    const holder = dropdown.querySelector(".rc-virtual-list-holder > div");
+    holder.innerHTML = "";
+    const filtered = choices.filter((text) => !input.value || text.includes(input.value));
+    for (const text of filtered) {
+      const on = state.values.includes(text);
+      const item = doc.createElement("div");
+      item.className = `ud__select__list__item${on ? " ud__select__list__item-selected" : ""}`;
+      item.innerHTML = `<div class="ud__textOverflow">${text}</div>`;
+      item.addEventListener("click", () => {
+        state.clicks.push(text);
+        state.values = on ? state.values.filter((v) => v !== text) : [...state.values, text];
+        input.value = "";
+        renderTags();
+        if (closeOnPick) close();
+        else renderList();
+      });
+      holder.append(item);
+    }
+  };
+  const open = () => {
+    if (state.open) return;
+    state.open = true;
+    state.opens += 1;
+    dropdown = doc.createElement("div");
+    dropdown.className = "ud__select__dropdown";
+    dropdown.innerHTML = '<div class="rc-virtual-list"><div class="rc-virtual-list-holder"><div></div></div></div>';
+    doc.body.append(dropdown);
+    renderList();
+  };
+  selector.addEventListener("click", open);
+  input.addEventListener("input", () => setTimeout(renderList, 10));
+  input.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+  renderTags();
+  return { ...h, root, input, state, isOpen: () => state.open };
+}
+
+test("#781 Universe Design multiple select: picks items, removes unwanted tags, and handles popup closing between picks", async (t) => {
+  const h = udMultiSelect(["北京", "上海", "深圳", "杭州"], { selected: ["深圳"] });
+  t.after(() => h.w.close());
+  assert.equal(h.target.root, h.root);
+  assert.equal(h.w.ResumeProCustomControls.describe(h.target).library, "generic");
+  assert.equal(h.w.ResumeProCustomControls.describe(h.target).multiple, true);
+  assert.deepEqual(Array.from(h.w.ResumeProCustomControls.readSelection(h.target).texts), ["深圳"]);
+  const result = await h.api.operate(h.target, "北京、上海");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(h.state.values, ["北京", "上海"]);
+  assert.deepEqual(h.state.removed, ["深圳"]);
+  assert.equal(h.isOpen(), false);
+  assert.equal(h.api.check(h.target).ok, true);
+
+  // 每次点选后弹层若被卸载，也能自动重新打开选下一项而不卡死。
+  const reopen = udMultiSelect(["北京", "上海", "杭州"], { closeOnPick: true });
+  t.after(() => reopen.w.close());
+  const second = await reopen.api.operate(reopen.target, "北京、杭州");
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.deepEqual(reopen.state.values, ["北京", "杭州"]);
+  assert.equal(reopen.state.opens, 2);
+
+  // 折叠的 +N 标签读不全时返回 null 且拒绝猜测。
+  const folded = udMultiSelect(["北京", "上海", "深圳"], { selected: ["北京", "上海", "深圳"], collapseAt: 1 });
+  t.after(() => folded.w.close());
+  assert.equal(folded.w.ResumeProCustomControls.readSelection(folded.target), null);
+  const refused = await folded.api.operate(folded.target, "北京、上海");
+  assert.equal(refused.reason, "unsupported_control");
+  assert.deepEqual(folded.state.clicks, []);
+});

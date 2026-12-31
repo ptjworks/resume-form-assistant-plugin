@@ -422,6 +422,13 @@
     if (cascader && el.matches("input:not(.ui-cascader2__search-input)")) return cascader;
     const select = structuredSelect(el);
     if (select === el || (select && el.matches("input.ui-select-input"))) return outerCombo(select, ctx) || select;
+    const udSelect = el.closest(".ud__select");
+    if (udSelect && udSelect !== ctx.body) {
+      const inputs = componentInputs(udSelect, ctx, 3);
+      if (inputs && (inputs.length === 1 || (inputs.length === 2 && inputs.filter(input => !isSelectFilter(input, udSelect)).length === 1))) {
+        return udSelect;
+      }
+    }
     const ownSignal = hasComboSignal(el);
     let best = attr(el, 'role') === 'combobox' ? el : null;
     let node = el.parentElement;

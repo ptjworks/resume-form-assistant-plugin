@@ -1679,3 +1679,150 @@ test("native radio inside an explicitly disabled wrapper is still rejected witho
     assert.deepEqual(clicks, [], wrapper);
   }
 });
+
+test("#781 Universe Design select: pins root to .ud__select, finds .ud__select__dropdown inside root or body, and accepts a single .ud__select__list__item", async () => {
+  for (const mount of ["body", "inside"]) {
+    const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学历</label></div><div class="ud-formily-item-control">
+      <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+        <div class="ud__select__selector__placeholder"></div>
+        <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" autocomplete="off" type="search" readonly></div>
+      </div></div></div></div></div>`);
+    const { doc } = h;
+    const root = doc.querySelector(".ud__select");
+    const selector = root.querySelector(".ud__select__selector");
+    const content = root.querySelector(".ud__select__selector__content");
+    const clicks = [];
+    selector.addEventListener("click", () => {
+      if (doc.querySelector(".ud__select__dropdown")) return;
+      const layer = doc.createElement("div");
+      layer.className = "ud__select__dropdown";
+      layer.innerHTML = `<div class="rc-virtual-list"><div class="rc-virtual-list-holder"><div><div class="ud__select__list__item"><div class="ud__textOverflow">硕士</div></div></div></div></div>`;
+      layer.querySelector(".ud__select__list__item").addEventListener("click", () => {
+        clicks.push("硕士");
+        const shown = doc.createElement("div");
+        shown.className = "ud__select__selector__selectItem";
+        shown.textContent = "硕士";
+        content.prepend(shown);
+        layer.remove();
+      });
+      (mount === "inside" ? root : doc.body).append(layer);
+    });
+    const target = scanned(doc, "学历");
+    assert.equal(target.root, root, mount);
+    // 即使调用方只传了内层 selector 作为 root，describe 仍归一到 .ud__select。
+    assert.equal(h.w.ResumeProCustomControls.describe({ ...target, root: selector }).root, root, mount);
+    const result = await h.api.operate(target, "硕士");
+    assert.equal(result.ok, true, `${mount}: ${JSON.stringify(result)}`);
+    assert.deepEqual(clicks, ["硕士"], mount);
+    assert.equal(h.api.check(target).ok, true, mount);
+  }
+});
+
+test("#781 Universe Design select: dropdown mounted inside .ud__select does not leak options into selectedTexts", () => {
+  const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学历</label></div><div class="ud-formily-item-control">
+    <div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__content">
+      <div class="ud__select__selector__placeholder">请选择</div>
+      <div class="ud__select__selector__search"><input class="ud__select__selector__search__input ud__native-input" role="combobox" readonly></div>
+    </div></div><div class="ud__select__dropdown"><div class="ud__select__list__item"><div class="ud__textOverflow">本科</div></div></div></div></div></div>`);
+  const target = scanned(h.doc, "学历");
+  assert.equal(h.w.ResumeProCustomControls.hasExistingValue(target), false);
+  assert.deepEqual(Array.from(h.w.ResumeProCustomControls.readSelection(target).texts), []);
+});
+
+test("#781 offscreen custom-select scrolls into view before clicking trigger", async () => {
+  const h = universeSelect(["本科", "硕士"]);
+  const input = h.root.querySelector("input");
+  let scrolled = false;
+  let scrollArgs = null;
+  const offscreenRect = () => ({ left: 20, right: 220, top: 1400, bottom: 1440, width: 200, height: 40 });
+  const onscreenRect = () => ({ left: 20, right: 220, top: 300, bottom: 340, width: 200, height: 40 });
+  h.root.getBoundingClientRect = input.getBoundingClientRect = () => (scrolled ? onscreenRect() : offscreenRect());
+  input.scrollIntoView = (opts) => { scrolled = true; scrollArgs = opts; };
+  // 弹层紧贴滚动后的控件显示。
+  const origAppend = h.doc.body.append.bind(h.doc.body);
+  h.doc.body.append = (...nodes) => {
+    for (const node of nodes) {
+      if (node.classList?.contains("ud__select__dropdown")) {
+        node.getBoundingClientRect = () => (scrolled ? { left: 20, right: 220, top: 344, bottom: 444, width: 200, height: 100 } : { left: 20, right: 220, top: 20, bottom: 120, width: 200, height: 100 });
+      }
+    }
+    return origAppend(...nodes);
+  };
+  const result = await h.api.operate(h.target, "硕士");
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(scrolled, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(scrollArgs)), { block: "center", inline: "nearest", behavior: "instant" });
+  assert.deepEqual(h.clicks, ["硕士"]);
+});
+
+test("#781 Universe Design editable .ud__select > .ud__input: picks suggestion when dropdown opens, and falls back to free text when no dropdown renders", async () => {
+  const build = ({ suggestions = null, revertOnBlur = false } = {}) => {
+    const h = load(`<div class="ud-formily-item"><div class="ud-formily-item-label"><label>学校名称</label></div><div class="ud-formily-item-control">
+      <div class="ud__select"><div><div class="ud__input ud__input--size-lg"><label class="ud__input-input-wrap">
+        <div class="ud__input-input__placeholder__wrapper"><input class="ud__native-input" type="text"></div>
+      </label></div></div></div></div></div>`);
+    const { doc } = h;
+    const api = h.w.ResumeProControls.create({
+      timeoutMs: 200, settleMs: 35, isVisible: (el) => !el.closest("[hidden]"),
+      ...textDeps(h.w),
+      runTextLifecycle: async (el, value, sequential, guard, didWrite) => {
+        if (!guard()) return false;
+        didWrite(); el.value = value;
+        el.dispatchEvent(new h.w.Event("input", { bubbles: true }));
+        el.dispatchEvent(new h.w.Event("change", { bubbles: true }));
+        el.dispatchEvent(new h.w.FocusEvent("blur"));
+        return true;
+      },
+      inspectText: (el, expected, acceptedOnce) => ({
+        ok: el.value === expected,
+        reason: el.value === expected ? "" : (acceptedOnce ? "value_reverted" : "value_not_committed")
+      })
+    });
+    const root = doc.querySelector(".ud__select");
+    const input = root.querySelector("input");
+    const picked = [];
+    if (suggestions) {
+      input.addEventListener("input", () => {
+        setTimeout(() => {
+          doc.querySelector(".ud__select__dropdown")?.remove();
+          const matched = suggestions.filter((name) => input.value && name.includes(input.value));
+          if (!matched.length) return;
+          const layer = doc.createElement("div");
+          layer.className = "ud__select__dropdown";
+          layer.innerHTML = matched.map((name) => `<div class="ud__select__list__item"><div class="ud__textOverflow">${name}</div></div>`).join("");
+          layer.querySelectorAll(".ud__select__list__item").forEach((item) => item.addEventListener("click", () => {
+            picked.push(item.textContent);
+            input.value = item.textContent;
+            layer.remove();
+          }));
+          doc.body.append(layer);
+        }, 10);
+      });
+    }
+    if (revertOnBlur) {
+      input.addEventListener("blur", () => { if (!picked.length) setTimeout(() => { input.value = ""; }, 0); });
+    }
+    return { ...h, api, root, input, picked, target: scanned(doc, "学校名称") };
+  };
+
+  // 有建议弹层（即使仅 1 条）时，点选建议项。
+  const withSuggest = build({ suggestions: ["示例理工大学"] });
+  assert.equal(withSuggest.target.root, withSuggest.root);
+  assert.equal(withSuggest.w.ResumeProCustomControls.acceptsFreeText({ kind: "custom-select", el: withSuggest.input, entry: withSuggest.target }), true);
+  const res1 = await withSuggest.api.operate(withSuggest.target, "示例理工大学");
+  assert.equal(res1.ok, true, JSON.stringify(res1));
+  assert.deepEqual(withSuggest.picked, ["示例理工大学"]);
+  assert.equal(withSuggest.input.value, "示例理工大学");
+
+  // 无建议弹层且页面接受自由输入时，退回文本框填写并核对通过。
+  const free = build({ suggestions: null });
+  const res2 = await free.api.operate(free.target, "海外示例学院");
+  assert.equal(res2.ok, true, JSON.stringify(res2));
+  assert.equal(free.input.value, "海外示例学院");
+
+  // 无建议弹层且页面失焦清空时，如实报回滚不误判成功。
+  const strict = build({ suggestions: null, revertOnBlur: true });
+  const res3 = await strict.api.operate(strict.target, "海外示例学院");
+  assert.equal(res3.ok, false);
+  assert.ok(["value_reverted", "value_not_committed"].includes(res3.reason), JSON.stringify(res3));
+});
