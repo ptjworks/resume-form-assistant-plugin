@@ -5373,20 +5373,401 @@
     scope2.ResumeProControls = { create, cleanHints, controlKinds: Object.freeze(Array.from(KINDS)), DATE_DEBOUNCE_WAIT_MS };
   }
 
+  // src/controls/core/driver.js
+  var EVIDENCE_TIERS = Object.freeze({
+    OWNED: "owned-structure",
+    WIRED_ARIA: "wired-aria",
+    GENERIC: "generic"
+  });
+  var EVIDENCE_TIER_ORDER = Object.freeze([
+    EVIDENCE_TIERS.OWNED,
+    EVIDENCE_TIERS.WIRED_ARIA,
+    EVIDENCE_TIERS.GENERIC
+  ]);
+  var VALID_TIERS = new Set(EVIDENCE_TIER_ORDER);
+  var CONTROL_KINDS = Object.freeze([
+    "text",
+    "textarea",
+    "native-select",
+    "radio",
+    "checkbox",
+    "date",
+    "custom-select",
+    "cascader",
+    "contenteditable"
+  ]);
+  var FAILURE_REASONS = Object.freeze({
+    AMBIGUOUS_CONTROL: "ambiguous_control",
+    UNSUPPORTED_CONTROL: "unsupported_control",
+    DISABLED_CONTROL: "disabled_control",
+    NO_OPTION_MATCH: "no_option_match",
+    OPTIONS_NOT_RENDERED: "options_not_rendered",
+    SELECTION_NOT_COMMITTED: "selection_not_committed",
+    VALUE_REVERTED: "value_reverted",
+    VALUE_NOT_COMMITTED: "value_not_committed",
+    VALUE_CHANGED: "value_changed",
+    ELEMENT_DISCONNECTED: "element_disconnected",
+    CANCELLED: "cancelled",
+    POPUP_NOT_OPENED: "popup_not_opened",
+    TIMEOUT: "timeout"
+  });
+  var OPTIONAL_DRIVER_METHODS = Object.freeze([
+    "describe",
+    "read",
+    "operate",
+    "cleanup",
+    "matchesPopup",
+    "parseCalendarView"
+  ]);
+  var DRIVER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
+  var ALWAYS_FORBIDDEN_INPUT_TYPES = /* @__PURE__ */ new Set([
+    "password",
+    "file",
+    "hidden",
+    "submit",
+    "reset",
+    "image"
+  ]);
+  var POPUP_HASPOPUP_VALUES = /* @__PURE__ */ new Set([
+    "true",
+    "listbox",
+    "tree",
+    "grid",
+    "dialog",
+    "menu"
+  ]);
+  function isElementNode(node) {
+    return Boolean(
+      node && typeof node === "object" && node.nodeType === 1 && typeof node.tagName === "string"
+    );
+  }
+  function safeMatches(node, selector) {
+    if (typeof node.matches !== "function") return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function safeClosest(node, selector) {
+    if (typeof node.closest !== "function") return null;
+    try {
+      return node.closest(selector);
+    } catch {
+      return null;
+    }
+  }
+  function hasExplicitPopupTrigger(node) {
+    const role = String(node.getAttribute?.("role") || "").trim().toLowerCase();
+    if (role === "combobox") return true;
+    const hasPopup = String(node.getAttribute?.("aria-haspopup") || "").trim().toLowerCase();
+    return POPUP_HASPOPUP_VALUES.has(hasPopup);
+  }
+  function isDisabledControl(node) {
+    if (!isElementNode(node)) return false;
+    if (Boolean(node.disabled)) return true;
+    if (typeof node.hasAttribute === "function" && node.hasAttribute("disabled")) return true;
+    if (String(node.getAttribute?.("aria-disabled") || "").trim().toLowerCase() === "true") return true;
+    if (safeMatches(node, ":disabled")) return true;
+    if (safeClosest(node, '[aria-disabled="true"]')) return true;
+    return false;
+  }
+  function isForbiddenControl(node, { includeDisabled = true } = {}) {
+    if (!isElementNode(node)) return true;
+    const tag = node.tagName.toUpperCase();
+    if (tag === "INPUT") {
+      const rawType = node.getAttribute?.("type") ?? node.type ?? "text";
+      const type = String(rawType).trim().toLowerCase();
+      if (ALWAYS_FORBIDDEN_INPUT_TYPES.has(type)) return true;
+      if (type === "button" && !hasExplicitPopupTrigger(node)) return true;
+    } else if (tag === "BUTTON") {
+      const attrType = String(node.getAttribute?.("type") || "").trim().toLowerCase();
+      if (attrType === "submit" || attrType === "reset") return true;
+      if (!hasExplicitPopupTrigger(node)) return true;
+    }
+    if (includeDisabled && isDisabledControl(node)) return true;
+    return false;
+  }
+  function validateDriver(driver) {
+    if (!driver || typeof driver !== "object" || Array.isArray(driver)) {
+      throw new TypeError("ControlDriver must be a non-null plain object");
+    }
+    if (typeof driver.id !== "string" || !DRIVER_ID_PATTERN.test(driver.id)) {
+      throw new TypeError(
+        `ControlDriver "id" must be a non-empty identifier matching ${DRIVER_ID_PATTERN}; got ${JSON.stringify(driver.id)}`
+      );
+    }
+    if (!Array.isArray(driver.kinds) || driver.kinds.length === 0) {
+      throw new TypeError(`ControlDriver "${driver.id}" must declare a non-empty "kinds" array`);
+    }
+    const seenKinds = /* @__PURE__ */ new Set();
+    for (const kind of driver.kinds) {
+      if (typeof kind !== "string" || kind.trim().length === 0) {
+        throw new TypeError(
+          `ControlDriver "${driver.id}" contains an invalid kind entry: ${JSON.stringify(kind)}`
+        );
+      }
+      if (seenKinds.has(kind)) {
+        throw new TypeError(`ControlDriver "${driver.id}" declares duplicate kind "${kind}"`);
+      }
+      seenKinds.add(kind);
+    }
+    if (typeof driver.tier !== "string" || !VALID_TIERS.has(driver.tier)) {
+      throw new TypeError(
+        `ControlDriver "${driver.id}" has invalid tier ${JSON.stringify(driver.tier)}; expected one of: ${EVIDENCE_TIER_ORDER.join(", ")}`
+      );
+    }
+    if (typeof driver.detect !== "function") {
+      throw new TypeError(`ControlDriver "${driver.id}" must implement a detect(node, env) function`);
+    }
+    for (const method of OPTIONAL_DRIVER_METHODS) {
+      if (driver[method] !== void 0 && typeof driver[method] !== "function") {
+        throw new TypeError(
+          `ControlDriver "${driver.id}" optional member "${method}" must be a function when provided`
+        );
+      }
+    }
+    return driver;
+  }
+  function validateDetection(detection, driver) {
+    const prefix = driver?.id ? `ControlDriver "${driver.id}" detection` : "Control detection";
+    if (!detection || typeof detection !== "object" || Array.isArray(detection)) {
+      throw new TypeError(`${prefix} must be a non-null object or null`);
+    }
+    if (!isElementNode(detection.root)) {
+      throw new TypeError(`${prefix} must provide a DOM Element "root"`);
+    }
+    if (typeof detection.kind !== "string" || detection.kind.trim().length === 0) {
+      throw new TypeError(`${prefix} must provide a non-empty string "kind"`);
+    }
+    if (driver && Array.isArray(driver.kinds) && !driver.kinds.includes(detection.kind)) {
+      throw new TypeError(
+        `${prefix} returned undeclared kind "${detection.kind}" (declared: ${driver.kinds.join(", ")})`
+      );
+    }
+    const validEvidence = typeof detection.evidence === "string" && detection.evidence.trim().length > 0 || Array.isArray(detection.evidence) && detection.evidence.length > 0 && detection.evidence.every((item) => typeof item === "string" && item.trim().length > 0);
+    if (!validEvidence) {
+      throw new TypeError(
+        `${prefix} must provide non-empty string or string[] "evidence"`
+      );
+    }
+    if (typeof detection.disabled !== "boolean") {
+      throw new TypeError(`${prefix} must provide boolean "disabled"`);
+    }
+    if (typeof detection.multiple !== "boolean") {
+      throw new TypeError(`${prefix} must provide boolean "multiple"`);
+    }
+    return detection;
+  }
+
+  // src/controls/core/registry.js
+  function elementContains(container, target) {
+    if (!isElementNode(container) || !isElementNode(target)) return false;
+    if (container === target) return true;
+    return typeof container.contains === "function" && Boolean(container.contains(target));
+  }
+  function strictlyEncloses(outer, inner) {
+    return outer !== inner && elementContains(outer, inner);
+  }
+  function resolveStrictNarrowestMatch(node, matches) {
+    const narrowest = matches.filter((candidate) => {
+      const candidateRoot = candidate.detection.root;
+      if (!elementContains(candidateRoot, node)) return false;
+      return matches.every(
+        (other) => other === candidate || strictlyEncloses(other.detection.root, candidateRoot)
+      );
+    });
+    return narrowest.length === 1 ? narrowest[0] : null;
+  }
+  function sortCandidatesDeterministically(matches) {
+    return [...matches].sort((a, b) => a.driver.id.localeCompare(b.driver.id)).map(({ driver, detection }) => ({
+      driverId: driver.id,
+      driver,
+      detection
+    }));
+  }
+  function createRegistry(initialDrivers = []) {
+    const driversById = /* @__PURE__ */ new Map();
+    function register(driver) {
+      const validated = validateDriver(driver);
+      if (driversById.has(validated.id)) {
+        throw new Error(`ControlDriver "${validated.id}" is already registered`);
+      }
+      driversById.set(validated.id, validated);
+      return registry;
+    }
+    function get(id) {
+      return driversById.get(id);
+    }
+    function has(id) {
+      return driversById.has(id);
+    }
+    function list(filter) {
+      const all = Array.from(driversById.values());
+      if (filter && typeof filter === "object" && typeof filter.tier === "string") {
+        return all.filter((driver) => driver.tier === filter.tier);
+      }
+      return all;
+    }
+    function detect(node, env = {}) {
+      const safeEnv = env && typeof env === "object" ? env : {};
+      const includeDisabled = Boolean(safeEnv.includeDisabled);
+      if (!isElementNode(node)) {
+        return {
+          status: "forbidden",
+          reason: FAILURE_REASONS.UNSUPPORTED_CONTROL,
+          driver: null,
+          detection: null
+        };
+      }
+      if (isForbiddenControl(node, { includeDisabled: false })) {
+        return {
+          status: "forbidden",
+          reason: FAILURE_REASONS.UNSUPPORTED_CONTROL,
+          driver: null,
+          detection: null
+        };
+      }
+      if (!includeDisabled && isDisabledControl(node)) {
+        return {
+          status: "forbidden",
+          reason: FAILURE_REASONS.DISABLED_CONTROL,
+          driver: null,
+          detection: null
+        };
+      }
+      const readOnlyEnv = Object.freeze({ ...safeEnv, readOnly: true });
+      for (const tier of EVIDENCE_TIER_ORDER) {
+        const tierDrivers = [];
+        for (const driver of driversById.values()) {
+          if (driver.tier === tier) tierDrivers.push(driver);
+        }
+        if (tierDrivers.length === 0) continue;
+        const matches = [];
+        for (const driver of tierDrivers) {
+          const detection = driver.detect(node, readOnlyEnv);
+          if (detection != null) {
+            matches.push({ driver, detection: validateDetection(detection, driver) });
+          }
+        }
+        if (matches.length === 0) continue;
+        const winner = matches.length === 1 ? matches[0] : resolveStrictNarrowestMatch(node, matches);
+        if (!winner) {
+          return {
+            status: "ambiguous",
+            reason: FAILURE_REASONS.AMBIGUOUS_CONTROL,
+            driver: null,
+            detection: null,
+            candidates: sortCandidatesDeterministically(matches)
+          };
+        }
+        if (!includeDisabled && (winner.detection.disabled || isDisabledControl(winner.detection.root))) {
+          return {
+            status: "forbidden",
+            reason: FAILURE_REASONS.DISABLED_CONTROL,
+            driver: winner.driver,
+            detection: winner.detection
+          };
+        }
+        return {
+          status: "matched",
+          reason: "",
+          driver: winner.driver,
+          detection: winner.detection
+        };
+      }
+      return {
+        status: "unmatched",
+        reason: "",
+        driver: null,
+        detection: null
+      };
+    }
+    function detectAll(root, env = {}) {
+      if (!root || typeof root.querySelectorAll !== "function") return [];
+      const nodes = [];
+      if (isElementNode(root)) nodes.push(root);
+      for (const child of root.querySelectorAll("*")) {
+        nodes.push(child);
+      }
+      const results = [];
+      const seenMatchedRoots = /* @__PURE__ */ new Set();
+      const seenAmbiguous = /* @__PURE__ */ new Set();
+      const ambiguousSignatures = [];
+      for (const node of nodes) {
+        const outcome = detect(node, env);
+        if (outcome.status === "matched") {
+          if (seenMatchedRoots.has(outcome.detection.root)) continue;
+          seenMatchedRoots.add(outcome.detection.root);
+          results.push({ node, ...outcome });
+        } else if (outcome.status === "ambiguous") {
+          const keyParts = outcome.candidates.map((c) => c.driverId).join("|");
+          const roots = outcome.candidates.map((c) => c.detection.root);
+          const alreadySeen = ambiguousSignatures.some(
+            (entry) => entry.keyParts === keyParts && entry.roots.length === roots.length && entry.roots.every((r, idx) => r === roots[idx])
+          );
+          if (alreadySeen || seenAmbiguous.has(node)) continue;
+          seenAmbiguous.add(node);
+          ambiguousSignatures.push({ keyParts, roots });
+          results.push({ node, ...outcome });
+        }
+      }
+      return results;
+    }
+    const registry = Object.freeze({
+      register,
+      get,
+      has,
+      list,
+      detect,
+      detectAll
+    });
+    if (initialDrivers) {
+      for (const driver of initialDrivers) {
+        register(driver);
+      }
+    }
+    return registry;
+  }
+  function createDefaultRegistry() {
+    return createRegistry();
+  }
+
   // src/controls/index.js
   var scope = typeof globalThis !== "undefined" ? globalThis : self;
   var host = typeof self !== "undefined" ? self : scope;
   initCustomControls(host);
   initControlAdapters(host);
+  var defaultRegistry = createDefaultRegistry();
+  host.ResumeProControlRegistry = Object.freeze({
+    EVIDENCE_TIERS,
+    EVIDENCE_TIER_ORDER,
+    CONTROL_KINDS,
+    FAILURE_REASONS,
+    OPTIONAL_DRIVER_METHODS,
+    isElementNode,
+    isDisabledControl,
+    isForbiddenControl,
+    validateDriver,
+    validateDetection,
+    createRegistry,
+    createDefaultRegistry,
+    defaultRegistry
+  });
   if (host !== scope) {
     scope.ResumeProCustomControls = host.ResumeProCustomControls;
     scope.ResumeProControls = host.ResumeProControls;
+    scope.ResumeProControlRegistry = host.ResumeProControlRegistry;
   }
 })();
 
   try {
     if (typeof module === "object" && module && typeof module.exports === "object") {
-      module.exports = { customControls: scope.ResumeProCustomControls, controls: scope.ResumeProControls };
+      module.exports = {
+        customControls: scope.ResumeProCustomControls,
+        controls: scope.ResumeProControls,
+        registry: scope.ResumeProControlRegistry
+      };
     }
   } catch {
     // Accessing a cross-origin frame's properties throws SecurityError.

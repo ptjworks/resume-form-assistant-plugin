@@ -10,7 +10,11 @@ const outFile = fileURLToPath(new URL("../extension/controls-bundle.js", import.
 const footer = `
   try {
     if (typeof module === "object" && module && typeof module.exports === "object") {
-      module.exports = { customControls: scope.ResumeProCustomControls, controls: scope.ResumeProControls };
+      module.exports = {
+        customControls: scope.ResumeProCustomControls,
+        controls: scope.ResumeProControls,
+        registry: scope.ResumeProControlRegistry
+      };
     }
   } catch {
     // Accessing a cross-origin frame's properties throws SecurityError.
