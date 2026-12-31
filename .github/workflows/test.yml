@@ -107,6 +107,9 @@ jobs:
       - name: Check controls bundle
         run: npm run check:controls
 
+      - name: Check architecture boundaries
+        run: npm run check:arch
+
       - name: Check JavaScript syntax
         run: |
           set -euo pipefail

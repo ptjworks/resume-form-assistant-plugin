@@ -6,6 +6,7 @@
   "scripts": {
     "build:controls": "node scripts/build-controls.mjs",
     "check:controls": "node scripts/build-controls.mjs --check",
+    "check:arch": "node scripts/check-architecture.mjs",
     "gen:types": "node desktop/crates/protocol/js/gen-types.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.js",

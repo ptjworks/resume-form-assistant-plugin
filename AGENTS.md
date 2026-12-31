@@ -22,3 +22,15 @@ This covers every test that calls a real model: bench scripts, experiments, cali
 - Do not add a comparison model, switch models or rerun with a stronger model on your own.
 - When you hand model work to another agent or model, copy every rule in this section into its brief, not just the model list.
 - Check quota before each run with `GET https://opencode.ai/inference/go/v1/usage` (same key; it reports rolling, weekly and monthly usage). If weekly usage is at 90% or more, wait for the reset even with cheap models: the same quota pays for AI review on every repository. If the check fails or the weekly figure is missing, do not run.
+
+## Control-Layer Isolation & Anti-Overfitting Rules
+
+- **Library-scoped fixes only**: When fixing component library X, edit `src/controls/drivers/<X>.js` and add or update fixtures under `tests/fixtures/` or `tests/browser/`. Never widen shared regexes or heuristics in `src/controls/core/` or `src/controls/drivers/generic.js` to work around a single library's quirk.
+- **Strict no-growth ratchet on legacy monoliths**: Do not add new library logic to `src/controls/legacy/custom-controls.js` or `src/controls/legacy/control-adapters.js`. New control code must go into `src/controls/core/` or `src/controls/drivers/` (enforced by the +0 line-count ratchet in `npm run check:arch`).
+- **Negative cases for shared semantic rules**: Any shared regex or semantic rule change in `extension/ai-helpers.js` must include at least 2 negative ("looks similar, must NOT match") test cases in `tests/semantic-negative.test.js`.
+- **Required verification after editing `src/controls/**`**: Run all five checks before committing or opening/updating a PR:
+  1. `npm run build:controls`
+  2. `npm run check:controls`
+  3. `npm run check:arch`
+  4. `npm test`
+  5. `npm test --prefix tests/browser`
