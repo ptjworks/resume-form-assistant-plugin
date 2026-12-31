@@ -13,10 +13,8 @@
     '.ant-modal-wrap', '.ant-modal', '.ant-modal-confirm', '.ant-drawer-open',
     '.el-dialog__wrapper', '.el-overlay-dialog', '.el-message-box__wrapper'
   ].join(', ');
-  // #301 与 field-scan.js 一致的「至今」复选框词表及查找上限：结束时间日历不支持「至今」时自动联动同组唯一复选框。
-  const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
+  // #301 结束时间日历不支持「至今」时自动联动同组唯一复选框。
   const MAX_PRESENT_SCOPE_DEPTH = 8;
-  const PRESENT_DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-range-picker2, .next-range-picker2-trigger";
   const PRESENT_EXTRA_DATE_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker, .ant-calendar-picker, .ant-date-picker-period-month";
   const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
   const PRESENT_DATE_TYPES = new Set(['date', 'month', 'datetime-local', 'time', 'week']);
@@ -54,7 +52,12 @@
   const antdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
 
   function create(deps = {}) {
-    const helpers = deps.helpers || scope.ResumeProAIHelpers;
+    const helpers = deps.helpers || scope.ResumeProAIHelpers || (typeof require === 'function' ? require('./ai-helpers.js') : {});
+    const {
+      DATE_PICKER_SELECTOR = ':not(*)',
+      isPresentToggleText = () => false,
+      normalizeControlKind = kind => kind === 'date-picker' ? 'date' : kind === 'select' ? 'native-select' : kind
+    } = helpers;
     // #429 问性别的题，英文表单的选项只写 M、F：选项要等页面加载、点开才看得到时，worker 拿不到选项，给的是「男」「女」。
     // 按这时读到的选项再换一次（ai-helpers.js 的 controlChoiceValue：题目上下文取扫描时的对应关系 binding，只在问性别的字段上换）。
     const choiceIn = (ctx, options, value) => helpers?.controlChoiceValue ? helpers.controlChoiceValue(ctx.entry?.binding, options, value) : value;
@@ -92,8 +95,8 @@
         if (['date', 'month', 'datetime-local', 'time', 'week'].includes(el.type)) return 'date';
       }
       if (isA(el, 'HTMLTextAreaElement')) return 'textarea';
-      if (entry?.controlKind && !KINDS.has(entry.controlKind)) return 'unsupported';
-      if (entry?.controlKind) return entry.controlKind;
+      const kind = normalizeControlKind(entry?.controlKind);
+      if (kind) return KINDS.has(kind) ? kind : 'unsupported';
       if (entry?.pickerType) return 'date';
       if (isInput(el)) return 'text';
       return el?.isContentEditable ? 'contenteditable' : 'unsupported';
@@ -1162,19 +1165,19 @@
     }
     function isPresentCheckbox(el, scopeNode) {
       if (!isInput(el) || String(el.type || '').toLowerCase() !== 'checkbox') return false;
-      if ([el.getAttribute?.('aria-label'), el.getAttribute?.('title')].some(t => PRESENT_TOGGLE.test(squashText(t)))) return true;
+      if ([el.getAttribute?.('aria-label'), el.getAttribute?.('title')].some(isPresentToggleText)) return true;
       const wrapping = el.closest?.('label');
       if (wrapping) {
         const others = Array.from(wrapping.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter(c => c !== el && isRelevantControl(c));
         if (!others.length) {
           const labelText = squashText(wrapping.textContent);
-          if (labelText) return PRESENT_TOGGLE.test(labelText);
+          if (labelText) return isPresentToggleText(labelText);
         }
       }
       const explicitLabels = Array.from(el.labels || []).filter(lbl => lbl !== wrapping);
       if (explicitLabels.length) {
         const texts = explicitLabels.map(lbl => squashText(lbl.textContent)).filter(Boolean);
-        if (texts.length) return texts.some(text => PRESENT_TOGGLE.test(text));
+        if (texts.length) return texts.some(isPresentToggleText);
       }
       let node = el.parentElement;
       for (let d = 0; node && node !== scopeNode?.parentElement && d < 2; d += 1, node = node.parentElement) {
@@ -1182,17 +1185,17 @@
         const others = Array.from(node.querySelectorAll?.(PRESENT_CONTROL_SELECTOR) || []).filter(c => c !== el && isRelevantControl(c));
         if (others.length) break;
         const holderText = squashText(node.textContent);
-        if (holderText) return PRESENT_TOGGLE.test(holderText);
+        if (holderText) return isPresentToggleText(holderText);
       }
       for (const sib of [el.nextSibling, el.nextElementSibling]) {
         if (!sib) continue;
         if (sib.nodeType === 3) {
           const text = squashText(sib.data);
-          if (text) return PRESENT_TOGGLE.test(text);
+          if (text) return isPresentToggleText(text);
         } else if (sib.nodeType === 1) {
           if (sib.matches?.(PRESENT_CONTROL_SELECTOR) || sib.querySelector?.(PRESENT_CONTROL_SELECTOR)) break;
           const text = squashText(sib.textContent);
-          if (text) return PRESENT_TOGGLE.test(text);
+          if (text) return isPresentToggleText(text);
         }
       }
       return false;
@@ -1205,7 +1208,7 @@
         if (PRESENT_DATE_TYPES.has(type)) return true;
         if (!['text', 'search'].includes(type)) return false;
       }
-      if (el.closest?.(antd(el, PRESENT_DATE_PICKER_SELECTOR))
+      if (el.closest?.(antd(el, DATE_PICKER_SELECTOR))
         || el.closest?.(antd(el, PRESENT_EXTRA_DATE_SELECTOR))) return true;
       const ownHint = [el.getAttribute?.('placeholder'), el.getAttribute?.('aria-label'), el.getAttribute?.('name'), el.getAttribute?.('id')].filter(Boolean).join(' ');
       if (ownHint && PRESENT_DATE_HINT.test(ownHint) && !PRESENT_NON_DATE_HINT.test(ownHint)) return true;
@@ -1259,7 +1262,7 @@
             valid = false;
             break;
           }
-          const root = control.closest?.(antd(control, PRESENT_DATE_PICKER_SELECTOR))
+          const root = control.closest?.(antd(control, DATE_PICKER_SELECTOR))
             || control.closest?.(antd(control, PRESENT_EXTRA_DATE_SELECTOR))
             || control.closest?.('.phoenix-select')
             || (ctx.entry?.root?.contains?.(control) ? ctx.entry.root : control);

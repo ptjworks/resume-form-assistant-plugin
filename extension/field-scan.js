@@ -30,10 +30,11 @@
   // layui 的选项列表 dl 在组件根 .layui-form-select 里面（#301）。
   const POPUP_SELECTOR = "[role='listbox'], [role='tree'], [role='menu'], [role='option'], .layui-form-select > dl, hc-dialog[name='hc-super-selector']";
   const POPUP_TOKEN = /[-_](?:dropdown|popper|popover|popup)(?:[-_]?(?:menu|panel|content|wrapper|list|inner))?$|^(?:dropdown-menu|popper|popover)$/i;
-  // #301 简道云表单的日期框：.fx-form-datetime 里的 .x-datetime（类名不带 date-picker）。
-  // #785 Fusion（@alifd/next）的区间/月/年选择器类名不带 date-，单独列出以免落入 SELECT_TOKEN 的 picker 分支。
-  const FUSION_DATE_PICKER = ".next-date-picker, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-date-picker2, .next-range-picker2, .next-range-picker2-trigger";
-  const DATE_PICKER_SELECTOR = `.ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, ${FUSION_DATE_PICKER}`;
+  // 单独加载扫描器时，ai-helpers.js 可能在首次扫描后才就绪。
+  function getHelpers() {
+    return globalScope.ResumeProAIHelpers || (typeof require === "function" ? require("./ai-helpers.js") : null);
+  }
+  const datePickerSelector = () => getHelpers()?.DATE_PICKER_SELECTOR ?? ".ant-picker, .el-date-editor, [class*='date-picker']";
   const SELECT_TOKEN = /(?:^|[-_])(?:select|selector|cascader|combobox|combo|dropdown|autocomplete|treeselect|multiselect|picker)(?:$|[-_])/i;
   // #269 只有类名、没有别的信号时，只认明确是选择框的词（北森 phoenix-select、Moka sd-Select）；
   // autocomplete、combo 这类可能允许自由输入，picker 可能是日期；Tailwind 的 select-none 之类不是组件。
@@ -238,14 +239,15 @@
   // 没有布局（尺寸为 0）时不判断。
   function isOverlayInput(el, ctx) {
     if (el.tagName !== "INPUT" || !el.readOnly || !["text", "search"].includes(inputType(el))) return false;
-    if (el.closest(antdCss(el, DATE_PICKER_SELECTOR))) return false;
+    const selector = datePickerSelector();
+    if (el.closest(antdCss(el, selector))) return false;
     const r = el.getBoundingClientRect?.();
     if (!r || r.width <= 0 || r.height <= 0) return false;
     let container = el.parentElement;
     for (let depth = 0; container && depth < 3; depth += 1) container = container.parentElement;
     if (!container) return false;
     return Array.from(container.querySelectorAll("input")).some((other) => {
-      if (other === el || !ctx.isVisible(other) || !other.closest(antdCss(other, DATE_PICKER_SELECTOR))) return false;
+      if (other === el || !ctx.isVisible(other) || !other.closest(antdCss(other, selector))) return false;
       const o = other.getBoundingClientRect();
       return Math.abs(o.left - r.left) <= 4 && Math.abs(o.top - r.top) <= 4 && Math.abs(o.width - r.width) <= 6 && Math.abs(o.height - r.height) <= 6;
     });
@@ -366,10 +368,11 @@
       const root = el.closest(antdCss(el, ".ant-calendar-picker"));
       if (root && root !== ctx.body && componentInputs(root, ctx, 2)) return root;
     }
+    const selector = datePickerSelector();
     let best = null;
     let node = el.parentElement;
     for (let depth = 0; node && node !== ctx.body && depth < 5; depth += 1, node = node.parentElement) {
-      if (!node.matches(antdCss(node, DATE_PICKER_SELECTOR))) continue;
+      if (!node.matches(antdCss(node, selector))) continue;
       if (!componentInputs(node, ctx, 2)) break;
       best = node;
     }
@@ -396,7 +399,8 @@
     if (root.closest(antd) || root.matches(antd) || root.querySelector?.(antd)) return "antd";
     if (root.closest(".el-date-editor") || root.matches(".el-date-editor")) return "element";
     if (root.matches(".fx-form-datetime .x-datetime")) return "jiandaoyun";
-    if (root.matches(FUSION_DATE_PICKER) || root.closest(FUSION_DATE_PICKER)) return "fusion";
+    const fusion = getHelpers()?.FUSION_DATE_PICKER_SELECTOR;
+    if (fusion && root.closest(fusion)) return "fusion";
     return "generic";
   }
 
@@ -1084,7 +1088,7 @@
   // 题目自己写着证件类型（「证件类型及号码」）时，只有一个下拉才算数；有几个就分不清说的是哪一个，只看下拉自己。
   const ID_TYPE_PART = "证件类型";
   function asksIdType(control, title, cluster, ctx) {
-    const helpers = globalScope.ResumeProAIHelpers || (typeof require === "function" ? require("./ai-helpers.js") : null);
+    const helpers = getHelpers();
     if (!helpers) return false;
     // 独立表单项只补充「证件号码」下拉的提示，别的下拉不读框内文字。
     if (!cluster && helpers.inferFieldSemantic({ inputType: "select", label: title }) !== "id_number") return false;
@@ -1207,7 +1211,6 @@
     return labelEl && (isLabelLike(labelEl) || isHeadingLike(labelEl)) ? kind : `${kind}-text`;
   }
   const RANGE_SEPARATOR = /^(?:至|到|~|～|-|—|–|―|－|to)$/i;
-  const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
   // 年、月、日三档：认法、题目里的叫法。
   const DATE_UNITS = [[/^(?:年|年份|year)$/i, "年份"], [/^(?:月|月份|month)$/i, "月份"], [/^(?:日|号|day)$/i, "日"]];
   const MAX_DATE_SCOPE_DEPTH = 8;
@@ -1227,10 +1230,12 @@
   // 「至今」勾选：返回装着它和那两个字的外框（读题目时跳过），别的返回 null。
   function presentToggle(el) {
     if (inputType(el) !== "checkbox") return null;
+    const isPresentToggleText = getHelpers()?.isPresentToggleText;
+    if (!isPresentToggleText) return null;
     const holder = el.closest("label") || el.labels?.[0] || el.parentElement;
-    if (holder && PRESENT_TOGGLE.test(squash(holder.textContent))) return holder;
+    if (holder && isPresentToggleText(holder.textContent)) return holder;
     // 「至今」只写在勾选自己的 aria-label / title 上（外面没有字，或外框里还有题目）：只跳过勾选本身。
-    return [attr(el, "aria-label"), attr(el, "title")].some((text) => PRESENT_TOGGLE.test(squash(text))) ? el : null;
+    return [attr(el, "aria-label"), attr(el, "title")].some(isPresentToggleText) ? el : null;
   }
 
   // 往上找只装着日期控件（isMember）和「至今」勾选的最大一层。

@@ -652,6 +652,19 @@
     const children = Array.from(node.children);
     return children.some(child => child.tagName === 'MARK') && children.every(child => INLINE_TAGS.has(child.tagName) && !child.children.length);
   }
+  // 只拆「硕士 / Master」这样的双语标签。C/C++、N/A 等纯 ASCII 选项不可截断。
+  function splitBilingualSlashLabel(full) {
+    if (!full.includes('/')) return { text: full };
+    if (/^[\x20-\x7e]+$/.test(full)) return { text: full, asciiSlash: true };
+    const [first, ...rest] = full.split(/\s*\/\s*/);
+    const translation = rest.join('/');
+    return /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(translation)
+      ? { text: first, translation } : { text: full };
+  }
+  // 有些组件显示原文，有些只显示其中一种语言。data-value 可能是内部编号，不是标签。
+  function bilingualAlternatives(option) {
+    return option.translation ? [option.full, option.translation] : [];
+  }
   // 弹层里的条目：每个只含一段短文字的叶子，往上取到「只装着这一段文字」的最高一层当作可点的条目。
   function genericOptions(popup, h) {
     const hasText = node => Boolean(trim(node.textContent));
@@ -672,12 +685,9 @@
     }
     return items.map(node => {
       const full = trim(node.textContent);
-      // 中英双语的选项（「男/Male」）：按中文部分比，后半是纯英文时才拆。
-      const [first, ...rest] = full.split(/\s*\/\s*/);
-      const primary = rest.length && /^[\x20-\x7e]+$/.test(rest.join('/')) ? first : full;
       const disabled = node.getAttribute('aria-disabled') === 'true' || DISABLED_CLASS.test(String(node.getAttribute('class') || ''));
       const mark = optionMark(node, hasText, beside, popup);
-      return { node, target: mark || clickTarget(node, hasText), mark, text: primary, value: full, full, disabled };
+      return { node, target: mark || clickTarget(node, hasText), mark, ...splitBilingualSlashLabel(full), value: full, full, disabled };
     }).filter(option => !GENERIC_EMPTY.test(option.full) && !GENERIC_ACTION.test(option.full)
       && !option.node.closest('button, [role="button"], [class*="footer" i]'));
   }
@@ -814,8 +824,6 @@
     const items = Array.from(popup.querySelectorAll(UD_ITEM)).filter(node => h.visible(node) && trim(node.textContent));
     return items.map(node => {
       const full = trim(node.textContent);
-      const [first, ...rest] = full.split(/\s*\/\s*/);
-      const primary = rest.length && /[^\x00-\x7f]/.test(first) && /^[\x20-\x7e]+$/.test(rest.join('/')) ? first : full;
       const disabled = node.getAttribute('aria-disabled') === 'true'
         || DISABLED_CLASS.test(String(node.getAttribute('class') || ''))
         || Boolean(node.querySelector('input[disabled]'));
@@ -824,7 +832,7 @@
         node,
         target: clickTarget(label, el => Boolean(trim(el.textContent))),
         mark: null,
-        text: primary,
+        ...splitBilingualSlashLabel(full),
         value: node.getAttribute('data-value') ?? full,
         full,
         disabled
@@ -1148,11 +1156,18 @@
   // 另一种写法（#429，ai-helpers.js 的 OPTION_SYNONYMS）的一项，不靠「包含」去猜，几项都沾边也按没有匹配，好去搜索或滚着往下找。
   // 英语等级的同义项要读完当前列表或滚到底再核对，免得第一屏看不到另一个同义项。联想框见 sameOption。
   function match(list, value, helpers, partial = false, englishLevel = false, scanned = false) {
+    // 英文译名只按整段匹配，仍由同一套禁用、重名和不完整列表规则判定。点击和回读保留原选项。
+    const original = list;
+    if (list.some(option => option.translation)) {
+      const target = trim(value).toLowerCase();
+      list = list.map(option => option.translation?.toLowerCase() === target ? { ...option, text: option.translation } : option);
+    }
     const allowEnglishSynonyms = englishLevel && (!partial || scanned);
     const same = option => [option.value, option.text].some(text => trim(text) === trim(value)
       || (helpers.isSameOptionText ? helpers.isSameOptionText(text, value, allowEnglishSynonyms) : helpers.normalizeText(text) === helpers.normalizeText(value)));
     const index = helpers.findSelectOptionIndex(list, value, englishLevel);
-    if (partial && index >= 0 && !same(list[index])) return { reason: 'no_option_match' };
+    // 列表完整时也不能靠包含匹配把 C 选成 C/C++。
+    if (index >= 0 && (partial || list[index].asciiSlash) && !same(list[index])) return { reason: 'no_option_match' };
     if (index < 0) {
       if (allowEnglishSynonyms && list.filter(option => !helpers.isPlaceholderOption(option) && same(option)).length > 1) {
         return { reason: 'ambiguous_option' };
@@ -1168,13 +1183,13 @@
       const normalized = option => [option.value, option.text].some(text => helpers.normalizeText(text) === helpers.normalizeText(value));
       if ((exact(list[index]) && exact(list[another])) || (!exact(list[index]) && normalized(list[index]) && normalized(list[another]))) return { reason: 'ambiguous_option' };
     }
-    return { option: list[index] };
+    return { option: original[index] };
   }
   // 联想框的建议（#301，网页先给出的和插件打字后的都是）：只认和要填的字相同的一项。逐字相同（去掉首尾空白）优先，
   // 没有再看归一化后相同（大小写、空格、括号）；包含、被包含都不算（要填「北京大学」，不选「北京大学医学部」）。
   function sameOption(list, value, helpers) {
     const usable = list.filter(option => !option.disabled);
-    const texts = option => [option.text, option.value, option.full].filter(text => text != null).map(String);
+    const texts = option => [option.text, option.value, option.full, option.translation].filter(text => text != null).map(String);
     const exact = usable.filter(option => texts(option).some(text => trim(text) === trim(value)));
     const pool = exact.length ? exact : usable.filter(option => texts(option).some(text => helpers.normalizeText(text) === helpers.normalizeText(value)));
     return pool.length === 1 ? { option: pool[0] } : { reason: pool.length > 1 ? 'ambiguous_option' : 'no_option_match' };
@@ -1196,7 +1211,11 @@
   // #269 日历（北森 phoenix-date-picker、Element el-date-picker 等）：认弹层里写着「2026年」「10月」的年月标题、
   // 年/月/日格子和左右翻页按钮，按 年 → 月 → 日 逐级点；日历自带能打字的日期框时先直接输入。
   // 资料只有年月、日历要选到日时选 1 号，并告诉宿主（dayDefaulted），结果里写明。
-  const PRESENT = /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i;
+  function isPresentDate(text) {
+    const value = trim(text);
+    // 隔离加载时也要认出日历自带的「至今」，与 ai-helpers.js 的日期值词表一致。
+    return scope.ResumeProAIHelpers?.isPresentDate?.(value) ?? /^(?:至今|至今在读|今|现在|present|now|till now|to date)$/i.test(value);
+  }
   const CN_MONTHS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
   const YEAR_RANGE = /^\d{4}(?:\s*年)?\s*[-–~至]\s*\d{4}(?:\s*年)?$/;
   const OTHER_MONTH = /(?:prev|last|next|other|pre)[-_]?month|disabled|outside|out-of/i;
@@ -1520,7 +1539,7 @@
     };
     const want = [];
     want[own] = month(raw, own);
-    if (!want[own]) return { reason: PRESENT.test(trim(h.helpers.rangeDateValue?.(String(raw ?? ''), part(own)) ?? raw)) ? 'no_option_match' : 'invalid_date' };
+    if (!want[own]) return { reason: isPresentDate(h.helpers.rangeDateValue?.(String(raw ?? ''), part(own)) ?? raw) ? 'no_option_match' : 'invalid_date' };
     // 另一头这次也要填（宿主把它的值一起交来）就接着选；网站选完开始会自动打开结束的面板。
     const partner = ctx.options.range?.entry?.root === root ? ctx.options.range : null;
     want[other] = partner?.value != null ? month(partner.value, other) : month(raw, other) !== want[own] ? month(raw, other) : '';
@@ -1576,13 +1595,13 @@
 
   async function pickPresent(ctx, h, layer, info) {
     // 日历里自带「至今」选项（勾选框或按钮）才点；没有就交还，由页面上单独的「至今」勾选题去填。
-    const marks = Array.from(layer.querySelectorAll('*')).filter(el => h.visible(el) && PRESENT.test(trim(el.textContent))
-      && !Array.from(el.children).some(child => PRESENT.test(trim(child.textContent))));
+    const marks = Array.from(layer.querySelectorAll('*')).filter(el => h.visible(el) && isPresentDate(el.textContent)
+      && !Array.from(el.children).some(child => isPresentDate(child.textContent)));
     if (marks.length !== 1) return { reason: 'no_option_match' };
     const target = marks[0].closest('label') || marks[0];
     const reason = h.click(optionTarget(target), ctx, true); if (reason) return { reason };
-    const accepted = () => info.library === 'boss-date' ? PRESENT.test(trim(info.el.value)) && (!layer.isConnected || !h.visible(layer))
-      : (selectedTexts(info) || []).some(text => PRESENT.test(trim(text))) || isChecked(target);
+    const accepted = () => info.library === 'boss-date' ? isPresentDate(info.el.value) && (!layer.isConnected || !h.visible(layer))
+      : (selectedTexts(info) || []).some(isPresentDate) || isChecked(target);
     const done = await h.waitUntil(ctx, info.el.ownerDocument.documentElement, accepted, Boolean);
     return done.reason ? { reason: done.reason === 'verification_timeout' ? 'selection_not_committed' : done.reason } : { accepted };
   }
@@ -1601,7 +1620,7 @@
     };
     // 一段起止（「2019.09-2023.06」）：题目写明开始还是结束时取那一头，别的照旧按日期不对报。
     raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
-    if (PRESENT.test(trim(raw))) return pickPresent(ctx, h, layer, info);
+    if (isPresentDate(raw)) return pickPresent(ctx, h, layer, info);
     const target = dateTarget(raw, h.helpers);
     if (!target || target.y < 1900 || target.y > 2100) return { reason: 'invalid_date' };
     // 日历打开有动画（Element 从 0 放大）：格子显示出来才看得出是选日、选月还是选年。
@@ -1860,7 +1879,7 @@
   async function pickFusionDate(ctx, raw, h) {
     const el = ctx.el, doc = el.ownerDocument, root = ctx.entry.root;
     raw = h.helpers.rangeDateValue?.(raw, dateHint(ctx)) ?? raw;
-    if (PRESENT.test(trim(raw))) return { reason: 'no_option_match' };
+    if (isPresentDate(raw)) return { reason: 'no_option_match' };
     const target = dateTarget(raw, h.helpers);
     if (!target || target.y < 1900 || target.y > 2100) return { reason: 'invalid_date' };
     const info = { el, root, library: 'fusion', before: ctx.popupsBeforeFocus || shownLayers(doc, h.visible) };
@@ -2188,7 +2207,7 @@
     if (info.library === 'yui') return await pickYui(ctx, desired[0], h, info, state);
     // 日期（带月份的值、「至今」，或宿主按日期控件交来的）：只在点开的是日历时操作，见 pickDate。
     const dateWanted = info.library === 'generic' && !info.cascade
-      && (ctx.kind === 'date' || DATE_VALUE.test(desired[0]) || PRESENT.test(desired[0]));
+      && (ctx.kind === 'date' || DATE_VALUE.test(desired[0]) || isPresentDate(desired[0]));
     // 英文月份名的日期（「Sep 2023」，一段起止看开头那个）也可能就是列表里的一项，所以不算进 dateWanted（PR #645 审查）：
     // 只用来找日历、点开的确实是日历时交给 pickDate；已显示的核对、打字搜索、按文字匹配列表照旧。
     const firstDate = h.helpers.rangeDateParts?.(desired[0])?.[0] ?? desired[0];
@@ -2509,6 +2528,7 @@
     const noSuggestions = list => info.freeText && !list.length && collapsed() && (!popup.isConnected || !h.visible(popup))
       && Date.now() - typedAt >= FREE_TEXT_SETTLE_MS;
     const chosenLabels = [], chosenValues = [];
+    let singleAlternatives = [];
     const bossBefore = info.library === 'boss' && !info.cascade ? bossValueInput(info)?.value : null;
     // 联想框（#299、#404 51job）不标出选中状态：点了建议（只会是同名的一项，见 pick）、框里换成这一项、建议框也收起了就算选上。
     // 之后的核对只看框里的字：插件打字引起的建议晚到时建议框会再弹出来。失焦后留不留得住由宿主核对，页面没收下的失焦时会还原。
@@ -2548,10 +2568,13 @@
       const hidden = info.library === 'aria' && info.el.tagName === 'INPUT' && (!info.el.readOnly || info.requireCommitSignal)
         ? info.root.querySelectorAll('input[type="hidden"]') : [];
       const explicitLabel = trim(info.combo.getAttribute('aria-valuetext'));
-      const expected = hidden.length === 1 && !explicitLabel ? chosenValues : chosenLabels;
-      // 通用路径：组件里可能显示整段（「男/Male」）也可能只显示中文部分，两种都认，别的都不算。
-      const same = (value, index) => [expected[index], ...(info.library === 'generic' ? [chosenValues[index]] : [])]
-        .some(text => h.helpers.normalizeText(value) === h.helpers.normalizeText(text));
+      // 只在核对显示文字时接受双语标签，隐藏框仍须与选项值一致。
+      const same = (value, index) => {
+        const expected = hidden.length === 1 && !explicitLabel
+          ? [chosenValues[index]] : [chosenLabels[index], ...singleAlternatives];
+        if (info.library === 'generic') expected.push(chosenValues[index]);
+        return expected.some(text => h.helpers.normalizeText(value) === h.helpers.normalizeText(text));
+      };
       if (!values.every(same)) return false;
       // 在下拉自己的输入框里打过字：框里的字可能只是搜索词。弹层收起来了才算真选上。
       if (info.library === 'generic' && state.searchInput && info.root.contains(state.searchInput)
@@ -2932,7 +2955,7 @@
       const sameName = list => {
         if (mainland !== undefined) return Boolean(country(list).option);
         const value = wanted(list);
-        return list.some(option => !option.disabled && [option.text, option.value].some(text => sameText(text, value)));
+        return list.some(option => !option.disabled && [option.text, option.value, option.translation].some(text => text != null && sameText(text, value)));
       };
       // 联想框打字后的建议里没有同名的一项：停住一阵再算没有（见 FREE_TEXT_STEADY_MS），不用等满。
       const typedSettled = since => info.freeText && Date.now() - since >= FREE_TEXT_STEADY_MS && Date.now() - typedAt >= FREE_TEXT_SETTLE_MS;
@@ -3073,6 +3096,7 @@
       if (reason) return { reason };
       chosenLabels.push(latest.option.text);
       chosenValues.push(String(latest.option.value));
+      if (!info.cascade) singleAlternatives = bilingualAlternatives(latest.option);
       if (elementRadio) break;
       if (region) regionAt = repeatMunicipality ? 0 : latest.next;
       if (info.cascade && (region ? regionAt < region.path.length : level < desired.length - 1)) {
@@ -3381,11 +3405,16 @@
         const reason = h.click(option.target || option.node, ctx, true); if (reason) return fail({ reason });
         state.activated = true;
       }
-      if (!chosen.some(label => norm(label) === norm(option.text))) chosen.push(option.text);
+      const labels = [option.text, ...bilingualAlternatives(option)].map(norm);
       // 选上以后标签折起来了（maxTagCount、collapse-tags）：读不全，没法核对，按控件暂不支持报。
-      const shown = await h.waitUntil(ctx, doc.documentElement, () => multiTags(info), list => list === null || list.some(tag => norm(tag.text) === norm(option.text)));
+      const shown = await h.waitUntil(ctx, doc.documentElement, () => {
+        const list = multiTags(info);
+        return list && list.find(tag => labels.includes(norm(tag.text)));
+      }, tag => tag !== undefined);
       if (shown.reason) return fail({ reason: shown.reason === 'verification_timeout' ? 'selection_not_committed' : shown.reason });
       if (shown.value === null) return fail({ reason: 'unsupported_control' });
+      // 保留实际提交的标签，避免清理多余项时误删双语标签。
+      if (!chosen.some(label => norm(label) === norm(shown.value.text))) chosen.push(shown.value.text);
       // 搜过的：下一项从整张列表找。
       clearSearch();
     }

@@ -251,7 +251,27 @@
     });
   }
 
+  // 扫描和填写必须认同一组日期框和「至今」开关。开关文字与日期值（isPresentDate）各有自己的词表。
+  const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
+  function isPresentToggleText(text) {
+    return PRESENT_TOGGLE.test(String(text ?? "").replace(/\s+/g, " ").trim());
+  }
+
+  // #785 Fusion 月、年和区间选择器类名不带 date-，#301 简道云的 .x-datetime 也要单独列出。
+  const FUSION_DATE_PICKER_SELECTOR = ".next-date-picker, .next-month-picker, .next-year-picker, .next-range-picker, .next-range-picker-trigger, .next-date-picker2, .next-range-picker2, .next-range-picker2-trigger";
+  const DATE_PICKER_SELECTOR = ".ant-picker, .el-date-editor, [class*='date-picker'], [class*='datepicker'], [class*='DatePicker'], [class*='date-editor'], [class*='date-range-picker'], .fx-form-datetime .x-datetime, " + FUSION_DATE_PICKER_SELECTOR;
+
+  // 扫描结果保留原来的控件名，只在进入填写层时转换。
+  function normalizeControlKind(kind) {
+    return kind === "date-picker" ? "date" : kind === "select" ? "native-select" : kind;
+  }
+
   const helpers = {
+    PRESENT_TOGGLE,
+    isPresentToggleText,
+    FUSION_DATE_PICKER_SELECTOR,
+    DATE_PICKER_SELECTOR,
+    normalizeControlKind,
     normalizeText,
     inferFieldSemantic,
     idNumberInfo,
@@ -2519,12 +2539,11 @@
       || [field.name, field.idAttr].some(text => CONSENT.test(normalizeText(text)));
   }
 
-  const PRESENT_TOGGLE = /^(?:至今|至今在读|至今在职|现在|今|在读|在职|仍在职|present|current|till now|until now|to date)$/i;
   // 匹配和校验都按同一规则判断能否换成开关状态，实际写入仍只收布尔值。
   function checkboxValue(field, value) {
     if (field?.inputType !== "checkbox" || isConsentCheckbox(field)) return "";
     if (isCheckboxBoolean(value)) return String(value).trim();
-    if (![field.label, field.ariaLabel].some(text => PRESENT_TOGGLE.test(String(text ?? "").trim()))) return "";
+    if (![field.label, field.ariaLabel].some(isPresentToggleText)) return "";
     if (typeof value !== "string") return "";
     const end = rangeDateParts(value)?.[1] || toHalfWidth(value).trim();
     if (isPresentDate(end)) return "true";
