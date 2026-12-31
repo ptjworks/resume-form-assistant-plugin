@@ -11,6 +11,7 @@ const deep = require("../extension/deep-analysis.js");
 const outlineApi = require("../extension/page-outline.js");
 const recipes = require("../extension/page-recipe.js");
 const { loadHighlightHelpers, fakeFieldScan } = require("./helpers/content-harness.js");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => {
@@ -934,13 +935,7 @@ function buildJsdomFollowOnPage({ html, regularFill, analyze, deepFill, fallback
   };
   w.__RESUME_PRO_TEST__ = true;
 
-  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
-  const scripts = manifest.content_scripts[0].js.filter((file) => file !== "webmail.js");
-  const ctx = dom.getInternalVMContext();
-  for (const file of scripts) {
-    const src = fs.readFileSync(path.join(__dirname, "..", "extension", file), "utf8");
-    new vm.Script(src, { filename: file }).runInContext(ctx);
-  }
+  loadExtensionScripts(dom, { exclude: ["webmail.js"] });
   w.ResumeProHighlightTest.setTextCommitWaitMs(0);
 
   const panel = (message) => new Promise((resolve) => {

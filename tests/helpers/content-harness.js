@@ -1,8 +1,6 @@
 // The content script in a vm with just enough DOM and chrome.* for its tested paths.
 // Shared by fill-highlight.test.js and sidepanel-repeat.test.js.
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const { loadControlAdapters, loadExtensionScripts } = require("./load-extension.js");
 
 // 填写流程测试用的扫描替身：假 DOM 没有树结构，每个表单控件按旧规则各算一个字段（单选按 name 合并）。
 // 真实的扫描、取名和跳过规则在 field-scan.test.js 里用 jsdom 测。
@@ -304,12 +302,11 @@ function loadHighlightHelpers(options = {}) {
   };
   window.clearInterval = window.clearTimeout;
 
-  const contentJs = fs.readFileSync(path.join(__dirname, "..", "..", "extension", "content.js"), "utf8");
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "boss-campus.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "extension", "control-adapters.js"), "utf8"), context);
+  loadControlAdapters(context);
   // 假 DOM 造不出真实日历：需要时用替身代替控件层，只测 content.js 怎么用它的结果。
   if (options.controls) context.self.ResumeProControls = options.controls;
-  vm.runInNewContext(contentJs, context);
+  if (options.customControls !== undefined) context.self.ResumeProCustomControls = options.customControls;
+  loadExtensionScripts(context, { scripts: ["content.js"] });
   context.self.ResumeProHighlightTest.setTextCommitWaitMs(0);
   const helpers = context.self.ResumeProHighlightTest;
   const setCurrentStore = helpers.setCurrentStore;

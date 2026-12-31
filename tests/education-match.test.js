@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 const scanner = require('../extension/field-scan.js');
 const helpers = require('../extension/ai-helpers.js');
+const { loadControlStack } = require('./helpers/load-extension.js');
 
 const NO_PICK = Symbol('undefined');
 test('educationChoice picks the one option that stands for the level, and says why not otherwise', () => {
@@ -91,7 +92,7 @@ function load(control, label = '学历') {
   const dom = new JSDOM(`<form><div class="ant-form-item"><div class="ant-form-item-label"><label title="${label}">${label}</label></div>
     <div class="ant-form-item-control">${control}</div></div></form>`, { runScripts: 'outside-only' });
   const w = dom.window;
-  for (const file of ['ai-helpers.js', 'boss-campus.js', 'custom-controls.js', 'control-adapters.js']) w.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
   const found = scanner.scanPage(w.document, { isVisible: visible }).controls.find(item => item.label === label);
   assert.ok(found, `scanned ${label}`);

@@ -8,9 +8,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { JSDOM } = require("jsdom");
 const SLOTS = require("../extension/upload-slots.js");
-
-const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const within = (promise, ms = 10000) => Promise.race([promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error("still waiting")), ms).unref())]);
@@ -114,7 +112,7 @@ function fillPage(t, body, answers, options = {}) {
       onChanged: { addListener() {} }
     }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const helpers = w.ResumeProHighlightTest;
   helpers.setTextCommitWaitMs(0);
   const ui = {
@@ -332,7 +330,7 @@ async function uploadPage(t, body) {
       onChanged: { addListener() {} }
     }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const ui = {
     status: { textContent: "", className: "" },
     diag: { value: "" },

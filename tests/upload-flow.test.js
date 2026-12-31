@@ -10,9 +10,9 @@ const crypto = require("node:crypto");
 const { JSDOM } = require("jsdom");
 const SLOTS = require("../extension/upload-slots.js");
 const { refsFor } = require("./helpers/ai-refs.js");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 const within = (promise, ms = 20000) => Promise.race([promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error("still waiting")), ms).unref())]);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -198,7 +198,7 @@ async function page(t, body, { url = "https://app.mokahr.com/campus_apply/exampl
       session: { get: async () => ({}), set: async (value) => { seen.stored.push(JSON.stringify(value)); } }, onChanged: { addListener() {} } }
   };
   // skip 里的内容脚本不加载（看它没加载上时会怎样）。
-  for (const file of SCRIPTS.filter((name) => !skip.includes(name))) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w, { exclude: skip });
   const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null },
     hint: { hidden: true, textContent: "" }, fill: { disabled: false, textContent: "一键 AI 填写" } };
   ui.status.classList = { contains: (name) => String(ui.status.className).split(/\s+/).includes(name) };

@@ -7,6 +7,7 @@ const path = require("node:path");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
 const helpers = require("../extension/ai-helpers.js");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 const isVisible = (el) => !el.closest("[hidden], [style*='display: none'], [style*='display:none']");
 const ELEMENT_PLUS = fs.readFileSync(path.join(__dirname, "fixtures", "field-scan", "element-plus-id-type.html"), "utf8");
@@ -45,9 +46,7 @@ test("ID numbers G: separate Element Plus and antd items use the drawn type prom
     assert.ok(scanner.isBindingCurrent(type, doc, { isVisible }));
     const shown = type.root.querySelector(".el-select__placeholder, .ant-select-selection-placeholder");
     const w = doc.defaultView;
-    for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
-      w.eval(fs.readFileSync(path.join(__dirname, "..", "extension", file), "utf8"));
-    }
+    loadControlStack(w);
     const ant = select === antd;
     const popup = doc.createElement("div");
     popup.className = ant ? "ant-select-dropdown" : "el-select__popper";

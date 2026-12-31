@@ -36,6 +36,16 @@ test("大纲缓存键：只看生成大纲的代码、jsdom 版本和语料；�
   assert.deepEqual(outline.resumeFieldsFor(resume), templateProfileFields(resume));
   const root = path.join(__dirname, "..");
   for (const file of outline.OUTLINE_FILES) assert.ok(fs.existsSync(path.join(root, file)), file);
+  assert.ok(outline.OUTLINE_FILES.includes("extension/antd-prefix.js"), "antd-prefix.js 影响 field-scan/page-outline，必须进大纲缓存键");
+  const codeHashBefore = outline.outlineCodeHash({ refresh: true });
+  const codeHashMutated = outline.outlineCodeHash({
+    refresh: true,
+    readFile: (file, encoding) => {
+      const content = fs.readFileSync(file, encoding);
+      return file.endsWith(path.join("extension", "antd-prefix.js")) ? `${content}\n// mutated` : content;
+    }
+  });
+  assert.notEqual(codeHashMutated, codeHashBefore, "改动 extension/antd-prefix.js 必须改变 outlineCodeHash");
   assert.ok(!outline.OUTLINE_FILES.some((file) => /content\.js|ai-worker\.js|desktop\//.test(file)), "别的产品代码不进键");
   assert.match(outline.jsdomVersion(), /^\d+\.\d+\.\d+$/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deep-outline-key-"));

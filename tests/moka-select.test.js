@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
 const { loadHighlightHelpers, fakeFieldScan } = require("./helpers/content-harness");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 const FRAME = (placeholder, frameClass = "select_info no-adaptive-tooltip") => `<div class="sd-Dropdown-container-1CigZ" style="width: 100%;">
   <label class="sd-Input-container-2S_vM sd-Select-container-1Eq4x ${frameClass} sd-Input-lg-3X8ma" style="width: 100%;"><span class="sd-Input-display-value-RwqDy sd-Input-display-value-spacing-2BKCS"></span><input type="text" class="sd-Input-input-10L0t sd-Input-common-input-1XimE sd-Input-has-addon-3djHe" placeholder="${placeholder}" autocomplete="nope" maxlength="-1" value=""><span class="sd-Input-addon-1Dv-z sd-Select-addon-26oV3"><div class="sd-Input-shadow-2mn0F"></div><span class="sd-Icon-container-1EGHG sd-Icon-iconcaretDown-juEqC sd-Select-icon-Bs6XN"></span></span></label><span></span></div>`;
@@ -28,7 +29,7 @@ const RANGE = `<div class="apply-field-Q2iJ7AtQGX date_info-nCj8tT_zjw apply-fil
 function load(body) {
   const dom = new JSDOM(`<form><div class="apply-fields">${NAME_ROW}${body}</div></form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   // 槽位、弹层都算看得见：写入前复查不能靠真机上槽位宽 0 才看不见弹层。
   const isVisible = (el) => !el.closest("[hidden]");
   const api = w.ResumeProControls.create({ timeoutMs: 300, settleMs: 35, isVisible });

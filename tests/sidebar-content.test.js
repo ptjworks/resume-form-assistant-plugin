@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
+const { loadControlAdapters } = require("./helpers/load-extension.js");
 
 const SIDEBAR_ID = "resume-pro-sidebar";
 const SIDEBAR_WIDTH = 280;
@@ -189,11 +189,7 @@ function loadContentScript({ width = 1200, height = 900, desktopReply = null } =
   context.self.window = window;
   context.window.document = document;
 
-  const root = path.join(__dirname, "..", "extension");
-  vm.runInNewContext(fs.readFileSync(path.join(root, "sidebar-state.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(root, "boss-campus.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(root, "control-adapters.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), context);
+  loadControlAdapters(context, { extra: ["sidebar-state.js", "content.js"] });
 
   const hooks = context.self.ResumeProHighlightTest;
   hooks.setShadowRoot(shadowRoot);

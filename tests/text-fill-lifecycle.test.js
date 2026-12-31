@@ -1,8 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const { loadControlAdapters } = require("./helpers/load-extension.js");
 
 class DomEvent {
   constructor(type, init = {}) {
@@ -175,9 +173,7 @@ function createHarness({ inputEvent = true, labelFor = null } = {}) {
   if (labelFor) context.self.ResumeProFieldScan = { labelForElement: labelFor };
   context.globalThis = context;
   context.window.document = document;
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "extension", "boss-campus.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "extension", "control-adapters.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "extension", "content.js"), "utf8"), context);
+  loadControlAdapters(context, { extra: ["content.js"] });
   return {
     setElementValue: context.self.ResumeProHighlightTest.setElementValue,
     reason: context.self.ResumeProHighlightTest.textFillFailureReason,

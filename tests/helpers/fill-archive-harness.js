@@ -6,6 +6,7 @@
 // chrome.tabs.sendMessage, and both reach the worker with chrome.runtime.sendMessage.
 // Nothing between them is mocked except the native host and the DOM.
 const fs = require("node:fs");
+const { loadControlAdapters } = require("./load-extension.js");
 const path = require("node:path");
 const vm = require("node:vm");
 const nodeCrypto = require("node:crypto");
@@ -239,10 +240,7 @@ function createPage({ worker, job, href = "https://jobs.example.test/apply" }) {
   context.globalThis = context;
   context.self.window = window;
   window.document = document;
-  vm.runInNewContext(fs.readFileSync(path.join(root, "sidebar-state.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(root, "boss-campus.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(root, "control-adapters.js"), "utf8"), context);
-  vm.runInNewContext(fs.readFileSync(path.join(root, "content.js"), "utf8"), context);
+  loadControlAdapters(context, { extra: ["sidebar-state.js", "content.js"] });
   const hooks = context.self.ResumeProHighlightTest;
   hooks.setShadowRoot(shadowRoot);
   hooks.setStartupState("ready");

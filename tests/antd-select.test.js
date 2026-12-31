@@ -8,13 +8,14 @@ const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 const scanner = require('../extension/field-scan.js');
 const antd6 = require('./helpers/antd6-select.js');
+const { loadControlStack } = require('./helpers/load-extension.js');
 
 const visible = el => !el.closest('[hidden]');
 function load(label, control) {
   const dom = new JSDOM(`<form><div class="ant-form-item"><div class="ant-form-item-label"><label title="${label}">${label}</label></div>
     <div class="ant-form-item-control">${control}</div></div></form>`, { runScripts: 'outside-only' });
   const w = dom.window;
-  for (const file of ['ai-helpers.js', 'boss-campus.js', 'custom-controls.js', 'control-adapters.js']) w.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
   const found = scanner.scanPage(w.document, { isVisible: visible }).controls.find(item => item.label === label);
   assert.ok(found, `scanned ${label}`);
@@ -607,9 +608,7 @@ test('#783 AntD 3 searchField nationality combobox with custom atsx- prefix sear
         </div>
       </div></div></div></form>`, { runScripts: 'outside-only' });
     const w = dom.window;
-    for (const file of ['antd-prefix.js', 'ai-helpers.js', 'boss-campus.js', 'custom-controls.js', 'control-adapters.js', 'field-scan.js']) {
-      w.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
-    }
+    loadControlStack(w, { extra: ['field-scan.js'] });
     const doc = w.document;
     const isShown = (el) => {
       for (let node = el; node && node.nodeType === 1; node = node.parentElement) {

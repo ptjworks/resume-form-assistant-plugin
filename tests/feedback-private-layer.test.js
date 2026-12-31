@@ -8,9 +8,9 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
 const core = require("../extension/feedback-core.js");
+const { loadControlStack, loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 const ORIGIN = "chrome-extension://test-extension/";
 
 function layout(w) {
@@ -57,8 +57,7 @@ function page(t, { body, resume = {}, groups = null, ai, setup, agreed = true, f
       : {}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  const context = dom.getInternalVMContext();
-  for (const file of SCRIPTS) new vm.Script(fs.readFileSync(path.join(ROOT, file), "utf8"), { filename: ORIGIN + file }).runInContext(context);
+  loadExtensionScripts(dom, { prefixOrigin: ORIGIN });
   const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null },
     fill: { disabled: false, textContent: "" } };
   const parts = { "#resume-pro-status": ui.status, "#resume-pro-diagnostics": { hidden: true, open: false },
@@ -268,8 +267,7 @@ test("私有层发送前再查一遍：只收字符串，换上自己的首行�
 
 test("组件库的大版本只看类名：antd 3/4/5/6，Element UI 和 Element Plus；认不出就不报", () => {
   const w = new JSDOM("<!doctype html><body></body>", { runScripts: "outside-only" }).window;
-  w.eval(fs.readFileSync(path.join(ROOT, "boss-campus.js"), "utf8"));
-  w.eval(fs.readFileSync(path.join(ROOT, "custom-controls.js"), "utf8"));
+  loadControlStack(w);
   const version = (html) => {
     w.document.body.innerHTML = html;
     const root = w.document.body.firstElementChild;

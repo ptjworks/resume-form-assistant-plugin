@@ -5,12 +5,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 // 宿主替身：文本框按 content.js 的 runTextLifecycle 写（聚焦、写值、input、change、失焦），核对比较框里的字。
 function load(html, options = {}) {
   const dom = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
   const visible = (el) => {
     for (let node = el; node && node.nodeType === 1; node = node.parentElement) {

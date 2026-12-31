@@ -11,6 +11,7 @@ const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
 const { selectItem, wireSelect, wireRegion } = require("./helpers/beisen-form.js");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 require("../extension/region-data.js");
 const R = globalThis.ResumeProRegions;
@@ -91,7 +92,7 @@ test("region data: 34 provincial divisions, the statistics cities, and no towns 
 function load(html) {
   const dom = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "region-data.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: (el) => !el.closest("[hidden]") });
   return { w, doc: w.document, api };
 }

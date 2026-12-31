@@ -10,9 +10,9 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
 const { refsFor } = require("./helpers/ai-refs.js");
+const { loadControlStack, loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 const within = (promise, ms = 15000) => Promise.race([promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error("the fill is still waiting")), ms).unref())]);
 const lineOf = (report, key) => (report.match(new RegExp(`^${key}: (.*)$`, "m")) || [])[1];
@@ -106,7 +106,7 @@ function page(t, { custom = [], endShown = "", rebuild = false, extra = "" } = {
     storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
 
   // Element 式的区间：一聚焦、一点就打开日历；框里的字 change 时收下，两头都收下了才提交；回车收起（要等 Vue 处理完改动）。
   const doc = w.document;
@@ -307,7 +307,7 @@ test("#785 Fusion RangePicker fills both ends via panel inputs and footer confir
     storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
 
   const doc = w.document;
   const triggerInputs = Array.from(doc.querySelectorAll(".next-range-picker-trigger-input input"));
@@ -392,9 +392,7 @@ test("#785 Fusion DatePicker (panel input) and MonthPicker (calendar grid) fill 
   const w = dom.window;
   t.after(() => w.close());
   layout(w);
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
-    w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
-  }
+  loadControlStack(w);
   const scanner = require("../extension/field-scan.js");
   const visible = (el) => !el.closest("[hidden]");
   const api = w.ResumeProControls.create({ timeoutMs: 300, settleMs: 35, isVisible: visible });
@@ -481,9 +479,7 @@ test("#785 real @alifd/next RangePicker (.next-range-picker-body + active input 
   const w = dom.window;
   t.after(() => w.close());
   layout(w);
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
-    w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
-  }
+  loadControlStack(w);
   const scanner = require("../extension/field-scan.js");
   const visible = (el) => !el.closest("[hidden]");
   const api = w.ResumeProControls.create({ timeoutMs: 400, settleMs: 35, isVisible: visible });
@@ -629,9 +625,7 @@ test("#785 Fusion DatePicker2/Calendar2 prev/next buttons, RangePicker2 scan+fil
   const w = dom.window;
   t.after(() => w.close());
   layout(w);
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
-    w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
-  }
+  loadControlStack(w);
   const scanner = require("../extension/field-scan.js");
   const visible = (el) => !el.closest("[hidden]");
   const api = w.ResumeProControls.create({ timeoutMs: 400, settleMs: 35, isVisible: visible });

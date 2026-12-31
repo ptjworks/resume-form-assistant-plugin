@@ -7,11 +7,12 @@ const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
 const { ETHNIC, selectItem, wireSelect } = require("./helpers/beisen-form.js");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 function load(html, timeoutMs = 200) {
   const dom = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "region-data.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs, settleMs: 35, isVisible: (el) => !el.closest("[hidden]") });
   return { w, doc: w.document, api };
 }

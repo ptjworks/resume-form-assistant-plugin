@@ -7,9 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
-
-const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
+const { loadControlStack, loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const visible = (el) => {
   if (!el || el.hidden) return false;
@@ -25,9 +23,7 @@ function loadAdapter(t, html, options = {}) {
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { runScripts: "outside-only" });
   const w = dom.window;
   t.after(() => w.close());
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
-    w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
-  }
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 300, settleMs: 35, isVisible: visible, ...options });
   return { w, doc: w.document, api };
 }
@@ -160,7 +156,7 @@ function loadPage(t, body, { resume = [], answerFn = null, confirm = true } = {}
       onChanged: { addListener() {} }
     }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const ui = {
     status: { textContent: "", className: "" },
     diag: { value: "" },

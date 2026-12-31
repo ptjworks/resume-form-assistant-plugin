@@ -106,29 +106,17 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
-          node --check extension/control-adapters.js
-          node --check extension/antd-prefix.js
-          node --check extension/custom-controls.js
-          node --check extension/ai-helpers.js
-          node --check extension/form-agent.js
-          node --check extension/fill-probe.js
-          node --check extension/field-scan.js
-          node --check extension/page-outline.js
-          node --check extension/control-fallback.js
-          node --check extension/deep-analysis.js
-          node --check extension/page-actions.js
-          node --check extension/page-recipe.js
-          node --check extension/feedback-core.js
-          node --check extension/feedback-ui.js
-          node --check extension/link/feedback.mjs
-          node --check extension/background.js
-          node --check extension/ai-worker.js
-          node --check extension/ai-host.js
-          node --check extension/ai-client.js
-          node --check extension/content.js
-          node --check extension/popup.js
-          node --check extension/resume-utils.js
-          node --check extension/profile-fields.js
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(extension/*.js extension/link/**/*.mjs)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No extension JS/MJS files found to syntax-check." >&2
+            exit 1
+          fi
+          for file in "${files[@]}"; do
+            node --check "$file"
+          done
+          echo "Syntax check passed for ${#files[@]} files."
 
       - name: Reject privileged Supabase credentials in client files
         run: |

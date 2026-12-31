@@ -2,13 +2,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 function load(t, html) {
   const { window: w } = new JSDOM(`<form>${html}</form>`, { runScripts: "outside-only" });
   t.after(() => w.close());
-  for (const file of ["ai-helpers.js", "region-data.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) {
-    w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
-  }
+  loadControlStack(w);
   const api = w.ResumeProControls.create({
     timeoutMs: 200, settleMs: 35, isVisible: el => !el.closest("[hidden]"),
     normalizeText: (el, value) => String(value),

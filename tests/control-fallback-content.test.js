@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const helpers = require("../extension/ai-helpers.js");
 const deep = require("../extension/deep-analysis.js");
@@ -201,13 +202,7 @@ function buildRuntimePage({ html, analyze, fill, fallbackReply, failStorage = fa
   };
   w.__RESUME_PRO_TEST__ = true;
 
-  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
-  const scripts = manifest.content_scripts[0].js.filter((file) => file !== "webmail.js");
-  const ctx = dom.getInternalVMContext();
-  for (const file of scripts) {
-    const src = fs.readFileSync(path.join(__dirname, "..", "extension", file), "utf8");
-    new vm.Script(src, { filename: file }).runInContext(ctx);
-  }
+  loadExtensionScripts(dom, { exclude: ["webmail.js"] });
   w.ResumeProHighlightTest.setTextCommitWaitMs(0);
 
   const panel = (message) => new Promise((resolve) => {

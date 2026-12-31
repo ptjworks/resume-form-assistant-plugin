@@ -8,9 +8,9 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
 const { refsFor, catalogOf } = require("./helpers/ai-refs.js");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 const RESUME = [["基本信息", "姓名", "测试用户"], ["基本信息", "邮箱", "tester@example.com"], ["基本信息", "手机号码", "13800138000"],
   ["基本信息", "性别", "男"], ["教育经历", "毕业院校", "示例大学"], ["教育经历", "专业", "示例专业"], ["求职意向", "期望城市", "示例市"]];
 // 本该很快结束的填写如果还在等 AI（main 上就是这样），限时失败而不是卡住。
@@ -122,7 +122,7 @@ function page(t, body, { confirm = () => true, onGender = null, resume = RESUME,
     storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const gender = w.document.getElementById("gender");
   if (gender && onGender) gender.addEventListener("change", () => onGender(w.document));
   const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null },

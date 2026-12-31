@@ -6,12 +6,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 const visible = (el) => !el.closest("[hidden]");
 function load(control) {
   const dom = new JSDOM(`<form><div class="form-item"><label>毕业院校</label>${control}</div></form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
   return { w, doc: w.document, api };
 }

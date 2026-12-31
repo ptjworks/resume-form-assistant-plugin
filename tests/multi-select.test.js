@@ -13,12 +13,13 @@ const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
 const helpers = require("../extension/ai-helpers.js");
 const antd6 = require("./helpers/antd6-select.js");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 const visible = (el) => !el.closest("[hidden]");
 function load(label, control, { wrap = (html) => html } = {}) {
   const dom = new JSDOM(`<form>${wrap(`<div class="form-item"><label>${label}</label><div class="form-item-control">${control}</div></div>`)}</form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
   const found = scanner.scanPage(w.document, { isVisible: visible }).controls.find((item) => item.label === label);
   assert.ok(found, `scanned ${label}`);
@@ -427,7 +428,7 @@ test("Element Plus multiple select: an empty one is recognised once open, one wi
 test("native multiple select: every part chooses one option, any unmatched part leaves it untouched", async () => {
   const dom = new JSDOM(`<form><label for="lang">外语语种</label><select id="lang" multiple><option value="">请选择</option>${LANGS.map((t, i) => `<option value="${i}">${t}</option>`).join("")}</select></form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
   const select = w.document.getElementById("lang");
   const target = { kind: "element", element: select, elements: [select], root: select, controlKind: "select" };
@@ -606,9 +607,7 @@ function antd3TreeSelect({ prefix = "ant", label = "期望工作地点", tree, s
       </span>
     </span></div></div></form>`, { runScripts: "outside-only" });
   const w = dom.window;
-  for (const file of ["antd-prefix.js", "region-data.js", "ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js", "field-scan.js"]) {
-    w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
-  }
+  loadControlStack(w, { extra: ["field-scan.js"] });
   const doc = w.document;
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
   const found = w.ResumeProFieldScan.scanPage(doc, { isVisible: visible }).controls.find((item) => item.label === label);
@@ -910,7 +909,7 @@ test("#793 pickMultiple: preserves non-timeout failure reasons during initial op
         </div></div></div></div></div></div></form>`, { runScripts: "outside-only" });
     t.after(() => dom.window.close());
     const w = dom.window;
-    for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+    loadControlStack(w);
     const api = w.ResumeProControls.create({ timeoutMs: 300, settleMs: 35, isVisible: visible });
     const found = scanner.scanPage(w.document, { isVisible: visible }).controls.find((item) => item.label === "期望工作地点");
     const target = { kind: "element", element: found.element, elements: found.elements, root: found.root, controlKind: found.controlKind, hints: {} };
@@ -945,7 +944,7 @@ test("#793 Universe Design multi-select: consecutive search queries replace with
       </div></div></div></div></div></form>`, { runScripts: "outside-only" });
   t.after(() => dom.window.close());
   const w = dom.window;
-  for (const file of ["region-data.js", "ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const doc = w.document;
   const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 35, isVisible: visible });
   const found = scanner.scanPage(doc, { isVisible: visible }).controls.find((item) => item.label === "期望工作地点");

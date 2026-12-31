@@ -9,9 +9,8 @@ const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
 const core = require("../extension/feedback-core.js");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
-const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 const ORIGIN = "chrome-extension://test-extension/";
 
 // antd 表单（不给 Form 起名字时，输入框的 id 就是字段名）。
@@ -202,8 +201,7 @@ function page(t, { body = `<main>${FORM}</main>`, answers, setup }) {
     storage: { local: { get: async (key) => (key === "feedbackStateV1" ? { feedbackStateV1: { consent: true, consentVersion: 4 } } : {}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  const context = dom.getInternalVMContext();
-  for (const file of SCRIPTS) new vm.Script(fs.readFileSync(path.join(ROOT, file), "utf8"), { filename: ORIGIN + file }).runInContext(context);
+  loadExtensionScripts(dom, { prefixOrigin: ORIGIN });
   const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null },
     fill: { disabled: false, textContent: "" } };
   const parts = { "#resume-pro-status": ui.status, "#resume-pro-diagnostics": { hidden: true, open: false },
