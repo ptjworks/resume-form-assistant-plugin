@@ -3,13 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 const scanner = require('../extension/field-scan.js');
+const { loadControlStack } = require('./helpers/load-extension.js');
 
 function harness(html, options = {}) {
   const dom = new JSDOM(`<form>${html}</form>`, { runScripts: 'outside-only' });
   const w = dom.window;
-  for (const file of ['ai-helpers.js', 'boss-campus.js', 'custom-controls.js', 'control-adapters.js']) {
-    if (fs.existsSync(`extension/${file}`)) w.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
-  }
+  loadControlStack(w);
   const api = w.ResumeProControls.create({ timeoutMs: 160, settleMs: 35,
     isVisible: el => !el.closest('[hidden]'), ...options });
   const el = w.document.querySelector('[role="combobox"]');
@@ -884,9 +883,7 @@ test('#785 Fusion .next-sr-only without CSS/aria-hidden is ignored, and hidden o
   </form>`, { runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
-  for (const file of ['ai-helpers.js', 'boss-campus.js', 'custom-controls.js']) {
-    w.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
-  }
+  loadControlStack(w);
   const emptyRoot = w.document.getElementById('empty-select');
   const emptyTarget = { kind: 'element', element: emptyRoot.querySelector('input'), root: emptyRoot, controlKind: 'custom-select' };
   assert.equal(w.ResumeProCustomControls.hasExistingValue(emptyTarget), false);

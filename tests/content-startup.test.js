@@ -3,19 +3,35 @@
 // 重复注入、辅助脚本缺失。夹具里没有任何简历内容或个人资料。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
+const { EXTENSION_DIR, getContentScripts, getScriptSource, loadExtensionScripts } = require("./helpers/load-extension.js");
 
-const root = path.join(__dirname, "..", "extension");
-const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
-const SCRIPTS = manifest.content_scripts.find((entry) => entry.js?.includes("content.js")).js;
-const SOURCES = Object.fromEntries(SCRIPTS.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
+const SCRIPTS = getContentScripts();
+const CORE_CJS_SCRIPTS = [
+  "boss-campus.js",
+  "feedback-core.js",
+  "ai-helpers.js",
+  "antd-prefix.js",
+  "profile-fields.js",
+  "resume-data.js",
+  "form-agent.js",
+  "fill-probe.js",
+  "field-scan.js",
+  "page-outline.js",
+  "control-fallback.js",
+  "deep-analysis.js",
+  "page-actions.js",
+  "page-recipe.js",
+  "site-knowledge.js",
+  "upload-slots.js",
+  "sidebar-state.js",
+  "webmail.js"
+];
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 const ORIGIN = `chrome-extension://${EXTENSION_ID}/`;
 // Every helper global content.js reads, taken from its own source.
-const USED_GLOBALS = [...new Set(SOURCES["content.js"].match(/\bResumePro[A-Z][A-Za-z]*/g))]
+const USED_GLOBALS = [...new Set(getScriptSource("content.js").match(/\bResumePro[A-Z][A-Za-z]*/g))]
   .filter((name) => name !== "ResumeProHighlightTest").sort();
 const FORM_PAGE = '<!doctype html><html><head><title>申请</title></head><body><form><label>姓名 <input name="name"></label></form></body></html>';
 const SIDEBAR_ID = "resume-pro-sidebar";
@@ -73,15 +89,12 @@ async function openPage({ html = FORM_PAGE, contentType = "text/html", setup, sc
   const onRejection = (reason) => rejections.push(reason);
   process.on("unhandledRejection", onRejection);
   try {
-    const context = dom.getInternalVMContext();
     for (let run = 0; run < runs; run += 1) {
-      for (const file of scripts) {
-        try {
-          new vm.Script(SOURCES[file], { filename: ORIGIN + file }).runInContext(context);
-        } catch {
-          thrown.push(file);
-        }
-      }
+      loadExtensionScripts(dom, {
+        scripts,
+        prefixOrigin: ORIGIN,
+        onError: (file) => thrown.push(file)
+      });
     }
     await wait(30);
   } finally {
@@ -130,10 +143,15 @@ for (const [name, options] of [
 }
 
 test("#275: the scripts with a CommonJS export still export their api under Node", () => {
-  const exporting = SCRIPTS.filter((file) => SOURCES[file].includes("module.exports ="));
-  assert.equal(exporting.length, 18);
+  const exporting = SCRIPTS.filter((file) => getScriptSource(file).includes("module.exports ="));
+  assert.ok(exporting.length > 0, "at least one content script exports a CommonJS api");
+  for (const file of CORE_CJS_SCRIPTS) {
+    assert.ok(exporting.includes(file), `${file} keeps its CommonJS export`);
+  }
   for (const file of exporting) {
-    assert.ok(Object.keys(require(path.join(root, file))).length > 0, `${file} exports its api`);
+    const api = require(path.join(EXTENSION_DIR, file));
+    assert.equal(typeof api, "object", `${file} exports an object`);
+    assert.ok(api && Object.keys(api).length > 0, `${file} exports its api`);
   }
   assert.equal(typeof require("../extension/sidebar-state.js").normalize, "function");
 });

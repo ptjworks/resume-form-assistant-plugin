@@ -1,9 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
 const helpers = require('../extension/ai-helpers.js');
+const { loadControlAdapters } = require('./helpers/load-extension.js');
 
 function harness(options = {}) {
   class Element {
@@ -25,8 +23,7 @@ function harness(options = {}) {
     HTMLElement: Element, Event: class { constructor(type) { this.type = type; } },
     MouseEvent: class { constructor(type) { this.type = type; } }, FocusEvent: class { constructor(type) { this.type = type; } },
     setTimeout, clearTimeout, performance, console };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'extension', 'boss-campus.js'), 'utf8'), context);
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'extension', 'control-adapters.js'), 'utf8'), context);
+  loadControlAdapters(context);
   const operator = scope.ResumeProControls.create({ helpers, settleMs: 70, timeoutMs: 150, ...options });
   return { ...operator, Input, Select, Element, api: scope.ResumeProControls };
 }
@@ -317,9 +314,7 @@ function antdRadioHarness(html, options = {}) {
   const { JSDOM } = require('jsdom');
   const dom = new JSDOM(`<!doctype html><html><body><form>${html}</form></body></html>`, { runScripts: 'outside-only' });
   const w = dom.window;
-  for (const file of ['ai-helpers.js', 'antd-prefix.js', 'boss-campus.js', 'control-adapters.js']) {
-    w.eval(fs.readFileSync(path.join(__dirname, '..', 'extension', file), 'utf8'));
-  }
+  loadControlAdapters(w, { extra: ['ai-helpers.js', 'antd-prefix.js'] });
   const radioLabel = el => {
     const label = el.closest('label');
     return label ? label.textContent.replace(/\s+/g, ' ').trim() : el.value;
@@ -680,9 +675,7 @@ test('antd radio default budget partitions initial and fallback waits cleanly an
   const dom = new JSDOM(`<!doctype html><html><body><div class="el-date-editor el-date-editor--date"><input class="el-input__inner" type="text"></div></body></html>`, { runScripts: 'outside-only' });
   const w = dom.window;
   t.after(() => w.close());
-  for (const file of ['ai-helpers.js', 'antd-prefix.js', 'boss-campus.js', 'control-adapters.js']) {
-    w.eval(fs.readFileSync(path.join(__dirname, '..', 'extension', file), 'utf8'));
-  }
+  loadControlAdapters(w, { extra: ['ai-helpers.js', 'antd-prefix.js'] });
   const api = w.ResumeProControls.create({ helpers, settleMs: 35, timeoutMs: 300, isVisible: () => true });
   const input = w.document.querySelector('input');
   let blurCount = 0;

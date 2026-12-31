@@ -472,8 +472,8 @@ function reconcile(doc, html, { keepValues = false } = {}) {
   sync(doc.body, target);
 }
 
-const SCRIPTS = ["ai-helpers.js", "region-data.js", "boss-campus.js", "antd-prefix.js", "page-outline.js", "custom-controls.js", "control-fallback.js", "control-adapters.js", "field-scan.js"];
-let scriptCache = null;
+const { loadControlStack } = require("../tests/helpers/load-extension.js");
+const EVAL_EXTRA_SCRIPTS = ["field-scan.js", "page-outline.js", "control-fallback.js"];
 
 // 文本框的宿主函数照 tests/autocomplete-type-first.test.js 的替身写（content.js 的 runTextLifecycle：聚焦、写值、input、change、失焦）。
 function textHost(w) {
@@ -516,13 +516,12 @@ function useCapturedLayout(w) {
 // originals：未改名的快照，选择器在它上面解析成 data-k（变体的类名已经换掉了）。
 // 看不看得见照 content.js 的 isVisible（display、visibility、宽高），抓快照时记在 data-rv 上；透明度不算。
 export async function codeCheckState(states, expected, { timeoutMs = 400, originals = states, trace = null } = {}) {
-  scriptCache ||= SCRIPTS.map((file) => readFileSync(join(ROOT, "extension", file), "utf8"));
   const url = expected.url || DEFAULT_URL;
   const dom = new JSDOM(`<!doctype html><html><body>${states[0]}</body></html>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window, doc = w.document;
   try {
     useCapturedLayout(w);
-    for (const source of scriptCache) w.eval(source);
+    loadControlStack(w, { extra: EVAL_EXTRA_SCRIPTS });
     const isVisible = (el) => el.getAttribute("data-rv") !== "0" && !el.closest("[hidden]");
     const anchorKey = keyOf(parse(originals[1] || originals[0], url).querySelector(expected.anchor) || parse(originals[0], url).querySelector(expected.anchor));
     const anchor = doc.querySelector(`[data-k="${anchorKey}"]`);
@@ -609,7 +608,6 @@ export async function codeCheck(cases, options = {}) {
 // 在与 --check-code 相同的模拟页面里跑一次：先看没兜底能不能真正走完状态填上，
 // 填不上时运行真正的 control-fallback.js（两问 + 打开 + 操作 + 核对 + 禁止元素保护）。
 export async function fallbackCheckItem(item, model, { timeoutMs = 400, originals = null, trace = null } = {}) {
-  scriptCache ||= SCRIPTS.map((file) => readFileSync(join(ROOT, "extension", file), "utf8"));
   const url = item.url || DEFAULT_URL;
   const baseStates = originals || item.states;
   const dom = new JSDOM(`<!doctype html><html><body>${item.states[0]}</body></html>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
@@ -617,7 +615,7 @@ export async function fallbackCheckItem(item, model, { timeoutMs = 400, original
   try {
     w.TextEncoder = TextEncoder;
     useCapturedLayout(w);
-    for (const source of scriptCache) w.eval(source);
+    loadControlStack(w, { extra: EVAL_EXTRA_SCRIPTS });
     const isVisible = (el) => el.getAttribute("data-rv") !== "0" && !el.closest("[hidden]");
     const fb = w.ResumeProControlFallback;
     const anchor = doc.querySelector(`[data-k="${item.answer.anchor}"]`);

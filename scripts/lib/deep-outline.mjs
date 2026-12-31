@@ -21,9 +21,9 @@ const helpers = require("../../extension/ai-helpers.js");
 const profileApi = require("../../extension/profile-fields.js");
 
 export const DEFAULT_CACHE_DIR = join(tmpdir(), "resume-pro-bench", "cache");
-// 决定大纲的代码。page-outline.js、field-scan.js 都 require 了 boss-campus.js；ai-helpers.js、profile-fields.js 拼脱敏用的资料。
-export const OUTLINE_FILES = ["extension/page-outline.js", "extension/field-scan.js", "extension/boss-campus.js", "extension/ai-helpers.js",
-  "extension/profile-fields.js", "scripts/lib/deep-outline.mjs"];
+// 决定大纲的代码。page-outline.js、field-scan.js 依赖 boss-campus.js 与 antd-prefix.js；ai-helpers.js、profile-fields.js 拼脱敏用的资料。
+export const OUTLINE_FILES = ["extension/page-outline.js", "extension/field-scan.js", "extension/antd-prefix.js",
+  "extension/boss-campus.js", "extension/ai-helpers.js", "extension/profile-fields.js", "scripts/lib/deep-outline.mjs"];
 // 大纲缓存的格式；存的东西变了（buildPageOutline 交回的字段）就改这里。
 const FORMAT = "deep-outline-v2";
 
@@ -38,11 +38,13 @@ export function jsdomVersion() {
 
 let codeHash = null;
 /** 生成大纲的代码 + jsdom 版本的散列（换行统一成 LF，Windows 检出和 Linux 一样）。 */
-export function outlineCodeHash({ refresh = false } = {}) {
-  if (codeHash && !refresh) return codeHash;
-  const parts = OUTLINE_FILES.map((file) => `${file}:${sha(lf(readFileSync(join(ROOT, file), "utf8")))}`);
-  codeHash = sha([FORMAT, ...parts, `jsdom:${jsdomVersion()}`].join("\n"));
-  return codeHash;
+export function outlineCodeHash({ refresh = false, readFile = readFileSync } = {}) {
+  const useDefaultReader = readFile === readFileSync;
+  if (useDefaultReader && codeHash && !refresh) return codeHash;
+  const parts = OUTLINE_FILES.map((file) => `${file}:${sha(lf(readFile(join(ROOT, file), "utf8")))}`);
+  const hash = sha([FORMAT, ...parts, `jsdom:${jsdomVersion()}`].join("\n"));
+  if (useDefaultReader) codeHash = hash;
+  return hash;
 }
 
 /** CI 大纲缓存的键：生成大纲的代码 + jsdom 版本 + 整个 deep-hard 语料目录（网页、标准答案、resume.json）。 */

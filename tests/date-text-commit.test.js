@@ -10,9 +10,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { JSDOM } = require("jsdom");
-
-const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 function layout(w) {
   const rectOf = (el) => {
@@ -83,7 +81,7 @@ function page(t, body, resume = [], { dateDebounceMs = 60, textCommitWaitMs = 10
       onChanged: { addListener() {} }
     }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const helpers = w.ResumeProHighlightTest;
   helpers.setTextCommitWaitMs(textCommitWaitMs);
   helpers.setDateDebounceWaitMs(dateDebounceMs);
@@ -1656,12 +1654,10 @@ test("#710 parseDateText validates calendar days independently of local timezone
   // 在 TZ=Pacific/Apia（跳过了本地 2011-12-30）的子进程里跑 parseDateText("2011-12-30")，确认不受本地时区影响。
   const repoRoot = path.join(__dirname, "..");
   const jsdomPath = require.resolve("jsdom");
+  const loaderPath = require.resolve("./helpers/load-extension.js");
   const script = `
-    const fs = require("node:fs");
-    const path = require("node:path");
     const { JSDOM } = require(${JSON.stringify(jsdomPath)});
-    const root = ${JSON.stringify(ROOT)};
-    const scripts = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")).content_scripts[0].js;
+    const { loadExtensionScripts } = require(${JSON.stringify(loaderPath)});
     const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", url: "https://forms.example.test/apply" });
     const w = dom.window;
     w.__RESUME_PRO_TEST__ = true;
@@ -1669,7 +1665,7 @@ test("#710 parseDateText validates calendar days independently of local timezone
       runtime: { id: "t", getURL: (f) => f, getManifest: () => ({ version: "0.5.3" }), onMessage: { addListener() {} }, sendMessage: async () => ({}) },
       storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } }
     };
-    for (const file of scripts) w.eval(fs.readFileSync(path.join(root, file), "utf8"));
+    loadExtensionScripts(w);
     const localProbe = new Date(2011, 11, 30);
     const out = {
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,

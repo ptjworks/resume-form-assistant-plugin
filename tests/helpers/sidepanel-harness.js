@@ -85,11 +85,9 @@ function loadPage({ extraction, desktop, userAgent, feedback = false }) {
   context.globalThis = context;
   context.self.window = window;
   window.document = document;
-  vm.runInNewContext(read('sidebar-state.js'), context);
-  vm.runInNewContext(read('boss-campus.js'), context);
-  vm.runInNewContext(read('control-adapters.js'), context);
-  if (feedback) vm.runInNewContext(read('feedback-core.js'), context);
-  vm.runInNewContext(read('content.js'), context);
+  const extra = ["sidebar-state.js", "content.js"];
+  if (feedback) extra.push("feedback-core.js");
+  require("./load-extension.js").loadControlAdapters(context, { extra });
   const hooks = context.self.ResumeProHighlightTest;
   // The page controller is mounted but its overlay stays closed: the side panel does the work.
   const fillButton = { disabled: false, textContent: '一键 AI 填写' };

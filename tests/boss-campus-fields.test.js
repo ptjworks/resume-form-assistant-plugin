@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
 const scanner = require("../extension/field-scan.js");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 const campus = "https://xiaoyuan.zhipin.com/volunteer/index";
 const visible = el => !el.closest("[hidden]");
@@ -99,7 +100,7 @@ function simulateDropdown(root, { transferred = false, commit = true, choices = 
 
 function operator(doc) {
   const w = doc.defaultView;
-  for (const file of ["ai-helpers.js", "region-data.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   return w.ResumeProControls.create({ timeoutMs: 550, settleMs: 35, isVisible: visible });
 }
 

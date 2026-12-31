@@ -6,13 +6,14 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { JSDOM } = require("jsdom");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 // pageFocused: false 时像在侧栏里点的一键填写：网页没有焦点，blur() 只把焦点移走，不派发失焦事件。
 function monthPicker({ year = 2001, pageFocused = true, mode = "month" } = {}) {
   const dom = new JSDOM(`<div class="ant-modal-wrap" role="dialog"><form><label>出生年月 <span class="ant-picker"><span class="ant-picker-input"><input readonly placeholder="请选择月份"></span></span></label></form></div>`,
     { runScripts: "outside-only" });
   const w = dom.window, doc = w.document;
-  for (const file of ["ai-helpers.js", "boss-campus.js", "custom-controls.js", "control-adapters.js"]) w.eval(fs.readFileSync(`extension/${file}`, "utf8"));
+  loadControlStack(w);
   const input = doc.querySelector("input"), picker = doc.querySelector(".ant-picker");
   const outside = [], keys = [], dialog = [];
   if (!pageFocused) {

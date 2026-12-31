@@ -7,9 +7,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { JSDOM } = require("jsdom");
 const { ETHNIC, textItem, wireForm, selectItem, wireSelect, wireRegion } = require("./helpers/beisen-form.js");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
-const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 const DEGREE = ["博士研究生", "硕士研究生", "本科及以上", "大专及以上", "本科", "大专", "高中", "初中"];
 
 // jsdom 不排版：元素的位置取自己或最近的祖先上的 data-rect，没有就给一个默认的框；隐藏的元素没有框。
@@ -66,7 +65,7 @@ function page(t, body, resume, sent = []) {
     storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null },
     fill: { disabled: false, textContent: "" } };
   const parts = { "#resume-pro-status": ui.status, "#resume-pro-diagnostics": { hidden: true, open: false },
@@ -238,7 +237,7 @@ test("Beisen native place filled by local rules from 我的信息 (nativeProvinc
     },
     storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   // 省一级单选圈带 -disabled（点它无效），点省名下钻到市一级后单选圈可用。
   const root = w.document.getElementById("native").querySelector(".phoenix-select");
   const shown = root.querySelector(".phoenix-select__selected");

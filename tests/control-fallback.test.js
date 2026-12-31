@@ -12,6 +12,7 @@ const helpers = require("../extension/ai-helpers.js");
 const regions = require("../extension/region-data.js");
 const recipes = require("../extension/page-recipe.js");
 const fallback = require("../extension/control-fallback.js");
+const { loadControlStack } = require("./helpers/load-extension.js");
 
 const URL = "https://jobs.example.test/apply";
 const RESUME = ["林测试", "13800138000", "lin@example.test", "本科", "北京大学", "杭州"];
@@ -34,9 +35,7 @@ function domPage(body, url = URL) {
       : { x: 0, y: 0, left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, toJSON() { return this; } };
   };
   w.Element.prototype.getClientRects = function () { return isShown(this) ? [this.getBoundingClientRect()] : []; };
-  for (const script of ["ai-helpers.js", "region-data.js", "boss-campus.js", "antd-prefix.js", "page-outline.js", "custom-controls.js", "control-fallback.js", "control-adapters.js"]) {
-    w.eval(fs.readFileSync(path.join(__dirname, "..", "extension", script), "utf8"));
-  }
+  loadControlStack(w, { extra: ["page-outline.js", "control-fallback.js"] });
   const controls = w.ResumeProControls.create({
     helpers: w.ResumeProAIHelpers,
     isVisible: isShown,

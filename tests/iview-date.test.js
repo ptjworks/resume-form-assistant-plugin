@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 const scanner = require('../extension/field-scan.js');
+const { loadControlStack } = require('./helpers/load-extension.js');
 
 function picker(t, { transfer = false, label = '毕业时间', editable = false } = {}) {
   const dom = new JSDOM(`<form><table><tbody><tr><td><label for="graduation">${label}</label><div class="ivu-date-picker">
@@ -12,9 +13,7 @@ function picker(t, { transfer = false, label = '毕业时间', editable = false 
   t.after(() => dom.window.close());
   const { window } = dom;
   const { document } = window;
-  for (const file of ['ai-helpers.js', 'boss-campus.js', 'custom-controls.js', 'control-adapters.js']) {
-    window.eval(fs.readFileSync(`extension/${file}`, 'utf8'));
-  }
+  loadControlStack(window);
   const visible = el => !el.closest('[hidden]');
   const api = window.ResumeProControls.create({ timeoutMs: 200, settleMs: 20, isVisible: visible });
   const root = document.querySelector('.ivu-date-picker');

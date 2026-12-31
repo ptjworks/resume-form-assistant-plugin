@@ -9,9 +9,9 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
 const { refsFor } = require("./helpers/ai-refs.js");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 const within = (promise, ms = 15000) => Promise.race([promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error("the fill is still waiting")), ms).unref())]);
 
@@ -94,7 +94,7 @@ function page(t, body, { url = "https://jobs.example.test/apply/form", answers =
     storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const ui = { status: { textContent: "", className: "" }, diag: { value: "" }, cancel: { hidden: true, disabled: false, onclick: null },
     hint: { hidden: true, textContent: "" }, fill: { disabled: false, textContent: "" } };
   ui.status.classList = { contains: (name) => String(ui.status.className).split(/\s+/).includes(name) };

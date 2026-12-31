@@ -9,9 +9,9 @@ const { JSDOM } = require("jsdom");
 const helpers = require("../extension/ai-helpers.js");
 const profile = require("../extension/profile-fields.js");
 const { refsFor, catalogOf } = require("./helpers/ai-refs.js");
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
 
 function layout(w) {
   const rectOf = (el) => {
@@ -142,7 +142,7 @@ function createPage(t, body, { resume = [], custom = [] } = {}) {
       onChanged: { addListener() {} }
     }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const testApi = w.ResumeProHighlightTest;
   testApi.setTextCommitWaitMs(10);
   testApi.setOverlayWindowMs?.(60);

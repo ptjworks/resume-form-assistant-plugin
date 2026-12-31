@@ -1,14 +1,8 @@
 // #400 顶层是导航壳、表单在同源 iframe 里的页面：按 manifest 的顺序把内容脚本注入 jsdom 顶层（侧栏只在顶层），
 // 框架内容由测试写进各个 iframe 的文档。桌面、AI 和存储都是替身；AI 按字段名从 values 里取值。夹具都是合成的。
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
 const { JSDOM } = require("jsdom");
+const { loadExtensionScripts } = require("./load-extension.js");
 
-const root = path.join(__dirname, "..", "..", "extension");
-const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
-const SCRIPTS = manifest.content_scripts.find((entry) => entry.js?.includes("content.js")).js;
-const SOURCES = Object.fromEntries(SCRIPTS.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 const ORIGIN = `chrome-extension://${EXTENSION_ID}/`;
 
@@ -112,8 +106,7 @@ async function openFramedPage({ top, frames = {}, url = "https://bm.example.test
   win.CSSStyleSheet = class { replaceSync(text) { this.text = text; } };
   win.confirm = () => true;
   win.__RESUME_PRO_TEST__ = true;
-  const context = dom.getInternalVMContext();
-  for (const file of SCRIPTS) new vm.Script(SOURCES[file], { filename: ORIGIN + file }).runInContext(context);
+  loadExtensionScripts(dom, { prefixOrigin: ORIGIN });
   await wait(30);
   const hooks = win.ResumeProHighlightTest;
   hooks.setTextCommitWaitMs(0);

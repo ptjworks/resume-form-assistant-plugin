@@ -14,9 +14,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { JSDOM } = require("jsdom");
 const core = require("../extension/feedback-core.js");
-
-const ROOT = path.join(__dirname, "..", "extension");
-const SCRIPTS = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8")).content_scripts[0].js;
+const { loadExtensionScripts } = require("./helpers/load-extension.js");
 
 // jsdom 不排版：隐藏的元素没有框，其余给一个默认的框。
 function layout(w) {
@@ -76,7 +74,7 @@ function page(t, body, resume = [], options = {}) {
     storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} },
       onChanged: { addListener() {} } }
   };
-  for (const file of SCRIPTS) w.eval(fs.readFileSync(path.join(ROOT, file), "utf8"));
+  loadExtensionScripts(w);
   const helpers = w.ResumeProHighlightTest;
   // 页面自己的处理在 0 毫秒的定时器里，等 10 毫秒足够；弹层看 80 毫秒，日期重试防抖等 20 毫秒，测试不用等满 1 秒。
   helpers.setTextCommitWaitMs(10);
