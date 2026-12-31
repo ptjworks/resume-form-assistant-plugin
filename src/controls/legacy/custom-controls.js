@@ -59,14 +59,39 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     parseIviewCalendarView = parseCalendarView,
     pickIviewDate: runPickIviewDate = async () => ({ reason: 'unsupported_control' })
   } = drivers.iview || {};
+  const {
+    ANTD_CASCADERS = '',
+    ANTD_FLOATING_LAYERS = '',
+    ANTD_OPTION_LABEL_SELECTOR = '',
+    ANTD_OPTION_SELECTOR = '',
+    ANTD_POPUPS = '',
+    ANTD_POPUP_SHELLS = '',
+    ANTD_ROOTS = '',
+    antdAutoComplete: driverAntdAutoComplete = () => false,
+    antdCascaderActive = () => false,
+    antdCss: driverAntdCss = (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector,
+    antdDriver = null,
+    antdHas: driverAntdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains?.(name)),
+    antdIsEmptyPopup = () => false,
+    antdIsSearchableRoot = () => false,
+    antdLibraryVersion = () => '',
+    antdMultiTags = () => null,
+    antdNotFound: driverAntdNotFound = () => false,
+    antdPeriodShown = () => '',
+    antdSelectTrigger = info => info.root,
+    antdSelectedValues = () => [],
+    antdTreeOptionMarked = () => false,
+    antdTreeOptionNodes = () => [],
+    antdTreeOptions = () => [],
+    isAntdCalendarFollowsTyping = () => false,
+    isAntdTreePopup: driverIsAntdTreePopup = () => false,
+    pickAntdPeriod = async () => ({ reason: 'unsupported_control' })
+  } = drivers.antd || {};
   const joinSelectors = (...parts) => parts.filter(Boolean).join(', ');
   const isBossCampus = typeof require === 'function' ? require('./boss-campus.js').isBossCampus : scope.ResumeProIsBossCampus;
-  const ANTD_CASCADERS = '.ant-cascader, .ant-cascader-picker';
-  const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
-  const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select`;
-  const SHELLS = joinSelectors('.ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup', FUSION_POPUP_SHELL);
-  // antd 3 的弹层就是 menus，4 起外面还有 dropdown，交给 outerPopup 取外层。
-  const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
+  const ROOTS = joinSelectors(ANTD_ROOTS, '.el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select');
+  const SHELLS = joinSelectors(ANTD_POPUP_SHELLS, '.el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup', FUSION_POPUP_SHELL);
+  const POPUPS = joinSelectors(SHELLS, ANTD_POPUPS, '[role="listbox"], [role="tree"]');
   const BOSS_POPUP = '.ui-select-dropdown';
   const BOSS_CALENDAR = '.ui-picker-panel.ui-date-picker.ui-popper';
   const BOSS_CASCADE = '.ui-cascader2__dropdown';
@@ -76,15 +101,12 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   const UD_DROPDOWN = '.ud__select__dropdown';
   const UD_ITEM = '.ud__select__list__item';
   const CALENDAR_CELL = joinSelectors(DEFAULT_CALENDAR_CELL, IVIEW_CALENDAR_CELL);
+  const antdEnv = () => ({ antdPrefix: scope.ResumeProAntdPrefix });
   // #301 antd 换了类名前缀（飞书招聘 atsx-，见 antd-prefix.js）：选择器里的 .ant- 按节点所在文档的前缀展开。
-  const antd = (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector;
-  const antdHas = (el, name) => scope.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
+  const antd = (node, selector) => driverAntdCss(node, selector, antdEnv());
+  const antdHas = (el, name) => driverAntdHas(el, name, antdEnv());
   const isUdSelect = info => Boolean(info?.root?.matches?.(UD_ROOT) || info?.el?.closest?.(UD_ROOT));
-  function isAntdTreePopup(popup, info) {
-    if (!popup || info?.library !== 'antd') return false;
-    const selector = antd(popup, '.ant-select-tree-dropdown, .ant-select-tree');
-    return Boolean(popup.matches?.(selector) || popup.querySelector?.(selector));
-  }
+  const isAntdTreePopup = (popup, info) => driverIsAntdTreePopup(popup, info, antdEnv());
   const trim = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   function shown(node) {
     for(let current=node;current;current=current.parentElement){
@@ -294,12 +316,25 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         multiple: fusionDet.multiple
       };
     }
+    const antdDet = el ? antdDriver?.detect?.(el, { includeDisabled: true, antdPrefix: scope.ResumeProAntdPrefix }) : null;
+    if (antdDet && (antdDet.kind === 'custom-select' || antdDet.kind === 'cascader')) {
+      const aRoot = antdDet.root;
+      const aCombo = aRoot.matches('[role="combobox"]') ? aRoot : aRoot.querySelector('[role="combobox"]') || el;
+      return {
+        el,
+        root: aRoot,
+        combo: aCombo,
+        library: 'antd',
+        cascade: antdDet.kind === 'cascader' || target?.controlKind === 'cascader',
+        multiple: antdDet.multiple
+      };
+    }
     const udRoot = el?.closest?.(UD_ROOT);
     const root = el?.closest?.(antd(el, ROOTS))
       || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root)
         || (target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))))
         ? udRoot : target?.root) || el;
-    let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? 'antd'
+    let library = (ANTD_ROOTS && root?.matches?.(antd(root, ANTD_ROOTS))) ? 'antd'
       : root?.matches?.('.el-select, .el-cascader') ? 'element'
       : root?.matches?.('.arco-select, .arco-cascader') ? 'arco'
       : root?.matches?.('.layui-form-select') ? 'layui' : 'aria';
@@ -312,7 +347,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     if (library === 'generic') {
       return { el, root, combo: el, library, cascade: target?.controlKind === 'cascader', multiple: udMultiple };
     }
-    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader`));
+    const cascade = target?.controlKind === 'cascader' || root?.matches?.(antd(root, joinSelectors(ANTD_CASCADERS, '.el-cascader, .arco-cascader')));
     const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
     const multiple = udMultiple || combo?.getAttribute?.('aria-multiselectable') === 'true'
       || root?.matches?.(antd(root, '.ant-select-multiple, .el-select--multiple, .arco-select-multiple'))
@@ -333,8 +368,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   // 宿主（control-adapters.js）据此在建议里没有时按文本框填写，这里据此只选同名的建议（见 sameOption）。
   // antd 的 AutoComplete（ant-select-auto-complete，换了前缀的也算）也是：框里的字就是值，没有选中项的标记。
   const AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
-  // #301 小米的学校名称是 antd 3 的 combobox 模式（ant-select-combobox）：框里的字就是值，下面只是建议，和 AutoComplete 一样按联想框填。
-  const antdAutoComplete = info => info.library === 'antd' && !info.cascade && Boolean(info.root?.matches?.(antd(info.root, '.ant-select-auto-complete, .ant-select-combobox')));
+  const antdAutoComplete = info => driverAntdAutoComplete(info, antdEnv());
   function acceptsFreeText(ctx) {
     const el = ctx.el, info = describe(ctx.entry);
     if (ctx.kind !== 'custom-select' || el?.tagName !== 'INPUT' || el.readOnly || el.disabled) return false;
@@ -368,19 +402,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   function multiTags(info) {
     const { root, library } = info;
     if (!root?.isConnected) return null;
-    if (library === 'antd') {
-      // 不折起来的时候 antd 也可能留着这一格，只是看不见（rc-overflow 给 opacity: 0）：看得见、写着「+ N」才算折起来。
-      const rest = root.querySelector(antd(root, '.ant-select-selection-overflow-item-rest, .ant-select-content-item-rest'));
-      const css = rest?.ownerDocument?.defaultView?.getComputedStyle?.(rest);
-      if (rest && !rest.hidden && css?.display !== 'none' && css?.visibility !== 'hidden' && parseFloat(css?.opacity ?? '1') !== 0
-        && /^\+\s*\d/.test(trim(rest.textContent))) return null;
-      // antd 3 和 ant-design-vue 1.x 的 maxTagCount 把多出来的折成一个写着「+ 2 ...」的 choice（2026-11-01 在 ant-design-vue 1.7.8 上看到）。
-      const tags = Array.from(root.querySelectorAll(antd(root, '.ant-select-selection-overflow-item:not(.ant-select-selection-overflow-item-suffix):not(.ant-select-selection-overflow-item-rest) .ant-select-selection-item, '
-        + '.ant-select-content-item:not(.ant-select-content-item-suffix):not(.ant-select-content-item-rest) .ant-select-selection-item, .ant-select-selection__choice')), node => ({
-        node, text: trim((node.querySelector(antd(node, '.ant-select-selection-item-content, .ant-select-selection__choice__content')) || node).textContent),
-        remove: node.querySelector(antd(node, '.ant-select-selection-item-remove, .ant-select-selection__choice__remove')) })).filter(tag => tag.text);
-      return tags.some(collapsedTag) ? null : tags;
-    }
+    if (library === 'antd') return antdMultiTags(root, collapsedTag, antdEnv());
     if (library === 'element') {
       // 只看选择框自己的标签区（Element UI 2 的 .el-select__tags、Element Plus 的 .el-select__selection）。
       const tags = Array.from(root.querySelectorAll('.el-select__tags .el-tag, .el-select__selection .el-tag'), node => ({ node, text: trim((node.querySelector('.el-select__tags-text') || node).textContent),
@@ -452,7 +474,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       if (el.readOnly) closedPlaceholder.set(el, el.placeholder);
       else if (!el.value && closedPlaceholder.has(el) && trim(el.placeholder) && el.placeholder !== closedPlaceholder.get(el)) return [trim(el.placeholder)];
     }
-    if (antdAutoComplete(info) || fusionAutoComplete(info)) {
+    if (library === 'antd') return antdSelectedValues(root, el, { cascade, multiple: info.multiple, shown, collapsedTag }, antdEnv());
+    if (fusionAutoComplete(info)) {
       const text = trim(el.tagName === 'INPUT' ? el.value : '');
       return text ? [text] : [];
     }
@@ -476,11 +499,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       // Without an independent selected-state signal, commitment is unknown.
       return el.value ? null : [];
     }
-    // AntD 3 和 ant-design-vue 1.x（大易 hotjob、B 站）把已选文字放在 selection-selected-value 里。
-    // antd 3 级联的输入框只用于搜索，选中的整条路径写在旁边的 picker-label 里。
-    const selector = library === 'antd' ? antd(root, '.ant-select-selection-item, .ant-select-selection-selected-value'
-      + (cascade ? ', .ant-cascader-picker-label' : ''))
-      : library === 'element' ? '.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text'
+    const selector = library === 'element' ? '.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text'
       : library === 'arco' ? '.arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value' : '';
     if (library === 'element' && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info)) return [];
     if (selector) {
@@ -492,13 +511,6 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         const selected = text && ownedPopup(info, shown).popup?.querySelectorAll('.el-select-dropdown__item.is-selected[aria-selected="true"]');
         if (selected?.length === 1 && trim(selected[0].textContent) === text) values.push(text);
       }
-      // antd 6（@rc-component/select 1.x，2026-11-02 在 antd 6.6.8 上看到）的单选和级联不再套 selection-item：
-      // 已选文字直接写在根下面的 .ant-select-content 里（选项带样式时套一层 .ant-select-content-value），旁边是输入框，
-      // 搜索时打的字在输入框里；没选时是 .ant-select-placeholder。
-      const content = library === 'antd' && !info.multiple && !values.length ? root.querySelector(antd(root, ':scope > .ant-select-content')) : null;
-      const contentText = content && shown(content) ? trim(Array.from(content.childNodes).filter(node => node.nodeType === 3
-        || (node.nodeType === 1 && !node.matches(antd(node, 'input, .ant-select-placeholder')))).map(node => node.textContent).join('')) : '';
-      if (contentText) values.push(contentText);
       if (values.length) return cascade ? values.join(' / ').split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
       // Element UI (Vue 2) stores the committed label directly in its input. Its readonly flag
       // flips while the dropdown opens (#269 智联), so only Element Plus (wrapper markup) stops here.
@@ -549,7 +561,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   // #301 点开之前就看得见的浮层：上一个下拉、联想框、日历没收起或正在退场的那一块（#417 智联、hotjob）。
   // 下一个控件认弹层时跳过它们（见 staleLayer）。组件库的弹层外壳按类名认；别的按类名里的词认，并且自己浮在页面上、里面有字
   // （网页放所有弹层的空外壳不算，不然里面新画的弹层也会被跳过）。
-  const FLOATING = joinSelectors('.el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown',
+  const FLOATING = joinSelectors('.el-popper, .el-picker-panel, .el-autocomplete-suggestion', ANTD_FLOATING_LAYERS,
     IVIEW_FLOATING_LAYERS, MOKA_MENU, UD_DROPDOWN, FUSION_FLOATING_LAYERS);
   const FLOATING_WORDS = ['popper', 'popover', 'popup', 'dropdown', 'picker-panel', 'suggest', 'calendar', 'datepicker', 'date-picker']
     .map(word => `[class*="${word}" i]`).join(', ');
@@ -632,11 +644,9 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       const column = columns[level];
       return column ? Array.from(column.querySelectorAll(antd(popup, '.ant-cascader-menu-item, .el-cascader-node, .arco-cascader-list-item, [role="treeitem"], [role="option"]'))) : [];
     }
-    if (info.library === 'antd' && isAntdTreePopup(popup, info)) {
-      return Array.from(popup.querySelectorAll(antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode')));
-    }
+    if (info.library === 'antd' && isAntdTreePopup(popup, info)) return antdTreeOptionNodes(popup, antdEnv());
     if (info.library === 'iview') return iviewSelectOptionNodes(popup);
-    const realSelector = info.library === 'antd' ? antd(popup, '.ant-select-item-option')
+    const realSelector = info.library === 'antd' ? (ANTD_OPTION_SELECTOR ? antd(popup, ANTD_OPTION_SELECTOR) : '')
       : info.library === 'element' ? '.el-select-dropdown__item'
       : info.library === 'arco' ? '.arco-select-option'
       : info.library === 'layui' ? 'dd:not(.layui-select-tips)'
@@ -867,13 +877,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     };
     return near(box) || near(node) ? box : null;
   }
-  // AntD 3 / ant-design-vue 1.x 没有选项（还在加载）时把加载圈或「暂无数据」做成一个禁用的 role=option 条目，弹层带 --empty。
-  function antdNotFound(popup, nodes) {
-    if (popup.matches(antd(popup, '.ant-select-dropdown--empty'))) return true;
-    const only = nodes.length === 1 ? nodes[0] : null, text = trim(only?.textContent);
-    return Boolean(only?.matches(antd(only, '[aria-disabled="true"], .ant-select-dropdown-menu-item-disabled'))
-      && (only.querySelector(antd(only, '.ant-empty, .ant-spin')) || !text || GENERIC_EMPTY.test(text)));
-  }
+  const antdNotFound = (popup, nodes) => driverAntdNotFound(popup, nodes, GENERIC_EMPTY, antdEnv());
   // 列表周围的字（见 GENERIC_COUNTER）认弹层时照样算上：左侧还在加载时，点开后只看得到右侧这一栏。
   // 比对和诊断里的「有没有选项」不算它们，免得空列表算成有选项、和同名的真选项撞成歧义。
   function layerWord(option, popup) {
@@ -903,48 +907,10 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     // 这样的弹层还不是选项列表：按没有选项接着等。
     if (info.library === 'antd' && !info.cascade && antdNotFound(popup, nodes)) return [];
     if (info.library === 'antd' && !info.cascade && isAntdTreePopup(popup, info)) {
-      const treeItemSel = antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode');
-      const ownPart = (node, sel) => Array.from(node.querySelectorAll(antd(node, sel)))
-        .find(el => el.closest(treeItemSel) === node) || null;
-      const hasCheckboxes = Boolean(popup.querySelector(antd(popup, '.ant-select-tree-checkbox')));
-      const mapped = [];
-      for (const node of nodes) {
-        const title = ownPart(node, '.ant-select-tree-title');
-        const wrapper = ownPart(node, '.ant-select-tree-node-content-wrapper');
-        const labelEl = title || wrapper;
-        if (!labelEl || !h.visible(labelEl)) continue;
-        const text = trim(labelEl.textContent);
-        if (!text) continue;
-        const checkbox = ownPart(node, '.ant-select-tree-checkbox');
-        const switcher = ownPart(node, '.ant-select-tree-switcher');
-        const childTree = ownPart(node, '.ant-select-tree-child-tree, [role="group"]');
-        const isBranch = Boolean(childTree || (switcher
-          && !antdHas(switcher, 'ant-select-tree-switcher-noop')
-          && !antdHas(node, 'ant-select-tree-treenode-switcher-noop')));
-        const checkboxVisible = Boolean(checkbox && h.visible(checkbox));
-        const checkboxDisabled = Boolean(checkbox && (checkbox.getAttribute('aria-disabled') === 'true'
-          || antdHas(checkbox, 'ant-select-tree-checkbox-disabled')));
-        const nodeDisabled = node.getAttribute('aria-disabled') === 'true'
-          || antdHas(node, 'ant-select-tree-treenode-disabled')
-          || antdHas(node, 'ant-select-tree-treenode-checkbox-disabled')
-          || Boolean(wrapper && (wrapper.getAttribute('aria-disabled') === 'true'
-            || antdHas(wrapper, 'ant-select-tree-node-content-wrapper-disabled')))
-          || Boolean(node.disabled);
-        const disabled = nodeDisabled || checkboxDisabled
-          || (isBranch && ((hasCheckboxes && !checkboxVisible) || (!wrapper && !checkboxVisible)));
-        const target = checkboxVisible && !checkboxDisabled ? checkbox : (wrapper || title || node);
-        mapped.push({
-          node, target, checkbox: checkbox || null, wrapper, text,
-          value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
-          disabled, leaf: !isBranch, tree: true
-        });
-      }
-      const leafTexts = new Set(mapped.filter(item => item.leaf && !item.disabled).map(item => trim(item.text)));
-      return mapped.map(item => !item.leaf && !item.disabled && leafTexts.has(trim(item.text))
-        ? { ...item, disabled: true } : item);
+      return antdTreeOptions(popup, nodes, h, antdEnv());
     }
     return nodes.map(node => {
-      const label = node.querySelector(antd(node, joinSelectors('.ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label', FUSION_OPTION_LABEL_SELECTOR))) || node;
+      const label = node.querySelector(antd(node, joinSelectors(ANTD_OPTION_LABEL_SELECTOR, '.el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label', FUSION_OPTION_LABEL_SELECTOR))) || node;
       const text = info.library === 'aria' && info.cascade ? trim(node.getAttribute('aria-label') || Array.from(node.childNodes)
         .filter(child => child.nodeType !== 1 || !child.matches('[role="group"]')).map(child => child.textContent).join(' ')) : trim(label.textContent);
       return { node, text, value: node.getAttribute('data-value') ?? node.getAttribute('value') ?? text,
@@ -1299,90 +1265,9 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     return outcome;
   }
 
-  // #301 小米（飞书招聘旧版 atsx 组件）的年月区间 .ant-date-picker-period-month：两个「YYYY-MM」标签，点开是「年份列 | 月份列」的面板，
-  // 点年份、再点月份就选好；选完开始的月份，网站自动打开结束的面板。背后的隐藏输入框不存值，填没填上只看标签上的字。
-  const PERIOD_ROOT = '.ant-date-picker-period-month';
-  const periodLabels = root => Array.from(root?.querySelectorAll?.(antd(root, '.ant-date-picker-period-month-label')) || [])
-    .filter(label => label.parentElement === root);
-  const periodText = label => { const text = trim(label?.textContent).replace(/\s+/g, ''); return /^\d{4}-\d{2}$/.test(text) ? text : ''; };
-  function periodRoot(entry) {
-    const root = entry?.root;
-    return root?.matches?.(antd(root, PERIOD_ROOT)) && periodLabels(root).length === 2 ? root : null;
-  }
-  // 这一头标签上显示的年月（没选时显示「YYYY-MM」占位，算空）。
-  function periodShown(entry) {
-    const root = periodRoot(entry);
-    return root ? periodText(periodLabels(root)[(entry?.binding?.rangePart || entry?.rangePart) === '结束' ? 1 : 0]) : '';
-  }
-  async function pickPeriod(ctx, raw, h) {
-    const root = periodRoot(ctx.entry);
-    if (!root) return { reason: 'unsupported_control' };
-    const doc = root.ownerDocument;
-    // 每次都重新取标签（PR #543 审查）：组件选完一头可能重画标签，开头拿到的旧节点脱离页面后一直显示占位，会把选上了的当成没收下。
-    const label = index => periodLabels(periodRoot(ctx.entry) || root)[index];
-    const own = (ctx.entry.binding?.rangePart || ctx.entry.rangePart) === '结束' ? 1 : 0, other = 1 - own;
-    const part = index => (index ? '结束' : '开始');
-    const month = (text, index) => {
-      // 只用「开始 / 结束」取一头：题目本身已经带着这一头的名字（「起止时间（开始）」），拼上另一头会两头都像。
-      const one = h.helpers.rangeDateValue?.(String(text ?? ''), part(index)) ?? text;
-      const value = h.helpers.normalizeDateValue?.(String(one ?? '').trim(), 'month') ?? '';
-      return /^\d{4}-\d{2}$/.test(value) ? value : '';
-    };
-    const want = [];
-    want[own] = month(raw, own);
-    if (!want[own]) return { reason: isPresentDate(h.helpers.rangeDateValue?.(String(raw ?? ''), part(own)) ?? raw) ? 'no_option_match' : 'invalid_date' };
-    // 另一头这次也要填（宿主把它的值一起交来）就接着选；网站选完开始会自动打开结束的面板。
-    const partner = ctx.options.range?.entry?.root === root ? ctx.options.range : null;
-    want[other] = partner?.value != null ? month(partner.value, other) : month(raw, other) !== want[own] ? month(raw, other) : '';
-    if (want[0] && want[1] && want[0] > want[1]) return { reason: 'invalid_date' };
-    const panels = () => Array.from(doc.querySelectorAll(antd(doc, '.ant-date-picker-dropdown')))
-      .filter(layer => h.visible(layer) && layer.querySelector(antd(layer, '.ant-date-picker-period-month-panel')));
-    const lists = layer => Array.from(layer.querySelectorAll(antd(layer, '.ant-date-picker-period-month-panel-list')));
-    const itemIn = (list, text) => Array.from(list?.querySelectorAll(antd(list, '.ant-date-picker-period-month-panel-list-item')) || [])
-      .filter(item => trim(item.textContent) === text);
-    ctx.observed = { ...ctx.observed, popupRole: 'calendar' };
-    // 点开过面板以后失败：把还开着的期间面板都收起来，不留在页面上挡住、干扰后面的字段（PR #543 审查）。用户停止时不再动页面。
-    const failWith = async reason => {
-      if (!h.stop(ctx)) for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
-      return { reason };
-    };
-    let autoOpened = null, pickedStart = false;
-    for (const index of [0, 1]) {
-      if (!want[index] || periodText(label(index)) === want[index]) { autoOpened = null; continue; }
-      let layer = autoOpened && autoOpened.isConnected && h.visible(autoOpened) ? autoOpened : null;
-      // 刚选完开始：网站会自动打开结束的面板，只是可能比上面等的时间慢一点才画出来。这时页面上正好开着一块就是它，直接用；
-      // 再去点结束的标签，标签是开关，会把它点关。
-      if (!layer && index === 1 && pickedStart && panels().length === 1) layer = panels()[0];
-      if (!layer) {
-        const before = new Set(panels());
-        const reason = h.click(label(index), ctx); if (reason) return { reason };
-        const opened = await h.waitUntil(ctx, doc.documentElement, () => { const fresh = panels().filter(item => !before.has(item)); return fresh.length === 1 ? fresh[0] : null; }, Boolean, 1500);
-        if (opened.reason) return await failWith(opened.reason === 'verification_timeout' ? 'options_not_rendered' : opened.reason);
-        layer = opened.value;
-      }
-      ctx.popup = layer;
-      const [year, mm] = want[index].split('-');
-      const years = itemIn(lists(layer)[0], year);
-      if (years.length !== 1) { await leaveCalendar(ctx, ctx.el, root, layer, h); return { reason: 'no_option_match' }; }
-      years[0].scrollIntoView?.({ block: 'nearest' });
-      let reason = h.click(years[0], ctx, true); if (reason) return await failWith(reason);
-      const months = await h.waitUntil(ctx, doc.documentElement, () => { const found = itemIn(lists(layer)[1], mm); return found.length === 1 ? found[0] : null; }, Boolean, 1500);
-      if (months.reason) { await leaveCalendar(ctx, ctx.el, root, layer, h); return { reason: months.reason === 'verification_timeout' ? 'no_option_match' : months.reason }; }
-      months.value.scrollIntoView?.({ block: 'nearest' });
-      reason = h.click(months.value, ctx, true); if (reason) return await failWith(reason);
-      const shown = await h.waitUntil(ctx, doc.documentElement, () => periodText(label(index)) === want[index], Boolean, 1500);
-      if (shown.reason) return await failWith(shown.reason === 'verification_timeout' ? 'selection_not_committed' : shown.reason);
-      if (index === 0) pickedStart = true;
-      // 选完开始，网站自动打开结束的面板（可能就是同一块换了内容）：要接着选结束就用它，不要再去点结束的标签（再点会收起）。
-      // 等开始的面板退场（200ms）再看：那时开着的唯一一块就是结束的面板。
-      const pickedAt = Date.now();
-      const next = index === 0 ? await h.waitUntil(ctx, doc.documentElement, () => { const open = panels(); return Date.now() - pickedAt >= 200 && open.length === 1 ? open[0] : null; }, Boolean, 600) : { reason: 'none' };
-      autoOpened = next.reason ? null : next.value;
-    }
-    // 只填了一头、网站自己打开的另一头面板还开着：收起它，不留半开的面板。
-    for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
-    return { accepted: () => periodText(label(own)) === want[own] };
-  }
+  // #301 AntD 年月区间（.ant-date-picker-period-month）：已提取至 src/controls/drivers/antd-date.js。
+  const periodShown = entry => antdPeriodShown(entry, antdEnv());
+  const pickPeriod = (ctx, raw, h) => pickAntdPeriod(ctx, raw, h, { leaveCalendar }, antdEnv());
 
   async function pickPresent(ctx, h, layer, info) {
     // 日历里自带「至今」选项（勾选框或按钮）才点；没有就交还，由页面上单独的「至今」勾选题去填。
@@ -1478,13 +1363,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         if (seen.picked.length && seen.headYear && seen.headMonth) return seen.picked.includes(want.d);
         return face(seen) !== untyped && (!seen.picked.length || seen.picked.includes(want.d));
       };
-      // 只有 antd 3 / ant-design-vue 1.x 的日历（.ant-calendar-input，换了前缀的 .X-calendar-input 也算，要在 .X-calendar 里）
-      // 自己接打的字；北森、Element 这类要回车才收，不等，过一拍就回车。
-      const followsTyping = Array.from(input.classList).some(token => {
-        const prefix = /^([A-Za-z][\w-]*)-calendar-input$/.exec(token)?.[1];
-        // 前缀只收字母开头的字母、数字、横线、下划线，拼进选择器不会变成别的写法。
-        return Boolean(prefix && input.closest(`.${prefix}-calendar`));
-      });
+      const followsTyping = isAntdCalendarFollowsTyping(input);
       const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), caughtUp, TYPED_DATE_MS) : {};
       if (caught.reason && caught.reason !== 'verification_timeout') return { reason: caught.reason };
       const stopped = h.stop(ctx, true); if (stopped) return { reason: stopped };
@@ -1680,7 +1559,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   }
 
   function clickTrigger(ctx, info, h) {
-    const trigger = info.cascade ? info.el : info.library === 'antd' ? info.root.querySelector(antd(info.root, '.ant-select-selector, .ant-select-content, .ant-select-selection')) || info.root
+    const trigger = info.cascade ? info.el : info.library === 'antd' ? antdSelectTrigger(info, antdEnv())
       : info.library === 'element' ? info.root.querySelector('.el-select__wrapper, .el-input') || info.root
       : info.library === 'fusion' ? fusionTrigger(info)
       : info.library === 'iview' ? iviewSelectTrigger(info)
@@ -1978,7 +1857,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       || info.combo.getAttribute('aria-autocomplete') === 'list' || searchInput.getAttribute('aria-autocomplete') === 'list'
       || searchInput.getAttribute('role') === 'searchbox' || searchInput.type === 'search'
       || searchInput.matches('.ui-select-selection input.ui-select-input')
-      || info.root.matches(antd(info.root, '.ant-select-show-search')) || Boolean(info.root.querySelector('.el-select__wrapper.is-filterable')));
+      || antdIsSearchableRoot(info.root, antdEnv()) || Boolean(info.root.querySelector('.el-select__wrapper.is-filterable')));
     let searchDone = typedFirst;
     state.searchable = Boolean(searchable || typedFirst);
     // 点选之前在弹层里见过的所有选项（搜索前后都算），两级选择的判断要用。
@@ -2629,7 +2508,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       info.pathNodes[level] = latest.option.node;
       const previousChildren = info.cascade ? readOptions(level + 1) : [];
       const parentActive = latest.option.node.getAttribute('aria-expanded') === 'true'
-        || latest.option.node.matches(antd(latest.option.node, '.ant-cascader-menu-item-active, .el-cascader-node.is-active, .arco-cascader-list-item-active'));
+        || antdCascaderActive(latest.option.node, antdEnv())
+        || latest.option.node.matches('.el-cascader-node.is-active, .arco-cascader-list-item-active');
       // Some cascaders commit parent selections (changeOnSelect/checkStrictly).
       // Every path activation can change component state, even before the leaf.
       const activation = info.library === 'arco' && info.cascade
@@ -2837,7 +2717,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       state.firstTotal = list.length;
     };
     const emptyShown = () => Boolean(popup?.isConnected && (
-      (info.library === 'antd' && popup.matches(antd(popup, '.ant-select-dropdown--empty')))
+      (info.library === 'antd' && antdIsEmptyPopup(popup, antdEnv()))
       || Array.from(popup.querySelectorAll('*')).some(node => {
         const text = trim(node.textContent);
         return GENERIC_EMPTY.test(text) && !GENERIC_LOADING.test(text)
@@ -2893,9 +2773,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       if (node.getAttribute('aria-selected') === 'true' || node.getAttribute('aria-checked') === 'true') return true;
       if (String(node.getAttribute('class') || '').split(/\s+/).some(token => SELECTED_TOKEN.test(token))) return true;
       if (info.library === 'antd') {
-        if (antdHas(node, 'ant-select-tree-treenode-checkbox-checked') || antdHas(node, 'ant-select-tree-treenode-selected')) return true;
-        if (option.checkbox && (option.checkbox.getAttribute('aria-checked') === 'true' || antdHas(option.checkbox, 'ant-select-tree-checkbox-checked'))) return true;
-        if (option.wrapper && (option.wrapper.getAttribute('aria-selected') === 'true' || antdHas(option.wrapper, 'ant-select-tree-node-selected'))) return true;
+        if (antdTreeOptionMarked(option, antdEnv())) return true;
       } else if (!option.tree && Boolean(node.querySelector('input[type="checkbox"]:checked'))) return true;
       return false;
     };
@@ -3406,21 +3284,11 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     const left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
     if (left.reason === 'verification_timeout' && !gone() && !h.stop(ctx)) press(doc.body);
   }
-  // #497 组件库的大版本，只看类名：antd 3 是 .ant-select-selection，4 起是 .ant-select-selector，5 起根上带 cssinjs 的
-  // css-xxxx 类，6 换成 .ant-select-content；Element Plus 有 .el-select__wrapper 或 .el-input__wrapper，Element UI 2 没有。
-  const CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
   function libraryVersion(info) {
     const root = info?.root;
     if (!root?.matches) return '';
+    if (info.library === 'antd') return antdLibraryVersion(root, antdEnv());
     const has = selector => { try { return root.matches(selector) || Boolean(root.querySelector(selector)); } catch { return false; } };
-    if (info.library === 'antd') {
-      if (has(antd(root, '.ant-select-content'))) return 'antd6';
-      if (has(antd(root, '.ant-select-selector'))) {
-        const tokens = [root, ...root.querySelectorAll('[class]')].slice(0, 20).flatMap(node => String(node.getAttribute('class') || '').split(/\s+/));
-        return tokens.some(token => CSSINJS_TOKEN.test(token)) ? 'antd5' : 'antd4';
-      }
-      return has(antd(root, '.ant-select-selection, .ant-cascader-picker-label')) || root.matches(antd(root, '.ant-cascader-picker')) ? 'antd3' : '';
-    }
     if (info.library === 'element') return has('.el-select__wrapper, .el-input__wrapper') ? 'element-plus' : 'element-ui';
     return '';
   }

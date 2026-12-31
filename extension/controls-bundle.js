@@ -273,13 +273,39 @@
       parseIviewCalendarView: parseIviewCalendarView2 = parseCalendarView,
       pickIviewDate: runPickIviewDate = async () => ({ reason: "unsupported_control" })
     } = drivers2.iview || {};
+    const {
+      ANTD_CASCADERS: ANTD_CASCADERS2 = "",
+      ANTD_FLOATING_LAYERS: ANTD_FLOATING_LAYERS2 = "",
+      ANTD_OPTION_LABEL_SELECTOR: ANTD_OPTION_LABEL_SELECTOR2 = "",
+      ANTD_OPTION_SELECTOR: ANTD_OPTION_SELECTOR2 = "",
+      ANTD_POPUPS: ANTD_POPUPS2 = "",
+      ANTD_POPUP_SHELLS: ANTD_POPUP_SHELLS2 = "",
+      ANTD_ROOTS: ANTD_ROOTS2 = "",
+      antdAutoComplete: driverAntdAutoComplete = () => false,
+      antdCascaderActive: antdCascaderActive2 = () => false,
+      antdCss: driverAntdCss = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector,
+      antdDriver: antdDriver3 = null,
+      antdHas: driverAntdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains?.(name)),
+      antdIsEmptyPopup: antdIsEmptyPopup2 = () => false,
+      antdIsSearchableRoot: antdIsSearchableRoot2 = () => false,
+      antdLibraryVersion: antdLibraryVersion2 = () => "",
+      antdMultiTags: antdMultiTags2 = () => null,
+      antdNotFound: driverAntdNotFound = () => false,
+      antdPeriodShown: antdPeriodShown2 = () => "",
+      antdSelectTrigger: antdSelectTrigger2 = (info) => info.root,
+      antdSelectedValues: antdSelectedValues2 = () => [],
+      antdTreeOptionMarked: antdTreeOptionMarked2 = () => false,
+      antdTreeOptionNodes: antdTreeOptionNodes2 = () => [],
+      antdTreeOptions: antdTreeOptions2 = () => [],
+      isAntdCalendarFollowsTyping: isAntdCalendarFollowsTyping2 = () => false,
+      isAntdTreePopup: driverIsAntdTreePopup = () => false,
+      pickAntdPeriod: pickAntdPeriod2 = async () => ({ reason: "unsupported_control" })
+    } = drivers2.antd || {};
     const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
-    const ANTD_CASCADERS = ".ant-cascader, .ant-cascader-picker";
-    const ANTD_ROOTS = `.ant-select, ${ANTD_CASCADERS}`;
-    const ROOTS = `${ANTD_ROOTS}, .el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select`;
-    const SHELLS = joinSelectors(".ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown, .el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup", FUSION_POPUP_SHELL2);
-    const POPUPS = `${SHELLS}, .ant-cascader-menus, [role="listbox"], [role="tree"]`;
+    const ROOTS = joinSelectors(ANTD_ROOTS2, ".el-select, .el-cascader, .arco-select, .arco-cascader, .layui-form-select");
+    const SHELLS = joinSelectors(ANTD_POPUP_SHELLS2, ".el-select__popper, .el-select-dropdown, .el-cascader__dropdown, .arco-select-popup, .arco-cascader-popup, .arco-trigger-popup", FUSION_POPUP_SHELL2);
+    const POPUPS = joinSelectors(SHELLS, ANTD_POPUPS2, '[role="listbox"], [role="tree"]');
     const BOSS_POPUP = ".ui-select-dropdown";
     const BOSS_CALENDAR = ".ui-picker-panel.ui-date-picker.ui-popper";
     const BOSS_CASCADE = ".ui-cascader2__dropdown";
@@ -289,14 +315,11 @@
     const UD_DROPDOWN = ".ud__select__dropdown";
     const UD_ITEM = ".ud__select__list__item";
     const CALENDAR_CELL = joinSelectors(DEFAULT_CALENDAR_CELL, IVIEW_CALENDAR_CELL2);
-    const antd = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector;
-    const antdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
+    const antdEnv = () => ({ antdPrefix: scope2.ResumeProAntdPrefix });
+    const antd = (node, selector) => driverAntdCss(node, selector, antdEnv());
+    const antdHas2 = (el, name) => driverAntdHas(el, name, antdEnv());
     const isUdSelect = (info) => Boolean(info?.root?.matches?.(UD_ROOT) || info?.el?.closest?.(UD_ROOT));
-    function isAntdTreePopup(popup, info) {
-      if (!popup || info?.library !== "antd") return false;
-      const selector = antd(popup, ".ant-select-tree-dropdown, .ant-select-tree");
-      return Boolean(popup.matches?.(selector) || popup.querySelector?.(selector));
-    }
+    const isAntdTreePopup2 = (popup, info) => driverIsAntdTreePopup(popup, info, antdEnv());
     const trim = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
     function shown(node) {
       for (let current = node; current; current = current.parentElement) {
@@ -472,16 +495,29 @@
           multiple: fusionDet.multiple
         };
       }
+      const antdDet = el ? antdDriver3?.detect?.(el, { includeDisabled: true, antdPrefix: scope2.ResumeProAntdPrefix }) : null;
+      if (antdDet && (antdDet.kind === "custom-select" || antdDet.kind === "cascader")) {
+        const aRoot = antdDet.root;
+        const aCombo = aRoot.matches('[role="combobox"]') ? aRoot : aRoot.querySelector('[role="combobox"]') || el;
+        return {
+          el,
+          root: aRoot,
+          combo: aCombo,
+          library: "antd",
+          cascade: antdDet.kind === "cascader" || target?.controlKind === "cascader",
+          multiple: antdDet.multiple
+        };
+      }
       const udRoot = el?.closest?.(UD_ROOT);
       const root = el?.closest?.(antd(el, ROOTS)) || (udRoot && (!target?.root || target.root === udRoot || udRoot.contains(target.root) || target.root.contains(udRoot) && !target.root.matches?.(antd(target.root, `${ROOTS}, ${ARIA_WIRING}`))) ? udRoot : target?.root) || el;
-      let library = root?.matches?.(antd(root, ANTD_ROOTS)) ? "antd" : root?.matches?.(".el-select, .el-cascader") ? "element" : root?.matches?.(".arco-select, .arco-cascader") ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : "aria";
+      let library = ANTD_ROOTS2 && root?.matches?.(antd(root, ANTD_ROOTS2)) ? "antd" : root?.matches?.(".el-select, .el-cascader") ? "element" : root?.matches?.(".arco-select, .arco-cascader") ? "arco" : root?.matches?.(".layui-form-select") ? "layui" : "aria";
       if (library === "aria" && root && !root.matches?.(ARIA_SIGNALS) && !el?.matches?.(ARIA_SIGNALS) && !root.querySelector?.(ARIA_SIGNALS)) library = "generic";
       if (library === "aria" && root && !root.matches?.(ARIA_WIRING) && !el?.matches?.(ARIA_WIRING) && !root.querySelector?.(ARIA_WIRING)) library = "generic";
       const udMultiple = Boolean(root?.matches?.(UD_ROOT) && (root.matches(".ud__select-multiple") || root.querySelector(".ud__select__selector-multiple")));
       if (library === "generic") {
         return { el, root, combo: el, library, cascade: target?.controlKind === "cascader", multiple: udMultiple };
       }
-      const cascade = target?.controlKind === "cascader" || root?.matches?.(antd(root, `${ANTD_CASCADERS}, .el-cascader, .arco-cascader`));
+      const cascade = target?.controlKind === "cascader" || root?.matches?.(antd(root, joinSelectors(ANTD_CASCADERS2, ".el-cascader, .arco-cascader")));
       const combo = root?.matches?.('[role="combobox"]') ? root : root?.querySelector?.('[role="combobox"]') || el;
       const multiple = udMultiple || combo?.getAttribute?.("aria-multiselectable") === "true" || root?.matches?.(antd(root, ".ant-select-multiple, .el-select--multiple, .arco-select-multiple")) || Boolean(root?.querySelector?.(antd(root, ".ant-select-selection-overflow, .ant-select-selection--multiple, .el-select__tags, .el-select__selection .el-tag, .arco-select-view-tag")));
       return { el, root, combo, library, cascade: Boolean(cascade), multiple: Boolean(multiple) };
@@ -494,12 +530,12 @@
       return trim(info.root.parentElement.parentElement.querySelector(":scope > .ui-dropmenu > .ui-dropmenu-label")?.textContent);
     }
     const AUTOCOMPLETE_TOKEN = /(?:^|[-_])auto-?complete$/i;
-    const antdAutoComplete = (info) => info.library === "antd" && !info.cascade && Boolean(info.root?.matches?.(antd(info.root, ".ant-select-auto-complete, .ant-select-combobox")));
+    const antdAutoComplete2 = (info) => driverAntdAutoComplete(info, antdEnv());
     function acceptsFreeText(ctx) {
       const el = ctx.el, info = describe(ctx.entry);
       if (ctx.kind !== "custom-select" || el?.tagName !== "INPUT" || el.readOnly || el.disabled) return false;
       if (!["text", "search"].includes(el.type)) return false;
-      if (antdAutoComplete(info) || fusionAutoComplete2(info)) return true;
+      if (antdAutoComplete2(info) || fusionAutoComplete2(info)) return true;
       if (!["aria", "generic"].includes(info.library)) return false;
       if (isUdSelect(info) && !info.multiple && !info.cascade && el.closest(".ud__input") && !info.root.querySelector(".ud__select__selector") && info.root.querySelectorAll('input:not([type="hidden"])').length <= 1) return true;
       const autocomplete = (node2) => String(node2?.className || "").split(/\s+/).some((token) => AUTOCOMPLETE_TOKEN.test(token)) && node2.querySelectorAll('input:not([type="hidden"])').length <= 1;
@@ -515,17 +551,7 @@
     function multiTags(info) {
       const { root, library } = info;
       if (!root?.isConnected) return null;
-      if (library === "antd") {
-        const rest = root.querySelector(antd(root, ".ant-select-selection-overflow-item-rest, .ant-select-content-item-rest"));
-        const css = rest?.ownerDocument?.defaultView?.getComputedStyle?.(rest);
-        if (rest && !rest.hidden && css?.display !== "none" && css?.visibility !== "hidden" && parseFloat(css?.opacity ?? "1") !== 0 && /^\+\s*\d/.test(trim(rest.textContent))) return null;
-        const tags = Array.from(root.querySelectorAll(antd(root, ".ant-select-selection-overflow-item:not(.ant-select-selection-overflow-item-suffix):not(.ant-select-selection-overflow-item-rest) .ant-select-selection-item, .ant-select-content-item:not(.ant-select-content-item-suffix):not(.ant-select-content-item-rest) .ant-select-selection-item, .ant-select-selection__choice")), (node) => ({
-          node,
-          text: trim((node.querySelector(antd(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content")) || node).textContent),
-          remove: node.querySelector(antd(node, ".ant-select-selection-item-remove, .ant-select-selection__choice__remove"))
-        })).filter((tag) => tag.text);
-        return tags.some(collapsedTag) ? null : tags;
-      }
+      if (library === "antd") return antdMultiTags2(root, collapsedTag, antdEnv());
       if (library === "element") {
         const tags = Array.from(root.querySelectorAll(".el-select__tags .el-tag, .el-select__selection .el-tag"), (node) => ({
           node,
@@ -588,7 +614,8 @@
         if (el.readOnly) closedPlaceholder.set(el, el.placeholder);
         else if (!el.value && closedPlaceholder.has(el) && trim(el.placeholder) && el.placeholder !== closedPlaceholder.get(el)) return [trim(el.placeholder)];
       }
-      if (antdAutoComplete(info) || fusionAutoComplete2(info)) {
+      if (library === "antd") return antdSelectedValues2(root, el, { cascade, multiple: info.multiple, shown, collapsedTag }, antdEnv());
+      if (fusionAutoComplete2(info)) {
         const text = trim(el.tagName === "INPUT" ? el.value : "");
         return text ? [text] : [];
       }
@@ -607,7 +634,7 @@
         if (hidden.length === 1) return hidden[0].value ? [String(hidden[0].value)] : [];
         return el.value ? null : [];
       }
-      const selector = library === "antd" ? antd(root, ".ant-select-selection-item, .ant-select-selection-selected-value" + (cascade ? ", .ant-cascader-picker-label" : "")) : library === "element" ? ".el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text" : library === "arco" ? ".arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value" : "";
+      const selector = library === "element" ? ".el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent), .el-select__tags-text" : library === "arco" ? ".arco-select-view-value, .arco-select-view-tag, .arco-cascader-view-value" : "";
       if (library === "element" && cascade && (info.requireCascadeSignal || !el.readOnly) && !elementCascadeChecked(info)) return [];
       if (selector) {
         const values = Array.from(root.querySelectorAll(selector)).filter(shown).map((node) => trim(node.textContent)).filter(Boolean);
@@ -617,9 +644,6 @@
           const selected = text && ownedPopup(info, shown).popup?.querySelectorAll('.el-select-dropdown__item.is-selected[aria-selected="true"]');
           if (selected?.length === 1 && trim(selected[0].textContent) === text) values.push(text);
         }
-        const content = library === "antd" && !info.multiple && !values.length ? root.querySelector(antd(root, ":scope > .ant-select-content")) : null;
-        const contentText = content && shown(content) ? trim(Array.from(content.childNodes).filter((node) => node.nodeType === 3 || node.nodeType === 1 && !node.matches(antd(node, "input, .ant-select-placeholder"))).map((node) => node.textContent).join("")) : "";
-        if (contentText) values.push(contentText);
         if (values.length) return cascade ? values.join(" / ").split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
         if (library !== "element" || !cascade && root.querySelector(".el-select__wrapper")) return [];
       }
@@ -660,7 +684,8 @@
       return all.filter((node) => !all.some((other) => other !== node && other.contains(node)));
     }
     const FLOATING = joinSelectors(
-      ".el-popper, .el-picker-panel, .el-autocomplete-suggestion, .ant-calendar-picker-container, .ant-cascader-menus, .ant-picker-dropdown",
+      ".el-popper, .el-picker-panel, .el-autocomplete-suggestion",
+      ANTD_FLOATING_LAYERS2,
       IVIEW_FLOATING_LAYERS2,
       MOKA_MENU,
       UD_DROPDOWN,
@@ -732,11 +757,9 @@
         const column = columns[level];
         return column ? Array.from(column.querySelectorAll(antd(popup, '.ant-cascader-menu-item, .el-cascader-node, .arco-cascader-list-item, [role="treeitem"], [role="option"]'))) : [];
       }
-      if (info.library === "antd" && isAntdTreePopup(popup, info)) {
-        return Array.from(popup.querySelectorAll(antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode')));
-      }
+      if (info.library === "antd" && isAntdTreePopup2(popup, info)) return antdTreeOptionNodes2(popup, antdEnv());
       if (info.library === "iview") return iviewSelectOptionNodes2(popup);
-      const realSelector = info.library === "antd" ? antd(popup, ".ant-select-item-option") : info.library === "element" ? ".el-select-dropdown__item" : info.library === "arco" ? ".arco-select-option" : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? FUSION_OPTION_SELECTOR2 : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
+      const realSelector = info.library === "antd" ? ANTD_OPTION_SELECTOR2 ? antd(popup, ANTD_OPTION_SELECTOR2) : "" : info.library === "element" ? ".el-select-dropdown__item" : info.library === "arco" ? ".arco-select-option" : info.library === "layui" ? "dd:not(.layui-select-tips)" : info.library === "fusion" ? FUSION_OPTION_SELECTOR2 : info.library === "boss" ? ".ui-dropdown-list .ui-select-item" : "";
       const real = realSelector ? Array.from(popup.querySelectorAll(realSelector)) : [];
       return real.length ? real : Array.from(popup.querySelectorAll('[role="option"]'));
     }
@@ -915,11 +938,7 @@
       };
       return near(box) || near(node) ? box : null;
     }
-    function antdNotFound(popup, nodes) {
-      if (popup.matches(antd(popup, ".ant-select-dropdown--empty"))) return true;
-      const only = nodes.length === 1 ? nodes[0] : null, text = trim(only?.textContent);
-      return Boolean(only?.matches(antd(only, '[aria-disabled="true"], .ant-select-dropdown-menu-item-disabled')) && (only.querySelector(antd(only, ".ant-empty, .ant-spin")) || !text || GENERIC_EMPTY.test(text)));
-    }
+    const antdNotFound2 = (popup, nodes) => driverAntdNotFound(popup, nodes, GENERIC_EMPTY, antdEnv());
     function layerWord(option, popup) {
       if (GENERIC_PROMPT.test(option.full) || GENERIC_RESULT_COUNT.test(option.full) || /^[/／>＞→]+$/.test(option.full)) return true;
       const crumb = Array.from(option.node.querySelectorAll("[class]")).find((node) => BREADCRUMB_CLASS.test(node.getAttribute("class") || ""));
@@ -942,45 +961,12 @@
         if (ud.length) return ud;
       }
       const nodes = optionNodes(popup, info, level).filter(h.visible);
-      if (info.library === "antd" && !info.cascade && antdNotFound(popup, nodes)) return [];
-      if (info.library === "antd" && !info.cascade && isAntdTreePopup(popup, info)) {
-        const treeItemSel = antd(popup, 'li[role="treeitem"], .ant-select-tree-treenode');
-        const ownPart = (node, sel) => Array.from(node.querySelectorAll(antd(node, sel))).find((el) => el.closest(treeItemSel) === node) || null;
-        const hasCheckboxes = Boolean(popup.querySelector(antd(popup, ".ant-select-tree-checkbox")));
-        const mapped = [];
-        for (const node of nodes) {
-          const title = ownPart(node, ".ant-select-tree-title");
-          const wrapper = ownPart(node, ".ant-select-tree-node-content-wrapper");
-          const labelEl = title || wrapper;
-          if (!labelEl || !h.visible(labelEl)) continue;
-          const text = trim(labelEl.textContent);
-          if (!text) continue;
-          const checkbox = ownPart(node, ".ant-select-tree-checkbox");
-          const switcher = ownPart(node, ".ant-select-tree-switcher");
-          const childTree = ownPart(node, '.ant-select-tree-child-tree, [role="group"]');
-          const isBranch = Boolean(childTree || switcher && !antdHas(switcher, "ant-select-tree-switcher-noop") && !antdHas(node, "ant-select-tree-treenode-switcher-noop"));
-          const checkboxVisible = Boolean(checkbox && h.visible(checkbox));
-          const checkboxDisabled = Boolean(checkbox && (checkbox.getAttribute("aria-disabled") === "true" || antdHas(checkbox, "ant-select-tree-checkbox-disabled")));
-          const nodeDisabled = node.getAttribute("aria-disabled") === "true" || antdHas(node, "ant-select-tree-treenode-disabled") || antdHas(node, "ant-select-tree-treenode-checkbox-disabled") || Boolean(wrapper && (wrapper.getAttribute("aria-disabled") === "true" || antdHas(wrapper, "ant-select-tree-node-content-wrapper-disabled"))) || Boolean(node.disabled);
-          const disabled = nodeDisabled || checkboxDisabled || isBranch && (hasCheckboxes && !checkboxVisible || !wrapper && !checkboxVisible);
-          const target = checkboxVisible && !checkboxDisabled ? checkbox : wrapper || title || node;
-          mapped.push({
-            node,
-            target,
-            checkbox: checkbox || null,
-            wrapper,
-            text,
-            value: node.getAttribute("data-value") ?? node.getAttribute("value") ?? text,
-            disabled,
-            leaf: !isBranch,
-            tree: true
-          });
-        }
-        const leafTexts = new Set(mapped.filter((item) => item.leaf && !item.disabled).map((item) => trim(item.text)));
-        return mapped.map((item) => !item.leaf && !item.disabled && leafTexts.has(trim(item.text)) ? { ...item, disabled: true } : item);
+      if (info.library === "antd" && !info.cascade && antdNotFound2(popup, nodes)) return [];
+      if (info.library === "antd" && !info.cascade && isAntdTreePopup2(popup, info)) {
+        return antdTreeOptions2(popup, nodes, h, antdEnv());
       }
       return nodes.map((node) => {
-        const label = node.querySelector(antd(node, joinSelectors(".ant-select-item-option-content, .el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label", FUSION_OPTION_LABEL_SELECTOR2))) || node;
+        const label = node.querySelector(antd(node, joinSelectors(ANTD_OPTION_LABEL_SELECTOR2, ".el-cascader-node__label, .arco-cascader-list-item-label, .ui-cascader2-node__label", FUSION_OPTION_LABEL_SELECTOR2))) || node;
         const text = info.library === "aria" && info.cascade ? trim(node.getAttribute("aria-label") || Array.from(node.childNodes).filter((child) => child.nodeType !== 1 || !child.matches('[role="group"]')).map((child) => child.textContent).join(" ")) : trim(label.textContent);
         return {
           node,
@@ -1279,99 +1265,8 @@
       if (outcome.reason && !h.stop(ctx)) await leaveCalendar(ctx, el, root, layer, h);
       return outcome;
     }
-    const PERIOD_ROOT = ".ant-date-picker-period-month";
-    const periodLabels = (root) => Array.from(root?.querySelectorAll?.(antd(root, ".ant-date-picker-period-month-label")) || []).filter((label) => label.parentElement === root);
-    const periodText = (label) => {
-      const text = trim(label?.textContent).replace(/\s+/g, "");
-      return /^\d{4}-\d{2}$/.test(text) ? text : "";
-    };
-    function periodRoot(entry) {
-      const root = entry?.root;
-      return root?.matches?.(antd(root, PERIOD_ROOT)) && periodLabels(root).length === 2 ? root : null;
-    }
-    function periodShown(entry) {
-      const root = periodRoot(entry);
-      return root ? periodText(periodLabels(root)[(entry?.binding?.rangePart || entry?.rangePart) === "结束" ? 1 : 0]) : "";
-    }
-    async function pickPeriod(ctx, raw, h) {
-      const root = periodRoot(ctx.entry);
-      if (!root) return { reason: "unsupported_control" };
-      const doc = root.ownerDocument;
-      const label = (index) => periodLabels(periodRoot(ctx.entry) || root)[index];
-      const own = (ctx.entry.binding?.rangePart || ctx.entry.rangePart) === "结束" ? 1 : 0, other = 1 - own;
-      const part = (index) => index ? "结束" : "开始";
-      const month = (text, index) => {
-        const one = h.helpers.rangeDateValue?.(String(text ?? ""), part(index)) ?? text;
-        const value = h.helpers.normalizeDateValue?.(String(one ?? "").trim(), "month") ?? "";
-        return /^\d{4}-\d{2}$/.test(value) ? value : "";
-      };
-      const want = [];
-      want[own] = month(raw, own);
-      if (!want[own]) return { reason: isPresentDate2(h.helpers.rangeDateValue?.(String(raw ?? ""), part(own)) ?? raw) ? "no_option_match" : "invalid_date" };
-      const partner = ctx.options.range?.entry?.root === root ? ctx.options.range : null;
-      want[other] = partner?.value != null ? month(partner.value, other) : month(raw, other) !== want[own] ? month(raw, other) : "";
-      if (want[0] && want[1] && want[0] > want[1]) return { reason: "invalid_date" };
-      const panels = () => Array.from(doc.querySelectorAll(antd(doc, ".ant-date-picker-dropdown"))).filter((layer) => h.visible(layer) && layer.querySelector(antd(layer, ".ant-date-picker-period-month-panel")));
-      const lists = (layer) => Array.from(layer.querySelectorAll(antd(layer, ".ant-date-picker-period-month-panel-list")));
-      const itemIn = (list, text) => Array.from(list?.querySelectorAll(antd(list, ".ant-date-picker-period-month-panel-list-item")) || []).filter((item) => trim(item.textContent) === text);
-      ctx.observed = { ...ctx.observed, popupRole: "calendar" };
-      const failWith = async (reason) => {
-        if (!h.stop(ctx)) for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
-        return { reason };
-      };
-      let autoOpened = null, pickedStart = false;
-      for (const index of [0, 1]) {
-        if (!want[index] || periodText(label(index)) === want[index]) {
-          autoOpened = null;
-          continue;
-        }
-        let layer = autoOpened && autoOpened.isConnected && h.visible(autoOpened) ? autoOpened : null;
-        if (!layer && index === 1 && pickedStart && panels().length === 1) layer = panels()[0];
-        if (!layer) {
-          const before = new Set(panels());
-          const reason2 = h.click(label(index), ctx);
-          if (reason2) return { reason: reason2 };
-          const opened = await h.waitUntil(ctx, doc.documentElement, () => {
-            const fresh = panels().filter((item) => !before.has(item));
-            return fresh.length === 1 ? fresh[0] : null;
-          }, Boolean, 1500);
-          if (opened.reason) return await failWith(opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason);
-          layer = opened.value;
-        }
-        ctx.popup = layer;
-        const [year, mm] = want[index].split("-");
-        const years = itemIn(lists(layer)[0], year);
-        if (years.length !== 1) {
-          await leaveCalendar(ctx, ctx.el, root, layer, h);
-          return { reason: "no_option_match" };
-        }
-        years[0].scrollIntoView?.({ block: "nearest" });
-        let reason = h.click(years[0], ctx, true);
-        if (reason) return await failWith(reason);
-        const months = await h.waitUntil(ctx, doc.documentElement, () => {
-          const found = itemIn(lists(layer)[1], mm);
-          return found.length === 1 ? found[0] : null;
-        }, Boolean, 1500);
-        if (months.reason) {
-          await leaveCalendar(ctx, ctx.el, root, layer, h);
-          return { reason: months.reason === "verification_timeout" ? "no_option_match" : months.reason };
-        }
-        months.value.scrollIntoView?.({ block: "nearest" });
-        reason = h.click(months.value, ctx, true);
-        if (reason) return await failWith(reason);
-        const shown2 = await h.waitUntil(ctx, doc.documentElement, () => periodText(label(index)) === want[index], Boolean, 1500);
-        if (shown2.reason) return await failWith(shown2.reason === "verification_timeout" ? "selection_not_committed" : shown2.reason);
-        if (index === 0) pickedStart = true;
-        const pickedAt = Date.now();
-        const next = index === 0 ? await h.waitUntil(ctx, doc.documentElement, () => {
-          const open = panels();
-          return Date.now() - pickedAt >= 200 && open.length === 1 ? open[0] : null;
-        }, Boolean, 600) : { reason: "none" };
-        autoOpened = next.reason ? null : next.value;
-      }
-      for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
-      return { accepted: () => periodText(label(own)) === want[own] };
-    }
+    const periodShown = (entry) => antdPeriodShown2(entry, antdEnv());
+    const pickPeriod = (ctx, raw, h) => pickAntdPeriod2(ctx, raw, h, { leaveCalendar }, antdEnv());
     async function pickPresent(ctx, h, layer, info) {
       const marks = Array.from(layer.querySelectorAll("*")).filter((el) => h.visible(el) && isPresentDate2(el.textContent) && !Array.from(el.children).some((child) => isPresentDate2(child.textContent)));
       if (marks.length !== 1) return { reason: "no_option_match" };
@@ -1451,10 +1346,7 @@
           if (seen.picked.length && seen.headYear && seen.headMonth) return seen.picked.includes(want.d);
           return face(seen) !== untyped && (!seen.picked.length || seen.picked.includes(want.d));
         };
-        const followsTyping = Array.from(input.classList).some((token) => {
-          const prefix = /^([A-Za-z][\w-]*)-calendar-input$/.exec(token)?.[1];
-          return Boolean(prefix && input.closest(`.${prefix}-calendar`));
-        });
+        const followsTyping = isAntdCalendarFollowsTyping2(input);
         const caught = followsTyping ? await h.waitUntil(ctx, doc.documentElement, () => current() && calendarView(layer, h, info), caughtUp, TYPED_DATE_MS) : {};
         if (caught.reason && caught.reason !== "verification_timeout") return { reason: caught.reason };
         const stopped = h.stop(ctx, true);
@@ -1643,7 +1535,7 @@
       return added.length === 1 && added[0].matches(".el-select__popper, .el-select-dropdown, .el-cascader__dropdown");
     }
     function clickTrigger(ctx, info, h) {
-      const trigger = info.cascade ? info.el : info.library === "antd" ? info.root.querySelector(antd(info.root, ".ant-select-selector, .ant-select-content, .ant-select-selection")) || info.root : info.library === "element" ? info.root.querySelector(".el-select__wrapper, .el-input") || info.root : info.library === "fusion" ? fusionTrigger2(info) : info.library === "iview" ? iviewSelectTrigger2(info) : info.library === "arco" ? info.root.querySelector(".arco-select-view") || info.root : info.combo;
+      const trigger = info.cascade ? info.el : info.library === "antd" ? antdSelectTrigger2(info, antdEnv()) : info.library === "element" ? info.root.querySelector(".el-select__wrapper, .el-input") || info.root : info.library === "fusion" ? fusionTrigger2(info) : info.library === "iview" ? iviewSelectTrigger2(info) : info.library === "arco" ? info.root.querySelector(".arco-select-view") || info.root : info.combo;
       if (info.library === "element" && !info.cascade) {
         const MouseEventCtor = info.el.ownerDocument.defaultView?.MouseEvent;
         if (typeof MouseEventCtor !== "function") return h.click(trigger, ctx);
@@ -1829,7 +1721,7 @@
         }
         typedAt = Date.now();
       };
-      const typeInto = info.library === "boss" ? info.combo.querySelector("input.ui-select-input") : info.library === "generic" || info.freeText ? info.el : ariaTypeAhead ? ariaTypeAhead : ["antd", "element", "fusion"].includes(info.library) && !info.cascade && !antdAutoComplete(info) && !fusionAutoComplete2(info) ? Array.from(info.root.querySelectorAll("input")).find((input) => safeSearch(input) && h.visible(input)) : null;
+      const typeInto = info.library === "boss" ? info.combo.querySelector("input.ui-select-input") : info.library === "generic" || info.freeText ? info.el : ariaTypeAhead ? ariaTypeAhead : ["antd", "element", "fusion"].includes(info.library) && !info.cascade && !antdAutoComplete2(info) && !fusionAutoComplete2(info) ? Array.from(info.root.querySelectorAll("input")).find((input) => safeSearch(input) && h.visible(input)) : null;
       if (typeInto && !dateWanted && opened.reason === "verification_timeout" && safeSearch(typeInto) && h.visible(typeInto)) {
         for (const query of searchPlan(desired[0]).queries) {
           if (opened.reason !== "verification_timeout" || !typeInto.isConnected || !safeSearch(typeInto) || !h.visible(typeInto)) break;
@@ -1885,7 +1777,7 @@
       const candidates = info.library === "generic" ? [...ctx.popup.querySelectorAll("input"), info.combo, ...info.root.querySelectorAll("input")] : [info.combo, ...info.root.querySelectorAll("input"), ...popup.querySelectorAll("input")];
       const linkedSearch = ariaTypeAhead && safeSearch(ariaTypeAhead) && h.visible(ariaTypeAhead) ? ariaTypeAhead : null;
       const searchInput = linkedSearch || candidates.find((input) => safeSearch(input) && h.visible(input) && (info.library !== "boss" || input.matches("input.ui-select-input, .select-dropdown-search input")));
-      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || info.library === "element" && info.root.contains(searchInput) && safeSearch(searchInput) || fusionIsSearchable2(info, searchInput) && safeSearch(searchInput) || info.library === "iview" && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches("input.ivu-select-input") || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || info.root.matches(antd(info.root, ".ant-select-show-search")) || Boolean(info.root.querySelector(".el-select__wrapper.is-filterable")));
+      const searchable = !dialog && !info.cascade && searchInput && (linkedSearch || ctx.hints.searchable === true || info.library === "generic" || info.library === "boss" || info.library === "element" && info.root.contains(searchInput) && safeSearch(searchInput) || fusionIsSearchable2(info, searchInput) && safeSearch(searchInput) || info.library === "iview" && info.root.contains(searchInput) && safeSearch(searchInput) && searchInput.matches("input.ivu-select-input") || info.combo.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("aria-autocomplete") === "list" || searchInput.getAttribute("role") === "searchbox" || searchInput.type === "search" || searchInput.matches(".ui-select-selection input.ui-select-input") || antdIsSearchableRoot2(info.root, antdEnv()) || Boolean(info.root.querySelector(".el-select__wrapper.is-filterable")));
       let searchDone = typedFirst;
       state.searchable = Boolean(searchable || typedFirst);
       const optionKey = (option) => option.full ?? option.text;
@@ -2494,7 +2386,7 @@
         if (!info.pathNodes) info.pathNodes = [];
         info.pathNodes[level] = latest.option.node;
         const previousChildren = info.cascade ? readOptions(level + 1) : [];
-        const parentActive = latest.option.node.getAttribute("aria-expanded") === "true" || latest.option.node.matches(antd(latest.option.node, ".ant-cascader-menu-item-active, .el-cascader-node.is-active, .arco-cascader-list-item-active"));
+        const parentActive = latest.option.node.getAttribute("aria-expanded") === "true" || antdCascaderActive2(latest.option.node, antdEnv()) || latest.option.node.matches(".el-cascader-node.is-active, .arco-cascader-list-item-active");
         const activation = info.library === "arco" && info.cascade ? latest.option.node.querySelector(".arco-cascader-list-item-label") || latest.option.node : info.library === "generic" ? activationTarget(latest.option, ctx.popup) : latest.option.target || latest.option.node;
         if (info.library === "generic" && disabledMark(latest.option.mark, markLimit(latest.option, ctx.popup))) return { reason: "no_option_match" };
         if (!info.cascade && !info.freeText) shownBefore = /* @__PURE__ */ new Set([...seenOptions, ...(layerOptions() || []).map(optionKey)]);
@@ -2571,7 +2463,7 @@
       const close = async () => {
         if (!popup || gone() || h.stop(ctx)) return;
         const dialog = dialogOf(info.root);
-        const treePopup = isAntdTreePopup(popup, info);
+        const treePopup = isAntdTreePopup2(popup, info);
         let left = { reason: "verification_timeout" };
         if (info.library === "antd" && !treePopup) {
           const active = doc.activeElement;
@@ -2690,7 +2582,7 @@
         state.firstList = list.slice(0, 40).map((option) => trim(option.text));
         state.firstTotal = list.length;
       };
-      const emptyShown = () => Boolean(popup?.isConnected && (info.library === "antd" && popup.matches(antd(popup, ".ant-select-dropdown--empty")) || Array.from(popup.querySelectorAll("*")).some((node) => {
+      const emptyShown = () => Boolean(popup?.isConnected && (info.library === "antd" && antdIsEmptyPopup2(popup, antdEnv()) || Array.from(popup.querySelectorAll("*")).some((node) => {
         const text = trim(node.textContent);
         return GENERIC_EMPTY.test(text) && !GENERIC_LOADING.test(text) && !Array.from(node.children).some((child) => trim(child.textContent)) && h.visible(node);
       })));
@@ -2749,9 +2641,7 @@
         if (node.getAttribute("aria-selected") === "true" || node.getAttribute("aria-checked") === "true") return true;
         if (String(node.getAttribute("class") || "").split(/\s+/).some((token) => SELECTED_TOKEN.test(token))) return true;
         if (info.library === "antd") {
-          if (antdHas(node, "ant-select-tree-treenode-checkbox-checked") || antdHas(node, "ant-select-tree-treenode-selected")) return true;
-          if (option.checkbox && (option.checkbox.getAttribute("aria-checked") === "true" || antdHas(option.checkbox, "ant-select-tree-checkbox-checked"))) return true;
-          if (option.wrapper && (option.wrapper.getAttribute("aria-selected") === "true" || antdHas(option.wrapper, "ant-select-tree-node-selected"))) return true;
+          if (antdTreeOptionMarked2(option, antdEnv())) return true;
         } else if (!option.tree && Boolean(node.querySelector('input[type="checkbox"]:checked'))) return true;
         return false;
       };
@@ -3248,10 +3138,10 @@
       const left = await h.waitUntil(ctx, doc.documentElement, gone, Boolean, ESC_LEAVE_MS);
       if (left.reason === "verification_timeout" && !gone() && !h.stop(ctx)) press(doc.body);
     }
-    const CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
     function libraryVersion(info) {
       const root = info?.root;
       if (!root?.matches) return "";
+      if (info.library === "antd") return antdLibraryVersion2(root, antdEnv());
       const has = (selector) => {
         try {
           return root.matches(selector) || Boolean(root.querySelector(selector));
@@ -3259,14 +3149,6 @@
           return false;
         }
       };
-      if (info.library === "antd") {
-        if (has(antd(root, ".ant-select-content"))) return "antd6";
-        if (has(antd(root, ".ant-select-selector"))) {
-          const tokens = [root, ...root.querySelectorAll("[class]")].slice(0, 20).flatMap((node) => String(node.getAttribute("class") || "").split(/\s+/));
-          return tokens.some((token) => CSSINJS_TOKEN.test(token)) ? "antd5" : "antd4";
-        }
-        return has(antd(root, ".ant-select-selection, .ant-cascader-picker-label")) || root.matches(antd(root, ".ant-cascader-picker")) ? "antd3" : "";
-      }
       if (info.library === "element") return has(".el-select__wrapper, .el-input__wrapper") ? "element-plus" : "element-ui";
       return "";
     }
@@ -3323,7 +3205,7 @@
             }
           } else if (info?.library === "fusion" && !fusionLayerClosed2(ctx.popup, h) && !h.stop(ctx)) {
             await dismissFusionLayer2(ctx, info.el, info.root, ctx.popup, h, driverDeps());
-          } else if ((["generic", "element", "boss", "iview", "aria"].includes(info?.library) || isAntdTreePopup(ctx.popup, info) || outcome.reason === "cascade_unsupported") && !fusionLayerClosed2(ctx.popup, h) && !h.stop(ctx)) {
+          } else if ((["generic", "element", "boss", "iview", "aria"].includes(info?.library) || isAntdTreePopup2(ctx.popup, info) || outcome.reason === "cascade_unsupported") && !fusionLayerClosed2(ctx.popup, h) && !h.stop(ctx)) {
             const doc = info.el.ownerDocument, View = doc.defaultView, layer = ctx.popup;
             const dialog = dialogOf(info.root);
             const leaveLimit = info?.library === "aria" ? Math.min(ESC_LEAVE_MS, h.timeoutMs ?? ESC_LEAVE_MS) : ESC_LEAVE_MS;
@@ -3720,12 +3602,30 @@
   }
 
   // src/controls/legacy/control-adapters.js
-  function initControlAdapters(scope2) {
+  function initControlAdapters(scope2, { drivers: drivers2 = {} } = {}) {
+    const {
+      ANTD_DATE_FLOATING_LAYERS: ANTD_DATE_FLOATING_LAYERS2 = "",
+      ANTD_DATE_PRESENT_EXTRA: ANTD_DATE_PRESENT_EXTRA2 = "",
+      ANTD_DISABLED_ROOT_SELECTOR: ANTD_DISABLED_ROOT_SELECTOR2 = "",
+      ANTD_PICKER_DROPDOWN: ANTD_PICKER_DROPDOWN2 = "",
+      ANTD_PICKER_DROPDOWN_HIDDEN: ANTD_PICKER_DROPDOWN_HIDDEN2 = "",
+      ANTD_RADIO_GROUP_SELECTOR: ANTD_RADIO_GROUP_SELECTOR2 = "",
+      ANTD_RADIO_WAIT_MS: ANTD_RADIO_WAIT_MS2 = 800,
+      antDate: runAntDate = async () => ({ reason: "unsupported_control" }),
+      antRange: runAntRange = async () => ({ reason: "unsupported_control" }),
+      antdClickTargetState: antdClickTargetState2 = (el) => ({ treeNode: null, disabled: Boolean(el?.closest?.('[aria-disabled="true"]')) }),
+      antdCss: driverAntdCss = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector,
+      antdHas: driverAntdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains?.(name)),
+      antdRadioPrefix: antdRadioPrefix2 = () => "",
+      antdRadioWrapper: driverAntdRadioWrapper = () => null,
+      findAntdRadioFallbackTarget: driverFindAntdRadioFallbackTarget = () => null,
+      isAntdRadioWrapperChecked: driverIsAntdRadioWrapperChecked = () => false,
+      isAntdRadioWrapperDisabled: driverIsAntdRadioWrapperDisabled = () => false
+    } = drivers2.antd || {};
+    const joinSelectors = (...parts) => parts.filter(Boolean).join(", ");
     const isBossCampus = typeof nodeRequire === "function" ? nodeRequire("./boss-campus.js").isBossCampus : scope2.ResumeProIsBossCampus;
     const KINDS = /* @__PURE__ */ new Set(["text", "textarea", "native-select", "radio", "checkbox", "date", "custom-select", "cascader", "contenteditable"]);
     const DATE_DEBOUNCE_WAIT_MS = 1e3;
-    const ANTD_RADIO_WAIT_MS = 800;
-    const ANTD_RADIO_WRAPPER_SELECTOR = "label.ant-radio-wrapper, label.ant-radio-button-wrapper";
     const MODAL_DIALOG_SELECTOR = [
       "dialog[open]",
       '[aria-modal="true"]',
@@ -3740,7 +3640,7 @@
       ".el-message-box__wrapper"
     ].join(", ");
     const MAX_PRESENT_SCOPE_DEPTH = 8;
-    const PRESENT_EXTRA_DATE_SELECTOR = ".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker, .ant-calendar-picker, .ant-date-picker-period-month";
+    const PRESENT_EXTRA_DATE_SELECTOR = joinSelectors(".ui-date-editor-date, .ui-date-editor-month, .ivu-date-picker", ANTD_DATE_PRESENT_EXTRA2);
     const PRESENT_CONTROL_SELECTOR = "input, textarea, select, [role='combobox'], button[aria-haspopup='listbox']";
     const PRESENT_DATE_TYPES = /* @__PURE__ */ new Set(["date", "month", "datetime-local", "time", "week"]);
     const PRESENT_NON_CONTROL_TYPES = /* @__PURE__ */ new Set(["hidden", "button", "submit", "reset", "image"]);
@@ -3768,8 +3668,9 @@
       return typeof Own === "function" && Own !== Local && node instanceof Own;
     }
     const isInput = (node) => isA(node, "HTMLInputElement");
-    const antd = (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector;
-    const antdHas = (el, name) => scope2.ResumeProAntdPrefix?.has(el, name) ?? Boolean(el?.classList?.contains(name));
+    const antdEnv = () => ({ antdPrefix: scope2.ResumeProAntdPrefix });
+    const antd = (node, selector) => driverAntdCss(node, selector, antdEnv());
+    const antdHas2 = (el, name) => driverAntdHas(el, name, antdEnv());
     function create(deps = {}) {
       const helpers = deps.helpers || scope2.ResumeProAIHelpers || (typeof nodeRequire === "function" ? nodeRequire("./ai-helpers.js") : {});
       const {
@@ -3788,7 +3689,7 @@
       const checks = /* @__PURE__ */ new WeakMap();
       const timeoutMs = deps.timeoutMs ?? 2e3;
       const visible = (el) => {
-        if (!el || el.isConnected === false || el.hidden || antdHas(el, "ant-picker-dropdown-hidden")) return false;
+        if (!el || el.isConnected === false || el.hidden || ANTD_PICKER_DROPDOWN_HIDDEN2 && antdHas2(el, ANTD_PICKER_DROPDOWN_HIDDEN2)) return false;
         if (deps.isVisible ? deps.isVisible(el) : !el.getBoundingClientRect || el.getBoundingClientRect().height > 0) return true;
         const css = el.ownerDocument?.defaultView?.getComputedStyle?.(el);
         return Boolean(css && css.display !== "none" && css.visibility !== "hidden" && el.offsetHeight > 0 && el.offsetWidth > 0);
@@ -3839,7 +3740,7 @@
           const root = info?.root;
           if (!(ctx.fallback && !scope2.ResumeProCustomControls)) {
             if (!root?.isConnected || !root.contains(ctx.el)) return "element_disconnected";
-            if (root.getAttribute("aria-disabled") === "true" || root.matches(antd(root, ".ant-select-disabled, .ant-cascader-disabled, .is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled"))) return "control_disabled";
+            if (root.getAttribute("aria-disabled") === "true" || root.matches(antd(root, joinSelectors(ANTD_DISABLED_ROOT_SELECTOR2, ".is-disabled, .arco-select-disabled, .arco-cascader-disabled, .layui-select-disabled, .next-disabled, .ud__select-disabled")))) return "control_disabled";
             if (root.matches(".ud__select") && root.querySelector(":scope > .ud__select__selector-disabled")) return "control_disabled";
             if (info.library === "boss" && root.classList.contains("ui-select-disabled")) return "control_disabled";
             if (info.library === "hc") {
@@ -3896,16 +3797,8 @@
         const reason = stop(ctx, true);
         if (reason) return reason;
         const disabled = () => {
-          const treeNode = el.closest?.(antd(el, 'li[role="treeitem"], .ant-select-tree-treenode'));
-          const ariaDisabled = () => {
-            if (!treeNode) return Boolean(el.closest?.('[aria-disabled="true"]'));
-            for (let current = el; current; current = current.parentElement) {
-              if (current.getAttribute?.("aria-disabled") === "true") return true;
-              if (current === treeNode) break;
-            }
-            return false;
-          };
-          return el.disabled || ariaDisabled() || Boolean(el.closest?.(antd(el, ".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .ant-select-tree-checkbox-disabled, .is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled"))) || Boolean(treeNode && antdHas(treeNode, "ant-select-tree-treenode-disabled")) || Boolean(el.closest?.(".ui-select-item-disabled")) && scope2.ResumeProCustomControls?.describe(ctx.entry).library === "boss";
+          const antdState = antdClickTargetState2(el, antdEnv());
+          return el.disabled || antdState.disabled || Boolean(el.closest?.(".is-disabled, .arco-select-option-disabled, .arco-cascader-list-item-disabled, .next-disabled")) || Boolean(el.closest?.(".ui-select-item-disabled")) && scope2.ResumeProCustomControls?.describe(ctx.entry).library === "boss";
         };
         if (disabled()) return "control_disabled";
         const submits = () => ["BUTTON", "INPUT"].includes(el.tagName) && ["submit", "reset", "image"].includes(el.type) && !(el.tagName === "BUTTON" && !el.hasAttribute("type") && !el.form);
@@ -3989,51 +3882,10 @@
       function verify(ctx, accepted, inspect) {
         return settleVerify(ctx, { waitUntil, accepted, inspect, settleMs: settleMs(), timeoutMs, now, result });
       }
-      function antdRadioPrefix(wrapper) {
-        const classes = String(wrapper?.getAttribute?.("class") || "").split(/\s+/);
-        const token = classes.find((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper$/.test(cls));
-        return token ? token.slice(0, token.indexOf("-radio")) : "";
-      }
-      function antdRadioWrapper(node) {
-        if (!isInput(node) || node.type !== "radio" || typeof node.closest !== "function") return null;
-        const matched = node.closest(antd(node, ANTD_RADIO_WRAPPER_SELECTOR));
-        if (matched) return matched;
-        const label = node.closest("label");
-        const prefix = antdRadioPrefix(label);
-        if (!label || !prefix) return null;
-        const hasInputMarker = node.classList?.contains(`${prefix}-radio-input`) || node.classList?.contains(`${prefix}-radio-button-input`) || Boolean(node.closest(`.${prefix}-radio, .${prefix}-radio-button`));
-        return hasInputMarker ? label : null;
-      }
-      function isAntdRadioWrapperChecked(wrapper) {
-        if (!wrapper) return false;
-        if (antdHas(wrapper, "ant-radio-wrapper-checked") || antdHas(wrapper, "ant-radio-button-wrapper-checked")) return true;
-        return String(wrapper.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-checked$/.test(cls));
-      }
-      function isAntdRadioWrapperDisabled(wrapper) {
-        if (!wrapper) return false;
-        if (antdHas(wrapper, "ant-radio-wrapper-disabled") || antdHas(wrapper, "ant-radio-button-wrapper-disabled")) return true;
-        return String(wrapper.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-disabled$/.test(cls));
-      }
-      function findAntdRadioFallbackTarget(wrapper, chosen) {
-        if (!wrapper || wrapper.tagName !== "LABEL" || !wrapper.isConnected || !wrapper.contains(chosen)) return null;
-        if (wrapper.control !== chosen) return null;
-        const inputs = Array.from(wrapper.querySelectorAll("input"));
-        if (inputs.length !== 1 || inputs[0] !== chosen) return null;
-        const candidates = Array.from(wrapper.children).filter(
-          (child) => child.tagName === "SPAN" && !child.contains(chosen) && !antdHas(child, "ant-radio") && !antdHas(child, "ant-radio-button") && !String(child.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?$/.test(cls)) && !child.querySelector("input, select, textarea, button, a[href]") && squashText(child.textContent).length > 0
-        );
-        if (candidates.length === 1) {
-          let target = candidates[0];
-          while (target.children.length === 1 && target.firstElementChild?.tagName === "SPAN" && !Array.from(target.childNodes).some((node) => node.nodeType === 3 && squashText(node.data)) && squashText(target.firstElementChild.textContent).length > 0) {
-            target = target.firstElementChild;
-          }
-          return target;
-        }
-        if (!wrapper.querySelector("select, textarea, button, a[href]") && Array.from(wrapper.childNodes).some((node) => node.nodeType === 3 && squashText(node.data).length > 0)) {
-          return wrapper;
-        }
-        return null;
-      }
+      const antdRadioWrapper2 = (node) => driverAntdRadioWrapper(node, antdEnv());
+      const isAntdRadioWrapperChecked2 = (wrapper) => driverIsAntdRadioWrapperChecked(wrapper, antdEnv());
+      const isAntdRadioWrapperDisabled2 = (wrapper) => driverIsAntdRadioWrapperDisabled(wrapper, antdEnv());
+      const findAntdRadioFallbackTarget2 = (wrapper, chosen) => driverFindAntdRadioFallbackTarget(wrapper, chosen, antdEnv());
       function visibleModalDialogs(doc, target, extraPrefix = "") {
         if (!doc?.querySelectorAll) return /* @__PURE__ */ new Set();
         let selector = antd(doc, MODAL_DIALOG_SELECTOR);
@@ -4076,7 +3928,7 @@
           waitUntil,
           accepted,
           anchor: radio.groupRoot,
-          commitMs: configured ?? Math.min(ANTD_RADIO_WAIT_MS, remaining),
+          commitMs: configured ?? Math.min(ANTD_RADIO_WAIT_MS2, remaining),
           settleMs: stable,
           now,
           result
@@ -4084,26 +3936,26 @@
       }
       const radioOptions = (nodes) => nodes.map((node) => ({ value: node.value, text: deps.radioLabel?.(node) || node.value, disabled: node.disabled }));
       function radioBinding(nodes, index) {
-        const chosen = nodes[index], chosenWrapper = antdRadioWrapper(chosen);
+        const chosen = nodes[index], chosenWrapper = antdRadioWrapper2(chosen);
         if (!chosenWrapper) return null;
         const siblings = nodes.filter((node) => node !== chosen);
-        const wrappers = siblings.map(antdRadioWrapper);
-        const accepted = () => chosen.isConnected && !siblings.some((node) => node.checked) && (chosen.checked === true || isAntdRadioWrapperChecked(chosenWrapper) && !wrappers.some(isAntdRadioWrapperChecked));
-        const groupRoot = chosenWrapper.closest(antd(chosenWrapper, ".ant-radio-group")) || chosenWrapper.parentElement || chosen.parentElement || chosen;
+        const wrappers = siblings.map(antdRadioWrapper2);
+        const accepted = () => chosen.isConnected && !siblings.some((node) => node.checked) && (chosen.checked === true || isAntdRadioWrapperChecked2(chosenWrapper) && !wrappers.some(isAntdRadioWrapperChecked2));
+        const groupRoot = (ANTD_RADIO_GROUP_SELECTOR2 ? chosenWrapper.closest(antd(chosenWrapper, ANTD_RADIO_GROUP_SELECTOR2)) : null) || chosenWrapper.parentElement || chosen.parentElement || chosen;
         return { chosen, chosenWrapper, siblings, accepted, groupRoot };
       }
       function prepareRadioBinding(radio, nodes) {
         const list = radioOptions(nodes);
         if (list.length !== radio.list.length || list.some((item, i) => item.value !== radio.list[i].value || item.text !== radio.list[i].text)) return false;
         const fresh = radioBinding(nodes, radio.index);
-        return fresh && !isAntdRadioWrapperDisabled(fresh.chosenWrapper) && antdRadioPrefix(fresh.chosenWrapper) === radio.prefix ? fresh : null;
+        return fresh && !isAntdRadioWrapperDisabled2(fresh.chosenWrapper) && antdRadioPrefix2(fresh.chosenWrapper) === radio.prefix ? fresh : null;
       }
       function retryRadio(ctx, radio, verified) {
         const { chosen, chosenWrapper, siblings, siblingsBefore, doc, dialogsBefore, prefix } = radio;
-        if (chosen.disabled || isAntdRadioWrapperDisabled(chosenWrapper)) return verified;
-        const unchanged = siblings.every((node, i) => Boolean(node.checked) === siblingsBefore[i].checked && isAntdRadioWrapperChecked(antdRadioWrapper(node)) === siblingsBefore[i].wrapperChecked);
+        if (chosen.disabled || isAntdRadioWrapperDisabled2(chosenWrapper)) return verified;
+        const unchanged = siblings.every((node, i) => Boolean(node.checked) === siblingsBefore[i].checked && isAntdRadioWrapperChecked2(antdRadioWrapper2(node)) === siblingsBefore[i].wrapperChecked);
         if (!unchanged || hasNewModalDialog(doc, dialogsBefore, chosen, prefix)) return verified;
-        const target = findAntdRadioFallbackTarget(chosenWrapper, chosen);
+        const target = findAntdRadioFallbackTarget2(chosenWrapper, chosen);
         if (!target) return verified;
         const fallback = clickWithPreventedCheck(target, ctx, true);
         if (fallback.reason) return result(false, fallback.reason, ctx);
@@ -4437,20 +4289,6 @@
         if (!ViewKeyboardEvent) return;
         el.dispatchEvent(new ViewKeyboardEvent("keydown", { key: "Tab", code: "Tab", keyCode: 9, which: 9, bubbles: true, cancelable: true }));
       }
-      function leavePicker(el) {
-        let left = false;
-        const seen = () => {
-          left = true;
-        };
-        el.addEventListener("focusout", seen, true);
-        try {
-          blur(el);
-        } finally {
-          el.removeEventListener("focusout", seen, true);
-        }
-        const View = el.ownerDocument?.defaultView;
-        if (!left && View?.FocusEvent && el.ownerDocument.activeElement !== el) el.dispatchEvent(new View.FocusEvent("focusout", { bubbles: true }));
-      }
       async function freeText(ctx, value, shown) {
         const typed = await text(ctx, value, shown);
         if (!typed.ok || !ctx.el?.isConnected || stop(ctx)) return typed;
@@ -4533,9 +4371,9 @@
           }
           if (["text", "textarea"].includes(ctx.kind) && !["range", "color"].includes(ctx.el.type)) return await text(ctx, desiredValue);
           const direct = ["week", "range", "color"].includes(ctx.el.type);
-          if (ctx.kind === "date" && ctx.entry.pickerType === "antd" && ctx.el.ownerDocument) {
+          if (ctx.kind === "date" && ctx.entry.pickerType === "antd" && ANTD_PICKER_DROPDOWN2 && ctx.el.ownerDocument) {
             const doc = ctx.el.ownerDocument;
-            ctx.popupsBefore = new Set(Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible));
+            ctx.popupsBefore = new Set(Array.from(doc.querySelectorAll(antd(doc, ANTD_PICKER_DROPDOWN2))).filter(visible));
             ctx.alreadyOpen = doc.activeElement === ctx.el && ctx.popupsBefore.size === 1;
           }
           if (custom || ctx.kind === "date" && (ctx.el?.readOnly || ["iview", "fusion"].includes(ctx.entry.pickerType))) ctx.popupsBeforeFocus = scope2.ResumeProCustomControls?.visiblePopups?.(ctx.entry, visible) || null;
@@ -4585,9 +4423,9 @@
               if (!accepted()) {
                 const siblingsBefore = binding.siblings.map((node) => ({
                   checked: Boolean(node.checked),
-                  wrapperChecked: isAntdRadioWrapperChecked(antdRadioWrapper(node))
+                  wrapperChecked: isAntdRadioWrapperChecked2(antdRadioWrapper2(node))
                 }));
-                const doc = chosen.ownerDocument, prefix = antdRadioPrefix(binding.chosenWrapper);
+                const doc = chosen.ownerDocument, prefix = antdRadioPrefix2(binding.chosenWrapper);
                 const dialogsBefore = visibleModalDialogs(doc, chosen, prefix);
                 const first = clickWithPreventedCheck(chosen, ctx, true);
                 if (first.reason) return result(false, first.reason, ctx);
@@ -4939,7 +4777,7 @@
         }
         if (ctx.entry.pickerType === "antd") {
           if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: "no_option_match" };
-          return await antDate(ctx, raw);
+          return await antDate2(ctx, raw);
         }
         if (ctx.entry.pickerType === "jiandaoyun") {
           if (isPresentTarget(ctx, raw) && isEndDateTarget(ctx) && findPresentCheckbox(ctx)) return { reason: "no_option_match" };
@@ -5002,92 +4840,7 @@
         input(ctx.el);
         return stop(ctx, true);
       }
-      async function antDate(ctx, raw) {
-        const doc = ctx.el.ownerDocument;
-        if (!doc?.querySelectorAll) return { reason: "unsupported_control" };
-        const before = ctx.popupsBefore || new Set(Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible));
-        const reason = click(ctx.el, ctx);
-        if (reason) return { reason };
-        const opened = await waitUntil(ctx, doc.documentElement, () => {
-          const all = Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible);
-          const added = all.filter((node) => !before.has(node));
-          return added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
-        }, (popup2) => Boolean(popup2));
-        if (opened.reason) return { reason: opened.reason };
-        const popup = opened.value;
-        ctx.observed = { library: "antd", popupRole: "calendar" };
-        const timed = Boolean(popup.querySelector(antd(popup, ".ant-picker-time-panel")));
-        const range = Boolean(ctx.el.closest?.(antd(ctx.el, ".ant-picker-range")));
-        const picked = timed ? { reason: "unsupported_control", typeText: !range } : await antDatePick(ctx, raw, popup).catch(() => ({ reason: "operation_failed" }));
-        if (picked.reason && !before.has(popup) && !stop(ctx) && popup.isConnected && visible(popup)) {
-          const gone = () => !popup.isConnected || !visible(popup);
-          leavePicker(ctx.el);
-          const leaving = await waitUntil(ctx, doc.documentElement, () => gone() || Array.from(popup.classList).some((token) => /-leave$/.test(token)), Boolean, 100);
-          if (leaving.reason === "verification_timeout" && !stop(ctx)) leavePicker(ctx.el);
-          await waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
-        }
-        if (picked.typeText && (stop(ctx) || ctx.el.readOnly)) return { reason: stop(ctx) || picked.reason };
-        return picked;
-      }
-      async function antDatePick(ctx, raw, popup, range = false) {
-        const find = (node, selector) => node.querySelector(antd(node, selector));
-        if (popup.querySelectorAll(antd(popup, ".ant-picker-panel")).length !== (range ? 2 : 1)) return { reason: "unsupported_control" };
-        const mode = find(popup, ".ant-picker-month-panel") ? "month" : find(popup, ".ant-picker-year-panel") ? "year" : "date";
-        const expected = mode === "year" ? String(helpers?.numericDateText?.(raw) ?? raw).match(/^\s*(\d{4})(?:年|\b)/)?.[1] : helpers?.normalizeDateValue?.(raw, mode);
-        if (!expected || !(mode === "year" ? /^\d{4}$/ : mode === "month" ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(expected)) return { reason: "invalid_date" };
-        const year = Number(expected.slice(0, 4));
-        if (year < 1900 || year > 2100) return { reason: "invalid_date" };
-        const take = async (node, committing = false) => {
-          if (!node || node.disabled || node.closest?.(antd(node, ".ant-picker-cell-disabled"))) return "no_option_match";
-          return click(node.querySelector?.(antd(node, ".ant-picker-cell-inner")) || node, ctx, committing);
-        };
-        if (mode !== "year") {
-          const why = await take(find(popup, ".ant-picker-year-btn"));
-          if (why) return { reason: why };
-          const panel = await waitUntil(ctx, popup, () => find(popup, ".ant-picker-year-panel"), Boolean);
-          if (panel.reason) return { reason: panel.reason };
-        }
-        let selected = false;
-        const started = now();
-        for (let step = 0; step < 24 && now() - started < timeoutMs; step++) {
-          const panel = find(popup, ".ant-picker-year-panel");
-          if (!panel) return { reason: "selection_not_committed" };
-          const cell = panel.querySelector(`td[title="${year}"]`);
-          if (cell) {
-            const why2 = await take(cell, mode === "year");
-            if (why2) return { reason: why2 };
-            selected = true;
-            break;
-          }
-          const years = Array.from(panel.querySelectorAll("td[title]")).map((node) => Number(node.title)).filter(Number.isFinite);
-          if (!years.length) return { reason: "selection_not_committed" };
-          const previous = panel.textContent;
-          const why = await take(find(panel, year < Math.min(...years) ? ".ant-picker-header-super-prev-btn" : ".ant-picker-header-super-next-btn"));
-          if (why) return { reason: why };
-          const changed = await waitUntil(ctx, popup, () => panel.textContent, (text2) => text2 !== previous);
-          if (changed.reason) return { reason: changed.reason };
-        }
-        if (!selected) return { reason: "verification_timeout" };
-        if (mode === "year") return { expected, mode };
-        const leftYear = await waitUntil(ctx, popup, () => find(popup, ".ant-picker-year-panel"), (panel) => !panel);
-        if (leftYear.reason) return { reason: leftYear.reason };
-        if (mode === "date" && !find(popup, ".ant-picker-month-panel")) {
-          const why = await take(find(popup, ".ant-picker-month-btn"));
-          if (why) return { reason: why };
-          const month = await waitUntil(ctx, popup, () => find(popup, ".ant-picker-month-panel"), Boolean);
-          if (month.reason) return { reason: month.reason };
-        }
-        const monthCell = find(popup, `.ant-picker-month-panel td[title="${expected.slice(0, 7)}"]`);
-        const monthWhy = await take(monthCell, mode === "month");
-        if (monthWhy) return { reason: monthWhy };
-        if (mode === "date") {
-          const day = await waitUntil(ctx, popup, () => find(popup, `.ant-picker-date-panel td.ant-picker-cell-in-view[title="${expected}"]`) || find(popup, `.ant-picker-date-panel td[title="${expected}"]`), Boolean);
-          if (day.reason) return { reason: day.reason };
-          const why = await take(day.value, true);
-          if (why) return { reason: why };
-        }
-        return { expected, mode };
-      }
+      const antDate2 = (ctx, raw) => runAntDate(ctx, raw, host2, antdEnv());
       function rangeBoxes(ctx) {
         const root = ctx.entry?.root;
         if (!ctx.entry?.binding?.rangePart || typeof root?.contains !== "function" || !root.contains(ctx.el)) return null;
@@ -5115,7 +4868,7 @@
         const shown = dateParts(box?.value);
         return Boolean(shown && want) && shown.y === want.y && shown.m === want.m && (!want.d || !shown.d || shown.d === want.d);
       }
-      const CALENDAR_LAYERS = ".ant-picker-dropdown, .ant-calendar-picker-container, .el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body";
+      const CALENDAR_LAYERS = joinSelectors(ANTD_DATE_FLOATING_LAYERS2, ".el-picker-panel, .next-date-picker-body, .next-month-picker-body, .next-year-picker-body, .next-range-picker-body, .next-date-picker-panel, .next-month-picker-panel, .next-year-picker-panel, .next-range-picker-panel, .next-date-picker2-wrapper, .next-date-picker2-panel, .next-date-picker2-body, .next-range-picker2-wrapper, .next-range-picker2-panel, .next-range-picker2-body");
       const isFusionClosing = (node) => Boolean(node?.closest?.(".next-overlay-wrapper:not(.opened)") || /(?:^|\s)(?:fadeOut|zoomOut|slideOut)/.test(String((node?.matches?.(".next-overlay-inner") ? node : node?.closest?.(".next-overlay-inner"))?.getAttribute?.("class") || "")));
       async function operateRange(ctx, raw, boxes) {
         const own = boxes.indexOf(ctx.el), other = 1 - own;
@@ -5147,7 +4900,7 @@
         if (settled(0) && settled(1) && !calendarOpen()) return finished();
         const custom = scope2.ResumeProCustomControls;
         const monthFirst = ctx.entry.pickerType === "generic" && ctx.entry.pickerInputType !== "month" && want.every((date) => !date || !date.d);
-        let done = ctx.entry.pickerType === "antd" ? await antRange(ctx, want, boxes) : ctx.entry.pickerType === "fusion" ? custom?.pickFusionRange ? await custom.pickFusionRange(ctx, want, boxes, host2) : { reason: "unsupported_control" } : boxes.some((box) => box.readOnly) ? custom?.pickRange ? await custom.pickRange(ctx, want, boxes, host2) : { reason: "unsupported_control" } : await typedRange(ctx, want, boxes, -1, monthFirst ? "month" : "");
+        let done = ctx.entry.pickerType === "antd" ? await antRange2(ctx, want, boxes) : ctx.entry.pickerType === "fusion" ? custom?.pickFusionRange ? await custom.pickFusionRange(ctx, want, boxes, host2) : { reason: "unsupported_control" } : boxes.some((box) => box.readOnly) ? custom?.pickRange ? await custom.pickRange(ctx, want, boxes, host2) : { reason: "unsupported_control" } : await typedRange(ctx, want, boxes, -1, monthFirst ? "month" : "");
         if (done.retype && monthFirst && !stop(ctx, true)) done = await typedRange(ctx, want, boxes, -1, "date");
         if (done.retype && custom?.pickRange && !stop(ctx, true)) done = await custom.pickRange(ctx, want, boxes, host2);
         if (done.reason) return { reason: done.reason };
@@ -5155,57 +4908,7 @@
         if (!showsDate(boxes[0], want[0]) || !showsDate(boxes[1], want[1])) return { reason: "selection_not_committed" };
         return finished();
       }
-      async function antRange(ctx, want, boxes) {
-        const doc = ctx.el.ownerDocument;
-        const dropdowns = () => Array.from(doc.querySelectorAll(antd(doc, ".ant-picker-dropdown"))).filter(visible);
-        const before = ctx.popupsBefore || new Set(dropdowns());
-        const active = (box) => doc.activeElement === box || antdHas(box.parentElement, "ant-picker-input-active");
-        let popup = null;
-        const picked = await (async () => {
-          for (const index of [0, 1]) {
-            if (!want[index]) continue;
-            if (index && popup && !visible(popup) && showsDate(boxes[index], want[index])) continue;
-            if (!popup || !visible(popup) || !active(boxes[index])) {
-              focus(boxes[index]);
-              const reason = click(boxes[index], ctx);
-              if (reason) return { reason };
-              const opened = await waitUntil(ctx, doc.documentElement, () => {
-                const all = dropdowns(), added = all.filter((node) => !before.has(node));
-                const shown = popup && visible(popup) ? popup : added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
-                return shown && active(boxes[index]) ? shown : null;
-              }, Boolean);
-              if (opened.reason) return { reason: opened.reason };
-              popup = opened.value;
-              ctx.observed = { library: "antd", popupRole: "calendar" };
-            }
-            if (popup.querySelector(antd(popup, ".ant-picker-time-panel"))) return { reason: "unsupported_control" };
-            const one = await antDatePick(ctx, `${want[index].y}-${pad22(want[index].m)}-${pad22(want[index].d || 1)}`, popup, true);
-            if (one.reason) return one;
-            if (index === 0 && want[1]) {
-              const turned = await waitUntil(ctx, doc.documentElement, () => !visible(popup) || active(boxes[1]), Boolean);
-              if (turned.reason) return { reason: turned.reason === "verification_timeout" ? "selection_not_committed" : turned.reason };
-            }
-          }
-          if (!(want[0] && want[1]) && visible(popup)) {
-            await waitUntil(ctx, doc.documentElement, () => !visible(popup) || boxes.some((box) => box !== ctx.el && active(box)), Boolean, 300);
-            return { leave: true };
-          }
-          const closed = await waitUntil(ctx, doc.documentElement, () => !popup.isConnected || !visible(popup), Boolean);
-          return closed.reason ? { reason: closed.reason === "verification_timeout" ? "selection_not_committed" : closed.reason } : {};
-        })().catch(() => ({ reason: "operation_failed" }));
-        if ((picked.reason || picked.leave) && popup && !before.has(popup) && !stop(ctx) && popup.isConnected && visible(popup)) {
-          let focused = boxes.find((box) => doc.activeElement === box) || ctx.el;
-          const gone = () => !popup.isConnected || !visible(popup);
-          leavePicker(focused);
-          const leaving = await waitUntil(ctx, doc.documentElement, () => gone() || Array.from(popup.classList).some((token) => /-leave$/.test(token)), Boolean, 100);
-          if (leaving.reason === "verification_timeout" && !stop(ctx)) {
-            focused = boxes.find((box) => doc.activeElement === box) || focused;
-            leavePicker(focused);
-          }
-          await waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
-        }
-        return picked.reason ? picked : { open: Boolean(popup?.isConnected && visible(popup)) };
-      }
+      const antRange2 = (ctx, want, boxes) => runAntRange(ctx, want, boxes, host2, { showsDate }, antdEnv());
       async function typedRange(ctx, want, boxes, only = -1, forced = "") {
         const mode = forced || (ctx.entry.pickerInputType === "month" ? "month" : "date");
         const doc = ctx.el.ownerDocument, View = doc.defaultView;
@@ -6676,23 +6379,914 @@
     }
   });
 
+  // src/controls/drivers/antd.js
+  var antd_exports = {};
+  __export(antd_exports, {
+    ANTD_CALENDAR_CONTAINER: () => ANTD_CALENDAR_CONTAINER,
+    ANTD_CALENDAR_PICKER: () => ANTD_CALENDAR_PICKER,
+    ANTD_CALENDAR_RANGE_INPUT: () => ANTD_CALENDAR_RANGE_INPUT,
+    ANTD_CASCADERS: () => ANTD_CASCADERS,
+    ANTD_DATE_FLOATING_LAYERS: () => ANTD_DATE_FLOATING_LAYERS,
+    ANTD_DATE_POPUP_CONTAINERS: () => ANTD_DATE_POPUP_CONTAINERS,
+    ANTD_DATE_PRESENT_EXTRA: () => ANTD_DATE_PRESENT_EXTRA,
+    ANTD_DISABLED_OPTION_SELECTOR: () => ANTD_DISABLED_OPTION_SELECTOR,
+    ANTD_DISABLED_ROOT_SELECTOR: () => ANTD_DISABLED_ROOT_SELECTOR,
+    ANTD_FLOATING_LAYERS: () => ANTD_FLOATING_LAYERS,
+    ANTD_OPTION_LABEL_SELECTOR: () => ANTD_OPTION_LABEL_SELECTOR,
+    ANTD_OPTION_SELECTOR: () => ANTD_OPTION_SELECTOR,
+    ANTD_PERIOD_DROPDOWN: () => ANTD_PERIOD_DROPDOWN,
+    ANTD_PERIOD_LABEL: () => ANTD_PERIOD_LABEL,
+    ANTD_PERIOD_PICKER: () => ANTD_PERIOD_PICKER,
+    ANTD_PICKER_DROPDOWN: () => ANTD_PICKER_DROPDOWN,
+    ANTD_PICKER_DROPDOWN_HIDDEN: () => ANTD_PICKER_DROPDOWN_HIDDEN,
+    ANTD_PICKER_RANGE_SELECTOR: () => ANTD_PICKER_RANGE_SELECTOR,
+    ANTD_PICKER_SELECTOR: () => ANTD_PICKER_SELECTOR,
+    ANTD_POPUPS: () => ANTD_POPUPS,
+    ANTD_POPUP_SHELLS: () => ANTD_POPUP_SHELLS,
+    ANTD_RADIO_GROUP_SELECTOR: () => ANTD_RADIO_GROUP_SELECTOR,
+    ANTD_RADIO_WAIT_MS: () => ANTD_RADIO_WAIT_MS,
+    ANTD_RADIO_WRAPPER_SELECTOR: () => ANTD_RADIO_WRAPPER_SELECTOR,
+    ANTD_ROOTS: () => ANTD_ROOTS,
+    ANTD_SELECT_ROOT: () => ANTD_SELECT_ROOT,
+    antDate: () => antDate,
+    antDatePick: () => antDatePick,
+    antRange: () => antRange,
+    antdAutoComplete: () => antdAutoComplete,
+    antdCascaderActive: () => antdCascaderActive,
+    antdClickTargetState: () => antdClickTargetState,
+    antdCss: () => antdCss,
+    antdDriver: () => antdDriver,
+    antdHas: () => antdHas,
+    antdIsEmptyPopup: () => antdIsEmptyPopup,
+    antdIsSearchableRoot: () => antdIsSearchableRoot,
+    antdLibraryVersion: () => antdLibraryVersion,
+    antdMultiTags: () => antdMultiTags,
+    antdNotFound: () => antdNotFound,
+    antdPeriodLabels: () => antdPeriodLabels,
+    antdPeriodRoot: () => antdPeriodRoot,
+    antdPeriodShown: () => antdPeriodShown,
+    antdRadioPrefix: () => antdRadioPrefix,
+    antdRadioWrapper: () => antdRadioWrapper,
+    antdRefresh: () => antdRefresh,
+    antdSelectTrigger: () => antdSelectTrigger,
+    antdSelectedValues: () => antdSelectedValues,
+    antdTreeOptionMarked: () => antdTreeOptionMarked,
+    antdTreeOptionNodes: () => antdTreeOptionNodes,
+    antdTreeOptions: () => antdTreeOptions,
+    detectAntdDate: () => detectAntdDate,
+    findAntdRadioFallbackTarget: () => findAntdRadioFallbackTarget,
+    isAntdCalendarFollowsTyping: () => isAntdCalendarFollowsTyping,
+    isAntdDateDisabled: () => isAntdDateDisabled,
+    isAntdDatePopup: () => isAntdDatePopup,
+    isAntdPeriodRoot: () => isAntdPeriodRoot,
+    isAntdRadioWrapperChecked: () => isAntdRadioWrapperChecked,
+    isAntdRadioWrapperDisabled: () => isAntdRadioWrapperDisabled,
+    isAntdTreePopup: () => isAntdTreePopup,
+    leaveAntdPicker: () => leaveAntdPicker,
+    pickAntdPeriod: () => pickAntdPeriod,
+    readAntdDate: () => readAntdDate,
+    resolveAntdPrefixApi: () => resolveAntdPrefixApi
+  });
+
+  // src/controls/drivers/antd-date.js
+  var ANTD_PICKER_SELECTOR = ".ant-picker";
+  var ANTD_PICKER_RANGE_SELECTOR = ".ant-picker-range";
+  var ANTD_PICKER_DROPDOWN = ".ant-picker-dropdown";
+  var ANTD_PICKER_DROPDOWN_HIDDEN = "ant-picker-dropdown-hidden";
+  var ANTD_CALENDAR_PICKER = ".ant-calendar-picker";
+  var ANTD_CALENDAR_RANGE_INPUT = ".ant-calendar-range-picker-input";
+  var ANTD_CALENDAR_CONTAINER = ".ant-calendar-picker-container";
+  var ANTD_PERIOD_PICKER = ".ant-date-picker-period-month";
+  var ANTD_PERIOD_LABEL = ".ant-date-picker-period-month-label";
+  var ANTD_PERIOD_DROPDOWN = ".ant-date-picker-dropdown";
+  var ANTD_DATE_FLOATING_LAYERS = `${ANTD_CALENDAR_CONTAINER}, ${ANTD_PICKER_DROPDOWN}`;
+  var ANTD_DATE_PRESENT_EXTRA = `${ANTD_CALENDAR_PICKER}, ${ANTD_PERIOD_PICKER}`;
+  var ANTD_DATE_POPUP_CONTAINERS = `${ANTD_PICKER_DROPDOWN}, ${ANTD_CALENDAR_CONTAINER}, ${ANTD_PERIOD_DROPDOWN}`;
+  var nowMs = () => typeof performance !== "undefined" ? performance.now() : Date.now();
+  function safeMatches4(node, selector) {
+    if (!node || typeof node.matches !== "function" || !selector) return false;
+    try {
+      return Boolean(node.matches(selector));
+    } catch {
+      return false;
+    }
+  }
+  function safeClosest3(node, selector) {
+    if (!node || typeof node.closest !== "function" || !selector) return null;
+    try {
+      return node.closest(selector);
+    } catch {
+      return null;
+    }
+  }
+  function resolveAntdPrefixApi(node, env) {
+    if (env?.antdPrefix && typeof env.antdPrefix.css === "function") return env.antdPrefix;
+    const view = node?.ownerDocument?.defaultView;
+    if (view?.ResumeProAntdPrefix && typeof view.ResumeProAntdPrefix.css === "function") {
+      return view.ResumeProAntdPrefix;
+    }
+    if (typeof self !== "undefined" && self?.ResumeProAntdPrefix && typeof self.ResumeProAntdPrefix.css === "function") {
+      return self.ResumeProAntdPrefix;
+    }
+    if (typeof globalThis !== "undefined" && globalThis?.ResumeProAntdPrefix && typeof globalThis.ResumeProAntdPrefix.css === "function") {
+      return globalThis.ResumeProAntdPrefix;
+    }
+    return null;
+  }
+  function antdCss(node, selector, env) {
+    return resolveAntdPrefixApi(node, env)?.css?.(node, selector) ?? selector;
+  }
+  function antdHas(el, name, env) {
+    const api = resolveAntdPrefixApi(el, env);
+    if (api && typeof api.has === "function") return Boolean(api.has(el, name));
+    return Boolean(el?.classList?.contains?.(name));
+  }
+  function antdRefresh(node, env) {
+    resolveAntdPrefixApi(node, env)?.prefixes?.(node, { fresh: true });
+  }
+  function antdPeriodLabels(root, env) {
+    if (!root || typeof root.querySelectorAll !== "function") return [];
+    return Array.from(root.querySelectorAll(antdCss(root, ANTD_PERIOD_LABEL, env))).filter((label) => label.parentElement === root);
+  }
+  function isAntdPeriodRoot(root, env) {
+    return Boolean(
+      root && safeMatches4(root, antdCss(root, ANTD_PERIOD_PICKER, env)) && antdPeriodLabels(root, env).length === 2
+    );
+  }
+  function periodText(label) {
+    const text = trimText(label?.textContent).replace(/\s+/g, "");
+    return /^\d{4}-\d{2}$/.test(text) ? text : "";
+  }
+  function antdPeriodRoot(entry, env) {
+    const root = entry?.root;
+    return isAntdPeriodRoot(root, env) ? root : null;
+  }
+  function antdPeriodShown(entry, env) {
+    const root = antdPeriodRoot(entry, env);
+    if (!root) return "";
+    const index = (entry?.binding?.rangePart || entry?.rangePart) === "结束" ? 1 : 0;
+    return periodText(antdPeriodLabels(root, env)[index]);
+  }
+  function isAntdDateDisabled(root, node, env) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    const disabledSel = antdCss(root, ".ant-picker-disabled, .ant-calendar-picker-disabled, .ant-date-picker-disabled", env);
+    if (safeMatches4(root, disabledSel) || Boolean(safeClosest3(node, disabledSel))) return true;
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled || antdHas(input, "ant-input-disabled", env));
+  }
+  function isAntdDatePopup(popup, env) {
+    if (!isElementNode(popup)) return false;
+    if (antdHas(popup, ANTD_PICKER_DROPDOWN_HIDDEN, env)) return false;
+    return safeMatches4(popup, antdCss(popup, ANTD_DATE_POPUP_CONTAINERS, env));
+  }
+  function isAntdCalendarFollowsTyping(input) {
+    if (!input?.classList) return false;
+    return Array.from(input.classList).some((token) => {
+      const prefix = /^([A-Za-z][\w-]*)-calendar-input$/.exec(token)?.[1];
+      return Boolean(prefix && safeClosest3(input, `.${prefix}-calendar`));
+    });
+  }
+  function detectAntdDate(node, env = {}) {
+    if (!isElementNode(node)) return null;
+    if (isForbiddenControl(node, { includeDisabled: false })) return null;
+    if (safeClosest3(node, antdCss(node, ANTD_DATE_POPUP_CONTAINERS, env))) return null;
+    const periodCandidate = safeClosest3(node, antdCss(node, ANTD_PERIOD_PICKER, env));
+    if (periodCandidate && isAntdPeriodRoot(periodCandidate, env)) {
+      return {
+        root: periodCandidate,
+        kind: "date",
+        evidence: "owned-structure",
+        disabled: isAntdDateDisabled(periodCandidate, node, env),
+        multiple: false,
+        pickerType: "period",
+        calendarVariant: "period"
+      };
+    }
+    const pickerRoot = safeClosest3(node, antdCss(node, ANTD_PICKER_SELECTOR, env));
+    if (pickerRoot) {
+      return {
+        root: pickerRoot,
+        kind: "date",
+        evidence: "owned-structure",
+        disabled: isAntdDateDisabled(pickerRoot, node, env),
+        multiple: false,
+        pickerType: "antd",
+        calendarVariant: "picker"
+      };
+    }
+    const calendarRoot = safeClosest3(node, antdCss(node, ANTD_CALENDAR_PICKER, env));
+    if (calendarRoot) {
+      const rangeInputSel = antdCss(calendarRoot, ANTD_CALENDAR_RANGE_INPUT, env);
+      const isRange = safeMatches4(node, rangeInputSel) || Boolean(calendarRoot.querySelector(rangeInputSel));
+      return {
+        root: calendarRoot,
+        kind: "date",
+        evidence: "owned-structure",
+        disabled: isAntdDateDisabled(calendarRoot, node, env),
+        multiple: false,
+        pickerType: "antd",
+        calendarVariant: isRange ? "calendar-range" : "calendar-single"
+      };
+    }
+    return null;
+  }
+  function readAntdDate(detection, env = {}) {
+    const root = detection?.root;
+    if (!root?.isConnected) return null;
+    if (detection.pickerType === "period" || isAntdPeriodRoot(root, env)) {
+      return antdPeriodLabels(root, env).map(periodText).filter(Boolean);
+    }
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.map((input) => trimText(input.value)).filter(Boolean);
+  }
+  function leaveAntdPicker(el, blurFn) {
+    if (!el) return;
+    let left = false;
+    const seen = () => {
+      left = true;
+    };
+    el.addEventListener("focusout", seen, true);
+    try {
+      if (typeof blurFn === "function") blurFn(el);
+      else el.blur?.();
+    } finally {
+      el.removeEventListener("focusout", seen, true);
+    }
+    const View = el.ownerDocument?.defaultView;
+    if (!left && View?.FocusEvent && el.ownerDocument.activeElement !== el) {
+      el.dispatchEvent(new View.FocusEvent("focusout", { bubbles: true }));
+    }
+  }
+  async function antDatePick(ctx, raw, popup, h, range = false, env) {
+    const find = (node, selector) => node.querySelector(antdCss(node, selector, env));
+    const helpers = h.helpers;
+    const timeoutMs = h.timeoutMs ?? 2e3;
+    if (popup.querySelectorAll(antdCss(popup, ".ant-picker-panel", env)).length !== (range ? 2 : 1)) {
+      return { reason: "unsupported_control" };
+    }
+    const mode = find(popup, ".ant-picker-month-panel") ? "month" : find(popup, ".ant-picker-year-panel") ? "year" : "date";
+    const expected = mode === "year" ? String(helpers?.numericDateText?.(raw) ?? raw).match(/^\s*(\d{4})(?:年|\b)/)?.[1] : helpers?.normalizeDateValue?.(raw, mode);
+    if (!expected || !(mode === "year" ? /^\d{4}$/ : mode === "month" ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(expected)) {
+      return { reason: "invalid_date" };
+    }
+    const year = Number(expected.slice(0, 4));
+    if (year < 1900 || year > 2100) return { reason: "invalid_date" };
+    const take = async (node, committing = false) => {
+      if (!node || node.disabled || safeClosest3(node, antdCss(node, ".ant-picker-cell-disabled", env))) {
+        return "no_option_match";
+      }
+      return h.click(node.querySelector?.(antdCss(node, ".ant-picker-cell-inner", env)) || node, ctx, committing);
+    };
+    if (mode !== "year") {
+      const why = await take(find(popup, ".ant-picker-year-btn"));
+      if (why) return { reason: why };
+      const panel = await h.waitUntil(ctx, popup, () => find(popup, ".ant-picker-year-panel"), Boolean);
+      if (panel.reason) return { reason: panel.reason };
+    }
+    let selected = false;
+    const started = nowMs();
+    for (let step = 0; step < 24 && nowMs() - started < timeoutMs; step += 1) {
+      const panel = find(popup, ".ant-picker-year-panel");
+      if (!panel) return { reason: "selection_not_committed" };
+      const cell = panel.querySelector(`td[title="${year}"]`);
+      if (cell) {
+        const why2 = await take(cell, mode === "year");
+        if (why2) return { reason: why2 };
+        selected = true;
+        break;
+      }
+      const years = Array.from(panel.querySelectorAll("td[title]")).map((node) => Number(node.title)).filter(Number.isFinite);
+      if (!years.length) return { reason: "selection_not_committed" };
+      const previous = panel.textContent;
+      const navSel = year < Math.min(...years) ? ".ant-picker-header-super-prev-btn" : ".ant-picker-header-super-next-btn";
+      const why = await take(find(panel, navSel));
+      if (why) return { reason: why };
+      const changed = await h.waitUntil(ctx, popup, () => panel.textContent, (text) => text !== previous);
+      if (changed.reason) return { reason: changed.reason };
+    }
+    if (!selected) return { reason: "verification_timeout" };
+    if (mode === "year") return { expected, mode };
+    const leftYear = await h.waitUntil(ctx, popup, () => find(popup, ".ant-picker-year-panel"), (panel) => !panel);
+    if (leftYear.reason) return { reason: leftYear.reason };
+    if (mode === "date" && !find(popup, ".ant-picker-month-panel")) {
+      const why = await take(find(popup, ".ant-picker-month-btn"));
+      if (why) return { reason: why };
+      const month = await h.waitUntil(ctx, popup, () => find(popup, ".ant-picker-month-panel"), Boolean);
+      if (month.reason) return { reason: month.reason };
+    }
+    const monthCell = find(popup, `.ant-picker-month-panel td[title="${expected.slice(0, 7)}"]`);
+    const monthWhy = await take(monthCell, mode === "month");
+    if (monthWhy) return { reason: monthWhy };
+    if (mode === "date") {
+      const day = await h.waitUntil(
+        ctx,
+        popup,
+        () => find(popup, `.ant-picker-date-panel td.ant-picker-cell-in-view[title="${expected}"]`) || find(popup, `.ant-picker-date-panel td[title="${expected}"]`),
+        Boolean
+      );
+      if (day.reason) return { reason: day.reason };
+      const why = await take(day.value, true);
+      if (why) return { reason: why };
+    }
+    return { expected, mode };
+  }
+  async function antDate(ctx, raw, h, env) {
+    const doc = ctx.el.ownerDocument;
+    if (!doc?.querySelectorAll) return { reason: "unsupported_control" };
+    const dropdownSel = antdCss(doc, ANTD_PICKER_DROPDOWN, env);
+    const before = ctx.popupsBefore || new Set(Array.from(doc.querySelectorAll(dropdownSel)).filter(h.visible));
+    const reason = h.click(ctx.el, ctx);
+    if (reason) return { reason };
+    const opened = await h.waitUntil(ctx, doc.documentElement, () => {
+      const all = Array.from(doc.querySelectorAll(antdCss(doc, ANTD_PICKER_DROPDOWN, env))).filter(h.visible);
+      const added = all.filter((node) => !before.has(node));
+      return added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
+    }, (popup2) => Boolean(popup2));
+    if (opened.reason) return { reason: opened.reason };
+    const popup = opened.value;
+    ctx.observed = { library: "antd", popupRole: "calendar" };
+    const timed = Boolean(popup.querySelector(antdCss(popup, ".ant-picker-time-panel", env)));
+    const range = Boolean(safeClosest3(ctx.el, antdCss(ctx.el, ANTD_PICKER_RANGE_SELECTOR, env)));
+    const picked = timed ? { reason: "unsupported_control", typeText: !range } : await antDatePick(ctx, raw, popup, h, false, env).catch(() => ({ reason: "operation_failed" }));
+    if (picked.reason && !before.has(popup) && !h.stop(ctx) && popup.isConnected && h.visible(popup)) {
+      const gone = () => !popup.isConnected || !h.visible(popup);
+      leaveAntdPicker(ctx.el, h.blur);
+      const leaving = await h.waitUntil(
+        ctx,
+        doc.documentElement,
+        () => gone() || Array.from(popup.classList).some((token) => /-leave$/.test(token)),
+        Boolean,
+        100
+      );
+      if (leaving.reason === "verification_timeout" && !h.stop(ctx)) leaveAntdPicker(ctx.el, h.blur);
+      await h.waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
+    }
+    if (picked.typeText && (h.stop(ctx) || ctx.el.readOnly)) return { reason: h.stop(ctx) || picked.reason };
+    return picked;
+  }
+  async function antRange(ctx, want, boxes, h, deps = {}, env) {
+    const doc = ctx.el.ownerDocument;
+    const dropdowns = () => Array.from(doc.querySelectorAll(antdCss(doc, ANTD_PICKER_DROPDOWN, env))).filter(h.visible);
+    const before = ctx.popupsBefore || new Set(dropdowns());
+    const active = (box) => doc.activeElement === box || antdHas(box.parentElement, "ant-picker-input-active", env);
+    const showsDate = typeof deps.showsDate === "function" ? deps.showsDate : () => false;
+    let popup = null;
+    const picked = await (async () => {
+      for (const index of [0, 1]) {
+        if (!want[index]) continue;
+        if (index && popup && !h.visible(popup) && showsDate(boxes[index], want[index])) continue;
+        if (!popup || !h.visible(popup) || !active(boxes[index])) {
+          h.focus(boxes[index]);
+          const reason = h.click(boxes[index], ctx);
+          if (reason) return { reason };
+          const opened = await h.waitUntil(ctx, doc.documentElement, () => {
+            const all = dropdowns();
+            const added = all.filter((node) => !before.has(node));
+            const shown = popup && h.visible(popup) ? popup : added.length === 1 ? added[0] : ctx.alreadyOpen && all.length === 1 ? all[0] : null;
+            return shown && active(boxes[index]) ? shown : null;
+          }, Boolean);
+          if (opened.reason) return { reason: opened.reason };
+          popup = opened.value;
+          ctx.observed = { library: "antd", popupRole: "calendar" };
+        }
+        if (popup.querySelector(antdCss(popup, ".ant-picker-time-panel", env))) return { reason: "unsupported_control" };
+        const one = await antDatePick(ctx, `${want[index].y}-${pad2(want[index].m)}-${pad2(want[index].d || 1)}`, popup, h, true, env);
+        if (one.reason) return one;
+        if (index === 0 && want[1]) {
+          const turned = await h.waitUntil(ctx, doc.documentElement, () => !h.visible(popup) || active(boxes[1]), Boolean);
+          if (turned.reason) return { reason: turned.reason === "verification_timeout" ? "selection_not_committed" : turned.reason };
+        }
+      }
+      if (!(want[0] && want[1]) && h.visible(popup)) {
+        await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          () => !h.visible(popup) || boxes.some((box) => box !== ctx.el && active(box)),
+          Boolean,
+          300
+        );
+        return { leave: true };
+      }
+      const closed = await h.waitUntil(ctx, doc.documentElement, () => !popup.isConnected || !h.visible(popup), Boolean);
+      return closed.reason ? { reason: closed.reason === "verification_timeout" ? "selection_not_committed" : closed.reason } : {};
+    })().catch(() => ({ reason: "operation_failed" }));
+    if ((picked.reason || picked.leave) && popup && !before.has(popup) && !h.stop(ctx) && popup.isConnected && h.visible(popup)) {
+      let focused = boxes.find((box) => doc.activeElement === box) || ctx.el;
+      const gone = () => !popup.isConnected || !h.visible(popup);
+      leaveAntdPicker(focused, h.blur);
+      const leaving = await h.waitUntil(
+        ctx,
+        doc.documentElement,
+        () => gone() || Array.from(popup.classList).some((token) => /-leave$/.test(token)),
+        Boolean,
+        100
+      );
+      if (leaving.reason === "verification_timeout" && !h.stop(ctx)) {
+        focused = boxes.find((box) => doc.activeElement === box) || focused;
+        leaveAntdPicker(focused, h.blur);
+      }
+      await h.waitUntil(ctx, doc.documentElement, gone, Boolean, 600);
+    }
+    return picked.reason ? picked : { open: Boolean(popup?.isConnected && h.visible(popup)) };
+  }
+  async function pickAntdPeriod(ctx, raw, h, deps = {}, env) {
+    const root = antdPeriodRoot(ctx.entry, env);
+    if (!root) return { reason: "unsupported_control" };
+    const doc = root.ownerDocument;
+    const leaveCalendar = deps.leaveCalendar;
+    const label = (index) => antdPeriodLabels(antdPeriodRoot(ctx.entry, env) || root, env)[index];
+    const own = (ctx.entry.binding?.rangePart || ctx.entry.rangePart) === "结束" ? 1 : 0;
+    const other = 1 - own;
+    const part = (index) => index ? "结束" : "开始";
+    const month = (text, index) => {
+      const one = h.helpers.rangeDateValue?.(String(text ?? ""), part(index)) ?? text;
+      const value = h.helpers.normalizeDateValue?.(String(one ?? "").trim(), "month") ?? "";
+      return /^\d{4}-\d{2}$/.test(value) ? value : "";
+    };
+    const want = [];
+    want[own] = month(raw, own);
+    if (!want[own]) {
+      const rawSide = h.helpers.rangeDateValue?.(String(raw ?? ""), part(own)) ?? raw;
+      return { reason: isPresentDate(rawSide, h.helpers) ? "no_option_match" : "invalid_date" };
+    }
+    const partner = ctx.options.range?.entry?.root === root ? ctx.options.range : null;
+    want[other] = partner?.value != null ? month(partner.value, other) : month(raw, other) !== want[own] ? month(raw, other) : "";
+    if (want[0] && want[1] && want[0] > want[1]) return { reason: "invalid_date" };
+    const panels = () => Array.from(doc.querySelectorAll(antdCss(doc, ANTD_PERIOD_DROPDOWN, env))).filter((layer) => h.visible(layer) && layer.querySelector(antdCss(layer, ".ant-date-picker-period-month-panel", env)));
+    const lists = (layer) => Array.from(layer.querySelectorAll(antdCss(layer, ".ant-date-picker-period-month-panel-list", env)));
+    const itemIn = (list, text) => Array.from(list?.querySelectorAll(antdCss(list, ".ant-date-picker-period-month-panel-list-item", env)) || []).filter((item) => trimText(item.textContent) === text);
+    ctx.observed = { ...ctx.observed, popupRole: "calendar" };
+    const failWith = async (reason) => {
+      if (!h.stop(ctx) && typeof leaveCalendar === "function") {
+        for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
+      }
+      return { reason };
+    };
+    let autoOpened = null;
+    let pickedStart = false;
+    for (const index of [0, 1]) {
+      if (!want[index] || periodText(label(index)) === want[index]) {
+        autoOpened = null;
+        continue;
+      }
+      let layer = autoOpened && autoOpened.isConnected && h.visible(autoOpened) ? autoOpened : null;
+      if (!layer && index === 1 && pickedStart && panels().length === 1) layer = panels()[0];
+      if (!layer) {
+        const before = new Set(panels());
+        const reason2 = h.click(label(index), ctx);
+        if (reason2) return { reason: reason2 };
+        const opened = await h.waitUntil(
+          ctx,
+          doc.documentElement,
+          () => {
+            const fresh = panels().filter((item) => !before.has(item));
+            return fresh.length === 1 ? fresh[0] : null;
+          },
+          Boolean,
+          1500
+        );
+        if (opened.reason) return await failWith(opened.reason === "verification_timeout" ? "options_not_rendered" : opened.reason);
+        layer = opened.value;
+      }
+      ctx.popup = layer;
+      const [year, mm] = want[index].split("-");
+      const years = itemIn(lists(layer)[0], year);
+      if (years.length !== 1) {
+        if (typeof leaveCalendar === "function") await leaveCalendar(ctx, ctx.el, root, layer, h);
+        return { reason: "no_option_match" };
+      }
+      years[0].scrollIntoView?.({ block: "nearest" });
+      let reason = h.click(years[0], ctx, true);
+      if (reason) return await failWith(reason);
+      const months = await h.waitUntil(
+        ctx,
+        doc.documentElement,
+        () => {
+          const found = itemIn(lists(layer)[1], mm);
+          return found.length === 1 ? found[0] : null;
+        },
+        Boolean,
+        1500
+      );
+      if (months.reason) {
+        if (typeof leaveCalendar === "function") await leaveCalendar(ctx, ctx.el, root, layer, h);
+        return { reason: months.reason === "verification_timeout" ? "no_option_match" : months.reason };
+      }
+      months.value.scrollIntoView?.({ block: "nearest" });
+      reason = h.click(months.value, ctx, true);
+      if (reason) return await failWith(reason);
+      const shown = await h.waitUntil(ctx, doc.documentElement, () => periodText(label(index)) === want[index], Boolean, 1500);
+      if (shown.reason) return await failWith(shown.reason === "verification_timeout" ? "selection_not_committed" : shown.reason);
+      if (index === 0) pickedStart = true;
+      const pickedAt = Date.now();
+      const next = index === 0 ? await h.waitUntil(
+        ctx,
+        doc.documentElement,
+        () => {
+          const open = panels();
+          return Date.now() - pickedAt >= 200 && open.length === 1 ? open[0] : null;
+        },
+        Boolean,
+        600
+      ) : { reason: "none" };
+      autoOpened = next.reason ? null : next.value;
+    }
+    if (typeof leaveCalendar === "function") {
+      for (const layer of panels()) await leaveCalendar(ctx, ctx.el, root, layer, h);
+    }
+    return { accepted: () => periodText(label(own)) === want[own] };
+  }
+
+  // src/controls/drivers/antd.js
+  var ANTD_CASCADERS = ".ant-cascader, .ant-cascader-picker";
+  var ANTD_SELECT_ROOT = ".ant-select, .ant-tree-select";
+  var ANTD_ROOTS = `${ANTD_SELECT_ROOT}, ${ANTD_CASCADERS}`;
+  var ANTD_POPUP_SHELLS = ".ant-select-dropdown, .ant-select-tree-dropdown, .ant-cascader-dropdown";
+  var ANTD_POPUPS = `${ANTD_POPUP_SHELLS}, .ant-cascader-menus`;
+  var ANTD_FLOATING_LAYERS = `${ANTD_DATE_FLOATING_LAYERS}, .ant-cascader-menus`;
+  var ANTD_OPTION_SELECTOR = ".ant-select-item-option";
+  var ANTD_OPTION_LABEL_SELECTOR = ".ant-select-item-option-content";
+  var ANTD_DISABLED_ROOT_SELECTOR = ".ant-select-disabled, .ant-cascader-disabled";
+  var ANTD_DISABLED_OPTION_SELECTOR = ".ant-select-item-option-disabled, .ant-cascader-menu-item-disabled, .ant-select-tree-checkbox-disabled";
+  var ANTD_RADIO_WRAPPER_SELECTOR = "label.ant-radio-wrapper, label.ant-radio-button-wrapper";
+  var ANTD_RADIO_GROUP_SELECTOR = ".ant-radio-group";
+  var ANTD_RADIO_WAIT_MS = 800;
+  var ANTD_ALL_POPUPS = `${ANTD_POPUPS}, ${ANTD_DATE_POPUP_CONTAINERS}`;
+  var ANTD_CALENDAR_DISABLED_CELL = ".disabled, .ant-picker-cell-disabled, .ant-calendar-disabled-cell";
+  var CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
+  var DEFAULT_COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
+  function defaultShown3(node) {
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
+      const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+    }
+    return true;
+  }
+  function isRadioInput(node) {
+    return isElementNode(node) && node.tagName.toUpperCase() === "INPUT" && String(node.type || "").toLowerCase() === "radio";
+  }
+  function antdAutoComplete(info, env) {
+    return Boolean(
+      info?.library === "antd" && !info.cascade && safeMatches4(info.root, antdCss(info.root, ".ant-select-auto-complete, .ant-select-combobox", env))
+    );
+  }
+  function isAntdTreePopup(popup, info, env) {
+    if (!popup || info?.library !== "antd") return false;
+    const selector = antdCss(popup, ".ant-select-tree-dropdown, .ant-select-tree", env);
+    return safeMatches4(popup, selector) || Boolean(popup.querySelector?.(selector));
+  }
+  function antdSelectTrigger(info, env) {
+    if (info?.cascade) return info.el;
+    return info?.root?.querySelector?.(
+      antdCss(info.root, ".ant-select-selector, .ant-select-content, .ant-select-selection", env)
+    ) || info?.root;
+  }
+  function antdIsSearchableRoot(root, env) {
+    return safeMatches4(root, antdCss(root, ".ant-select-show-search", env));
+  }
+  function antdIsEmptyPopup(popup, env) {
+    return safeMatches4(popup, antdCss(popup, ".ant-select-dropdown--empty", env));
+  }
+  function antdCascaderActive(node, env) {
+    return safeMatches4(node, antdCss(node, ".ant-cascader-menu-item-active", env));
+  }
+  function antdMultiTags(root, isCollapsedTag = null, env) {
+    if (!root?.isConnected) return null;
+    const collapsed = isCollapsedTag || ((tag) => !tag.remove && DEFAULT_COLLAPSED_TAG.test(tag.text));
+    const rest = root.querySelector(antdCss(root, ".ant-select-selection-overflow-item-rest, .ant-select-content-item-rest", env));
+    const css = rest?.ownerDocument?.defaultView?.getComputedStyle?.(rest);
+    if (rest && !rest.hidden && css?.display !== "none" && css?.visibility !== "hidden" && parseFloat(css?.opacity ?? "1") !== 0 && /^\+\s*\d/.test(trimText(rest.textContent))) {
+      return null;
+    }
+    const tagSelector = antdCss(
+      root,
+      ".ant-select-selection-overflow-item:not(.ant-select-selection-overflow-item-suffix):not(.ant-select-selection-overflow-item-rest) .ant-select-selection-item, .ant-select-content-item:not(.ant-select-content-item-suffix):not(.ant-select-content-item-rest) .ant-select-selection-item, .ant-select-selection__choice",
+      env
+    );
+    const tags = Array.from(root.querySelectorAll(tagSelector), (node) => ({
+      node,
+      text: trimText((node.querySelector(antdCss(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content", env)) || node).textContent),
+      remove: node.querySelector(antdCss(node, ".ant-select-selection-item-remove, .ant-select-selection__choice__remove", env))
+    })).filter((tag) => tag.text);
+    return tags.some(collapsed) ? null : tags;
+  }
+  function antdSelectedValues(root, el, { cascade = false, multiple = false, shown = defaultShown3, collapsedTag = null } = {}, env) {
+    if (!root?.isConnected) return null;
+    if (multiple && !cascade) {
+      const tags = antdMultiTags(root, collapsedTag, env);
+      return tags ? tags.map((tag) => tag.text) : null;
+    }
+    if (!cascade && safeMatches4(root, antdCss(root, ".ant-select-auto-complete, .ant-select-combobox", env))) {
+      const text = trimText(el?.tagName === "INPUT" ? el.value : "");
+      return text ? [text] : [];
+    }
+    const selector = antdCss(
+      root,
+      `.ant-select-selection-item, .ant-select-selection-selected-value${cascade ? ", .ant-cascader-picker-label" : ""}`,
+      env
+    );
+    const values = Array.from(root.querySelectorAll(selector)).filter(shown).map((node) => trimText(node.textContent)).filter(Boolean);
+    if (!multiple && !values.length) {
+      const content = root.querySelector(antdCss(root, ":scope > .ant-select-content", env));
+      const contentText = content && shown(content) ? trimText(Array.from(content.childNodes).filter((node) => node.nodeType === 3 || node.nodeType === 1 && !safeMatches4(node, antdCss(node, "input, .ant-select-placeholder", env))).map((node) => node.textContent).join("")) : "";
+      if (contentText) values.push(contentText);
+    }
+    if (values.length) {
+      return cascade ? values.join(" / ").split(/\s*(?:\/|>|→)\s*/).filter(Boolean) : values;
+    }
+    return [];
+  }
+  function antdNotFound(popup, nodes, genericEmpty, env) {
+    if (antdIsEmptyPopup(popup, env)) return true;
+    const only = nodes.length === 1 ? nodes[0] : null;
+    const text = trimText(only?.textContent);
+    return Boolean(
+      only && safeMatches4(only, antdCss(only, '[aria-disabled="true"], .ant-select-dropdown-menu-item-disabled', env)) && (only.querySelector(antdCss(only, ".ant-empty, .ant-spin", env)) || !text || Boolean(genericEmpty?.test?.(text)))
+    );
+  }
+  function antdTreeOptionNodes(popup, env) {
+    return Array.from(popup.querySelectorAll(antdCss(popup, 'li[role="treeitem"], .ant-select-tree-treenode', env)));
+  }
+  function antdTreeOptions(popup, nodes, h, env) {
+    const visible = typeof h?.visible === "function" ? h.visible : defaultShown3;
+    const treeItemSel = antdCss(popup, 'li[role="treeitem"], .ant-select-tree-treenode', env);
+    const ownPart = (node, sel) => Array.from(node.querySelectorAll(antdCss(node, sel, env))).find((el) => safeClosest3(el, treeItemSel) === node) || null;
+    const hasCheckboxes = Boolean(popup.querySelector(antdCss(popup, ".ant-select-tree-checkbox", env)));
+    const mapped = [];
+    for (const node of nodes) {
+      const title = ownPart(node, ".ant-select-tree-title");
+      const wrapper = ownPart(node, ".ant-select-tree-node-content-wrapper");
+      const labelEl = title || wrapper;
+      if (!labelEl || !visible(labelEl)) continue;
+      const text = trimText(labelEl.textContent);
+      if (!text) continue;
+      const checkbox = ownPart(node, ".ant-select-tree-checkbox");
+      const switcher = ownPart(node, ".ant-select-tree-switcher");
+      const childTree = ownPart(node, '.ant-select-tree-child-tree, [role="group"]');
+      const isBranch = Boolean(
+        childTree || switcher && !antdHas(switcher, "ant-select-tree-switcher-noop", env) && !antdHas(node, "ant-select-tree-treenode-switcher-noop", env)
+      );
+      const checkboxVisible = Boolean(checkbox && visible(checkbox));
+      const checkboxDisabled = Boolean(
+        checkbox && (checkbox.getAttribute("aria-disabled") === "true" || antdHas(checkbox, "ant-select-tree-checkbox-disabled", env))
+      );
+      const nodeDisabled = node.getAttribute("aria-disabled") === "true" || antdHas(node, "ant-select-tree-treenode-disabled", env) || antdHas(node, "ant-select-tree-treenode-checkbox-disabled", env) || Boolean(wrapper && (wrapper.getAttribute("aria-disabled") === "true" || antdHas(wrapper, "ant-select-tree-node-content-wrapper-disabled", env))) || Boolean(node.disabled);
+      const disabled = nodeDisabled || checkboxDisabled || isBranch && (hasCheckboxes && !checkboxVisible || !wrapper && !checkboxVisible);
+      const target = checkboxVisible && !checkboxDisabled ? checkbox : wrapper || title || node;
+      mapped.push({
+        node,
+        target,
+        checkbox: checkbox || null,
+        wrapper,
+        text,
+        value: node.getAttribute("data-value") ?? node.getAttribute("value") ?? text,
+        disabled,
+        leaf: !isBranch,
+        tree: true
+      });
+    }
+    const leafTexts = new Set(mapped.filter((item) => item.leaf && !item.disabled).map((item) => trimText(item.text)));
+    return mapped.map((item) => !item.leaf && !item.disabled && leafTexts.has(trimText(item.text)) ? { ...item, disabled: true } : item);
+  }
+  function antdTreeOptionMarked(option, env) {
+    const node = option?.node;
+    if (!node) return false;
+    if (antdHas(node, "ant-select-tree-treenode-checkbox-checked", env) || antdHas(node, "ant-select-tree-treenode-selected", env)) return true;
+    if (option.checkbox && (option.checkbox.getAttribute("aria-checked") === "true" || antdHas(option.checkbox, "ant-select-tree-checkbox-checked", env))) return true;
+    if (option.wrapper && (option.wrapper.getAttribute("aria-selected") === "true" || antdHas(option.wrapper, "ant-select-tree-node-selected", env))) return true;
+    return false;
+  }
+  function antdLibraryVersion(root, env) {
+    if (!root || typeof root.matches !== "function") return "";
+    const has = (selector) => {
+      try {
+        return root.matches(selector) || Boolean(root.querySelector(selector));
+      } catch {
+        return false;
+      }
+    };
+    if (has(antdCss(root, ".ant-select-content", env))) return "antd6";
+    if (has(antdCss(root, ".ant-select-selector", env))) {
+      const tokens = [root, ...root.querySelectorAll("[class]")].slice(0, 20).flatMap((node) => String(node.getAttribute("class") || "").split(/\s+/));
+      return tokens.some((token) => CSSINJS_TOKEN.test(token)) ? "antd5" : "antd4";
+    }
+    return has(antdCss(root, ".ant-select-selection, .ant-cascader-picker-label", env)) || safeMatches4(root, antdCss(root, ".ant-cascader-picker", env)) ? "antd3" : "";
+  }
+  function antdClickTargetState(el, env) {
+    const treeNode = safeClosest3(el, antdCss(el, 'li[role="treeitem"], .ant-select-tree-treenode', env));
+    let ariaDisabled = false;
+    if (!treeNode) {
+      ariaDisabled = Boolean(safeClosest3(el, '[aria-disabled="true"]'));
+    } else {
+      for (let current = el; current; current = current.parentElement) {
+        if (current.getAttribute?.("aria-disabled") === "true") {
+          ariaDisabled = true;
+          break;
+        }
+        if (current === treeNode) break;
+      }
+    }
+    const disabled = ariaDisabled || Boolean(safeClosest3(el, antdCss(el, ANTD_DISABLED_OPTION_SELECTOR, env))) || Boolean(treeNode && antdHas(treeNode, "ant-select-tree-treenode-disabled", env));
+    return { treeNode, disabled };
+  }
+  function antdRadioPrefix(wrapper) {
+    const classes = String(wrapper?.getAttribute?.("class") || "").split(/\s+/);
+    const token = classes.find((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper$/.test(cls));
+    return token ? token.slice(0, token.indexOf("-radio")) : "";
+  }
+  function antdRadioWrapper(node, env) {
+    if (!isRadioInput(node) || typeof node.closest !== "function") return null;
+    const matched = safeClosest3(node, antdCss(node, ANTD_RADIO_WRAPPER_SELECTOR, env));
+    if (matched) return matched;
+    const label = safeClosest3(node, "label");
+    const prefix = antdRadioPrefix(label);
+    if (!label || !prefix) return null;
+    const hasInputMarker = node.classList?.contains(`${prefix}-radio-input`) || node.classList?.contains(`${prefix}-radio-button-input`) || Boolean(safeClosest3(node, `.${prefix}-radio, .${prefix}-radio-button`));
+    return hasInputMarker ? label : null;
+  }
+  function isAntdRadioWrapperChecked(wrapper, env) {
+    if (!wrapper) return false;
+    if (antdHas(wrapper, "ant-radio-wrapper-checked", env) || antdHas(wrapper, "ant-radio-button-wrapper-checked", env)) return true;
+    return String(wrapper.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-checked$/.test(cls));
+  }
+  function isAntdRadioWrapperDisabled(wrapper, env) {
+    if (!wrapper) return false;
+    if (antdHas(wrapper, "ant-radio-wrapper-disabled", env) || antdHas(wrapper, "ant-radio-button-wrapper-disabled", env)) return true;
+    return String(wrapper.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?-wrapper-disabled$/.test(cls));
+  }
+  function findAntdRadioFallbackTarget(wrapper, chosen, env) {
+    if (!wrapper || wrapper.tagName !== "LABEL" || !wrapper.isConnected || !wrapper.contains(chosen)) return null;
+    if (wrapper.control !== chosen) return null;
+    const inputs = Array.from(wrapper.querySelectorAll("input"));
+    if (inputs.length !== 1 || inputs[0] !== chosen) return null;
+    const candidates = Array.from(wrapper.children).filter(
+      (child) => child.tagName === "SPAN" && !child.contains(chosen) && !antdHas(child, "ant-radio", env) && !antdHas(child, "ant-radio-button", env) && !String(child.getAttribute?.("class") || "").split(/\s+/).some((cls) => /^[A-Za-z][\w-]*-radio(?:-button)?$/.test(cls)) && !child.querySelector("input, select, textarea, button, a[href]") && trimText(child.textContent).length > 0
+    );
+    if (candidates.length === 1) {
+      let target = candidates[0];
+      while (target.children.length === 1 && target.firstElementChild?.tagName === "SPAN" && !Array.from(target.childNodes).some((node) => node.nodeType === 3 && trimText(node.data)) && trimText(target.firstElementChild.textContent).length > 0) {
+        target = target.firstElementChild;
+      }
+      return target;
+    }
+    if (!wrapper.querySelector("select, textarea, button, a[href]") && Array.from(wrapper.childNodes).some((node) => node.nodeType === 3 && trimText(node.data).length > 0)) {
+      return wrapper;
+    }
+    return null;
+  }
+  function isAntdSelectDisabled(root, node, env) {
+    if (isDisabledControl(root) || isDisabledControl(node)) return true;
+    const disabledSel = antdCss(root, ANTD_DISABLED_ROOT_SELECTOR, env);
+    if (safeMatches4(root, disabledSel) || Boolean(safeClosest3(node, disabledSel))) return true;
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"])'));
+    return inputs.length > 0 && inputs.every((input) => input.disabled);
+  }
+  function isAntdRadioDisabled(wrapper, node, env) {
+    if (isDisabledControl(wrapper) || isDisabledControl(node) || isAntdRadioWrapperDisabled(wrapper, env)) return true;
+    const radio = wrapper.querySelector('input[type="radio"]');
+    return Boolean(radio && radio.disabled);
+  }
+  function isAntdControlDisabled(detection, env) {
+    if (!detection?.root) return false;
+    if (detection.kind === "date") return isAntdDateDisabled(detection.root, detection.root, env);
+    if (detection.kind === "radio") return isAntdRadioDisabled(detection.root, detection.root, env);
+    return isAntdSelectDisabled(detection.root, detection.root, env);
+  }
+  function pickNarrowestCandidate(candidates) {
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+    const narrowest = candidates.find(
+      (candidate) => candidates.every((other) => other === candidate || other.root !== candidate.root && other.root.contains(candidate.root))
+    );
+    return narrowest || candidates[0];
+  }
+  var antdDriver = Object.freeze({
+    id: "antd",
+    kinds: Object.freeze(["custom-select", "cascader", "date", "radio"]),
+    tier: EVIDENCE_TIERS.OWNED,
+    detect(node, env = {}) {
+      if (!isElementNode(node)) return null;
+      if (isForbiddenControl(node, { includeDisabled: false })) return null;
+      if (safeClosest3(node, antdCss(node, ANTD_ALL_POPUPS, env))) return null;
+      const candidates = [];
+      const dateDetection = detectAntdDate(node, env);
+      if (dateDetection) candidates.push(dateDetection);
+      const selectRoot = safeClosest3(node, antdCss(node, ANTD_ROOTS, env));
+      if (selectRoot) {
+        const isCascader = safeMatches4(selectRoot, antdCss(selectRoot, ANTD_CASCADERS, env));
+        const combo = safeMatches4(selectRoot, '[role="combobox"]') ? selectRoot : selectRoot.querySelector('[role="combobox"]');
+        const multiple = Boolean(
+          combo?.getAttribute?.("aria-multiselectable") === "true" || safeMatches4(selectRoot, antdCss(selectRoot, ".ant-select-multiple, .ant-select-tags", env)) || Boolean(selectRoot.querySelector(antdCss(selectRoot, ".ant-select-selection-overflow, .ant-select-selection--multiple", env)))
+        );
+        candidates.push({
+          root: selectRoot,
+          kind: isCascader ? "cascader" : "custom-select",
+          evidence: "owned-structure",
+          disabled: isAntdSelectDisabled(selectRoot, node, env),
+          multiple
+        });
+      }
+      const radioWrapper = safeClosest3(node, antdCss(node, ANTD_RADIO_WRAPPER_SELECTOR, env));
+      if (radioWrapper && radioWrapper.querySelector('input[type="radio"]')) {
+        candidates.push({
+          root: radioWrapper,
+          kind: "radio",
+          evidence: "owned-structure",
+          disabled: isAntdRadioDisabled(radioWrapper, node, env),
+          multiple: false
+        });
+      }
+      return pickNarrowestCandidate(candidates);
+    },
+    describe(detection, env = {}) {
+      const root = detection.root;
+      const isDate = detection.kind === "date";
+      return {
+        library: "antd",
+        root,
+        kind: detection.kind,
+        cascade: detection.kind === "cascader",
+        multiple: detection.multiple,
+        pickerType: isDate ? detection.pickerType || "antd" : "",
+        version: isDate || detection.kind === "radio" ? "" : antdLibraryVersion(root, env)
+      };
+    },
+    read(detection, env = {}) {
+      const root = detection?.root;
+      if (!root?.isConnected) return null;
+      if (detection.kind === "date") return readAntdDate(detection, env);
+      if (detection.kind === "radio") {
+        const radio = root.querySelector('input[type="radio"]');
+        const checked = Boolean(radio?.checked) || isAntdRadioWrapperChecked(root, env);
+        if (!checked) return [];
+        const label = trimText(root.textContent);
+        return label ? [label] : radio?.value ? [String(radio.value)] : [];
+      }
+      const input = root.querySelector('input:not([type="hidden"])');
+      return antdSelectedValues(
+        root,
+        input,
+        {
+          cascade: detection.kind === "cascader",
+          multiple: detection.multiple,
+          shown: env.shown || defaultShown3
+        },
+        env
+      );
+    },
+    matchesPopup(popup, _detection, env = {}) {
+      if (!isElementNode(popup)) return false;
+      if (antdHas(popup, ANTD_PICKER_DROPDOWN_HIDDEN, env) || antdHas(popup, "ant-select-dropdown-hidden", env)) {
+        return false;
+      }
+      return isAntdDatePopup(popup, env) || safeMatches4(popup, antdCss(popup, ANTD_POPUPS, env));
+    },
+    parseCalendarView(popup, _detection, env = {}) {
+      return parseCalendarView(popup, env, {
+        disabledCellSelector: antdCss(popup, ANTD_CALENDAR_DISABLED_CELL, env)
+      });
+    },
+    async operate(detection, value, env = {}) {
+      if (env.isCurrent && !env.isCurrent()) return { ok: false, reason: FAILURE_REASONS.CANCELLED };
+      if (env.readOnly) return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+      if (detection.disabled || isAntdControlDisabled(detection, env)) {
+        return { ok: false, reason: FAILURE_REASONS.DISABLED_CONTROL };
+      }
+      if (env.beforeWrite && !env.beforeWrite()) return { ok: false, reason: FAILURE_REASONS.VALUE_CHANGED };
+      if (typeof env.operate === "function") return env.operate(detection, value, env);
+      return { ok: false, reason: FAILURE_REASONS.UNSUPPORTED_CONTROL };
+    },
+    async cleanup(detection, env = {}) {
+      if (detection.kind === "date" && env.el) {
+        leaveAntdPicker(env.el, env.h?.blur || env.blur);
+        return;
+      }
+      if (env.leaveCalendar && env.ctx && env.layer && env.h) {
+        await env.leaveCalendar(env.ctx, env.el || detection.root, detection.root, env.layer, env.h);
+      }
+    }
+  });
+
   // src/controls/index.js
   var { fusionDriver: fusionDriver2 } = fusion_exports;
   var { iviewDriver: iviewDriver2 } = iview_exports;
+  var { antdDriver: antdDriver2 } = antd_exports;
   var scope = typeof globalThis !== "undefined" ? globalThis : self;
   var host = typeof self !== "undefined" ? self : scope;
-  initCustomControls(host, {
-    drivers: {
-      fusion: fusion_exports,
-      iview: iview_exports
-    }
-  });
-  initControlAdapters(host);
+  var driverModules = {
+    fusion: fusion_exports,
+    iview: iview_exports,
+    antd: antd_exports
+  };
+  initCustomControls(host, { drivers: driverModules });
+  initControlAdapters(host, { drivers: driverModules });
   var defaultRegistry = createDefaultRegistry();
-  defaultRegistry.register(fusionDriver2).register(iviewDriver2);
+  defaultRegistry.register(fusionDriver2).register(iviewDriver2).register(antdDriver2);
   var drivers = Object.freeze({
     fusion: fusionDriver2,
-    iview: iviewDriver2
+    iview: iviewDriver2,
+    antd: antdDriver2
   });
   host.ResumeProControlRegistry = Object.freeze({
     EVIDENCE_TIERS,
