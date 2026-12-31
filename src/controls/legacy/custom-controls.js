@@ -2008,18 +2008,18 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       };
       const waitedFrom = Date.now();
       let ready = await h.waitUntil(ctx, doc.documentElement, generic || typedAntd ? watchOptions : () => readOptions(level), listReady);
-      if (generic && ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
-        ready = await h.waitUntil(ctx, doc.documentElement, watchOptions, listReady, remainingLoadingWait(waitedFrom));
-      }
       if ((generic || info.library === "element") && ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
-        if (level === 0) {
-          ctx.observed.hasOptions = false;
-          if (!searchDone) {
-            state.firstList = [];
-            state.firstTotal = 0;
+        ready = await h.waitUntil(ctx, doc.documentElement, watchOptions, listReady, remainingLoadingWait(waitedFrom));
+        if (ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
+          if (level === 0) {
+            ctx.observed.hasOptions = false;
+            if (!searchDone) {
+              state.firstList = [];
+              state.firstTotal = 0;
+            }
           }
+          return { reason: info.cascade ? "cascade_timeout" : "options_timeout" };
         }
-        return { reason: info.cascade ? "cascade_timeout" : "options_timeout" };
       }
       if (
         ready.reason === "verification_timeout"
@@ -2085,7 +2085,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
           );
         };
         let updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady);
-        if (generic && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
+        if ((generic || info.library === "element") && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
           updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady, remainingLoadingWait(typedAt));
         }
         if (

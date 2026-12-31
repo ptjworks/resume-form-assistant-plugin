@@ -153,24 +153,25 @@ window.runRemoteCases = async () => {
   };
 
   const fastOp = ResumeProControls.create({ timeoutMs: 800, settleMs: 60 });
+  const timeoutOp = ResumeProControls.create({ timeoutMs: 220, settleMs: 40 });
   const out = {};
   try {
-    for (const [key, id, value] of [
-      ['direct', 'remote-direct', '计算机科学与技术'],
-      ['fallback', 'remote-fallback', '计算机科学与技术（人工智能方向）'],
-      ['empty', 'remote-empty', '量子计算工程'],
-      ['timeout', 'remote-timeout', '计算机科学与技术'],
+    for (const [key, id, value, opRunner] of [
+      ['direct', 'remote-direct', '计算机科学与技术', fastOp],
+      ['fallback', 'remote-fallback', '计算机科学与技术（人工智能方向）', fastOp],
+      ['empty', 'remote-empty', '量子计算工程', fastOp],
+      ['timeout', 'remote-timeout', '计算机科学与技术', timeoutOp],
     ]) {
       const target = targetFor(id);
       const started = Date.now();
-      const op = await fastOp.operate(target, value);
+      const op = await opRunner.operate(target, value);
       const elapsedMs = Date.now() - started;
       document.getElementById('blank').focus();
       await new Promise((resolve) => setTimeout(resolve, 60));
       out[key] = {
         op,
         elapsedMs,
-        final: fastOp.check(target),
+        final: opRunner.check(target),
         queries: queries[key].filter(Boolean),
       };
     }

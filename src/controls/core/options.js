@@ -264,12 +264,15 @@ export function optionSearchPlan(helpers, value, label, englishLevel) {
     : !education
       ? searchBaseTerm(first)
       : "";
-  const norm =
-    typeof helpers?.normalizeText === "function"
-      ? (text) => helpers.normalizeText(text)
-      : (text) => trim(text).toLowerCase();
   const queries = [first].filter(Boolean);
-  if (alternate && norm(alternate) !== norm(first)) queries.push(alternate);
+  if (alternate) {
+    const isDuplicate = englishLevel
+      ? trim(alternate) === trim(first)
+      : (typeof helpers?.normalizeText === "function"
+          ? helpers.normalizeText(alternate) === helpers.normalizeText(first)
+          : trim(alternate).toLowerCase() === trim(first).toLowerCase());
+    if (!isDuplicate) queries.push(alternate);
+  }
   return { queries, education };
 }
 

@@ -570,9 +570,11 @@
     }
     const first = helpers.optionSearchText?.(value) ?? value;
     const alternate = englishLevel ? helpers.englishLevelSearchAlternative?.(value) : !education ? searchBaseTerm(first) : "";
-    const norm = typeof helpers?.normalizeText === "function" ? (text) => helpers.normalizeText(text) : (text) => trim(text).toLowerCase();
     const queries = [first].filter(Boolean);
-    if (alternate && norm(alternate) !== norm(first)) queries.push(alternate);
+    if (alternate) {
+      const isDuplicate = englishLevel ? trim(alternate) === trim(first) : typeof helpers?.normalizeText === "function" ? helpers.normalizeText(alternate) === helpers.normalizeText(first) : trim(alternate).toLowerCase() === trim(first).toLowerCase();
+      if (!isDuplicate) queries.push(alternate);
+    }
     return { queries, education };
   }
   function hasGenericEmptyText(layers, { visible, emptyRe, loadingRe }) {
@@ -2505,18 +2507,18 @@
         };
         const waitedFrom = Date.now();
         let ready = await h.waitUntil(ctx, doc.documentElement, generic || typedAntd ? watchOptions : () => readOptions(level), listReady);
-        if (generic && ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
-          ready = await h.waitUntil(ctx, doc.documentElement, watchOptions, listReady, remainingLoadingWait(waitedFrom));
-        }
         if ((generic || info.library === "element") && ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
-          if (level === 0) {
-            ctx.observed.hasOptions = false;
-            if (!searchDone) {
-              state.firstList = [];
-              state.firstTotal = 0;
+          ready = await h.waitUntil(ctx, doc.documentElement, watchOptions, listReady, remainingLoadingWait(waitedFrom));
+          if (ready.reason === "verification_timeout" && loading() && !readOptions(level).length) {
+            if (level === 0) {
+              ctx.observed.hasOptions = false;
+              if (!searchDone) {
+                state.firstList = [];
+                state.firstTotal = 0;
+              }
             }
+            return { reason: info.cascade ? "cascade_timeout" : "options_timeout" };
           }
-          return { reason: info.cascade ? "cascade_timeout" : "options_timeout" };
         }
         if (ready.reason === "verification_timeout" && (generic && (searchable && !searchDone || lastSeen) || typedAntd && lastSeen || canTryAlternate && !loading())) {
           ready = { value: readOptions(level) };
@@ -2571,7 +2573,7 @@
             return !busy && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || info.library === "element" && !info.freeText && queryEmpty.settledAfterLoading(!busy && !current.length && E.elementSelectEmpty(popup, h), current.length > 0) || noSuggestions(current);
           };
           let updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady);
-          if (generic && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
+          if ((generic || info.library === "element") && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
             updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady, remainingLoadingWait(typedAt));
           }
           if (updated.reason === "verification_timeout" && !loading() && !readOptions(level).length && (signature || confirmedEmpty() || canTryAlternate && query !== queries[queries.length - 1])) {
@@ -7387,13 +7389,14 @@
   var ELEMENT_POPUP_CONTAINERS = `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}, .el-popper, .el-autocomplete-suggestion`;
   var ELEMENT_DISABLED_SELECT_ANCESTOR = ".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .el-input.is-disabled";
   var DEFAULT_COLLAPSED_TAG2 = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-  var ELEMENT_LOADING_TEXT = /^(?:加载中|搜索中|loading)\s*(?:\.{0,3}|…)?$/i;
+  var ELEMENT_LOADING_TEXT = /^(?:(?:正在|努力)?(?:加载|搜索|查询|获取|检索)中?(?:[，,、\s]*请稍[候后])?|(?:loading|searching|fetching)(?:\s+(?:data|options|results))?)\s*(?:\.{0,3}|…)?$/i;
   var ELEMENT_EMPTY_TEXT = /^(?:无匹配数据|无数据|暂无数据|没有数据|暂无搜索结果|暂无匹配(?:数据|结果)?|no\s+matching\s+data|no\s+data|no\s+results?)$/i;
   var ELEMENT_EMPTY_SELECTOR = ".el-select-dropdown__empty";
   var ELEMENT_LOADING_SELECTOR = ".is-loading, .el-icon-loading, .el-select-dropdown__loading";
   var ELEMENT_LIST_SELECTOR = ".el-select-dropdown__list";
   var ELEMENT_CUSTOM_ITEM_SELECTOR = ':scope > li, :scope > [class*="item" i]';
   var ELEMENT_SKIP_CUSTOM_ITEM = '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"], [role="heading" i], [role="presentation" i], [role="none" i], [role="separator" i], [role="group" i], [role="status" i], [role="alert" i], [role="progressbar" i]';
+  var ELEMENT_STRUCTURAL_CLASS = /(?:^|[-_])(?:header|footer|title|heading|divider|separator|empty|loading)(?:$|[-_])/i;
   var closedPlaceholder = /* @__PURE__ */ new WeakMap();
   function safeMatches6(node, selector) {
     if (!node || typeof node.matches !== "function" || !selector) return false;
@@ -7547,12 +7550,15 @@
       info?.library === "element" && searchInput && (info.root?.contains?.(searchInput) || Boolean(info.root?.querySelector?.(".el-select__wrapper.is-filterable")))
     );
   }
+  function hasStructuralClass(node) {
+    return String(node.getAttribute?.("class") || "").split(/\s+/).some((token) => ELEMENT_STRUCTURAL_CLASS.test(token));
+  }
   function elementCustomListItems(popup, visible) {
     const lists = safeMatches6(popup, ELEMENT_LIST_SELECTOR) ? visible(popup) ? [popup] : [] : Array.from(popup.querySelectorAll(ELEMENT_LIST_SELECTOR)).filter(visible);
     const items = [];
     for (const list of lists) {
       for (const node of list.querySelectorAll(ELEMENT_CUSTOM_ITEM_SELECTOR)) {
-        if (!visible(node) || safeMatches6(node, ELEMENT_SKIP_CUSTOM_ITEM) || node.querySelector?.(ELEMENT_EMPTY_SELECTOR)) {
+        if (!visible(node) || safeMatches6(node, ELEMENT_SKIP_CUSTOM_ITEM) || hasStructuralClass(node) || node.querySelector?.(ELEMENT_EMPTY_SELECTOR)) {
           continue;
         }
         const text = trimText(node.textContent);
@@ -7580,9 +7586,7 @@
     );
     if (hasStandard) return false;
     const texts = empties.map((node) => trimText(node.textContent)).filter(Boolean);
-    if (!texts.length) return false;
-    if (texts.some((text) => ELEMENT_EMPTY_TEXT.test(text))) return true;
-    return empties.length === 1 && elementCustomListItems(popup, visible).length === 0;
+    return texts.some((text) => ELEMENT_EMPTY_TEXT.test(text));
   }
   function elementSelectOptionNodes(popup, h) {
     if (!popup?.isConnected) return [];

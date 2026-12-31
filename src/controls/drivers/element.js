@@ -42,7 +42,8 @@ const ELEMENT_POPUP_CONTAINERS = `${ELEMENT_POPUP_SHELLS}, ${ELEMENT_DATE_PANEL}
 const ELEMENT_DISABLED_SELECT_ANCESTOR =
   ".el-select--disabled, .el-select__wrapper.is-disabled, .el-cascader.is-disabled, .el-input.is-disabled";
 const DEFAULT_COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-const ELEMENT_LOADING_TEXT = /^(?:加载中|搜索中|loading)\s*(?:\.{0,3}|…)?$/i;
+const ELEMENT_LOADING_TEXT =
+  /^(?:(?:正在|努力)?(?:加载|搜索|查询|获取|检索)中?(?:[，,、\s]*请稍[候后])?|(?:loading|searching|fetching)(?:\s+(?:data|options|results))?)\s*(?:\.{0,3}|…)?$/i;
 const ELEMENT_EMPTY_TEXT =
   /^(?:无匹配数据|无数据|暂无数据|没有数据|暂无搜索结果|暂无匹配(?:数据|结果)?|no\s+matching\s+data|no\s+data|no\s+results?)$/i;
 const ELEMENT_EMPTY_SELECTOR = ".el-select-dropdown__empty";
@@ -53,6 +54,7 @@ const ELEMENT_SKIP_CUSTOM_ITEM =
   '.el-select-dropdown__empty, .el-select-group__title, .el-select-group__wrap, .is-disabled, [aria-disabled="true"], '
   + '[role="heading" i], [role="presentation" i], [role="none" i], [role="separator" i], [role="group" i], '
   + '[role="status" i], [role="alert" i], [role="progressbar" i]';
+const ELEMENT_STRUCTURAL_CLASS = /(?:^|[-_])(?:header|footer|title|heading|divider|separator|empty|loading)(?:$|[-_])/i;
 
 // Element UI (Vue 2) filterable selects clear the input value while open and move
 // the committed label into the input placeholder. Remember the closed placeholder
@@ -258,6 +260,12 @@ export function elementIsSearchable(info, searchInput) {
   );
 }
 
+function hasStructuralClass(node) {
+  return String(node.getAttribute?.("class") || "")
+    .split(/\s+/)
+    .some((token) => ELEMENT_STRUCTURAL_CLASS.test(token));
+}
+
 function elementCustomListItems(popup, visible) {
   const lists = safeMatches(popup, ELEMENT_LIST_SELECTOR)
     ? (visible(popup) ? [popup] : [])
@@ -265,7 +273,7 @@ function elementCustomListItems(popup, visible) {
   const items = [];
   for (const list of lists) {
     for (const node of list.querySelectorAll(ELEMENT_CUSTOM_ITEM_SELECTOR)) {
-      if (!visible(node) || safeMatches(node, ELEMENT_SKIP_CUSTOM_ITEM) || node.querySelector?.(ELEMENT_EMPTY_SELECTOR)) {
+      if (!visible(node) || safeMatches(node, ELEMENT_SKIP_CUSTOM_ITEM) || hasStructuralClass(node) || node.querySelector?.(ELEMENT_EMPTY_SELECTOR)) {
         continue;
       }
       const text = trimText(node.textContent);
@@ -295,9 +303,7 @@ export function elementSelectEmpty(popup, h) {
   );
   if (hasStandard) return false;
   const texts = empties.map((node) => trimText(node.textContent)).filter(Boolean);
-  if (!texts.length) return false;
-  if (texts.some((text) => ELEMENT_EMPTY_TEXT.test(text))) return true;
-  return empties.length === 1 && elementCustomListItems(popup, visible).length === 0;
+  return texts.some((text) => ELEMENT_EMPTY_TEXT.test(text));
 }
 
 export function elementSelectOptionNodes(popup, h) {
