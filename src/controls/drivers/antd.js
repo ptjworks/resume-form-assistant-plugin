@@ -12,7 +12,7 @@ import {
   isElementNode,
   isForbiddenControl
 } from "../core/driver.js";
-import { defaultShown } from "../core/dom.js";
+import { defaultShown, visibleLabelText } from "../core/dom.js";
 import {
   parseCalendarView,
   trimText
@@ -118,19 +118,7 @@ const ANTD_ALL_POPUPS = `${ANTD_POPUPS}, ${ANTD_DATE_POPUP_CONTAINERS}`;
 const ANTD_CALENDAR_DISABLED_CELL = ".disabled, .ant-picker-cell-disabled, .ant-calendar-disabled-cell";
 const CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
 const DEFAULT_COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-
-// Generic shownText excludes *-title nodes and inserts spaces between highlights.
-// A tree title is itself the label. Keep adjacent text together and omit hidden clamp copies.
-function antdLabelText(label, shown = defaultShown, skip = "") {
-  const walker = label.ownerDocument.createTreeWalker(label, 4);
-  let text = "";
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const parent = node.parentElement;
-    if (skip && safeClosest(parent, skip)) continue;
-    if (shown(parent) && (shown === defaultShown || defaultShown(parent))) text += node.data;
-  }
-  return trimText(text);
-}
+const ANTD_EMPTY_QUIET_MS = 400;
 
 function isRadioInput(node) {
   return isElementNode(node)
@@ -189,7 +177,7 @@ export function antdMultiTags(root, isCollapsedTag = null, env, shown = defaultS
   );
   const tags = Array.from(root.querySelectorAll(tagSelector), (node) => ({
     node,
-    text: antdLabelText(node.querySelector(antdCss(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content", env)) || node, shown),
+    text: visibleLabelText(node.querySelector(antdCss(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content", env)) || node, shown),
     remove: node.querySelector(antdCss(node, ".ant-select-selection-item-remove, .ant-select-selection__choice__remove", env))
   })).filter((tag) => tag.text);
   return tags.some(collapsed) ? null : tags;
@@ -212,12 +200,12 @@ export function antdSelectedValues(root, el, { cascade = false, multiple = false
   );
   const values = Array.from(root.querySelectorAll(selector))
     .filter(shown)
-    .map((node) => antdLabelText(node, shown))
+    .map((node) => visibleLabelText(node, shown))
     .filter(Boolean);
   if (!multiple && !values.length) {
     const content = root.querySelector(antdCss(root, ":scope > .ant-select-content", env));
     const contentText = content && shown(content)
-      ? antdLabelText(content, shown, antdCss(content, "input, .ant-select-placeholder", env))
+      ? visibleLabelText(content, shown, antdCss(content, "input, .ant-select-placeholder", env))
       : "";
     if (contentText) values.push(contentText);
   }
@@ -227,10 +215,27 @@ export function antdSelectedValues(root, el, { cascade = false, multiple = false
   return [];
 }
 
-export function antdSelectLoading(popup, env) {
-  const selector = antdCss(popup, ANTD_SPIN_SELECTOR, env);
-  return popup.getAttribute("aria-busy") === "true" || safeMatches(popup, selector)
-    || Array.from(popup.querySelectorAll(selector)).some(defaultShown);
+export function antdSelectLoading(popup, env, root = null) {
+  const selector = antdCss(popup, `${ANTD_SPIN_SELECTOR}, [aria-busy="true"]`, env);
+  return [popup, root].some((layer) => layer && (
+    safeMatches(layer, selector) || Array.from(layer.querySelectorAll(selector)).some(defaultShown)
+  ));
+}
+
+// A remote search can retain or replace the empty view throughout its debounce.
+// Only a completed loading cycle gives us a reason to use the shorter wait.
+export function createAntdEmptyWait(tracker) {
+  let emptySince = null;
+  return (empty) => {
+    if (tracker.sawLoading()) return tracker.settledAfterLoading(empty);
+    if (!empty) {
+      emptySince = null;
+      return false;
+    }
+    const now = Date.now();
+    emptySince ??= now;
+    return now - emptySince >= ANTD_EMPTY_QUIET_MS;
+  };
 }
 
 export function antdEmptyMarker(popup, env) {
@@ -271,7 +276,7 @@ export function antdTreeOptions(popup, nodes, h, env) {
     const wrapper = ownPart(node, ".ant-select-tree-node-content-wrapper");
     const labelEl = title || wrapper;
     if (!labelEl || !visible(labelEl)) continue;
-    const text = antdLabelText(labelEl, visible);
+    const text = visibleLabelText(labelEl, visible);
     if (!text) continue;
     const checkbox = ownPart(node, ".ant-select-tree-checkbox");
     const switcher = ownPart(node, ".ant-select-tree-switcher");

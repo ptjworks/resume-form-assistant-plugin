@@ -18,16 +18,21 @@ for (const [id, name] of [["multi", "AntD clamped title"], ["ud", "UD virtual tr
   });
 }
 
-test("AntD empty filter returns before the next timer and clears the search", async ({ offlineHarness }) => {
+test("AntD keeps an empty filter open through debounce, then clears it before timeout", async ({ offlineHarness }) => {
+  const { page } = offlineHarness;
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 10000);
   await offlineHarness.openFixture("/tests/browser/fixtures/stress-control-drivers.html");
-  const result = await offlineHarness.page.evaluate(async () => {
+  await page.evaluate(() => {
     const target = window.treeTarget("single");
-    let pending = false;
-    target.element.addEventListener("input", () => {
-      if (target.element.value) setTimeout(() => { pending = Boolean(target.element.value); }, 0);
+    window.ResumeProControls.create().operate(target, "深圳").then((op) => {
+      window.emptyResult = { reason: op.reason, query: target.element.value, searches: window.treeEvents.queries };
     });
-    const op = await window.ResumeProControls.create().operate(target, "深圳");
-    return { reason: op.reason, pending, query: target.element.value, searches: window.treeEvents.queries };
   });
-  expect(result).toEqual({ reason: "no_option_match", pending: false, query: "", searches: ["深圳"] });
+  await page.clock.runFor(350);
+  expect(await page.locator("#single input").inputValue()).toBe("深圳");
+  expect(await page.evaluate(() => window.emptyResult)).toBeUndefined();
+  await page.clock.runFor(250);
+  expect(await page.evaluate(() => window.emptyResult)).toEqual({ reason: "no_option_match", query: "", searches: ["深圳"] });
 });

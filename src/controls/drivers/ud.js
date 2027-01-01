@@ -11,7 +11,7 @@ import {
   isElementNode,
   isForbiddenControl
 } from "../core/driver.js";
-import { defaultShown, safeClosest, safeMatches, shownText, trim } from "../core/dom.js";
+import { defaultShown, safeClosest, safeMatches, shownText, trim, visibleLabelText } from "../core/dom.js";
 import {
   DISABLED_CLASS,
   clickTarget,
@@ -112,7 +112,7 @@ function treePart(node, selector) {
 
 function treeLabel(node, h) {
   const label = treePart(node, ".ud__tree__node__label");
-  const full = label && h.visible(label) ? shownText(label, label) : "";
+  const full = label && h.visible(label) ? visibleLabelText(label, h.visible) : "";
   return { label, full };
 }
 
@@ -159,15 +159,19 @@ export function udPopup(info, h, staleLayer = () => false) {
 
 function udTreeOptions(rows, h, emptyPattern, actionPattern) {
   const options = [];
-  for (const node of rows) {
-    if (!h.visible(node)) continue;
+  // Virtual trees flatten the rows. A deeper next visible row belongs to this parent.
+  const depths = rows.map((node) => node.querySelectorAll(":scope > .ud__tree__node__indent").length);
+  for (const [index, node] of rows.entries()) {
     const { label, full } = treeLabel(node, h);
     if (!full || emptyPattern.test(full) || actionPattern.test(full)) continue;
     const mark = treePart(node, 'input.ud__checkbox__input, input[type="checkbox"]')
       || treePart(node, ".ud__tree__node__checkbox");
     const target = mark || label;
-    // Leaves also render an expand button. Only an explicit expansion state identifies a branch.
-    const branch = node.hasAttribute("aria-expanded") || treePart(node, ".ud__tree__node__expandIcon[aria-expanded]");
+    const icon = treePart(node, ".ud__tree__node__expandIcon[aria-expanded]");
+    const branch = node.hasAttribute("aria-expanded")
+      || safeMatches(node.parentElement, '[role="treeitem"][aria-expanded]')
+      || (icon && !disabledMark(icon, node) && !safeMatches(icon, ".ud__tree__node__expandIcon-leaf"))
+      || depths[index + 1] > depths[index];
     options.push({
       node, mark, target, full,
       ...splitBilingualSlashLabel(full),
@@ -182,7 +186,7 @@ function udTreeOptions(rows, h, emptyPattern, actionPattern) {
 }
 
 export function udOptions(popup, h, { emptyPattern = DEFAULT_EMPTY, actionPattern = DEFAULT_ACTION } = {}) {
-  const rows = popup.querySelectorAll(UD_TREE_NODE);
+  const rows = Array.from(popup.querySelectorAll(UD_TREE_NODE)).filter(h.visible);
   if (rows.length) return udTreeOptions(rows, h, emptyPattern, actionPattern);
   const items = Array.from(popup.querySelectorAll(UD_LIST_ITEM)).filter(
     (node) => h.visible(node) && trim(node.textContent)

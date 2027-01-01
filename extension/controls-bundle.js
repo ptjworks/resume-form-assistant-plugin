@@ -258,6 +258,16 @@
     }
     return true;
   }
+  function visibleLabelText(label, shown = defaultShown, skip = "") {
+    const walker = label.ownerDocument.createTreeWalker(label, 4);
+    let text = "";
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (skip && safeClosest(parent, skip)) continue;
+      if (shown(parent) && (shown === defaultShown || defaultShown(parent))) text += node.data;
+    }
+    return trim(text);
+  }
   var NOT_VALUE_TOKEN = /(?:^|[-_])(?:title|placeholder)$/i;
   var ARIA_POPUP_CONTENT = '[role="listbox"], [role="tree"], [role="menu"], [role="option"], [role="treeitem"], [role="menuitem"]';
   function innerPopup(node, root, el) {
@@ -1425,6 +1435,7 @@
       antdCss: (node, selector) => scope2.ResumeProAntdPrefix?.css(node, selector) ?? selector,
       antdDriver: null,
       antdEmptyMarker: () => null,
+      createAntdEmptyWait: (tracker) => tracker.settledAfterLoading,
       antdIsEmptyPopup: () => false,
       antdSelectLoading: () => false,
       antdIsSearchableRoot: () => false,
@@ -1882,7 +1893,7 @@
     function options(popup, info, level, h) {
       if ((info.library === "generic" || info.library === "aria" && !info.cascade && !popup.querySelector?.('[role="option"]')) && isUdSelect2(info) && (U.UD_DROPDOWN && popup.matches?.(U.UD_DROPDOWN) || U.UD_ITEM && popup.querySelector?.(U.UD_ITEM))) {
         const ud = U.udOptions(popup, h);
-        if (ud.length || U.UD_TREE_NODE && popup.querySelector(U.UD_TREE_NODE)) return ud;
+        if (ud.length || U.UD_TREE_NODE && Array.from(popup.querySelectorAll(U.UD_TREE_NODE)).some(h.visible)) return ud;
       }
       if (info.library === "generic") return G.genericOptions(popup, h).filter((option) => !G.layerWord(option, popup));
       const nodes = optionNodes(popup, info, level, h).filter(h.visible);
@@ -2529,14 +2540,15 @@
         return h.visible(node) && !faded(node);
       });
       const loading = () => {
-        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "antd" && A.antdSelectLoading(popup, antdEnv()) || info.library === "element" && E.elementSelectLoading(popup, h) || info.library === "iview" && I.iviewSelectLoading(popup, h) || info.library === "boss" && B.bossSelectLoading(popup, h);
+        const now = info.combo.getAttribute("aria-busy") === "true" || popup.getAttribute("aria-busy") === "true" || spinnerShown() || dialogLoading() || info.library === "antd" && A.antdSelectLoading(popup, antdEnv(), info.root) || info.library === "element" && E.elementSelectLoading(popup, h) || info.library === "iview" && I.iviewSelectLoading(popup, h) || info.library === "boss" && B.bossSelectLoading(popup, h);
         if (now) state.sawLoading = true;
         return now;
       };
       const remainingLoadingWait = (from) => Math.max(0, (h.timeoutMs ?? 2e3) * GENERIC_LOADING_WAITS - (Date.now() - from));
-      const emptyShown = () => hasGenericEmptyText([popup, ctx.popup], { visible: h.visible, emptyRe: G.GENERIC_EMPTY, loadingRe: G.GENERIC_LOADING });
       const emptyMarker = () => info.library === "antd" && !info.cascade && !info.freeText && A.antdEmptyMarker(popup, antdEnv());
-      const confirmedEmpty = () => !loading() && (info.library === "element" && E.elementSelectEmpty(popup, h) || emptyShown());
+      const componentEmpty = () => emptyMarker() || info.library === "element" && E.elementSelectEmpty(popup, h);
+      const confirmedEmpty = () => !loading() && (componentEmpty() || hasGenericEmptyText([popup, ctx.popup], { visible: h.visible, emptyRe: G.GENERIC_EMPTY, loadingRe: G.GENERIC_LOADING }));
+      const emptyWait = (tracker) => info.library === "antd" ? A.createAntdEmptyWait(tracker) : tracker.settledAfterLoading;
       const layerOptions = () => {
         if (!ctx.popup?.isConnected || !h.visible(ctx.popup)) return null;
         if (!dialog) return options(ctx.popup, info, 0, h);
@@ -3043,9 +3055,11 @@
           return matchOption(items, value, h.helpers, typedGeneric || insistOriginal(items) || partial(items), englishLevel);
         };
         const initialEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
+        const initialSettled = emptyWait(initialEmpty);
         const listReady = (list2) => {
           const busy = initialEmpty.noteLoading(loading());
-          return !busy && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || !busy && !list2.length && emptyMarker() || (typedAntd || info.library === "element") && !eagerSearch && !info.freeText && initialEmpty.settledAfterLoading(!busy && !list2.length && confirmedEmpty(), list2.length > 0) || typedAntd && noSuggestions(list2);
+          const empty = initialEmpty.sawLoading() && (typedAntd || info.library === "element") ? confirmedEmpty : emptyMarker;
+          return !busy && list2.length > 0 && (!generic || Date.now() - steadySince >= 300) && (!typedAntd || sameName(list2) || typedSettled(steadySince)) && (!typedGeneric || sameName(list2)) || eagerSearch && list2.length === 0 || !eagerSearch && !info.freeText && initialSettled(!busy && !list2.length && empty()) || typedAntd && noSuggestions(list2);
         };
         const waitedFrom = Date.now();
         let ready = await h.waitUntil(ctx, doc.documentElement, generic || typedAntd ? watchOptions : () => readOptions(level), listReady);
@@ -3096,7 +3110,7 @@
           }
           const signature = list.map((option) => `${option.value}:${option.text}`).join("\n");
           const queryEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
-          const previousEmpty = emptyMarker();
+          const querySettled = emptyWait(queryEmpty);
           info.requireCommitSignal = info.library === "aria";
           typeSearch(searchInput, query);
           searchDone = true;
@@ -3113,8 +3127,7 @@
           };
           const updatedReady = (current) => {
             const busy = queryEmpty.noteLoading(loading());
-            const empty = !busy && !current.length && emptyMarker();
-            return empty && (empty !== previousEmpty || queryEmpty.sawLoading() || Date.now() - stableSince >= 80) || !busy && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || info.library === "element" && !info.freeText && queryEmpty.settledAfterLoading(!busy && !current.length && E.elementSelectEmpty(popup, h), current.length > 0) || noSuggestions(current);
+            return !busy && lastSignature !== signature && current.length > 0 && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80) || !info.freeText && querySettled(!busy && !current.length && componentEmpty()) || noSuggestions(current);
           };
           let updated = await h.waitUntil(ctx, doc.documentElement, readUpdated, updatedReady);
           if ((generic || info.library === "element") && updated.reason === "verification_timeout" && (!lastSignature || lastSignature === signature) && loading()) {
@@ -7021,6 +7034,7 @@
     antdTreeOptionMarked: () => antdTreeOptionMarked,
     antdTreeOptionNodes: () => antdTreeOptionNodes,
     antdTreeOptions: () => antdTreeOptions,
+    createAntdEmptyWait: () => createAntdEmptyWait,
     detectAntdDate: () => detectAntdDate,
     findAntdRadioFallbackTarget: () => findAntdRadioFallbackTarget,
     isAntdCalendarFollowsTyping: () => isAntdCalendarFollowsTyping,
@@ -7515,16 +7529,7 @@
   var ANTD_CALENDAR_DISABLED_CELL = ".disabled, .ant-picker-cell-disabled, .ant-calendar-disabled-cell";
   var CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
   var DEFAULT_COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
-  function antdLabelText(label, shown = defaultShown, skip = "") {
-    const walker = label.ownerDocument.createTreeWalker(label, 4);
-    let text = "";
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (skip && safeClosest4(parent, skip)) continue;
-      if (shown(parent) && (shown === defaultShown || defaultShown(parent))) text += node.data;
-    }
-    return trimText(text);
-  }
+  var ANTD_EMPTY_QUIET_MS = 400;
   function isRadioInput(node) {
     return isElementNode(node) && node.tagName.toUpperCase() === "INPUT" && String(node.type || "").toLowerCase() === "radio";
   }
@@ -7568,7 +7573,7 @@
     );
     const tags = Array.from(root.querySelectorAll(tagSelector), (node) => ({
       node,
-      text: antdLabelText(node.querySelector(antdCss(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content", env)) || node, shown),
+      text: visibleLabelText(node.querySelector(antdCss(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content", env)) || node, shown),
       remove: node.querySelector(antdCss(node, ".ant-select-selection-item-remove, .ant-select-selection__choice__remove", env))
     })).filter((tag) => tag.text);
     return tags.some(collapsed) ? null : tags;
@@ -7588,10 +7593,10 @@
       `.ant-select-selection-item, .ant-select-selection-selected-value${cascade ? ", .ant-cascader-picker-label" : ""}`,
       env
     );
-    const values = Array.from(root.querySelectorAll(selector)).filter(shown).map((node) => antdLabelText(node, shown)).filter(Boolean);
+    const values = Array.from(root.querySelectorAll(selector)).filter(shown).map((node) => visibleLabelText(node, shown)).filter(Boolean);
     if (!multiple && !values.length) {
       const content = root.querySelector(antdCss(root, ":scope > .ant-select-content", env));
-      const contentText = content && shown(content) ? antdLabelText(content, shown, antdCss(content, "input, .ant-select-placeholder", env)) : "";
+      const contentText = content && shown(content) ? visibleLabelText(content, shown, antdCss(content, "input, .ant-select-placeholder", env)) : "";
       if (contentText) values.push(contentText);
     }
     if (values.length) {
@@ -7599,9 +7604,22 @@
     }
     return [];
   }
-  function antdSelectLoading(popup, env) {
-    const selector = antdCss(popup, ANTD_SPIN_SELECTOR, env);
-    return popup.getAttribute("aria-busy") === "true" || safeMatches5(popup, selector) || Array.from(popup.querySelectorAll(selector)).some(defaultShown);
+  function antdSelectLoading(popup, env, root = null) {
+    const selector = antdCss(popup, `${ANTD_SPIN_SELECTOR}, [aria-busy="true"]`, env);
+    return [popup, root].some((layer) => layer && (safeMatches5(layer, selector) || Array.from(layer.querySelectorAll(selector)).some(defaultShown)));
+  }
+  function createAntdEmptyWait(tracker) {
+    let emptySince = null;
+    return (empty) => {
+      if (tracker.sawLoading()) return tracker.settledAfterLoading(empty);
+      if (!empty) {
+        emptySince = null;
+        return false;
+      }
+      const now = Date.now();
+      emptySince ??= now;
+      return now - emptySince >= ANTD_EMPTY_QUIET_MS;
+    };
   }
   function antdEmptyMarker(popup, env) {
     const selector = antdCss(popup, ".ant-select-tree-empty, .ant-empty", env);
@@ -7634,7 +7652,7 @@
       const wrapper = ownPart(node, ".ant-select-tree-node-content-wrapper");
       const labelEl = title || wrapper;
       if (!labelEl || !visible(labelEl)) continue;
-      const text = antdLabelText(labelEl, visible);
+      const text = visibleLabelText(labelEl, visible);
       if (!text) continue;
       const checkbox = ownPart(node, ".ant-select-tree-checkbox");
       const switcher = ownPart(node, ".ant-select-tree-switcher");
@@ -9052,7 +9070,7 @@
   }
   function treeLabel(node, h) {
     const label = treePart(node, ".ud__tree__node__label");
-    const full = label && h.visible(label) ? shownText(label, label) : "";
+    const full = label && h.visible(label) ? visibleLabelText(label, h.visible) : "";
     return { label, full };
   }
   function isUdOption(info, option, h) {
@@ -9088,13 +9106,14 @@
   }
   function udTreeOptions(rows, h, emptyPattern, actionPattern) {
     const options = [];
-    for (const node of rows) {
-      if (!h.visible(node)) continue;
+    const depths = rows.map((node) => node.querySelectorAll(":scope > .ud__tree__node__indent").length);
+    for (const [index, node] of rows.entries()) {
       const { label, full } = treeLabel(node, h);
       if (!full || emptyPattern.test(full) || actionPattern.test(full)) continue;
       const mark = treePart(node, 'input.ud__checkbox__input, input[type="checkbox"]') || treePart(node, ".ud__tree__node__checkbox");
       const target = mark || label;
-      const branch = node.hasAttribute("aria-expanded") || treePart(node, ".ud__tree__node__expandIcon[aria-expanded]");
+      const icon = treePart(node, ".ud__tree__node__expandIcon[aria-expanded]");
+      const branch = node.hasAttribute("aria-expanded") || safeMatches(node.parentElement, '[role="treeitem"][aria-expanded]') || icon && !disabledMark(icon, node) && !safeMatches(icon, ".ud__tree__node__expandIcon-leaf") || depths[index + 1] > depths[index];
       options.push({
         node,
         mark,
@@ -9111,7 +9130,7 @@
     return options.map((option) => !option.leaf && leaves.has(option.full) ? { ...option, disabled: true } : option);
   }
   function udOptions(popup, h, { emptyPattern = DEFAULT_EMPTY, actionPattern = DEFAULT_ACTION } = {}) {
-    const rows = popup.querySelectorAll(UD_TREE_NODE);
+    const rows = Array.from(popup.querySelectorAll(UD_TREE_NODE)).filter(h.visible);
     if (rows.length) return udTreeOptions(rows, h, emptyPattern, actionPattern);
     const items = Array.from(popup.querySelectorAll(UD_LIST_ITEM)).filter(
       (node) => h.visible(node) && trim(node.textContent)

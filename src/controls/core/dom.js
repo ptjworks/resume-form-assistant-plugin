@@ -40,6 +40,19 @@ export function defaultShown(node, isExtraHidden = null) {
   return true;
 }
 
+// For an already identified label, keep the original spacing across inline
+// highlights and omit hidden copies. A title can itself be the label.
+export function visibleLabelText(label, shown = defaultShown, skip = "") {
+  const walker = label.ownerDocument.createTreeWalker(label, 4);
+  let text = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (skip && safeClosest(parent, skip)) continue;
+    if (shown(parent) && (shown === defaultShown || defaultShown(parent))) text += node.data;
+  }
+  return trim(text);
+}
+
 export const NOT_VALUE_TOKEN = /(?:^|[-_])(?:title|placeholder)$/i;
 export const ARIA_POPUP_CONTENT =
   '[role="listbox"], [role="tree"], [role="menu"], [role="option"], [role="treeitem"], [role="menuitem"]';
