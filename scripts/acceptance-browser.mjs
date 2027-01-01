@@ -13,6 +13,7 @@ import {
   assertSafeOutputPath,
   assertSafeProfileDir,
   assertSafeResetTarget,
+  buildGmailReadonlyInvocation,
   extractOtpAndLinks,
   findPlaywrightChromium,
   getDirectoryDiskUsage,
@@ -953,7 +954,7 @@ async function runOtp(flags) {
   }
 
   const newerThan = String(flags["--newer-than"] || "15m").trim();
-  if (!/^\d+[mhd]$/.test(newerThan)) {
+  if (!/^[1-9]\d*[mhd]$/.test(newerThan)) {
     throw new Error(`Invalid --newer-than value "${newerThan}". Expected format like 15m, 1h, or 2d.`);
   }
 
@@ -963,8 +964,8 @@ async function runOtp(flags) {
   }
 
   const fromDomain = flags["--from"] ? String(flags["--from"]).trim() : "";
-  if (fromDomain && /[\s\r\n"';|&`$]/.test(fromDomain)) {
-    throw new Error(`Invalid --from value "${fromDomain}".`);
+  if (fromDomain && !/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,252}$/.test(fromDomain)) {
+    throw new Error(`Invalid --from value "${fromDomain}". Expected a safe domain or email address.`);
   }
 
   const extraQuery = flags["--query"] ? String(flags["--query"]).trim() : "";
@@ -977,9 +978,14 @@ async function runOtp(flags) {
   if (extraQuery) queryParts.push(extraQuery);
   const gmailQuery = queryParts.join(" ");
 
+  const invocation = buildGmailReadonlyInvocation({
+    query: gmailQuery,
+    max,
+  });
+
   let stdout;
   try {
-    stdout = execFileSync("gmail", ["readonly", "read", gmailQuery, "--max", String(max)], {
+    stdout = execFileSync(invocation.command, invocation.args, {
       encoding: "utf8",
       env: { ...process.env, AGY_ACCOUNT: account },
       timeout: 25000,

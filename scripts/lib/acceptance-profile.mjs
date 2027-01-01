@@ -1217,3 +1217,146 @@ export function renderStarterHtml({ profileDir = "", sites = [], extensionDir = 
 </html>
 `;
 }
+
+// ============================================================================
+// Read-Only Gmail CLI Resolution & Safe Invocation Planning
+// ============================================================================
+
+export const UNSAFE_CMD_METACHARS_RE = /[&|<>"%^!\r\n;\0]/;
+const WINDOWS_SHIM_EXTS = new Set([".cmd", ".bat"]);
+const WINDOWS_EXEC_SEARCH_EXTS = Object.freeze([".exe", ".cmd", ".bat"]);
+
+function defaultIsFile(candidate) {
+  try {
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves a command name across PATH without spawning a shell.
+ * On Windows, prefers `.exe` over `.cmd`/`.bat` within each PATH directory.
+ */
+export function resolveCommandOnPath(
+  commandName,
+  { platform = process.platform, pathEnv, existsFn } = {}
+) {
+  const raw = String(commandName || "").trim();
+  if (!raw || /[\r\n\0]/.test(raw)) return null;
+
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path.posix;
+  const checkFile = typeof existsFn === "function" ? (p) => Boolean(existsFn(p)) : defaultIsFile;
+
+  const hasPathSep = raw.includes("/") || raw.includes("\\");
+  const rawExt = pathMod.extname(raw).toLowerCase();
+  const extsToTry = isWin
+    ? (rawExt && (rawExt === ".exe" || WINDOWS_SHIM_EXTS.has(rawExt)) ? [""] : WINDOWS_EXEC_SEARCH_EXTS)
+    : [""];
+
+  if (hasPathSep) {
+    for (const ext of extsToTry) {
+      const candidate = `${raw}${ext}`;
+      if (checkFile(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  const effectivePath = pathEnv !== undefined ? String(pathEnv || "") : String(process.env.PATH || "");
+  const delimiter = isWin ? ";" : ":";
+  const dirs = effectivePath
+    .split(delimiter)
+    .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+
+  for (const dir of dirs) {
+    for (const ext of extsToTry) {
+      const candidate = pathMod.join(dir, `${raw}${ext}`);
+      if (checkFile(candidate)) return candidate;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Builds a safe, shell-free `execFileSync` invocation plan for `gmail readonly read`.
+ * - Places CLI options (`--max N`) before `--` and the search query after `--` to block flag injection.
+ * - Executes `.exe` and POSIX binaries directly with zero shell involvement.
+ * - On Windows `.cmd`/`.bat` shims, rejects unsafe `cmd.exe` metacharacters before invoking
+ *   `cmd.exe /d /c call <shim> ...args` (preventing both CVE-2024-27980 EINVAL and quote-stripping bugs).
+ */
+export function buildGmailReadonlyInvocation({
+  query,
+  max = 5,
+  executablePath,
+  platform = process.platform,
+  pathEnv,
+  comSpec,
+  existsFn,
+} = {}) {
+  const cleanQuery = String(query || "").trim();
+  if (!cleanQuery || /[\r\n\0]/.test(cleanQuery)) {
+    throw new Error("Invalid gmail query: must be a non-empty string without control characters.");
+  }
+  if (!Number.isInteger(max) || max < 1 || max > 20) {
+    throw new Error("--max must be an integer between 1 and 20.");
+  }
+
+  // Flags strictly before `--`; user/search query strictly after `--`.
+  const gmailArgs = ["readonly", "read", "--max", String(max), "--", cleanQuery];
+
+  const resolvedBin =
+    typeof executablePath === "string" && executablePath.trim()
+      ? executablePath.trim()
+      : resolveCommandOnPath("gmail", { platform, pathEnv, existsFn });
+
+  if (!resolvedBin) {
+    const err = new Error(
+      "Read-only `gmail` CLI executable not found on PATH. Install/configure the read-only gmail helper, " +
+        "or pipe email text with `--stdin`."
+    );
+    err.code = "ENOENT";
+    throw err;
+  }
+
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path.posix;
+  const ext = pathMod.extname(resolvedBin).toLowerCase();
+  const isWinCmdShim = isWin && WINDOWS_SHIM_EXTS.has(ext);
+
+  if (isWinCmdShim) {
+    if (UNSAFE_CMD_METACHARS_RE.test(resolvedBin)) {
+      throw new Error(
+        `Refusing to invoke Windows batch shim with unsafe cmd.exe metacharacters in executable path: ${resolvedBin}`
+      );
+    }
+    for (const arg of gmailArgs) {
+      if (UNSAFE_CMD_METACHARS_RE.test(arg)) {
+        throw new Error(
+          `Refusing to invoke Windows batch shim (${pathMod.basename(resolvedBin)}) with unsafe cmd.exe metacharacters in argument: ${arg}`
+        );
+      }
+    }
+    const effectiveComSpec =
+      typeof comSpec === "string" && comSpec.trim()
+        ? comSpec.trim()
+        : process.env.ComSpec || "cmd.exe";
+    return {
+      command: effectiveComSpec,
+      args: ["/d", "/c", "call", resolvedBin, ...gmailArgs],
+      viaCmdShim: true,
+      resolvedExecutable: resolvedBin,
+      gmailArgs,
+    };
+  }
+
+  return {
+    command: resolvedBin,
+    args: gmailArgs,
+    viaCmdShim: false,
+    resolvedExecutable: resolvedBin,
+    gmailArgs,
+  };
+}

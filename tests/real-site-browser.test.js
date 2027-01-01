@@ -635,6 +635,200 @@ test("CLI supports otp --stdin --json, init/status masking, and reset safety", (
   assert.equal(fs.existsSync(profileDir), false);
 });
 
+test("buildGmailReadonlyInvocation handles Windows .exe/.cmd shims, POSIX exec, flag-injection guard, and cmd metacharacters", async (t) => {
+  const { resolveCommandOnPath, buildGmailReadonlyInvocation } = await loadProfileLib();
+
+  // 1. Windows PATH resolution prefers .exe over .cmd in the same directory, and resolves quoted PATH entries.
+  const fakeWinPath = '"C:\\Demo Tools\\bin";D:\\Fallback';
+  assert.equal(
+    resolveCommandOnPath("gmail", {
+      platform: "win32",
+      pathEnv: fakeWinPath,
+      existsFn: (p) => p === "C:\\Demo Tools\\bin\\gmail.exe" || p === "C:\\Demo Tools\\bin\\gmail.cmd",
+    }),
+    "C:\\Demo Tools\\bin\\gmail.exe"
+  );
+  assert.equal(
+    resolveCommandOnPath("gmail", {
+      platform: "win32",
+      pathEnv: fakeWinPath,
+      existsFn: (p) => p === "D:\\Fallback\\gmail.cmd",
+    }),
+    "D:\\Fallback\\gmail.cmd"
+  );
+
+  // 2. Windows .exe -> direct execution without cmd.exe, flags before `--`, query after `--`.
+  const winExePlan = buildGmailReadonlyInvocation({
+    query: "-in:trash from:jobs.example.test",
+    max: 7,
+    platform: "win32",
+    pathEnv: "C:\\Demo\\bin",
+    existsFn: (p) => p === "C:\\Demo\\bin\\gmail.exe",
+  });
+  assert.equal(winExePlan.viaCmdShim, false);
+  assert.equal(winExePlan.command, "C:\\Demo\\bin\\gmail.exe");
+  assert.deepEqual(winExePlan.args, [
+    "readonly",
+    "read",
+    "--max",
+    "7",
+    "--",
+    "-in:trash from:jobs.example.test",
+  ]);
+
+  // 3. Windows .cmd / .bat -> cmd.exe /d /c call <shim> readonly read --max N -- <query>.
+  for (const shimPath of ["C:\\Program Files\\Demo\\gmail.cmd", "C:\\Demo\\gmail.bat"]) {
+    const winCmdPlan = buildGmailReadonlyInvocation({
+      query: "newer_than:15m from:jobs.example.test -in:trash",
+      max: 5,
+      executablePath: shimPath,
+      platform: "win32",
+      comSpec: "C:\\Windows\\System32\\cmd.exe",
+    });
+    assert.equal(winCmdPlan.viaCmdShim, true);
+    assert.equal(winCmdPlan.command, "C:\\Windows\\System32\\cmd.exe");
+    assert.deepEqual(winCmdPlan.args, [
+      "/d",
+      "/c",
+      "call",
+      shimPath,
+      "readonly",
+      "read",
+      "--max",
+      "5",
+      "--",
+      "newer_than:15m from:jobs.example.test -in:trash",
+    ]);
+  }
+
+  // 4. POSIX -> direct execution, flags before `--`, query after `--`.
+  const posixPlan = buildGmailReadonlyInvocation({
+    query: "-in:spam newer_than:10m",
+    max: 3,
+    platform: "linux",
+    pathEnv: "/usr/local/bin:/usr/bin",
+    existsFn: (p) => p === "/usr/local/bin/gmail",
+  });
+  assert.equal(posixPlan.viaCmdShim, false);
+  assert.equal(posixPlan.command, "/usr/local/bin/gmail");
+  assert.deepEqual(posixPlan.args, [
+    "readonly",
+    "read",
+    "--max",
+    "3",
+    "--",
+    "-in:spam newer_than:10m",
+  ]);
+
+  // 5. Rejects EVERY unsafe cmd.exe metacharacter when invoking a Windows .cmd/.bat shim.
+  for (const badChar of ["&", "|", "<", ">", '"', "%", "^", "!", ";", "\r", "\n"]) {
+    assert.throws(
+      () =>
+        buildGmailReadonlyInvocation({
+          query: `newer_than:15m foo${badChar}bar`,
+          max: 5,
+          executablePath: "C:\\Demo\\gmail.cmd",
+          platform: "win32",
+        }),
+      /unsafe cmd\.exe metacharacters|control characters/i,
+      `expected .cmd shim invocation to reject ${JSON.stringify(badChar)}`
+    );
+  }
+  assert.throws(
+    () =>
+      buildGmailReadonlyInvocation({
+        query: "newer_than:15m",
+        max: 5,
+        executablePath: "C:\\Demo&Evil\\gmail.cmd",
+        platform: "win32",
+      }),
+    /unsafe cmd\.exe metacharacters/i
+  );
+
+  // 6. Missing executable on PATH throws ENOENT with actionable guidance.
+  assert.throws(
+    () =>
+      buildGmailReadonlyInvocation({
+        query: "newer_than:15m",
+        max: 5,
+        platform: "linux",
+        pathEnv: "/nonexistent",
+        existsFn: () => false,
+      }),
+    (err) => err && err.code === "ENOENT" && /--stdin/.test(err.message)
+  );
+
+  // 7. End-to-end Windows .cmd shim test in a directory containing spaces.
+  if (process.platform === "win32") {
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "rp gmail shim "));
+    t.after(() => fs.rmSync(shimDir, { recursive: true, force: true }));
+
+    const runnerJs = path.join(shimDir, "mock-gmail.mjs");
+    const shimCmd = path.join(shimDir, "gmail.cmd");
+    const markerFile = path.join(shimDir, "pwned.txt");
+    fs.writeFileSync(
+      runnerJs,
+      [
+        "const args = process.argv.slice(2);",
+        'if (process.env.AGY_ACCOUNT !== "test-candidate@example.test") { process.exit(11); }',
+        'const expected = ["readonly", "read", "--max", "3", "--", "newer_than:15m from:jobs.example.test -in:trash"];',
+        "if (JSON.stringify(args) !== JSON.stringify(expected)) {",
+        "  process.stderr.write(`BAD_ARGS=${JSON.stringify(args)}\\n`);",
+        "  process.exit(12);",
+        "}",
+        'process.stdout.write("【示例招聘】您的邮箱验证码为：619482，10分钟内有效。\\n");',
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(
+      shimCmd,
+      `@echo off\r\n"${process.execPath}" "${runnerJs}" %*\r\n`,
+      "utf8"
+    );
+
+    const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") || "PATH";
+    const envWithShim = { [pathKey]: `${shimDir};${process.env[pathKey] || ""}` };
+
+    const okOtp = runCli(
+      [
+        "otp",
+        "--account",
+        "test-candidate@example.test",
+        "--from",
+        "jobs.example.test",
+        "--query",
+        "-in:trash",
+        "--max",
+        "3",
+        "--json",
+      ],
+      { env: envWithShim }
+    );
+    assert.equal(okOtp.status, 0, okOtp.stderr || okOtp.stdout);
+    const parsed = JSON.parse(okOtp.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.source, "gmail-readonly");
+    assert.equal(parsed.account, "tes***@example.test");
+    assert.equal(parsed.codes[0]?.code, "619482");
+
+    // Unsafe cmd.exe metacharacter in --query must be rejected BEFORE invoking shim.
+    const blockedOtp = runCli(
+      [
+        "otp",
+        "--account",
+        "test-candidate@example.test",
+        "--query",
+        `foo&echo pwned>${markerFile}`,
+        "--json",
+      ],
+      { env: envWithShim }
+    );
+    assert.notEqual(blockedOtp.status, 0);
+    assert.match(blockedOtp.stderr, /unsafe cmd\.exe metacharacters/i);
+    assert.equal(fs.existsSync(markerFile), false, "unsafe query must never execute cmd redirection");
+  }
+});
+
 // ============================================================================
 // 6. Real Playwright Chromium Persistence + Extension-Loading Integration Test
 // ============================================================================
