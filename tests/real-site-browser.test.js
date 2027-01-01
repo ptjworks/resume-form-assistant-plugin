@@ -11,12 +11,13 @@ const os = require("node:os");
 const path = require("node:path");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
+const REAL_TMPDIR = fs.realpathSync(os.tmpdir());
 const CLI_PATH = path.join(REPO_ROOT, "scripts", "acceptance-browser.mjs");
 const loadProfileLib = () => import("../scripts/acceptance-profile.mjs");
 const loadBrowserCli = () => import("../scripts/acceptance-browser.mjs");
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.realpathSync(fs.mkdtempSync(path.join(REAL_TMPDIR, prefix)));
 }
 
 function runCli(args, { input, env } = {}) {
@@ -93,14 +94,19 @@ test("resolveMainRepoRoot and resolveProfileDir honor precedence and place defau
   const mainRoot = resolveMainRepoRoot(REPO_ROOT);
   assert.ok(fs.existsSync(path.join(mainRoot, ".git")), `expected .git at ${mainRoot}`);
 
-  const cliTarget = path.join(os.tmpdir(), ".test-profiles", "resume-pro-cli");
-  const envTarget = path.join(os.tmpdir(), ".test-profiles", "resume-pro-env");
+  const cliTarget = path.join(REAL_TMPDIR, ".test-profiles", "resume-pro-cli");
+  const envTarget = path.join(REAL_TMPDIR, ".test-profiles", "resume-pro-env");
   assert.equal(resolveProfileDir({ cliDir: cliTarget, envDir: envTarget, repoRoot: REPO_ROOT }), path.resolve(cliTarget));
   assert.equal(resolveProfileDir({ cliDir: "", envDir: envTarget, repoRoot: REPO_ROOT }), path.resolve(envTarget));
 
   const defaultDir = resolveProfileDir({ cliDir: "", envDir: "", repoRoot: REPO_ROOT });
   assert.equal(defaultDir, path.resolve(mainRoot, "..", ".test-profiles", "resume-pro-chromium"));
-  assert.equal(assertSafeProfileDir(defaultDir, { repoRoots: [REPO_ROOT, mainRoot] }), defaultDir);
+  const expectedCanonicalDefault = path.join(
+    fs.realpathSync(path.resolve(mainRoot, "..")),
+    ".test-profiles",
+    "resume-pro-chromium"
+  );
+  assert.equal(assertSafeProfileDir(defaultDir, { repoRoots: [REPO_ROOT, mainRoot] }), expectedCanonicalDefault);
 });
 
 test("assertSafeProfileDir blocks unsafe roots, git working trees, .git, and system browser profiles", async (t) => {
@@ -151,7 +157,7 @@ test("assertSafeProfileDir blocks unsafe roots, git working trees, .git, and sys
     );
   }
 
-  const safeDir = path.join(os.tmpdir(), ".test-profiles", "resume-pro-safe-unit");
+  const safeDir = path.join(REAL_TMPDIR, ".test-profiles", "resume-pro-safe-unit");
   assert.equal(assertSafeProfileDir(safeDir, { repoRoots: [REPO_ROOT] }), path.resolve(safeDir));
 });
 
@@ -178,7 +184,7 @@ test("assertSafeOutputPath blocks in-repo artifacts by default and always blocks
     /system browser/i
   );
 
-  const outsidePath = path.join(os.tmpdir(), "resume-pro-artifacts", "outline.json");
+  const outsidePath = path.join(REAL_TMPDIR, "resume-pro-artifacts", "outline.json");
   assert.equal(assertSafeOutputPath(outsidePath, { repoRoots: [REPO_ROOT] }), path.resolve(outsidePath));
 });
 
@@ -213,13 +219,13 @@ test("findPlaywrightChromium picks highest chromium-* revision, obeys precedence
   }
 
   // Explicit RESUME_PRO_CHROMIUM_PATH that does not exist MUST fail closed (never fall back to cache).
-  const missingEnvPath = path.join(os.tmpdir(), "nonexistent-playwright-chromium-bin-999999");
+  const missingEnvPath = path.join(REAL_TMPDIR, "nonexistent-playwright-chromium-bin-999999");
   assert.throws(
     () =>
       findPlaywrightChromium({
         envPath: missingEnvPath,
         playwrightExecutable: "",
-        localAppData: os.tmpdir(),
+        localAppData: REAL_TMPDIR,
         platform: "win32",
       }),
     /does not exist/i
@@ -1119,7 +1125,7 @@ test("buildGmailReadonlyInvocation handles Windows .exe/.cmd shims, POSIX exec, 
 
   // 7. End-to-end Windows .cmd shim test in a directory containing spaces.
   if (process.platform === "win32") {
-    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "rp gmail shim "));
+    const shimDir = fs.realpathSync(fs.mkdtempSync(path.join(REAL_TMPDIR, "rp gmail shim ")));
     t.after(() => fs.rmSync(shimDir, { recursive: true, force: true }));
 
     const runnerJs = path.join(shimDir, "mock-gmail.mjs");
@@ -1200,8 +1206,8 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   }
 
   const rand = crypto.randomBytes(6).toString("hex");
-  const profileDir = path.join(os.tmpdir(), ".test-profiles", `resume-pro-test-${rand}`);
-  const artifactDir = path.join(os.tmpdir(), `resume-pro-artifacts-${rand}`);
+  const profileDir = path.join(REAL_TMPDIR, ".test-profiles", `resume-pro-test-${rand}`);
+  const artifactDir = path.join(REAL_TMPDIR, `resume-pro-artifacts-${rand}`);
 
   const observedCookies = [];
   const observedLocalStorage = [];

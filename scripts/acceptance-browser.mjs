@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -531,7 +531,7 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
   const onSignal = (signal) => {
     interrupted = true;
     process.stderr.write(`\nReceived ${signal}, closing Playwright Chromium session...\n`);
-    terminateChildProcessTree(child);
+    void ensureChildProcessTerminated(child);
   };
 
   process.on("SIGINT", onSignal);
@@ -584,7 +584,7 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
       timer = setTimeout(() => {
         timedOut = true;
         process.stderr.write(`\nLogin session timed out after ${timeoutSec}s; terminating child PID ${child?.pid ?? "unknown"}...\n`);
-        terminateChildProcessTree(child);
+        void ensureChildProcessTerminated(child);
       }, Math.round(timeoutSec * 1000));
     }
 
@@ -1338,7 +1338,19 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (Boolean(process.argv[1]) && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1])) {
+function isDirectCliEntrypoint(metaUrl, argv1) {
+  if (!argv1) return false;
+  const resolveCanonical = (target) => {
+    try {
+      return realpathSync(target);
+    } catch {
+      return path.resolve(target);
+    }
+  };
+  return resolveCanonical(fileURLToPath(metaUrl)) === resolveCanonical(path.resolve(argv1));
+}
+
+if (isDirectCliEntrypoint(import.meta.url, process.argv[1])) {
   try {
     await main(process.argv.slice(2));
   } catch (err) {
