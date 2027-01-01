@@ -125,7 +125,9 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     antdCascaderActive: () => false,
     antdCss: (node, selector) => scope.ResumeProAntdPrefix?.css(node, selector) ?? selector,
     antdDriver: null,
+    antdEmptyMarker: () => null,
     antdIsEmptyPopup: () => false,
+    antdSelectLoading: () => false,
     antdIsSearchableRoot: () => false,
     antdLibraryVersion: () => "",
     antdMultiTags: () => null,
@@ -223,6 +225,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   const U = {
     UD_DROPDOWN: "",
     UD_ITEM: "",
+    UD_TREE_NODE: "",
     isUdFreeText: () => false,
     isUdMultiple: () => false,
     isUdOption: () => false,
@@ -622,23 +625,15 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
   }
 
   function options(popup, info, level, h) {
-    if (info.library === "generic") {
-      if (isUdSelect(info) && ((U.UD_DROPDOWN && popup.matches?.(U.UD_DROPDOWN)) || (U.UD_ITEM && popup.querySelector?.(U.UD_ITEM)))) {
-        const ud = U.udOptions(popup, h);
-        if (ud.length) return ud;
-      }
-      return G.genericOptions(popup, h).filter((option) => !G.layerWord(option, popup));
-    }
     if (
-      info.library === "aria"
-      && !info.cascade
+      (info.library === "generic" || (info.library === "aria" && !info.cascade && !popup.querySelector?.('[role="option"]')))
       && isUdSelect(info)
       && ((U.UD_DROPDOWN && popup.matches?.(U.UD_DROPDOWN)) || (U.UD_ITEM && popup.querySelector?.(U.UD_ITEM)))
-      && !popup.querySelector?.('[role="option"]')
     ) {
       const ud = U.udOptions(popup, h);
-      if (ud.length) return ud;
+      if (ud.length || (U.UD_TREE_NODE && popup.querySelector(U.UD_TREE_NODE))) return ud;
     }
+    if (info.library === "generic") return G.genericOptions(popup, h).filter((option) => !G.layerWord(option, popup));
     const nodes = optionNodes(popup, info, level, h).filter(h.visible);
     if (info.library === "antd" && !info.cascade && A.antdNotFound(popup, nodes, G.GENERIC_EMPTY, antdEnv())) return [];
     if (info.library === "antd" && !info.cascade && isAntdTreePopup(popup, info)) {
@@ -1429,6 +1424,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         || popup.getAttribute("aria-busy") === "true"
         || spinnerShown()
         || dialogLoading()
+        || (info.library === "antd" && A.antdSelectLoading(popup, antdEnv()))
         || (info.library === "element" && E.elementSelectLoading(popup, h))
         || (info.library === "iview" && I.iviewSelectLoading(popup, h))
         || (info.library === "boss" && B.bossSelectLoading(popup, h));
@@ -1438,6 +1434,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
     const remainingLoadingWait = (from) => Math.max(0, (h.timeoutMs ?? 2000) * GENERIC_LOADING_WAITS - (Date.now() - from));
     const emptyShown = () =>
       hasGenericEmptyText([popup, ctx.popup], { visible: h.visible, emptyRe: G.GENERIC_EMPTY, loadingRe: G.GENERIC_LOADING });
+    const emptyMarker = () => info.library === "antd" && !info.cascade && !info.freeText && A.antdEmptyMarker(popup, antdEnv());
     const confirmedEmpty = () =>
       !loading() && ((info.library === "element" && E.elementSelectEmpty(popup, h)) || emptyShown());
     const layerOptions = () => {
@@ -2002,6 +1999,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
             && (!typedAntd || sameName(list) || typedSettled(steadySince))
             && (!typedGeneric || sameName(list)))
           || (eagerSearch && list.length === 0)
+          || (!busy && !list.length && emptyMarker())
           || ((typedAntd || info.library === "element") && !eagerSearch && !info.freeText
             && initialEmpty.settledAfterLoading(!busy && !list.length && confirmedEmpty(), list.length > 0))
           || (typedAntd && noSuggestions(list))
@@ -2059,6 +2057,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         }
         const signature = list.map((option) => `${option.value}:${option.text}`).join("\n");
         const queryEmpty = createEmptyStateTracker({ timeoutMs: h.timeoutMs });
+        const previousEmpty = emptyMarker();
         info.requireCommitSignal = info.library === "aria";
         typeSearch(searchInput, query);
         searchDone = true;
@@ -2075,8 +2074,10 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
         };
         const updatedReady = (current) => {
           const busy = queryEmpty.noteLoading(loading());
+          const empty = !busy && !current.length && emptyMarker();
           return (
-            (!busy
+            (empty && (empty !== previousEmpty || queryEmpty.sawLoading() || Date.now() - stableSince >= 80))
+            || (!busy
               && lastSignature !== signature
               && current.length > 0
               && (info.freeText ? sameName(current) || typedSettled(stableSince) : Date.now() - stableSince >= 80))
@@ -2435,10 +2436,8 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       const node = option.node;
       if (node.getAttribute("aria-selected") === "true" || node.getAttribute("aria-checked") === "true") return true;
       if (String(node.getAttribute("class") || "").split(/\s+/).some((token) => SELECTED_TOKEN.test(token))) return true;
-      if (info.library === "antd") {
-        if (A.antdTreeOptionMarked(option, antdEnv())) return true;
-      } else if (!option.tree && Boolean(node.querySelector('input[type="checkbox"]:checked'))) return true;
-      return false;
+      if (info.library === "antd") return A.antdTreeOptionMarked(option, antdEnv());
+      return isCheckedNode(option.mark) || (!option.tree && Boolean(node.querySelector('input[type="checkbox"]:checked')));
     };
     const regions = scope.ResumeProRegions;
     const chosen = Array.from(kept, (tag) => tag.text);

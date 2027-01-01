@@ -12,6 +12,7 @@ import {
   isElementNode,
   isForbiddenControl
 } from "../core/driver.js";
+import { defaultShown } from "../core/dom.js";
 import {
   parseCalendarView,
   trimText
@@ -118,13 +119,17 @@ const ANTD_CALENDAR_DISABLED_CELL = ".disabled, .ant-picker-cell-disabled, .ant-
 const CSSINJS_TOKEN = /^css-(?:dev-only-do-not-override-|var-)?[a-z0-9]{3,}$/i;
 const DEFAULT_COLLAPSED_TAG = /^\+\s*\d+\s*(?:\.\.\.|…)?$/;
 
-function defaultShown(node) {
-  for (let current = node; current; current = current.parentElement) {
-    if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return false;
-    const css = current.ownerDocument?.defaultView?.getComputedStyle?.(current);
-    if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+// Generic shownText excludes *-title nodes and inserts spaces between highlights.
+// A tree title is itself the label. Keep adjacent text together and omit hidden clamp copies.
+function antdLabelText(label, shown = defaultShown, skip = "") {
+  const walker = label.ownerDocument.createTreeWalker(label, 4);
+  let text = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (skip && safeClosest(parent, skip)) continue;
+    if (shown(parent) && (shown === defaultShown || defaultShown(parent))) text += node.data;
   }
-  return true;
+  return trimText(text);
 }
 
 function isRadioInput(node) {
@@ -166,7 +171,7 @@ export function antdCascaderActive(node, env) {
   return safeMatches(node, antdCss(node, ".ant-cascader-menu-item-active", env));
 }
 
-export function antdMultiTags(root, isCollapsedTag = null, env) {
+export function antdMultiTags(root, isCollapsedTag = null, env, shown = defaultShown) {
   if (!root?.isConnected) return null;
   const collapsed = isCollapsedTag || ((tag) => !tag.remove && DEFAULT_COLLAPSED_TAG.test(tag.text));
   const rest = root.querySelector(antdCss(root, ".ant-select-selection-overflow-item-rest, .ant-select-content-item-rest", env));
@@ -184,7 +189,7 @@ export function antdMultiTags(root, isCollapsedTag = null, env) {
   );
   const tags = Array.from(root.querySelectorAll(tagSelector), (node) => ({
     node,
-    text: trimText((node.querySelector(antdCss(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content", env)) || node).textContent),
+    text: antdLabelText(node.querySelector(antdCss(node, ".ant-select-selection-item-content, .ant-select-selection__choice__content", env)) || node, shown),
     remove: node.querySelector(antdCss(node, ".ant-select-selection-item-remove, .ant-select-selection__choice__remove", env))
   })).filter((tag) => tag.text);
   return tags.some(collapsed) ? null : tags;
@@ -193,7 +198,7 @@ export function antdMultiTags(root, isCollapsedTag = null, env) {
 export function antdSelectedValues(root, el, { cascade = false, multiple = false, shown = defaultShown, collapsedTag = null } = {}, env) {
   if (!root?.isConnected) return null;
   if (multiple && !cascade) {
-    const tags = antdMultiTags(root, collapsedTag, env);
+    const tags = antdMultiTags(root, collapsedTag, env, shown);
     return tags ? tags.map((tag) => tag.text) : null;
   }
   if (!cascade && safeMatches(root, antdCss(root, ".ant-select-auto-complete, .ant-select-combobox", env))) {
@@ -207,15 +212,12 @@ export function antdSelectedValues(root, el, { cascade = false, multiple = false
   );
   const values = Array.from(root.querySelectorAll(selector))
     .filter(shown)
-    .map((node) => trimText(node.textContent))
+    .map((node) => antdLabelText(node, shown))
     .filter(Boolean);
   if (!multiple && !values.length) {
     const content = root.querySelector(antdCss(root, ":scope > .ant-select-content", env));
     const contentText = content && shown(content)
-      ? trimText(Array.from(content.childNodes)
-        .filter((node) => node.nodeType === 3 || (node.nodeType === 1 && !safeMatches(node, antdCss(node, "input, .ant-select-placeholder", env))))
-        .map((node) => node.textContent)
-        .join(""))
+      ? antdLabelText(content, shown, antdCss(content, "input, .ant-select-placeholder", env))
       : "";
     if (contentText) values.push(contentText);
   }
@@ -225,7 +227,24 @@ export function antdSelectedValues(root, el, { cascade = false, multiple = false
   return [];
 }
 
+export function antdSelectLoading(popup, env) {
+  const selector = antdCss(popup, ANTD_SPIN_SELECTOR, env);
+  return popup.getAttribute("aria-busy") === "true" || safeMatches(popup, selector)
+    || Array.from(popup.querySelectorAll(selector)).some(defaultShown);
+}
+
+export function antdEmptyMarker(popup, env) {
+  const selector = antdCss(popup, ".ant-select-tree-empty, .ant-empty", env);
+  // Disabled option placeholders can be present while the initial list is loading.
+  return Array.from(popup.querySelectorAll(selector)).find((node) =>
+    !safeClosest(node, '[role="option"]') && defaultShown(node)
+  );
+}
+
 export function antdNotFound(popup, nodes, genericEmpty, env) {
+  if (!nodes.length) {
+    return !antdSelectLoading(popup, env) && Boolean(antdIsEmptyPopup(popup, env) || antdEmptyMarker(popup, env));
+  }
   if (antdIsEmptyPopup(popup, env)) return true;
   const only = nodes.length === 1 ? nodes[0] : null;
   const text = trimText(only?.textContent);
@@ -252,7 +271,7 @@ export function antdTreeOptions(popup, nodes, h, env) {
     const wrapper = ownPart(node, ".ant-select-tree-node-content-wrapper");
     const labelEl = title || wrapper;
     if (!labelEl || !visible(labelEl)) continue;
-    const text = trimText(labelEl.textContent);
+    const text = antdLabelText(labelEl, visible);
     if (!text) continue;
     const checkbox = ownPart(node, ".ant-select-tree-checkbox");
     const switcher = ownPart(node, ".ant-select-tree-switcher");
