@@ -2048,30 +2048,24 @@
     }
 
     // 「全日制」不能落到「非全日制」，反过来也一样；male 也不能落到 female。
+    // 学校/机构名不能跨前缀包含匹配（「南海大学」≠「庆南道立南海大学」，「电子科技大学」≠「西安电子科技大学」），但允许后置校区/双语限定。
     const negatedBefore = (text, at, word) => /(非|不|无|未)$/.test(text.slice(0, at))
       || (word.startsWith("male") && at >= 2 && text.startsWith("female", at - 2));
+    const institutionName = /(?:[\u4e00-\u9fa5](?:大学|学院|中学|学校|研究院|研究所|书院))(?!(?:本科|专科|英语|历|生))|\b(?:university|college|institute|school)\b/i;
+    const targetInstitution = institutionName.test(target);
     const targetEducation = isEducationValue(normalizedTarget);
     const targetQualified = targetEducation && isQualifiedEducationValue(normalizedTarget);
     const candidates = usable.flatMap(({ option, index: optionIndex }) => {
-      const text = normalizeText(optionText(option));
-
-      if (text.length < 2 || (monthList && monthOf(option))) {
-        return [];
-      }
-      // 学历的附加说明可能是未毕业、肄业等状态，不能用包含匹配把它丢掉。
-      // 可省略的培养方式由有题目上下文的 choiceValue 处理。
+      const rawText = optionText(option);
+      const text = normalizeText(rawText);
+      if (text.length < 2 || (monthList && monthOf(option))) return [];
+      // 学历的附加说明可能是未毕业、肄业等状态，不能用包含匹配把它丢掉。可省略的培养方式由有题目上下文的 choiceValue 处理。
       if (targetEducation && isEducationValue(text) && (targetQualified || isQualifiedEducationValue(text))) return [];
-
+      const institution = targetInstitution || institutionName.test(rawText);
       const inOption = text.indexOf(normalizedTarget);
-      if (inOption >= 0) {
-        return negatedBefore(text, inOption, normalizedTarget) ? [] : [optionIndex];
-      }
-
+      if (inOption >= 0) return (institution && inOption > 0) || negatedBefore(text, inOption, normalizedTarget) ? [] : [optionIndex];
       const inTarget = normalizedTarget.indexOf(text);
-      if (inTarget >= 0) {
-        return negatedBefore(normalizedTarget, inTarget, text) ? [] : [optionIndex];
-      }
-
+      if (inTarget >= 0) return (institution && inTarget > 0) || negatedBefore(normalizedTarget, inTarget, text) ? [] : [optionIndex];
       return [];
     });
 

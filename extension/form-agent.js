@@ -566,7 +566,9 @@
       const match = NONE_TOGGLE.exec(text);
       if (match) found.push({ domain: TOGGLE_DOMAIN[match[1]], box, element: label, text });
     }
-    const splitWork = found.some(item => item.domain === "internship");
+    if (!found.length) return [];
+    const splitWork = found.some(item => item.domain === "internship")
+      || pageSections(doc, isVisible).includes("internship");
     const targets = targetCounts(fields);
     // count：简历里这一类有几条，取消勾选后按它补齐条目（page-actions 的 followToggleAdds）。
     return found.flatMap(item => {
