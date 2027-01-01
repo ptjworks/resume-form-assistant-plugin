@@ -1,0 +1,149 @@
+{
+  "_note": "100% 虚构的真站隔离验收候选人模板（禁止写入任何真实姓名、手机号、邮箱、证件号或真实工作单位）。可手动导入到隔离测试 Profile 对应的简历模板与「我的信息」中。",
+  "profile": {
+    "values": {
+      "name": "林测试",
+      "namePinyin": "LIN CESHI",
+      "gender": "男",
+      "birth": "2001-06",
+      "ethnicity": "汉族",
+      "political": "共青团员",
+      "marital": "未婚",
+      "idType": "居民身份证",
+      "idNumber": "00000020010615001X",
+      "height": "175",
+      "weight": "66",
+      "health": "健康",
+      "seriousDisease": "无",
+      "nativeProvince": "浙江省",
+      "nativeCity": "杭州市",
+      "nativeCounty": "西湖区",
+      "hukouProvince": "浙江省",
+      "hukouCity": "杭州市",
+      "hukouCounty": "西湖区",
+      "hukouType": "城镇",
+      "examProvince": "浙江省",
+      "examCity": "杭州市",
+      "homeAddress": "浙江省杭州市西湖区示例路 100 号",
+      "currentAddress": "上海市浦东新区示例大道 200 号",
+      "phone": "13800138000",
+      "email": "test-candidate@example.test",
+      "emergencyName": "林示例",
+      "emergencyRelation": "父亲",
+      "emergencyPhone": "13900139000",
+      "highestEducation": "硕士研究生",
+      "highestDegree": "硕士",
+      "studyMode": "全日制",
+      "graduation": "2026-06",
+      "classRank": "前 10%",
+      "studentCadre": "是",
+      "doubleDegree": "否",
+      "upgrade": "否",
+      "highSchool": "示例市第一中学",
+      "language": "英语",
+      "languageLevel": "CET-6",
+      "languageScore": "580",
+      "computerLevel": "全国计算机等级考试二级",
+      "skills": "TypeScript、JavaScript、Python、SQL、Playwright、自动化测试",
+      "expectedCity": "上海",
+      "availableDate": "2026-07-01",
+      "acceptAdjustment": "是",
+      "awards": "示例理工大学优秀研究生学业奖学金"
+    },
+    "family": [
+      {
+        "relation": "父亲",
+        "name": "林示例",
+        "birth": "1972-04",
+        "political": "群众",
+        "company": "示例市实业有限公司",
+        "job": "工程师",
+        "phone": "13900139000"
+      }
+    ],
+    "custom": [
+      {
+        "key": "获取招聘信息渠道",
+        "value": "公司官网"
+      },
+      {
+        "key": "期望薪资",
+        "value": "面议"
+      },
+      {
+        "key": "是否接受出差",
+        "value": "是"
+      }
+    ]
+  },
+  "template": {
+    "name": "真站验收虚构简历模板",
+    "groups": [
+      {
+        "name": "基本信息",
+        "fields": [
+          { "key": "姓名", "value": "林测试" },
+          { "key": "手机号", "value": "13800138000" },
+          { "key": "邮箱", "value": "test-candidate@example.test" },
+          { "key": "出生日期", "value": "2001-06-15" },
+          { "key": "求职意向", "value": "前端开发工程师" },
+          { "key": "期望城市", "value": "上海" }
+        ]
+      },
+      {
+        "name": "教育背景",
+        "fields": [
+          { "key": "教育1学校", "value": "示例理工大学" },
+          { "key": "教育1学院", "value": "计算机学院" },
+          { "key": "教育1专业", "value": "软件工程" },
+          { "key": "教育1学历", "value": "硕士研究生" },
+          { "key": "教育1学位", "value": "硕士" },
+          { "key": "教育1开始时间", "value": "2023-09" },
+          { "key": "教育1结束时间", "value": "2026-06" },
+          { "key": "教育1GPA", "value": "3.75/4.0" },
+          { "key": "教育2学校", "value": "示例理工大学" },
+          { "key": "教育2专业", "value": "计算机科学与技术" },
+          { "key": "教育2学历", "value": "大学本科" },
+          { "key": "教育2开始时间", "value": "2019-09" },
+          { "key": "教育2结束时间", "value": "2023-06" }
+        ]
+      },
+      {
+        "name": "实习经历",
+        "fields": [
+          { "key": "实习1公司", "value": "示例科技有限公司" },
+          { "key": "实习1部门", "value": "研发效能部" },
+          { "key": "实习1职位", "value": "前端开发实习生" },
+          { "key": "实习1开始时间", "value": "2025-06" },
+          { "key": "实习1结束时间", "value": "2025-09" },
+          {
+            "key": "实习1内容",
+            "value": "参与企业内部表单平台组件研发与自动化回归测试，完善下拉选择、日期区间和级联控件的交互一致性。"
+          }
+        ]
+      },
+      {
+        "name": "项目经历",
+        "fields": [
+          { "key": "项目1名称", "value": "多组件库表单交互验证平台" },
+          { "key": "项目1角色", "value": "核心开发" },
+          { "key": "项目1开始时间", "value": "2024-10" },
+          { "key": "项目1结束时间", "value": "2025-04" },
+          {
+            "key": "项目1描述",
+            "value": "基于独立浏览器内核搭建离线回归用例集，覆盖常见下拉框、日期选择器与异步搜索列表的端到端验收。"
+          }
+        ]
+      },
+      {
+        "name": "自我评价",
+        "fields": [
+          {
+            "key": "自我评价",
+            "value": "熟悉现代前端工程与浏览器自动化测试流程，注重代码可维护性与回归验证覆盖。"
+          }
+        ]
+      }
+    ]
+  }
+}
