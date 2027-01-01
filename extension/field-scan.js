@@ -763,7 +763,7 @@
   function isHeadingLike(el) {
     if (["H1", "H2", "H3", "H4", "H5", "H6", "LEGEND", "CAPTION"].includes(el.tagName)) return true;
     if (attr(el, "role").toLowerCase() === "heading") return true;
-    return classTokens(el).some((token) => token.split(/[-_]+|(?<=[a-z])(?=[A-Z])/).some((part) => HEADING_TOKEN.test(part)));
+    return classTokens(el).some(token => token.replace(/([a-z])([A-Z])/g, "$1-$2").split(/[-_]+/).some(part => HEADING_TOKEN.test(part)));
   }
 
   function labelLikeAncestor(el, item) {
@@ -779,8 +779,7 @@
   }
 
   function placeholdersOf(control) {
-    const values = control.elements.map((el) => attr(el, "placeholder")).filter(Boolean);
-    return values;
+    return control.elements.map((el) => attr(el, "placeholder")).filter(Boolean);
   }
 
   function optionLabelElements(control) {
@@ -908,10 +907,10 @@
     const looseBefore = usefulSegments(before, placeholders);
     const loosePool = looseBefore.length ? looseBefore
       : (control.controlKind === "checkbox" ? usefulSegments(segments, placeholders) : []);
-    // 单字段区块的标题和行名可能相同。只合并两个独立且清理后完全相同的片段，不拆分题目本身。
-    const [first, second] = loosePool;
-    const loose = loosePool.length === 2 && first.el !== second.el && Math.max(first.text.length, second.text.length) <= MAX_LABEL_CHARS
-      && cleanLabel(first.text) === cleanLabel(second.text) ? second.text : joinSegments(loosePool);
+    // 单字段区块的标题可能拆成多段。只有整个标题与独立的行名相同时才去重。
+    const last = loosePool.at(-1);
+    const loose = loosePool.length >= 2 && last.el !== loosePool[0].el && last.text.length <= MAX_LABEL_CHARS
+      && cleanLabel(joinSegments(loosePool.slice(0, -1))) === cleanLabel(last.text) ? last.text : joinSegments(loosePool);
     if (loose.length > MAX_LOOSE_TEXT_CHARS) return null;
     const text = cleanLabel(loose, placeholders);
     return text ? { text, source: "item-text", labelEl: null } : null;
@@ -1207,6 +1206,7 @@
     const pick = (node) => {
       if (node.nodeType === 3) return cleanLabel(node.data, placeholders);
       if (node.nodeType !== 1 || skipTextElement(node, ctx, new Set())) return "";
+      if (node.tagName === "LABEL" && placeholders.some(asksDate) && singleDateRoot(control.element, ctx)) return elementText(node, ctx, control, true);
       return cleanLabel(joinSegments(usefulSegments(textSegments(node, ctx, new Set()), placeholders)), placeholders);
     };
     for (let node = item.previousSibling; node; node = node.previousSibling) {
@@ -1291,8 +1291,10 @@
       if (inside.some((el, index) => !toggles[index] && !found?.members.includes(el) && !isMember(el))) break;
       if (customRadioGroups(ctx).some(({ group }) => node.contains(group))) break;
       found = { node, members: inside.filter((el, index) => !toggles[index]), toggles: toggles.filter(Boolean) };
-      if (pair && found.members.length === 2 && Array.from(node.querySelectorAll("label"))
-        .some(el => isBefore(el, found.members[0]) && ctx.isVisible(el) && asksDate(el.textContent))) break;
+      if (pair && found.members.length === 2) {
+        const lead = textSegments(node, ctx, new Set(found.toggles)).filter(s => isBefore(s.node, found.members[0]) && labelLikeAncestor(s.el, node));
+        if (dateQuestion(usefulSegments(lead, []), node)) break;
+      }
     }
     return found;
   }
@@ -1324,10 +1326,6 @@
       return text && text.length <= MAX_SECTION_CHARS && asksDate(text) ? { text, labelEl: node.nodeType === 1 ? node : null } : null;
     }
     return null;
-  }
-
-  function scopeLead(scope, skip, first, ctx) {
-    return usefulSegments(textSegments(scope, ctx, new Set(skip)), []).filter((segment) => isBefore(segment.node, first));
   }
 
   function unitRoot(el, ctx) {
@@ -1444,7 +1442,7 @@
   // 日期框是哪一种：AntD 的 mode 属性或 Element 的 el-date-editor--month、--date、--time 这类修饰类名。
   const PICKER_MODE = /--(?:dates?|datetime|time|time-select|months?|years?|week|quarter)$/i;
   function pickerMode(root) {
-    return [attr(root, "mode"), ...classTokens(root).filter((token) => PICKER_MODE.test(token)).sort()].join(" ");
+    return [attr(root, "mode").toLowerCase(), ...classTokens(root).filter(token => PICKER_MODE.test(token)).sort()].filter(Boolean).join(" ");
   }
 
   // 按位置认出哪一头的起止两个日期框（#698）：填写前核对时照样按位置重新认，不拿记下的哪一头兜底。
@@ -1454,10 +1452,9 @@
   // #698 两个框的占位都不说哪一头（Element 默认的「选择日期」）时，下面几条都成立才按位置认第一个是开始、第二个是结束：
   //  · 题目问的是一段时间、又不说哪一头，或是经历区块里的「时间」「日期」「年月」（#709）；
   //  · 两个框是同一种：同一种输入、同一种日期框，占位一样（选好值后占位没了的那个不比）。日期框配时间框的「活动时间」不算；
-  //  · 中间只有「至」「-」这类连接字。「出生日期 [框] 入学日期 [框]」是挨在一起的两道题，不这样配；
   //  · 框自己的占位、aria-label、name、id 不说另一头：填写时这几样和题目一起读（ai-helpers.js 的 questionHint），
   //    两个框占位都是「入学日期」时，第二个就成了「起止时间（结束） 入学日期」，两头都有，取不出值。
-  function positionalPairScope(control, found, roots, skip, question, ctx) {
+  function positionalPairScope(control, found, roots, question, ctx) {
     if (!question || namesEnd(question.text)) return null;
     const [first, second] = found.members;
     if (pickerSide(first) || pickerSide(second)) return null;
@@ -1465,8 +1462,6 @@
     if (END_WORDS.test(hint(first)) || START_WORDS.test(hint(second))) return null;
     const [one, two] = [attr(first, "placeholder"), attr(second, "placeholder")];
     if (inputType(first) !== inputType(second) || pickerMode(roots[0]) !== pickerMode(roots[1]) || (one && two && one !== two)) return null;
-    if (usefulSegments(textSegments(found.node, ctx, new Set(skip)), []).some((segment) => isBefore(roots[0], segment.node)
-      && isBefore(segment.node, roots[1]) && !RANGE_SEPARATOR.test(segment.text))) return null;
     if (SPAN_QUESTION.test(question.text)) return found.node;
 
     // #709 短题目本身看不出起止。初次配对要求占位相同或都没有，核对时允许选好值的一头丢了占位。
@@ -1479,17 +1474,20 @@
   // 开始、结束两个单独的日期框。填写前核对时（控件上已经记着是哪一头）占位文字没了的那一个按位置算。
   function datePairLabel(control, ctx) {
     if (control.kind !== "element" || !["date-picker", "date", "custom-select"].includes(control.controlKind)) return null;
-    const rootOf = (el) => singleDateRoot(el, ctx);
-    if (rootOf(control.element) !== control.root) return null;
-    const found = dateScope(control, ctx, rootOf, true);
+    if (singleDateRoot(control.element, ctx) !== control.root) return null;
+    const found = dateScope(control, ctx, el => singleDateRoot(el, ctx), true);
     if (!found || found.members.length !== 2) return null;
-    const roots = found.members.map(rootOf);
+    const roots = found.members.map(el => singleDateRoot(el, ctx));
     const index = roots.indexOf(control.root);
     if (index < 0 || roots[0] === roots[1]) return null;
-    const skip = [...roots, ...found.toggles];
-    const question = dateQuestion(scopeLead(found.node, skip, roots[0], ctx), found.node) || scopeSiblingQuestion(found.node, ctx);
+    const segments = usefulSegments(textSegments(found.node, ctx, new Set([...roots, ...found.toggles])), []);
+    const question = dateQuestion(segments.filter(s => isBefore(s.node, roots[0])), found.node) || scopeSiblingQuestion(found.node, ctx);
     const sides = found.members.map(pickerSide);
-    const pairScope = positionalPairScope(control, found, roots, skip, question, ctx);
+    // 两框之间不能出现另一道题。两端的行内文字重复各自的起止占位时仍是同一道题。
+    const repeatsSides = sides[0] && sides[1] && question?.text === attr(found.members[0], "placeholder");
+    if (segments.some(s => isBefore(roots[0], s.node) && isBefore(s.node, roots[1]) && !RANGE_SEPARATOR.test(s.text)
+      && !(repeatsSides && !labelLikeAncestor(s.el, found.node) && s.text === attr(found.members[1], "placeholder")))) return null;
+    const pairScope = positionalPairScope(control, found, roots, question, ctx);
     if (pairScope) {
       sides[0] = "开始";
       sides[1] = "结束";
@@ -1858,10 +1856,12 @@
 
   function headingText(el, ctx, control) {
     const segments = usefulSegments(textSegments(el, ctx, new Set()), []);
+    if (/^[（(]?[一二三四五六七八九十百〇零]+[、.．)）]$/.test(segments[0]?.text)) segments.shift();
     // 标题容器里另起一行的说明不属于标题；保留同一行拆成多个 span 的标题。
     const subtitle = segments.length > 1 && isHeadingLike(el) && Array.from(el.children).find(child =>
       child.matches("div, p, small, .muted, .subtitle") && isBefore(segments[0].node, child) && segments.some(s => child.contains(s.node)));
-    const text = cleanLabel(joinSegments(subtitle ? segments.filter(s => isBefore(s.node, subtitle)) : segments));
+    const lead = subtitle && cleanLabel(joinSegments(segments.filter(s => isBefore(s.node, subtitle))));
+    const text = lead && lead.match(/[a-z\u3400-\u9fff]/gi)?.length >= 2 ? lead : cleanLabel(joinSegments(segments));
     if (!text || text.length > MAX_SECTION_CHARS || text === control.label) return "";
     if (/(?:完成度|完整度|填写进度|完成进度|^进度)\s*[:：]?\s*(?:\d+(?:\.\d+)?\s*[%％])?$/.test(text)) return "";
     return text;
@@ -2145,7 +2145,7 @@
     if (hasForeignControl(control.item, control.root, ctx)) return false;
     const resolved = resolveLabel(control, control.item, ctx);
     // 不能把单独读到的同名题目（如区块改名后第一格旁的「时间」）和旧的哪一头拼回去。
-    if (POSITIONAL_PAIRS.has(control) && !resolved.rangePart) return false;
+    if (["date-range", "date-range-text"].includes(control.labelSource) && !resolved.rangePart) return false;
     // 只靠占位文字的下拉选好值后占位文字会消失（#301 Moka 年 / 月）：没冒出别的题目就还是同一个。文本框不放宽。
     if (control.labelSource === "placeholder") return resolved.source === "placeholder"
       || (["custom-select", "cascader"].includes(control.controlKind) && resolved.source === "none");

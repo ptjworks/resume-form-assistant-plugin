@@ -44,6 +44,19 @@ test("a camelCase header wins over earlier headings and keeps inline title parts
   assert.deepEqual(scanner.scanPage(doc, options).controls.map(c => c.section), ["工作经历", "工作经历"]);
 });
 
+test("markers before a block title do not turn the title into a subtitle", (t) => {
+  for (const [heading, expected] of [
+    ['<div class="titleContainer"><span>*</span><div>教育经历</div></div>', "教育经历"],
+    ["<h2>一、<div>项目经历</div></h2>", "项目经历"],
+    ['<div class="headerTitle"><span>01</span><div>教育经历</div></div>', "教育经历"],
+    ['<h2>（十二）<div>实习经历</div><div>请如实填写</div></h2>', "实习经历"],
+    ['<div class="titleContainer">教育经历<div class="subTitle">请填写最近的教育经历</div></div>', "教育经历"]
+  ]) {
+    const doc = page(t, `${heading}<label>名称<input></label><label>地点<input></label>`);
+    assert.deepEqual(scanner.scanPage(doc, options).controls.map(c => c.section), [expected, expected], heading);
+  }
+});
+
 test("completion widgets cannot supply explicit or fallback sections", (t) => {
   for (const widget of [progress, "<h3>完成度：0%</h3>", "<div class='title'>简历完成度</div>"]) {
     const doc = page(t, `${widget}<div><label>姓名<input></label><label>邮箱<input></label></div>`);
@@ -113,6 +126,48 @@ test("different calendar modes and ordinary dropdowns cannot complete a month pa
   }
 });
 
+test("adjacent date-only rows respect non-label form headings and case-insensitive modes", (t) => {
+  const row = label => `<div>${label}${calendar("Month")}<span>至</span>${calendar()}</div>`;
+  const doc = page(t, row('<div class="ant-form-item-label">起止时间</div>')
+    + row('<span class="el-form-item__label">在职时间</span>')
+    + row('<div class="arco-form-item-label">项目时间</div>')
+    + `<dl><dt>实习时<span>间</span></dt><dd>${calendar()}至${calendar()}</dd></dl>
+       <table><tr><th>在校时间</th><td>${calendar()}至${calendar()}</td></tr></table>`);
+  const { controls } = scanner.scanPage(doc, options);
+  assert.deepEqual(controls.map(c => c.label), ["起止时间", "在职时间", "项目时间", "实习时间", "在校时间"]
+    .flatMap(title => [`${title}（开始）`, `${title}（结束）`]));
+  assert.ok(controls.every(c => c.labelSource === "date-range" && scanner.isBindingCurrent(c, doc, options)));
+});
+
+test("a separate question between side-specific pickers keeps both dates independent", (t) => {
+  for (const second of ["<label>毕业时间</label>", "<span>毕业时间</span>"]) {
+    const doc = page(t, `<div><label>入学时间</label><input type="date" placeholder="开始日期">
+      ${second}<input type="date" placeholder="结束日期"></div>`);
+    const { controls } = scanner.scanPage(doc, options);
+    assert.deepEqual(controls.map(c => [c.label, c.rangePart]), [["入学时间", ""], ["毕业时间", ""]]);
+    assert.ok(controls.every(c => scanner.isBindingCurrent(c, doc, options)));
+  }
+});
+
+test("date labels matching the placeholders still name two separate fields", (t) => {
+  const doc = page(t, `<div><label>开始日期</label><input type="date" placeholder="开始日期">
+    <span>至</span><label>结束日期</label><input type="date" placeholder="结束日期"></div>`);
+  const { controls } = scanner.scanPage(doc, options);
+  assert.deepEqual(controls.map(c => [c.label, c.rangePart]), [["开始日期", ""], ["结束日期", ""]]);
+  assert.ok(controls.every(c => scanner.isBindingCurrent(c, doc, options)));
+});
+
+test("side-specific pickers allow range separators but reject a new intervening label", (t) => {
+  for (const separator of ["至", "-", "~", "到", "to"]) {
+    const doc = page(t, `<div><label>起止时间</label><input type="date" placeholder="开始日期">
+      <span>${separator}</span><span hidden>无关说明</span><input type="date" placeholder="结束日期"></div>`);
+    const { controls } = scanner.scanPage(doc, options);
+    assert.deepEqual(controls.map(c => c.rangePart), ["开始", "结束"], separator);
+    controls[1].root.insertAdjacentHTML("beforebegin", "<label>毕业时间</label>");
+    assert.ok(controls.every(c => !scanner.isBindingCurrent(c, doc, options)));
+  }
+});
+
 test("JD single-field section repeats its label only once, ignoring required markers", (t) => {
   const doc = page(t, `<div class="gridContainer" id="source">
     <div class="titleContainer___module"><span>招聘信息来源<span class="redTitle">*</span></span></div>
@@ -140,4 +195,13 @@ test("distinct parts of loose and explicitly marked labels remain intact", (t) =
     <label><span>最高学历</span><span>（含在读）</span><input></label>`);
   assert.deepEqual(scanner.scanPage(doc, options).controls.map(c => c.label),
     ["招聘信息来源", "工作地点（含异地工作地点）", "最高学历（含在读）"]);
+});
+
+test("a split title and a repeated field name produce one label", (t) => {
+  const doc = page(t, `<div><span>招聘信息</span><span>来源</span><label>招聘信息来源</label><input></div>
+    <div><span>招聘信息</span><span>来源</span><div>招聘信息来源：</div><input></div>
+    <div><span>招聘信息</span><span>来源</span><div>（请注明渠道）</div><input></div>`);
+  const { controls } = scanner.scanPage(doc, options);
+  assert.deepEqual(controls.map(c => c.label), ["招聘信息来源", "招聘信息来源", "招聘信息来源（请注明渠道）"]);
+  assert.deepEqual(controls.map(c => c.labelSource), ["item", "item-text", "item-text"]);
 });
