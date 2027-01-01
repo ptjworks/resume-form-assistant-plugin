@@ -1481,6 +1481,13 @@ function answersOnTopic(field, tokens, catalog) {
   const narrativeOnly = !isOpenQuestion(field) && !asksOpinion(field);
   // #649 B 经历里的描述题（「项目简介」「主要职责与业绩」「Role Description」）：同一类经历的描述直接算对题。
   const experience = asksExperienceDescription(field.label) ? askedExperienceType(field) : "";
+  // 多行自我评价/自我描述题（含长占位提示如「建议输入个人优势描述，1000字以内」）：占位和 aria-label 未追问动机/规划/短板/看法等独立问题时，接受同属自我评价类的资料。
+  const aria = String(field.ariaLabel ?? "").trim();
+  const ariaConflict = Boolean(aria) && !isSelfSummary(aria)
+    && (OPINION_QUESTION.test(aria) || NARRATIVE_QUESTION.test(aria) || SELF_SUMMARY_PLACEHOLDER_OPINION.test(aria));
+  const selfSummary = isOpenQuestion(field) && !ariaConflict
+    && isSelfSummary(String(field.label ?? "").trim() || field.group)
+    && !SELF_SUMMARY_PLACEHOLDER_OPINION.test(String(field.placeholder ?? ""));
   return tokens.every(token => {
     const ref = REF_TOKEN.exec(token)?.[1];
     const item = catalog.items.get(ref);
@@ -1488,11 +1495,18 @@ function answersOnTopic(field, tokens, catalog) {
     if (experience && descriptionItemType(catalog, ref) === experience) return true;
     // 题目和字段名一模一样（存过的原题「你的优势和不足」去掉通用词就什么都不剩）直接算；原题只写在 aria-label 里的也算（#670）。
     const names = [item.key, ...(aliasesOf(item.key) || [])];
+    if (selfSummary && names.some(isSelfSummary)) return true;
     if (names.some(name => ResumeProAIHelpers.looseText(name) === same || (sameAria && ResumeProAIHelpers.looseText(name) === sameAria))) return true;
     if (narrativeOnly) return false;
     const hits = new Set(topic(names.join(" ")).filter(word => asked.includes(word)));
     return hits.size >= 2 || (hits.size === 1 && coveredBy(question, hits));
   });
+}
+
+const SELF_SUMMARY = /^(?:(?:自我|个人)(?:评价|描述|简介|介绍|总结|陈述|综述|自评)|自评)$/;
+const SELF_SUMMARY_PLACEHOLDER_OPINION = /为什么|为何|动机|原因|理由|规划|打算|目标|期望|预期|目的|劣势|不足|缺点|短板|缺陷|弱项|困难|挑战|看法|理解|认识|观点|态度|谈谈|说说|举例|加班|出差|调剂|异地|\b(?:why|plans?|goals?|expect\w*|purposes?|opinions?|views?|thoughts?|weakness(?:es)?|shortcomings?|flaws?|challenges?|motivat\w*|reasons?|relocat\w*|overtime|describe|explain)\b/i;
+function isSelfSummary(text) {
+  return SELF_SUMMARY.test(ResumeProAIHelpers.looseText(String(text ?? "").normalize("NFKC").replace(LABEL_QUALIFIER, "")));
 }
 
 // #649 B 经历里问「这段做了什么」的题：去掉说是哪类经历的词（项目、工作、实习、岗位、主要；英文 role、job、key 这类）和连接词以后，

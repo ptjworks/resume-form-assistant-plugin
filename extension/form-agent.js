@@ -10,13 +10,13 @@
   const editable = "input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=file]),textarea,select";
   const visible = el => el.isConnected && el.getClientRects().length > 0;
   const text = el => (el.textContent || "").trim().replace(/\s+/g, " ");
-  function targetCounts(fields) {
+  function targetCounts(fields, { splitWork = false } = {}) {
     const firstRecordKeys = { papers: /^(论文标题|标题)$/, education: /^(学校|院校)$/, work: /^(公司|单位)$/, projects: /^(项目名称|名称)$/ };
     const hasWorkRecords = fields.some(field => field.group === "工作经历" && String(field.value || "").trim());
     return Object.fromEntries(domains.map(domain => {
       const records = new Set();
       for (const field of fields) {
-        const internshipFallback = domain.id === "work" && !hasWorkRecords && field.group === "实习经历";
+        const internshipFallback = domain.id === "work" && !splitWork && !hasWorkRecords && field.group === "实习经历";
         if ((!domain.group.test(field.group || "") && !internshipFallback) || !String(field.value || "").trim()) continue;
         const key = String(field.key || "");
         const numbered = key.match(domain.prefix) || key.match(/^(?:学校|院校|专业|学历|学位|入学时间|毕业时间|起止时间|公司|单位|岗位|职位|工作时间|项目名称|项目时间|职责|论文标题|标题|期刊|期刊名称|发表年份)([1-9]\d*)$/);
@@ -566,12 +566,15 @@
       const match = NONE_TOGGLE.exec(text);
       if (match) found.push({ domain: TOGGLE_DOMAIN[match[1]], box, element: label, text });
     }
-    const splitWork = found.some(item => item.domain === "internship");
-    const targets = targetCounts(fields);
+    if (!found.length) return [];
+    const splitWork = found.some(item => item.domain === "internship")
+      || pageSections(doc, isVisible).includes("internship");
+    const targets = targetCounts(fields, { splitWork });
     // count：简历里这一类有几条，取消勾选后按它补齐条目（page-actions 的 followToggleAdds）。
     return found.flatMap(item => {
       const count = item.domain === "internship" ? helpers?.workRecords?.(fields, "internship").length
-        : item.domain === "work" && splitWork ? helpers?.workRecords?.(fields, "work").length : targets[item.domain];
+        : item.domain === "work" && splitWork ? Math.max(targets.work, helpers?.workRecords?.(fields, "work").length || 0)
+        : targets[item.domain];
       return count > 0 ? [{ ...item, count }] : [];
     });
   }
@@ -587,13 +590,22 @@
   const SECTION_FIELDS = "input:not([type='hidden']), select, textarea, [contenteditable]:not([contenteditable='false']), [role='combobox'], [role='textbox']";
   const ADD_TEXT = /^[+＋]?(?:添加|新增|增加|继续添加)/;
   const MAX_SECTION_CLIMB = 6;
+  function isFieldLabel(el, box, shown) {
+    if (el.tagName !== "LABEL") return false;
+    const leaves = Array.from(box.querySelectorAll("*")).filter(node => node.childElementCount === 0 && node !== el);
+    if (leaves.some(node => ADD_TEXT.test(bare(node.textContent)) && shown(node))) return false;
+    const fields = Array.from(box.querySelectorAll(SECTION_FIELDS)).filter(shown);
+    return fields.length <= 1 || leaves.some(node => MODULE_TITLE.test(bare(node.textContent)) && shown(node));
+  }
   function headsSection(heading, isVisible) {
+    if (heading.tagName === "LABEL" && (heading.getAttribute("for") || heading.control
+      || heading.nextElementSibling?.matches?.(SECTION_FIELDS))) return false;
     const shown = el => { try { return isVisible(el); } catch { return false; } };
     let box = heading;
     for (let depth = 0; depth < MAX_SECTION_CLIMB; depth += 1) {
       box = box.parentElement;
       if (!box || box === heading.ownerDocument.body) return false;
-      if (Array.from(box.querySelectorAll(SECTION_FIELDS)).some(shown)) return true;
+      if (Array.from(box.querySelectorAll(SECTION_FIELDS)).some(shown)) return !isFieldLabel(heading, box, shown);
       const leaves = Array.from(box.querySelectorAll("*")).filter(el => el.childElementCount === 0 && el !== heading);
       if (leaves.some(el => ADD_TEXT.test(bare(el.textContent)) && shown(el))) return true;
       if (leaves.some(el => MODULE_TITLE.test(bare(el.textContent)))) return false;
