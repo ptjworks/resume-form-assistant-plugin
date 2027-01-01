@@ -2048,24 +2048,34 @@
     }
 
     // 「全日制」不能落到「非全日制」，反过来也一样；male 也不能落到 female。
-    // 学校/机构名不能跨前缀包含匹配（「南海大学」≠「庆南道立南海大学」，「电子科技大学」≠「西安电子科技大学」），但允许后置校区/双语限定。
+    // 学校/机构名不能跨前缀包含匹配或误选附属中学等独立机构，但保留完整双语别名和后置括号/校区限定。
     const negatedBefore = (text, at, word) => /(非|不|无|未)$/.test(text.slice(0, at))
       || (word.startsWith("male") && at >= 2 && text.startsWith("female", at - 2));
-    const institutionName = /(?:[\u4e00-\u9fa5](?:大学|学院|中学|学校|研究院|研究所|书院))(?!(?:本科|专科|英语|历|生))|\b(?:university|college|institute|school)\b/i;
-    const targetInstitution = institutionName.test(target);
-    const targetEducation = isEducationValue(normalizedTarget);
-    const targetQualified = targetEducation && isQualifiedEducationValue(normalizedTarget);
+    const institutionName = /(?:[\u4e00-\u9fa5](?:大学|学院|中学|学校|研究院|研究所|书院))(?!(?:本科|专科|学历|学位|文凭|毕业|结业|肄业|在读|历|生|[\u4e00-\u9fa5]{1,3}语))|\b(?:university|college|institute|school|academy|polytechnic|seminary|conservatory)\b(?!\s+(?:degree|diploma|certificate|education|graduate|level|student)\b)/i;
+    const bilingualParts = (raw) => {
+      const m = /^\s*([\u4e00-\u9fa5][^\u0000-\u007f()（）]*?)\s*(?:[(（]\s*([A-Za-z][A-Za-z\s.,&'-]*?)\s*[)）]|(?:[/／-]\s*)?([A-Za-z][A-Za-z\s.,&'-]*))\s*$/.exec(raw)
+        || /^\s*([A-Za-z][A-Za-z\s.,&'-]*?)\s*(?:[(（]\s*([\u4e00-\u9fa5][^\u0000-\u007f()（）]*?)\s*[)）]|(?:[/／-]\s*)?([\u4e00-\u9fa5][^\u0000-\u007f()（）]*))\s*$/.exec(raw);
+      return m ? [normalizeText(m[1]), normalizeText(m[2] || m[3])] : [];
+    };
+    const validInstTail = (longerRaw, shorterRaw, longerNorm, shorterNorm) => {
+      const normTail = longerNorm.slice(shorterNorm.length);
+      if (/(?:校区|分校|本部|研究生院|campus)$/.test(normTail)) return !/附属/.test(normTail);
+      const l = longerRaw.trim(), s = shorterRaw.trim();
+      return l.toLowerCase().startsWith(s.toLowerCase()) && /^[（(\[【]/.test(l.slice(s.length).trim()) && !/附属/.test(l.slice(s.length));
+    };
+    const targetInstitution = institutionName.test(target), targetBilingual = bilingualParts(target);
+    const targetEducation = isEducationValue(normalizedTarget), targetQualified = targetEducation && isQualifiedEducationValue(normalizedTarget);
     const candidates = usable.flatMap(({ option, index: optionIndex }) => {
-      const rawText = optionText(option);
-      const text = normalizeText(rawText);
+      const rawText = optionText(option), text = normalizeText(rawText);
       if (text.length < 2 || (monthList && monthOf(option))) return [];
       // 学历的附加说明可能是未毕业、肄业等状态，不能用包含匹配把它丢掉。可省略的培养方式由有题目上下文的 choiceValue 处理。
       if (targetEducation && isEducationValue(text) && (targetQualified || isQualifiedEducationValue(text))) return [];
+      if (bilingualParts(rawText).includes(normalizedTarget) || targetBilingual.includes(text)) return [optionIndex];
       const institution = targetInstitution || institutionName.test(rawText);
       const inOption = text.indexOf(normalizedTarget);
-      if (inOption >= 0) return (institution && inOption > 0) || negatedBefore(text, inOption, normalizedTarget) ? [] : [optionIndex];
+      if (inOption >= 0) return negatedBefore(text, inOption, normalizedTarget) || (institution && (inOption > 0 || !validInstTail(rawText, target, text, normalizedTarget))) ? [] : [optionIndex];
       const inTarget = normalizedTarget.indexOf(text);
-      if (inTarget >= 0) return (institution && inTarget > 0) || negatedBefore(normalizedTarget, inTarget, text) ? [] : [optionIndex];
+      if (inTarget >= 0) return negatedBefore(normalizedTarget, inTarget, text) || (institution && (inTarget > 0 || !validInstTail(target, rawText, normalizedTarget, text))) ? [] : [optionIndex];
       return [];
     });
 

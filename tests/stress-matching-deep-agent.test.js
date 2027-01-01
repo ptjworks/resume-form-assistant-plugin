@@ -61,7 +61,11 @@ test("findSelectOptionIndex: rejects school/institution superstring options with
     ["University of Technology", ["Sydney University of Technology"]],
     ["Columbia College", ["British Columbia College"]],
     ["Institute of Technology", ["Massachusetts Institute of Technology"]],
-    ["High School", ["Junior High School"]]
+    ["High School", ["Junior High School"]],
+    ["Phillips Academy", ["Andover Phillips Academy"]],
+    ["Polytechnic", ["Hong Kong Polytechnic"]],
+    ["Theological Seminary", ["Union Theological Seminary"]],
+    ["Music Conservatory", ["Shanghai Music Conservatory"]]
   ];
   for (const [target, list] of rejectedPairs) {
     assert.equal(helpers.findSelectOptionIndex(options(list), target), -1, `${target} must not match ${list[0]}`);
@@ -84,20 +88,53 @@ test("findSelectOptionIndex: rejects school/institution options that drop a dist
   }
 });
 
-test("findSelectOptionIndex: still allows exact school matches and trailing qualifiers at index 0", () => {
+test("findSelectOptionIndex: still allows exact school matches, bilingual aliases, and valid trailing qualifiers", () => {
   assert.equal(helpers.findSelectOptionIndex(options(["清华大学（北京）"]), "清华大学"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["清华大学(Tsinghua University)"]), "清华大学"), 0);
   assert.equal(helpers.findSelectOptionIndex(options(["清华大学 (Tsinghua University)"]), "清华大学"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["清华大学 Tsinghua University"]), "清华大学"), 0);
   assert.equal(helpers.findSelectOptionIndex(options(["清华大学-深圳国际研究生院"]), "清华大学"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["山东大学威海校区"]), "山东大学"), 0);
   assert.equal(helpers.findSelectOptionIndex(options(["清华大学"]), "清华大学（北京）"), 0);
   assert.equal(helpers.findSelectOptionIndex(options(["Tsinghua University (Beijing)"]), "Tsinghua University"), 0);
   assert.equal(helpers.findSelectOptionIndex(options(["西安电子科技大学", "电子科技大学"]), "电子科技大学"), 1);
+  // Complete bilingual aliases match in both directions (parenthesized or script-separated).
+  const bilingualCases = [
+    ["Tsinghua University", ["清华大学 (Tsinghua University)"]],
+    ["Tsinghua University", ["清华大学 Tsinghua University"]],
+    ["清华大学", ["Tsinghua University 清华大学"]],
+    ["清华大学", ["Tsinghua University (清华大学)"]],
+    ["清华大学", ["Tsinghua University (清华大学)", "Peking University (北京大学)"]],
+    ["Tsinghua University", ["清华大学 (Tsinghua University)", "北京大学 (Peking University)"]],
+    ["清华大学 (Tsinghua University)", ["Tsinghua University"]],
+    ["Tsinghua University (清华大学)", ["清华大学"]]
+  ];
+  for (const [target, list] of bilingualCases) {
+    assert.equal(helpers.findSelectOptionIndex(options(list), target), 0, `${target} should match ${list[0]}`);
+    assert.equal(
+      helpers.isValueValidForField({ label: "学校", inputType: "select", options: list }, target),
+      true,
+      `isValueValidForField should accept ${target} for ${list[0]}`
+    );
+  }
+  // Affiliated secondary schools / distinct sub-institutions must NOT match the parent university.
+  assert.equal(helpers.findSelectOptionIndex(options(["国立清华大学", "清华大学附属中学"]), "清华大学"), -1);
+  assert.equal(helpers.findSelectOptionIndex(options(["清华大学附属中学"]), "清华大学"), -1);
+  assert.equal(helpers.findSelectOptionIndex(options(["清华大学"]), "清华大学附属中学"), -1);
+  assert.equal(helpers.findSelectOptionIndex(options(["北京工业大学耿丹学院"]), "北京工业大学"), -1);
+  assert.equal(helpers.findSelectOptionIndex(options(["国立清华大学 (National Tsing Hua University)"]), "清华大学"), -1);
   // Ambiguous campus variants still return -1.
   assert.equal(helpers.findSelectOptionIndex(options(["云海大学（东校区）", "云海大学（西校区）"]), "云海大学"), -1);
 });
 
-test("findSelectOptionIndex: institution prefix guard does not regress education level or exam labels", () => {
+test("findSelectOptionIndex: institution prefix guard does not regress education levels, college language exams, or generic degree labels", () => {
   assert.equal(helpers.findSelectOptionIndex(options(["请选择", "大学本科", "硕士研究生"]), "本科"), 1);
   assert.equal(helpers.findSelectOptionIndex(options(["全国大学英语四级", "全国大学英语六级"]), "英语四级"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["全国大学德语四级", "全国大学德语六级"]), "德语四级"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["全国大学日语四级", "全国大学日语六级"]), "日语四级"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["全国大学法语四级", "全国大学法语六级"]), "法语四级"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["成人大学文凭", "普通高中文凭"]), "大学文凭"), 0);
+  assert.equal(helpers.findSelectOptionIndex(options(["Community College Degree", "Master Degree"]), "College Degree"), 0);
   assert.equal(helpers.findSelectOptionIndex(options(["在读大学生", "已毕业"]), "大学生"), 0);
 });
 
@@ -159,6 +196,58 @@ test("emptyToggles: keeps counting internships into work when page has no separa
   ]);
 });
 
+test("emptyToggles: preserves custom work fields with unknown roles when splitWork is true", (t) => {
+  const { window } = new JSDOM(SPLIT_SECTIONS_HTML);
+  t.after(() => window.close());
+  const customWorkFields = [
+    ...INTERNSHIP_FIELDS,
+    { group: "工作经历", key: "工作1收获", value: "独立完成核心服务重构" },
+    { group: "工作经历", key: "工作2公司", value: "晨光软件" }
+  ];
+  const toggles = agent.emptyToggles(window.document, customWorkFields, visible);
+  assert.deepEqual(toggles.map(({ domain, text, count }) => ({ domain, text, count })), [
+    { domain: "work", text: "没有工作经历", count: 2 }
+  ]);
+});
+
+test("emptyToggles: does not treat a field <label>实习经历</label> inside a combined work form as a separate section", (t) => {
+  const htmlVariants = [
+    `<form>
+      <section class="work">
+        <h3>工作经历</h3>
+        <label><input type="checkbox" checked>没有工作经历</label>
+        <div class="field"><label for="intern-note">实习经历</label><textarea id="intern-note"></textarea></div>
+      </section>
+    </form>`,
+    `<form>
+      <section class="work">
+        <h3>工作经历</h3>
+        <label><input type="checkbox" checked>没有工作经历</label>
+        <div class="field"><label>实习经历</label><textarea></textarea></div>
+      </section>
+    </form>`,
+    `<form>
+      <section class="work">
+        <h3>工作经历</h3>
+        <label><input type="checkbox" checked>没有工作经历</label>
+        <div class="el-form-item">
+          <label class="el-form-item__label">实习经历</label>
+          <div class="el-form-item__content"><textarea></textarea></div>
+        </div>
+      </section>
+    </form>`
+  ];
+  for (const html of htmlVariants) {
+    const { window } = new JSDOM(html);
+    t.after(() => window.close());
+    assert.deepEqual(agent.pageSections(window.document, visible), ["employment"]);
+    const toggles = agent.emptyToggles(window.document, INTERNSHIP_FIELDS, visible);
+    assert.deepEqual(toggles.map(({ domain, text, count }) => ({ domain, text, count })), [
+      { domain: "work", text: "没有工作经历", count: 2 }
+    ]);
+  }
+});
+
 // --- Bug 3: answersOnTopic self-summary labels with verbose placeholder ---
 
 test("answersOnTopic: accepts 自我评价 for 自我描述 and self-summary textareas even with verbose placeholders", async () => {
@@ -172,7 +261,9 @@ test("answersOnTopic: accepts 自我评价 for 自我描述 and self-summary tex
     { fieldId: "f5", label: "个人总结", group: "其他", placeholder, tagName: "textarea", inputType: "textarea" },
     { fieldId: "f6", label: "自我总结", group: "其他", placeholder, tagName: "textarea", inputType: "textarea" },
     { fieldId: "f7", label: "自我描述（1000字以内）", group: "自我描述", placeholder, tagName: "textarea", inputType: "textarea" },
-    { fieldId: "f8", label: "", group: "自我描述", placeholder, tagName: "textarea", inputType: "textarea" }
+    { fieldId: "f8", label: "", group: "自我描述", placeholder, tagName: "textarea", inputType: "textarea" },
+    { fieldId: "f9", label: "自我描述", group: "自我描述", placeholder: "请输入个人简介", tagName: "textarea", inputType: "textarea" },
+    { fieldId: "f10", label: "自我描述", group: "自我描述", placeholder: "", ariaLabel: "自我评价", tagName: "textarea", inputType: "textarea" }
   ];
   for (const sendValues of [false, true]) {
     const env = createWorker((_, catalog) => {
@@ -206,6 +297,15 @@ test("answersOnTopic: still rejects open motivation/opinion/strengths questions 
     box("team", "请评价你的团队"),
     box("phWhy", "自我描述", { placeholder: "请说明你为什么选择我们公司" }),
     box("phSw", "自我描述", { placeholder: "请谈谈你的优势和不足" }),
+    box("phCompany", "自我描述", { placeholder: "请谈谈你对本公司的理解" }),
+    box("phShortcoming", "自我描述", { placeholder: "请谈谈你的短板" }),
+    box("phGoal", "自我描述", { placeholder: "请谈谈加入岗位的目标与期望" }),
+    box("phOvertime", "自我描述", { placeholder: "请谈谈你对加班的观点" }),
+    box("phRelocate", "自我描述", { placeholder: "What is your opinion on relocation?" }),
+    box("phPurpose", "自我描述", { placeholder: "Describe your purpose and expectations" }),
+    box("ariaWhy", "自我描述", { ariaLabel: "为什么选择我们公司" }),
+    box("ariaShortcoming", "自我描述", { ariaLabel: "请谈谈你的短板" }),
+    box("ariaNarrative", "自我描述", { ariaLabel: "Tell us why you want to join" }),
     box("offLoc", "自我描述", { placeholder: "建议输入个人优势描述，1000字以内" }),
     box("offWork", "自我描述", { placeholder: "建议输入个人优势描述，1000字以内" }),
     { fieldId: "lineIntro", label: "自我介绍", inputType: "text" }
@@ -222,6 +322,15 @@ test("answersOnTopic: still rejects open motivation/opinion/strengths questions 
       { fieldId: "team", ref: ref("自我评价") },
       { fieldId: "phWhy", ref: ref("自我评价") },
       { fieldId: "phSw", ref: ref("自我评价") },
+      { fieldId: "phCompany", ref: ref("自我评价") },
+      { fieldId: "phShortcoming", ref: ref("自我评价") },
+      { fieldId: "phGoal", ref: ref("自我评价") },
+      { fieldId: "phOvertime", ref: ref("自我评价") },
+      { fieldId: "phRelocate", ref: ref("自我评价") },
+      { fieldId: "phPurpose", ref: ref("自我评价") },
+      { fieldId: "ariaWhy", ref: ref("自我评价") },
+      { fieldId: "ariaShortcoming", ref: ref("自我评价") },
+      { fieldId: "ariaNarrative", ref: ref("自我评价") },
       { fieldId: "offLoc", ref: ref("期望工作地点") },
       { fieldId: "offWork", ref: ref("工作1内容") },
       { fieldId: "lineIntro", ref: ref("自我评价") }
