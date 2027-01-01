@@ -14,21 +14,22 @@ import {
   assertSafeProfileDir,
   assertSafeResetTarget,
   buildGmailReadonlyInvocation,
-  evaluateSessionLock,
   extractOtpAndLinks,
   findPlaywrightChromium,
   getDirectoryDiskUsage,
   hasHarnessInitializationEvidence,
+  inspectSessionLock,
   isProcessAlive,
+  isValidTestEmail,
   maskEmail,
   readLocalConfig,
-  readSessionLock,
   readSitesRegistry,
   recordSiteEvent,
   releaseSessionLock,
   renderStarterHtml,
   resolveMainRepoRoot,
   resolveProfileDir,
+  sanitizeUrlForLog,
   updateSessionLock,
   writeLocalConfig,
   writeProfileMarker,
@@ -175,20 +176,21 @@ function ensureProfileInitialized(profileDir, { extensionDir = EXTENSION_DIR } =
 function loadPlaywrightCore() {
   const require = createRequire(import.meta.url);
   const candidates = [
-    path.join(DEFAULT_REPO_ROOT, "tests", "browser", "node_modules", "playwright-core"),
-    path.join(resolveMainRepoRoot(DEFAULT_REPO_ROOT), "tests", "browser", "node_modules", "playwright-core"),
-    "playwright-core",
+    ...new Set([
+      path.join(DEFAULT_REPO_ROOT, "tests", "browser", "node_modules", "playwright-core"),
+      path.join(resolveMainRepoRoot(DEFAULT_REPO_ROOT), "tests", "browser", "node_modules", "playwright-core"),
+    ]),
   ];
   for (const candidate of candidates) {
     try {
       const mod = require(candidate);
       if (mod?.chromium) return mod;
     } catch {
-      // Try next location.
+      // Try next repo-pinned location.
     }
   }
   throw new Error(
-    "playwright-core not found. Install browser test dependencies with:\n" +
+    "Repo-pinned playwright-core not found under tests/browser/node_modules. Install browser test dependencies with:\n" +
       "  npm ci --prefix tests/browser"
   );
 }
@@ -217,8 +219,10 @@ function formatBytes(bytes) {
 
 function terminateChildProcessTree(child) {
   if (!child || !Number.isInteger(child.pid) || child.pid <= 0) return;
-  if (child.exitCode !== null || child.signalCode !== null) return;
   const pid = child.pid;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    if (!isProcessAlive(pid)) return;
+  }
 
   if (process.platform === "win32") {
     try {
@@ -237,6 +241,27 @@ function terminateChildProcessTree(child) {
     child.kill("SIGTERM");
   } catch {
     // Ignore ESRCH if already exited.
+  }
+}
+
+async function ensureChildProcessTerminated(child, graceMs = 1500) {
+  if (!child || !Number.isInteger(child.pid) || child.pid <= 0) return;
+  const pid = child.pid;
+  if (!isProcessAlive(pid)) return;
+
+  terminateChildProcessTree(child);
+  if (process.platform === "win32") return;
+
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && isProcessAlive(pid)) {
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  }
+  if (isProcessAlive(pid)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Ignore ESRCH if process exited concurrently.
+    }
   }
 }
 
@@ -272,12 +297,12 @@ function printHelp() {
 
 async function runStatus(flags) {
   const repoRoots = getRepoRoots();
-  const profileDir = resolveCliProfileDir(flags);
+  let profileDir = resolveCliProfileDir(flags);
 
   let safe = true;
   let safetyError = "";
   try {
-    assertSafeProfileDir(profileDir, { repoRoots });
+    profileDir = assertSafeProfileDir(profileDir, { repoRoots });
   } catch (err) {
     safe = false;
     safetyError = err instanceof Error ? err.message : String(err);
@@ -306,22 +331,24 @@ async function runStatus(flags) {
     (hasHarnessInitializationEvidence(profileDir) ||
       existsSync(path.join(profileDir, "Default")));
 
-  const rawLock = safe ? readSessionLock(profileDir) : null;
-  const lockEval = evaluateSessionLock(rawLock);
-  const lockStatus = rawLock
+  const lockInfo = safe ? inspectSessionLock(profileDir) : null;
+  const rawLock = lockInfo?.lock || null;
+  const lockStatus = lockInfo?.exists
     ? {
         present: true,
-        active: lockEval.blocking,
-        stale: !lockEval.blocking,
-        reason: lockEval.reason,
-        pid: rawLock.pid,
-        browserPid: rawLock.browserPid,
-        browserLaunchStarted: rawLock.browserLaunchStarted,
-        mode: rawLock.mode,
-        startedAt: rawLock.startedAt,
+        corrupted: lockInfo.corrupted,
+        active: lockInfo.evaluation.blocking,
+        stale: !lockInfo.evaluation.blocking,
+        reason: lockInfo.evaluation.reason,
+        pid: rawLock?.pid ?? null,
+        browserPid: rawLock?.browserPid ?? null,
+        browserLaunchStarted: Boolean(rawLock?.browserLaunchStarted),
+        mode: rawLock?.mode ?? "",
+        startedAt: rawLock?.startedAt ?? "",
       }
     : {
         present: false,
+        corrupted: false,
         active: false,
         stale: false,
         reason: "none",
@@ -397,16 +424,37 @@ async function runInit(flags) {
     repoRoots,
   });
 
+  let validatedEmail = null;
   if (flags["--test-email"] !== undefined) {
     const rawEmail = String(flags["--test-email"]).trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-      throw new Error("Invalid --test-email format. Provide a valid email address.");
+    if (!isValidTestEmail(rawEmail)) {
+      throw new Error(
+        "Invalid --test-email format. Provide a valid ASCII email address without whitespace or shell metacharacters."
+      );
     }
-    writeLocalConfig(profileDir, { testEmail: rawEmail });
+    validatedEmail = rawEmail;
   }
 
-  const { starterPath, registry } = ensureProfileInitialized(profileDir);
-  const localConfig = readLocalConfig(profileDir);
+  acquireSessionLock(profileDir, {
+    pid: process.pid,
+    browserPid: null,
+    browserLaunchStarted: false,
+    mode: "init",
+  });
+
+  let starterPath;
+  let registry;
+  let localConfig;
+  try {
+    if (validatedEmail !== null) {
+      writeLocalConfig(profileDir, { testEmail: validatedEmail });
+    }
+    ({ starterPath, registry } = ensureProfileInitialized(profileDir));
+    localConfig = readLocalConfig(profileDir);
+  } finally {
+    releaseSessionLock(profileDir, { pid: process.pid });
+  }
+
   const masked = maskEmail(localConfig.testEmail);
 
   const payload = {
@@ -465,10 +513,8 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
     findPlaywrightChromium({
       playwrightExecutable: tryPlaywrightExecutablePath(),
     });
-  const { starterPath } = ensureProfileInitialized(profileDir, {
-    extensionDir: noExtension ? "" : EXTENSION_DIR,
-  });
 
+  // Acquire external session lock BEFORE mutating the profile directory.
   acquireSessionLock(profileDir, {
     pid: process.pid,
     browserPid: null,
@@ -477,23 +523,10 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
     executablePath: chromium.executablePath,
   });
 
-  const launchArgs = [
-    `--user-data-dir=${profileDir}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-  ];
-  if (!noExtension) {
-    launchArgs.push(`--disable-extensions-except=${EXTENSION_DIR}`);
-    launchArgs.push(`--load-extension=${EXTENSION_DIR}`);
-  }
-  const openUrl = targetUrl || pathToFileURL(starterPath).href;
-  launchArgs.push(openUrl);
-
   let child = null;
   let timer = null;
   let timedOut = false;
   let interrupted = false;
-  let childClosed = false;
 
   const onSignal = (signal) => {
     interrupted = true;
@@ -505,6 +538,22 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
   process.on("SIGTERM", onSignal);
 
   try {
+    const { starterPath } = ensureProfileInitialized(profileDir, {
+      extensionDir: noExtension ? "" : EXTENSION_DIR,
+    });
+
+    const launchArgs = [
+      `--user-data-dir=${profileDir}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+    ];
+    if (!noExtension) {
+      launchArgs.push(`--disable-extensions-except=${EXTENSION_DIR}`);
+      launchArgs.push(`--load-extension=${EXTENSION_DIR}`);
+    }
+    const openUrl = targetUrl || pathToFileURL(starterPath).href;
+    launchArgs.push(openUrl);
+
     updateSessionLock(profileDir, { browserLaunchStarted: true }, { pid: process.pid });
 
     child = spawnFn(chromium.executablePath, launchArgs, {
@@ -514,7 +563,11 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
     });
 
     if (Number.isInteger(child?.pid) && child.pid > 0) {
-      updateSessionLock(profileDir, { browserPid: child.pid }, { pid: process.pid });
+      updateSessionLock(
+        profileDir,
+        { browserLaunchStarted: false, browserPid: child.pid },
+        { pid: process.pid }
+      );
     }
 
     process.stdout.write(
@@ -522,7 +575,7 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
         `Launched isolated Playwright Chromium (PID ${child?.pid ?? "unknown"})`,
         `  Profile Dir: ${profileDir}`,
         `  Extension:   ${noExtension ? "disabled" : EXTENSION_DIR}`,
-        `  Start URL:   ${openUrl}`,
+        `  Start URL:   ${targetUrl ? sanitizeUrlForLog(targetUrl) : openUrl}`,
         `Close the browser window when login is complete.`,
       ].join("\n") + "\n"
     );
@@ -538,7 +591,6 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
     const exitResult = await new Promise((resolvePromise, rejectPromise) => {
       child.once("error", rejectPromise);
       child.once("close", (code, signal) => {
-        childClosed = true;
         resolvePromise({ code, signal });
       });
     });
@@ -581,9 +633,9 @@ export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = 
     if (timer) clearTimeout(timer);
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
-    terminateChildProcessTree(child);
+    await ensureChildProcessTerminated(child);
     const childStillAlive =
-      !childClosed && Number.isInteger(child?.pid) && child.pid > 0 && isProcessAlive(child.pid);
+      Number.isInteger(child?.pid) && child.pid > 0 && isProcessAlive(child.pid);
     if (!childStillAlive) {
       releaseSessionLock(profileDir, { pid: process.pid });
     }
@@ -899,10 +951,7 @@ async function runVerify(flags) {
     playwrightExecutable: pw.chromium.executablePath(),
   });
 
-  ensureProfileInitialized(profileDir, {
-    extensionDir: noExtension ? "" : EXTENSION_DIR,
-  });
-
+  // Acquire external session lock BEFORE mutating the profile directory.
   acquireSessionLock(profileDir, {
     pid: process.pid,
     browserPid: null,
@@ -928,6 +977,10 @@ async function runVerify(flags) {
   let result = null;
   let contextClosed = false;
   try {
+    ensureProfileInitialized(profileDir, {
+      extensionDir: noExtension ? "" : EXTENSION_DIR,
+    });
+
     updateSessionLock(profileDir, { browserLaunchStarted: true }, { pid: process.pid });
     context = await pw.chromium.launchPersistentContext(profileDir, {
       executablePath: chromiumInfo.executablePath,
@@ -939,9 +992,16 @@ async function runVerify(flags) {
       args: launchArgs,
     });
     const browserPid = context.browser?.()?.process?.()?.pid ?? null;
-    if (Number.isInteger(browserPid) && browserPid > 0) {
-      updateSessionLock(profileDir, { browserPid }, { pid: process.pid });
-    }
+    // Clear browserLaunchStarted once launchPersistentContext resolves cleanly so the
+    // lock is not wedged in mid-launch-uncertain when Playwright returns browser() === null.
+    updateSessionLock(
+      profileDir,
+      {
+        browserLaunchStarted: false,
+        browserPid: Number.isInteger(browserPid) && browserPid > 0 ? browserPid : null,
+      },
+      { pid: process.pid }
+    );
 
     const page = context.pages()[0] || (await context.newPage());
     await page.goto(targetUrl, {
@@ -959,8 +1019,8 @@ async function runVerify(flags) {
       : await detectLoadedExtension(context, Math.min(4000, timeoutMs));
 
     const diag = await inspectPageDiagnostics(page);
-    const finalUrl = page.url();
-    const redirectedToLogin = detectRedirectToLogin(targetUrl, finalUrl);
+    const rawFinalUrl = page.url();
+    const redirectedToLogin = detectRedirectToLogin(targetUrl, rawFinalUrl);
     const loginWallDetected = redirectedToLogin || diag.loginWallFromDom;
 
     if (screenshotPath) {
@@ -979,15 +1039,15 @@ async function runVerify(flags) {
 
     result = {
       ok,
-      url: targetUrl,
-      finalUrl,
+      url: sanitizeUrlForLog(targetUrl),
+      finalUrl: sanitizeUrlForLog(rawFinalUrl),
       redirectedToLogin,
       loginWallDetected,
       captchaDetected: diag.captchaDetected,
       extensionLoaded: extStatus.loaded,
       extensionId: extStatus.extensionId,
       controlCount: diag.controlCount,
-      title: diag.title,
+      hasTitle: Boolean(diag.title),
       screenshotPath,
       outlinePath,
     };
@@ -1010,6 +1070,9 @@ async function runVerify(flags) {
         url: targetUrl,
         eventType: "verify",
         status: statusTag,
+      });
+      ensureProfileInitialized(profileDir, {
+        extensionDir: noExtension ? "" : EXTENSION_DIR,
       });
     }
   } finally {
@@ -1035,7 +1098,7 @@ async function runVerify(flags) {
       `Verify Result: ${result.ok ? "OK" : "ATTENTION NEEDED"}`,
       `  URL:          ${result.url}`,
       `  Final URL:    ${result.finalUrl}`,
-      `  Title:        ${result.title || "(empty)"}`,
+      `  Has Title:    ${result.hasTitle ? "yes" : "no"}`,
       `  Extension:    ${result.extensionLoaded ? `loaded (${result.extensionId})` : noExtension ? "disabled (--no-extension)" : "NOT LOADED"}`,
       `  Controls:     ${result.controlCount}`,
       `  Login Wall:   ${result.loginWallDetected ? `DETECTED (redirected=${result.redirectedToLogin})` : "none"}`,
@@ -1047,7 +1110,7 @@ async function runVerify(flags) {
     process.stdout.write(`${lines.join("\n")}\n`);
   }
 
-  if (!noExtension && !result.extensionLoaded) {
+  if (!result.ok) {
     process.exitCode = 1;
   }
 }
@@ -1055,6 +1118,14 @@ async function runVerify(flags) {
 // ============================================================================
 // Subcommand: otp
 // ============================================================================
+
+function stripOtpContextForCli(codes) {
+  return (Array.isArray(codes) ? codes : []).map(({ code, confidence, reason }) => ({
+    code,
+    confidence,
+    reason,
+  }));
+}
 
 async function runOtp(flags) {
   const asJson = Boolean(flags["--json"]);
@@ -1065,7 +1136,7 @@ async function runOtp(flags) {
     const payload = {
       ok: true,
       source: "stdin",
-      codes: extracted.codes,
+      codes: stripOtpContextForCli(extracted.codes),
       links: extracted.links,
     };
     outputOtpResult(payload, asJson);
@@ -1082,6 +1153,11 @@ async function runOtp(flags) {
     throw new Error(
       "No Gmail test account specified. Pass --account <email> or save one in the untracked profile via:\n" +
         "  npm run acceptance:init -- --test-email <test-email>"
+    );
+  }
+  if (!isValidTestEmail(account)) {
+    throw new Error(
+      "Invalid Gmail account address format. Provide a valid ASCII email address without whitespace or shell metacharacters."
     );
   }
 
@@ -1140,7 +1216,7 @@ async function runOtp(flags) {
     source: "gmail-readonly",
     account: maskEmail(account),
     query: gmailQuery,
-    codes: extracted.codes,
+    codes: stripOtpContextForCli(extracted.codes),
     links: extracted.links,
   };
   outputOtpResult(payload, asJson);

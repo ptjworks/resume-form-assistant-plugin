@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -31,15 +32,22 @@ export const ALLOWED_AUTH_METHODS = Object.freeze([
   "email-password",
 ]);
 
-const FORBIDDEN_EDGE_EXEC_RE = /msedge|microsoft\s*edge|microsoft[\\/]edge/i;
+const FORBIDDEN_EDGE_EXEC_RE = /msedge|microsoft[\s_-]*edge|microsoft[\\/]edge/i;
+const FORBIDDEN_SYSTEM_BROWSER_EXEC_PATTERNS = [
+  FORBIDDEN_EDGE_EXEC_RE,
+  /program files(?:\s*\(x86\))?[\\/](?:google[\\/]chrome|microsoft[\\/]edge|bravesoftware)/i,
+  /(?:^|[\\/])applications[\\/](?:microsoft\s+edge|google\s+chrome|brave\s+browser|arc)\.app(?:[\\/]|$)/i,
+  /(?:^|[\\/])(?:usr|opt)[\\/](?:local[\\/])?bin[\\/](?:google-chrome|microsoft-edge|brave-browser|chromium-browser)(?:-[a-z0-9._-]+)?$/i,
+];
 const FORBIDDEN_PROFILE_PATTERNS = [
+  /microsoft[\s_-]*edge/i,
   /microsoft[\\/]edge/i,
   /msedge/i,
   /edge[\\/]user data/i,
   /google[\\/]chrome(?:[^\\/]*)[\\/]user data/i,
-  /application support[\\/]google[\\/]chrome/i,
-  /\.config[\\/](?:google-chrome|chromium|microsoft-edge)(?:[\\/]|$)/i,
-  /brave-browser/i,
+  /application support[\\/](?:microsoft[\s_-]*edge|google[\\/]chrome|bravesoftware|brave[\s_-]*browser|arc)(?:[\\/]|$)/i,
+  /\.config[\\/](?:microsoft-edge|google-chrome|brave|bravesoftware|chromium)(?:[^\\/]*)(?:[\\/]|$)/i,
+  /brave-?browser|bravesoftware/i,
 ];
 const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/;
 
@@ -290,7 +298,7 @@ export function assertSafeProfileDir(
     throw new Error(`Unsafe profile directory: ${realGitCheck.reason} (${realResolved}).`);
   }
 
-  return resolved;
+  return realResolved;
 }
 
 /**
@@ -362,13 +370,46 @@ export function assertSafeOutputPath(
   return resolved;
 }
 
-function assertNotEdgeExecutable(execPath, sourceLabel) {
-  if (FORBIDDEN_EDGE_EXEC_RE.test(String(execPath || ""))) {
+function matchesForbiddenBrowserExecutable(execPath) {
+  const raw = String(execPath || "");
+  const posix = raw.replace(/\\/g, "/");
+  return FORBIDDEN_SYSTEM_BROWSER_EXEC_PATTERNS.some(
+    (pattern) => pattern.test(raw) || pattern.test(posix)
+  );
+}
+
+function assertAllowedBrowserExecutable(execPath, sourceLabel, { resolveReal = false } = {}) {
+  if (matchesForbiddenBrowserExecutable(execPath)) {
     throw new Error(
-      `Forbidden browser executable (${sourceLabel}): Microsoft Edge / msedge is strictly prohibited. ` +
+      `Forbidden browser executable (${sourceLabel}): Microsoft Edge / system browsers are strictly prohibited. ` +
         `Use standalone Playwright Chromium only (${execPath}).`
     );
   }
+  if (!resolveReal) return execPath;
+
+  let st = null;
+  try {
+    st = lstatSync(execPath);
+  } catch {
+    return execPath;
+  }
+
+  let realTarget;
+  try {
+    realTarget = realpathSync(execPath);
+  } catch (err) {
+    throw new Error(
+      `Invalid browser executable (${sourceLabel}): ${st.isSymbolicLink() ? "dangling or unresolvable symlink" : "unresolvable path"} at ${execPath} (${err?.code || err?.message}).`
+    );
+  }
+
+  if (matchesForbiddenBrowserExecutable(realTarget)) {
+    throw new Error(
+      `Forbidden browser executable (${sourceLabel}): "${execPath}" resolves to prohibited system browser "${realTarget}". ` +
+        `Use standalone Playwright Chromium only.`
+    );
+  }
+  return realTarget;
 }
 
 function parseRevisionFromPath(execPath) {
@@ -445,27 +486,61 @@ export function findPlaywrightChromium({
   existsFn = existsSync,
   readdirFn = readdirSync,
 } = {}) {
+  const useRealFs = existsFn === existsSync;
   const effectiveEnv = envPath !== undefined ? envPath : process.env.RESUME_PRO_CHROMIUM_PATH;
   if (typeof effectiveEnv === "string" && effectiveEnv.trim()) {
     const trimmed = effectiveEnv.trim();
-    assertNotEdgeExecutable(trimmed, "RESUME_PRO_CHROMIUM_PATH");
-    if (existsFn(trimmed)) {
-      return {
-        executablePath: trimmed,
-        source: "env",
-        revision: parseRevisionFromPath(trimmed),
-      };
+    assertAllowedBrowserExecutable(trimmed, "RESUME_PRO_CHROMIUM_PATH", { resolveReal: false });
+
+    if (useRealFs) {
+      // Fail closed if explicit env override is a dangling symlink or missing path (never silently fall back).
+      let st = null;
+      try {
+        st = lstatSync(trimmed);
+      } catch {
+        throw new Error(
+          `Configured RESUME_PRO_CHROMIUM_PATH does not exist: ${trimmed}`
+        );
+      }
+      if (st.isSymbolicLink()) {
+        const realPath = assertAllowedBrowserExecutable(trimmed, "RESUME_PRO_CHROMIUM_PATH", {
+          resolveReal: true,
+        });
+        return {
+          executablePath: realPath,
+          source: "env",
+          revision: parseRevisionFromPath(realPath) ?? parseRevisionFromPath(trimmed),
+        };
+      }
     }
+
+    if (!existsFn(trimmed)) {
+      throw new Error(
+        `Configured RESUME_PRO_CHROMIUM_PATH does not exist: ${trimmed}`
+      );
+    }
+
+    const finalPath = assertAllowedBrowserExecutable(trimmed, "RESUME_PRO_CHROMIUM_PATH", {
+      resolveReal: useRealFs,
+    });
+    return {
+      executablePath: finalPath,
+      source: "env",
+      revision: parseRevisionFromPath(finalPath) ?? parseRevisionFromPath(trimmed),
+    };
   }
 
   if (typeof playwrightExecutable === "string" && playwrightExecutable.trim()) {
     const trimmed = playwrightExecutable.trim();
-    assertNotEdgeExecutable(trimmed, "playwrightExecutable");
+    assertAllowedBrowserExecutable(trimmed, "playwrightExecutable", { resolveReal: useRealFs });
     if (existsFn(trimmed)) {
+      const finalPath = assertAllowedBrowserExecutable(trimmed, "playwrightExecutable", {
+        resolveReal: useRealFs,
+      });
       return {
-        executablePath: trimmed,
+        executablePath: finalPath,
         source: "playwright",
-        revision: parseRevisionFromPath(trimmed),
+        revision: parseRevisionFromPath(finalPath) ?? parseRevisionFromPath(trimmed),
       };
     }
   }
@@ -498,9 +573,11 @@ export function findPlaywrightChromium({
     for (const parts of relBinaries) {
       const fullPath = path.join(candidate.dirPath, ...parts);
       if (existsFn(fullPath)) {
-        assertNotEdgeExecutable(fullPath, "playwright-cache");
+        const finalPath = assertAllowedBrowserExecutable(fullPath, "playwright-cache", {
+          resolveReal: useRealFs,
+        });
         return {
-          executablePath: fullPath,
+          executablePath: finalPath,
           source: "playwright-cache",
           revision: candidate.revision,
         };
@@ -528,21 +605,44 @@ export function isProcessAlive(pid) {
 }
 
 export function getSessionLockPath(profileDir) {
-  const resolvedDir = path.resolve(profileDir);
-  return path.join(path.dirname(resolvedDir), `${path.basename(resolvedDir)}${SESSION_LOCK_SUFFIX}`);
+  const canonicalDir = resolveBestEffortPath(profileDir);
+  return path.join(path.dirname(canonicalDir), `${path.basename(canonicalDir)}${SESSION_LOCK_SUFFIX}`);
 }
 
 function normalizeLockRecord(parsed, fallbackProfileDir) {
-  if (!parsed || typeof parsed !== "object") return null;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   return {
     pid: Number.isInteger(parsed.pid) ? parsed.pid : null,
     browserPid: Number.isInteger(parsed.browserPid) ? parsed.browserPid : null,
     browserLaunchStarted: Boolean(parsed.browserLaunchStarted),
+    nonce: typeof parsed.nonce === "string" ? parsed.nonce : "",
     startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : "",
     mode: typeof parsed.mode === "string" ? parsed.mode : "",
-    profileDir: typeof parsed.profileDir === "string" ? parsed.profileDir : path.resolve(fallbackProfileDir),
+    profileDir: typeof parsed.profileDir === "string" ? parsed.profileDir : resolveBestEffortPath(fallbackProfileDir),
     executablePath: typeof parsed.executablePath === "string" ? parsed.executablePath : "",
   };
+}
+
+function readLockFileDetailed(lockPath, fallbackProfileDir) {
+  let rawText;
+  try {
+    rawText = readFileSync(lockPath, "utf8");
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      return { exists: false, corrupted: false, lock: null };
+    }
+    return { exists: true, corrupted: true, lock: null };
+  }
+  try {
+    const parsed = JSON.parse(rawText);
+    const lock = normalizeLockRecord(parsed, fallbackProfileDir);
+    if (!lock) {
+      return { exists: true, corrupted: true, lock: null };
+    }
+    return { exists: true, corrupted: false, lock };
+  } catch {
+    return { exists: true, corrupted: true, lock: null };
+  }
 }
 
 export function evaluateSessionLock(lock, { isAlive = isProcessAlive } = {}) {
@@ -582,15 +682,40 @@ export function evaluateSessionLock(lock, { isAlive = isProcessAlive } = {}) {
 }
 
 export function readSessionLock(profileDir) {
-  const resolvedDir = path.resolve(profileDir);
-  const lockPath = getSessionLockPath(resolvedDir);
-  if (!existsSync(lockPath)) return null;
-  try {
-    const parsed = JSON.parse(readFileSync(lockPath, "utf8"));
-    return normalizeLockRecord(parsed, resolvedDir);
-  } catch {
-    return null;
+  const canonicalDir = resolveBestEffortPath(profileDir);
+  const lockPath = getSessionLockPath(canonicalDir);
+  const info = readLockFileDetailed(lockPath, canonicalDir);
+  return info.lock;
+}
+
+export function inspectSessionLock(profileDir, { isAlive = isProcessAlive } = {}) {
+  const canonicalDir = resolveBestEffortPath(profileDir);
+  const lockPath = getSessionLockPath(canonicalDir);
+  const info = readLockFileDetailed(lockPath, canonicalDir);
+  if (!info.exists) {
+    return { exists: false, corrupted: false, lockPath, lock: null, evaluation: evaluateSessionLock(null, { isAlive }) };
   }
+  if (info.corrupted) {
+    return {
+      exists: true,
+      corrupted: true,
+      lockPath,
+      lock: null,
+      evaluation: {
+        status: "corrupted",
+        blocking: true,
+        reason: "corrupted-lock",
+        detail: `corrupted or unreadable lock file at "${lockPath}"`,
+      },
+    };
+  }
+  return {
+    exists: true,
+    corrupted: false,
+    lockPath,
+    lock: info.lock,
+    evaluation: evaluateSessionLock(info.lock, { isAlive }),
+  };
 }
 
 function writeExclusiveJsonFile(filePath, record) {
@@ -611,7 +736,8 @@ function safeUnlink(filePath) {
 }
 
 function acquireRecoveryMutex(recoveryPath, pid, isAlive) {
-  const payload = { pid, startedAt: new Date().toISOString() };
+  const nonce = crypto.randomBytes(6).toString("hex");
+  const payload = { pid, nonce, startedAt: new Date().toISOString() };
   try {
     writeExclusiveJsonFile(recoveryPath, payload);
     return true;
@@ -619,23 +745,47 @@ function acquireRecoveryMutex(recoveryPath, pid, isAlive) {
     if (!err || err.code !== "EEXIST") throw err;
   }
 
-  // Inspect existing recovery mutex: only reclaim if holder is dead and file is not brand-new.
+  // Inspect existing recovery mutex; fail closed if unreadable, brand-new, or holder is alive.
   let holderPid = null;
   let ageMs = 0;
   try {
     const st = statSync(recoveryPath);
     ageMs = Date.now() - st.mtimeMs;
     const parsed = JSON.parse(readFileSync(recoveryPath, "utf8"));
-    holderPid = Number.isInteger(parsed?.pid) ? parsed.pid : null;
+    if (!parsed || typeof parsed !== "object" || !Number.isInteger(parsed.pid)) {
+      return false;
+    }
+    holderPid = parsed.pid;
   } catch {
-    // Unreadable or vanished concurrently.
-  }
-
-  if ((Number.isInteger(holderPid) && isAlive(holderPid)) || ageMs < 2000) {
     return false;
   }
 
-  safeUnlink(recoveryPath);
+  if (isAlive(holderPid) || ageMs < 2000) {
+    return false;
+  }
+
+  // Atomically rename stale recovery mutex to a unique reclaim path instead of blind unlink.
+  const reclaimedPath = `${recoveryPath}.reclaimed.${pid}.${nonce}`;
+  try {
+    renameSync(recoveryPath, reclaimedPath);
+  } catch {
+    return false;
+  }
+  try {
+    const renamed = JSON.parse(readFileSync(reclaimedPath, "utf8"));
+    if (Number.isInteger(renamed?.pid) && isAlive(renamed.pid)) {
+      try {
+        renameSync(reclaimedPath, recoveryPath);
+      } catch {
+        // Ignore restore failure if another holder took over.
+      }
+      return false;
+    }
+  } catch {
+    // Reclaimed file was unreadable; clean up only the renamed copy.
+  }
+  safeUnlink(reclaimedPath);
+
   try {
     writeExclusiveJsonFile(recoveryPath, payload);
     return true;
@@ -657,8 +807,8 @@ export function acquireSessionLock(
     isAlive = isProcessAlive,
   } = {}
 ) {
-  const resolvedDir = path.resolve(profileDir);
-  const lockPath = getSessionLockPath(resolvedDir);
+  const canonicalDir = resolveBestEffortPath(profileDir);
+  const lockPath = getSessionLockPath(canonicalDir);
   const recoveryPath = `${lockPath}.recovering`;
   mkdirSync(path.dirname(lockPath), { recursive: true });
 
@@ -666,9 +816,10 @@ export function acquireSessionLock(
     pid,
     browserPid: Number.isInteger(browserPid) ? browserPid : null,
     browserLaunchStarted: Boolean(browserLaunchStarted),
+    nonce: crypto.randomBytes(8).toString("hex"),
     startedAt,
     mode: String(mode || "login"),
-    profileDir: resolvedDir,
+    profileDir: canonicalDir,
     executablePath: String(executablePath || ""),
   };
 
@@ -680,71 +831,90 @@ export function acquireSessionLock(
     if (!err || err.code !== "EEXIST") throw err;
   }
 
-  // Slow path: serialize stale-lock inspection & recovery so a concurrent caller
-  // can never unlink a live lock created between read and unlink.
+  // Slow path: serialize stale-lock inspection & atomic reclamation.
   if (!acquireRecoveryMutex(recoveryPath, pid, isAlive)) {
-    const current = readSessionLock(resolvedDir);
+    const current = readSessionLock(canonicalDir);
     throw new Error(
       `Profile lock is currently busy (concurrent lock acquisition or recovery in progress` +
-        `${current?.pid ? `, holder PID ${current.pid}` : ""}) at ${resolvedDir}.`
+        `${current?.pid ? `, holder PID ${current.pid}` : ""}) at ${canonicalDir}.`
     );
   }
 
   try {
-    if (!existsSync(lockPath)) {
+    const info = readLockFileDetailed(lockPath, canonicalDir);
+    if (!info.exists) {
       try {
         writeExclusiveJsonFile(lockPath, record);
         return record;
       } catch (err) {
         if (err && err.code === "EEXIST") {
-          const racing = readSessionLock(resolvedDir);
+          const racing = readSessionLock(canonicalDir);
           throw new Error(
-            `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${resolvedDir}.`
+            `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${canonicalDir}.`
           );
         }
         throw err;
       }
     }
 
-    let rawExisting = null;
-    let fileAgeMs = 0;
-    try {
-      fileAgeMs = Date.now() - statSync(lockPath).mtimeMs;
-      const parsed = JSON.parse(readFileSync(lockPath, "utf8"));
-      rawExisting = normalizeLockRecord(parsed, resolvedDir);
-    } catch {
-      rawExisting = null;
-    }
-
-    // Fail closed if the lock file is unreadable/empty and was just created (in-flight write).
-    if (!rawExisting && fileAgeMs < 2000) {
+    // Fail closed on corrupted/unreadable lock files (never blindly unlink).
+    if (info.corrupted || !info.lock) {
       throw new Error(
-        `Profile is already locked by an in-flight session at ${resolvedDir}. Retry shortly.`
+        `Corrupted or unreadable session lock file at "${lockPath}". ` +
+          `Verify no acceptance browser session is running, then remove "${lockPath}" manually.`
       );
     }
 
-    if (rawExisting) {
-      const state = evaluateSessionLock(rawExisting, { isAlive });
-      if (state.blocking) {
+    const state = evaluateSessionLock(info.lock, { isAlive });
+    if (state.blocking) {
+      throw new Error(
+        `Profile is already locked (${state.detail}) at ${canonicalDir}. ` +
+          (state.reason === "mid-launch-uncertain"
+            ? `Verify no orphaned Playwright Chromium process is running before manually removing "${lockPath}".`
+            : `Close that session before launching another.`)
+      );
+    }
+
+    // Atomically move the evaluated stale lock to a unique reclaim path before unlinking.
+    const stalePath = `${lockPath}.stale.${pid}.${record.nonce}`;
+    try {
+      renameSync(lockPath, stalePath);
+    } catch (err) {
+      if (err && err.code === "ENOENT") {
+        // Released concurrently; proceed to exclusive acquire below.
+      } else {
         throw new Error(
-          `Profile is already locked (${state.detail}) at ${resolvedDir}. ` +
-            (state.reason === "mid-launch-uncertain"
-              ? `Verify no orphaned Playwright Chromium process is running before manually removing ${lockPath}.`
-              : `Close that session before launching another.`)
+          `Profile lock race detected while reclaiming stale lock at "${lockPath}": ${err?.message || err}`
         );
       }
     }
 
-    safeUnlink(lockPath);
+    if (existsSync(stalePath)) {
+      const movedInfo = readLockFileDetailed(stalePath, canonicalDir);
+      if (movedInfo.exists && !movedInfo.corrupted && movedInfo.lock) {
+        const movedState = evaluateSessionLock(movedInfo.lock, { isAlive });
+        if (movedState.blocking) {
+          try {
+            renameSync(stalePath, lockPath);
+          } catch {
+            // Ignore if another lock already exists.
+          }
+          throw new Error(
+            `Profile is already locked (${movedState.detail}) at ${canonicalDir}.`
+          );
+        }
+      }
+      safeUnlink(stalePath);
+    }
 
     try {
       writeExclusiveJsonFile(lockPath, record);
       return record;
     } catch (err) {
       if (err && err.code === "EEXIST") {
-        const racing = readSessionLock(resolvedDir);
+        const racing = readSessionLock(canonicalDir);
         throw new Error(
-          `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${resolvedDir}.`
+          `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${canonicalDir}.`
         );
       }
       throw err;
@@ -755,11 +925,11 @@ export function acquireSessionLock(
 }
 
 export function updateSessionLock(profileDir, patch = {}, { pid } = {}) {
-  const resolvedDir = path.resolve(profileDir);
-  const lockPath = getSessionLockPath(resolvedDir);
-  const existing = readSessionLock(resolvedDir);
+  const canonicalDir = resolveBestEffortPath(profileDir);
+  const lockPath = getSessionLockPath(canonicalDir);
+  const existing = readSessionLock(canonicalDir);
   if (!existing) {
-    throw new Error(`Cannot update missing session lock for ${resolvedDir}.`);
+    throw new Error(`Cannot update missing session lock for ${canonicalDir}.`);
   }
   if (pid !== undefined && Number.isInteger(existing.pid) && existing.pid !== pid) {
     throw new Error(
@@ -795,12 +965,12 @@ export function updateSessionLock(profileDir, patch = {}, { pid } = {}) {
 }
 
 export function releaseSessionLock(profileDir, { pid } = {}) {
-  const resolvedDir = path.resolve(profileDir);
-  const lockPath = getSessionLockPath(resolvedDir);
+  const canonicalDir = resolveBestEffortPath(profileDir);
+  const lockPath = getSessionLockPath(canonicalDir);
   if (!existsSync(lockPath)) return false;
 
   if (pid !== undefined) {
-    const existing = readSessionLock(resolvedDir);
+    const existing = readSessionLock(canonicalDir);
     if (existing && Number.isInteger(existing.pid) && existing.pid !== pid) {
       return false;
     }
@@ -933,6 +1103,31 @@ export function recordSiteEvent(profileDir, event = {}) {
   return { site: next, registry };
 }
 
+const SAFE_EMAIL_LOCAL_RE = /^[A-Za-z0-9._+-]{1,64}$/;
+const SAFE_EMAIL_DOMAIN_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const SAFE_EMAIL_TLD_RE = /^[A-Za-z]{2,63}$/;
+
+/**
+ * Validates a synthetic/test email address strictly (ASCII, max 254 chars,
+ * no whitespace, control chars, or shell/cmd metacharacters).
+ */
+export function isValidTestEmail(email) {
+  if (typeof email !== "string") return false;
+  const trimmed = email.trim();
+  if (!trimmed || trimmed.length > 254) return false;
+  if (/[\s\r\n\0&|<>"'%^!;`$\\]/.test(trimmed)) return false;
+  const parts = trimmed.split("@");
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (!SAFE_EMAIL_LOCAL_RE.test(local)) return false;
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return false;
+  if (!domain || domain.length > 253 || !domain.includes(".")) return false;
+  const labels = domain.split(".");
+  if (labels.length < 2) return false;
+  if (!SAFE_EMAIL_TLD_RE.test(labels[labels.length - 1])) return false;
+  return labels.every((label) => SAFE_EMAIL_DOMAIN_LABEL_RE.test(label));
+}
+
 export function readLocalConfig(profileDir) {
   const configPath = path.join(path.resolve(profileDir), LOCAL_CONFIG_FILENAME);
   if (!existsSync(configPath)) {
@@ -940,8 +1135,9 @@ export function readLocalConfig(profileDir) {
   }
   try {
     const parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    const rawEmail = typeof parsed?.testEmail === "string" ? parsed.testEmail.trim() : "";
     return {
-      testEmail: typeof parsed?.testEmail === "string" ? parsed.testEmail.trim() : "",
+      testEmail: isValidTestEmail(rawEmail) ? rawEmail : "",
       defaultSites: Array.isArray(parsed?.defaultSites)
         ? parsed.defaultSites
             .filter((item) => item && typeof item === "object" && typeof item.url === "string")
@@ -961,13 +1157,55 @@ export function writeLocalConfig(profileDir, patch = {}) {
   const resolvedDir = path.resolve(profileDir);
   mkdirSync(resolvedDir, { recursive: true });
   const current = readLocalConfig(resolvedDir);
+  let nextEmail = current.testEmail;
+  if (patch.testEmail !== undefined) {
+    const candidate = String(patch.testEmail || "").trim();
+    if (candidate && !isValidTestEmail(candidate)) {
+      throw new Error("Invalid test email address format.");
+    }
+    nextEmail = candidate;
+  }
   const next = {
-    testEmail: patch.testEmail !== undefined ? String(patch.testEmail || "").trim() : current.testEmail,
+    testEmail: nextEmail,
     defaultSites: Array.isArray(patch.defaultSites) ? patch.defaultSites : current.defaultSites,
   };
   const configPath = path.join(resolvedDir, LOCAL_CONFIG_FILENAME);
   writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
   return next;
+}
+
+const SAFE_URL_PATH_SEG_RE = /^[a-z][a-z0-9-]{0,19}$/i;
+const SENSITIVE_URL_SEG_RE =
+  /(?:token|secret|session|ticket|nonce|password|passwd|email|phone|user|uid|cand|candidate|resume|applicant|id)/i;
+const HEX_TOKEN_SEG_RE = /^(?=[0-9a-f]{8,}$)(?=[a-f]*\d)[0-9a-f]+$/i;
+
+/**
+ * Sanitizes a URL for structured logs/JSON output: preserves origin and generic route
+ * segments, replaces token/ID/sensitive segments with `:param`, and strips query & hash.
+ */
+export function sanitizeUrlForLog(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || "").trim());
+  } catch {
+    return "";
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length === 0) {
+    return `${parsed.origin}/`;
+  }
+  const safeSegments = segments.map((seg) => {
+    if (
+      SAFE_URL_PATH_SEG_RE.test(seg) &&
+      !/\d{3,}/.test(seg) &&
+      !SENSITIVE_URL_SEG_RE.test(seg) &&
+      !HEX_TOKEN_SEG_RE.test(seg)
+    ) {
+      return seg;
+    }
+    return ":param";
+  });
+  return `${parsed.origin}/${safeSegments.join("/")}`;
 }
 
 /**
@@ -985,22 +1223,25 @@ export function maskEmail(email) {
   return `${local.slice(0, 3)}***@${domain}`;
 }
 
-function hasDirectChildGitRepo(dirPath) {
-  let entries;
-  try {
-    entries = readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const child = path.join(dirPath, entry.name);
+function findNestedGitRepo(dirPath, platform = process.platform) {
+  const stack = [path.resolve(dirPath)];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries;
     try {
-      if (existsSync(path.join(child, ".git"))) {
-        return child;
-      }
+      entries = readdirSync(cur, { withFileTypes: true });
     } catch {
-      // Ignore permission errors.
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const isDotGit = isWindows(platform) ? entry.name.toLowerCase() === ".git" : entry.name === ".git";
+      if (isDotGit) {
+        return cur;
+      }
+      if (entry.isDirectory()) {
+        stack.push(path.join(cur, entry.name));
+      }
     }
   }
   return null;
@@ -1008,8 +1249,9 @@ function hasDirectChildGitRepo(dirPath) {
 
 /**
  * Guard for `reset --confirm`: refuses deletion unless confirmed, safe profile dir,
- * not an ancestor of any protected repo, located under `.test-profiles` or named with
- * `resume-pro`, initialized by the harness (if existing & non-empty), and unlocked.
+ * not an ancestor of any protected repo, no nested `.git` at any depth, located under
+ * `.test-profiles` or named with `resume-pro`, initialized by the harness (if existing & non-empty),
+ * and unlocked.
  */
 export function assertSafeResetTarget(
   profileDir,
@@ -1026,17 +1268,17 @@ export function assertSafeResetTarget(
     throw new Error("Refusing to reset profile without explicit confirmation (--confirm).");
   }
 
-  const resolved = assertSafeProfileDir(profileDir, { repoRoots, homeDir, platform });
-  const realResolved = resolvePathFailClosed(resolved, "Unsafe reset target");
-  const segs = pathSegments(resolved).map((s) => (isWindows(platform) ? s.toLowerCase() : s));
-  const baseName = path.basename(resolved).toLowerCase();
+  const resolvedLexical = path.resolve(String(profileDir || "").trim());
+  const canonical = assertSafeProfileDir(profileDir, { repoRoots, homeDir, platform });
+  const segs = pathSegments(canonical).map((s) => (isWindows(platform) ? s.toLowerCase() : s));
+  const baseName = path.basename(canonical).toLowerCase();
   const parentSegs = segs.slice(0, -1);
 
   const hasTestProfilesParent = parentSegs.includes(".test-profiles");
   const hasResumeProBasename = baseName.includes("resume-pro");
   if (!hasTestProfilesParent && !hasResumeProBasename) {
     throw new Error(
-      `Refusing to delete "${resolved}": reset targets must either reside inside a ".test-profiles" ` +
+      `Refusing to delete "${canonical}": reset targets must either reside inside a ".test-profiles" ` +
         `directory or have a folder name containing "resume-pro".`
     );
   }
@@ -1047,58 +1289,56 @@ export function assertSafeResetTarget(
     const resolvedRoot = path.resolve(rawRoot.trim());
     const realRoot = resolveBestEffortPath(resolvedRoot);
     if (
-      isSubPathOrEqual(resolvedRoot, resolved, platform) ||
-      isSubPathOrEqual(realRoot, realResolved, platform)
+      isSubPathOrEqual(resolvedRoot, resolvedLexical, platform) ||
+      isSubPathOrEqual(resolvedRoot, canonical, platform) ||
+      isSubPathOrEqual(realRoot, canonical, platform)
     ) {
       throw new Error(
-        `Refusing to delete "${resolved}": directory is an ancestor of protected repository "${resolvedRoot}".`
+        `Refusing to delete "${canonical}": directory is an ancestor of protected repository "${resolvedRoot}".`
       );
     }
   }
 
   let targetStat = null;
   try {
-    targetStat = lstatSync(resolved);
+    targetStat = lstatSync(resolvedLexical);
   } catch (err) {
     if (!err || err.code !== "ENOENT") {
-      throw new Error(`Refusing to reset "${resolved}": cannot inspect target (${err?.code || err?.message}).`);
+      throw new Error(`Refusing to reset "${canonical}": cannot inspect target (${err?.code || err?.message}).`);
     }
   }
 
   if (targetStat) {
     if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
-      throw new Error(`Refusing to reset "${resolved}": target must be a regular directory.`);
+      throw new Error(`Refusing to reset "${canonical}": target must be a regular directory.`);
     }
 
-    const nestedGit = hasDirectChildGitRepo(realResolved);
+    const nestedGit = findNestedGitRepo(canonical, platform);
     if (nestedGit) {
       throw new Error(
-        `Refusing to delete "${resolved}": directory contains git working tree "${nestedGit}".`
+        `Refusing to delete "${canonical}": directory contains nested git working tree "${nestedGit}".`
       );
     }
 
-    const entries = readdirSync(realResolved);
-    if (entries.length > 0 && !hasHarnessInitializationEvidence(realResolved)) {
+    const entries = readdirSync(canonical);
+    if (entries.length > 0 && !hasHarnessInitializationEvidence(canonical)) {
       throw new Error(
-        `Refusing to delete "${resolved}": existing non-empty directory has no acceptance harness ` +
+        `Refusing to delete "${canonical}": existing non-empty directory has no acceptance harness ` +
           `initialization evidence (${PROFILE_MARKER_FILENAME}, ${SITES_FILENAME}, ${STARTER_HTML_FILENAME}, or ${LOCAL_CONFIG_FILENAME}).`
       );
     }
   }
 
   if (checkLock) {
-    for (const checkDir of [...new Set([resolved, realResolved])]) {
-      const lock = readSessionLock(checkDir);
-      const state = evaluateSessionLock(lock, { isAlive });
-      if (state.blocking) {
-        throw new Error(
-          `Refusing to reset active profile "${resolved}": ${state.detail}.`
-        );
-      }
+    const lockInfo = inspectSessionLock(canonical, { isAlive });
+    if (lockInfo.evaluation.blocking) {
+      throw new Error(
+        `Refusing to reset active profile "${canonical}": ${lockInfo.evaluation.detail}.`
+      );
     }
   }
 
-  return resolved;
+  return canonical;
 }
 
 // ============================================================================

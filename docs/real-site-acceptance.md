@@ -93,7 +93,8 @@ npm run acceptance:verify -- \
 - `--headed`：以有头模式运行（默认使用现代 Playwright Chromium 的 `--headless=new` 加载 MV3 扩展；若某站点在 headless 下表现异常或需要肉眼观察，可切到 `--headed`）；
 - `--timeout-ms <毫秒>`：导航超时（默认 `25000`）；
 - `--no-extension`：禁用扩展加载；
-- `--record`：将本次验证时间与状态写回 `<profileDir>/sites.json`。
+- `--record`：将本次验证时间与状态写回 `<profileDir>/sites.json` 并同步刷新 `starter.html`；
+- 输出隐私与退出码：`verify` 默认在日志/JSON 中脱敏 URL（剔除 query/hash 并将敏感路径段替换为 `:param`）、不输出原始 `document.title`（仅返回 `hasTitle`），且当扩展未加载或检测到登录墙/验证码墙时返回非零退出码（`1`）。
 
 ### 4. 只读提取测试邮箱验证码与激活链接（`acceptance:otp`）
 
@@ -115,7 +116,7 @@ npm run acceptance:otp -- \
 echo "您的登录验证码为：482916，10分钟内有效。" | npm run acceptance:otp -- --stdin --json
 ```
 
-> 本命令严格只调用只读子命令 `gmail readonly read`，绝不执行任何邮件修改、删除或发送操作，也不会把无关邮件全文转储到终端。
+> 本命令严格只调用只读子命令 `gmail readonly read`，绝不执行任何邮件修改、删除或发送操作；CLI JSON 输出仅包含结构化验证码（`code`/`confidence`/`reason`，不含原始邮件上下文行）与验证链接，不会把无关邮件原文转储到终端。
 
 ### 5. 查看状态（`acceptance:status`）
 
@@ -136,7 +137,7 @@ npm run acceptance:reset -- --confirm
 
 安全保护机制会在删除前强制校验：
 1. 必须传入 `--confirm`；
-2. 目标目录必须通过仓库外安全校验，不能是根目录、用户主目录、系统浏览器目录、不可解析的悬空符号链接，也不能包含任何受保护的 git 仓库；
+2. 目标目录必须通过仓库外安全校验，不能是根目录、用户主目录、系统浏览器目录、不可解析的悬空符号链接，也不能包含任何层级的 git 仓库（递归检查 `.git`）；
 3. 目标路径必须位于 `.test-profiles` 目录下或目录名包含 `resume-pro`，且若目标目录已存在且非空，必须具备验收工具初始化标记（`.acceptance-profile.json`、`sites.json`、`starter.html` 或 `local-config.json`）；
 4. 通过位于目标目录外部的原子生命周期锁 `<profileDir>.acceptance-lock.json` 串行化删除过程，若仍有活跃 CLI / 浏览器进程或未确认启动状态的锁则拒绝删除。
 

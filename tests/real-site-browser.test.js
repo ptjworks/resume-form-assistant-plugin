@@ -133,8 +133,13 @@ test("assertSafeProfileDir blocks unsafe roots, git working trees, .git, and sys
     "C:\\Demo\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default",
     "/demo/msedge/profile",
     "C:\\Demo\\AppData\\Local\\Google\\Chrome\\User Data",
+    "/demo/Library/Application Support/Microsoft Edge/Default",
     "/demo/Library/Application Support/Google/Chrome/Default",
+    "/demo/Library/Application Support/BraveSoftware/Brave-Browser/Default",
+    "/demo/Library/Application Support/Arc/User Data",
     "/demo/.config/google-chrome/Default",
+    "/demo/.config/microsoft-edge/Default",
+    "/demo/.config/brave/Default",
     "/demo/Brave-Browser/User Data",
   ];
 
@@ -184,23 +189,54 @@ test("assertSafeOutputPath blocks in-repo artifacts by default and always blocks
 test("findPlaywrightChromium picks highest chromium-* revision, obeys precedence, and hard-rejects Edge", async (t) => {
   const { findPlaywrightChromium } = await loadProfileLib();
 
-  // Hard-reject Edge via envPath or playwrightExecutable even if path does not exist.
-  for (const edgePath of [
+  // Hard-reject Edge & system browser executables via envPath or playwrightExecutable even if path does not exist.
+  for (const forbiddenExec of [
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "/opt/microsoft/msedge/msedge",
+    "/usr/bin/microsoft-edge-stable",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/brave-browser",
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   ]) {
     assert.throws(
-      () => findPlaywrightChromium({ envPath: edgePath }),
-      /prohibited|msedge|Edge/i,
-      `envPath Edge should fail loudly: ${edgePath}`
+      () => findPlaywrightChromium({ envPath: forbiddenExec }),
+      /prohibited|msedge|Edge|system browsers/i,
+      `envPath forbidden browser should fail loudly: ${forbiddenExec}`
     );
     assert.throws(
-      () => findPlaywrightChromium({ envPath: "", playwrightExecutable: edgePath }),
-      /prohibited|msedge|Edge/i,
-      `playwrightExecutable Edge should fail loudly: ${edgePath}`
+      () => findPlaywrightChromium({ envPath: "", playwrightExecutable: forbiddenExec }),
+      /prohibited|msedge|Edge|system browsers/i,
+      `playwrightExecutable forbidden browser should fail loudly: ${forbiddenExec}`
     );
   }
+
+  // Explicit RESUME_PRO_CHROMIUM_PATH that does not exist MUST fail closed (never fall back to cache).
+  const missingEnvPath = path.join(os.tmpdir(), "nonexistent-playwright-chromium-bin-999999");
+  assert.throws(
+    () =>
+      findPlaywrightChromium({
+        envPath: missingEnvPath,
+        playwrightExecutable: "",
+        localAppData: os.tmpdir(),
+        platform: "win32",
+      }),
+    /does not exist/i
+  );
+
+  // Symlink/junction pointing to a directory containing Microsoft Edge MUST be rejected via realpath resolution.
+  const symExecRoot = makeTempDir("rp-edge-sym-");
+  t.after(() => fs.rmSync(symExecRoot, { recursive: true, force: true }));
+  const realEdgeDir = path.join(symExecRoot, "Microsoft Edge");
+  fs.mkdirSync(realEdgeDir, { recursive: true });
+  fs.writeFileSync(path.join(realEdgeDir, "chrome.exe"), "stub", "utf8");
+  const innocentLinkDir = path.join(symExecRoot, "innocent-browser");
+  fs.symlinkSync(realEdgeDir, innocentLinkDir, process.platform === "win32" ? "junction" : "dir");
+  assert.throws(
+    () => findPlaywrightChromium({ envPath: path.join(innocentLinkDir, "chrome.exe") }),
+    /prohibited|resolves to prohibited system browser/i
+  );
 
   // Create synthetic Windows Playwright cache with multiple revisions + headless_shell decoy.
   const fakeLocalAppData = makeTempDir("rp-pw-win-");
@@ -587,6 +623,37 @@ test("external atomic session lock tracks browserPid, blocks mid-launch crashes,
   assert.equal(recovered.browserPid, null);
   assert.equal(recovered.browserLaunchStarted, false);
   assert.equal(releaseSessionLock(dir, { pid: process.pid }), true);
+
+  // Corrupted lock file MUST fail closed (never silently unlinked) for acquire, inspect, and reset.
+  const { inspectSessionLock, assertSafeResetTarget, writeProfileMarker } = await loadProfileLib();
+  writeProfileMarker(dir);
+  fs.writeFileSync(lockPath, "{corrupted-json-not-closed", "utf8");
+  const corruptedInspect = inspectSessionLock(dir);
+  assert.equal(corruptedInspect.corrupted, true);
+  assert.equal(corruptedInspect.evaluation.blocking, true);
+  assert.equal(corruptedInspect.evaluation.reason, "corrupted-lock");
+  assert.throws(
+    () => acquireSessionLock(dir, { pid: process.pid, mode: "login" }),
+    /Corrupted or unreadable session lock/i
+  );
+  assert.throws(
+    () => assertSafeResetTarget(dir, { repoRoots: [REPO_ROOT], confirm: true }),
+    /corrupted or unreadable lock/i
+  );
+  fs.unlinkSync(lockPath);
+
+  // Symlink alias to the same profile directory MUST resolve to the exact same canonical path & lock file.
+  const { assertSafeProfileDir } = await loadProfileLib();
+  const aliasPath = path.join(baseTmp, ".test-profiles", "resume-pro-lock-alias");
+  fs.symlinkSync(dir, aliasPath, process.platform === "win32" ? "junction" : "dir");
+  assert.equal(assertSafeProfileDir(aliasPath, { repoRoots: [REPO_ROOT] }), fs.realpathSync(dir));
+  assert.equal(getSessionLockPath(aliasPath), getSessionLockPath(dir));
+  acquireSessionLock(aliasPath, { pid: process.pid, mode: "login" });
+  assert.throws(
+    () => acquireSessionLock(dir, { pid: process.pid, mode: "verify" }),
+    /already locked/i
+  );
+  assert.equal(releaseSessionLock(dir, { pid: process.pid }), true);
 });
 
 test("assertSafeProfileDir and assertSafeOutputPath fail closed on dangling symlinks and reject repo ancestors", async (t) => {
@@ -633,10 +700,17 @@ test("assertSafeProfileDir and assertSafeOutputPath fail closed on dangling syml
     () => assertSafeResetTarget(ancestorParent, { repoRoots: [childRepo], confirm: true }),
     /containing a protected git repository|ancestor of protected repository/i
   );
-  // Even without listing childRepo in repoRoots, direct nested git checkout blocks reset.
+  // Even without listing childRepo in repoRoots, direct AND deeply nested git checkouts block reset.
   assert.throws(
     () => assertSafeResetTarget(ancestorParent, { repoRoots: [REPO_ROOT], confirm: true }),
-    /contains git working tree/i
+    /contains nested git working tree/i
+  );
+  const deepParent = path.join(baseTmp, ".test-profiles", "resume-pro-deep-git");
+  fs.mkdirSync(path.join(deepParent, "sub", "nested", ".git"), { recursive: true });
+  writeProfileMarker(deepParent);
+  assert.throws(
+    () => assertSafeResetTarget(deepParent, { repoRoots: [REPO_ROOT], confirm: true }),
+    /contains nested git working tree/i
   );
 
   // 3. Existing non-empty directory without harness initialization evidence MUST refuse reset.
@@ -697,9 +771,35 @@ test("sites registry, local config, maskEmail, starter HTML, and reset guards en
   assert.doesNotMatch(rawSitesText, /secret_query_must_not_store|must-not-be-saved/);
   assert.equal(readSitesRegistry(safeResetDir).sites.length, 1);
 
-  // Local config + maskEmail.
+  // Local config + strict isValidTestEmail + maskEmail + sanitizeUrlForLog.
+  const { isValidTestEmail, sanitizeUrlForLog } = await loadProfileLib();
+  assert.equal(isValidTestEmail("student@example.test"), true);
+  assert.equal(isValidTestEmail("bad email@example.test"), false);
+  assert.equal(isValidTestEmail("evil&cmd@example.test"), false);
+  assert.equal(isValidTestEmail("no-tld@localhost"), false);
+  assert.equal(isValidTestEmail(`${"a".repeat(250)}@example.test`), false);
+
+  assert.throws(() => writeLocalConfig(safeResetDir, { testEmail: "bad&email@example.test" }), /Invalid test email/i);
   writeLocalConfig(safeResetDir, { testEmail: "student@example.test" });
   assert.equal(readLocalConfig(safeResetDir).testEmail, "student@example.test");
+
+  // Tampered invalid email in local-config.json is sanitized to empty string on read.
+  fs.writeFileSync(
+    path.join(safeResetDir, "local-config.json"),
+    JSON.stringify({ testEmail: "tampered;echo@example.test", defaultSites: [] }),
+    "utf8"
+  );
+  assert.equal(readLocalConfig(safeResetDir).testEmail, "");
+  writeLocalConfig(safeResetDir, { testEmail: "student@example.test" });
+
+  assert.equal(
+    sanitizeUrlForLog("https://jobs.example.test/verify/sample-session-token?token=secret#frag"),
+    "https://jobs.example.test/verify/:param"
+  );
+  assert.equal(
+    sanitizeUrlForLog("https://jobs.example.test/campus/apply/20269911?code=123"),
+    "https://jobs.example.test/campus/apply/:param"
+  );
   assert.equal(maskEmail("student@example.test"), "stu***@example.test");
   assert.equal(maskEmail("ab@example.test"), "a***@example.test");
   assert.equal(maskEmail("x@example.test"), "***@example.test");
@@ -753,23 +853,25 @@ test("synthetic real-site persona sample is valid and contains only fictional pl
 // 5. CLI Smoke Tests (init / status / otp --stdin / reset)
 // ============================================================================
 
-test("CLI supports otp --stdin --json, init/status masking, and reset safety", (t) => {
+test("CLI supports otp --stdin --json, init/status masking, and reset safety", async (t) => {
   const baseTmp = makeTempDir("rp-cli-");
   const profileDir = path.join(baseTmp, ".test-profiles", "resume-pro-cli-smoke");
   t.after(() => fs.rmSync(baseTmp, { recursive: true, force: true }));
 
-  // otp --stdin --json
+  // otp --stdin --json strips raw email line `context` to avoid leaking surrounding PII.
   const otpRun = runCli(["otp", "--stdin", "--json"], {
-    input: "【示例招聘】您的登录验证码为：528194，激活链接：https://jobs.example.test/auth/verify?token=t123",
+    input: "【示例招聘】候选人敏感姓名PII_NAME，您的登录验证码为：528194，激活链接：https://jobs.example.test/auth/verify?token=t123",
   });
   assert.equal(otpRun.status, 0, otpRun.stderr || otpRun.stdout);
+  assert.equal(otpRun.stdout.includes("PII_NAME"), false, "otp CLI JSON must not leak raw email context");
   const otpJson = JSON.parse(otpRun.stdout);
   assert.equal(otpJson.ok, true);
   assert.equal(otpJson.source, "stdin");
   assert.equal(otpJson.codes[0]?.code, "528194");
+  assert.equal("context" in otpJson.codes[0], false, "otp CLI JSON must strip raw context field");
   assert.equal(otpJson.links[0]?.url, "https://jobs.example.test/auth/verify?token=t123");
 
-  // init masks test email in stdout
+  // init masks test email in stdout and acquires external lock BEFORE writing profile files.
   const initRun = runCli(["init", "--profile-dir", profileDir, "--test-email", "student-demo@example.test", "--json"]);
   assert.equal(initRun.status, 0, initRun.stderr || initRun.stdout);
   assert.doesNotMatch(initRun.stdout, /student-demo@example\.test/);
@@ -777,6 +879,15 @@ test("CLI supports otp --stdin --json, init/status masking, and reset safety", (
   assert.equal(initJson.ok, true);
   assert.equal(initJson.maskedTestEmail, "stu***@example.test");
   assert.ok(fs.existsSync(path.join(profileDir, "starter.html")));
+
+  // While profile is locked, `init` MUST refuse and NOT overwrite local-config.json!
+  const { acquireSessionLock, releaseSessionLock, readLocalConfig } = await loadProfileLib();
+  acquireSessionLock(profileDir, { pid: process.pid, mode: "login" });
+  const lockedInit = runCli(["init", "--profile-dir", profileDir, "--test-email", "other@example.test", "--json"]);
+  releaseSessionLock(profileDir, { pid: process.pid });
+  assert.notEqual(lockedInit.status, 0);
+  assert.match(lockedInit.stderr, /already locked/i);
+  assert.equal(readLocalConfig(profileDir).testEmail, "student-demo@example.test");
 
   // status masks test email and confirms safety
   const statusRun = runCli(["status", "--profile-dir", profileDir, "--json"]);
@@ -1092,19 +1203,30 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   const profileDir = path.join(os.tmpdir(), ".test-profiles", `resume-pro-test-${rand}`);
   const artifactDir = path.join(os.tmpdir(), `resume-pro-artifacts-${rand}`);
 
+  const observedCookies = [];
+  const observedLocalStorage = [];
+
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+
+    if (reqUrl.pathname === "/ls-probe.gif") {
+      observedLocalStorage.push(reqUrl.searchParams.get("ls") || "");
+      res.writeHead(200, { "Content-Type": "image/gif", "Cache-Control": "no-store" });
+      res.end(Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"));
+      return;
+    }
 
     if (reqUrl.pathname === "/verify/sample-session-token") {
       const cookieHeader = String(req.headers.cookie || "");
       const hasCookie = cookieHeader.includes("rp_session=persisted_token_v1");
+      observedCookies.push(hasCookie);
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Set-Cookie": "rp_session=persisted_token_v1; Path=/; Max-Age=3600; SameSite=Lax",
       });
       res.end(`<!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8" /><title>Loading...</title></head>
+<head><meta charset="utf-8" /><title>SECRET_PORTAL_CANDIDATE_TITLE</title></head>
 <body>
   <main class="apply-shell">
     <h1>示例校招投递表</h1>
@@ -1122,7 +1244,9 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     const prev = window.localStorage.getItem("rp_accept_visit");
     const lsState = prev === "persisted_ls_v1" ? "persisted" : "new";
     if (!prev) window.localStorage.setItem("rp_accept_visit", "persisted_ls_v1");
-    document.title = "Apply | cookie=${hasCookie ? "true" : "false"} | ls=" + lsState;
+    const img = new Image();
+    img.src = "/ls-probe.gif?ls=" + encodeURIComponent(lsState);
+    document.body.appendChild(img);
   </script>
 </body>
 </html>`);
@@ -1130,7 +1254,7 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     }
 
     if (reqUrl.pathname === "/protected") {
-      res.writeHead(302, { Location: "/login" });
+      res.writeHead(302, { Location: "/login?ticket=secret_login_ticket" });
       res.end();
       return;
     }
@@ -1170,25 +1294,31 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     fs.rmSync(artifactDir, { recursive: true, force: true });
   });
 
-  // Session 1: fresh profile, verifies extension loads and page renders.
+  // Session 1: fresh profile, verifies extension loads, page renders, URL/title sanitized.
   const run1 = await runCliAsync([
     "verify",
     "--url",
-    `${baseUrl}/verify/sample-session-token`,
+    `${baseUrl}/verify/sample-session-token?token=secret_query_token#frag`,
     "--profile-dir",
     profileDir,
     "--record",
     "--json",
   ]);
   assert.equal(run1.status, 0, `Session 1 failed:\nSTDOUT:\n${run1.stdout}\nSTDERR:\n${run1.stderr}`);
+  assert.equal(run1.stdout.includes("secret_query_token"), false, "verify JSON must strip URL query tokens");
+  assert.equal(run1.stdout.includes("sample-session-token"), false, "verify JSON must mask sensitive path segments");
+  assert.equal(run1.stdout.includes("SECRET_PORTAL_CANDIDATE_TITLE"), false, "verify JSON must omit raw document.title");
   const res1 = JSON.parse(run1.stdout);
   assert.equal(res1.ok, true, JSON.stringify(res1));
+  assert.equal(res1.url, `${baseUrl}/verify/:param`);
+  assert.equal(res1.finalUrl, `${baseUrl}/verify/:param`);
+  assert.equal("title" in res1, false);
+  assert.equal(res1.hasTitle, true);
   assert.equal(res1.extensionLoaded, true, JSON.stringify(res1));
   assert.equal(res1.extensionId, "diagjmploldedipjdenmecmjokckelkl");
   assert.equal(res1.loginWallDetected, false);
   assert.equal(res1.captchaDetected, false);
   assert.ok(res1.controlCount >= 4, `expected >= 4 controls, got ${res1.controlCount}`);
-  assert.equal(res1.title, "Apply | cookie=false | ls=new");
   assert.equal(readSessionLock(profileDir), null, "Session 1 must release session lock");
 
   // Session 2: same profile after full browser exit -> cookie + localStorage MUST persist!
@@ -1197,7 +1327,7 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   const run2 = await runCliAsync([
     "verify",
     "--url",
-    `${baseUrl}/verify/sample-session-token`,
+    `${baseUrl}/verify/sample-session-token?token=secret_query_token`,
     "--profile-dir",
     profileDir,
     "--screenshot",
@@ -1212,10 +1342,14 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   assert.equal(res2.ok, true, JSON.stringify(res2));
   assert.equal(res2.extensionLoaded, true, JSON.stringify(res2));
   assert.equal(res2.extensionId, "diagjmploldedipjdenmecmjokckelkl");
-  assert.equal(res2.title, "Apply | cookie=true | ls=persisted", "Cookie and localStorage must persist across restart");
+  assert.equal(res2.hasTitle, true);
   assert.equal(res2.screenshotPath, path.resolve(screenshotPath));
   assert.equal(res2.outlinePath, path.resolve(outlinePath));
   assert.equal(readSessionLock(profileDir), null, "Session 2 must release session lock");
+
+  // Confirm server observed cookie AND localStorage persistence across complete browser restart!
+  assert.deepEqual(observedCookies, [false, true], "Cookie must persist across restart");
+  assert.deepEqual(observedLocalStorage, ["new", "persisted"], "localStorage must persist across restart");
 
   // Screenshot is a real PNG file.
   assert.ok(fs.existsSync(screenshotPath), "screenshot file must exist");
@@ -1253,14 +1387,17 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   assert.match(rawOutline, /"disabled":\s*true/);
   assert.match(rawOutline, /"role":\s*"combobox"/);
 
-  // sites.json recorded verification metadata cleanly.
+  // sites.json AND starter.html recorded verification metadata cleanly on --record.
   const registry = readSitesRegistry(profileDir);
   assert.ok(
     registry.sites.some((s) => s.host === "127.0.0.1" && s.lastStatus === "verified-ok" && s.lastVerifiedAt),
     JSON.stringify(registry)
   );
+  const starterHtml = fs.readFileSync(path.join(profileDir, "starter.html"), "utf8");
+  assert.match(starterHtml, /127\.0\.0\.1/);
+  assert.match(starterHtml, /verified-ok/);
 
-  // Redirect-to-login, login wall & CAPTCHA detection sanity checks (read-only detection only).
+  // Redirect-to-login, login wall & CAPTCHA detection must return non-zero exit code (1) + structured JSON.
   const redirectRun = await runCliAsync([
     "verify",
     "--url",
@@ -1270,12 +1407,13 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     "--no-extension",
     "--json",
   ]);
-  assert.equal(redirectRun.status, 0, redirectRun.stderr);
+  assert.equal(redirectRun.status, 1, redirectRun.stderr);
+  assert.equal(redirectRun.stdout.includes("secret_login_ticket"), false, "redirect finalUrl must strip query");
   const redirectJson = JSON.parse(redirectRun.stdout);
   assert.equal(redirectJson.ok, false);
   assert.equal(redirectJson.redirectedToLogin, true);
   assert.equal(redirectJson.loginWallDetected, true);
-  assert.match(redirectJson.finalUrl, /\/login$/);
+  assert.equal(redirectJson.finalUrl, `${baseUrl}/login`);
 
   const loginWallRun = await runCliAsync([
     "verify",
@@ -1286,7 +1424,7 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     "--no-extension",
     "--json",
   ]);
-  assert.equal(loginWallRun.status, 0, loginWallRun.stderr);
+  assert.equal(loginWallRun.status, 1, loginWallRun.stderr);
   const loginWallJson = JSON.parse(loginWallRun.stdout);
   assert.equal(loginWallJson.ok, false);
   assert.equal(loginWallJson.loginWallDetected, true);
@@ -1300,7 +1438,7 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     "--no-extension",
     "--json",
   ]);
-  assert.equal(captchaRun.status, 0, captchaRun.stderr);
+  assert.equal(captchaRun.status, 1, captchaRun.stderr);
   const captchaJson = JSON.parse(captchaRun.stdout);
   assert.equal(captchaJson.ok, false);
   assert.equal(captchaJson.captchaDetected, true);
