@@ -1527,12 +1527,26 @@ test("Element UI 2 空结果与自定义列表弹层失败时，私有层捕获�
   assert.doesNotMatch(sentList.private_diagnostics, /×12|×\d+/);
   assert.ok(!sentList.user_description.includes("popup_skeleton"));
 
-  // 3) agreed: false -> zero private diagnostics or skeletons generated/sent
+  // 3) agreed: false -> zero private diagnostics or skeletons generated/sent (even inside custom-controls)
   const pOff = buildElementPage(false, "empty");
+  const observedShapes = [];
+  const origCreate = pOff.w.ResumeProControls.create;
+  pOff.w.ResumeProControls.create = (...args) => {
+    const inst = origCreate(...args);
+    const origOperate = inst.operate;
+    inst.operate = async (...opArgs) => {
+      const res = await origOperate(...opArgs);
+      if (res?.observed?.shape) observedShapes.push(res.observed.shape);
+      return res;
+    };
+    return inst;
+  };
   await pOff.run();
   const offReport = pOff.reports.find((entry) => entry.kind === "fill_partial");
   assert.ok(offReport);
   assert.equal(offReport.private, undefined);
+  assert.ok(observedShapes.length > 0, "expected custom control operation to record shape");
+  assert.ok(observedShapes.every((s) => s.domSkeleton === undefined), "agreed=false must not capture domSkeleton");
 });
 
 test("单卡编辑页存在已保存展示卡片时，私有层输出纯整数 [页面补充] view_cards，零卡片正文泄露；公开层和关闭状态均不带", async (t) => {
@@ -1900,4 +1914,132 @@ test("独立深度分析在进入填写前结束（writeDeepDiagnostics）：同
 
   const offStatus = await runPreFillDeep(false);
   assert.equal(offStatus.privateReport, "");
+});
+
+test("A1：接着深度分析进行期间撤销反馈同意（consent=false）时，最终发出的报告不携带私有层，且清空 lastPrivate", async (t) => {
+  const dom = new JSDOM(
+    `<!doctype html><html><head><title>校招申请</title></head><body>
+      <form class="apply-form">
+        <section>
+          <h3>教育经历</h3>
+          <div class="row"><label>姓名</label><input id="name-in" type="text"></div>
+          <div class="row"><label>最高学历</label><div class="c_box"><input id="edu-in" type="text" readonly placeholder="请选择"><span class="c_trig_edu">▼</span></div></div>
+        </section>
+      </form>
+    </body></html>`,
+    { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/apply" }
+  );
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  w.TextEncoder = TextEncoder;
+  w.CSSStyleSheet = class { replaceSync() {} };
+  w.fetch = async () => ({ ok: true, status: 200, text: async () => "" });
+  w.confirm = () => true;
+  w.__RESUME_PRO_TEST__ = true;
+
+  const sentMsgs = [];
+  const msgListeners = [];
+  const storageListeners = [];
+  const storageData = {
+    deepAnalysisConsent: { version: 2, auto: true },
+    feedbackStateV1: { consent: true }
+  };
+  const desktopData = {
+    templates: [{ id: "t1", name: "虚构模板", fieldCount: 2 }],
+    activeTemplate: {
+      id: "t1", name: "虚构模板",
+      groups: [{ name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }, { key: "最高学历", value: "硕士" }] }]
+    },
+    profile: { values: {}, family: [], custom: [] },
+    profileRevision: 0
+  };
+  w.chrome = {
+    runtime: {
+      id: "test-extension",
+      getURL: (file) => ORIGIN + file,
+      getManifest: () => ({ version: "0.5.2" }),
+      onMessage: { addListener: (fn) => msgListeners.push(fn) },
+      sendMessage: async (message) => {
+        sentMsgs.push(JSON.parse(JSON.stringify(message)));
+        if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data: desktopData };
+        if (message.type === "STORE_REVIEW_FILL_COMPLETED") return { due: false };
+        if (message.type === "AI_SEND_VALUES_STATUS") return { ok: true, enabled: false };
+        if (message.type === "ENSURE_AI_HOST" || message.type === "AI_HOST_READY") return { ready: true };
+        if (message.type?.startsWith("RECIPE_")) return { ok: true };
+        if (message.type === "AI_ANALYZE_PAGE") {
+          // Simulate user revoking consent mid-follow-on deep analysis before flushPendingAutoReport fires!
+          storageData.feedbackStateV1 = { consent: false };
+          for (const fn of storageListeners) fn({ feedbackStateV1: { oldValue: { consent: true }, newValue: { consent: false } } }, "local");
+          const refs = message.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+          const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+          return {
+            success: true,
+            tierUsed: "strong",
+            spec: {
+              pageState: "editing",
+              fields: [
+                { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+                { ref: refOf("最高学历"), label: "最高学历", group: "教育经历", control: "custom-select" }
+              ].filter((f) => f.ref)
+            }
+          };
+        }
+        if (message.type === "AI_FILL") {
+          const vals = { 姓名: "测试用户", 最高学历: "硕士" };
+          return {
+            success: true,
+            matches: message.formFields.map((f) => ({ fieldId: f.fieldId, value: vals[f.label] || "" })).filter((m) => m.value),
+            diagnostics: {
+              ruleMatches: 0, aiFields: message.formFields.length, aiMatches: message.formFields.length,
+              calls: 1, requests: 1, promptBytes: 240, errorCode: "none",
+              ...(message.tier === "strong" ? { tierRequested: "strong", tierUsed: "strong" } : {})
+            }
+          };
+        }
+        if (message.type === "AI_CONTROL_FALLBACK") {
+          const answers = {};
+          for (const item of message.items) {
+            answers[item.id] = {
+              valid: true, kind: "site-dialog", family: null, trigger: null, input: null, popup: null,
+              option: null, confirm: null, display: null, dateMethod: null, giveUp: true
+            };
+          }
+          return { success: true, answers, tierUsed: "strong" };
+        }
+        return {};
+      }
+    },
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          (Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))])
+        ),
+        set: async () => {}
+      },
+      onChanged: { addListener: (fn) => storageListeners.push(fn) }
+    }
+  };
+  loadExtensionScripts(dom, { exclude: ["webmail.js"], prefixOrigin: ORIGIN });
+  w.ResumeProHighlightTest.setTextCommitWaitMs(0);
+
+  const edu = w.document.getElementById("edu-in");
+  const revert = () => { if (edu.value !== "") edu.value = ""; };
+  edu.addEventListener("input", revert);
+  edu.addEventListener("change", revert);
+
+  await new Promise((r) => setTimeout(r, 25));
+  await w.ResumeProHighlightTest.runOneClickFill({ currentTarget: w.document.createElement("button") });
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline && !sentMsgs.some((m) => m.type === "FEEDBACK_AUTO" && m.report?.kind === "fill_partial")) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const autoMsg = sentMsgs.find((m) => m.type === "FEEDBACK_AUTO" && m.report?.kind === "fill_partial");
+  assert.ok(autoMsg?.report, "expected flushed follow-on auto report");
+  assert.equal(autoMsg.report.private, undefined, "revoked consent mid-deep-analysis must drop pre-captured private payload");
+
+  const panelStatus = await new Promise((resolve) => {
+    msgListeners[0]({ type: "RESUME_PANEL_STATUS" }, { id: "test-extension" }, (reply) => resolve(reply));
+  });
+  assert.equal(panelStatus?.privateReport || "", "", "lastPrivate must be cleared when consent is revoked");
 });

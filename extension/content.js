@@ -907,6 +907,7 @@
       if (areaName !== "local") {
         return;
       }
+      if (changes.feedbackStateV1) { readFeedbackAgreed(); if (changes.feedbackStateV1.newValue?.consent === false) lastPrivate = null; }
 
       const sidebarStateChange = changes[self.ResumeProSidebarState.STORAGE_KEY];
       if (sidebarStateChange && !state.dragging) {
@@ -2063,8 +2064,9 @@
   }
 
   function followOnHidden(target, status, report = null) {
+    if (!target.agreed || !feedbackAgreed) return "";
     const base = target.hidden || "";
-    if (!target.agreed || !feedbackAgreed || (status !== "ran" && status !== "interrupted")) return base;
+    if (status !== "ran" && status !== "interrupted") return base;
     const pos = value => (Number.isInteger(value) && value > 0 ? value : 0);
     const sup = self.ResumeProFeedback?.privateDeepSupplement?.({
       fallbackGaveUpKinds: target.live.fallbackGaveUpKinds,
@@ -2083,7 +2085,8 @@
     const sent = sendAutoFeedback(target.kind, target.reportInput, hidden, followOn);
     if (sent && fillSession === target.session) {
       lastFillReport = sent;
-      if (hidden && hidden !== target.hidden) lastPrivate = { input: null, text: hidden };
+      if (!feedbackAgreed) lastPrivate = null;
+      else if (hidden && hidden !== target.hidden) lastPrivate = { input: null, text: hidden };
     }
     return Boolean(sent);
   }
@@ -2104,7 +2107,8 @@
     const sent = sendAutoFeedback(target.kind, target.reportInput, hidden, followOn);
     if (sent && fillSession === target.session) {
       lastFillReport = sent;
-      if (hidden && hidden !== target.hidden) lastPrivate = { input: null, text: hidden };
+      if (!feedbackAgreed) lastPrivate = null;
+      else if (hidden && hidden !== target.hidden) lastPrivate = { input: null, text: hidden };
     }
     return Boolean(sent);
   }
@@ -2509,6 +2513,8 @@
       async fill(options) {
         const live = options?.report?.auto === true && pendingAutoReport && !pendingAutoReport.sent
           && (pendingAutoReport.started || pendingAutoReport.starting) ? pendingAutoReport.live : null;
+        const baseKinds = live ? { ...live.fallbackGaveUpKinds } : null;
+        const mergeKinds = (added) => Object.entries(added || {}).reduce((out, [k, v]) => (Number.isInteger(v) && v > 0 ? { ...out, [k]: (out[k] || 0) + v } : out), { ...baseKinds });
         const finishFill = (res) => {
           if (live && res) {
             if (typeof res.outcome === "string" && res.outcome) live.fillOutcome = res.outcome;
@@ -2518,7 +2524,7 @@
               live.fallbackTried = res.fallbackStats.tried || 0;
               live.fallbackFilled = res.fallbackStats.filled || 0;
               live.fallbackGaveUp = { ...(res.fallbackStats.gaveUp || {}) };
-              live.fallbackGaveUpKinds = { ...(res.fallbackStats.gaveUpKinds || {}) };
+              live.fallbackGaveUpKinds = mergeKinds(res.fallbackStats.gaveUpKinds);
             }
             if (Number.isInteger(res.fallbackDropped) && res.fallbackDropped > 0) {
               live.fallbackDropped = Math.max(live.fallbackDropped || 0, res.fallbackDropped);
@@ -2552,7 +2558,7 @@
         // （刷新后的页面不会主动读桌面），先按 prepare() 刚读到的桌面状态重画，和普通填写的入口一致。
         state.aiBusy = false;
         if (shadowRoot?.querySelector("#resume-pro-template-select")) renderSidebar();
-        return finishFill(await handleAiFillClick({ currentTarget: fillButton }, null, live ? { ...options, followOnLive: live } : options));
+        return finishFill(await handleAiFillClick({ currentTarget: fillButton }, null, live ? { ...options, followOnLive: live, mergeFallbackKinds: mergeKinds } : options));
       },
       onFinish: report => {
         if (report && !report.fillStarted) writeDeepDiagnostics(report);
@@ -4306,7 +4312,7 @@
       live.fallbackTried = fallbackTried;
       live.fallbackFilled = fallbackFilled;
       live.fallbackGaveUp = { ...fallbackGaveUp };
-      live.fallbackGaveUpKinds = { ...fallbackGaveUpKinds };
+      live.fallbackGaveUpKinds = deep?.mergeFallbackKinds ? deep.mergeFallbackKinds(fallbackGaveUpKinds) : { ...fallbackGaveUpKinds };
       live.fallbackDropped = fallbackDroppedCount;
     };
     const verifiedControls = [];
@@ -8904,7 +8910,7 @@
       getSettleMs: () => textCommitWaitMs <= 0 ? 0 : 250,
       getDateDebounceMs: () => dateDebounceWaitMs !== null ? dateDebounceWaitMs : (textCommitWaitMs <= 0 ? 0 : undefined)
     });
-    return controlOperator.operate(target, value, options);
+    return controlOperator.operate(target, value, { captureSkeleton: Boolean(feedbackAgreed), ...options });
   }
 
   // #269 资料只有年月、日历要选到日时按 1 日填写：记下来，结果里写明。

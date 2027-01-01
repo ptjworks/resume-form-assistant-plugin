@@ -78,21 +78,20 @@ test("empty/loading phrases require anchored match; arbitrary sentences collapse
   const { serializeDomSkeleton } = await loadDirect();
   const w = makeDom(
     t,
-    `<div id="box">
-      <p class="a">暂无数据</p>
-      <p class="b">No Matching Data</p>
-      <p class="c">正在加载…</p>
-      <p class="d">这里没有无匹配数据的情况，请确认姓名</p>
-      <p class="e">This is not loading right now for alice</p>
-    </div>`
+    `<div id="ca"><p class="a">暂无数据</p></div>
+    <div id="cb"><p class="b">No Matching Data</p></div>
+    <div id="cc"><p class="c">正在加载…</p></div>
+    <div id="cd"><p class="d">这里没有无匹配数据的情况，请确认姓名</p></div>
+    <div id="ce"><p class="e">This is not loading right now for alice</p></div>`
   );
-  const out = serializeDomSkeleton(w.document.getElementById("box"));
-  assert.match(out, /^  p\.a \[state:empty\]$/m);
-  assert.match(out, /^  p\.b \[state:empty\]$/m);
-  assert.match(out, /^  p\.c \[state:loading\]$/m);
-  assert.match(out, /^  p\.d \[text\]$/m);
-  assert.match(out, /^  p\.e \[text\]$/m);
-  assert.doesNotMatch(out, /alice|姓名|情况/);
+  assert.match(serializeDomSkeleton(w.document.getElementById("ca")), /^  p\.a \[state:empty\]$/m);
+  assert.match(serializeDomSkeleton(w.document.getElementById("cb")), /^  p\.b \[state:empty\]$/m);
+  assert.match(serializeDomSkeleton(w.document.getElementById("cc")), /^  p\.c \[state:loading\]$/m);
+  const outD = serializeDomSkeleton(w.document.getElementById("cd"));
+  const outE = serializeDomSkeleton(w.document.getElementById("ce"));
+  assert.match(outD, /^  p\.d \[text\]$/m);
+  assert.match(outE, /^  p\.e \[text\]$/m);
+  assert.doesNotMatch(`${outD}\n${outE}`, /alice|姓名|情况/);
 });
 
 test("adversarial PII, secrets, forbidden attributes, password/hidden/captcha inputs, script/svg, and length oracles never leak", async (t) => {
@@ -160,9 +159,7 @@ test("adversarial PII, secrets, forbidden attributes, password/hidden/captcha in
   assert.match(out, /^  div\.rich-box$/m);
   assert.match(out, /^  a\.link-item \[text\]$/m);
   assert.match(out, /^  img\.avatar-img$/m);
-  assert.match(out, /^  span\.phone-leaf \[text\]$/m);
-  assert.match(out, /^  span\.id-leaf \[text\]$/m);
-  assert.match(out, /^  span\.email-leaf \[text\]$/m);
+  assert.match(out, /^  span \[text\] \(×many\)$/m);
   assert.match(out, /^  svg\.is-loading$/m);
 
   // Forbidden / sensitive items completely absent
@@ -228,10 +225,12 @@ test("strict bounds (maxDepth, maxNodes, maxBytes, maxClasses) and clean truncat
   for (let d = 10; d >= 1; d -= 1) {
     nested = `<div class="lvl-${d} c1 c2 c3 c4 c5 c6">${nested}</div>`;
   }
-  const siblings = Array.from(
-    { length: 80 },
-    (_, i) => `<div class="row-${i} alpha beta gamma delta epsilon"><span class="cell-${i}">值${i}</span></div>`
-  ).join("");
+  const tags = ["div", "section", "article", "aside", "fieldset", "header", "footer", "nav"];
+  const siblings = Array.from({ length: 40 }, (_, i) => {
+    const tag = tags[i % tags.length];
+    const extra = Array.from({ length: (i % 5) + 1 }, (__, j) => `<b class="b-${j}">x</b>`).join("");
+    return `<${tag} class="row-${i} alpha beta gamma delta epsilon"><span class="cell-${i}">值${i}</span>${extra}</${tag}>`;
+  }).join("");
   const w = makeDom(t, `<div id="deep">${nested}</div><div id="wide">${siblings}</div>`);
 
   // maxDepth & maxClasses
@@ -454,4 +453,105 @@ test("pickMultiple.fail() captures pre-dismissal popup_skeleton even when close(
   assert.match(skel.popup, /^div\.el-select-dropdown\.el-popper\.is-multiple$/m);
   assert.match(skel.popup, /li\.el-select-dropdown__item\.custom-multi-opt \(×many\)\n          span \[text\]/);
   assert.doesNotMatch(skel.popup, /\[hidden\]|甲城市|乙城市|丙城市/);
+
+  // captureSkeleton: false disables DOM skeleton capture entirely
+  const optOutRes = await api.operate(
+    { kind: "element", element: scanned.element, elements: scanned.elements, root: scanned.root, controlKind: scanned.controlKind, hints: {}, binding: scanned },
+    "丙城市",
+    { captureSkeleton: false }
+  );
+  assert.equal(optOutRes.ok, false);
+  assert.equal(optOutRes.observed?.shape?.domSkeleton, undefined);
+});
+
+test("zero-option-count folding: lists of length 3 vs 19 with per-item classes, selection states, extra selected icons, and non-adjacent duplicates serialize identically", async (t) => {
+  const { serializeDomSkeleton } = await loadDirect();
+  const cities = [
+    "beijing", "shanghai", "guangzhou", "shenzhen", "hangzhou", "nanjing", "chengdu",
+    "wuhan", "xian", "suzhou", "tianjin", "chongqing", "changsha", "qingdao",
+    "dalian", "xiamen", "ningbo", "hefei", "zhengzhou"
+  ];
+  const makeUl = (n, selectedIdx) =>
+    `<ul class="el-select-dropdown__list">${Array.from({ length: n }, (_, i) => {
+      const sel = i === selectedIdx;
+      return `<li class="el-select-dropdown__item opt${i + 1} city-${cities[i]}${sel ? " is-selected" : ""}" role="option" aria-selected="${sel ? "true" : "false"}">`
+        + `<span class="lbl-${cities[i]}">虚构城市${i}</span>${sel ? '<i class="check-icon"></i>' : ""}</li>`;
+    }).join("")}</ul>`;
+  const makeRoleListbox = (n, selectedIdx) =>
+    `<div role="listbox" class="city-listbox">${Array.from({ length: n }, (_, i) => {
+      const sel = i === selectedIdx;
+      return `<div role="option" class="opt-item city-${cities[i]}${sel ? " is-active" : ""}" aria-selected="${sel ? "true" : "false"}">虚构城市${i}</div>`;
+    }).join("")}</div>`;
+  const makeGenericDivs = (n) =>
+    `<div class="custom-popup">${Array.from({ length: n }, (_, i) =>
+      `<div class="custom-row opt-${i + 1} city-${cities[i]}"><span class="txt-${i}">虚构项${i}</span></div>`
+    ).join("")}</div>`;
+
+  const w = makeDom(
+    t,
+    `<div id="ul-3">${makeUl(3, 1)}</div>
+     <div id="ul-19">${makeUl(19, 11)}</div>
+     <div id="lb-3">${makeRoleListbox(3, 0)}</div>
+     <div id="lb-19">${makeRoleListbox(19, 14)}</div>
+     <div id="gen-3">${makeGenericDivs(3)}</div>
+     <div id="gen-19">${makeGenericDivs(19)}</div>
+     <div id="non-adj"><span class="dup-tag">一</span><hr><span class="dup-tag">二</span></div>`
+  );
+  const doc = w.document;
+
+  const ul3 = serializeDomSkeleton(doc.getElementById("ul-3"));
+  const ul19 = serializeDomSkeleton(doc.getElementById("ul-19"));
+  assert.equal(ul3, ul19, "3-item and 19-item lists with per-item classes and selection must be identical");
+  assert.match(ul3, /^    li\.el-select-dropdown__item\[role=option\] \(×many\)\n      span \[text\]$/m);
+  for (const leak of ["opt1", "opt2", "city-beijing", "city-shanghai", "is-selected", "aria-selected", "check-icon", "lbl-beijing", "3", "19"]) {
+    assert.ok(!ul3.includes(leak), `must not leak "${leak}":\n${ul3}`);
+  }
+
+  const lb3 = serializeDomSkeleton(doc.getElementById("lb-3"));
+  const lb19 = serializeDomSkeleton(doc.getElementById("lb-19"));
+  assert.equal(lb3, lb19, "role=option listbox 3 vs 19 must be identical");
+  assert.match(lb3, /^    div\.opt-item\[role=option\] \[text\] \(×many\)$/m);
+  assert.doesNotMatch(lb3, /city-beijing|city-shanghai|city-guangzhou|is-active|aria-selected/);
+
+  const gen3 = serializeDomSkeleton(doc.getElementById("gen-3"));
+  const gen19 = serializeDomSkeleton(doc.getElementById("gen-19"));
+  assert.equal(gen3, gen19, "same-tag/same-shape generic divs 3 vs 19 must be identical");
+  assert.match(gen3, /^    div\.custom-row \(×many\)\n      span \[text\]$/m);
+  assert.doesNotMatch(gen3, /opt-|city-|txt-/);
+
+  const nonAdj = serializeDomSkeleton(doc.getElementById("non-adj"));
+  assert.equal(nonAdj, "div\n  span.dup-tag [text] (×many)\n  hr");
+});
+
+test("closed standard WAI-ARIA role allowlist drops non-standard roles in both serializeDomSkeleton and cleanSkeleton", async (t) => {
+  const { serializeDomSkeleton } = await loadDirect();
+  const core = require("../extension/feedback-core.js");
+  const w = makeDom(
+    t,
+    `<div id="box" role="dialog">
+      <div class="bad" role="custom-user-slug">文本</div>
+      <div class="good" role="combobox">文本</div>
+      <div class="tree-node" role="treeitem">文本</div>
+    </div>`
+  );
+  const out = serializeDomSkeleton(w.document.getElementById("box"));
+  assert.match(out, /^div\[role=dialog\]$/m);
+  assert.match(out, /^  div\.bad \[text\]$/m);
+  assert.match(out, /^  div\.good\[role=combobox\] \[text\]$/m);
+  assert.match(out, /^  div\.tree-node\[role=treeitem\] \[text\]$/m);
+  assert.ok(!out.includes("custom-user-slug"), out);
+
+  // feedback-core cleanSkeleton also rejects non-standard roles while keeping standard ARIA roles
+  const report = core.privateReport({
+    unfilled: [{
+      label: "角色测试",
+      section: "测试",
+      kind: "unknown",
+      reasonCode: "operation_failed",
+      controlSkeleton: "div[role=combobox]\n  div[role=custom-user-slug]\n  span[role=alertdialog]"
+    }]
+  });
+  assert.ok(report.includes("  div[role=combobox]"), report);
+  assert.ok(report.includes("    span[role=alertdialog]"), report);
+  assert.ok(!report.includes("custom-user-slug"), report);
 });

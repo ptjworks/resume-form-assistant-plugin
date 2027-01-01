@@ -852,8 +852,18 @@
   const MAX_SKELETON_CHARS = 600;
   const MAX_SKELETON_LINES = 25;
   const FALLBACK_KINDS = ["select", "cascader", "date", "autocomplete", "multi-select", "radio", "checkbox", "text", "site-dialog", "unknown"];
+  const SKELETON_ROLES = [
+    "combobox", "listbox", "option", "button", "dialog", "alertdialog",
+    "textbox", "searchbox", "spinbutton", "checkbox", "radio", "radiogroup",
+    "switch", "tab", "tablist", "tabpanel", "menu", "menubar", "menuitem",
+    "menuitemradio", "menuitemcheckbox", "tree", "treeitem", "treegrid",
+    "grid", "gridcell", "row", "rowgroup", "columnheader", "rowheader", "cell",
+    "list", "listitem", "group", "region", "form", "main", "navigation",
+    "presentation", "none", "alert", "status", "progressbar", "heading",
+    "separator", "tooltip", "link"
+  ];
   const SKELETON_ATTR = "(?:type=(?:text|search|tel|email|number|date|month|week|time|datetime-local|url|radio|checkbox|button|submit|reset)"
-    + "|role=[a-z][a-z0-9_-]{0,23}|readonly|disabled|multiple|hidden"
+    + `|role=(?:${SKELETON_ROLES.join("|")})|readonly|disabled|multiple|hidden`
     + "|aria-(?:expanded|busy|multiselectable|disabled|hidden|modal|selected|checked|readonly|required|invalid)=(?:true|false|mixed)"
     + "|aria-haspopup=(?:true|false|menu|listbox|tree|grid|dialog)"
     + "|aria-autocomplete=(?:none|inline|list|both)|aria-live=(?:off|polite|assertive))";

@@ -811,6 +811,7 @@
   // src/controls/core/dom-skeleton.js
   var dom_skeleton_exports = {};
   __export(dom_skeleton_exports, {
+    SAFE_ROLES: () => SAFE_ROLES,
     captureControlSkeleton: () => captureControlSkeleton,
     isSafeClassToken: () => isSafeClassToken,
     redactSkeleton: () => redactSkeleton,
@@ -837,7 +838,6 @@
   var LEAF_ONLY_TAGS = /* @__PURE__ */ new Set(["svg", "textarea"]);
   var TAG_RE = /^[a-z][a-z0-9-]{0,23}$/;
   var CLASS_TOKEN_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/;
-  var ROLE_TOKEN_RE = /^[a-z][a-z0-9_-]{0,23}$/;
   var FIVE_DIGITS_RE = /\d{5,}/;
   var HEX_HASH_SEG_RE = /^(?=.*\d)[0-9a-f]{8,}$/i;
   var LONG_ALNUM_HASH_SEG_RE = /^(?=.*\d)(?=.*[a-zA-Z])[a-zA-Z0-9]{12,}$/;
@@ -860,6 +860,68 @@
     "button",
     "submit",
     "reset"
+  ]);
+  var SAFE_ROLES = Object.freeze([
+    "combobox",
+    "listbox",
+    "option",
+    "button",
+    "dialog",
+    "alertdialog",
+    "textbox",
+    "searchbox",
+    "spinbutton",
+    "checkbox",
+    "radio",
+    "radiogroup",
+    "switch",
+    "tab",
+    "tablist",
+    "tabpanel",
+    "menu",
+    "menubar",
+    "menuitem",
+    "menuitemradio",
+    "menuitemcheckbox",
+    "tree",
+    "treeitem",
+    "treegrid",
+    "grid",
+    "gridcell",
+    "row",
+    "rowgroup",
+    "columnheader",
+    "rowheader",
+    "cell",
+    "list",
+    "listitem",
+    "group",
+    "region",
+    "form",
+    "main",
+    "navigation",
+    "presentation",
+    "none",
+    "alert",
+    "status",
+    "progressbar",
+    "heading",
+    "separator",
+    "tooltip",
+    "link"
+  ]);
+  var SAFE_ROLE_SET = new Set(SAFE_ROLES);
+  var ITEM_TAGS = /* @__PURE__ */ new Set(["li", "option", "tr", "dd"]);
+  var ITEM_ROLES = /* @__PURE__ */ new Set([
+    "option",
+    "listitem",
+    "menuitem",
+    "menuitemradio",
+    "menuitemcheckbox",
+    "treeitem",
+    "row",
+    "gridcell",
+    "tab"
   ]);
   var BOOLEAN_ATTRS = ["readonly", "disabled", "multiple", "hidden"];
   var ARIA_TRI_ATTRS = [
@@ -945,8 +1007,8 @@
     }
     return true;
   }
-  function sanitizeClasses(el, maxClasses) {
-    if (maxClasses <= 0) return [];
+  function sanitizeClasses(el, cap) {
+    if (cap <= 0) return [];
     const raw = safeAttr(el, "class");
     if (!raw) return [];
     const out = [];
@@ -955,7 +1017,7 @@
       if (!token || seen.has(token) || !isSafeClassToken(token)) continue;
       seen.add(token);
       out.push(token);
-      if (out.length >= maxClasses) break;
+      if (out.length >= cap) break;
     }
     return out;
   }
@@ -976,37 +1038,106 @@
     if (LOADING_TEXT_RE.test(normalized)) return "[state:loading]";
     return "[text]";
   }
-  function buildHeader(el, tag, maxClasses, leafOnly) {
-    let out = tag;
-    const classes = sanitizeClasses(el, maxClasses);
-    if (classes.length) out += `.${classes.join(".")}`;
+  function extractNodeParts(el, tag, maxClasses, leafOnly) {
+    const classes = sanitizeClasses(el, maxClasses > 0 ? Math.max(maxClasses, 12) : 0);
+    const attrs = [];
+    let type = "";
     if (tag === "input" || tag === "button") {
-      const type = safeAttr(el, "type").trim().toLowerCase();
-      if (SAFE_TYPES.has(type)) out += `[type=${type}]`;
+      const rawType = safeAttr(el, "type").trim().toLowerCase();
+      if (SAFE_TYPES.has(rawType)) {
+        type = rawType;
+        attrs.push(`[type=${type}]`);
+      }
     }
-    const role = safeAttr(el, "role").trim().toLowerCase();
-    if (role && ROLE_TOKEN_RE.test(role) && !FIVE_DIGITS_RE.test(role)) {
-      out += `[role=${role}]`;
+    let role = "";
+    const rawRole = safeAttr(el, "role").trim().toLowerCase();
+    if (SAFE_ROLE_SET.has(rawRole)) {
+      role = rawRole;
+      attrs.push(`[role=${role}]`);
     }
     for (const attr of BOOLEAN_ATTRS) {
       try {
-        if (el.hasAttribute?.(attr)) out += `[${attr}]`;
+        if (el.hasAttribute?.(attr)) attrs.push(`[${attr}]`);
       } catch {
       }
     }
     for (const attr of ARIA_TRI_ATTRS) {
       const val = safeAttr(el, attr).trim().toLowerCase();
-      if (ARIA_TRI_VALUES.has(val)) out += `[${attr}=${val}]`;
+      if (ARIA_TRI_VALUES.has(val)) attrs.push(`[${attr}=${val}]`);
     }
     for (const [attr, allowed] of ARIA_ENUM_ATTRS) {
       const val = safeAttr(el, attr).trim().toLowerCase();
-      if (allowed.has(val)) out += `[${attr}=${val}]`;
+      if (allowed.has(val)) attrs.push(`[${attr}=${val}]`);
     }
-    if (!leafOnly) {
-      const textState = directTextState(el);
-      if (textState) out += ` ${textState}`;
+    const textState = leafOnly ? "" : directTextState(el);
+    return { tag, classes, attrs, role, type, textState };
+  }
+  function finalizeNode(node, maxClasses) {
+    const shownClasses = maxClasses > 0 ? node.classes.slice(0, maxClasses) : [];
+    let header = node.tag;
+    if (shownClasses.length) header += `.${shownClasses.join(".")}`;
+    if (node.attrs.length) header += node.attrs.join("");
+    if (node.textState) header += ` ${node.textState}`;
+    const childShape = node.children.map((c) => c.shapeSig).join(",") + (node.depthCut ? ",…" : "");
+    const shapeSig = `${node.tag}:${node.role}:${node.type}:${node.textState}(${childShape})`;
+    const childSigs = node.children.map((c) => c.repeated ? `${c.sig}*` : c.sig).join("");
+    const sig = `${header}${childSigs}${node.depthCut ? "\0d" : ""}${node.childCut ? "\0…" : ""}`;
+    return { ...node, header, childShape, shapeSig, sig };
+  }
+  function intersectLists(listA, listB) {
+    if (!listA.length || !listB.length) return [];
+    const setB = new Set(listB);
+    return listA.filter((item) => setB.has(item));
+  }
+  function mergeNodes(a, b, maxClasses, markRepeated = true) {
+    const classes = intersectLists(a.classes, b.classes);
+    const attrs = intersectLists(a.attrs, b.attrs);
+    const role = a.role && a.role === b.role ? a.role : "";
+    const type = a.type && a.type === b.type ? a.type : "";
+    const textState = a.textState === b.textState ? a.textState : a.textState || b.textState ? "[text]" : "";
+    const depthCut = a.depthCut || b.depthCut;
+    const childCut = a.childCut || b.childCut;
+    let children;
+    if (a.children.length === b.children.length && a.children.every((c, i) => c.tag === b.children[i].tag)) {
+      children = a.children.map((c, i) => mergeNodes(c, b.children[i], maxClasses, false));
+    } else {
+      children = [];
+      let j = 0;
+      for (let i = 0; i < a.children.length && j < b.children.length; i += 1) {
+        const matchIdx = b.children.findIndex((bc, idx) => idx >= j && bc.tag === a.children[i].tag);
+        if (matchIdx >= 0) {
+          children.push(mergeNodes(a.children[i], b.children[matchIdx], maxClasses, false));
+          j = matchIdx + 1;
+        }
+      }
     }
-    return out;
+    return finalizeNode(
+      {
+        tag: a.tag,
+        classes,
+        attrs,
+        role,
+        type,
+        textState,
+        children,
+        repeated: markRepeated || a.repeated || b.repeated,
+        depthCut,
+        childCut
+      },
+      maxClasses
+    );
+  }
+  function foldGroupKey(node) {
+    if (node.textState === "[state:empty]" || node.textState === "[state:loading]") {
+      return `notice:${node.tag}:${node.role}:${node.textState}:${node.childShape}`;
+    }
+    if (ITEM_TAGS.has(node.tag) && (!node.role || ITEM_ROLES.has(node.role))) {
+      return `item-tag:${node.tag}`;
+    }
+    if (ITEM_ROLES.has(node.role)) {
+      return `item-role:${node.tag}:${node.role}`;
+    }
+    return `shape:${node.tag}:${node.role}:${node.type}:${node.textState}:${node.childShape}`;
   }
   function shouldSkip(el, exclude) {
     if (!el || el.nodeType !== 1 || el.isConnected === false) return true;
@@ -1040,16 +1171,23 @@
     budget.visited += 1;
     const tag = el.tagName.toLowerCase();
     const leafOnly = LEAF_ONLY_TAGS.has(tag) || isEditableElement(el);
-    const header = buildHeader(el, tag, opts.maxClasses, leafOnly);
+    const parts = extractNodeParts(el, tag, opts.maxClasses, leafOnly);
     if (leafOnly) {
-      return { header, children: [], sig: header, repeated: false, depthCut: false, childCut: false };
+      return finalizeNode(
+        { ...parts, children: [], repeated: false, depthCut: false, childCut: false },
+        opts.maxClasses
+      );
     }
     if (depth >= opts.maxDepth) {
       const depthCut = hasAnyKeptChild(el, opts.exclude);
-      const sig2 = depthCut ? `${header}\0…` : header;
-      return { header, children: [], sig: sig2, repeated: false, depthCut, childCut: false };
+      return finalizeNode(
+        { ...parts, children: [], repeated: false, depthCut, childCut: false },
+        opts.maxClasses
+      );
     }
     const kept = [];
+    const bySig = /* @__PURE__ */ new Map();
+    const byGroup = /* @__PURE__ */ new Map();
     let childCut = false;
     const rawChildren = el.children;
     if (rawChildren && rawChildren.length) {
@@ -1062,21 +1200,32 @@
         }
         const childNode = buildTree(rawChildren[i], depth + 1, opts, budget);
         if (!childNode) continue;
-        const prev = kept.length ? kept[kept.length - 1] : null;
-        if (prev && prev.sig === childNode.sig) {
-          prev.repeated = true;
-        } else {
-          kept.push(childNode);
+        const exactIdx = bySig.get(childNode.sig);
+        if (exactIdx !== void 0) {
+          kept[exactIdx].repeated = true;
+          continue;
         }
+        const groupKey = foldGroupKey(childNode);
+        const groupIdx = byGroup.get(groupKey);
+        if (groupIdx !== void 0) {
+          kept[groupIdx] = mergeNodes(kept[groupIdx], childNode, opts.maxClasses, true);
+          bySig.set(kept[groupIdx].sig, groupIdx);
+          continue;
+        }
+        const idx = kept.length;
+        kept.push(childNode);
+        bySig.set(childNode.sig, idx);
+        byGroup.set(groupKey, idx);
       }
       if (rawChildren.length > limit) {
         childCut = true;
         budget.truncated = true;
       }
     }
-    const childSigs = kept.map((c) => c.repeated ? `${c.sig}*` : c.sig).join("");
-    const sig = `${header}${childSigs}${childCut ? "\0…" : ""}`;
-    return { header, children: kept, sig, repeated: false, depthCut: false, childCut };
+    return finalizeNode(
+      { ...parts, children: kept, repeated: false, depthCut: false, childCut },
+      opts.maxClasses
+    );
   }
   function flattenTree(node, depth, lines) {
     const indent = "  ".repeat(depth);
@@ -3111,7 +3260,7 @@
         }
       };
       const fail = async (outcome) => {
-        if (outcome?.reason) state.failedDomSkeleton = captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : popup?.isConnected ? popup : ctx.popup);
+        if (outcome?.reason && ctx.options?.captureSkeleton !== false) state.failedDomSkeleton = captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : popup?.isConnected ? popup : ctx.popup);
         clearSearch();
         await close();
         return outcome;
@@ -3570,7 +3719,7 @@
       try {
         const info = state.info;
         if (info) {
-          const domSkeleton2 = outcome?.reason ? state.failedDomSkeleton || captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : ctx.popup) : null;
+          const domSkeleton2 = outcome?.reason && ctx.options?.captureSkeleton !== false ? state.failedDomSkeleton || captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : ctx.popup) : null;
           ctx.observed = {
             ...ctx.observed || {},
             shape: {
