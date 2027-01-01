@@ -1432,7 +1432,7 @@ test("Element UI 2 空结果与自定义列表弹层失败时，私有层捕获�
       <div class="el-form-item">
         <label class="el-form-item__label">专业名称</label>
         <div class="el-form-item__content">
-          <div class="el-select user_13800138000" data-secret="tok_xyz987">
+          <div class="el-select user_13800138000 user-AliceExample" data-secret="tok_xyz987">
             <div class="el-input el-input--suffix">
               <input type="text" readonly autocomplete="off" placeholder="请选择专业" class="el-input__inner" id="major-input-13800138000">
             </div>
@@ -1447,7 +1447,7 @@ test("Element UI 2 空结果与自定义列表弹层失败时，私有层捕获�
     return page(t, {
       body,
       agreed,
-      resume: { 姓名: "测试用户", 专业: "量子信息科学" },
+      resume: { 姓名: "测试用户", 英文名: "AliceExample", 专业: "量子信息科学" },
       setup: (w) => {
         const doc = w.document;
         const origVisible = w.Element.prototype.getBoundingClientRect;
@@ -1466,7 +1466,7 @@ test("Element UI 2 空结果与自定义列表弹层失败时，私有层捕获�
         };
 
         const dropdown = doc.createElement("div");
-        dropdown.className = "el-select-dropdown el-popper css-a1b2c3d4e5f6";
+        dropdown.className = "el-select-dropdown el-popper pop-AliceExample css-a1b2c3d4e5f6";
         dropdown.setAttribute("data-owner-phone", "13800138000");
         dropdown.style.display = "none";
         if (mode === "empty") {
@@ -1514,7 +1514,7 @@ test("Element UI 2 空结果与自定义列表弹层失败时，私有层捕获�
   for (const leak of ["control_skeleton", "popup_skeleton", "el-select-dropdown__empty", "[state:empty]", "tok_xyz987", "13800138000"]) {
     assert.ok(!sentEmpty.user_description.includes(leak), `public report must not contain ${leak}`);
   }
-  for (const secret of ["tok_xyz987", "13800138000", "css-a1b2c3d4e5f6", "user_13800138000", "major-input", "无匹配数据", "测试用户", "量子信息科学"]) {
+  for (const secret of ["tok_xyz987", "13800138000", "css-a1b2c3d4e5f6", "user_13800138000", "AliceExample", "user-AliceExample", "pop-AliceExample", "major-input", "无匹配数据", "测试用户", "量子信息科学"]) {
     assert.ok(!sentEmpty.private_diagnostics.includes(secret), `private skeleton must not leak ${secret}`);
   }
 
@@ -1794,4 +1794,110 @@ test("自动接着深度分析与独立深度填写的私有层记录 [深度补
     manualAfterDeep?.privateReport || "",
     /^\[深度补充\]\nfallback_give_up_kinds: site-dialog=1,unknown=1\nsections: 1\npre_actions: 0\ncollapsed: 0\ntruncated_controls: 0$/m
   );
+});
+
+test("独立深度分析在进入填写前结束（writeDeepDiagnostics）：同意时保留 [深度补充]，关闭时不生成", async (t) => {
+  const runPreFillDeep = async (agreed) => {
+    const dom = new JSDOM(
+      `<!doctype html><html><head><title>校招申请</title></head><body>
+        <main class="view-page">
+          <section>
+            <h3>教育经历</h3>
+            <p>当前为查看状态</p>
+            <a href="https://demo.jobs.example.test/campus/edit" id="edit-link">编辑</a>
+            <button type="button" id="add-edu">添加教育经历</button>
+          </section>
+        </main>
+      </body></html>`,
+      { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/view" }
+    );
+    const w = dom.window;
+    t.after(() => w.close());
+    layout(w);
+    w.TextEncoder = TextEncoder;
+    w.CSSStyleSheet = class { replaceSync() {} };
+    w.fetch = async () => ({ ok: true, status: 200, text: async () => "" });
+    w.confirm = () => true;
+    w.__RESUME_PRO_TEST__ = true;
+
+    const listeners = [];
+    const storageData = {
+      deepAnalysisConsent: { version: 2, auto: true },
+      feedbackStateV1: { consent: agreed }
+    };
+    const desktopData = {
+      templates: [{ id: "t1", name: "虚构模板", fieldCount: 1 }],
+      activeTemplate: { id: "t1", name: "虚构模板", groups: [{ name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] }] },
+      profile: { values: {}, family: [], custom: [] },
+      profileRevision: 0
+    };
+    w.chrome = {
+      runtime: {
+        id: "test-extension",
+        getURL: (file) => ORIGIN + file,
+        getManifest: () => ({ version: "0.5.2" }),
+        onMessage: { addListener: (fn) => listeners.push(fn) },
+        sendMessage: async (message) => {
+          if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data: desktopData };
+          if (message.type === "ENSURE_AI_HOST" || message.type === "AI_HOST_READY") return { ready: true };
+          if (message.type === "AI_ANALYZE_PAGE") {
+            const refs = message.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+            const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+            return {
+              success: true,
+              tierUsed: "strong",
+              spec: {
+                pageState: "viewing",
+                preActions: [{ ref: refOf("编辑"), kind: "edit" }],
+                sections: [{ domain: "education", addRef: refOf("添加教育经历"), rowRefs: [] }],
+                fields: []
+              }
+            };
+          }
+          return {};
+        }
+      },
+      storage: {
+        local: {
+          get: async (keys) => Object.fromEntries(
+            (Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))])
+          ),
+          set: async () => {}
+        },
+        onChanged: { addListener() {} }
+      }
+    };
+    loadExtensionScripts(dom, { exclude: ["webmail.js"], prefixOrigin: ORIGIN });
+    const panel = (msg) => new Promise((resolve) => {
+      listeners[0](msg, { id: "test-extension" }, (reply) => resolve(reply));
+    });
+    const diagPanel = { hidden: true, open: false, querySelector: (sel) => (sel === "#resume-pro-diagnostics-text" ? diagText : null) };
+    const diagText = { value: "" };
+    w.ResumeProHighlightTest.setShadowRoot({
+      querySelectorAll: () => [],
+      querySelector: (sel) => (sel === "#resume-pro-diagnostics" ? diagPanel : sel === "#resume-pro-diagnostics-text" ? diagText : null)
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const started = await panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+    assert.equal(started?.ok, true, JSON.stringify(started));
+    const deadline = Date.now() + 5000;
+    let status;
+    while (Date.now() < deadline) {
+      status = await panel({ type: "RESUME_PANEL_STATUS" });
+      if (status?.deep?.phase === "needs_action") break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(status?.deep?.phase, "needs_action", JSON.stringify(status?.deep));
+    return status;
+  };
+
+  const onStatus = await runPreFillDeep(true);
+  assert.equal(onStatus.diagnosticsReport, "");
+  assert.match(
+    onStatus.privateReport,
+    /^--- 私有诊断 v1 ---\n\[深度补充\]\nsections: 1\npre_actions: 1\ncollapsed: 0\ntruncated_controls: 0$/
+  );
+
+  const offStatus = await runPreFillDeep(false);
+  assert.equal(offStatus.privateReport, "");
 });

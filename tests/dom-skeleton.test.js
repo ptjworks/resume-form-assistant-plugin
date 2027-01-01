@@ -317,4 +317,141 @@ test("controls-bundle exposes ResumeProControls.domSkeleton and captures control
   );
   assert.match(captured.control, /^div\.custom-select\n  input\[type=text\]\[readonly\]$/);
   assert.match(captured.popup, /^div\.custom-popup\[role=listbox\]\n  div\[role=option\] \[text\] \(×many\)$/);
+  assert.equal(typeof w.ResumeProControls?.domSkeleton?.redactSkeleton, "function");
+});
+
+test("redactSkeleton strips class tokens containing resume values while preserving unrelated classes, attributes, markers, and lines", async () => {
+  const { redactSkeleton } = await loadDirect();
+  const sample = [
+    "div.user-AliceExample.el-select[role=combobox][aria-expanded=true]",
+    "  span.AliceExample [text]",
+    "  div.profile_alice_example.safe-box [state:empty]",
+    "  ul.el-select-dropdown__list",
+    "    li.custom-item.tag-alice-example (×many)",
+    "      span [text]",
+    "…"
+  ].join("\n");
+
+  const redacted = redactSkeleton(sample, ["AliceExample", "Alice Example", "a"]);
+  assert.equal(
+    redacted,
+    [
+      "div.el-select[role=combobox][aria-expanded=true]",
+      "  span [text]",
+      "  div.safe-box [state:empty]",
+      "  ul.el-select-dropdown__list",
+      "    li.custom-item (×many)",
+      "      span [text]",
+      "…"
+    ].join("\n")
+  );
+  assert.equal(redactSkeleton(sample, []), sample);
+  assert.equal(redactSkeleton("", ["AliceExample"]), "");
+});
+
+test("17-20 allowlisted attributes on one element survive serializeDomSkeleton, cleanSkeleton, and privateReport", async (t) => {
+  const { serializeDomSkeleton } = await loadDirect();
+  const core = require("../extension/feedback-core.js");
+  const w = makeDom(
+    t,
+    `<div id="wrap">
+      <input id="all20" class="rich-input" type="search" role="combobox"
+        readonly disabled multiple hidden
+        aria-expanded="true" aria-busy="false" aria-multiselectable="true"
+        aria-disabled="true" aria-hidden="false" aria-modal="false"
+        aria-selected="mixed" aria-checked="false" aria-readonly="true"
+        aria-required="true" aria-invalid="false"
+        aria-haspopup="listbox" aria-autocomplete="both" aria-live="polite">
+      <input id="attr17" class="mid-input" type="text" role="textbox"
+        readonly disabled hidden
+        aria-expanded="false" aria-busy="false" aria-multiselectable="false"
+        aria-disabled="false" aria-hidden="false" aria-modal="false"
+        aria-selected="false" aria-checked="false" aria-readonly="true"
+        aria-required="true" aria-invalid="false" aria-haspopup="dialog">
+    </div>`
+  );
+  const skel20 = serializeDomSkeleton(w.document.getElementById("all20"));
+  assert.equal((skel20.match(/\[[^\]]+\]/g) || []).length, 20, skel20);
+  const skel17 = serializeDomSkeleton(w.document.getElementById("attr17"));
+  assert.equal((skel17.match(/\[[^\]]+\]/g) || []).length, 17, skel17);
+
+  const report = core.privateReport({
+    unfilled: [
+      { label: "字段20", section: "测试", kind: "unknown", reasonCode: "operation_failed", controlSkeleton: skel20 },
+      { label: "字段17", section: "测试", kind: "unknown", reasonCode: "operation_failed", controlSkeleton: skel17 }
+    ]
+  });
+  assert.ok(report.includes(`  ${skel20}`), `20-attr header dropped from privateReport:\n${report}`);
+  assert.ok(report.includes(`  ${skel17}`), `17-attr header dropped from privateReport:\n${report}`);
+});
+
+test("pickMultiple.fail() captures pre-dismissal popup_skeleton even when close() removes the popup from DOM", async (t) => {
+  const scanner = require("../extension/field-scan.js");
+  const visible = (el) => {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (node.hidden || node.getAttribute?.("aria-hidden") === "true") return false;
+      const css = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
+      if (css && (css.display === "none" || css.visibility === "hidden")) return false;
+    }
+    return true;
+  };
+  const w = makeDom(
+    t,
+    `<form><div class="el-form-item"><label class="el-form-item__label">意向城市</label>
+      <div class="el-form-item__content">
+        <div class="el-select el-select--multiple">
+          <div class="el-select__tags"><input type="text" class="el-select__input"></div>
+          <div class="el-input el-input--suffix">
+            <input type="text" readonly autocomplete="off" placeholder="请选择" class="el-input__inner">
+          </div>
+        </div>
+      </div></div></form>`
+  );
+  const doc = w.document;
+  loadControlStack(w);
+
+  let activePopup = null;
+  let removedOnClose = false;
+  const root = doc.querySelector(".el-select");
+  const trigger = root.querySelector(".el-input");
+  const closePopup = () => {
+    if (activePopup && activePopup.isConnected) {
+      activePopup.remove();
+      removedOnClose = true;
+    }
+    activePopup = null;
+  };
+  trigger.addEventListener("click", () => {
+    if (activePopup?.isConnected) return;
+    const pop = doc.createElement("div");
+    pop.className = "el-select-dropdown el-popper is-multiple";
+    pop.innerHTML =
+      `<div class="el-scrollbar"><div class="el-select-dropdown__wrap"><ul class="el-select-dropdown__list">`
+      + `<li class="el-select-dropdown__item custom-multi-opt"><span>甲城市</span></li>`
+      + `<li class="el-select-dropdown__item custom-multi-opt"><span>乙城市</span></li>`
+      + `</ul></div></div>`;
+    doc.body.append(pop);
+    activePopup = pop;
+  });
+  root.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closePopup();
+  });
+
+  const api = w.ResumeProControls.create({ timeoutMs: 200, settleMs: 20, isVisible: visible });
+  const scanned = scanner.scanPage(doc, { isVisible: visible }).controls.find((c) => c.label === "意向城市");
+  assert.ok(scanned);
+  const result = await api.operate(
+    { kind: "element", element: scanned.element, elements: scanned.elements, root: scanned.root, controlKind: scanned.controlKind, hints: {}, binding: scanned },
+    "丙城市"
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "no_option_match");
+  assert.equal(removedOnClose, true, "close() must have removed the popup during pickMultiple.fail()");
+  assert.equal(doc.querySelector(".el-select-dropdown"), null, "popup is disconnected after fail()");
+  const skel = result.observed?.shape?.domSkeleton;
+  assert.ok(skel?.control, "control skeleton captured");
+  assert.ok(skel?.popup, "pre-dismissal popup skeleton must survive popup removal in pickMultiple.fail()");
+  assert.match(skel.popup, /^div\.el-select-dropdown\.el-popper\.is-multiple$/m);
+  assert.match(skel.popup, /li\.el-select-dropdown__item\.custom-multi-opt \(×many\)\n          span \[text\]/);
+  assert.doesNotMatch(skel.popup, /\[hidden\]|甲城市|乙城市|丙城市/);
 });

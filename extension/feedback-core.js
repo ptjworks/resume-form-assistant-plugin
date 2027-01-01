@@ -857,7 +857,7 @@
     + "|aria-(?:expanded|busy|multiselectable|disabled|hidden|modal|selected|checked|readonly|required|invalid)=(?:true|false|mixed)"
     + "|aria-haspopup=(?:true|false|menu|listbox|tree|grid|dialog)"
     + "|aria-autocomplete=(?:none|inline|list|both)|aria-live=(?:off|polite|assertive))";
-  const SKELETON_LINE = new RegExp(`^ {0,16}(?:[a-z][a-z0-9-]{0,23}(?:\\.[A-Za-z][A-Za-z0-9_-]{0,39}){0,4}(?:\\[${SKELETON_ATTR}\\]){0,16}(?: \\[(?:text|state:(?:empty|loading))\\])?(?: \\(×many\\))?(?: (?:…|\\.\\.\\.))?|(?:…|\\.\\.\\.))$`);
+  const SKELETON_LINE = new RegExp(`^ {0,16}(?:[a-z][a-z0-9-]{0,23}(?:\\.[A-Za-z][A-Za-z0-9_-]{0,39}){0,4}(?:\\[${SKELETON_ATTR}\\]){0,20}(?: \\[(?:text|state:(?:empty|loading))\\])?(?: \\(×many\\))?(?: (?:…|\\.\\.\\.))?|(?:…|\\.\\.\\.))$`);
   const oneLine = (text, max) => {
     const chars = Array.from(String(text ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim());
     return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");

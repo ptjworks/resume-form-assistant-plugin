@@ -813,6 +813,7 @@
   __export(dom_skeleton_exports, {
     captureControlSkeleton: () => captureControlSkeleton,
     isSafeClassToken: () => isSafeClassToken,
+    redactSkeleton: () => redactSkeleton,
     serializeDomSkeleton: () => serializeDomSkeleton
   });
   var DEFAULT_MAX_DEPTH = 5;
@@ -1167,6 +1168,39 @@
       ...control ? { control } : {},
       ...popup ? { popup } : {}
     };
+  }
+  var SKELETON_CLASS_HEAD_RE = /^( {0,16}[a-z][a-z0-9-]{0,23})((?:\.[A-Za-z][A-Za-z0-9_-]{0,39})+)(.*)$/;
+  function normalizeResumeToken(text) {
+    return String(text ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+  }
+  function redactSkeleton(skeleton, values = []) {
+    if (typeof skeleton !== "string" || !skeleton) return "";
+    if (!Array.isArray(values) || !values.length) return skeleton;
+    const needles = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of values) {
+      const norm = normalizeResumeToken(raw);
+      if (norm.length >= 2 && !seen.has(norm)) {
+        seen.add(norm);
+        needles.push(norm);
+      }
+      const compact = norm.replace(/[-_]+/g, "");
+      if (compact.length >= 4 && compact !== norm && !seen.has(compact)) {
+        seen.add(compact);
+        needles.push(compact);
+      }
+    }
+    if (!needles.length) return skeleton;
+    return skeleton.split("\n").map((line) => {
+      const match = SKELETON_CLASS_HEAD_RE.exec(line);
+      if (!match) return line;
+      const kept = match[2].slice(1).split(".").filter((cls) => {
+        const lower = cls.normalize("NFKC").toLowerCase();
+        const compact = lower.replace(/[-_]+/g, "");
+        return !needles.some((needle) => lower.includes(needle) || compact.includes(needle));
+      });
+      return `${match[1]}${kept.length ? `.${kept.join(".")}` : ""}${match[3]}`;
+    }).join("\n");
   }
 
   // src/controls/legacy/custom-controls.js
@@ -3077,6 +3111,7 @@
         }
       };
       const fail = async (outcome) => {
+        if (outcome?.reason) state.failedDomSkeleton = captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : popup?.isConnected ? popup : ctx.popup);
         clearSearch();
         await close();
         return outcome;
@@ -3535,7 +3570,7 @@
       try {
         const info = state.info;
         if (info) {
-          const domSkeleton2 = outcome?.reason ? captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : ctx.popup) : null;
+          const domSkeleton2 = outcome?.reason ? state.failedDomSkeleton || captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : ctx.popup) : null;
           ctx.observed = {
             ...ctx.observed || {},
             shape: {

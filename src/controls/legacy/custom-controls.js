@@ -2268,6 +2268,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       }
     };
     const fail = async (outcome) => {
+      if (outcome?.reason) state.failedDomSkeleton = captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : (popup?.isConnected ? popup : ctx.popup));
       clearSearch();
       await close();
       return outcome;
@@ -2755,7 +2756,7 @@ export function initCustomControls(scope, { drivers = {} } = {}) {
       const info = state.info;
       if (info) {
         const domSkeleton = outcome?.reason
-          ? captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : ctx.popup) : null;
+          ? state.failedDomSkeleton || captureControlSkeleton(info.root, state.openedDialog?.isConnected ? state.openedDialog : ctx.popup) : null;
         ctx.observed = {
           ...(ctx.observed || {}),
           shape: {

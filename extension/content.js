@@ -2420,6 +2420,7 @@
       acquire: () => { state.aiBusy = true; state.suggestedView = null; },
       release: () => { state.aiBusy = false; },
       async prepare() {
+        readFeedbackAgreed();
         state.currentStore = await StorageService.getState();
         if (state.desktopMode !== "ready") return { ok: false, error: self.ResumeProResumeData.modeCopy(state.desktopMode).message };
         const template = getActiveTemplate(state.currentStore);
@@ -6636,14 +6637,17 @@
     const redact = outline.createRedactor(values || []);
     const plain = outline.createRedactor([]);
     const excludeSidebar = element => Boolean(element.closest?.(`#${SIDEBAR_ID}`));
-    const serializeSkel = self.ResumeProControls?.domSkeleton?.serializeDomSkeleton;
+    const domSkel = self.ResumeProControls?.domSkeleton;
     const field = (item, includeSkeleton = false) => {
-      const tipRedact = item.extraValues?.length ? outline.createRedactor([...(values || []), ...item.extraValues]) : redact;
+      const skelValues = item.extraValues?.length ? [...(values || []), ...item.extraValues] : (values || []);
+      const tipRedact = item.extraValues?.length ? outline.createRedactor(skelValues) : redact;
       let controlSkeleton = includeSkeleton ? (item.domSkeleton?.control || "") : "";
-      if (includeSkeleton && !controlSkeleton && serializeSkel && item.nodes?.[0]?.isConnected) {
-        try { controlSkeleton = serializeSkel(item.nodes[0], { exclude: excludeSidebar, maxBytes: 600 }); } catch { controlSkeleton = ""; }
+      if (includeSkeleton && !controlSkeleton && domSkel?.serializeDomSkeleton && item.nodes?.[0]?.isConnected) {
+        try { controlSkeleton = domSkel.serializeDomSkeleton(item.nodes[0], { exclude: excludeSidebar, maxBytes: 600 }); } catch { controlSkeleton = ""; }
       }
-      const popupSkeleton = includeSkeleton ? (item.domSkeleton?.popup || "") : "";
+      if (controlSkeleton && domSkel?.redactSkeleton) controlSkeleton = domSkel.redactSkeleton(controlSkeleton, skelValues);
+      let popupSkeleton = includeSkeleton ? (item.domSkeleton?.popup || "") : "";
+      if (popupSkeleton && domSkel?.redactSkeleton) popupSkeleton = domSkel.redactSkeleton(popupSkeleton, skelValues);
       return { label: redact(item.label, 80), section: redact(item.section, 40), kind: item.kind, reasonCode: item.reasonCode,
         ...(typeof item.inResume === "boolean" ? { inResume: item.inResume } : {}),
         ...(item.options ? { options: item.options.map(text => plain(text, 20)).filter(Boolean), optionTotal: item.optionTotal } : {}),
@@ -6864,7 +6868,10 @@
     const keep = Boolean(base);
     if (!keep) {
       lastFillReport = "";
-      lastPrivate = null;
+      const pos = v => (Number.isInteger(v) && v > 0 ? v : 0);
+      const hasDeep = report.mode === "analyze" && (pos(report.sections) || pos(report.preActions) || pos(report.collapsed) || pos(report.truncatedControls));
+      const hidden = feedbackAgreed && hasDeep ? self.ResumeProFeedback?.privateReport?.({ deepSupplement: { sections: pos(report.sections), preActions: pos(report.preActions), collapsed: pos(report.collapsed), truncatedControls: pos(report.truncatedControls) } }) : "";
+      lastPrivate = hidden ? { input: null, text: hidden } : null;
     }
     if (!panel || !text) return;
     const code = /^(?:[a-z_]{1,32}|http_\d{3})$/.test(report.errorCode || "") ? report.errorCode : "";
