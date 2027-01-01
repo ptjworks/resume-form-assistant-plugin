@@ -1,0 +1,140 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Searchable tree selections</title>
+<script src="/vendor/react/umd/react.development.js"></script>
+<script src="/vendor/react-dom/umd/react-dom.development.js"></script>
+<script src="/extension/boss-campus.js"></script>
+<script src="/extension/ai-helpers.js"></script>
+<script src="/extension/antd-prefix.js"></script>
+<script src="/extension/region-data.js"></script>
+<script src="/extension/controls-bundle.js"></script>
+<style>
+  .atsx-select-tree-checkbox { display: inline-block; width: 16px; height: 16px; }
+  .ud__tree__node { display: flex; }
+</style>
+<form>
+  <div id="multi" class="atsx-select atsx-select-tree-select">
+    <div class="atsx-select-selection atsx-select-selection--multiple" role="combobox" aria-autocomplete="list">
+      <ul class="atsx-select-selection__rendered">
+        <li class="atsx-select-search"><input class="atsx-select-search__field" type="text"></li>
+      </ul>
+    </div>
+  </div>
+  <div id="single" class="atsx-select atsx-select-tree-select">
+    <div class="atsx-select-selection atsx-select-selection--single" role="combobox" aria-autocomplete="list">
+      <div class="atsx-select-selection__rendered"><input class="atsx-select-search__field" type="search"></div>
+    </div>
+  </div>
+  <div id="ud" class="ud__select">
+    <div class="ud__select__selector ud__select__selector-multiple">
+      <div class="ud__select__selector__content">
+        <div class="ud__overflow ud__select__selector__search">
+          <div class="ud__select__selector__search__suffix ud__overflow__suffix">
+            <span class="ud__select__selector__search__input_container">
+              <input class="ud__select__selector__search__input ud__native-input" role="combobox" type="search">
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</form>
+<script id="tree-fixture">
+  // The same fixture runs in jsdom and Chromium. Each popup is mounted on the body.
+  window.treeTarget = (id) => {
+    const root = document.getElementById(id);
+    return { kind: "element", root, element: root.querySelector("input"), controlKind: "custom-select", hints: {} };
+  };
+  window.treeEvents = { queries: [], clicks: [], expands: 0 };
+  function mountTree(id, className, render) {
+    const { root, element: input } = treeTarget(id);
+    const popup = document.createElement("div");
+    popup.className = className;
+    root.onclick = () => {
+      document.body.append(popup);
+      render(popup, input.value);
+    };
+    input.oninput = () => {
+      if (input.value) treeEvents.queries.push(input.value);
+      render(popup, input.value);
+    };
+    root.onkeydown = (event) => { if (event.key === "Escape") popup.remove(); };
+    if (id === "single") input.onblur = () => popup.remove();
+  }
+
+  mountTree("multi", "atsx-select-dropdown atsx-select-tree-dropdown", (popup, query) => {
+    popup.innerHTML = `<ul class="atsx-select-tree"><li role="treeitem">
+      <span class="atsx-select-tree-switcher"></span>
+      <span class="atsx-select-tree-node-content-wrapper"><span class="atsx-select-tree-title">广东</span></span>
+    </li></ul>`;
+    if (query !== "深圳") return;
+    popup.querySelector("li").insertAdjacentHTML("beforeend", `<ul role="group">
+      <li class="atsx-select-tree-treenode-switcher-open" role="treeitem">
+        <span class="atsx-select-tree-switcher atsx-select-tree-switcher-noop"></span>
+        <span class="atsx-select-tree-checkbox"><span class="atsx-select-tree-checkbox-inner"></span></span>
+        <span class="atsx-select-tree-node-content-wrapper"><span class="atsx-select-tree-title">
+          <span class="atsx-clamp-content clamp-content" data-cy-value="深圳">
+            <span><span class="atsx-select-tree-search-highlight">深圳</span></span><span style="display: none;">深圳</span>
+          </span>
+        </span></span>
+      </li></ul>`);
+    popup.querySelector(".atsx-select-tree-checkbox").onclick = () => {
+      treeEvents.clicks.push("深圳");
+      document.querySelector("#multi .atsx-select-search").insertAdjacentHTML("beforebegin", `
+        <li class="atsx-select-selection__choice"><span class="atsx-select-selection__choice__remove">×</span>
+          <span class="atsx-clamp-content" data-cy-value="深圳"><span class="atsx-select-selection__choice__content">深圳</span></span>
+        </li>`);
+    };
+  });
+
+  mountTree("single", "atsx-select-dropdown atsx-select-dropdown--single", (popup, query) => {
+    popup.innerHTML = query
+      ? '<ul class="atsx-select-tree-empty"><li><span class="atsx-empty atsx-empty-select-default">暂无数据</span></li></ul>'
+      : '<div>请选择</div>';
+  });
+
+  mountTree("ud", "ud__select__dropdown", (popup, query) => {
+    const row = (text, depth) => `<div><div class="ud__tree__node">
+      ${'<span class="ud__tree__node__indent"></span>'.repeat(depth)}
+      <button type="button" class="ud__button ud__tree__node__expandIcon">›</button>
+      <label class="ud__checkbox__wrapper ud__tree__node__checkbox">
+        <span class="ud__checkbox"><input type="checkbox" class="ud__checkbox__input" role="checkbox"
+          aria-checked="false" ${text === "珠海" ? "disabled" : ""}></span>
+      </label>
+      <div class="ud__tree__node__label ud__textOverflow"><span><span>${text[0]}</span><span>${text.slice(1)}</span></span><span hidden>${text}</span></div>
+      <div class="ud__tree__node__checker"></div>
+    </div></div>`;
+    const parent = query === "北京" ? "北京" : "广东";
+    const leaf = ["深圳", "广州", "珠海", "北京"].includes(query) ? row(query, 2) : "";
+    popup.innerHTML = `<div class="ud__select__list ud__treeSelect__overlay"><div class="ud__tree">
+      <div class="ud__tree__list"><div class="rc-virtual-list"><div class="rc-virtual-list-holder">
+        <div class="rc-virtual-list-holder-inner">${row(parent, 1)}${leaf}</div>
+      </div></div></div></div></div>`;
+    popup.onclick = (event) => {
+      if (event.target.closest(".ud__tree__node__expandIcon")) treeEvents.expands++;
+    };
+    const commit = (event) => {
+      if (!event.target.checked) return;
+      const node = event.target.closest(".ud__tree__node");
+      const text = node.querySelector(".ud__tree__node__label span").textContent;
+      treeEvents.clicks.push(text);
+      const tag = document.createElement("span");
+      tag.className = "ud__tag ud__select__selector__tag";
+      tag.innerHTML = `<div class="ud__tag__content ud__textOverflow">${text}</div>
+        <span class="universe-icon ud__tag__close-icon">×</span>`;
+      tag.querySelector(".ud__tag__close-icon").onclick = (e) => { e.stopPropagation(); tag.remove(); };
+      document.querySelector("#ud .ud__overflow").before(tag);
+    };
+    // React derives checkbox changes from clicks. Use its real change handler in Chromium.
+    for (const box of popup.querySelectorAll("input")) {
+      if (window.ReactDOM) {
+        ReactDOM.render(React.createElement("input", {
+          type: "checkbox", role: "checkbox", className: box.className, disabled: box.disabled,
+          checked: false, "aria-checked": "false", onChange: commit
+        }), box.parentElement);
+      } else {
+        box.onclick = commit;
+      }
+    }
+  });
+</script>

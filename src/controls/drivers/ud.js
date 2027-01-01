@@ -11,16 +11,19 @@ import {
   isElementNode,
   isForbiddenControl
 } from "../core/driver.js";
-import { defaultShown, safeClosest, safeMatches, shownText, trim } from "../core/dom.js";
+import { defaultShown, safeClosest, safeMatches, shownText, trim, visibleLabelText } from "../core/dom.js";
 import {
   DISABLED_CLASS,
   clickTarget,
+  disabledMark,
   splitBilingualSlashLabel
 } from "../core/options.js";
 
 export const UD_ROOT = ".ud__select";
 export const UD_DROPDOWN = ".ud__select__dropdown";
-export const UD_ITEM = ".ud__select__list__item";
+const UD_LIST_ITEM = ".ud__select__list__item";
+export const UD_TREE_NODE = `${UD_DROPDOWN} .ud__tree__node`;
+export const UD_ITEM = `${UD_LIST_ITEM}, ${UD_TREE_NODE}`;
 export const UD_DISABLED_ROOT_SELECTOR = ".ud__select-disabled";
 export const UD_DISABLED_SELECTOR_CHILD = ":scope > .ud__select__selector-disabled";
 
@@ -102,10 +105,23 @@ export function udMultiTags(root, shown = defaultShown, isCollapsedTag = null) {
   return tags.some(collapsed) ? null : tags;
 }
 
+function treePart(node, selector) {
+  const part = node.querySelector(selector);
+  return safeClosest(part, UD_TREE_NODE) === node ? part : null;
+}
+
+function treeLabel(node, h) {
+  const label = treePart(node, ".ud__tree__node__label");
+  const full = label && h.visible(label) ? visibleLabelText(label, h.visible) : "";
+  return { label, full };
+}
+
 export function isUdOption(info, option, h) {
   if (!isUdSelect(info)) return false;
   const row = safeClosest(option.node, UD_ITEM) || option.node?.querySelector?.(UD_ITEM);
-  return Boolean(safeClosest(row, UD_DROPDOWN) && h.visible(row) && trim(row.textContent) === option.full);
+  if (!safeClosest(row, UD_DROPDOWN) || !h.visible(row)) return false;
+  const text = safeMatches(row, UD_TREE_NODE) ? treeLabel(row, h).full : trim(row.textContent);
+  return Boolean(text && text === option.full);
 }
 
 export function udPopup(info, h, staleLayer = () => false) {
@@ -141,8 +157,38 @@ export function udPopup(info, h, staleLayer = () => false) {
       : null;
 }
 
+function udTreeOptions(rows, h, emptyPattern, actionPattern) {
+  const options = [];
+  // Virtual trees flatten the rows. A deeper next visible row belongs to this parent.
+  const depths = rows.map((node) => node.querySelectorAll(":scope > .ud__tree__node__indent").length);
+  for (const [index, node] of rows.entries()) {
+    const { label, full } = treeLabel(node, h);
+    if (!full || emptyPattern.test(full) || actionPattern.test(full)) continue;
+    const mark = treePart(node, 'input.ud__checkbox__input, input[type="checkbox"]')
+      || treePart(node, ".ud__tree__node__checkbox");
+    const target = mark || label;
+    const icon = treePart(node, ".ud__tree__node__expandIcon[aria-expanded]");
+    const branch = node.hasAttribute("aria-expanded")
+      || safeMatches(node.parentElement, '[role="treeitem"][aria-expanded]')
+      || (icon && !disabledMark(icon, node) && !safeMatches(icon, ".ud__tree__node__expandIcon-leaf"))
+      || depths[index + 1] > depths[index];
+    options.push({
+      node, mark, target, full,
+      ...splitBilingualSlashLabel(full),
+      value: node.getAttribute("data-value") ?? full,
+      disabled: disabledMark(target, node.parentElement) || Boolean(treePart(node, ".ud__checkbox-disabled")),
+      leaf: !branch,
+      tree: true
+    });
+  }
+  const leaves = new Set(options.filter((option) => option.leaf && !option.disabled).map((option) => option.full));
+  return options.map((option) => !option.leaf && leaves.has(option.full) ? { ...option, disabled: true } : option);
+}
+
 export function udOptions(popup, h, { emptyPattern = DEFAULT_EMPTY, actionPattern = DEFAULT_ACTION } = {}) {
-  const items = Array.from(popup.querySelectorAll(UD_ITEM)).filter(
+  const rows = Array.from(popup.querySelectorAll(UD_TREE_NODE)).filter(h.visible);
+  if (rows.length) return udTreeOptions(rows, h, emptyPattern, actionPattern);
+  const items = Array.from(popup.querySelectorAll(UD_LIST_ITEM)).filter(
     (node) => h.visible(node) && trim(node.textContent)
   );
   return items
