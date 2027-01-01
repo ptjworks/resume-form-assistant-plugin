@@ -907,6 +907,7 @@
       if (areaName !== "local") {
         return;
       }
+      if (changes.feedbackStateV1) { readFeedbackAgreed(); if (changes.feedbackStateV1.newValue?.consent === false) lastPrivate = null; }
 
       const sidebarStateChange = changes[self.ResumeProSidebarState.STORAGE_KEY];
       if (sidebarStateChange && !state.dragging) {
@@ -2062,13 +2063,31 @@
     };
   }
 
-  function flushPendingAutoReport(target, followOn) {
+  function followOnHidden(target, status, report = null) {
+    if (!target.agreed || !feedbackAgreed) return "";
+    const base = target.hidden || "";
+    if (status !== "ran" && status !== "interrupted") return base;
+    const pos = value => (Number.isInteger(value) && value > 0 ? value : 0);
+    const sup = self.ResumeProFeedback?.privateDeepSupplement?.({
+      fallbackGaveUpKinds: target.live.fallbackGaveUpKinds,
+      ...(report ? { sections: pos(report.sections), preActions: pos(report.preActions), collapsed: pos(report.collapsed) } : {}),
+      ...(report || target.live.fallbackDropped > 0 ? { truncatedControls: pos(report?.truncatedControls) + pos(target.live.fallbackDropped) } : {})
+    }) || "";
+    return sup ? (self.ResumeProFeedback?.appendPrivateBlock?.(base, sup) || base) : base;
+  }
+
+  function flushPendingAutoReport(target, followOn, report = null) {
     if (!target || target.sent) return false;
     target.sent = true;
     clearPendingAutoReportTimers(target);
     if (pendingAutoReport === target) pendingAutoReport = null;
-    const sent = sendAutoFeedback(target.kind, target.reportInput, target.hidden, followOn);
-    if (sent && fillSession === target.session) lastFillReport = sent;
+    const hidden = followOnHidden(target, followOn?.status, report);
+    const sent = sendAutoFeedback(target.kind, target.reportInput, hidden, followOn);
+    if (sent && fillSession === target.session) {
+      lastFillReport = sent;
+      if (!feedbackAgreed) lastPrivate = null;
+      else if (hidden && hidden !== target.hidden) lastPrivate = { input: null, text: hidden };
+    }
     return Boolean(sent);
   }
 
@@ -2084,8 +2103,13 @@
       if (desc?.requestId === target.requestId) report = deepController.report?.() || null;
     }
     const followOn = buildFollowOnData(target, "interrupted", report, fallbackOutcome);
-    const sent = sendAutoFeedback(target.kind, target.reportInput, target.hidden, followOn);
-    if (sent && fillSession === target.session) lastFillReport = sent;
+    const hidden = followOnHidden(target, "interrupted", report);
+    const sent = sendAutoFeedback(target.kind, target.reportInput, hidden, followOn);
+    if (sent && fillSession === target.session) {
+      lastFillReport = sent;
+      if (!feedbackAgreed) lastPrivate = null;
+      else if (hidden && hidden !== target.hidden) lastPrivate = { input: null, text: hidden };
+    }
     return Boolean(sent);
   }
 
@@ -2114,6 +2138,7 @@
       kind,
       reportInput,
       hidden,
+      agreed: feedbackAgreed,
       session,
       href,
       requestId: "",
@@ -2129,6 +2154,8 @@
         fallbackTried: 0,
         fallbackFilled: 0,
         fallbackGaveUp: {},
+        fallbackGaveUpKinds: {},
+        fallbackDropped: 0,
         fillOutcome: "",
         fillStarted: false
       }
@@ -2165,7 +2192,7 @@
     if (report && report.auto !== true) return;
     const phase = desc?.phase || "";
     const status = phase === "completed" || phase === "needs_action" ? "ran" : "interrupted";
-    flushPendingAutoReport(target, buildFollowOnData(target, status, report, phase));
+    flushPendingAutoReport(target, buildFollowOnData(target, status, report, phase), report);
   }
 
   function deepAnalysis() {
@@ -2397,6 +2424,7 @@
       acquire: () => { state.aiBusy = true; state.suggestedView = null; },
       release: () => { state.aiBusy = false; },
       async prepare() {
+        readFeedbackAgreed();
         state.currentStore = await StorageService.getState();
         if (state.desktopMode !== "ready") return { ok: false, error: self.ResumeProResumeData.modeCopy(state.desktopMode).message };
         const template = getActiveTemplate(state.currentStore);
@@ -2485,6 +2513,8 @@
       async fill(options) {
         const live = options?.report?.auto === true && pendingAutoReport && !pendingAutoReport.sent
           && (pendingAutoReport.started || pendingAutoReport.starting) ? pendingAutoReport.live : null;
+        const baseKinds = live ? { ...live.fallbackGaveUpKinds } : null;
+        const mergeKinds = (added) => Object.entries(added || {}).reduce((out, [k, v]) => (Number.isInteger(v) && v > 0 ? { ...out, [k]: (out[k] || 0) + v } : out), { ...baseKinds });
         const finishFill = (res) => {
           if (live && res) {
             if (typeof res.outcome === "string" && res.outcome) live.fillOutcome = res.outcome;
@@ -2494,6 +2524,10 @@
               live.fallbackTried = res.fallbackStats.tried || 0;
               live.fallbackFilled = res.fallbackStats.filled || 0;
               live.fallbackGaveUp = { ...(res.fallbackStats.gaveUp || {}) };
+              live.fallbackGaveUpKinds = mergeKinds(res.fallbackStats.gaveUpKinds);
+            }
+            if (Number.isInteger(res.fallbackDropped) && res.fallbackDropped > 0) {
+              live.fallbackDropped = Math.max(live.fallbackDropped || 0, res.fallbackDropped);
             }
           }
           return res;
@@ -2524,7 +2558,7 @@
         // （刷新后的页面不会主动读桌面），先按 prepare() 刚读到的桌面状态重画，和普通填写的入口一致。
         state.aiBusy = false;
         if (shadowRoot?.querySelector("#resume-pro-template-select")) renderSidebar();
-        return finishFill(await handleAiFillClick({ currentTarget: fillButton }, null, live ? { ...options, followOnLive: live } : options));
+        return finishFill(await handleAiFillClick({ currentTarget: fillButton }, null, live ? { ...options, followOnLive: live, mergeFallbackKinds: mergeKinds } : options));
       },
       onFinish: report => {
         if (report && !report.fillStarted) writeDeepDiagnostics(report);
@@ -4164,6 +4198,9 @@
       const index = indexes.get(context);
       if (index) Object.assign(field, { recordIndex: index, group: binding.group });
     }
+    let cards = 0;
+    for (const context of indexes.keys()) cards += Array.isArray(context.cards) ? context.cards.length : 1;
+    return cards;
   }
 
   // 只在本次填写期间比较网页值，不保存或发送到桌面/AI。
@@ -4254,6 +4291,13 @@
     let fallbackTried = 0;
     let fallbackFilled = 0;
     const fallbackGaveUp = {};
+    const fallbackGaveUpKinds = {};
+    const noteFallbackKind = (kind) => {
+      if (typeof kind === "string" && self.ResumeProControlFallback?.KINDS?.includes(kind)) {
+        fallbackGaveUpKinds[kind] = (fallbackGaveUpKinds[kind] || 0) + 1;
+      }
+    };
+    let viewCards = 0;
     // 等 AI 期间被改过、没有覆盖的字段名；诊断里只记个数。
     const kept = [];
     let diagnostics = {};
@@ -4268,6 +4312,8 @@
       live.fallbackTried = fallbackTried;
       live.fallbackFilled = fallbackFilled;
       live.fallbackGaveUp = { ...fallbackGaveUp };
+      live.fallbackGaveUpKinds = deep?.mergeFallbackKinds ? deep.mergeFallbackKinds(fallbackGaveUpKinds) : { ...fallbackGaveUpKinds };
+      live.fallbackDropped = fallbackDroppedCount;
     };
     const verifiedControls = [];
     const carriedRecipeCandidates = [];
@@ -4378,6 +4424,7 @@
       const describeScan = () => {
         fieldCount = fields.length;
         scanDroppedNodes = scanned.droppedNodes || [];
+        viewCards = Number(scanned.viewCards) || 0;
         // 和页面探测比较、相减的只算顶层的字段：探测只数顶层的自定义控件和只读框（#400 框架里的字段不算）。
         const topFields = fields.filter(field => entryDocument(fieldMap.get(field.fieldId)) === document);
         scannedCustom = topFields.filter(field => ["custom-select", "cascader"].includes(field.controlKind)).length;
@@ -4431,7 +4478,7 @@
         : templateFields;
       const ownBirth = self.ResumeProAIHelpers?.completeBirthDay?.(mergedFields) || { fields: mergedFields, date: "", month: "" };
       const resumeFields = ownBirth.fields;
-      applySingleCardIndexes(scanned, resumeFields);
+      viewCards = Math.max(viewCards, applySingleCardIndexes(scanned, resumeFields) || 0);
       // #429：页面上有问到对方公司的题，才去读这个网站记住的回答，并进资料（本网站回答组，只按题目原样比）。
       // 辅助新增不收起上一轮的保存候选，候选按的那份网站回答也留着用。
       if (!assisted) state.siteAnswers = null;
@@ -4655,6 +4702,7 @@
           } catch { /* optional field details never drop the unfilled entry */ }
           privateEntry = { label, section: fieldSection(element, fieldMeta), kind, reasonCode: reason, nodes: fieldNodes(element),
             ...privateOptions(element, fieldMeta, label, kind, current),
+            ...(current?.domSkeleton ? { domSkeleton: current.domSkeleton } : {}),
             ...(maxLength ? { maxLength } : {}),
             ...(errorTip ? { errorTip, ...(extraValues.length ? { extraValues } : {}) } : {}) };
           privateUnfilled.push(privateEntry);
@@ -4816,6 +4864,7 @@
             if (item.fromFallback) {
               fallbackFilled = Math.max(0, fallbackFilled - 1);
               fallbackGaveUp.verify_failed = (fallbackGaveUp.verify_failed || 0) + 1;
+              if (item.fallbackKind) noteFallbackKind(item.fallbackKind);
             }
             if (item.element.kind === 'element' && dayDefaultedControls.has(item.element.element)) dayDefaulted -= 1;
             rememberLeftover(item.element, checked);
@@ -5754,11 +5803,12 @@
         const fallbackSettled = new Set();
         for (const item of fallbackQueue) item.fbOrigin = item;
         fallbackTried = fallbackQueue.length;
-        const markFallbackGiveUp = (item, reason) => {
+        const markFallbackGiveUp = (item, reason, kind = item?.step2?.kind || item?.step1?.kind) => {
           const origin = item?.fbOrigin || item;
           if (!origin || fallbackSettled.has(origin)) return;
           fallbackSettled.add(origin);
           fallbackGaveUp[reason] = (fallbackGaveUp[reason] || 0) + 1;
+          noteFallbackKind(kind);
           syncFollowOnLive();
         };
         const classifyFallbackOperateReason = (reason) => {
@@ -5874,15 +5924,15 @@
                   if (!p) continue;
                   const step1 = fb.applyForbidden(reply1.answers[p.id], p.outline1.forbidden);
                   if (!step1?.valid) {
-                    markFallbackGiveUp(p, "invalid_answer");
+                    markFallbackGiveUp(p, "invalid_answer", step1?.kind);
                     continue;
                   }
                   if (step1.forbiddenPick) {
-                    markFallbackGiveUp(p, "forbidden_pick");
+                    markFallbackGiveUp(p, "forbidden_pick", step1.kind);
                     continue;
                   }
                   if (step1.giveUp) {
-                    markFallbackGiveUp(p, "model_give_up");
+                    markFallbackGiveUp(p, "model_give_up", step1.kind);
                     continue;
                   }
                   if (!fb.canOpenFromStep1(step1, p.outline1, p.url)) {
@@ -5890,7 +5940,7 @@
                     const inEl = step1.input ? p.outline1?.elements?.get(step1.input) : null;
                     const hitForbidden = Boolean((trigEl && fb.forbiddenReason?.(trigEl, p.url))
                       || (inEl && fb.forbiddenReason?.(inEl, p.url)));
-                    markFallbackGiveUp(p, hitForbidden ? "forbidden_pick" : "open_failed");
+                    markFallbackGiveUp(p, hitForbidden ? "forbidden_pick" : "open_failed", step1.kind);
                     continue;
                   }
                   survivors.push({ ...p, step1 });
@@ -6029,9 +6079,10 @@
                         continue;
                       }
                       const step2 = fb.applyForbidden(reply2.answers[p.id], p.outline2.forbidden);
+                      const fbKind = step2?.kind || p.step1?.kind;
                       if (!step2?.valid || step2.giveUp || step2.forbiddenPick) {
                         if (!multi) await p.opened?.dismiss?.();
-                        markFallbackGiveUp(p, !step2?.valid ? "invalid_answer" : step2.forbiddenPick ? "forbidden_pick" : "model_give_up");
+                        markFallbackGiveUp(p, !step2?.valid ? "invalid_answer" : step2.forbiddenPick ? "forbidden_pick" : "model_give_up", fbKind);
                         continue;
                       }
                       // #677 CodeRabbit 1：最终写入前再过一次 recordFailure()。
@@ -6042,7 +6093,7 @@
                           p.controlEntry.reasonCode = preWriteErr;
                           p.controlEntry.reason = TEXT_FILL_FAILURE_LABELS[preWriteErr] || p.controlEntry.reason;
                         }
-                        markFallbackGiveUp(p, "state_changed");
+                        markFallbackGiveUp(p, "state_changed", fbKind);
                         continue;
                       }
                       const expectedSnap = p.approvedAfterOpen !== undefined ? p.approvedAfterOpen : approvedValues.get(p.element);
@@ -6061,7 +6112,7 @@
                             || (!multi && dismissRes?.restored === false && !dismissRes?.skippedUserEdit))) {
                           markProbeRestoreFailed(p);
                         }
-                        markFallbackGiveUp(p, "cancelled");
+                        markFallbackGiveUp(p, "cancelled", fbKind);
                         break;
                       }
                       if (res?.ok) {
@@ -6099,12 +6150,12 @@
                         }) : null;
                         verifiedControls.push({
                           element: p.element, fieldMeta: p.fieldMeta, value: p.match.value, after: fillValueSnapshot(p.element),
-                          isNew: newFieldIds.has(p.match.fieldId), fieldId: p.match.fieldId, fromFallback: true,
+                          isNew: newFieldIds.has(p.match.fieldId), fieldId: p.match.fieldId, fromFallback: true, fallbackKind: fbKind || "",
                           ...(op ? { fallbackOp: { deepRef: p.element.deepRef, op } } : {})
                         });
                         highlightFilledField(p.element, p.match.value);
                       } else {
-                        markFallbackGiveUp(p, classifyFallbackOperateReason(res?.reason));
+                        markFallbackGiveUp(p, classifyFallbackOperateReason(res?.reason), fbKind);
                         const dismissRes = !multi ? await p.opened?.dismiss?.(res?.reason || "") : null;
                         const unrecovered = !p.userEdited && Boolean(
                           res?.observed?.unrecoveredWrite
@@ -6378,9 +6429,15 @@
       // 拼成文字（要遍历整页做大纲）留到用得上时：开启了自动报告、这次要发的时候（放开忙碌状态之后），或手动反馈预览的时候。
       // 关闭自动报告时，自动报告和手动反馈都不带私有层：页面元素和资料值不留到下一次填写。
       const includeDropped = Boolean(scanDroppedNodes.length && (verdict.category !== "none" || hinted || fieldCount === 0));
-      lastPrivate = feedbackAgreed && (privateUnfilled.length || aiMisses.length || includeDropped || scanFault?.message)
+      const deepSupplement = deep ? {
+        fallbackGaveUpKinds: { ...fallbackGaveUpKinds },
+        ...(deep.report ? { sections: Number(deep.report.sections) || 0, preActions: Number(deep.report.preActions) || 0, collapsed: Number(deep.report.collapsed) || 0 } : {}),
+        truncatedControls: (Number(deep.report?.truncatedControls) || 0) + fallbackDroppedCount
+      } : null;
+      const hasDeepSupp = Boolean(deepSupplement && (Object.keys(fallbackGaveUpKinds).length || deepSupplement.sections || deepSupplement.preActions || deepSupplement.collapsed || deepSupplement.truncatedControls));
+      lastPrivate = feedbackAgreed && (privateUnfilled.length || aiMisses.length || includeDropped || scanFault?.message || hasDeepSupp)
         ? { input: { unfilled: privateUnfilled, missed: aiMisses, dropped: includeDropped ? scanDroppedNodes : [], fault: scanFault,
-            values: privateValues || redactionValues(activeTemplate, profileFields) },
+            values: privateValues || redactionValues(activeTemplate, profileFields), viewCards, deepSupplement },
           text: null } : null;
       const privateHolder = lastPrivate;
       // Feedback cannot delay filling, archiving or releasing the busy state.
@@ -6452,7 +6509,7 @@
       }，没有交给 AI 识别。` : "";
     return { outcome, filledCount, unconfirmedCount, unfilledCount: unfilledLabels.length, error: failure, overwriteDeclined,
       fieldCount: fieldCount + grown.found, calls: Number(diagnostics.calls) || 0, budgetExhausted: Boolean(diagnostics.budgetExhausted),
-      ...(fallbackTried ? { fallbackStats: { tried: fallbackTried, filled: fallbackFilled, gaveUp: { ...fallbackGaveUp } } } : {}),
+      ...(fallbackTried ? { fallbackStats: { tried: fallbackTried, filled: fallbackFilled, gaveUp: { ...fallbackGaveUp }, gaveUpKinds: { ...fallbackGaveUpKinds } } } : {}),
       ...(fallbackOps.length ? { fallbackOps } : {}),
       ...(fallbackDroppedCount ? { fallbackDropped: fallbackDroppedCount, fallbackNote } : {}) };
   }
@@ -6579,34 +6636,46 @@
   // #497 私有诊断：题目原文、分组标题、选项列表、出错字段附近的页面大纲、扫描出错的原文。都过深度分析发送前的那套脱敏
   // （page-outline.js：手机号、邮箱、证件号、网址、凭据和资料里有的文字换成「〔内容〕」，密码、验证码类的控件跳过）。
   // 选项不按资料值藏：藏起来的那一项就是要选的那一项，只挡手机号、证件号、网址这类。不收字段值，也不标出想选的是哪一项。
-  function buildPrivateReport({ unfilled, missed, dropped = [], fault, values }) {
+  function buildPrivateReport({ unfilled, missed, dropped = [], fault, values, viewCards = 0, deepSupplement = null }) {
     const feedback = self.ResumeProFeedback;
     const outline = self.ResumeProPageOutline;
     if (!feedback?.privateReport || !outline?.createRedactor) return "";
     const redact = outline.createRedactor(values || []);
     const plain = outline.createRedactor([]);
-    const field = item => {
-      const tipRedact = item.extraValues?.length ? outline.createRedactor([...(values || []), ...item.extraValues]) : redact;
+    const excludeSidebar = element => Boolean(element.closest?.(`#${SIDEBAR_ID}`));
+    const domSkel = self.ResumeProControls?.domSkeleton;
+    const field = (item, includeSkeleton = false) => {
+      const skelValues = item.extraValues?.length ? [...(values || []), ...item.extraValues] : (values || []);
+      const tipRedact = item.extraValues?.length ? outline.createRedactor(skelValues) : redact;
+      let controlSkeleton = includeSkeleton ? (item.domSkeleton?.control || "") : "";
+      if (includeSkeleton && !controlSkeleton && domSkel?.serializeDomSkeleton && item.nodes?.[0]?.isConnected) {
+        try { controlSkeleton = domSkel.serializeDomSkeleton(item.nodes[0], { exclude: excludeSidebar, maxBytes: 600 }); } catch { controlSkeleton = ""; }
+      }
+      if (controlSkeleton && domSkel?.redactSkeleton) controlSkeleton = domSkel.redactSkeleton(controlSkeleton, skelValues);
+      let popupSkeleton = includeSkeleton ? (item.domSkeleton?.popup || "") : "";
+      if (popupSkeleton && domSkel?.redactSkeleton) popupSkeleton = domSkel.redactSkeleton(popupSkeleton, skelValues);
       return { label: redact(item.label, 80), section: redact(item.section, 40), kind: item.kind, reasonCode: item.reasonCode,
         ...(typeof item.inResume === "boolean" ? { inResume: item.inResume } : {}),
         ...(item.options ? { options: item.options.map(text => plain(text, 20)).filter(Boolean), optionTotal: item.optionTotal } : {}),
         ...(item.missReason ? { missReason: item.missReason } : {}),
         ...(item.maxLength ? { maxLength: item.maxLength } : {}),
-        ...(item.errorTip ? { errorTip: tipRedact(item.errorTip, 80) } : {}) };
+        ...(item.errorTip ? { errorTip: tipRedact(item.errorTip, 80) } : {}),
+        ...(controlSkeleton ? { controlSkeleton } : {}),
+        ...(popupSkeleton ? { popupSkeleton } : {}) };
     };
     const nodes = [...unfilled, ...missed].flatMap(item => item.nodes || []).concat(Array.isArray(dropped) ? dropped : []);
     let page = "";
     if (nodes.length && outline.excerpt) {
       try {
         page = outline.excerpt(document, nodes, { resumeValues: values || [], isVisible: isVisibleInOwnDocument,
-          exclude: element => Boolean(element.closest?.(`#${SIDEBAR_ID}`)), fieldScan: self.ResumeProFieldScan });
+          exclude: excludeSidebar, fieldScan: self.ResumeProFieldScan });
       } catch {
         page = "";
       }
     }
     // fault 是 reportError 经 feedback-core exception() 得到的：message 已经只剩代码的英文报错（codeMessage），这里再按资料值脱敏。
     const exception = fault?.message ? { name: fault.name, message: redact(fault.message, 500) } : null;
-    return feedback.privateReport({ unfilled: unfilled.map(field), missed: missed.map(field), outline: page, exception });
+    return feedback.privateReport({ unfilled: unfilled.map(item => field(item, true)), missed: missed.map(item => field(item, false)), outline: page, exception, viewCards, deepSupplement });
   }
 
   // fill-probe.js 只读页面结构，给诊断和空页面提示用；它缺席或出错都不能影响填写。
@@ -6805,7 +6874,10 @@
     const keep = Boolean(base);
     if (!keep) {
       lastFillReport = "";
-      lastPrivate = null;
+      const pos = v => (Number.isInteger(v) && v > 0 ? v : 0);
+      const hasDeep = report.mode === "analyze" && (pos(report.sections) || pos(report.preActions) || pos(report.collapsed) || pos(report.truncatedControls));
+      const hidden = feedbackAgreed && hasDeep ? self.ResumeProFeedback?.privateReport?.({ deepSupplement: { sections: pos(report.sections), preActions: pos(report.preActions), collapsed: pos(report.collapsed), truncatedControls: pos(report.truncatedControls) } }) : "";
+      lastPrivate = hidden ? { input: null, text: hidden } : null;
     }
     if (!panel || !text) return;
     const code = /^(?:[a-z_]{1,32}|http_\d{3})$/.test(report.errorCode || "") ? report.errorCode : "";
@@ -6913,8 +6985,12 @@
     }
 
     // fault：逐项跳过时第一个出错的原因（#408），只给一键填写上报用，不进诊断。unreadable：有文档的控件一个都没读出来。
+    const viewCards = scans.reduce((sum, { scan }) => {
+      for (const ctx of scan.viewCards?.values?.() || []) sum += Array.isArray(ctx?.cards) ? ctx.cards.length : 1;
+      return sum;
+    }, 0);
     return { fields, fieldMap, stats: scanStats(scans, fields.length), fault: scans.find(({ scan }) => scan.fault)?.scan.fault || null,
-      unreadable: scans.some(({ scan }) => scan.unreadable),
+      unreadable: scans.some(({ scan }) => scan.unreadable), viewCards,
       droppedNodes: scans.flatMap(({ scan }) => scan.droppedNodes || []).slice(0, 15) };
   }
 
@@ -8834,7 +8910,7 @@
       getSettleMs: () => textCommitWaitMs <= 0 ? 0 : 250,
       getDateDebounceMs: () => dateDebounceWaitMs !== null ? dateDebounceWaitMs : (textCommitWaitMs <= 0 ? 0 : undefined)
     });
-    return controlOperator.operate(target, value, options);
+    return controlOperator.operate(target, value, { captureSkeleton: Boolean(feedbackAgreed), ...options });
   }
 
   // #269 资料只有年月、日历要选到日时按 1 日填写：记下来，结果里写明。

@@ -542,7 +542,7 @@
       state.progress = null;
       state.result = null;
       state.report = { mode, outlineChars: 0, parts: 0, analysedParts: 0, truncated: false, truncatedControls: 0, clippedControls: 0, collapsed: 0, reusedParts: 0,
-        specFields: 0, usedFields: 0, overridden: 0, validation: "", tierUsed: "", calls: 0, analysisCalls: 0, limit: MAX_CALLS,
+        sections: 0, preActions: 0, specFields: 0, usedFields: 0, overridden: 0, validation: "", tierUsed: "", calls: 0, analysisCalls: 0, limit: MAX_CALLS,
         budgetExhausted: false, budgetShort: false, errorCode: "", rounds: 0, actions: null, recipe: null, auto: run.auto === true, keptFilled: 0 };
       deps.acquire?.();
       return run;
@@ -762,6 +762,8 @@
       // 分析阶段用掉的次数单独记：填写阶段的诊断用「分析次数 + 匹配次数」算总数。
       report.analysisCalls = run.budget.used();
       report.validation = "通过";
+      report.sections = Math.max(report.sections, count(merged.sections.length));
+      report.preActions = Math.max(report.preActions, count(merged.preActions.length));
       report.specFields = merged.fields.length;
       report.controlKinds = merged.fields.reduce((counts, field) => ({ ...counts, [field.control]: (counts[field.control] || 0) + 1 }), {});
       return { merged, outline, specs };

@@ -1421,3 +1421,625 @@ test("#746 去重键不变：relay dedupeKey（v3 / v2）和本地每日去重�
   assert.equal(calls.length, 1);
   assert.match(calls[0].user_description, /^ai_miss_reasons: unanswered=3$/m);
 });
+
+// =========================================================================
+// 私有层结构诊断升级：DOM 结构骨架、view_cards、fallback_give_up_kinds 与深度结构计数
+// =========================================================================
+
+test("Element UI 2 空结果与自定义列表弹层失败时，私有层捕获脱敏 control_skeleton 与 popup_skeleton，公开层零泄露；关闭报告时不生成", async (t) => {
+  const buildElementPage = (agreed, mode) => {
+    const body = `<form><h3>教育经历</h3>
+      <div class="el-form-item">
+        <label class="el-form-item__label">专业名称</label>
+        <div class="el-form-item__content">
+          <div class="el-select user_13800138000 user-AliceExample" data-secret="tok_xyz987">
+            <div class="el-input el-input--suffix">
+              <input type="text" readonly autocomplete="off" placeholder="请选择专业" class="el-input__inner" id="major-input-13800138000">
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="el-form-item">
+        <label class="el-form-item__label">姓名</label>
+        <div class="el-form-item__content"><input id="name" value=""></div>
+      </div>
+    </form>`;
+    return page(t, {
+      body,
+      agreed,
+      resume: { 姓名: "测试用户", 英文名: "AliceExample", 专业: "量子信息科学" },
+      setup: (w) => {
+        const doc = w.document;
+        const origVisible = w.Element.prototype.getBoundingClientRect;
+        const hiddenByStyle = (el) => {
+          for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+            if (cur.hidden || cur.style?.display === "none") return true;
+          }
+          return false;
+        };
+        const emptyRect = { top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() { return this; } };
+        w.Element.prototype.getBoundingClientRect = function () {
+          return hiddenByStyle(this) ? emptyRect : origVisible.call(this);
+        };
+        w.Element.prototype.getClientRects = function () {
+          return hiddenByStyle(this) ? [] : [origVisible.call(this)];
+        };
+
+        const dropdown = doc.createElement("div");
+        dropdown.className = "el-select-dropdown el-popper pop-AliceExample css-a1b2c3d4e5f6";
+        dropdown.setAttribute("data-owner-phone", "13800138000");
+        dropdown.style.display = "none";
+        if (mode === "empty") {
+          dropdown.innerHTML =
+            `<div class="el-scrollbar" style="display:none"><div class="el-select-dropdown__wrap"><ul class="el-select-dropdown__list"></ul></div></div>`
+            + `<p class="el-select-dropdown__empty">无匹配数据</p>`;
+        } else {
+          dropdown.innerHTML =
+            `<div class="el-scrollbar"><div class="el-select-dropdown__wrap">`
+            + `<ul class="el-select-dropdown__list">`
+            + Array.from({ length: 12 }, (_, i) => `<li class="custom-item"><span>虚构其他专业${i}</span></li>`).join("")
+            + `</ul></div></div>`;
+        }
+        doc.body.append(dropdown);
+
+        const trigger = doc.querySelector(".el-input");
+        const input = doc.querySelector(".el-input__inner");
+        trigger.addEventListener("click", () => {
+          dropdown.style.display = "";
+          input.readOnly = false;
+        });
+        input.addEventListener("keydown", (ev) => {
+          if (ev.key === "Escape") dropdown.style.display = "none";
+        });
+      },
+      ai: (message, ids) => ({
+        success: true,
+        matches: [
+          { fieldId: ids["姓名"], value: "测试用户" },
+          { fieldId: ids["专业名称"], value: "量子信息科学" }
+        ].filter((m) => m.fieldId),
+        diagnostics: { ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 2, promptBytes: 400, apiMs: 200, errorCode: "none" }
+      })
+    });
+  };
+
+  // 1) Element UI 2 empty notice popup captured before finally dismisses it
+  const pEmpty = buildElementPage(true, "empty");
+  await pEmpty.run();
+  const emptyReport = pEmpty.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(emptyReport?.private, "expected private report on failed Element UI dropdown");
+  const sentEmpty = await send(emptyReport);
+  assert.match(sentEmpty.private_diagnostics, /^control_skeleton:\n  div\.el-select\n    div\.el-input\.el-input--suffix\n      input\.el-input__inner\[type=text\]/m);
+  assert.match(sentEmpty.private_diagnostics, /^popup_skeleton:\n  div\.el-select-dropdown\.el-popper[\s\S]*p\.el-select-dropdown__empty \[state:empty\]$/m);
+  for (const leak of ["control_skeleton", "popup_skeleton", "el-select-dropdown__empty", "[state:empty]", "tok_xyz987", "13800138000"]) {
+    assert.ok(!sentEmpty.user_description.includes(leak), `public report must not contain ${leak}`);
+  }
+  for (const secret of ["tok_xyz987", "13800138000", "css-a1b2c3d4e5f6", "user_13800138000", "AliceExample", "user-AliceExample", "pop-AliceExample", "major-input", "无匹配数据", "测试用户", "量子信息科学"]) {
+    assert.ok(!sentEmpty.private_diagnostics.includes(secret), `private skeleton must not leak ${secret}`);
+  }
+
+  // 2) Element UI 2 custom list items collapsed to (×many) with zero option count
+  const pList = buildElementPage(true, "list");
+  await pList.run();
+  const listReport = pList.reports.find((entry) => entry.kind === "fill_partial");
+  const sentList = await send(listReport);
+  assert.match(sentList.private_diagnostics, /^popup_skeleton:\n  div\.el-select-dropdown\.el-popper[\s\S]*          li\.custom-item \(×many\)\n            span \[text\]/m);
+  assert.doesNotMatch(sentList.private_diagnostics, /×12|×\d+/);
+  assert.ok(!sentList.user_description.includes("popup_skeleton"));
+
+  // 3) agreed: false -> zero private diagnostics or skeletons generated/sent (even inside custom-controls)
+  const pOff = buildElementPage(false, "empty");
+  const observedShapes = [];
+  const origCreate = pOff.w.ResumeProControls.create;
+  pOff.w.ResumeProControls.create = (...args) => {
+    const inst = origCreate(...args);
+    const origOperate = inst.operate;
+    inst.operate = async (...opArgs) => {
+      const res = await origOperate(...opArgs);
+      if (res?.observed?.shape) observedShapes.push(res.observed.shape);
+      return res;
+    };
+    return inst;
+  };
+  await pOff.run();
+  const offReport = pOff.reports.find((entry) => entry.kind === "fill_partial");
+  assert.ok(offReport);
+  assert.equal(offReport.private, undefined);
+  assert.ok(observedShapes.length > 0, "expected custom control operation to record shape");
+  assert.ok(observedShapes.every((s) => s.domSkeleton === undefined), "agreed=false must not capture domSkeleton");
+});
+
+test("单卡编辑页存在已保存展示卡片时，私有层输出纯整数 [页面补充] view_cards，零卡片正文泄露；公开层和关闭状态均不带", async (t) => {
+  const cardSecret = "虚构卡片机密标记_13800138000";
+  const body = `<form><section><h2>教育经历</h2>
+    <div class="record"><div class="summary"><h3>清河大学 | 本科 | 2019.09-2023.06 | ${cardSecret}</h3><button type="button">编辑</button></div></div>
+    <div class="record"><div class="summary"><h3>白沙大学 | 硕士 | 2023.09-2026.06 | 另一条虚构卡片</h3><button type="button">编辑</button></div></div>
+    <div class="edit-card">
+      <div class="form-item"><label>学校名称</label><input id="school"></div>
+      <div class="form-item"><label>学历</label><input id="degree"></div>
+      <div class="form-item"><label>专业</label><input id="major"></div>
+      <div class="form-item"><label>开始日期</label><input id="start" type="month"></div>
+      <div class="form-item"><label>结束日期</label><input id="end" type="month"></div>
+    </div>
+  </section></form>`;
+  const groups = [{
+    name: "教育经历",
+    fields: [
+      { key: "教育经历1-学校", value: "清河大学" },
+      { key: "教育经历1-学历", value: "本科" },
+      { key: "教育经历2-学校", value: "白沙大学" },
+      { key: "教育经历2-学历", value: "硕士" },
+      { key: "教育经历3-学校", value: "云海大学" },
+      { key: "教育经历3-学历", value: "博士" },
+      { key: "教育经历3-专业", value: "软件工程" },
+      { key: "教育经历3-开始时间", value: "二零二六年九月" }
+    ]
+  }];
+  const runCase = async (agreed) => {
+    const p = page(t, {
+      body,
+      groups,
+      agreed,
+      ai: (message, ids) => ({
+        success: true,
+        matches: [
+          { fieldId: ids["学校名称"], value: "云海大学" },
+          { fieldId: ids["开始日期"], value: "", blocked: "invalid_date" }
+        ].filter((m) => m.fieldId),
+        diagnostics: { ruleMatches: 0, aiFields: message.formFields.length, aiMatches: 2, promptBytes: 500, apiMs: 200, errorCode: "none" }
+      })
+    });
+    await p.run();
+    return p.reports.find((entry) => entry.kind === "fill_partial" || entry.kind === "fill_failed");
+  };
+
+  const report = await runCase(true);
+  assert.ok(report?.private);
+  const sent = await send(report);
+  assert.match(sent.private_diagnostics, /^\[页面补充\]\nview_cards: 2$/m);
+  for (const leak of [cardSecret, "清河大学", "白沙大学", "另一条虚构卡片", "云海大学"]) {
+    assert.ok(!sent.private_diagnostics.includes(leak), `private layer must not leak view-card text "${leak}"`);
+    assert.ok(!sent.user_description.includes(leak), `public layer must not leak view-card text "${leak}"`);
+  }
+  assert.ok(!sent.user_description.includes("view_cards"), "public layer must not contain view_cards");
+
+  const optedOut = await runCase(false);
+  assert.ok(optedOut);
+  assert.equal(optedOut.private, undefined);
+});
+
+test("自动接着深度分析与独立深度填写的私有层记录 [深度补充]（fallback_give_up_kinds 与纯数字结构计数），公开层零泄露且不超 16384 字节", async (t) => {
+  // 1) Unit & boundary checks for privateDeepSupplement / appendPrivateBlock / cleanSkeleton / privateLayer
+  const hugeOutline = Array.from({ length: 120 }, (_, i) => `  e${i + 1} input[text] ← 题目编号${i + 1}`).join("\n");
+  const basePrivate = core.privateReport({
+    unfilled: Array.from({ length: 8 }, (_, i) => ({
+      label: `未填项${i + 1}`,
+      section: "基本信息",
+      kind: "专业",
+      reasonCode: "no_option_match",
+      controlSkeleton: "div.custom-select\n  input[type=text][readonly]\n<script>evil()</script>\ninput[value=张三]\ndiv.user_13800138000",
+      popupSkeleton: "div.popup-panel[role=listbox]\n  li.opt-item (×many)\n    span [text]\n  li.opt-item (×12)"
+    })),
+    outline: hugeOutline,
+    meta: { viewCards: 3 }
+  });
+  assert.ok(basePrivate.includes("div.custom-select"));
+  assert.ok(basePrivate.includes("li.opt-item (×many)"));
+  for (const bad of ["<script>", "evil()", "value=张三", "13800138000", "×12"]) {
+    assert.ok(!basePrivate.includes(bad), `forged skeleton line leaked: ${bad}`);
+  }
+  assert.match(basePrivate, /^\[页面补充\]\nview_cards: 3$/m);
+
+  // Near-16384-byte existing hidden report: appendPrivateBlock trims existing tail at newline and preserves [深度补充] within 16384 UTF-8 bytes
+  const nearMax = `${core.PRIVATE_HEADER}\n[页面大纲]\n${Array.from({ length: 300 }, (_, i) => `  e${i} input[text] ← 占位字段描述文本信息`).join("\n")}`;
+  const trimmedNearMax = core.utf8Cut(nearMax, core.PRIVATE_BYTES - 10);
+  const deepBlock = core.privateDeepSupplement({
+    fallbackGaveUpKinds: { "site-dialog": 1, unknown: 2, "forged-kind": 9, 张三: 1 },
+    sections: 2,
+    preActions: 1,
+    collapsed: 3,
+    truncatedControls: 4
+  });
+  assert.equal(
+    deepBlock,
+    "[深度补充]\nfallback_give_up_kinds: site-dialog=1,unknown=2\nsections: 2\npre_actions: 1\ncollapsed: 3\ntruncated_controls: 4"
+  );
+  const combined = core.appendPrivateBlock(trimmedNearMax, deepBlock);
+  assert.ok(core.utf8Length(combined) <= core.PRIVATE_BYTES, `utf8=${core.utf8Length(combined)}`);
+  assert.ok(combined.endsWith(deepBlock), "appended [深度补充] must survive 16384-byte budget trimming");
+  const doubleChecked = core.privateLayer(combined);
+  assert.ok(core.utf8Length(doubleChecked) <= core.PRIVATE_BYTES);
+  assert.ok(doubleChecked.includes("[深度补充]\nfallback_give_up_kinds: site-dialog=1,unknown=2"));
+  assert.ok(!doubleChecked.includes("forged-kind") && !doubleChecked.includes("张三"));
+
+  // 2) End-to-end follow-on deep analysis through runOneClickFill -> flushPendingAutoReport
+  const dom = new JSDOM(
+    `<!doctype html><html><head><title>校招申请</title></head><body>
+      <form class="apply-form">
+        <section>
+          <h3>教育经历</h3>
+          <div class="row"><label>姓名</label><input id="name-in" type="text"></div>
+          <div class="row"><label>最高学历</label><div class="c_box"><input id="edu-in" type="text" readonly placeholder="请选择"><span class="c_trig_edu">▼</span></div></div>
+          <div class="row"><label>民族</label><div class="c_box"><input id="nation-in" type="text" readonly placeholder="请选择"><span class="c_trig_nation">▼</span></div></div>
+          <button type="button" id="add-edu">添加教育经历</button>
+        </section>
+      </form>
+    </body></html>`,
+    { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/apply" }
+  );
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  w.TextEncoder = TextEncoder;
+  w.CSSStyleSheet = class { replaceSync() {} };
+  w.fetch = async () => ({ ok: true, status: 200, text: async () => "" });
+  w.confirm = () => true;
+  w.__RESUME_PRO_TEST__ = true;
+
+  const sentMsgs = [];
+  const listeners = [];
+  const template = {
+    id: "t1",
+    name: "虚构模板",
+    groups: [{
+      name: "基本信息",
+      fields: [
+        { key: "姓名", value: "测试用户" },
+        { key: "最高学历", value: "硕士" },
+        { key: "民族", value: "回族" }
+      ]
+    }]
+  };
+  const desktopData = {
+    templates: [{ id: "t1", name: "虚构模板", fieldCount: 3 }],
+    activeTemplate: template,
+    profile: { values: {}, family: [], custom: [] },
+    profileRevision: 0
+  };
+  const storageData = {
+    deepAnalysisConsent: { version: 2, auto: true },
+    feedbackStateV1: { consent: true }
+  };
+  const fullAnswer = (fields) => ({
+    kind: null, family: null, trigger: null, input: null, popup: null, option: null, confirm: null, display: null, dateMethod: null, giveUp: false,
+    ...fields
+  });
+  w.chrome = {
+    runtime: {
+      id: "test-extension",
+      getURL: (file) => ORIGIN + file,
+      getManifest: () => ({ version: "0.5.2" }),
+      onMessage: { addListener: (fn) => listeners.push(fn) },
+      sendMessage: async (message) => {
+        sentMsgs.push(JSON.parse(JSON.stringify(message)));
+        if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data: desktopData };
+        if (message.type === "STORE_REVIEW_FILL_COMPLETED") return { due: false };
+        if (message.type === "AI_SEND_VALUES_STATUS") return { ok: true, enabled: false };
+        if (message.type === "ENSURE_AI_HOST" || message.type === "AI_HOST_READY") return { ready: true };
+        if (message.type?.startsWith("RECIPE_")) return { ok: true };
+        if (message.type === "AI_ANALYZE_PAGE") {
+          const refs = message.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+          const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+          return {
+            success: true,
+            tierUsed: "strong",
+            spec: {
+              pageState: "editing",
+              sections: [{ domain: "education", addRef: refOf("添加教育经历"), rowRefs: [refOf("最高学历")].filter(Boolean) }],
+              fields: [
+                { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+                { ref: refOf("最高学历"), label: "最高学历", group: "教育经历", control: "custom-select" },
+                { ref: refOf("民族"), label: "民族", group: "基本信息", control: "custom-select" }
+              ].filter((f) => f.ref)
+            }
+          };
+        }
+        if (message.type === "AI_FILL") {
+          const vals = { 姓名: "测试用户", 最高学历: "硕士", 民族: "回族" };
+          return {
+            success: true,
+            matches: message.formFields.map((f) => ({ fieldId: f.fieldId, value: vals[f.label] || "" })).filter((m) => m.value),
+            diagnostics: {
+              ruleMatches: 0, aiFields: message.formFields.length, aiMatches: message.formFields.length,
+              calls: 1, requests: 1, promptBytes: 240, errorCode: "none",
+              ...(message.tier === "strong" ? { tierRequested: "strong", tierUsed: "strong" } : {})
+            }
+          };
+        }
+        if (message.type === "AI_CONTROL_FALLBACK") {
+          const answers = {};
+          for (const item of message.items) {
+            if (item.outline.includes("c_trig_edu")) {
+              answers[item.id] = { valid: true, ...fullAnswer({ kind: "site-dialog", giveUp: true }) };
+            } else {
+              answers[item.id] = { valid: true, ...fullAnswer({ kind: "unknown", giveUp: true }) };
+            }
+          }
+          return { success: true, answers, tierUsed: "strong" };
+        }
+        return {};
+      }
+    },
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          (Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))])
+        ),
+        set: async () => {}
+      },
+      onChanged: { addListener() {} }
+    }
+  };
+  loadExtensionScripts(dom, { exclude: ["webmail.js"], prefixOrigin: ORIGIN });
+  w.ResumeProHighlightTest.setTextCommitWaitMs(0);
+
+  // Two readonly inputs that reject direct writes so fallback triggers in auto follow-on deep analysis
+  for (const id of ["edu-in", "nation-in"]) {
+    const input = w.document.getElementById(id);
+    const revert = () => { if (input.value !== "") input.value = ""; };
+    input.addEventListener("input", revert);
+    input.addEventListener("change", revert);
+  }
+  await new Promise((r) => setTimeout(r, 25));
+  await w.ResumeProHighlightTest.runOneClickFill({ currentTarget: w.document.createElement("button") });
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline && !sentMsgs.some((m) => m.type === "FEEDBACK_AUTO" && m.report?.kind === "fill_partial")) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+
+  const autoMsg = sentMsgs.find((m) => m.type === "FEEDBACK_AUTO" && m.report?.kind === "fill_partial");
+  assert.ok(autoMsg?.report, "expected follow-on automatic feedback report");
+  const sent = await send(autoMsg.report);
+  assert.match(
+    sent.private_diagnostics,
+    /^\[深度补充\]\nfallback_give_up_kinds: site-dialog=1,unknown=1\nsections: 1\npre_actions: 0\ncollapsed: 0\ntruncated_controls: 0$/m
+  );
+  assert.ok(core.utf8Length(sent.private_diagnostics) <= core.PRIVATE_BYTES);
+  for (const leak of ["[深度补充]", "fallback_give_up_kinds", "site-dialog", "truncated_controls", "pre_actions"]) {
+    assert.ok(!sent.user_description.includes(leak), `public layer must not contain ${leak}`);
+  }
+
+  // 3) Standalone deep-fill manual feedback preview also carries [深度补充] when agreed=true, and omits it when agreed=false
+  const panelStatus = () => new Promise((resolve) => {
+    listeners[0]({ type: "RESUME_PANEL_STATUS" }, { id: "test-extension" }, (reply) => resolve(reply));
+  });
+  const manualAfterDeep = await panelStatus();
+  assert.match(
+    manualAfterDeep?.privateReport || "",
+    /^\[深度补充\]\nfallback_give_up_kinds: site-dialog=1,unknown=1\nsections: 1\npre_actions: 0\ncollapsed: 0\ntruncated_controls: 0$/m
+  );
+});
+
+test("独立深度分析在进入填写前结束（writeDeepDiagnostics）：同意时保留 [深度补充]，关闭时不生成", async (t) => {
+  const runPreFillDeep = async (agreed) => {
+    const dom = new JSDOM(
+      `<!doctype html><html><head><title>校招申请</title></head><body>
+        <main class="view-page">
+          <section>
+            <h3>教育经历</h3>
+            <p>当前为查看状态</p>
+            <a href="https://demo.jobs.example.test/campus/edit" id="edit-link">编辑</a>
+            <button type="button" id="add-edu">添加教育经历</button>
+          </section>
+        </main>
+      </body></html>`,
+      { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/view" }
+    );
+    const w = dom.window;
+    t.after(() => w.close());
+    layout(w);
+    w.TextEncoder = TextEncoder;
+    w.CSSStyleSheet = class { replaceSync() {} };
+    w.fetch = async () => ({ ok: true, status: 200, text: async () => "" });
+    w.confirm = () => true;
+    w.__RESUME_PRO_TEST__ = true;
+
+    const listeners = [];
+    const storageData = {
+      deepAnalysisConsent: { version: 2, auto: true },
+      feedbackStateV1: { consent: agreed }
+    };
+    const desktopData = {
+      templates: [{ id: "t1", name: "虚构模板", fieldCount: 1 }],
+      activeTemplate: { id: "t1", name: "虚构模板", groups: [{ name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }] }] },
+      profile: { values: {}, family: [], custom: [] },
+      profileRevision: 0
+    };
+    w.chrome = {
+      runtime: {
+        id: "test-extension",
+        getURL: (file) => ORIGIN + file,
+        getManifest: () => ({ version: "0.5.2" }),
+        onMessage: { addListener: (fn) => listeners.push(fn) },
+        sendMessage: async (message) => {
+          if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data: desktopData };
+          if (message.type === "ENSURE_AI_HOST" || message.type === "AI_HOST_READY") return { ready: true };
+          if (message.type === "AI_ANALYZE_PAGE") {
+            const refs = message.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+            const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+            return {
+              success: true,
+              tierUsed: "strong",
+              spec: {
+                pageState: "viewing",
+                preActions: [{ ref: refOf("编辑"), kind: "edit" }],
+                sections: [{ domain: "education", addRef: refOf("添加教育经历"), rowRefs: [] }],
+                fields: []
+              }
+            };
+          }
+          return {};
+        }
+      },
+      storage: {
+        local: {
+          get: async (keys) => Object.fromEntries(
+            (Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))])
+          ),
+          set: async () => {}
+        },
+        onChanged: { addListener() {} }
+      }
+    };
+    loadExtensionScripts(dom, { exclude: ["webmail.js"], prefixOrigin: ORIGIN });
+    const panel = (msg) => new Promise((resolve) => {
+      listeners[0](msg, { id: "test-extension" }, (reply) => resolve(reply));
+    });
+    const diagPanel = { hidden: true, open: false, querySelector: (sel) => (sel === "#resume-pro-diagnostics-text" ? diagText : null) };
+    const diagText = { value: "" };
+    w.ResumeProHighlightTest.setShadowRoot({
+      querySelectorAll: () => [],
+      querySelector: (sel) => (sel === "#resume-pro-diagnostics" ? diagPanel : sel === "#resume-pro-diagnostics-text" ? diagText : null)
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const started = await panel({ type: "RESUME_PANEL_DEEP", action: "start" });
+    assert.equal(started?.ok, true, JSON.stringify(started));
+    const deadline = Date.now() + 5000;
+    let status;
+    while (Date.now() < deadline) {
+      status = await panel({ type: "RESUME_PANEL_STATUS" });
+      if (status?.deep?.phase === "needs_action") break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(status?.deep?.phase, "needs_action", JSON.stringify(status?.deep));
+    return status;
+  };
+
+  const onStatus = await runPreFillDeep(true);
+  assert.equal(onStatus.diagnosticsReport, "");
+  assert.match(
+    onStatus.privateReport,
+    /^--- 私有诊断 v1 ---\n\[深度补充\]\nsections: 1\npre_actions: 1\ncollapsed: 0\ntruncated_controls: 0$/
+  );
+
+  const offStatus = await runPreFillDeep(false);
+  assert.equal(offStatus.privateReport, "");
+});
+
+test("A1：接着深度分析进行期间撤销反馈同意（consent=false）时，最终发出的报告不携带私有层，且清空 lastPrivate", async (t) => {
+  const dom = new JSDOM(
+    `<!doctype html><html><head><title>校招申请</title></head><body>
+      <form class="apply-form">
+        <section>
+          <h3>教育经历</h3>
+          <div class="row"><label>姓名</label><input id="name-in" type="text"></div>
+          <div class="row"><label>最高学历</label><div class="c_box"><input id="edu-in" type="text" readonly placeholder="请选择"><span class="c_trig_edu">▼</span></div></div>
+        </section>
+      </form>
+    </body></html>`,
+    { runScripts: "outside-only", pretendToBeVisual: true, url: "https://demo.jobs.example.test/campus/apply" }
+  );
+  const w = dom.window;
+  t.after(() => w.close());
+  layout(w);
+  w.TextEncoder = TextEncoder;
+  w.CSSStyleSheet = class { replaceSync() {} };
+  w.fetch = async () => ({ ok: true, status: 200, text: async () => "" });
+  w.confirm = () => true;
+  w.__RESUME_PRO_TEST__ = true;
+
+  const sentMsgs = [];
+  const msgListeners = [];
+  const storageListeners = [];
+  const storageData = {
+    deepAnalysisConsent: { version: 2, auto: true },
+    feedbackStateV1: { consent: true }
+  };
+  const desktopData = {
+    templates: [{ id: "t1", name: "虚构模板", fieldCount: 2 }],
+    activeTemplate: {
+      id: "t1", name: "虚构模板",
+      groups: [{ name: "基本信息", fields: [{ key: "姓名", value: "测试用户" }, { key: "最高学历", value: "硕士" }] }]
+    },
+    profile: { values: {}, family: [], custom: [] },
+    profileRevision: 0
+  };
+  w.chrome = {
+    runtime: {
+      id: "test-extension",
+      getURL: (file) => ORIGIN + file,
+      getManifest: () => ({ version: "0.5.2" }),
+      onMessage: { addListener: (fn) => msgListeners.push(fn) },
+      sendMessage: async (message) => {
+        sentMsgs.push(JSON.parse(JSON.stringify(message)));
+        if (message.type === "DESKTOP_RESUME_READ") return { status: "ok", data: desktopData };
+        if (message.type === "STORE_REVIEW_FILL_COMPLETED") return { due: false };
+        if (message.type === "AI_SEND_VALUES_STATUS") return { ok: true, enabled: false };
+        if (message.type === "ENSURE_AI_HOST" || message.type === "AI_HOST_READY") return { ready: true };
+        if (message.type?.startsWith("RECIPE_")) return { ok: true };
+        if (message.type === "AI_ANALYZE_PAGE") {
+          // Simulate user revoking consent mid-follow-on deep analysis before flushPendingAutoReport fires!
+          storageData.feedbackStateV1 = { consent: false };
+          for (const fn of storageListeners) fn({ feedbackStateV1: { oldValue: { consent: true }, newValue: { consent: false } } }, "local");
+          const refs = message.outline.split("\n").map((line) => /^\s*(e\d+)\s+(.*)$/.exec(line)).filter(Boolean);
+          const refOf = (word) => refs.find(([, , rest]) => rest.includes(word))?.[1];
+          return {
+            success: true,
+            tierUsed: "strong",
+            spec: {
+              pageState: "editing",
+              fields: [
+                { ref: refOf("姓名"), label: "姓名", group: "基本信息", control: "text" },
+                { ref: refOf("最高学历"), label: "最高学历", group: "教育经历", control: "custom-select" }
+              ].filter((f) => f.ref)
+            }
+          };
+        }
+        if (message.type === "AI_FILL") {
+          const vals = { 姓名: "测试用户", 最高学历: "硕士" };
+          return {
+            success: true,
+            matches: message.formFields.map((f) => ({ fieldId: f.fieldId, value: vals[f.label] || "" })).filter((m) => m.value),
+            diagnostics: {
+              ruleMatches: 0, aiFields: message.formFields.length, aiMatches: message.formFields.length,
+              calls: 1, requests: 1, promptBytes: 240, errorCode: "none",
+              ...(message.tier === "strong" ? { tierRequested: "strong", tierUsed: "strong" } : {})
+            }
+          };
+        }
+        if (message.type === "AI_CONTROL_FALLBACK") {
+          const answers = {};
+          for (const item of message.items) {
+            answers[item.id] = {
+              valid: true, kind: "site-dialog", family: null, trigger: null, input: null, popup: null,
+              option: null, confirm: null, display: null, dateMethod: null, giveUp: true
+            };
+          }
+          return { success: true, answers, tierUsed: "strong" };
+        }
+        return {};
+      }
+    },
+    storage: {
+      local: {
+        get: async (keys) => Object.fromEntries(
+          (Array.isArray(keys) ? keys : [keys]).filter((k) => k in storageData).map((k) => [k, JSON.parse(JSON.stringify(storageData[k]))])
+        ),
+        set: async () => {}
+      },
+      onChanged: { addListener: (fn) => storageListeners.push(fn) }
+    }
+  };
+  loadExtensionScripts(dom, { exclude: ["webmail.js"], prefixOrigin: ORIGIN });
+  w.ResumeProHighlightTest.setTextCommitWaitMs(0);
+
+  const edu = w.document.getElementById("edu-in");
+  const revert = () => { if (edu.value !== "") edu.value = ""; };
+  edu.addEventListener("input", revert);
+  edu.addEventListener("change", revert);
+
+  await new Promise((r) => setTimeout(r, 25));
+  await w.ResumeProHighlightTest.runOneClickFill({ currentTarget: w.document.createElement("button") });
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline && !sentMsgs.some((m) => m.type === "FEEDBACK_AUTO" && m.report?.kind === "fill_partial")) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const autoMsg = sentMsgs.find((m) => m.type === "FEEDBACK_AUTO" && m.report?.kind === "fill_partial");
+  assert.ok(autoMsg?.report, "expected flushed follow-on auto report");
+  assert.equal(autoMsg.report.private, undefined, "revoked consent mid-deep-analysis must drop pre-captured private payload");
+
+  const panelStatus = await new Promise((resolve) => {
+    msgListeners[0]({ type: "RESUME_PANEL_STATUS" }, { id: "test-extension" }, (reply) => resolve(reply));
+  });
+  assert.equal(panelStatus?.privateReport || "", "", "lastPrivate must be cleared when consent is revoked");
+});

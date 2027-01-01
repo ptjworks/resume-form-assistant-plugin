@@ -13,6 +13,7 @@ import {
   validateDriver
 } from "./core/driver.js";
 import { createDefaultRegistry, createRegistry } from "./core/registry.js";
+import * as domSkeletonModule from "./core/dom-skeleton.js";
 import * as fusionModule from "./drivers/fusion.js";
 import * as iviewModule from "./drivers/iview.js";
 import * as antdModule from "./drivers/antd.js";
@@ -52,6 +53,10 @@ const driverModules = Object.freeze({
 });
 initCustomControls(host, { drivers: driverModules });
 initControlAdapters(host, { drivers: driverModules });
+const domSkeleton = Object.freeze({ ...domSkeletonModule });
+if (host.ResumeProControls) {
+  host.ResumeProControls = { ...host.ResumeProControls, domSkeleton };
+}
 
 const defaultRegistry = createDefaultRegistry();
 defaultRegistry
