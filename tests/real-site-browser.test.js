@@ -11,7 +11,7 @@ const path = require("node:path");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const CLI_PATH = path.join(REPO_ROOT, "scripts", "acceptance-browser.mjs");
-const loadProfileLib = () => import("../scripts/lib/acceptance-profile.mjs");
+const loadProfileLib = () => import("../scripts/acceptance-profile.mjs");
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

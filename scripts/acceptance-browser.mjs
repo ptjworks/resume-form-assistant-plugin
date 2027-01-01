@@ -28,7 +28,7 @@ import {
   resolveMainRepoRoot,
   resolveProfileDir,
   writeLocalConfig,
-} from "./lib/acceptance-profile.mjs";
+} from "./acceptance-profile.mjs";
 
 const EXTENSION_DIR = path.join(DEFAULT_REPO_ROOT, "extension");
 const VALUE_FLAGS = new Set([

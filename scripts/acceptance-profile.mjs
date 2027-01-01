@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const SESSION_LOCK_FILENAME = ".acceptance-session.json";
 export const SITES_FILENAME = "sites.json";
 export const LOCAL_CONFIG_FILENAME = "local-config.json";
