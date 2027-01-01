@@ -4,6 +4,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -12,6 +13,7 @@ const path = require("node:path");
 const REPO_ROOT = path.resolve(__dirname, "..");
 const CLI_PATH = path.join(REPO_ROOT, "scripts", "acceptance-browser.mjs");
 const loadProfileLib = () => import("../scripts/acceptance-profile.mjs");
+const loadBrowserCli = () => import("../scripts/acceptance-browser.mjs");
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -378,6 +380,16 @@ test("extractOtpAndLinks accurately parses Chinese and English recruitment OTP a
       text: "740192 is your login code for Example Jobs.",
       expectCode: "740192",
     },
+    {
+      name: "Year-like 4-digit OTP directly anchored by explicit verification code cue",
+      text: "Your verification code is: 2027",
+      expectCode: "2027",
+    },
+    {
+      name: "CN year-like 4-digit OTP directly anchored by explicit cue",
+      text: "您的登录验证码为：2026，请勿泄露。",
+      expectCode: "2026",
+    },
   ];
 
   for (const tc of positiveCases) {
@@ -444,8 +456,11 @@ test("extractOtpAndLinks rejects false positives (years, hex colors, phones, por
     "验证码说明（© 2026 版权所有）：主题色 #123456，测试端口 localhost:8080，热线 400-800-1234，工单 550e8400-e29b-41d4-a716-446655440000，有效期 2026-05-12。",
     // Pure uppercase 6-letter English words near OTP cue must not match
     "Please VERIFY your RESUME and SUBMIT your PASSWD via the ACTIVE portal.",
-    // Year right after cue
+    // Year right after cue in copyright/date context
     "Verification code copyright 2027, valid for 10 minutes, port 8443, color #ab39k2.",
+    // Standalone copyright year without OTP cue
+    "© 2027 Example Corp",
+    "Copyright 2026 Example Recruiting Inc. All rights reserved.",
   ];
 
   for (const text of negativeEmails) {
@@ -459,15 +474,36 @@ test("extractOtpAndLinks rejects false positives (years, hex colors, phones, por
 // 4. Session Locks, Site Registry, Local Config, Email Masking, Reset Guard, Starter HTML
 // ============================================================================
 
-test("session lock rejects live concurrent PID, recovers stale PID, and releases cleanly", async (t) => {
-  const { acquireSessionLock, readSessionLock, releaseSessionLock } = await loadProfileLib();
+test("external atomic session lock tracks browserPid, blocks mid-launch crashes, recovers stale PID, and releases cleanly", async (t) => {
+  const {
+    acquireSessionLock,
+    evaluateSessionLock,
+    getSessionLockPath,
+    readSessionLock,
+    releaseSessionLock,
+    updateSessionLock,
+  } = await loadProfileLib();
 
-  const dir = makeTempDir("rp-lock-");
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const baseTmp = makeTempDir("rp-lock-");
+  const dir = path.join(baseTmp, ".test-profiles", "resume-pro-lock-test");
+  fs.mkdirSync(dir, { recursive: true });
+  t.after(() => fs.rmSync(baseTmp, { recursive: true, force: true }));
+
+  const lockPath = getSessionLockPath(dir);
+  assert.equal(path.dirname(lockPath), path.dirname(dir), "lock file must sit outside profileDir");
+  assert.equal(lockPath.startsWith(dir + path.sep), false, "lock file must not reside inside profileDir");
 
   const first = acquireSessionLock(dir, { pid: process.pid, mode: "login", executablePath: "/fake/chrome" });
   assert.equal(first.pid, process.pid);
+  assert.equal(first.browserPid, null);
+  assert.equal(first.browserLaunchStarted, false);
+  assert.ok(fs.existsSync(lockPath));
   assert.equal(readSessionLock(dir)?.mode, "login");
+
+  // Track browser launch transition and browserPid separately from CLI pid.
+  const launched = updateSessionLock(dir, { browserLaunchStarted: true, browserPid: 424242 }, { pid: process.pid });
+  assert.equal(launched.browserLaunchStarted, true);
+  assert.equal(launched.browserPid, 424242);
 
   // Concurrent live PID must be rejected.
   assert.throws(
@@ -475,7 +511,11 @@ test("session lock rejects live concurrent PID, recovers stale PID, and releases
     /already locked/i
   );
 
-  // Wrong PID cannot release someone else's lock.
+  // Wrong PID cannot update or release someone else's lock.
+  assert.throws(
+    () => updateSessionLock(dir, { browserPid: 111 }, { pid: process.pid + 12345 }),
+    /Refusing to update/i
+  );
   assert.equal(releaseSessionLock(dir, { pid: process.pid + 12345 }), false);
   assert.ok(readSessionLock(dir));
 
@@ -483,8 +523,60 @@ test("session lock rejects live concurrent PID, recovers stale PID, and releases
   assert.equal(releaseSessionLock(dir, { pid: process.pid }), true);
   assert.equal(readSessionLock(dir), null);
 
-  // Stale lock (dead PID) is cleanly overwritten.
-  acquireSessionLock(dir, { pid: 999999, mode: "login", isAlive: () => false });
+  // Dead CLI PID + LIVE browserPid MUST refuse stale-lock recovery!
+  acquireSessionLock(dir, {
+    pid: 999991,
+    browserPid: 888881,
+    browserLaunchStarted: true,
+    mode: "login",
+    isAlive: () => false,
+  });
+  assert.equal(
+    evaluateSessionLock(readSessionLock(dir), { isAlive: (p) => p === 888881 }).reason,
+    "browser-alive"
+  );
+  assert.throws(
+    () =>
+      acquireSessionLock(dir, {
+        pid: process.pid,
+        mode: "reset",
+        isAlive: (p) => p === 888881 || p === process.pid,
+      }),
+    /browserPid 888881/i
+  );
+  assert.equal(releaseSessionLock(dir), true);
+
+  // Dead CLI PID + browserLaunchStarted=true + browserPid=null MUST fail closed!
+  acquireSessionLock(dir, {
+    pid: 999992,
+    browserPid: null,
+    browserLaunchStarted: true,
+    mode: "verify",
+    isAlive: () => false,
+  });
+  assert.equal(
+    evaluateSessionLock(readSessionLock(dir), { isAlive: () => false }).reason,
+    "mid-launch-uncertain"
+  );
+  assert.throws(
+    () =>
+      acquireSessionLock(dir, {
+        pid: process.pid,
+        mode: "reset",
+        isAlive: (p) => p === process.pid,
+      }),
+    /mid-browser-launch/i
+  );
+  assert.equal(releaseSessionLock(dir), true);
+
+  // Genuine stale lock (dead CLI PID, dead browserPid) is cleanly recovered.
+  acquireSessionLock(dir, {
+    pid: 999999,
+    browserPid: 999998,
+    browserLaunchStarted: true,
+    mode: "login",
+    isAlive: () => false,
+  });
   const recovered = acquireSessionLock(dir, {
     pid: process.pid,
     mode: "verify",
@@ -492,7 +584,77 @@ test("session lock rejects live concurrent PID, recovers stale PID, and releases
   });
   assert.equal(recovered.pid, process.pid);
   assert.equal(recovered.mode, "verify");
+  assert.equal(recovered.browserPid, null);
+  assert.equal(recovered.browserLaunchStarted, false);
   assert.equal(releaseSessionLock(dir, { pid: process.pid }), true);
+});
+
+test("assertSafeProfileDir and assertSafeOutputPath fail closed on dangling symlinks and reject repo ancestors", async (t) => {
+  const {
+    assertSafeProfileDir,
+    assertSafeOutputPath,
+    assertSafeResetTarget,
+    writeProfileMarker,
+  } = await loadProfileLib();
+
+  const baseTmp = makeTempDir("rp-sym-");
+  t.after(() => fs.rmSync(baseTmp, { recursive: true, force: true }));
+
+  // 1. Dangling symlink/junction pointing to an unresolvable target (e.g. inside .git) MUST fail closed.
+  const danglingLink = path.join(baseTmp, ".test-profiles", "resume-pro-dangling");
+  fs.mkdirSync(path.dirname(danglingLink), { recursive: true });
+  const missingTarget = path.join(REPO_ROOT, ".git", "nonexistent-subpath-target");
+  fs.symlinkSync(missingTarget, danglingLink, process.platform === "win32" ? "junction" : "dir");
+
+  assert.throws(
+    () => assertSafeProfileDir(danglingLink, { repoRoots: [REPO_ROOT] }),
+    /dangling or unresolvable symlink/i
+  );
+  assert.throws(
+    () => assertSafeProfileDir(path.join(danglingLink, "nested"), { repoRoots: [REPO_ROOT] }),
+    /dangling or unresolvable symlink/i
+  );
+  assert.throws(
+    () => assertSafeOutputPath(path.join(danglingLink, "outline.json"), { repoRoots: [REPO_ROOT] }),
+    /dangling or unresolvable symlink/i
+  );
+
+  // 2. Ancestor directory containing a protected repo checkout MUST be rejected even if named resume-pro*.
+  const ancestorParent = path.join(baseTmp, "resume-pro-workspace");
+  const childRepo = path.join(ancestorParent, "checkout");
+  fs.mkdirSync(path.join(childRepo, ".git"), { recursive: true });
+  writeProfileMarker(ancestorParent);
+
+  assert.throws(
+    () => assertSafeProfileDir(ancestorParent, { repoRoots: [childRepo] }),
+    /containing a protected git repository/i
+  );
+  assert.throws(
+    () => assertSafeResetTarget(ancestorParent, { repoRoots: [childRepo], confirm: true }),
+    /containing a protected git repository|ancestor of protected repository/i
+  );
+  // Even without listing childRepo in repoRoots, direct nested git checkout blocks reset.
+  assert.throws(
+    () => assertSafeResetTarget(ancestorParent, { repoRoots: [REPO_ROOT], confirm: true }),
+    /contains git working tree/i
+  );
+
+  // 3. Existing non-empty directory without harness initialization evidence MUST refuse reset.
+  const uninitializedDir = path.join(baseTmp, ".test-profiles", "resume-pro-uninitialized");
+  fs.mkdirSync(uninitializedDir, { recursive: true });
+  fs.writeFileSync(path.join(uninitializedDir, "important-user-notes.txt"), "do not delete", "utf8");
+
+  assert.throws(
+    () => assertSafeResetTarget(uninitializedDir, { repoRoots: [REPO_ROOT], confirm: true }),
+    /initialization evidence/i
+  );
+
+  // Once initialized by harness marker, reset guard accepts it.
+  writeProfileMarker(uninitializedDir);
+  assert.equal(
+    assertSafeResetTarget(uninitializedDir, { repoRoots: [REPO_ROOT], confirm: true }),
+    path.resolve(uninitializedDir)
+  );
 });
 
 test("sites registry, local config, maskEmail, starter HTML, and reset guards enforce safety", async (t) => {
@@ -513,7 +675,10 @@ test("sites registry, local config, maskEmail, starter HTML, and reset guards en
   const unrelatedDir = path.join(baseTmp, "random-user-folder");
   fs.mkdirSync(safeResetDir, { recursive: true });
   fs.mkdirSync(unrelatedDir, { recursive: true });
-  t.after(() => fs.rmSync(baseTmp, { recursive: true, force: true }));
+  t.after(() => {
+    releaseSessionLock(safeResetDir);
+    fs.rmSync(baseTmp, { recursive: true, force: true });
+  });
 
   // Sites registry stores ONLY safe metadata (never secrets/cookies/tokens).
   const { site } = recordSiteEvent(safeResetDir, {
@@ -562,7 +727,7 @@ test("sites registry, local config, maskEmail, starter HTML, and reset guards en
   acquireSessionLock(safeResetDir, { pid: process.pid, mode: "login" });
   assert.throws(
     () => assertSafeResetTarget(safeResetDir, { repoRoots: [REPO_ROOT], confirm: true }),
-    /live/i
+    /active|live/i
   );
   releaseSessionLock(safeResetDir, { pid: process.pid });
   assert.equal(
@@ -627,12 +792,95 @@ test("CLI supports otp --stdin --json, init/status masking, and reset safety", (
   assert.notEqual(badReset.status, 0);
   assert.ok(fs.existsSync(profileDir));
 
+  // Explicitly empty / whitespace-only --profile-dir MUST be rejected and NEVER fall back to env or default!
+  for (const badArgs of [
+    ["reset", "--confirm", "--profile-dir", ""],
+    ["reset", "--confirm", "--profile-dir", "   "],
+    ["reset", "--confirm", "--profile-dir="],
+    ["status", "--profile-dir", "   "],
+  ]) {
+    const rejected = runCli(badArgs, { env: { RESUME_PRO_TEST_PROFILE_DIR: profileDir } });
+    assert.notEqual(rejected.status, 0, `expected failure for ${JSON.stringify(badArgs)}`);
+    assert.match(rejected.stderr, /--profile-dir must be a non-empty/i);
+    assert.ok(fs.existsSync(profileDir), "env profile must remain untouched when --profile-dir is empty");
+  }
+
+  // init created harness marker file (.acceptance-profile.json)
+  assert.ok(fs.existsSync(path.join(profileDir, ".acceptance-profile.json")));
+
   // reset with --confirm deletes profile
   const okReset = runCli(["reset", "--confirm", "--profile-dir", profileDir, "--json"]);
   assert.equal(okReset.status, 0, okReset.stderr || okReset.stdout);
   const resetJson = JSON.parse(okReset.stdout);
   assert.equal(resetJson.deleted, true);
   assert.equal(fs.existsSync(profileDir), false);
+});
+
+test("runLogin rejects unexpected nonzero exit code without recording login-completed, and records success on exit 0", async (t) => {
+  const { runLogin } = await loadBrowserCli();
+  const { readSessionLock, readSitesRegistry } = await loadProfileLib();
+
+  const baseTmp = makeTempDir("rp-login-exit-");
+  const profileDir = path.join(baseTmp, ".test-profiles", "resume-pro-login-unit");
+  t.after(() => fs.rmSync(baseTmp, { recursive: true, force: true }));
+
+  const makeFakeSpawn = (exitCode, exitSignal = null) => () => {
+    const child = new EventEmitter();
+    child.pid = 777777;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.kill = () => {};
+    setImmediate(() => {
+      child.exitCode = exitCode;
+      child.signalCode = exitSignal;
+      child.emit("close", exitCode, exitSignal);
+    });
+    return child;
+  };
+
+  // Nonzero exit code 7 must reject and NOT record login-completed.
+  await assert.rejects(
+    () =>
+      runLogin(
+        {
+          "--profile-dir": profileDir,
+          "--url": "https://jobs.example.test/campus",
+          "--site": "示例校招",
+          "--auth": "wechat-qr",
+          "--no-extension": true,
+        },
+        {
+          spawnFn: makeFakeSpawn(7, null),
+          chromiumInfoOverride: { executablePath: "/fake/playwright-chromium", source: "stub", revision: 1223 },
+        }
+      ),
+    /exited unexpectedly during login \(code=7/i
+  );
+  assert.equal(readSessionLock(profileDir), null, "lock must be released after failed login child exits");
+  assert.deepEqual(
+    readSitesRegistry(profileDir).sites,
+    [],
+    "failed login must NOT record login-completed in sites.json"
+  );
+
+  // Clean exit code 0 records login-completed and releases lock.
+  await runLogin(
+    {
+      "--profile-dir": profileDir,
+      "--url": "https://jobs.example.test/campus",
+      "--site": "示例校招",
+      "--auth": "wechat-qr",
+      "--no-extension": true,
+    },
+    {
+      spawnFn: makeFakeSpawn(0, null),
+      chromiumInfoOverride: { executablePath: "/fake/playwright-chromium", source: "stub", revision: 1223 },
+    }
+  );
+  assert.equal(readSessionLock(profileDir), null);
+  const sites = readSitesRegistry(profileDir).sites;
+  assert.equal(sites.length, 1);
+  assert.equal(sites[0].lastStatus, "login-completed");
 });
 
 test("buildGmailReadonlyInvocation handles Windows .exe/.cmd shims, POSIX exec, flag-injection guard, and cmd metacharacters", async (t) => {
@@ -847,7 +1095,7 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
 
-    if (reqUrl.pathname === "/apply") {
+    if (reqUrl.pathname === "/verify/sample-session-token") {
       const cookieHeader = String(req.headers.cookie || "");
       const hasCookie = cookieHeader.includes("rp_session=persisted_token_v1");
       res.writeHead(200, {
@@ -862,11 +1110,12 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     <h1>示例校招投递表</h1>
     <p>RAW_PARAGRAPH_SENSITIVE_TEXT</p>
     <form class="candidate-form">
-      <input type="text" class="demo-name" value="SECRET_VALUE_MUST_NOT_LEAK" required />
+      <input type="text" class="demo-name candidate-13800138000 css-1a2b3c4d" value="SECRET_VALUE_MUST_NOT_LEAK" required />
       <input type="email" class="demo-email" value="leak-check@example.test" readonly />
       <select class="demo-select"><option value="a">Secret Option Text</option></select>
       <textarea class="demo-bio" disabled>RAW_TEXTAREA_SECRET_BODY</textarea>
       <div role="combobox" aria-haspopup="listbox" aria-expanded="false" class="demo-combo">RAW_COMBO_TEXT</div>
+      <div role="test-candidate-secret" aria-haspopup="secret-popup" class="demo-secret-role">IGNORED</div>
     </form>
   </main>
   <script>
@@ -912,19 +1161,20 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
+  const { getSessionLockPath, readSessionLock, readSitesRegistry } = await loadProfileLib();
+
   t.after(async () => {
     await new Promise((resolvePromise) => server.close(resolvePromise));
+    fs.rmSync(getSessionLockPath(profileDir), { force: true });
     fs.rmSync(profileDir, { recursive: true, force: true });
     fs.rmSync(artifactDir, { recursive: true, force: true });
   });
-
-  const { readSessionLock, readSitesRegistry } = await loadProfileLib();
 
   // Session 1: fresh profile, verifies extension loads and page renders.
   const run1 = await runCliAsync([
     "verify",
     "--url",
-    `${baseUrl}/apply`,
+    `${baseUrl}/verify/sample-session-token`,
     "--profile-dir",
     profileDir,
     "--record",
@@ -947,7 +1197,7 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   const run2 = await runCliAsync([
     "verify",
     "--url",
-    `${baseUrl}/apply`,
+    `${baseUrl}/verify/sample-session-token`,
     "--profile-dir",
     profileDir,
     "--screenshot",
@@ -972,7 +1222,7 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
   const pngHeader = fs.readFileSync(screenshotPath).subarray(0, 4);
   assert.deepEqual([...pngHeader], [0x89, 0x50, 0x4e, 0x47], "screenshot must be a valid PNG");
 
-  // Sanitized outline preserves structural tags/classes/roles/readonly/disabled with ZERO input values or raw text.
+  // Sanitized outline omits raw URL pathname, strips PII/hash class tokens & non-allowlisted roles, and leaks ZERO values/text.
   assert.ok(fs.existsSync(outlinePath), "outline file must exist");
   const rawOutline = fs.readFileSync(outlinePath, "utf8");
   for (const forbidden of [
@@ -983,11 +1233,19 @@ test("real Playwright Chromium persists cookie & localStorage across restarts, l
     "RAW_COMBO_TEXT",
     "RAW_PARAGRAPH_SENSITIVE_TEXT",
     "示例校招投递表",
+    "sample-session-token",
+    "candidate-13800138000",
+    "css-1a2b3c4d",
+    "test-candidate-secret",
+    "secret-popup",
   ]) {
-    assert.equal(rawOutline.includes(forbidden), false, `outline must NOT leak raw text/value: ${forbidden}`);
+    assert.equal(rawOutline.includes(forbidden), false, `outline must NOT leak sensitive/non-allowlisted data: ${forbidden}`);
   }
   const outlineJson = JSON.parse(rawOutline);
   assert.equal(outlineJson.schemaVersion, 1);
+  assert.equal(outlineJson.origin, baseUrl);
+  assert.equal(outlineJson.host, "127.0.0.1");
+  assert.equal("pathname" in outlineJson, false, "outline must omit raw pathname");
   assert.ok(outlineJson.nodeCount > 5);
   assert.equal(outlineJson.tree?.tag, "body");
   assert.match(rawOutline, /"demo-name"/);

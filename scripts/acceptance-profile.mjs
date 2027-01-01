@@ -1,10 +1,14 @@
 import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -15,6 +19,8 @@ import { fileURLToPath } from "node:url";
 
 export const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const SESSION_LOCK_FILENAME = ".acceptance-session.json";
+export const SESSION_LOCK_SUFFIX = ".acceptance-lock.json";
+export const PROFILE_MARKER_FILENAME = ".acceptance-profile.json";
 export const SITES_FILENAME = "sites.json";
 export const LOCAL_CONFIG_FILENAME = "local-config.json";
 export const STARTER_HTML_FILENAME = "starter.html";
@@ -69,25 +75,55 @@ function isSubPathOrEqual(candidate, parent, platform = process.platform) {
   return normCandidate.startsWith(`${normParent}${sep}`);
 }
 
-function resolveThroughExistingAncestor(targetPath) {
+function resolvePathFailClosed(targetPath, contextLabel = "Unsafe path") {
   const resolved = path.resolve(targetPath);
-  const tail = [];
-  let cur = resolved;
-  while (!existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(path.basename(cur));
-    cur = parent;
-  }
-  let base = cur;
-  if (existsSync(cur)) {
+  const parsed = path.parse(resolved);
+  const remainder = resolved.slice(parsed.root.length);
+  const parts = remainder.split(/[\\/]+/).filter(Boolean);
+
+  let cur = parsed.root;
+  for (let i = 0; i < parts.length; i += 1) {
+    const next = path.join(cur, parts[i]);
+    let st;
     try {
-      base = realpathSync(cur);
-    } catch {
-      base = cur;
+      st = lstatSync(next);
+    } catch (err) {
+      if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) {
+        return path.join(cur, ...parts.slice(i));
+      }
+      throw new Error(
+        `${contextLabel}: failed to inspect path component "${next}" (${err?.code || err?.message || "unknown error"}).`
+      );
+    }
+
+    if (st.isSymbolicLink()) {
+      try {
+        cur = realpathSync(next);
+      } catch (err) {
+        throw new Error(
+          `${contextLabel}: dangling or unresolvable symlink at "${next}" (${err?.code || err?.message || "unresolvable"}).`
+        );
+      }
+    } else {
+      try {
+        cur = realpathSync(next);
+      } catch (err) {
+        throw new Error(
+          `${contextLabel}: cannot resolve existing path component "${next}" (${err?.code || err?.message || "unresolvable"}).`
+        );
+      }
     }
   }
-  return tail.length > 0 ? path.join(base, ...tail) : base;
+
+  return cur;
+}
+
+function resolveBestEffortPath(targetPath) {
+  try {
+    return resolvePathFailClosed(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
 }
 
 function pathSegments(targetPath) {
@@ -200,7 +236,7 @@ export function assertSafeProfileDir(
   }
 
   const resolved = path.resolve(trimmed);
-  const realResolved = resolveThroughExistingAncestor(resolved);
+  const realResolved = resolvePathFailClosed(resolved, "Unsafe profile directory");
 
   if (isRootPath(resolved, trimmed) || isRootPath(realResolved)) {
     throw new Error(`Unsafe profile directory: filesystem root is not allowed (${resolved}).`);
@@ -208,7 +244,7 @@ export function assertSafeProfileDir(
 
   if (typeof homeDir === "string" && homeDir.trim()) {
     const resolvedHome = path.resolve(homeDir.trim());
-    const realHome = resolveThroughExistingAncestor(resolvedHome);
+    const realHome = resolveBestEffortPath(resolvedHome);
     if (
       normalizePath(resolved, platform) === normalizePath(resolvedHome, platform) ||
       normalizePath(realResolved, platform) === normalizePath(realHome, platform)
@@ -226,13 +262,21 @@ export function assertSafeProfileDir(
   for (const rawRoot of Array.isArray(repoRoots) ? repoRoots : []) {
     if (typeof rawRoot !== "string" || !rawRoot.trim()) continue;
     const resolvedRoot = path.resolve(rawRoot.trim());
-    const realRoot = resolveThroughExistingAncestor(resolvedRoot);
+    const realRoot = resolveBestEffortPath(resolvedRoot);
     if (
       isSubPathOrEqual(resolved, resolvedRoot, platform) ||
       isSubPathOrEqual(realResolved, realRoot, platform)
     ) {
       throw new Error(
         `Unsafe profile directory: must be outside git repository (${resolvedRoot}), got ${resolved}`
+      );
+    }
+    if (
+      isSubPathOrEqual(resolvedRoot, resolved, platform) ||
+      isSubPathOrEqual(realRoot, realResolved, platform)
+    ) {
+      throw new Error(
+        `Unsafe profile directory: refuses directory containing a protected git repository (${resolvedRoot}): ${resolved}`
       );
     }
   }
@@ -269,7 +313,7 @@ export function assertSafeOutputPath(
   }
 
   const resolved = path.resolve(trimmed);
-  const realResolved = resolveThroughExistingAncestor(resolved);
+  const realResolved = resolvePathFailClosed(resolved, "Unsafe output path");
 
   if (isRootPath(resolved, trimmed) || isRootPath(realResolved)) {
     throw new Error(`Unsafe output path: filesystem root is not allowed (${resolved}).`);
@@ -290,7 +334,7 @@ export function assertSafeOutputPath(
     for (const rawRoot of Array.isArray(repoRoots) ? repoRoots : []) {
       if (typeof rawRoot !== "string" || !rawRoot.trim()) continue;
       const resolvedRoot = path.resolve(rawRoot.trim());
-      const realRoot = resolveThroughExistingAncestor(resolvedRoot);
+      const realRoot = resolveBestEffortPath(resolvedRoot);
       if (
         isSubPathOrEqual(resolved, resolvedRoot, platform) ||
         isSubPathOrEqual(realResolved, realRoot, platform)
@@ -483,21 +527,121 @@ export function isProcessAlive(pid) {
   }
 }
 
+export function getSessionLockPath(profileDir) {
+  const resolvedDir = path.resolve(profileDir);
+  return path.join(path.dirname(resolvedDir), `${path.basename(resolvedDir)}${SESSION_LOCK_SUFFIX}`);
+}
+
+function normalizeLockRecord(parsed, fallbackProfileDir) {
+  if (!parsed || typeof parsed !== "object") return null;
+  return {
+    pid: Number.isInteger(parsed.pid) ? parsed.pid : null,
+    browserPid: Number.isInteger(parsed.browserPid) ? parsed.browserPid : null,
+    browserLaunchStarted: Boolean(parsed.browserLaunchStarted),
+    startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : "",
+    mode: typeof parsed.mode === "string" ? parsed.mode : "",
+    profileDir: typeof parsed.profileDir === "string" ? parsed.profileDir : path.resolve(fallbackProfileDir),
+    executablePath: typeof parsed.executablePath === "string" ? parsed.executablePath : "",
+  };
+}
+
+export function evaluateSessionLock(lock, { isAlive = isProcessAlive } = {}) {
+  if (!lock) {
+    return { status: "unlocked", blocking: false, reason: "none", detail: "" };
+  }
+  if (Number.isInteger(lock.pid) && isAlive(lock.pid)) {
+    return {
+      status: "active",
+      blocking: true,
+      reason: "cli-alive",
+      detail: `active ${lock.mode || "acceptance"} session (PID ${lock.pid}, started ${lock.startedAt || "unknown"})`,
+    };
+  }
+  if (Number.isInteger(lock.browserPid) && isAlive(lock.browserPid)) {
+    return {
+      status: "active",
+      blocking: true,
+      reason: "browser-alive",
+      detail: `active browser process (browserPid ${lock.browserPid}, mode=${lock.mode || "acceptance"})`,
+    };
+  }
+  if (lock.browserLaunchStarted === true && !Number.isInteger(lock.browserPid)) {
+    return {
+      status: "active",
+      blocking: true,
+      reason: "mid-launch-uncertain",
+      detail: `session interrupted mid-browser-launch before browser PID was recorded (started ${lock.startedAt || "unknown"})`,
+    };
+  }
+  return {
+    status: "stale",
+    blocking: false,
+    reason: "dead-owner",
+    detail: `stale lock from dead PID ${lock.pid ?? "unknown"}`,
+  };
+}
+
 export function readSessionLock(profileDir) {
-  const lockPath = path.join(path.resolve(profileDir), SESSION_LOCK_FILENAME);
+  const resolvedDir = path.resolve(profileDir);
+  const lockPath = getSessionLockPath(resolvedDir);
   if (!existsSync(lockPath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(lockPath, "utf8"));
-    if (!parsed || typeof parsed !== "object") return null;
-    return {
-      pid: Number.isInteger(parsed.pid) ? parsed.pid : null,
-      startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : "",
-      mode: typeof parsed.mode === "string" ? parsed.mode : "",
-      profileDir: typeof parsed.profileDir === "string" ? parsed.profileDir : path.resolve(profileDir),
-      executablePath: typeof parsed.executablePath === "string" ? parsed.executablePath : "",
-    };
+    return normalizeLockRecord(parsed, resolvedDir);
   } catch {
     return null;
+  }
+}
+
+function writeExclusiveJsonFile(filePath, record) {
+  const fd = openSync(filePath, "wx");
+  try {
+    writeFileSync(fd, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function safeUnlink(filePath) {
+  try {
+    unlinkSync(filePath);
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err;
+  }
+}
+
+function acquireRecoveryMutex(recoveryPath, pid, isAlive) {
+  const payload = { pid, startedAt: new Date().toISOString() };
+  try {
+    writeExclusiveJsonFile(recoveryPath, payload);
+    return true;
+  } catch (err) {
+    if (!err || err.code !== "EEXIST") throw err;
+  }
+
+  // Inspect existing recovery mutex: only reclaim if holder is dead and file is not brand-new.
+  let holderPid = null;
+  let ageMs = 0;
+  try {
+    const st = statSync(recoveryPath);
+    ageMs = Date.now() - st.mtimeMs;
+    const parsed = JSON.parse(readFileSync(recoveryPath, "utf8"));
+    holderPid = Number.isInteger(parsed?.pid) ? parsed.pid : null;
+  } catch {
+    // Unreadable or vanished concurrently.
+  }
+
+  if ((Number.isInteger(holderPid) && isAlive(holderPid)) || ageMs < 2000) {
+    return false;
+  }
+
+  safeUnlink(recoveryPath);
+  try {
+    writeExclusiveJsonFile(recoveryPath, payload);
+    return true;
+  } catch (err) {
+    if (err && err.code === "EEXIST") return false;
+    throw err;
   }
 }
 
@@ -505,6 +649,8 @@ export function acquireSessionLock(
   profileDir,
   {
     pid = process.pid,
+    browserPid = null,
+    browserLaunchStarted = false,
     mode = "login",
     executablePath = "",
     startedAt = new Date().toISOString(),
@@ -512,55 +658,145 @@ export function acquireSessionLock(
   } = {}
 ) {
   const resolvedDir = path.resolve(profileDir);
-  mkdirSync(resolvedDir, { recursive: true });
-  const lockPath = path.join(resolvedDir, SESSION_LOCK_FILENAME);
-
-  const existing = readSessionLock(resolvedDir);
-  if (existing && Number.isInteger(existing.pid) && isAlive(existing.pid)) {
-    throw new Error(
-      `Profile is already locked by active ${existing.mode || "acceptance"} session ` +
-        `(PID ${existing.pid}, started ${existing.startedAt || "unknown"}) at ${resolvedDir}. ` +
-        `Close that session before launching another.`
-    );
-  }
-
-  if (existsSync(lockPath)) {
-    try {
-      unlinkSync(lockPath);
-    } catch (err) {
-      if (err && err.code !== "ENOENT") throw err;
-    }
-  }
+  const lockPath = getSessionLockPath(resolvedDir);
+  const recoveryPath = `${lockPath}.recovering`;
+  mkdirSync(path.dirname(lockPath), { recursive: true });
 
   const record = {
     pid,
+    browserPid: Number.isInteger(browserPid) ? browserPid : null,
+    browserLaunchStarted: Boolean(browserLaunchStarted),
     startedAt,
     mode: String(mode || "login"),
     profileDir: resolvedDir,
     executablePath: String(executablePath || ""),
   };
 
+  // Fast path: atomic exclusive creation (O_CREAT | O_EXCL).
   try {
-    writeFileSync(lockPath, `${JSON.stringify(record, null, 2)}\n`, {
-      encoding: "utf8",
-      flag: "wx",
-    });
+    writeExclusiveJsonFile(lockPath, record);
+    return record;
   } catch (err) {
-    if (err && err.code === "EEXIST") {
-      const racing = readSessionLock(resolvedDir);
-      throw new Error(
-        `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${resolvedDir}.`
-      );
-    }
-    throw err;
+    if (!err || err.code !== "EEXIST") throw err;
   }
 
-  return record;
+  // Slow path: serialize stale-lock inspection & recovery so a concurrent caller
+  // can never unlink a live lock created between read and unlink.
+  if (!acquireRecoveryMutex(recoveryPath, pid, isAlive)) {
+    const current = readSessionLock(resolvedDir);
+    throw new Error(
+      `Profile lock is currently busy (concurrent lock acquisition or recovery in progress` +
+        `${current?.pid ? `, holder PID ${current.pid}` : ""}) at ${resolvedDir}.`
+    );
+  }
+
+  try {
+    if (!existsSync(lockPath)) {
+      try {
+        writeExclusiveJsonFile(lockPath, record);
+        return record;
+      } catch (err) {
+        if (err && err.code === "EEXIST") {
+          const racing = readSessionLock(resolvedDir);
+          throw new Error(
+            `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${resolvedDir}.`
+          );
+        }
+        throw err;
+      }
+    }
+
+    let rawExisting = null;
+    let fileAgeMs = 0;
+    try {
+      fileAgeMs = Date.now() - statSync(lockPath).mtimeMs;
+      const parsed = JSON.parse(readFileSync(lockPath, "utf8"));
+      rawExisting = normalizeLockRecord(parsed, resolvedDir);
+    } catch {
+      rawExisting = null;
+    }
+
+    // Fail closed if the lock file is unreadable/empty and was just created (in-flight write).
+    if (!rawExisting && fileAgeMs < 2000) {
+      throw new Error(
+        `Profile is already locked by an in-flight session at ${resolvedDir}. Retry shortly.`
+      );
+    }
+
+    if (rawExisting) {
+      const state = evaluateSessionLock(rawExisting, { isAlive });
+      if (state.blocking) {
+        throw new Error(
+          `Profile is already locked (${state.detail}) at ${resolvedDir}. ` +
+            (state.reason === "mid-launch-uncertain"
+              ? `Verify no orphaned Playwright Chromium process is running before manually removing ${lockPath}.`
+              : `Close that session before launching another.`)
+        );
+      }
+    }
+
+    safeUnlink(lockPath);
+
+    try {
+      writeExclusiveJsonFile(lockPath, record);
+      return record;
+    } catch (err) {
+      if (err && err.code === "EEXIST") {
+        const racing = readSessionLock(resolvedDir);
+        throw new Error(
+          `Profile lock race detected: active session (PID ${racing?.pid ?? "unknown"}) holds ${resolvedDir}.`
+        );
+      }
+      throw err;
+    }
+  } finally {
+    safeUnlink(recoveryPath);
+  }
+}
+
+export function updateSessionLock(profileDir, patch = {}, { pid } = {}) {
+  const resolvedDir = path.resolve(profileDir);
+  const lockPath = getSessionLockPath(resolvedDir);
+  const existing = readSessionLock(resolvedDir);
+  if (!existing) {
+    throw new Error(`Cannot update missing session lock for ${resolvedDir}.`);
+  }
+  if (pid !== undefined && Number.isInteger(existing.pid) && existing.pid !== pid) {
+    throw new Error(
+      `Refusing to update session lock owned by PID ${existing.pid} from PID ${pid}.`
+    );
+  }
+
+  const next = {
+    ...existing,
+    browserPid:
+      patch.browserPid !== undefined
+        ? (Number.isInteger(patch.browserPid) ? patch.browserPid : null)
+        : existing.browserPid,
+    browserLaunchStarted:
+      patch.browserLaunchStarted !== undefined
+        ? Boolean(patch.browserLaunchStarted)
+        : existing.browserLaunchStarted,
+    mode: patch.mode !== undefined ? String(patch.mode) : existing.mode,
+    executablePath:
+      patch.executablePath !== undefined ? String(patch.executablePath) : existing.executablePath,
+  };
+
+  const tmpPath = `${lockPath}.tmp.${process.pid}.${Date.now()}`;
+  writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  try {
+    renameSync(tmpPath, lockPath);
+  } catch {
+    // Fallback on Windows if AV briefly holds the destination file.
+    safeUnlink(tmpPath);
+    writeFileSync(lockPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  }
+  return next;
 }
 
 export function releaseSessionLock(profileDir, { pid } = {}) {
   const resolvedDir = path.resolve(profileDir);
-  const lockPath = path.join(resolvedDir, SESSION_LOCK_FILENAME);
+  const lockPath = getSessionLockPath(resolvedDir);
   if (!existsSync(lockPath)) return false;
 
   if (pid !== undefined) {
@@ -577,6 +813,55 @@ export function releaseSessionLock(profileDir, { pid } = {}) {
     if (err && err.code === "ENOENT") return false;
     throw err;
   }
+}
+
+export function writeProfileMarker(profileDir) {
+  const resolvedDir = path.resolve(profileDir);
+  mkdirSync(resolvedDir, { recursive: true });
+  const markerPath = path.join(resolvedDir, PROFILE_MARKER_FILENAME);
+  if (existsSync(markerPath)) {
+    try {
+      const existing = JSON.parse(readFileSync(markerPath, "utf8"));
+      if (existing && existing.marker === "resume-pro-acceptance-profile") {
+        return existing;
+      }
+    } catch {
+      // Rewrite corrupt marker cleanly.
+    }
+  }
+  const record = {
+    marker: "resume-pro-acceptance-profile",
+    version: 1,
+    createdAt: new Date().toISOString(),
+  };
+  writeFileSync(markerPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+  return record;
+}
+
+function isRegularFile(filePath) {
+  try {
+    return lstatSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function hasHarnessInitializationEvidence(profileDir) {
+  const resolvedDir = path.resolve(profileDir);
+  const markerPath = path.join(resolvedDir, PROFILE_MARKER_FILENAME);
+  if (isRegularFile(markerPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(markerPath, "utf8"));
+      if (parsed && parsed.marker === "resume-pro-acceptance-profile") {
+        return true;
+      }
+    } catch {
+      // Fall through to check other harness artifacts.
+    }
+  }
+  return [SITES_FILENAME, STARTER_HTML_FILENAME, LOCAL_CONFIG_FILENAME].some((name) =>
+    isRegularFile(path.join(resolvedDir, name))
+  );
 }
 
 function sanitizeSiteRecord(raw) {
@@ -700,20 +985,49 @@ export function maskEmail(email) {
   return `${local.slice(0, 3)}***@${domain}`;
 }
 
+function hasDirectChildGitRepo(dirPath) {
+  let entries;
+  try {
+    entries = readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const child = path.join(dirPath, entry.name);
+    try {
+      if (existsSync(path.join(child, ".git"))) {
+        return child;
+      }
+    } catch {
+      // Ignore permission errors.
+    }
+  }
+  return null;
+}
+
 /**
  * Guard for `reset --confirm`: refuses deletion unless confirmed, safe profile dir,
- * located under `.test-profiles` or named with `resume-pro`, and unlocked.
+ * not an ancestor of any protected repo, located under `.test-profiles` or named with
+ * `resume-pro`, initialized by the harness (if existing & non-empty), and unlocked.
  */
 export function assertSafeResetTarget(
   profileDir,
-  { repoRoots = [], confirm = false, homeDir = os.homedir(), platform = process.platform, isAlive = isProcessAlive } = {}
+  {
+    repoRoots = [],
+    confirm = false,
+    homeDir = os.homedir(),
+    platform = process.platform,
+    isAlive = isProcessAlive,
+    checkLock = true,
+  } = {}
 ) {
   if (confirm !== true) {
     throw new Error("Refusing to reset profile without explicit confirmation (--confirm).");
   }
 
   const resolved = assertSafeProfileDir(profileDir, { repoRoots, homeDir, platform });
-  const realResolved = resolveThroughExistingAncestor(resolved);
+  const realResolved = resolvePathFailClosed(resolved, "Unsafe reset target");
   const segs = pathSegments(resolved).map((s) => (isWindows(platform) ? s.toLowerCase() : s));
   const baseName = path.basename(resolved).toLowerCase();
   const parentSegs = segs.slice(0, -1);
@@ -727,13 +1041,60 @@ export function assertSafeResetTarget(
     );
   }
 
-  for (const checkDir of [resolved, realResolved]) {
-    const lock = readSessionLock(checkDir);
-    if (lock && Number.isInteger(lock.pid) && isAlive(lock.pid)) {
+  // Refuse deleting any directory that is an ancestor of a protected repository root.
+  for (const rawRoot of Array.isArray(repoRoots) ? repoRoots : []) {
+    if (typeof rawRoot !== "string" || !rawRoot.trim()) continue;
+    const resolvedRoot = path.resolve(rawRoot.trim());
+    const realRoot = resolveBestEffortPath(resolvedRoot);
+    if (
+      isSubPathOrEqual(resolvedRoot, resolved, platform) ||
+      isSubPathOrEqual(realRoot, realResolved, platform)
+    ) {
       throw new Error(
-        `Refusing to reset active profile "${resolved}": live ${lock.mode || "acceptance"} session ` +
-          `(PID ${lock.pid}) currently holds the lock.`
+        `Refusing to delete "${resolved}": directory is an ancestor of protected repository "${resolvedRoot}".`
       );
+    }
+  }
+
+  let targetStat = null;
+  try {
+    targetStat = lstatSync(resolved);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      throw new Error(`Refusing to reset "${resolved}": cannot inspect target (${err?.code || err?.message}).`);
+    }
+  }
+
+  if (targetStat) {
+    if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+      throw new Error(`Refusing to reset "${resolved}": target must be a regular directory.`);
+    }
+
+    const nestedGit = hasDirectChildGitRepo(realResolved);
+    if (nestedGit) {
+      throw new Error(
+        `Refusing to delete "${resolved}": directory contains git working tree "${nestedGit}".`
+      );
+    }
+
+    const entries = readdirSync(realResolved);
+    if (entries.length > 0 && !hasHarnessInitializationEvidence(realResolved)) {
+      throw new Error(
+        `Refusing to delete "${resolved}": existing non-empty directory has no acceptance harness ` +
+          `initialization evidence (${PROFILE_MARKER_FILENAME}, ${SITES_FILENAME}, ${STARTER_HTML_FILENAME}, or ${LOCAL_CONFIG_FILENAME}).`
+      );
+    }
+  }
+
+  if (checkLock) {
+    for (const checkDir of [...new Set([resolved, realResolved])]) {
+      const lock = readSessionLock(checkDir);
+      const state = evaluateSessionLock(lock, { isAlive });
+      if (state.blocking) {
+        throw new Error(
+          `Refusing to reset active profile "${resolved}": ${state.detail}.`
+        );
+      }
     }
   }
 
@@ -771,7 +1132,7 @@ function isYearNumber(token) {
 
 function isValidOtpShape(token) {
   if (/^\d{4,8}$/.test(token)) {
-    return !isYearNumber(token);
+    return true;
   }
   if (/^[A-Z0-9]{6}$/.test(token)) {
     // Require both at least one uppercase ASCII letter and at least one digit
@@ -780,6 +1141,11 @@ function isValidOtpShape(token) {
   }
   return false;
 }
+
+const YEAR_BEFORE_CONTEXT_RE =
+  /(?:©|copyright|\(c\)|版权(?:所有)?|year|年度|since|in|on|from|until|through|est\.?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*[,，]?\s*$/i;
+const YEAR_AFTER_CONTEXT_RE =
+  /^\s*(?:年|届|年度|[-/.]\d{1,2}|(?:spring|summer|fall|autumn|winter|campus|graduate|recruiting|careers|all\s+rights|example|inc\.?|corp\.?|ltd\.?|llc|co\.?)\b)/i;
 
 function isTokenFalsePositive(token, lineText, matchStart, matchEnd) {
   if (!isValidOtpShape(token)) return true;
@@ -818,11 +1184,16 @@ function isTokenFalsePositive(token, lineText, matchStart, matchEnd) {
   if (/(?:port|端口)\s*[:：=]?\s*$/i.test(before)) return true;
 
   // Copyright / date / duration / CSS units / currency / room / phone labels
-  if (/(?:©|copyright|版权(?:所有)?)\s*$/i.test(before)) return true;
+  if (/(?:©|copyright|\(c\)|版权(?:所有)?)\s*$/i.test(before)) return true;
   if (/(?:电话|手机|客服|热线|座机|tel|phone|fax|order|订单|申请编号|编号|req|id)\s*[:：#=\s]*$/i.test(before)) {
     return true;
   }
   if (/^\s*(?:年|月|日|届|分钟|分|秒|小时|天|px|em|rem|%|ms|mins?|minutes?|seconds?|hours?|days?)\b/i.test(after)) {
+    return true;
+  }
+
+  // Suppress 1990-2099 4-digit numbers when surrounded by date or copyright context.
+  if (isYearNumber(token) && (YEAR_BEFORE_CONTEXT_RE.test(before) || YEAR_AFTER_CONTEXT_RE.test(after))) {
     return true;
   }
 
@@ -904,6 +1275,7 @@ export function extractOtpAndLinks(text) {
 
       let bestConf = 0;
       let bestReason = "";
+      const yearLike = isYearNumber(token);
       for (const cue of cueMatches) {
         const cueStart = cue.index ?? 0;
         const cueEnd = cueStart + cue[0].length;
@@ -913,6 +1285,8 @@ export function extractOtpAndLinks(text) {
             const directSep = /^[\s:：=\-—–是为您如下【\[(*`'"“‘)\]）】]*(?:is|are|:|：|为|是)?[\s:：=\-—–【\[(*`'"“‘]*$/i.test(
               between
             );
+            // Year-like 4-digit codes (1990-2099) require a direct explicit OTP separator.
+            if (yearLike && !directSep) continue;
             const conf = directSep ? 0.96 : 0.9;
             if (conf > bestConf) {
               bestConf = conf;
@@ -922,6 +1296,8 @@ export function extractOtpAndLinks(text) {
         } else if (end <= cueStart) {
           const between = line.slice(end, cueStart);
           if (between.length <= 36 && !/[。！？;；]/.test(between)) {
+            const directBefore = /^[\s\]】)）"'`*]*(?:is\s+(?:your|the)\b|为|是)/i.test(between);
+            if (yearLike && !directBefore) continue;
             const conf = 0.88;
             if (conf > bestConf) {
               bestConf = conf;

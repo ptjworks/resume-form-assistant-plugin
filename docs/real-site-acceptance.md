@@ -66,7 +66,7 @@ npm run acceptance:login -- \
 - `--auth <gmail-otp|phone-sms|wechat-qr|email-password>`：标记该站点的登录方式；
 - `--no-extension`：仅测试页面会话，不挂载扩展；
 - `--timeout <秒>`：设置最长打开时长，超时后仅精确结束本次启动的子进程 PID；
-- 登录完成后直接关闭浏览器窗口即可，会话数据自动保存在隔离 Profile 内，进程锁 `.acceptance-session.json` 自动释放。
+- 登录完成后直接关闭浏览器窗口即可，会话数据自动保存在隔离 Profile 内，外部生命周期锁 `<profileDir>.acceptance-lock.json` 自动释放。
 
 ### 3. 复用持久化登录态执行自动化校验（`acceptance:verify`）
 
@@ -136,9 +136,9 @@ npm run acceptance:reset -- --confirm
 
 安全保护机制会在删除前强制校验：
 1. 必须传入 `--confirm`；
-2. 目标目录必须通过仓库外安全校验，且绝不是根目录、用户主目录或系统浏览器目录；
-3. 目标路径必须位于 `.test-profiles` 目录下，或目录名包含 `resume-pro`；
-4. 当前没有活跃进程持有 `.acceptance-session.json` 会话锁。
+2. 目标目录必须通过仓库外安全校验，不能是根目录、用户主目录、系统浏览器目录、不可解析的悬空符号链接，也不能包含任何受保护的 git 仓库；
+3. 目标路径必须位于 `.test-profiles` 目录下或目录名包含 `resume-pro`，且若目标目录已存在且非空，必须具备验收工具初始化标记（`.acceptance-profile.json`、`sites.json`、`starter.html` 或 `local-config.json`）；
+4. 通过位于目标目录外部的原子生命周期锁 `<profileDir>.acceptance-lock.json` 串行化删除过程，若仍有活跃 CLI / 浏览器进程或未确认启动状态的锁则拒绝删除。
 
 ---
 
@@ -155,5 +155,5 @@ npm run acceptance:reset -- --confirm
 1. **绝不触碰日常主浏览器**：工具严格拒绝任何 `msedge` / Microsoft Edge 可执行文件以及 Edge / Chrome / Brave 系统用户数据目录，仅启动独立 Playwright Chromium，并在退出时只按本次 `spawn` 的精确子进程 PID 清理。
 2. **Profile 强制隔离在 git 仓库外**：`assertSafeProfileDir` 会拒绝任何位于 git 工作树内或包含 `.git` 的目录，并沿父链与符号链接真实路径校验；`assertSafeOutputPath` 默认拒绝向 git 仓库内写入截图和结构大纲。
 3. **只保存安全元数据**：`<profileDir>/sites.json` 只记录域名、站点标签、登录方式、时间戳与验证状态，绝不保存密码、Token 或 Cookie；`<profileDir>/local-config.json` 位于仓库外且在默认状态输出中自动脱敏。
-4. **脱敏大纲零泄露**：`verify --outline` 仅输出节点标签、安全 class 名、ARIA role、输入控件类型与 `readonly`/`disabled` 等结构属性，绝不包含任何输入框 `value` 或页面原始文本。
+4. **脱敏大纲零泄露**：`verify --outline` 仅输出 `origin`/`host`（不落盘原始 URL `pathname`/query）、安全过滤后的 class 名（剔除长数字串与哈希/敏感标识类）、受闭集白名单约束的 ARIA role 与输入控件类型/`readonly`/`disabled` 等结构属性，绝不包含任何输入框 `value` 或页面原始文本。
 5. **严禁绕过人机验证**：`verify` 仅做只读检测并在发现滑块或人机验证码时返回 `captchaDetected: true`，提示由人工介入处理，绝不内置任何验证码识别或绕过逻辑。

@@ -14,9 +14,11 @@ import {
   assertSafeProfileDir,
   assertSafeResetTarget,
   buildGmailReadonlyInvocation,
+  evaluateSessionLock,
   extractOtpAndLinks,
   findPlaywrightChromium,
   getDirectoryDiskUsage,
+  hasHarnessInitializationEvidence,
   isProcessAlive,
   maskEmail,
   readLocalConfig,
@@ -27,7 +29,9 @@ import {
   renderStarterHtml,
   resolveMainRepoRoot,
   resolveProfileDir,
+  updateSessionLock,
   writeLocalConfig,
+  writeProfileMarker,
 } from "./acceptance-profile.mjs";
 
 const EXTENSION_DIR = path.join(DEFAULT_REPO_ROOT, "extension");
@@ -58,8 +62,26 @@ const BOOL_FLAGS = new Set([
   "-h",
 ]);
 
+const NON_EMPTY_PATH_FLAGS = new Set([
+  "--profile-dir",
+  "--screenshot",
+  "--outline",
+  "--url",
+]);
+
 function getRepoRoots() {
   return [...new Set([DEFAULT_REPO_ROOT, resolveMainRepoRoot(DEFAULT_REPO_ROOT)])];
+}
+
+function resolveCliProfileDir(flags) {
+  if (Object.prototype.hasOwnProperty.call(flags, "--profile-dir")) {
+    const raw = String(flags["--profile-dir"] ?? "").trim();
+    if (!raw) {
+      throw new Error("Option --profile-dir must be a non-empty path.");
+    }
+    return resolveProfileDir({ cliDir: raw });
+  }
+  return resolveProfileDir();
 }
 
 export function parseCliArgs(argv) {
@@ -88,16 +110,21 @@ export function parseCliArgs(argv) {
     }
 
     if (VALUE_FLAGS.has(flagName)) {
+      let value;
       if (inlineValue !== undefined) {
-        flags[flagName] = inlineValue;
+        value = inlineValue;
       } else {
         const next = args[i + 1];
         if (next === undefined || next.startsWith("--")) {
           throw new Error(`Missing value for option ${flagName}.`);
         }
-        flags[flagName] = next;
+        value = next;
         i += 1;
       }
+      if (NON_EMPTY_PATH_FLAGS.has(flagName) && !String(value).trim()) {
+        throw new Error(`Option ${flagName} must be a non-empty value.`);
+      }
+      flags[flagName] = value;
       continue;
     }
 
@@ -126,6 +153,7 @@ function validateHttpUrl(rawUrl, optionName = "--url") {
 
 function ensureProfileInitialized(profileDir, { extensionDir = EXTENSION_DIR } = {}) {
   mkdirSync(profileDir, { recursive: true });
+  writeProfileMarker(profileDir);
   const sitesPath = path.join(profileDir, SITES_FILENAME);
   if (!existsSync(sitesPath)) {
     writeFileSync(sitesPath, `${JSON.stringify({ version: 1, sites: [] }, null, 2)}\n`, "utf8");
@@ -244,7 +272,7 @@ function printHelp() {
 
 async function runStatus(flags) {
   const repoRoots = getRepoRoots();
-  const profileDir = resolveProfileDir({ cliDir: flags["--profile-dir"] });
+  const profileDir = resolveCliProfileDir(flags);
 
   let safe = true;
   let safetyError = "";
@@ -275,22 +303,34 @@ async function runStatus(flags) {
   const initialized =
     safe &&
     disk.exists &&
-    (existsSync(path.join(profileDir, SITES_FILENAME)) ||
-      existsSync(path.join(profileDir, STARTER_HTML_FILENAME)) ||
+    (hasHarnessInitializationEvidence(profileDir) ||
       existsSync(path.join(profileDir, "Default")));
 
-  const rawLock = safe && disk.exists ? readSessionLock(profileDir) : null;
-  const lockAlive = Boolean(rawLock && Number.isInteger(rawLock.pid) && isProcessAlive(rawLock.pid));
+  const rawLock = safe ? readSessionLock(profileDir) : null;
+  const lockEval = evaluateSessionLock(rawLock);
   const lockStatus = rawLock
     ? {
         present: true,
-        active: lockAlive,
-        stale: !lockAlive,
+        active: lockEval.blocking,
+        stale: !lockEval.blocking,
+        reason: lockEval.reason,
         pid: rawLock.pid,
+        browserPid: rawLock.browserPid,
+        browserLaunchStarted: rawLock.browserLaunchStarted,
         mode: rawLock.mode,
         startedAt: rawLock.startedAt,
       }
-    : { present: false, active: false, stale: false, pid: null, mode: "", startedAt: "" };
+    : {
+        present: false,
+        active: false,
+        stale: false,
+        reason: "none",
+        pid: null,
+        browserPid: null,
+        browserLaunchStarted: false,
+        mode: "",
+        startedAt: "",
+      };
 
   const localConfig = safe && disk.exists ? readLocalConfig(profileDir) : { testEmail: "", defaultSites: [] };
   const maskedEmail = maskEmail(localConfig.testEmail);
@@ -353,7 +393,7 @@ async function runStatus(flags) {
 
 async function runInit(flags) {
   const repoRoots = getRepoRoots();
-  const profileDir = assertSafeProfileDir(resolveProfileDir({ cliDir: flags["--profile-dir"] }), {
+  const profileDir = assertSafeProfileDir(resolveCliProfileDir(flags), {
     repoRoots,
   });
 
@@ -396,9 +436,9 @@ async function runInit(flags) {
 // Subcommand: login
 // ============================================================================
 
-async function runLogin(flags) {
+export async function runLogin(flags, { spawnFn = spawn, chromiumInfoOverride = null } = {}) {
   const repoRoots = getRepoRoots();
-  const profileDir = assertSafeProfileDir(resolveProfileDir({ cliDir: flags["--profile-dir"] }), {
+  const profileDir = assertSafeProfileDir(resolveCliProfileDir(flags), {
     repoRoots,
   });
 
@@ -420,15 +460,19 @@ async function runLogin(flags) {
   }
 
   const noExtension = Boolean(flags["--no-extension"]);
-  const chromium = findPlaywrightChromium({
-    playwrightExecutable: tryPlaywrightExecutablePath(),
-  });
+  const chromium =
+    chromiumInfoOverride ||
+    findPlaywrightChromium({
+      playwrightExecutable: tryPlaywrightExecutablePath(),
+    });
   const { starterPath } = ensureProfileInitialized(profileDir, {
     extensionDir: noExtension ? "" : EXTENSION_DIR,
   });
 
   acquireSessionLock(profileDir, {
     pid: process.pid,
+    browserPid: null,
+    browserLaunchStarted: false,
     mode: "login",
     executablePath: chromium.executablePath,
   });
@@ -449,6 +493,7 @@ async function runLogin(flags) {
   let timer = null;
   let timedOut = false;
   let interrupted = false;
+  let childClosed = false;
 
   const onSignal = (signal) => {
     interrupted = true;
@@ -460,15 +505,21 @@ async function runLogin(flags) {
   process.on("SIGTERM", onSignal);
 
   try {
-    child = spawn(chromium.executablePath, launchArgs, {
+    updateSessionLock(profileDir, { browserLaunchStarted: true }, { pid: process.pid });
+
+    child = spawnFn(chromium.executablePath, launchArgs, {
       stdio: "ignore",
       detached: false,
       windowsHide: false,
     });
 
+    if (Number.isInteger(child?.pid) && child.pid > 0) {
+      updateSessionLock(profileDir, { browserPid: child.pid }, { pid: process.pid });
+    }
+
     process.stdout.write(
       [
-        `Launched isolated Playwright Chromium (PID ${child.pid})`,
+        `Launched isolated Playwright Chromium (PID ${child?.pid ?? "unknown"})`,
         `  Profile Dir: ${profileDir}`,
         `  Extension:   ${noExtension ? "disabled" : EXTENSION_DIR}`,
         `  Start URL:   ${openUrl}`,
@@ -479,15 +530,40 @@ async function runLogin(flags) {
     if (timeoutSec > 0) {
       timer = setTimeout(() => {
         timedOut = true;
-        process.stderr.write(`\nLogin session timed out after ${timeoutSec}s; terminating child PID ${child.pid}...\n`);
+        process.stderr.write(`\nLogin session timed out after ${timeoutSec}s; terminating child PID ${child?.pid ?? "unknown"}...\n`);
         terminateChildProcessTree(child);
       }, Math.round(timeoutSec * 1000));
     }
 
-    await new Promise((resolvePromise, rejectPromise) => {
+    const exitResult = await new Promise((resolvePromise, rejectPromise) => {
       child.once("error", rejectPromise);
-      child.once("close", () => resolvePromise());
+      child.once("close", (code, signal) => {
+        childClosed = true;
+        resolvePromise({ code, signal });
+      });
     });
+
+    if (timedOut || interrupted) {
+      if (targetUrl) {
+        recordSiteEvent(profileDir, {
+          url: targetUrl,
+          label: siteLabel || undefined,
+          authMethod: authMethod || undefined,
+          eventType: "login",
+          status: timedOut ? "login-timeout" : "login-interrupted",
+        });
+        ensureProfileInitialized(profileDir, {
+          extensionDir: noExtension ? "" : EXTENSION_DIR,
+        });
+      }
+      return;
+    }
+
+    if (exitResult.code !== 0 || exitResult.signal !== null) {
+      throw new Error(
+        `Playwright Chromium exited unexpectedly during login (code=${exitResult.code ?? "null"}, signal=${exitResult.signal ?? "none"}).`
+      );
+    }
 
     if (targetUrl) {
       recordSiteEvent(profileDir, {
@@ -495,7 +571,7 @@ async function runLogin(flags) {
         label: siteLabel || undefined,
         authMethod: authMethod || undefined,
         eventType: "login",
-        status: timedOut ? "login-timeout" : interrupted ? "login-interrupted" : "login-completed",
+        status: "login-completed",
       });
       ensureProfileInitialized(profileDir, {
         extensionDir: noExtension ? "" : EXTENSION_DIR,
@@ -506,7 +582,11 @@ async function runLogin(flags) {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
     terminateChildProcessTree(child);
-    releaseSessionLock(profileDir, { pid: process.pid });
+    const childStillAlive =
+      !childClosed && Number.isInteger(child?.pid) && child.pid > 0 && isProcessAlive(child.pid);
+    if (!childStillAlive) {
+      releaseSessionLock(profileDir, { pid: process.pid });
+    }
   }
 }
 
@@ -646,11 +726,47 @@ async function inspectPageDiagnostics(page) {
 async function captureSanitizedOutline(page) {
   const snapshot = await page.evaluate(() => {
     const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEMPLATE", "IFRAME", "CANVAS", "VIDEO", "AUDIO"]);
-    const SAFE_CLASS_RE = /^[A-Za-z0-9_-]{1,64}$/;
+    const SAFE_CLASS_RE = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
+    const LONG_DIGITS_RE = /\d{5,}/;
+    const HEX_HASH_SEG_RE =
+      /(?:^|[-_])(?:(?=[0-9a-f]{8,}(?:$|[-_]))(?=[a-f]*\d)[0-9a-f]{8,}|[0-9a-f]{12,})(?:$|[-_])/i;
+    const PII_CLASS_RE =
+      /(?:phone|mobile|tel|email|mail|user|uid|cand|candidate|resume|applicant|session|token|secret|passwd|password)[_-]*\d{3,}/i;
+    const ALLOWED_ARIA_ROLES = new Set([
+      "alert", "alertdialog", "application", "article", "banner", "button",
+      "cell", "checkbox", "columnheader", "combobox", "complementary",
+      "contentinfo", "definition", "dialog", "directory", "document", "feed",
+      "figure", "form", "grid", "gridcell", "group", "heading", "img", "link",
+      "list", "listbox", "listitem", "log", "main", "marquee", "math", "menu",
+      "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "navigation",
+      "none", "note", "option", "presentation", "progressbar", "radio",
+      "radiogroup", "region", "row", "rowgroup", "rowheader", "scrollbar",
+      "search", "searchbox", "separator", "slider", "spinbutton", "status",
+      "switch", "tab", "table", "tablist", "tabpanel", "term", "textbox",
+      "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
+    ]);
+    const ALLOWED_INPUT_TYPES = new Set([
+      "button", "checkbox", "color", "date", "datetime-local", "email", "file",
+      "hidden", "image", "month", "number", "password", "radio", "range",
+      "reset", "search", "submit", "tel", "text", "time", "url", "week",
+    ]);
+    const ALLOWED_INPUT_MODES = new Set([
+      "none", "text", "tel", "url", "email", "numeric", "decimal", "search",
+    ]);
+    const ALLOWED_ARIA_HASPOPUP = new Set([
+      "true", "false", "menu", "listbox", "tree", "grid", "dialog",
+    ]);
+
     const MAX_DEPTH = 16;
     const MAX_NODES = 2500;
     let nodeCount = 0;
     let truncated = false;
+
+    const isSafeClassToken = (cls) =>
+      SAFE_CLASS_RE.test(cls) &&
+      !LONG_DIGITS_RE.test(cls) &&
+      !HEX_HASH_SEG_RE.test(cls) &&
+      !PII_CLASS_RE.test(cls);
 
     const isVisible = (el) => {
       const style = window.getComputedStyle(el);
@@ -673,20 +789,22 @@ async function captureSanitizedOutline(page) {
       };
 
       const classes = [...el.classList]
-        .filter((cls) => SAFE_CLASS_RE.test(cls))
+        .filter(isSafeClassToken)
         .slice(0, 12);
       if (classes.length > 0) node.classes = classes;
 
-      const role = el.getAttribute("role");
-      if (role && /^[a-z0-9_-]{1,40}$/i.test(role)) node.role = role.toLowerCase();
+      const rawRole = String(el.getAttribute("role") || "").trim().toLowerCase();
+      if (rawRole && ALLOWED_ARIA_ROLES.has(rawRole)) node.role = rawRole;
 
       if (el.tagName === "INPUT" || el.tagName === "BUTTON") {
-        const type = (el.getAttribute("type") || (el.tagName === "INPUT" ? "text" : "button")).toLowerCase();
-        if (/^[a-z0-9_-]{1,32}$/.test(type)) node.type = type;
+        const type = String(
+          el.getAttribute("type") || (el.tagName === "INPUT" ? "text" : "button")
+        ).trim().toLowerCase();
+        if (ALLOWED_INPUT_TYPES.has(type)) node.type = type;
       }
 
-      const inputMode = el.getAttribute("inputmode");
-      if (inputMode && /^[a-z0-9_-]{1,32}$/i.test(inputMode)) node.inputMode = inputMode.toLowerCase();
+      const inputMode = String(el.getAttribute("inputmode") || "").trim().toLowerCase();
+      if (inputMode && ALLOWED_INPUT_MODES.has(inputMode)) node.inputMode = inputMode;
 
       if (el.readOnly === true || el.hasAttribute("readonly") || el.getAttribute("aria-readonly") === "true") {
         node.readonly = true;
@@ -704,9 +822,9 @@ async function captureSanitizedOutline(page) {
         node.contentEditable = true;
       }
 
-      const ariaHaspopup = el.getAttribute("aria-haspopup");
-      if (ariaHaspopup && /^[a-z0-9_-]{1,32}$/i.test(ariaHaspopup)) {
-        node.ariaHaspopup = ariaHaspopup.toLowerCase();
+      const ariaHaspopup = String(el.getAttribute("aria-haspopup") || "").trim().toLowerCase();
+      if (ariaHaspopup && ALLOWED_ARIA_HASPOPUP.has(ariaHaspopup)) {
+        node.ariaHaspopup = ariaHaspopup;
       }
       const ariaExpanded = el.getAttribute("aria-expanded");
       if (ariaExpanded === "true" || ariaExpanded === "false") {
@@ -733,10 +851,11 @@ async function captureSanitizedOutline(page) {
 
     const parsed = new URL(window.location.href);
     const tree = document.body ? walk(document.body, 0) : null;
+    // Intentionally omit pathname/search/hash so session tokens or tenant/candidate URL slugs never leak.
     return {
       schemaVersion: 1,
+      origin: parsed.origin,
       host: parsed.hostname.toLowerCase(),
-      pathname: parsed.pathname,
       nodeCount,
       truncated,
       tree,
@@ -755,7 +874,7 @@ async function runVerify(flags) {
   }
   const targetUrl = validateHttpUrl(flags["--url"], "--url");
   const repoRoots = getRepoRoots();
-  const profileDir = assertSafeProfileDir(resolveProfileDir({ cliDir: flags["--profile-dir"] }), {
+  const profileDir = assertSafeProfileDir(resolveCliProfileDir(flags), {
     repoRoots,
   });
 
@@ -786,6 +905,8 @@ async function runVerify(flags) {
 
   acquireSessionLock(profileDir, {
     pid: process.pid,
+    browserPid: null,
+    browserLaunchStarted: false,
     mode: "verify",
     executablePath: chromiumInfo.executablePath,
   });
@@ -805,7 +926,9 @@ async function runVerify(flags) {
 
   let context = null;
   let result = null;
+  let contextClosed = false;
   try {
+    updateSessionLock(profileDir, { browserLaunchStarted: true }, { pid: process.pid });
     context = await pw.chromium.launchPersistentContext(profileDir, {
       executablePath: chromiumInfo.executablePath,
       headless: !headed,
@@ -815,6 +938,10 @@ async function runVerify(flags) {
       ignoreDefaultArgs: noExtension ? [] : ["--disable-extensions"],
       args: launchArgs,
     });
+    const browserPid = context.browser?.()?.process?.()?.pid ?? null;
+    if (Number.isInteger(browserPid) && browserPid > 0) {
+      updateSessionLock(profileDir, { browserPid }, { pid: process.pid });
+    }
 
     const page = context.pages()[0] || (await context.newPage());
     await page.goto(targetUrl, {
@@ -889,11 +1016,16 @@ async function runVerify(flags) {
     if (context) {
       try {
         await context.close();
+        contextClosed = true;
       } catch {
-        // Ignore teardown errors when browser already closed.
+        // Leave lock fail-closed if browser teardown failed.
       }
+    } else {
+      contextClosed = true;
     }
-    releaseSessionLock(profileDir, { pid: process.pid });
+    if (contextClosed) {
+      releaseSessionLock(profileDir, { pid: process.pid });
+    }
   }
 
   if (flags["--json"]) {
@@ -941,7 +1073,7 @@ async function runOtp(flags) {
   }
 
   const repoRoots = getRepoRoots();
-  const profileDir = assertSafeProfileDir(resolveProfileDir({ cliDir: flags["--profile-dir"] }), {
+  const profileDir = assertSafeProfileDir(resolveCliProfileDir(flags), {
     repoRoots,
   });
   const localConfig = readLocalConfig(profileDir);
@@ -1048,15 +1180,33 @@ function outputOtpResult(payload, asJson) {
 
 async function runReset(flags) {
   const repoRoots = getRepoRoots();
-  const profileDir = resolveProfileDir({ cliDir: flags["--profile-dir"] });
+  const profileDir = resolveCliProfileDir(flags);
   const target = assertSafeResetTarget(profileDir, {
     repoRoots,
     confirm: Boolean(flags["--confirm"]),
   });
 
-  const existed = existsSync(target);
-  if (existed) {
-    rmSync(target, { recursive: true, force: true });
+  // Hold the external sibling lifecycle lock across final validation and rmSync deletion.
+  acquireSessionLock(target, {
+    pid: process.pid,
+    browserPid: null,
+    browserLaunchStarted: false,
+    mode: "reset",
+  });
+
+  let existed = false;
+  try {
+    assertSafeResetTarget(target, {
+      repoRoots,
+      confirm: true,
+      checkLock: false,
+    });
+    existed = existsSync(target);
+    if (existed) {
+      rmSync(target, { recursive: true, force: true });
+    }
+  } finally {
+    releaseSessionLock(target, { pid: process.pid });
   }
 
   const payload = {
